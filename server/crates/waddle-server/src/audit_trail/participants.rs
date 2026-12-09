@@ -663,29 +663,6 @@ fn depart(
 impl AuditTrailStore {
     /// Store the authenticated subject in the binding transaction prior to
     /// token publication. A refresh may not change this generation's subject.
-    pub(crate) async fn admit_participant_interactive(
-        tx: &mut Transaction<'_>,
-        binding: &CallBinding,
-        admission: &AuthorizedParticipant,
-    ) -> Result<(), AuditTrailError> {
-        if !admission_identity_matches(admission)
-            || !tx
-                .query(ACTIVE_BINDING_SQL, active_binding_params(binding, false))
-                .await?
-                .next_row()
-                .is_some()
-        {
-            return Err(AuditTrailError::InvalidRecord);
-        }
-        let params = admission_params(binding, admission)?;
-        if tx.execute(ADMISSION_INSERT_SQL, params).await? != 1 {
-            return Err(AuditTrailError::InvalidRecord);
-        }
-        Ok(())
-    }
-
-    /// [`Self::admit_participant_interactive`] as a step of a writer command.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn admit_participant(
         tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,

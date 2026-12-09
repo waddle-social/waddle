@@ -542,12 +542,12 @@ impl CallBindingAuthority {
 
     /// Publish a non-token effect behind the exact binding fence.
     /// Token-bearing publication must use the typed-subject method.
-    pub async fn publish<T>(
+    pub async fn publish<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
-        apply: impl FnOnce() -> Option<T> + Send,
+        apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         self.publish_non_token_for_participants(call_id, id, now_ms, &[], apply)
             .await
@@ -555,13 +555,13 @@ impl CallBindingAuthority {
 
     /// Fence non-token effects (and synthetic integration test callbacks)
     /// without admitting new media credentials.
-    pub async fn publish_non_token_for_participants<T>(
+    pub async fn publish_non_token_for_participants<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
-        apply: impl FnOnce() -> Option<T> + Send,
+        apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         self.publish_inner(call_id, id, now_ms, identities, &[], apply)
             .await
@@ -570,14 +570,14 @@ impl CallBindingAuthority {
     /// Persist the typed evidence for each issued media credential with the
     /// held publication so subsequent provider observations can be attributed
     /// without relying on a connected resource or room actor.
-    pub async fn publish_for_participants_with_subjects<T>(
+    pub async fn publish_for_participants_with_subjects<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
         subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce() -> Option<T> + Send,
+        apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         let fenced: HashSet<_> = identities.iter().collect();
         let attributed: HashSet<_> = subjects.iter().map(|subject| &subject.identity).collect();
@@ -588,46 +588,53 @@ impl CallBindingAuthority {
             .await
     }
 
-    async fn publish_inner<T>(
+    /// Admit the participants and run `apply` as one writer command: the
+    /// admission commits only if `apply` published, and `None` rolls it back.
+    /// `apply` runs on the tenant's writer thread, so it must only touch
+    /// in-memory state: never await, perform I/O, or wait on a lock whose
+    /// holder can wait for the writer.
+    async fn publish_inner<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
         subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce() -> Option<T> + Send,
+        apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) = CallBindingStore::admit_existing_for_participants_interactive(
-            &mut tx, call_id, now_ms, identities,
-        )
-        .await?
-        else {
-            tx.rollback().await?;
-            return Ok(None);
-        };
-        if binding.id != id
-            || !projection.providers.contains_key(&binding.provider_id)
-            || self.router.bound_sfu(call_id, id).is_none()
-        {
-            tx.rollback().await?;
-            return Ok(None);
-        }
-        // Validate and persist admission evidence before mutating the
-        // synchronous registry. If publication is refused, the held
-        // transaction rolls back both admission and binding revision.
-        for subject in subjects {
-            AuditTrailStore::admit_participant_interactive(&mut tx, &binding, subject).await?;
-        }
-        let Some(output) = apply() else {
-            tx.rollback().await?;
-            return Ok(None);
-        };
-        tx.commit().await?;
-        Ok(Some(output))
+        // The projection stays locked until the command settles, so this
+        // snapshot is the projection the checks below used before.
+        let providers: HashSet<ProviderId> = projection.providers.keys().copied().collect();
+        let router = Arc::clone(&self.router);
+        let (call, identities, subjects) =
+            (call_id.clone(), identities.to_vec(), subjects.to_vec());
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let Some(binding) =
+                CallBindingStore::admit_existing_for_participants(tx, &call, now_ms, &identities)?
+            else {
+                return Ok(Settle::Rollback(None));
+            };
+            if binding.id != id
+                || !providers.contains(&binding.provider_id)
+                || router.bound_sfu(&call, id).is_none()
+            {
+                return Ok(Settle::Rollback(None));
+            }
+            // Validate and persist admission evidence before mutating the
+            // synchronous registry. If publication is refused, the command
+            // rolls back both admission and binding revision.
+            for subject in &subjects {
+                AuditTrailStore::admit_participant(tx, &binding, subject)?;
+            }
+            Ok(match apply() {
+                Some(output) => Settle::Commit(Some(output)),
+                None => Settle::Rollback(None),
+            })
+        })
+        .await
     }
 
     /// Read an exact current binding even when its provider handle cannot
@@ -1906,12 +1913,14 @@ impl CallBindingAuthority {
     }
 
     /// Deliver a best-effort direct-call end notice only while no successor
-    /// exists. Publishing must be synchronous and must never perform provider
-    /// or transport I/O: the short write transaction fences new admission.
+    /// exists. `publish` runs as a step of the writer command that fences new
+    /// admission, on the tenant's writer thread: it must only enqueue onto
+    /// in-memory state and never await, perform provider or transport I/O,
+    /// or wait for the writer.
     pub async fn with_terminal_direct_notice(
         &self,
         binding: &CallBinding,
-        publish: impl FnOnce(),
+        publish: impl FnOnce() + Send + 'static,
     ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(&binding.call_id)?;
         if !matches!(
@@ -1922,19 +1931,17 @@ impl CallBindingAuthority {
         }
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let exact_terminal = CallBindingStore::binding_in_interactive(&mut tx, binding.id)
-            .await?
-            .is_some_and(|record| record == *binding && record.end.is_some());
-        if !exact_terminal
-            || CallBindingStore::has_active_binding_interactive(&mut tx, &binding.call_id).await?
-        {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        publish();
-        tx.commit().await?;
-        Ok(true)
+        let expected = binding.clone();
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let exact_terminal = CallBindingStore::binding_in(tx, expected.id)?
+                .is_some_and(|record| record == expected && record.end.is_some());
+            if !exact_terminal || CallBindingStore::has_active_binding_in(tx, &expected.call_id)? {
+                return Ok(Settle::Rollback(false));
+            }
+            publish();
+            Ok(Settle::Commit(true))
+        })
+        .await
     }
 
     /// Persist only a termination already confirmed by the bound provider or
