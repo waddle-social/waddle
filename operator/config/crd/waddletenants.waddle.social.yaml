@@ -172,10 +172,54 @@ spec:
                   the shared SFU.
                 nullable: true
                 properties:
+                  auditRetentionDays:
+                    description: |-
+                      Days this tenant's audit trail is kept. At least 1; the server refuses a value
+                      below the deployment's minimum.
+                    format: uint32
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 1
+                  captionsEnabled:
+                    description: Calls of this tenant may be captioned.
+                    nullable: true
+                    type: boolean
+                  defaultLanguage:
+                    description: |-
+                      Language tag (`en`, `nb-NO`) of readable notice text and of captions when a call
+                      starts.
+                    maxLength: 35
+                    minLength: 2
+                    nullable: true
+                    type: string
+                    x-kubernetes-validations:
+                    - rule: self.size() <= 35 && self.matches('^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$')
                   enabled:
                     default: true
                     description: Calls on for this tenant. `false` refuses every call join of the tenant.
                     type: boolean
+                  guestsEnabled:
+                    description: Guests may join this tenant's calls.
+                    nullable: true
+                    type: boolean
+                  maxConcurrentCaptionedCalls:
+                    description: Most captioned calls of this tenant at once. 0 allows none.
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 0
+                  maxConcurrentRecordings:
+                    description: Most recordings of this tenant running at once. 0 allows none.
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 0
                   maxConcurrentRooms:
                     description: |-
                       Most rooms of this tenant with a participant at once. At least 1; set `enabled` to
@@ -186,6 +230,16 @@ spec:
                     type: integer
                     x-kubernetes-validations:
                     - rule: self >= 1
+                  maxGuestInvitationLifetimeSeconds:
+                    description: |-
+                      Longest lifetime of an ad hoc guest invitation, in seconds. At least 60; the
+                      server refuses a value above the deployment's.
+                    format: uint32
+                    minimum: 60.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 60
                   maxParticipantsPerRoom:
                     description: 'Most participants in one room. At least 2: a call has two parties.'
                     format: uint32
@@ -194,6 +248,22 @@ spec:
                     type: integer
                     x-kubernetes-validations:
                     - rule: self >= 2
+                  recordingEnabled:
+                    description: |-
+                      Calls of this tenant may be recorded. This and the settings below take the
+                      deployment's value when omitted.
+                    nullable: true
+                    type: boolean
+                  recordingRetentionDays:
+                    description: |-
+                      Days a recording is kept. At least 1; the server refuses a value above the
+                      deployment's maximum.
+                    format: uint32
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 1
                   sfu:
                     description: |-
                       A LiveKit SFU of this tenant's own. Without it the tenant's calls run on the
@@ -279,6 +349,10 @@ spec:
                     type: integer
                     x-kubernetes-validations:
                     - rule: self >= 30 && self <= 3600
+                  visitorsEnabled:
+                    description: Accounts of other tenants may join this tenant's calls.
+                    nullable: true
+                    type: boolean
                 type: object
               corsOrigins:
                 description: |-
