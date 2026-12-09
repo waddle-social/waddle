@@ -84,7 +84,8 @@ use super::handlers::iq::{page_listing, spaces_change_for_remote};
 use super::handlers::presence::principal_witness;
 use super::WebSocketState;
 use crate::db::s2s_spaces::{
-    RemovedSubscription, SpaceSubscriptions, SubscriptionRecord, SubscriptionRequest,
+    AdmittedDomains, RemovedSubscription, SpaceSubscriptions, SubscriptionRecord,
+    SubscriptionRequest,
 };
 use crate::db::Database;
 use crate::permissions::host_grant::{
@@ -586,14 +587,14 @@ pub(crate) async fn forget_remote_subscription(
 
 /// Whether the domain of a remote account is admitted now by the S2S
 /// snapshot the replica runs (ADR-0020 D1): never while S2S is off.
-fn admitted_now(state: &WebSocketState) -> impl Fn(&str) -> bool + Send + Sync + '_ {
-    let federation = state.deps.app_state.s2s_federation.as_ref();
-    move |domain| {
-        federation.is_some_and(|federation| {
+fn admitted_now(state: &WebSocketState) -> AdmittedDomains {
+    let federation = state.deps.app_state.s2s_federation.clone();
+    Arc::new(move |domain| {
+        federation.as_ref().is_some_and(|federation| {
             waddle_xmpp::identity::CanonicalDomain::parse_canonical(domain)
                 .is_ok_and(|domain| federation.admission().decide(&domain).is_ok())
         })
-    }
+    })
 }
 
 /// The room a Space item names, when it is a XEP-0402 bookmark of a room
@@ -1237,7 +1238,7 @@ impl Asked<'_> {
                     snapshot: self.snapshot,
                     now_ms: chrono::Utc::now().timestamp_millis(),
                 },
-                &admitted_now(self.state),
+                admitted_now(self.state),
                 grant.subscription_grant(),
             )
             .await;
@@ -1315,7 +1316,7 @@ impl Asked<'_> {
                     snapshot: self.snapshot,
                     now_ms: chrono::Utc::now().timestamp_millis(),
                 },
-                &admitted,
+                admitted,
             )
             .await;
         match recorded.as_ref().map(|recording| recording.outcome) {
