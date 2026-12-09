@@ -3,7 +3,7 @@ import { timelineRowKey } from "@/lib/timeline-row-key";
 import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance, type Ref } from "vue";
 import { CornerDownRight } from "lucide-vue-next";
 import { css } from "styled-system/css";
-import { waddle } from "styled-system/recipes";
+import { separator, waddle } from "styled-system/recipes";
 import JumpToLatestButton from "./JumpToLatestButton.vue";
 import { useJumpToLiveEdge } from "@/ui/use-jump-to-live-edge";
 import MessageCard from "@/components/chat/MessageCard.vue";
@@ -357,7 +357,7 @@ const threadReplyCount = computed(() => activeEntry.value?.count ?? 0);
 const rootClass = css({ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, bg: "bg.rail", color: "fg", borderLeft: "1px solid {colors.border.soft}" });
 const noneClass = css({ flex: "none" });
 const noticeClass = css({ flex: "none", padding: "{spacing.2} {spacing.4}", bg: "warning.subtle", borderBottom: "1px solid {colors.border.soft}", fontSize: "xs", color: "fg" });
-const separatorClass = css({ display: "flex", alignItems: "center", gap: "2.5", px: "4", py: "3", fontSize: "xs", fontWeight: 700, color: "fg.muted", "&::before, &::after": { content: '""', flex: 1, height: "1px", bg: "border.soft" } });
+const separatorClass = separator();
 const childClass = css({ position: "relative", py: "1" });
 const subThreadRowClass = css({ display: "flex", padding: "0 {spacing.4} {spacing.2} calc({sizes.msgAvatar} + 28px)" });
 const subThreadClass = css({

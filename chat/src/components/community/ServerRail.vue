@@ -80,7 +80,7 @@ const scrollClass = css({
   overflowY: "auto",
   scrollbarWidth: "thin",
 });
-const footClass = css({ flex: "none", display: "flex", justifyContent: "center", py: "3", borderTop: "1px solid {colors.border.soft}" });
+const footClass = css({ flex: "none", display: "flex", justifyContent: "center", alignItems: "center", boxSizing: "border-box", height: "footer", borderTop: "1px solid {colors.border.soft}" });
 const slotClass = css({ position: "relative", display: "flex", justifyContent: "center", width: "100%" });
 // Unread on a tile that is not open: a short bar on the rail's edge.
 const keelClass = css({

@@ -207,6 +207,7 @@ export const waddlePreset = definePreset({
           sidebar: { DEFAULT: { value: '280px' }, min: { value: '240px' }, rail: { value: '72px' } },
           panel: { DEFAULT: { value: '360px' }, min: { value: '320px' } },
           header: { value: '56px' },
+          footer: { value: '68px' },
           page: { value: '1000px' },
           form: { value: '760px' },
           read: { value: '720px' },

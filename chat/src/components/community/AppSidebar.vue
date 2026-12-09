@@ -478,8 +478,7 @@ const spaceToggleClass = cx(room(), css({
   // A collapsed space holding the open room stands in for it.
   "&[data-contains-current]": { bg: "state.selected" },
 }));
-const spaceRuleClass = css({ flex: 1, height: "1px", bg: "border", minWidth: "2" });
-const spaceCountClass = css({ flex: "none", font: "500 {fontSizes.2xs}/1 {fonts.mono}", color: "fg.muted" });
+const spaceCountClass = css({ flex: "none", marginInlineStart: "auto", font: "500 {fontSizes.2xs}/1 {fonts.mono}", color: "fg.muted" });
 const chevronClass = css({
   width: "16px",
   height: "16px",
@@ -559,7 +558,7 @@ const downNoteClass = css({
   "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
 });
 const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
-const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", padding: "{spacing.2.5} {spacing.2} {spacing.3} {spacing.4}", marginTop: "2", borderTop: "1px solid {colors.border.soft}", flex: "none" });
+const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", boxSizing: "border-box", height: "footer", padding: "0 {spacing.2} 0 {spacing.4}", marginTop: "2", borderTop: "1px solid {colors.border.soft}", flex: "none" });
 const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", display: "flex", flexDirection: "column", gap: "2", _empty: { display: "none" } });
 </script>
 
@@ -639,7 +638,6 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
             <img v-if="entry.avatarUrl" :class="cx(tileClass, tileImageClass)" :src="entry.avatarUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
             <span v-else-if="!entry.id.startsWith('channels:')" :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
             <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
-            <span :class="spaceRuleClass" aria-hidden="true" />
             <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length + entry.links.length }}</span>
             <template v-if="entry.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.mentions) }}</span></template>
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
