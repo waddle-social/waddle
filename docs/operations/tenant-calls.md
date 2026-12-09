@@ -25,14 +25,18 @@ after a restart or a manifest reload.
 | `maxConcurrentRooms` | the deployment default | Most calls of the tenant in progress at once. At least 1. |
 | `maxParticipantsPerRoom` | the deployment default | Most participants in one room call. At least 2: a call has two parties. |
 | `tokenTtlSeconds` | the SFU's lifetime | Join-token lifetime, 30 to 3600 seconds. |
-| `auditRetentionDays` | the deployment default | Days the tenant's audit trail is kept. At least 1; see [Audit retention](#audit-retention). |
+
+The block also carries the tenant's call settings: recording, captions, guests,
+visitors, retention and two more limits. See [Call settings](#call-settings).
 
 A manifest that omits `calls` has calls on with no limit of its own, so the
-deployment defaults below apply to it. An
-unknown field under `calls` makes the manifest unparseable, and a value out of
-range disables that tenant (reason `invalid_calls` on
-`xmpp.tenancy.manifest.rejected`, with the field named in the warning log);
-other tenants are unaffected.
+deployment defaults below apply to it. An unknown field under `calls`, or a
+limit below 0, makes the manifest unparseable. A value out of range turns off
+that tenant's calls and nothing else of the tenant: it is served as with
+`enabled: false`, the reason `invalid_calls` is counted on
+`xmpp.tenancy.manifest.rejected`, and the warning log names the field. Other
+tenants are unaffected. A `calls.sfu` that cannot be built is the exception: it
+disables the whole tenant, see [Invalid configuration](#invalid-configuration).
 
 ## What is refused, and how
 
@@ -102,22 +106,138 @@ Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
 key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
 sets `calls.sfu`, below.
 
+## Call settings
+
+What a tenant may set by policy for its calls. Every field is optional. A
+tenant that sets none gets the deployment's default. This server release
+reads, validates and resolves the settings; each is enforced by the feature
+ticket named in the last column, so until that feature exists the setting has
+no effect.
+
+```json
+{
+  "tenantId": "a.example",
+  "calls": {
+    "recordingEnabled": true,
+    "recordingRetentionDays": 30,
+    "captionsEnabled": false,
+    "defaultLanguage": "nb-NO",
+    "guestsEnabled": true,
+    "visitorsEnabled": false,
+    "auditRetentionDays": 730,
+    "maxGuestInvitationLifetimeSeconds": 86400,
+    "maxConcurrentRecordings": 2,
+    "maxConcurrentCaptionedCalls": 5
+  }
+}
+```
+
+| Field | Deployment default | Meaning | Enforced in |
+| --- | --- | --- | --- |
+| `recordingEnabled` | `true` | Calls of the tenant may be recorded. | #1565 |
+| `recordingRetentionDays` | 90 | Days a recording is kept. At least 1, never above the deployment's maximum. | #1568 |
+| `captionsEnabled` | `true` | Calls of the tenant may be captioned. | #1524 |
+| `defaultLanguage` | `en` | Language tag (`en`, `nb-NO`) of readable notice text, and the caption language a call starts with. A moderator can change the caption language for a call (#3346). | #3333 (notice text), #1524 (captions) |
+| `guestsEnabled` | `true` | Guests may join the tenant's calls. | #1574 |
+| `visitorsEnabled` | `true` | Accounts of other tenants may join the tenant's calls. | the cross-tenant join gate (#3277) |
+| `auditRetentionDays` | 365 | Days the tenant's audit trail is kept. At least 1, never below the deployment's minimum. | enforced now, see [Audit retention](#audit-retention) (#1520, #1569) |
+| `maxGuestInvitationLifetimeSeconds` | 604800 (7 days) | Longest lifetime of an ad hoc guest invitation. At least 60, never above the deployment's value. | #1574 |
+| `maxConcurrentRecordings` | 1 | Most recordings of the tenant running at once. 0 allows none. | #1565 |
+| `maxConcurrentCaptionedCalls` | none | Most captioned calls of the tenant at once. 0 allows none. | #1524 |
+
+- The built-in default language `en` is a placeholder: its value is set with
+  the captions engine trial (#1524). The built-in value of
+  `maxConcurrentCaptionedCalls` is set by the same trial.
+- The two limits are per tenant across the deployment, beside
+  `maxConcurrentRooms` and `maxParticipantsPerRoom`. The deployment's default
+  for them is for its shared SFU: a tenant with its own (`calls.sfu`) has no
+  limit unless it sets one.
+- A room can never loosen its tenant's setting. Whether a room may tighten it
+  is per feature.
+- Turning a feature off deletes no existing data. A shorter retention applies
+  to existing data at the next retention pass.
+- Host controls, the waiting room, breakouts and scheduled meetings have no
+  switch here. Transcript retention is not a setting until transcripts exist
+  (#1527).
+
+### Deployment defaults and bounds
+
+Set them in the server's environment (in the Helm chart, under
+`config.extraEnv`). An unset variable keeps the built-in value.
+
+| Variable | Built-in | Meaning |
+| --- | --- | --- |
+| `WADDLE_CALLS_DEFAULT_RECORDING_ENABLED` | `true` | `recordingEnabled` for a tenant that sets none. `true` or `false`. |
+| `WADDLE_CALLS_DEFAULT_RECORDING_RETENTION_DAYS` | 90 | `recordingRetentionDays` for a tenant that sets none. At least 1. |
+| `WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS` | none | The most days any tenant keeps a recording. Unset: no maximum. |
+| `WADDLE_CALLS_DEFAULT_CAPTIONS_ENABLED` | `true` | `captionsEnabled` for a tenant that sets none. |
+| `WADDLE_CALLS_DEFAULT_LANGUAGE` | `en` | `defaultLanguage` for a tenant that sets none. |
+| `WADDLE_CALLS_DEFAULT_GUESTS_ENABLED` | `true` | `guestsEnabled` for a tenant that sets none. |
+| `WADDLE_CALLS_DEFAULT_VISITORS_ENABLED` | `true` | `visitorsEnabled` for a tenant that sets none. |
+| `WADDLE_AUDIT_RETENTION_DEFAULT_DAYS` | 365 | `auditRetentionDays` for a tenant that sets none. |
+| `WADDLE_AUDIT_RETENTION_MIN_DAYS` | 30 | The least days any tenant keeps its audit trail. |
+| `WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS` | 604800 | `maxGuestInvitationLifetimeSeconds` for a tenant that sets none, and the most any tenant may set. At least 60. |
+| `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_RECORDINGS` | 1 | `maxConcurrentRecordings` for a tenant on the shared SFU that sets none. 0 or more. |
+| `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_CAPTIONED_CALLS` | none | `maxConcurrentCaptionedCalls` for a tenant on the shared SFU that sets none. 0 or more. |
+
+A value out of range, an audit default below the audit minimum, or a recording
+default above the recording maximum stops the server at startup. Every replica
+must run with the same values.
+
+### What is refused
+
+| Value | Where it is refused |
+| --- | --- |
+| `recordingRetentionDays` or `auditRetentionDays` of 0 | CRD, operator, server |
+| `maxGuestInvitationLifetimeSeconds` below 60 | CRD, operator, server |
+| `defaultLanguage` that is not a language tag | CRD, operator, server |
+| A limit below 0 | CRD, operator (not a calls block), server (unparseable manifest) |
+| `recordingRetentionDays` above the deployment's maximum | server |
+| `auditRetentionDays` below the deployment's minimum | server |
+| `maxGuestInvitationLifetimeSeconds` above the deployment's value | server |
+
+The operator reports a value it refuses as `InvalidCalls` on the
+`WaddleTenant` and never writes it to the manifest. The three bounds a
+deployment sets are known to the server only, so the CRD and the operator
+accept such a value and the server refuses it. A value the server refuses
+turns off that tenant's calls, as above. Raising the audit minimum, or
+lowering the recording maximum or the invitation lifetime, therefore turns off
+the calls of every tenant whose manifest is now outside the bound, at the next
+start: check the manifests first.
+
+### Policy changes in the audit trail
+
+A change to any of the settings above is written to the tenant's audit trail
+as one record per setting, naming the setting and the value in force before
+and after. The value in force is compared, so a tenant that writes out the
+deployment's default changes nothing, and a change of a deployment default
+is a change for every tenant that follows it. The actor is the tenant
+configuration: a manifest names no person.
+
+- The server compares at startup, after every manifest reload and hourly. The
+  tenant's database keeps the settings last compared; the comparison and its
+  records commit together, so several replicas record a change once.
+- The first settings a tenant's database sees are remembered without a
+  record. A tenant whose `calls` block is refused has no settings in force:
+  nothing is recorded until it is valid again, and the change is then named
+  against the last valid settings.
+- While replicas run with different manifests or variables (a reload in
+  progress, a rollout that changes a default), a pass on each side can record
+  the change and its reversal. The trail then shows what each replica had in
+  force.
+- Only tenants with their own database are compared, as for retention.
+- `enabled`, `maxConcurrentRooms`, `maxParticipantsPerRoom`, `tokenTtlSeconds`
+  and `sfu` are not recorded as policy changes.
+
 ## Audit retention
 
 Each tenant's audit trail (call records and moderation records, in the
-tenant's own database) is kept for `calls.auditRetentionDays`. A tenant that
-sets none gets the deployment's default, and no tenant keeps less than the
-deployment's minimum:
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `WADDLE_AUDIT_RETENTION_DEFAULT_DAYS` | 365 | Days kept by a tenant that sets none. |
-| `WADDLE_AUDIT_RETENTION_MIN_DAYS` | 30 | The least any tenant keeps. |
-
-A value that is not a whole number of at least 1, or a default below
-the minimum, stops the server at startup. A manifest value below the minimum
-is accepted and the minimum is kept instead. `auditRetentionDays` of 0
-disables the tenant, as for any other value out of range.
+tenant's own database) is kept for `calls.auditRetentionDays`, a [call
+setting](#call-settings): the tenant's own value, else the deployment's
+default (`WADDLE_AUDIT_RETENTION_DEFAULT_DAYS`). No tenant keeps less than the
+deployment's minimum (`WADDLE_AUDIT_RETENTION_MIN_DAYS`): a manifest value
+below it is refused, which turns off that tenant's calls and leaves its trail
+alone until the value is valid.
 
 An hourly pass deletes the records older than the tenant's retention, a
 bounded number per pass. A shorter retention, from a manifest reload or a
@@ -125,9 +245,6 @@ restart with new variables, applies to the existing records at the next pass.
 A tenant that a reload removed keeps its whole trail until it is purged.
 Only tenants with their own database are swept. Every replica must run with
 the same values.
-
-The `WaddleTenant` CRD does not carry `auditRetentionDays` yet (#3334); until
-it does, a tenant on a cluster keeps the deployment default.
 
 ## Upgrade to durable call bindings (tenant schema v6)
 
@@ -255,7 +372,8 @@ credentials for another tenant's relay.
 
 On a cluster the manifest is rendered by the operator from the `WaddleTenant`.
 `spec.calls` has the same shape as the manifest `calls` block (including
-`sfu`) and is projected into it unchanged; a tenant without `spec.calls` gets no
+`sfu` and every [call setting](#call-settings)) and is projected into it
+unchanged; a tenant without `spec.calls` gets no
 `calls` block, so calls stay on with no limit of its own, on the shared SFU.
 
 ```yaml

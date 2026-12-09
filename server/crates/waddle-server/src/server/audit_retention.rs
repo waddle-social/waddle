@@ -1,9 +1,10 @@
 //! Retain the audit trails in the databases of the tenants that own them.
 //!
 //! Each tenant keeps its trail, call and moderation records alike, for the
-//! days its manifest sets (`calls.auditRetentionDays`), else for the
-//! deployment's default, and never for less than the deployment's minimum
-//! ([`AuditRetention`], `docs/operations/tenant-calls.md`).
+//! days of its call settings
+//! ([`TenantCallSettings::audit_retention_days`](crate::server::tenant_call_settings::TenantCallSettings)):
+//! what its manifest sets (`calls.auditRetentionDays`), else the deployment's
+//! default (`docs/operations/tenant-calls.md`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,71 +15,16 @@ use tracing::{debug, warn};
 use waddle_broker_core::identity::TenantId;
 
 use crate::server::routes::websocket::WebSocketState;
-use crate::server::tenant_calls::whole_number_var;
 
-const DEFAULT_DAYS_ENV: &str = "WADDLE_AUDIT_RETENTION_DEFAULT_DAYS";
-const MINIMUM_DAYS_ENV: &str = "WADDLE_AUDIT_RETENTION_MIN_DAYS";
-const DEFAULT_RETENTION_DAYS: u32 = 365;
-const MINIMUM_RETENTION_DAYS: u32 = 30;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const ROWS_PER_BATCH: u32 = 512;
 const BATCHES_PER_TENANT_PER_TICK: usize = 4;
 const BATCHES_PER_TICK: usize = 64;
 
-/// The deployment's audit retention: what a tenant that sets none gets, and
-/// the least any tenant can have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AuditRetention {
-    default_days: u32,
-    minimum_days: u32,
-}
-
-impl Default for AuditRetention {
-    fn default() -> Self {
-        Self {
-            default_days: DEFAULT_RETENTION_DAYS,
-            minimum_days: MINIMUM_RETENTION_DAYS,
-        }
-    }
-}
-
-impl AuditRetention {
-    /// The deployment's retention from the environment. An unset variable
-    /// keeps its built-in value; a value that is not a whole number of at
-    /// least 1, or a default below the minimum, fails startup.
-    pub(crate) fn from_env() -> anyhow::Result<Self> {
-        Self::from_vars(|name| std::env::var(name))
-    }
-
-    fn from_vars(var: impl Fn(&str) -> Result<String, std::env::VarError>) -> anyhow::Result<Self> {
-        let days = |name, unset| whole_number_var(&var, name, 1).map(|set| set.unwrap_or(unset));
-        let retention = Self {
-            default_days: days(DEFAULT_DAYS_ENV, DEFAULT_RETENTION_DAYS)?,
-            minimum_days: days(MINIMUM_DAYS_ENV, MINIMUM_RETENTION_DAYS)?,
-        };
-        anyhow::ensure!(
-            retention.default_days >= retention.minimum_days,
-            "{DEFAULT_DAYS_ENV} ({}) must not be below {MINIMUM_DAYS_ENV} ({})",
-            retention.default_days,
-            retention.minimum_days,
-        );
-        Ok(retention)
-    }
-
-    /// The days a tenant's trail is kept: `tenant_days` (its manifest's
-    /// setting) or the default, raised to the minimum.
-    fn days_for(self, tenant_days: Option<u32>) -> u32 {
-        tenant_days
-            .unwrap_or(self.default_days)
-            .max(self.minimum_days)
-    }
-
-    /// Records that occurred before this instant are past the tenant's
-    /// retention at `now_ms`.
-    fn cutoff_ms(self, now_ms: i64, tenant_days: Option<u32>) -> i64 {
-        let kept = chrono::Duration::days(i64::from(self.days_for(tenant_days)));
-        now_ms.saturating_sub(kept.num_milliseconds())
-    }
+/// Records that occurred before this instant are past a retention of
+/// `days` at `now_ms`.
+fn cutoff_ms(now_ms: i64, days: u32) -> i64 {
+    now_ms.saturating_sub(chrono::Duration::days(i64::from(days)).num_milliseconds())
 }
 
 fn sweep_interval() -> Interval {
@@ -118,7 +64,6 @@ async fn sweep(
     mut remaining_batches: usize,
 ) {
     let app = &state.deps.app_state;
-    let retention = app.audit_retention();
     // An overall budget bounds even deployments with many tenants. Resume
     // after the last visited tenant, in canonical ID order, next tick so a
     // busy tenant cannot starve the rest. A removed cursor remains an
@@ -162,14 +107,14 @@ async fn sweep(
             }
             // Read before every batch, so a manifest reload applies to the
             // existing records at once. A reload takes a tenant out of the
-            // routing table before its services are evicted; its own days
-            // are then unknown and the default could be shorter, so its
-            // trail is left alone.
-            let Some(tenant_days) = app.tenant_resolver.active_audit_retention_days(&tenant_id)
-            else {
+            // routing table before its services are evicted, and a refused
+            // `calls` block says nothing usable; the tenant's own days are
+            // then unknown and the default could be shorter, so its trail is
+            // left alone.
+            let Some(settings) = app.tenant_resolver.call_settings(&tenant_id) else {
                 break;
             };
-            let cutoff = retention.cutoff_ms(now_ms, tenant_days);
+            let cutoff = cutoff_ms(now_ms, settings.audit_retention_days);
             remaining_batches -= 1;
             let batch = services
                 .audit_trail
@@ -209,8 +154,8 @@ mod tests {
     use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 
     use super::{
-        sweep, sweep_interval, AuditRetention, BATCHES_PER_TENANT_PER_TICK, BATCHES_PER_TICK,
-        DEFAULT_DAYS_ENV, MINIMUM_DAYS_ENV, ROWS_PER_BATCH, SWEEP_INTERVAL,
+        sweep, sweep_interval, BATCHES_PER_TENANT_PER_TICK, BATCHES_PER_TICK, ROWS_PER_BATCH,
+        SWEEP_INTERVAL,
     };
     use crate::audit_trail::{
         AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailStore, CallAuditEvent, SfuId,
@@ -246,57 +191,6 @@ mod tests {
     }
 
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-    fn retention_from(
-        default: Option<&str>,
-        minimum: Option<&str>,
-    ) -> anyhow::Result<AuditRetention> {
-        AuditRetention::from_vars(|name| {
-            match name {
-                DEFAULT_DAYS_ENV => default,
-                MINIMUM_DAYS_ENV => minimum,
-                other => panic!("unexpected variable {other}"),
-            }
-            .map(str::to_owned)
-            .ok_or(std::env::VarError::NotPresent)
-        })
-    }
-
-    #[test]
-    fn a_tenant_keeps_its_own_days_else_the_default_and_never_less_than_the_minimum() {
-        let unset = retention_from(None, None).expect("unset");
-        assert_eq!(unset, AuditRetention::default());
-        assert_eq!(unset.days_for(None), 365);
-        assert_eq!(unset.days_for(Some(90)), 90);
-        assert_eq!(unset.days_for(Some(1000)), 1000);
-        assert_eq!(unset.days_for(Some(7)), 30);
-
-        let set = retention_from(Some("180"), Some("60")).expect("set");
-        assert_eq!(set.days_for(None), 180);
-        assert_eq!(set.days_for(Some(59)), 60);
-        assert_eq!(set.days_for(Some(61)), 61);
-        assert_eq!(set.cutoff_ms(100 * DAY_MS, Some(61)), 39 * DAY_MS);
-    }
-
-    #[test]
-    fn deployment_retention_that_is_not_whole_days_or_defaults_below_the_minimum_is_refused() {
-        for (default, minimum) in [
-            (Some("0"), None),
-            (Some("a year"), None),
-            (Some(""), None),
-            (None, Some("0")),
-            (None, Some("-1")),
-            (Some("29"), None),
-            (Some("90"), Some("91")),
-            (None, Some("366")),
-        ] {
-            assert!(
-                retention_from(default, minimum).is_err(),
-                "{default:?} {minimum:?}"
-            );
-        }
-        assert!(retention_from(Some("90"), Some("90")).is_ok());
-    }
 
     async fn seed(db: &Database, old_rows: usize, cutoff: i64) {
         crate::test_support::commit_in(db, move |tx| {
@@ -443,46 +337,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sweep_uses_the_retention_the_deployment_installed() {
-        let (state, _, databases) = state_with_own_databases(&[
-            ("tenant-plain.test", None),
-            ("tenant-under.test", Some(40)),
-        ])
-        .await;
-        state
-            .deps
-            .app_state
-            .install_audit_retention(AuditRetention {
-                default_days: 60,
-                minimum_days: 50,
-            })
-            .expect("install");
-        let now = 1_000 * DAY_MS;
-        for database in &databases {
-            for days in [50, 60] {
-                seed(database, 1, now - days * DAY_MS).await;
-            }
-        }
-
-        sweep(
-            &state,
-            now,
-            &CancellationToken::new(),
-            &mut None,
-            BATCHES_PER_TICK,
-        )
-        .await;
-
-        assert_eq!(count(&databases[0]).await, 3, "the default keeps 60 days");
-        assert_eq!(count(&databases[1]).await, 1, "the minimum keeps 50 days");
-    }
-
-    #[tokio::test]
-    async fn sweep_keeps_each_tenant_its_own_days_and_no_tenant_less_than_the_minimum() {
+    async fn sweep_keeps_each_tenant_its_own_days_and_leaves_a_refused_tenant_alone() {
         let (state, manifests, databases) = state_with_own_databases(&[
             ("tenant-default.test", None),
             ("tenant-short.test", Some(90)),
-            ("tenant-under.test", Some(1)),
+            ("tenant-month.test", Some(30)),
         ])
         .await;
         let app = &state.deps.app_state;
@@ -498,16 +357,12 @@ mod tests {
         let stop = CancellationToken::new();
         sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
 
-        let [default, short, under] = databases.as_slice() else {
+        let [default, short, month] = databases.as_slice() else {
             panic!("three databases");
         };
         assert_eq!(count(default).await, 5, "the default keeps 365 days");
         assert_eq!(count(short).await, 3, "its manifest keeps 90 days");
-        assert_eq!(
-            count(under).await,
-            1,
-            "a setting under the minimum keeps the minimum's 30 days"
-        );
+        assert_eq!(count(month).await, 1, "its manifest keeps 30 days");
 
         // A reload that shortens a tenant's retention applies to its
         // existing records at the next pass.
@@ -520,6 +375,17 @@ mod tests {
         );
         sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
         assert_eq!(count(default).await, 3);
+
+        // A reload to days under the deployment's minimum is refused: the
+        // tenant's calls are off and its trail is left alone.
+        let mut refused = shortened.clone();
+        refused[1] = manifest_keeping("tenant-short.test", Some(1));
+        let (table, rejected) = app.tenant_resolver.build_table_isolated(&refused);
+        assert_eq!(rejected.len(), 1);
+        app.tenant_resolver.replace_table(table);
+        seed(short, 0, now - 400 * DAY_MS).await;
+        sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
+        assert_eq!(count(short).await, 4);
 
         // A tenant a reload took out of the routing table, whose services
         // are not evicted yet, keeps its whole trail.

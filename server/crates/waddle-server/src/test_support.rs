@@ -265,6 +265,7 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
             fallback,
             &manifests,
             crate::server::tenant_sfu::TenantSfuEnvironment::new(secrets_dir),
+            crate::server::tenant_call_settings::DeploymentCallSettings::default(),
         )
         .expect("fixture manifest"),
     );

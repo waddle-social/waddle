@@ -168,27 +168,9 @@ pub struct AppState {
     broker_custody: OnceLock<Arc<waddle_broker::custody::BrokerCustodyService>>,
     /// Authoritative tenant-local call-to-provider routing in production.
     call_binding_manager: OnceLock<Arc<crate::call_binding_runtime::CallBindingManager>>,
-    /// The deployment's audit retention, set at startup from the
-    /// environment.
-    audit_retention: OnceLock<crate::server::audit_retention::AuditRetention>,
 }
 
 impl AppState {
-    /// The deployment's audit retention; the built-in one until startup has
-    /// read the environment.
-    pub(crate) fn audit_retention(&self) -> crate::server::audit_retention::AuditRetention {
-        self.audit_retention.get().copied().unwrap_or_default()
-    }
-
-    pub(crate) fn install_audit_retention(
-        &self,
-        retention: crate::server::audit_retention::AuditRetention,
-    ) -> anyhow::Result<()> {
-        self.audit_retention
-            .set(retention)
-            .map_err(|_| anyhow::anyhow!("audit retention already installed"))
-    }
-
     pub fn call_binding_manager(
         &self,
     ) -> Option<&Arc<crate::call_binding_runtime::CallBindingManager>> {
@@ -419,7 +401,6 @@ impl AppState {
             tenant_services: std::sync::RwLock::new(std::collections::HashMap::new()),
             broker_custody: OnceLock::new(),
             call_binding_manager: OnceLock::new(),
-            audit_retention: OnceLock::new(),
         }
     }
 

@@ -172,6 +172,7 @@ pub async fn start_with_config(
         default_admins,
     )?
     .with_gif_proxy_origin(server_config.gif_proxy_origin.clone());
+    let deployment_call_settings = super::tenant_call_settings::DeploymentCallSettings::from_env()?;
     let manifest_set = match server_config.tenancy.tenants_dir.as_deref() {
         Some(dir) => {
             let set = super::tenancy_bootstrap::load_tenant_manifest_set(dir).await?;
@@ -201,6 +202,7 @@ pub async fn start_with_config(
                     super::tenant_sfu::TenantSfuEnvironment::new(
                         server_config.tenancy.tenant_secrets_dir.clone(),
                     ),
+                    deployment_call_settings.clone(),
                 );
             if let Some(file) = accepting.default_tenant_file_rejection(&set.rejected_files) {
                 return Err(anyhow::anyhow!(
@@ -214,7 +216,9 @@ pub async fn start_with_config(
                     rejection.error
                 ));
             }
-            for rejection in &rejected {
+            // A tenant that is served without a hostname or its calls is
+            // rejected again, and recorded, when the resolver is built below.
+            for rejection in rejected.iter().filter(|rejection| rejection.disabled) {
                 rejection.record();
             }
             (accepting.snapshot()?.accepted_manifests(), Some(accepting))
@@ -293,6 +297,7 @@ pub async fn start_with_config(
                 super::tenant_sfu::TenantSfuEnvironment::new(
                     server_config.tenancy.tenant_secrets_dir.clone(),
                 ),
+                deployment_call_settings,
             );
         for rejection in &rejected {
             rejection.record();
@@ -327,12 +332,10 @@ pub async fn start_with_config(
         Arc::new(resolver)
     } else {
         // The only tenant's `corsOrigins` are `WADDLE_CORS_ORIGINS`.
-        Arc::new(
-            super::tenant_routing::TenantHostResolver::single_tenant_trusting(
-                fallback_tenant,
-                &server_config.trusted_web_origins,
-            ),
-        )
+        Arc::new(super::tenant_routing::TenantHostResolver::single_tenant_in(
+            fallback_tenant.with_cors_origins(server_config.trusted_web_origins.extra_origins()),
+            deployment_call_settings,
+        ))
     };
     let permission_actor_impl =
         permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));

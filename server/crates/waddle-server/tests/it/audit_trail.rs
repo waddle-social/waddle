@@ -1533,3 +1533,179 @@ async fn explicit_removal_provenance_is_preserved_across_provider_confirmation()
         );
     }
 }
+
+mod call_settings {
+    use waddle_server::audit_trail::{AuditActor, AuditService, AuditTrailStore};
+    use waddle_server::db::Database;
+    use waddle_server::server::tenant_call_settings::{
+        CallSettingChange, DeploymentCallSettings, LanguageTag, TenantCallSettings,
+    };
+
+    fn defaults() -> TenantCallSettings {
+        DeploymentCallSettings::default().defaults().clone()
+    }
+
+    #[tokio::test]
+    async fn the_first_settings_are_remembered_and_each_later_change_is_recorded_once() {
+        let db = Database::in_memory("audit-call-settings")
+            .await
+            .expect("db");
+        let store = AuditTrailStore::new(db.clone());
+        let before = defaults();
+
+        assert_eq!(
+            store
+                .record_call_settings(&before, 10)
+                .await
+                .expect("first"),
+            []
+        );
+        assert_eq!(
+            store.record_call_settings(&before, 20).await.expect("same"),
+            []
+        );
+        assert_eq!(store.read_call_setting_changes(10).await.expect("read"), []);
+
+        let after = TenantCallSettings {
+            recording_enabled: false,
+            default_language: LanguageTag::parse("nb-NO").expect("tag"),
+            max_concurrent_captioned_calls: Some(4),
+            ..before.clone()
+        };
+        let expected = [
+            CallSettingChange::RecordingEnabled {
+                old: true,
+                new: false,
+            },
+            CallSettingChange::DefaultLanguage {
+                old: LanguageTag::parse("en").expect("tag"),
+                new: LanguageTag::parse("nb-NO").expect("tag"),
+            },
+            CallSettingChange::MaxConcurrentCaptionedCalls {
+                old: None,
+                new: Some(4),
+            },
+        ];
+        assert_eq!(
+            store
+                .record_call_settings(&after, 30)
+                .await
+                .expect("change"),
+            expected
+        );
+        // Another replica that sees the same change records nothing.
+        let replica = AuditTrailStore::new(db.clone());
+        assert_eq!(
+            replica
+                .record_call_settings(&after, 31)
+                .await
+                .expect("again"),
+            []
+        );
+
+        let mut recorded = store.read_call_setting_changes(10).await.expect("read");
+        assert_eq!(recorded.len(), 3);
+        recorded.sort_by_key(|record| {
+            expected
+                .iter()
+                .position(|change| *change == record.change)
+                .expect("an expected change")
+        });
+        for (record, change) in recorded.iter().zip(&expected) {
+            assert_eq!(record.change, *change);
+            assert_eq!(record.occurred_at_ms, 30);
+            assert_eq!(
+                record.actor,
+                AuditActor::Service(AuditService::TenantConfiguration)
+            );
+        }
+
+        // Changing back is a change of its own.
+        assert_eq!(
+            store
+                .record_call_settings(&before, 40)
+                .await
+                .expect("back")
+                .len(),
+            3
+        );
+        assert_eq!(
+            store
+                .read_call_setting_changes(10)
+                .await
+                .expect("read")
+                .len(),
+            6
+        );
+        // Policy changes are not call lifecycle records.
+        assert!(store
+            .read_call_lifecycle(10)
+            .await
+            .expect("lifecycle")
+            .is_empty());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn settings_recorded_in_an_unreadable_shape_are_replaced_without_a_record() {
+        let db = Database::in_memory("audit-call-settings-shape")
+            .await
+            .expect("db");
+        waddle_server::test_support::commit_in(&db, |tx| {
+            tx.execute(
+                "INSERT INTO call_settings_recorded (singleton, settings_json, recorded_at_ms) \
+                 VALUES (1, '{\"recording_enabled\":true}', 1)",
+                (),
+            )
+            .expect("old shape");
+        })
+        .await;
+        let store = AuditTrailStore::new(db);
+        let settings = TenantCallSettings {
+            captions_enabled: false,
+            ..defaults()
+        };
+
+        assert_eq!(
+            store
+                .record_call_settings(&settings, 10)
+                .await
+                .expect("replace"),
+            []
+        );
+        let changed = TenantCallSettings {
+            captions_enabled: true,
+            ..settings
+        };
+        assert_eq!(
+            store
+                .record_call_settings(&changed, 20)
+                .await
+                .expect("change"),
+            [CallSettingChange::CaptionsEnabled {
+                old: false,
+                new: true
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn each_tenant_database_records_its_own_changes() {
+        let a = AuditTrailStore::new(Database::in_memory("audit-settings-a").await.expect("a"));
+        let b = AuditTrailStore::new(Database::in_memory("audit-settings-b").await.expect("b"));
+        let changed = TenantCallSettings {
+            guests_enabled: false,
+            ..defaults()
+        };
+        for store in [&a, &b] {
+            store
+                .record_call_settings(&defaults(), 1)
+                .await
+                .expect("first");
+        }
+        a.record_call_settings(&changed, 2).await.expect("change");
+
+        assert_eq!(a.read_call_setting_changes(10).await.expect("a").len(), 1);
+        assert!(b.read_call_setting_changes(10).await.expect("b").is_empty());
+    }
+}

@@ -107,6 +107,7 @@ fn resolver(
         default_tenant(),
         manifests,
         TenantSfuEnvironment::new(Some(dir.to_path_buf())),
+        waddle_server::server::tenant_call_settings::DeploymentCallSettings::default(),
     );
     (Arc::new(resolver), rejected)
 }
@@ -521,6 +522,7 @@ fn debug_output_and_errors_never_print_secrets() {
             write_secret(&weak_dir, "a.example", "turn-secret", "turn");
             weak_dir
         })),
+        waddle_server::server::tenant_call_settings::DeploymentCallSettings::default(),
     )
     .1;
     let message = format!("{:?} {}", weak[0].error, weak[0].error);
