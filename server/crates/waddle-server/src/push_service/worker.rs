@@ -1913,7 +1913,6 @@ mod tests {
             AliasGcBudget {
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                 lock_timeout: std::time::Duration::from_millis(100),
-                statement_timeout: std::time::Duration::from_secs(2),
                 scan_timeout: std::time::Duration::from_secs(2),
                 progress: Default::default(),
             },

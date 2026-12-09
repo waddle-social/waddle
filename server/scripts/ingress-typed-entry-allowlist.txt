@@ -9,12 +9,6 @@
 # scripts/check-ingress-typed-entry.py defines the four kinds and requires
 # each listed file to hold exactly that many occurrences.
 
-# --- Schema initialization --------------------------------------------------
-# Room-observation schema: `initialize_room_observations` opens one
-# immediate transaction for its startup DDL. None of these relations is
-# epoch-guarded.
-crates/waddle-server/src/ingress_uow/room_observation/schema.rs begin 1
-
 # --- Readers ----------------------------------------------------------------
 # Plain pooled reads that take no epoch lock and write nothing.
 
@@ -84,6 +78,3 @@ crates/waddle-server/src/ingress_uow/effect_descendants.rs bare-transaction 4
 
 # `load_effects`: a private SELECT on an already-open transaction.
 crates/waddle-server/src/ingress_uow/repositories.rs bare-transaction 1
-
-# Room observation schema initialization. These relations are not epoch-guarded.
-crates/waddle-server/src/ingress_uow/room_observation/schema.rs bare-transaction 1

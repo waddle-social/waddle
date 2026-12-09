@@ -44,12 +44,7 @@ const RETENTION_GC_BUDGET: Duration = Duration::from_secs(2);
 /// pass; committed deletions still reach the caller through the shared
 /// progress counter.
 const RETENTION_GC_HARD_DEADLINE: Duration = Duration::from_secs(6);
-/// Strictly below the statement bound: PostgreSQL's statement timer covers
-/// the lock wait, so an equal or larger lock bound would surface every lock
-/// wait as a statement timeout.
 const RETENTION_GC_LOCK_TIMEOUT: Duration = Duration::from_millis(100);
-/// Every candidate-transaction statement touches one row by primary key.
-const RETENTION_GC_STATEMENT_TIMEOUT: Duration = Duration::from_millis(250);
 const RETENTION_GC_SCAN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Pause between a `partial` run and its self-scheduled continuation, so a
 /// backlog drains without an external trigger while leaving the dedicated
@@ -62,7 +57,6 @@ pub(crate) struct RetentionGcBudget {
     pub(crate) cooperative: Duration,
     pub(crate) hard_deadline: Duration,
     pub(crate) lock_timeout: Duration,
-    pub(crate) statement_timeout: Duration,
     pub(crate) scan_timeout: Duration,
 }
 
@@ -71,7 +65,6 @@ impl RetentionGcBudget {
         cooperative: RETENTION_GC_BUDGET,
         hard_deadline: RETENTION_GC_HARD_DEADLINE,
         lock_timeout: RETENTION_GC_LOCK_TIMEOUT,
-        statement_timeout: RETENTION_GC_STATEMENT_TIMEOUT,
         scan_timeout: RETENTION_GC_SCAN_TIMEOUT,
     };
 }
@@ -260,7 +253,6 @@ pub(crate) async fn run_retention_gc_with_budget(
             AliasGcBudget {
                 deadline: tokio::time::Instant::now() + budget.cooperative,
                 lock_timeout: budget.lock_timeout,
-                statement_timeout: budget.statement_timeout,
                 scan_timeout: budget.scan_timeout,
                 progress: progress.clone(),
             },

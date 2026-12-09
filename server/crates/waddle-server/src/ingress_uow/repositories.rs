@@ -2,6 +2,8 @@ pub use super::extension_grants::ExtensionGrantRepository;
 use crate::db::{Row, Transaction, WriteTransaction};
 use crate::inbox::InboxTxError;
 use crate::ingress::EffectReceiptKey;
+#[cfg(any(test, feature = "test-support"))]
+use crate::ingress_substrate::EnteredTransaction;
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};

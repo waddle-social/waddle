@@ -17,7 +17,7 @@ pub struct AttestedLineage {
 
 /// Create and validate the lineage bootstrap table without writing its row.
 pub async fn ensure_table(db: &Database) -> Result<(), DatabaseError> {
-    db.write(|tx| ensure_table_in_write(tx)).await
+    db.write(ensure_table_in_write).await
 }
 
 /// Enroll this durable database boundary, or attest the existing enrollment without modifying it.

@@ -126,8 +126,6 @@ pub struct AliasGcOutcome {
 pub struct AliasGcBudget {
     pub deadline: Instant,
     pub lock_timeout: StdDuration,
-    /// Bound on each single-row statement of a candidate transaction.
-    pub statement_timeout: StdDuration,
     /// Bound on the candidate scan, which walks retained history.
     pub scan_timeout: StdDuration,
     /// Committed deletions, observable by the caller even when the run is

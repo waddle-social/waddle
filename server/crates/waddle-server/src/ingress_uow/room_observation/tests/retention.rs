@@ -942,7 +942,6 @@ async fn pending_publication_holds_canonical_gc_until_its_own_tail(fixture: Ingr
     let budget = || crate::ingress_substrate::AliasGcBudget {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         lock_timeout: std::time::Duration::from_secs(1),
-        statement_timeout: std::time::Duration::from_secs(2),
         scan_timeout: std::time::Duration::from_secs(2),
         progress: crate::ingress_substrate::AliasGcProgress::default(),
     };

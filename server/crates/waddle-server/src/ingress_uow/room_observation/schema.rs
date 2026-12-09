@@ -6,7 +6,7 @@ use super::ObservationError;
 /// ingress envelope rows: cleanup of an archive source cannot erase pending
 /// observation work or a result awaiting durable room publication.
 pub async fn initialize_room_observations(db: &Database) -> Result<(), ObservationError> {
-    db.write(|tx| apply_room_observation_schema(tx)).await
+    db.write(apply_room_observation_schema).await
 }
 
 fn apply_room_observation_schema(
