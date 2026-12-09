@@ -65,9 +65,7 @@ fn roles(args: &Args) -> Vec<Role> {
 }
 
 async fn execute(args: &Args) -> Result<(), String> {
-    let base = args.dir.clone().unwrap_or_else(std::env::temp_dir);
-    let root = base.join(format!("waddle-writer-latency-{}", std::process::id()));
-    fs::create_dir_all(&root).map_err(|e| format!("creating {}: {e}", root.display()))?;
+    let root = create_root(args)?;
 
     let fsync_before = (!args.no_fsync_probe).then(|| {
         let mut probe = sysinfo::fsync_probe(&root, 1000);
@@ -153,12 +151,7 @@ async fn execute(args: &Args) -> Result<(), String> {
     });
     let line = record.to_string();
     if let Some(path) = &args.jsonl {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|e| format!("opening {}: {e}", path.display()))?;
-        writeln!(file, "{line}").map_err(|e| format!("writing {}: {e}", path.display()))?;
+        append_line(path, &line)?;
     }
     if groups.iter().any(|g| g.errors > 0) {
         for g in &groups {
@@ -172,9 +165,32 @@ async fn execute(args: &Args) -> Result<(), String> {
         let _ = db.close().await;
     }
     if !args.keep_files {
-        let _ = fs::remove_dir_all(&root);
+        remove_root(&root);
     }
     Ok(())
+}
+
+// Setup and result files are touched before the load starts and after it
+// ends, so plain blocking file calls in these helpers disturb no measurement.
+
+fn create_root(args: &Args) -> Result<std::path::PathBuf, String> {
+    let base = args.dir.clone().unwrap_or_else(std::env::temp_dir);
+    let root = base.join(format!("waddle-writer-latency-{}", std::process::id()));
+    fs::create_dir_all(&root).map_err(|e| format!("creating {}: {e}", root.display()))?;
+    Ok(root)
+}
+
+fn append_line(path: &std::path::Path, line: &str) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("opening {}: {e}", path.display()))?;
+    writeln!(file, "{line}").map_err(|e| format!("writing {}: {e}", path.display()))
+}
+
+fn remove_root(root: &std::path::Path) {
+    let _ = fs::remove_dir_all(root);
 }
 
 fn config_json(args: &Args) -> Value {
