@@ -132,6 +132,10 @@ impl IngressUnitOfWork {
     /// The epoch lock is deliberately the first locking statement. It remains
     /// held until commit or drop, making the installed GUC proof describe the
     /// exact live epoch observed by this transaction.
+    ///
+    /// Test and `test-support` builds only: production code writes through
+    /// `write_command*`, so it never holds the writer across an await.
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub fn begin(
         &self,
@@ -147,6 +151,7 @@ impl IngressUnitOfWork {
     /// Transaction acquisition, including pool checkout on both backends and
     /// SQLite's `BEGIN IMMEDIATE`, uses the lock bound. PostgreSQL's local
     /// timeouts apply only after checkout; acquisition expiry is also typed.
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub fn begin_with_timeouts(
         &self,

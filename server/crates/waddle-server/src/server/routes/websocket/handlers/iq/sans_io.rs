@@ -444,13 +444,36 @@ async fn publish_prepared_binding(
     }
     // Hold the owning tenant's write fence through synchronous publication
     // and commit before any returned token-bearing event is interpreted.
+    // The continuation runs on the tenant's writer thread, so it owns its
+    // inputs: the context is rebuilt from copies of the borrowed fields.
+    let (domain, full_jid, calls) = (ctx.domain.to_owned(), ctx.full_jid.clone(), *ctx.calls);
+    let (occupant_session, participant_registration, media_capabilities, tenant) = (
+        ctx.occupant_session,
+        ctx.participant_registration,
+        ctx.media_capabilities,
+        ctx.tenant,
+    );
+    let binding_id = binding.id;
     let published = manager
         .publish_for_participants(
             &call_id,
-            binding.id,
+            binding_id,
             &admission_identities,
             &subjects,
-            |sfu| permit.start_if_current(|| prepared.resume(&ctx, binding.id, sfu)),
+            move |sfu| {
+                permit.start_if_current(move || {
+                    let ctx = ProtocolStanzaContext {
+                        domain: &domain,
+                        full_jid: &full_jid,
+                        occupant_session,
+                        participant_registration,
+                        media_capabilities,
+                        calls: &calls,
+                        tenant,
+                    };
+                    prepared.resume(&ctx, binding_id, sfu)
+                })
+            },
         )
         .await;
     match published {
