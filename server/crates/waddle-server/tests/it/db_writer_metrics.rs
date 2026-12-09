@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::writer_queue::queued;
 use waddle_server::config::LineageConfig;
 use waddle_server::db::{lineage, Database, DatabaseConfig};
 use waddle_server::ingress_uow::{
@@ -512,17 +513,19 @@ async fn queued_commands_report_one_batch_and_one_commit() {
     let mut handles = Vec::new();
     for id in 1..=3_i64 {
         let uow = uow.clone();
-        handles.push(tokio::spawn(async move {
-            uow.write_command(COMMAND_WAIT * 5, move |write| {
-                write.test_transaction_mut().execute(
-                    "INSERT INTO command_rows (id, note) VALUES (?, 'q')",
-                    waddle_server::db_params![id],
-                )?;
-                Ok(Settle::Commit(()))
+        handles.push(
+            queued(async move {
+                uow.write_command(COMMAND_WAIT * 5, move |write| {
+                    write.test_transaction_mut().execute(
+                        "INSERT INTO command_rows (id, note) VALUES (?, 'q')",
+                        waddle_server::db_params![id],
+                    )?;
+                    Ok(Settle::Commit(()))
+                })
+                .await
             })
-            .await
-        }));
-        tokio::time::sleep(Duration::from_millis(30)).await;
+            .await,
+        );
     }
     gate.rollback().await.expect("release");
     for handle in handles {
