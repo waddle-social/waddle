@@ -47,10 +47,6 @@ crates/waddle-server/src/ingress_substrate/substrate.rs epoch-lock 5
 # reinstall the proof (`install_epoch_proof`) before each canonical lock.
 crates/waddle-server/src/ingress_uow/effect_descendants.rs epoch-lock 4
 
-# `expired_candidates`: the alias GC's bounded candidate scan. It takes no
-# epoch lock and writes nothing.
-crates/waddle-server/src/ingress_substrate/substrate.rs begin 1
-
 # --- The epoch lock primitives ---------------------------------------------
 # The epoch primitives themselves: `acquire_epoch_lock_first` reads the row
 # through `read_live_epoch_for_share`, and
