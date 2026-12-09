@@ -3283,6 +3283,40 @@ async fn reconcile_streak_resets_on_reregistration() {
 }
 
 #[tokio::test]
+async fn dedicated_listing_returns_only_owned_room_names_and_counts_others() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let owned = CallId::try_new("meeting@conference.example.org").expect("call");
+    let other = CallId::try_new("meeting@conference.example.net").expect("call");
+    admin.set_rooms(vec![
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Waddle(owned.clone()),
+            sid: None,
+            num_participants: None,
+        },
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Waddle(other),
+            sid: None,
+            num_participants: None,
+        },
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Foreign("non Waddle room".to_owned()),
+            sid: None,
+            num_participants: None,
+        },
+    ]);
+    let (rooms, dropped) = sfu.list_owned_rooms().await.expect("listing");
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0].name.as_waddle(), Some(&owned));
+    assert_eq!(dropped, 2);
+}
+
+#[tokio::test]
 async fn dedicated_reconcile_adopts_rooms_owned_by_its_configured_muc_service() {
     let admin = Arc::new(RecordingAdmin::default());
     let scope = crate::CallTenantScope::new(

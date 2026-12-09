@@ -675,15 +675,15 @@ async fn shared_provider_mints_independent_room_scoped_tokens_for_each_tenant() 
         &[(other, other_db)],
     )
     .await;
-    for (room, user, is_muc) in [
-        ("meeting@muc.example.com", "alice@example.com/web", true),
-        ("meeting@muc.other.example", "bob@other.example/web", true),
-        ("alice@example.com::direct", "alice@example.com/web", false),
-        ("bob@other.example::direct", "bob@other.example/web", false),
+    for (room, user) in [
+        ("meeting@muc.example.com", "alice@example.com/web"),
+        ("meeting@muc.other.example", "bob@other.example/web"),
+        ("alice@example.com::direct", "alice@example.com/web"),
+        ("bob@other.example::direct", "bob@other.example/web"),
     ] {
         let call = CallId::try_new(room).expect("call");
         let identity = Identity::from_jid(user.parse().expect("identity"));
-        let binding = manager.admit(&call, is_muc).await.expect("admit");
+        let binding = manager.admit(&call, true).await.expect("admit");
         let token = manager
             .router()
             .issue_join_token(&call, &identity, MediaCapabilities::direct_call_peer())

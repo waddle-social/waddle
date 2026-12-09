@@ -1270,6 +1270,9 @@ impl TenantHostResolver {
             None => None,
         };
 
+        let identity_only = declared_rooms
+            .as_ref()
+            .is_some_and(|rooms| rooms.is_empty());
         let quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
         let calls = calls_policy_from_spec(spec.calls.as_ref()).map_err(|source| {
             TenantRoutingError::InvalidCalls {
@@ -1283,10 +1286,7 @@ impl TenantHostResolver {
                 spec,
                 waddle_sfu::CallTenantScope::new(
                     xmpp_domain.clone(),
-                    (!declared_rooms
-                        .as_ref()
-                        .is_some_and(|rooms| rooms.is_empty()))
-                    .then(|| muc_domain.clone()),
+                    (!identity_only).then(|| muc_domain.clone()),
                 ),
             )
             .map_err(|source| TenantRoutingError::InvalidCalls {
@@ -1324,9 +1324,7 @@ impl TenantHostResolver {
                     display_name: display_name.clone(),
                     quotas,
                     calls,
-                    identity_only: declared_rooms
-                        .as_ref()
-                        .is_some_and(|rooms| rooms.is_empty()),
+                    identity_only,
                 },
             ));
         }
