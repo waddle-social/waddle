@@ -20,7 +20,7 @@ const emit = defineEmits<{
   change: [affiliation: Affiliation];
 }>();
 
-const jidClass = css({ font: "12px {fonts.mono}", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const jidClass = css({ font: "400 {fontSizes.xs}/{lineHeights.xs} {fonts.mono}", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 
 </script>
 

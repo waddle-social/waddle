@@ -38,7 +38,7 @@ const pickerButtonEl = ref<HTMLButtonElement | null>(null);
 // reveals it on row hover/focus or pins it open.
 const bar = cx("wd-msg__actions", css({
   position: "absolute",
-  top: "-16px",
+  top: "-4",
   right: "4",
   zIndex: "sticky",
   display: "flex",
@@ -63,8 +63,8 @@ const emojiBtn = cx(btn, css({ fontSize: "md", lineHeight: 1 }));
 const dangerBtn = cx(btn, css({ _hover: { color: "danger.text", bg: "danger.subtle" } }));
 const keycap = css({
   position: "absolute",
-  top: "-6px",
-  right: "-4px",
+  top: "-1.5",
+  right: "-1",
   display: "grid",
   placeItems: "center",
   width: "16px",
@@ -73,13 +73,11 @@ const keycap = css({
   border: "1px solid {colors.action.text}",
   bg: "surface",
   color: "action.text",
-  fontSize: "10px",
-  fontWeight: 700,
-  lineHeight: 1,
+  textStyle: "badge",
   fontVariantNumeric: "tabular-nums",
 });
 const pickerWrap = css({ position: "relative", display: "flex" });
-const divider = css({ width: "1px", height: "20px", mx: "0.5", bg: "border" });
+const divider = css({ width: "1px", height: "{spacing.5}", mx: "1", bg: "border.soft" });
 </script>
 
 <template>

@@ -3,16 +3,17 @@
 //! registration-time endpoint validation (SSRF gate).
 
 use crate::db::Row;
-use crate::db::Transaction;
+use crate::db::WriteTransaction;
 use jid::BareJid;
+use std::sync::Arc;
 use waddle_xmpp::XmppError;
 
 use super::commands::PushDeviceEnvironment;
 use super::dispatch;
-use super::nodes::{ensure_node_tx, get_node_tx, MAX_NODE_ID_LEN};
-use super::publish_jobs::wake_queued_publish_jobs_for_node_tx;
+use super::nodes::{ensure_node_in_write, get_node_in_write, MAX_NODE_ID_LEN};
+use super::publish_jobs::wake_queued_publish_jobs_for_node_in_write;
 use super::secrets::PushSecretCipher;
-use super::store::{lock_node_tx, DatabasePushServiceStore};
+use super::store::{database_error, lock_node_in_write, write_committed, DatabasePushServiceStore};
 use super::types::{
     PushDevicePlatform, PushDeviceRegistration, PushNodeStatus, PushServiceDevice,
     DEVICE_STATUS_ACTIVE, DEVICE_STATUS_DISABLED,
@@ -154,8 +155,8 @@ pub(super) fn validate_len(field: &str, value: &str, max: usize) -> Result<(), X
     Ok(())
 }
 
-async fn active_device_exists_on_node_tx(
-    tx: &mut Transaction<'_>,
+fn active_device_exists_on_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
     device_id: &str,
 ) -> Result<bool, XmppError> {
@@ -164,17 +165,12 @@ async fn active_device_exists_on_node_tx(
             "SELECT 1 FROM push_devices WHERE node = ? AND device_id = ? AND status = ? LIMIT 1",
             crate::db_params![node, device_id, DEVICE_STATUS_ACTIVE],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    Ok(rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-        .is_some())
+    Ok(rows.next_row().is_some())
 }
 
-pub(super) async fn count_active_devices_for_node_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn count_active_devices_for_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
 ) -> Result<i64, XmppError> {
     let mut rows = tx
@@ -182,19 +178,16 @@ pub(super) async fn count_active_devices_for_node_tx(
             "SELECT COUNT(*) FROM push_devices WHERE node = ? AND status = ?",
             crate::db_params![node, DEVICE_STATUS_ACTIVE],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let row = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
+        .next_row()
         .ok_or_else(|| XmppError::internal("Push device count query returned no row"))?;
     row.get(0)
         .map_err(|error| XmppError::internal(error.to_string()))
 }
 
-async fn prune_disabled_devices_for_node_tx(
-    tx: &mut Transaction<'_>,
+fn prune_disabled_devices_for_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
     retain: i64,
 ) -> Result<(), XmppError> {
@@ -208,15 +201,10 @@ async fn prune_disabled_devices_for_node_tx(
             "#,
             crate::db_params![node, DEVICE_STATUS_DISABLED],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let mut seen = 0_i64;
     let mut stale_devices = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         seen += 1;
         if seen > retain {
             stale_devices.push(
@@ -230,14 +218,13 @@ async fn prune_disabled_devices_for_node_tx(
             "DELETE FROM push_devices WHERE node = ? AND device_id = ? AND status = ?",
             crate::db_params![node, device_id, DEVICE_STATUS_DISABLED],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     }
     Ok(())
 }
 
-pub(super) async fn active_devices_with_subscription_for_node_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn active_devices_with_subscription_for_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
 ) -> Result<Vec<dispatch::SealedActiveDevice>, XmppError> {
     let mut rows = tx
@@ -251,14 +238,9 @@ pub(super) async fn active_devices_with_subscription_for_node_tx(
             "#,
             crate::db_params![node, DEVICE_STATUS_ACTIVE],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let mut devices = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         let device_id: String = row
             .get(0)
             .map_err(|error| XmppError::internal(error.to_string()))?;
@@ -304,8 +286,8 @@ pub(super) async fn active_devices_with_subscription_for_node_tx(
 /// sealed provider secrets are scrubbed exactly as an owner disable
 /// does: a disabled row is never sent to again, and re-registering
 /// writes fresh ones.
-pub(super) async fn mark_device_disabled_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn mark_device_disabled_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
     device_id: &str,
     reason: &str,
@@ -333,13 +315,12 @@ pub(super) async fn mark_device_disabled_tx(
             DEVICE_STATUS_ACTIVE,
         ],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
 
-async fn get_device_for_owner_on_node_tx(
-    tx: &mut Transaction<'_>,
+fn get_device_for_owner_on_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     node: &str,
     device_id: &str,
@@ -357,13 +338,8 @@ async fn get_device_for_owner_on_node_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string(), node, device_id],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     Ok(Some(decode_device(&row, secrets)?))
@@ -413,7 +389,7 @@ fn decode_device(row: &Row, secrets: &PushSecretCipher) -> Result<PushServiceDev
     })
 }
 
-/// Whether [`upsert_device_tx`] wakes queued publish jobs for the node
+/// Whether [`upsert_device_in_write`] wakes queued publish jobs for the node
 /// inside the same transaction. The combined register path defers the
 /// wake until AFTER the post-commit XEP-0060 backing-node provisioning
 /// succeeds — waking earlier lets a worker claim a job whose phase-1
@@ -425,8 +401,8 @@ pub(super) enum WakeQueuedJobs {
     Deferred,
 }
 
-pub(super) async fn upsert_device_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn upsert_device_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     registration: PushDeviceRegistration,
     secrets: &PushSecretCipher,
@@ -442,14 +418,13 @@ pub(super) async fn upsert_device_tx(
         )));
     }
     validate_device_registration(&registration)?;
-    if get_node_tx(tx, &registration.node).await?.is_none() {
+    if get_node_in_write(tx, &registration.node)?.is_none() {
         return Err(XmppError::item_not_found(Some(
             "Push node not found".to_string(),
         )));
     }
-    lock_node_tx(tx, &registration.node, now_ms).await?;
-    let push_node = get_node_tx(tx, &registration.node)
-        .await?
+    lock_node_in_write(tx, &registration.node, now_ms)?;
+    let push_node = get_node_in_write(tx, &registration.node)?
         .ok_or_else(|| XmppError::internal("Push Service node was not persisted"))?;
     if push_node.owner_bare_jid != *owner_bare_jid {
         return Err(XmppError::forbidden(Some(
@@ -461,14 +436,13 @@ pub(super) async fn upsert_device_tx(
             "Push node not active".to_string(),
         )));
     }
-    prune_disabled_devices_for_node_tx(
+    prune_disabled_devices_for_node_in_write(
         tx,
         &registration.node,
         MAX_RETAINED_DISABLED_DEVICES_PER_NODE,
-    )
-    .await?;
-    if !active_device_exists_on_node_tx(tx, &registration.node, &registration.device_id).await?
-        && count_active_devices_for_node_tx(tx, &registration.node).await?
+    )?;
+    if !active_device_exists_on_node_in_write(tx, &registration.node, &registration.device_id)?
+        && count_active_devices_for_node_in_write(tx, &registration.node)?
             >= MAX_PUSH_DEVICES_PER_NODE
     {
         return Err(XmppError::bad_request(Some(format!(
@@ -525,14 +499,18 @@ pub(super) async fn upsert_device_tx(
             now_ms,
         ],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     if wake == WakeQueuedJobs::InTx {
-        wake_queued_publish_jobs_for_node_tx(tx, &registration.node, now_ms).await?;
+        wake_queued_publish_jobs_for_node_in_write(tx, &registration.node, now_ms)?;
     }
-    get_device_for_owner_on_node_tx(tx, owner_bare_jid, &registration.node, &device_id, secrets)
-        .await?
-        .ok_or_else(|| XmppError::internal("Push Service device was not persisted"))
+    get_device_for_owner_on_node_in_write(
+        tx,
+        owner_bare_jid,
+        &registration.node,
+        &device_id,
+        secrets,
+    )?
+    .ok_or_else(|| XmppError::internal("Push Service device was not persisted"))
 }
 
 impl DatabasePushServiceStore {
@@ -542,57 +520,50 @@ impl DatabasePushServiceStore {
         registration: PushDeviceRegistration,
     ) -> Result<PushServiceDevice, XmppError> {
         let now_ms = crate::time::now_ms();
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        let device = upsert_device_tx(
-            &mut tx,
-            owner_bare_jid,
-            registration,
-            &self.secrets,
-            now_ms,
-            WakeQueuedJobs::InTx,
-        )
-        .await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        Ok(device)
+        let (owner, secrets) = (owner_bare_jid.clone(), Arc::clone(&self.secrets));
+        write_committed(&self.db, move |tx| {
+            upsert_device_in_write(
+                tx,
+                &owner,
+                registration,
+                &secrets,
+                now_ms,
+                WakeQueuedJobs::InTx,
+            )
+        })
+        .await
     }
 
     pub async fn register_device_for_owner(
         &self,
         owner_bare_jid: &BareJid,
         app_id: &str,
-        registration_for_node: impl FnOnce(&str) -> PushDeviceRegistration,
+        registration_for_node: impl FnOnce(&str) -> PushDeviceRegistration + Send + 'static,
     ) -> Result<(super::types::PushServiceNode, PushServiceDevice), XmppError> {
         let service = self.owner_service(owner_bare_jid)?;
         let now_ms = crate::time::now_ms();
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        let node =
-            ensure_node_tx(&mut tx, owner_bare_jid, app_id, now_ms, service.as_ref()).await?;
-        let registration = registration_for_node(node.node());
-        let device = upsert_device_tx(
-            &mut tx,
-            owner_bare_jid,
-            registration,
-            &self.secrets,
-            now_ms,
-            // The wake happens after the XEP-0060 provisioning below —
-            // a job woken here could be claimed before the backing
-            // node exists and would burn a retry cycle.
-            WakeQueuedJobs::Deferred,
-        )
+        let (owner, app_id, secrets) = (
+            owner_bare_jid.clone(),
+            app_id.to_owned(),
+            Arc::clone(&self.secrets),
+        );
+        let (node, device) = write_committed(&self.db, move |tx| {
+            let node = ensure_node_in_write(tx, &owner, &app_id, now_ms, service.as_ref())?;
+            let registration = registration_for_node(node.node());
+            let device = upsert_device_in_write(
+                tx,
+                &owner,
+                registration,
+                &secrets,
+                now_ms,
+                // The wake happens after the XEP-0060 provisioning below —
+                // a job woken here could be claimed before the backing
+                // node exists and would burn a retry cycle.
+                WakeQueuedJobs::Deferred,
+            )?;
+            Ok((node, device))
+        })
         .await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
         if let Err(error) = self
             .ensure_xep0060_push_node_for_owner(owner_bare_jid, node.node())
             .await
@@ -630,16 +601,11 @@ impl DatabasePushServiceStore {
         }
         // Backing node is provisioned — NOW queued publish jobs for
         // this node can run without failing phase-1 validation.
-        let mut wake_tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        wake_queued_publish_jobs_for_node_tx(&mut wake_tx, node.node(), now_ms).await?;
-        wake_tx
-            .commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
+        let wake_node = node.node().to_owned();
+        write_committed(&self.db, move |tx| {
+            wake_queued_publish_jobs_for_node_in_write(tx, &wake_node, now_ms)
+        })
+        .await?;
         Ok((node, device))
     }
 
@@ -667,27 +633,27 @@ impl DatabasePushServiceStore {
         validate_len("Push Service node", node, MAX_NODE_ID_LEN)?;
         validate_len("Push Service device-id", device_id, MAX_DEVICE_ID_LEN)?;
         let now_ms = crate::time::now_ms();
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        if get_node_tx(&mut tx, node).await?.is_none() {
-            return Err(XmppError::item_not_found(Some(
-                "Push node not found".to_string(),
-            )));
-        }
-        lock_node_tx(&mut tx, node, now_ms).await?;
-        let push_node = get_node_tx(&mut tx, node)
-            .await?
-            .ok_or_else(|| XmppError::internal("Push Service node was not persisted"))?;
-        if push_node.owner_bare_jid != *owner_bare_jid {
-            return Err(XmppError::forbidden(Some(
-                "Push node belongs to another user".to_string(),
-            )));
-        }
-        let affected = tx
-            .execute(
+        let (owner, node, device_id, error) = (
+            owner_bare_jid.clone(),
+            node.to_owned(),
+            device_id.to_owned(),
+            error.map(str::to_owned),
+        );
+        let affected = write_committed(&self.db, move |tx| {
+            if get_node_in_write(tx, &node)?.is_none() {
+                return Err(XmppError::item_not_found(Some(
+                    "Push node not found".to_string(),
+                )));
+            }
+            lock_node_in_write(tx, &node, now_ms)?;
+            let push_node = get_node_in_write(tx, &node)?
+                .ok_or_else(|| XmppError::internal("Push Service node was not persisted"))?;
+            if push_node.owner_bare_jid != owner {
+                return Err(XmppError::forbidden(Some(
+                    "Push node belongs to another user".to_string(),
+                )));
+            }
+            tx.execute(
                 r#"
                 UPDATE push_devices
                 SET status = ?,
@@ -700,19 +666,11 @@ impl DatabasePushServiceStore {
                 WHERE device_id = ?
                   AND node = ?
                 "#,
-                crate::db_params![
-                    DEVICE_STATUS_DISABLED,
-                    error.map(str::to_owned),
-                    now_ms,
-                    device_id,
-                    node,
-                ],
+                crate::db_params![DEVICE_STATUS_DISABLED, error, now_ms, device_id, node],
             )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
+            .map_err(database_error)
+        })
+        .await?;
         // `affected == 0` ⇒ no row matched `(node, device-id)`. The node
         // exists (checked above) and is owned by the caller, so the
         // device-id itself is unknown — surface item-not-found rather

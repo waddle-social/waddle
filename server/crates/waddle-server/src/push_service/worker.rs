@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::db::{Settle, WriteTransaction};
 use jid::BareJid;
 use tracing::Instrument;
 use waddle_xmpp::push::envelope::NotificationClass;
@@ -17,24 +18,28 @@ use waddle_xmpp::XmppError;
 
 use super::apns_dispatch;
 use super::devices::{
-    active_devices_with_subscription_for_node_tx, count_active_devices_for_node_tx,
-    mark_device_disabled_tx,
+    active_devices_with_subscription_for_node_in_write, count_active_devices_for_node_in_write,
+    mark_device_disabled_in_write,
 };
 use super::dispatch;
 use super::fcm_dispatch;
-use super::nodes::get_node_tx;
+use super::nodes::get_node_in_write;
 use super::publish_jobs::{
-    claim_publish_job_tx, delivered_device_ids_for_acceptance_tx, get_publish_job_payload_xml_tx,
-    get_publish_job_tx, prune_delivery_attempts_tx, prune_publish_jobs_tx,
-    read_publish_job_attempt_count_tx, read_publish_job_claim_token_tx,
-    record_known_publish_job_failure_tx, retry_at_ms, MAX_DELIVERY_ATTEMPTS_PER_NODE,
+    claim_publish_job_in_write, delivered_device_ids_for_acceptance_in_write,
+    get_publish_job_in_write, get_publish_job_payload_xml_in_write,
+    prune_delivery_attempts_in_write, prune_publish_jobs_in_write,
+    read_publish_job_attempt_count_in_write, read_publish_job_claim_token_in_write,
+    record_known_publish_job_failure_in_write, retry_at_ms, MAX_DELIVERY_ATTEMPTS_PER_NODE,
     MAX_PUBLISH_JOBS_PER_NODE, PUBLISH_JOB_ERROR_NO_ACTIVE_DEVICES, PUBLISH_JOB_MAX_RETRY_AFTER_MS,
     PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS, PUBLISH_JOB_STATUS_FAILED, PUBLISH_JOB_STATUS_IN_PROGRESS,
     PUBLISH_JOB_STATUS_PUBLISHED, PUBLISH_JOB_STATUS_QUEUED,
 };
-use super::registration::ensure_active_registration_tx;
+use super::registration::ensure_active_registration_in_write;
 use super::secrets::PushSecretCipher;
-use super::store::{lock_node_tx, lock_owner_tx, DatabasePushServiceStore};
+use super::store::{
+    database_error, lock_node_in_write, lock_owner_in_write, write_committed, write_settled,
+    DatabasePushServiceStore,
+};
 use super::tenant_providers::PushProviders;
 use super::types::{PushDevicePlatform, PushFanoutResult, PushNodeStatus, PushPublishJob};
 
@@ -641,171 +646,16 @@ impl DatabasePushServiceStore {
         job_id: &str,
         now_ms: i64,
     ) -> Result<Phase1Outcome, XmppError> {
-        // `begin_immediate` so the SELECT-then-write sequence below
-        // (read job + claim UPDATE + lock UPSERTs) acquires the SQLite
-        // writer lock up front. With deferred begin, two concurrent
-        // workers can both start as readers and then both try to
-        // upgrade — SQLite returns `SQLITE_LOCKED` for the loser and
-        // `busy_timeout` does not retry that case.
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        let Some(lock_target) = get_publish_job_tx(&mut tx, job_id).await? else {
-            return Ok(Phase1Outcome::ShortCircuit(None));
-        };
+        // One writer command, so the SELECT-then-write sequence below (read
+        // job + claim UPDATE + lock UPSERTs) holds the writer from its first
+        // statement and two concurrent workers cannot both start as readers
+        // and then fight to upgrade.
+        let job_id = job_id.to_owned();
         let span = tracing::Span::current();
-        span.record("item_id", lock_target.item_id());
-        if let Some(ancestry_job_id) = lock_target.ancestry_job_id() {
-            span.record("ancestry_job_id", tracing::field::display(ancestry_job_id));
-        }
-        super::publish_jobs::lock_notification_ancestry_tx(&mut tx, &lock_target).await?;
-        lock_owner_tx(&mut tx, lock_target.owner_bare_jid(), now_ms).await?;
-        lock_node_tx(&mut tx, lock_target.node(), now_ms).await?;
-        let Some(job) = claim_publish_job_tx(&mut tx, job_id, now_ms).await? else {
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(Phase1Outcome::ShortCircuit(None));
-        };
-        let Some(push_node) = get_node_tx(&mut tx, job.node()).await? else {
-            record_known_publish_job_failure_tx(&mut tx, &job, "Push node not found", now_ms)
-                .await?;
-            super::publish_jobs::settle_terminal_notification_ancestry_tx(&mut tx, &job).await?;
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(Phase1Outcome::ShortCircuit(Some(PushFanoutResult {
-                item_id: job.item_id().to_string(),
-                attempted_devices: 0,
-            })));
-        };
-        if push_node.status != PushNodeStatus::Active {
-            record_known_publish_job_failure_tx(&mut tx, &job, "Push node not active", now_ms)
-                .await?;
-            super::publish_jobs::settle_terminal_notification_ancestry_tx(&mut tx, &job).await?;
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(Phase1Outcome::ShortCircuit(Some(PushFanoutResult {
-                item_id: job.item_id().to_string(),
-                attempted_devices: 0,
-            })));
-        }
-        if push_node.owner_bare_jid != *job.owner_bare_jid() {
-            return Err(XmppError::forbidden(Some(
-                "Push publish job owner does not match node owner".to_string(),
-            )));
-        }
-        if let Some(push_service_jid) = job.push_service_jid() {
-            if let Err(error) = ensure_active_registration_tx(
-                &mut tx,
-                job.owner_bare_jid(),
-                push_service_jid.as_str(),
-                job.node(),
-            )
-            .await
-            {
-                if matches!(
-                    error,
-                    XmppError::Stanza {
-                        condition: waddle_xmpp::StanzaErrorCondition::ItemNotFound,
-                        ..
-                    }
-                ) {
-                    record_known_publish_job_failure_tx(
-                        &mut tx,
-                        &job,
-                        "XEP-0357 registration not active",
-                        now_ms,
-                    )
-                    .await?;
-                    tx.commit()
-                        .await
-                        .map_err(|error| XmppError::internal(error.to_string()))?;
-                    return Ok(Phase1Outcome::ShortCircuit(Some(PushFanoutResult {
-                        item_id: job.item_id().to_string(),
-                        attempted_devices: 0,
-                    })));
-                }
-                return Err(error);
-            }
-        }
-
-        let sealed_devices =
-            active_devices_with_subscription_for_node_tx(&mut tx, job.node()).await?;
-        // Delivery proof belongs to this durable acceptance, even when every
-        // device has since become inactive. Check it before the empty-node
-        // retry path so an already delivered notification can complete.
-        let already_delivered =
-            delivered_device_ids_for_acceptance_tx(&mut tx, job.job_id()).await?;
-        let no_active_devices = sealed_devices.is_empty() && already_delivered.is_empty();
-        // #1123 per-device idempotency: a requeued job (one sibling
-        // failed transiently) must not fan out again to devices whose
-        // attempt for this same item already succeeded. Filter the
-        // dispatch set against the terminal-success attempts recorded
-        // by earlier passes.
-        let sealed_devices: Vec<_> = sealed_devices
-            .into_iter()
-            .filter(|device| !already_delivered.contains(&device.device_id))
-            .collect();
-        if sealed_devices.is_empty() && !no_active_devices {
-            // Every remaining active device already received this
-            // item (the failing sibling was disabled or unregistered
-            // between retries). The job is complete — finalize as
-            // PUBLISHED instead of spinning in the no-active-devices
-            // requeue loop. The `claim_token` predicate keeps the
-            // transition at-most-once (see `finalize_publish_job`).
-            tx.execute(
-                r#"
-                UPDATE push_publish_jobs
-                SET status = ?,
-                    attempt_count = attempt_count + 1,
-                    last_error = NULL,
-                    next_retry_at_ms = NULL,
-                    claimed_at_ms = NULL,
-                    claim_token = NULL,
-                    updated_at_ms = ?,
-                    published_at_ms = ?
-                WHERE job_id = ? AND status = ? AND claim_token = ?
-                "#,
-                crate::db_params![
-                    PUBLISH_JOB_STATUS_PUBLISHED,
-                    now_ms,
-                    now_ms,
-                    job.job_id().to_string(),
-                    PUBLISH_JOB_STATUS_IN_PROGRESS,
-                    job.claim_token().to_string(),
-                ],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-            super::publish_jobs::settle_terminal_notification_ancestry_tx(&mut tx, &job).await?;
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(Phase1Outcome::ShortCircuit(Some(PushFanoutResult {
-                item_id: job.item_id().to_string(),
-                attempted_devices: 0,
-            })));
-        }
-        let payload_xml = get_publish_job_payload_xml_tx(&mut tx, job.job_id())
-            .await?
-            .ok_or_else(|| {
-                XmppError::internal(format!(
-                    "publish-job {} disappeared between claim and payload read",
-                    job.job_id()
-                ))
-            })?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        Ok(Phase1Outcome::Continue(Box::new(PublishWorkPhase1 {
-            job,
-            sealed_devices,
-            payload_xml,
-            no_active_devices,
-            app_id: push_node.app_id,
-        })))
+        write_settled(&self.db, move |tx| {
+            process_publish_phase1_in_write(tx, &job_id, now_ms, &span)
+        })
+        .await
     }
 
     async fn defer_empty_publish_job(
@@ -813,58 +663,14 @@ impl DatabasePushServiceStore {
         job: &PushPublishJob,
         now_ms: i64,
     ) -> Result<(), XmppError> {
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        super::publish_jobs::lock_notification_ancestry_tx(&mut tx, job).await?;
-        lock_owner_tx(&mut tx, job.owner_bare_jid(), now_ms).await?;
-        lock_node_tx(&mut tx, job.node(), now_ms).await?;
-        if read_publish_job_claim_token_tx(&mut tx, job.job_id())
-            .await?
-            .as_deref()
-            != Some(job.claim_token())
-        {
+        let job_owned = job.clone();
+        let Some(exhausted) = write_settled(&self.db, move |tx| {
+            defer_empty_publish_job_in_write(tx, &job_owned, now_ms)
+        })
+        .await?
+        else {
             return Ok(());
-        }
-        let failed_attempt_count = read_publish_job_attempt_count_tx(&mut tx, job.job_id())
-            .await?
-            .unwrap_or(0)
-            + 1;
-        let exhausted = failed_attempt_count >= PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS;
-        let status = if exhausted {
-            PUBLISH_JOB_STATUS_FAILED
-        } else {
-            PUBLISH_JOB_STATUS_QUEUED
         };
-        let retry_at_ms = (!exhausted).then(|| retry_at_ms(now_ms, failed_attempt_count));
-        tx.execute(
-            r#"
-                UPDATE push_publish_jobs
-                SET status = ?,
-                    attempt_count = attempt_count + 1,
-                    last_error = ?,
-                    next_retry_at_ms = ?,
-                    claimed_at_ms = NULL,
-                    claim_token = NULL,
-                    updated_at_ms = ?
-                WHERE job_id = ? AND status = ? AND claim_token = ?
-                "#,
-            crate::db_params![
-                status,
-                PUBLISH_JOB_ERROR_NO_ACTIVE_DEVICES,
-                retry_at_ms,
-                now_ms,
-                job.job_id().to_string(),
-                PUBLISH_JOB_STATUS_IN_PROGRESS,
-                job.claim_token().to_string(),
-            ],
-        )
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?;
-        super::publish_jobs::settle_terminal_notification_ancestry_tx(&mut tx, job).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
         waddle_xmpp::telemetry::reliability::increment_push_disposition(
             PushRetryReason::PreSend,
             PushFailureClass::PreSend,
@@ -888,21 +694,18 @@ impl DatabasePushServiceStore {
         diagnostic: &'static str,
         now_ms: i64,
     ) -> Result<(), XmppError> {
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        super::publish_jobs::lock_notification_ancestry_tx(&mut tx, job).await?;
-        lock_owner_tx(&mut tx, job.owner_bare_jid(), now_ms).await?;
-        lock_node_tx(&mut tx, job.node(), now_ms).await?;
-        tx.execute(
-            "UPDATE push_publish_jobs SET status = ?, uncertain_send = 0, attempt_count = attempt_count + 1, last_error = ?, next_retry_at_ms = NULL, claimed_at_ms = NULL, claim_token = NULL, updated_at_ms = ?, published_at_ms = ? WHERE job_id = ? AND status = ? AND claim_token = ?",
-            crate::db_params![status, diagnostic, now_ms, (status == PUBLISH_JOB_STATUS_PUBLISHED).then_some(now_ms), job.job_id().to_string(), PUBLISH_JOB_STATUS_IN_PROGRESS, job.claim_token().to_string()],
-        ).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        super::publish_jobs::settle_terminal_notification_ancestry_tx(&mut tx, job).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        Ok(())
+        let job = job.clone();
+        write_committed(&self.db, move |tx| {
+            super::publish_jobs::lock_notification_ancestry_in_write(tx, &job)?;
+            lock_owner_in_write(tx, job.owner_bare_jid(), now_ms)?;
+            lock_node_in_write(tx, job.node(), now_ms)?;
+            tx.execute(
+                "UPDATE push_publish_jobs SET status = ?, uncertain_send = 0, attempt_count = attempt_count + 1, last_error = ?, next_retry_at_ms = NULL, claimed_at_ms = NULL, claim_token = NULL, updated_at_ms = ?, published_at_ms = ? WHERE job_id = ? AND status = ? AND claim_token = ?",
+                crate::db_params![status, diagnostic, now_ms, (status == PUBLISH_JOB_STATUS_PUBLISHED).then_some(now_ms), job.job_id().to_string(), PUBLISH_JOB_STATUS_IN_PROGRESS, job.claim_token().to_string()],
+            ).map_err(database_error)?;
+            super::publish_jobs::settle_terminal_notification_ancestry_in_write(tx, &job)
+        })
+        .await
     }
 
     async fn current_apns_badge_count(&self, recipient: &BareJid) -> Option<u64> {
@@ -1258,380 +1061,11 @@ impl DatabasePushServiceStore {
         retention_limit: i64,
         now_ms: i64,
     ) -> Result<(), XmppError> {
-        // `begin_immediate` so phase 3 acquires the SQLite writer lock
-        // up front; see the matching comment in `process_publish_phase1`.
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        super::publish_jobs::lock_notification_ancestry_tx(&mut tx, job).await?;
-        lock_owner_tx(&mut tx, job.owner_bare_jid(), now_ms).await?;
-        lock_node_tx(&mut tx, job.node(), now_ms).await?;
-        // Completion interlock: if our claim was reset by a
-        // stale-claim recovery between phase 1 and now, the row's
-        // current `claim_token` no longer matches the one phase 1
-        // captured. Abort BEFORE writing `push_delivery_attempts`
-        // rows or disabling devices — those side effects belong to
-        // the worker that holds the current claim. We still commit
-        // the empty tx so the locks release cleanly.
-        match read_publish_job_claim_token_tx(&mut tx, job.job_id()).await? {
-            Some(current) if current == job.claim_token() => {}
-            Some(_) | None => {
-                tx.commit()
-                    .await
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                return Ok(());
-            }
-        }
-        let prior_uncertainty = get_publish_job_tx(&mut tx, job.job_id())
-            .await?
-            .ok_or_else(|| XmppError::internal("claimed publish job missing"))?
-            .uncertain_send;
-        let mut any_device_disabled = false;
-        for attempt in attempts {
-            tx.execute(
-                r#"
-                INSERT INTO push_delivery_attempts (
-                    publish_job_id,
-                    attempt_id,
-                    node,
-                    device_id,
-                    platform,
-                    item_id,
-                    status,
-                    last_error,
-                    created_at_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                "#,
-                crate::db_params![
-                    job.job_id(),
-                    uuid::Uuid::new_v4().to_string(),
-                    job.node().to_string(),
-                    attempt.device_id.clone(),
-                    attempt.platform.to_string(),
-                    job.item_id().to_string(),
-                    attempt.status,
-                    attempt.last_error.clone(),
-                    now_ms,
-                ],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-
-            // XEP-0357 §6 cleanup (forward direction):
-            //
-            //   "If a publish request is returned with an IQ-error,
-            //    then the server SHOULD consider the particular JID
-            //    and node combination to be disabled."
-            //
-            // The XEP frames this from the user-server's perspective,
-            // but in our deployment the push service AND the
-            // user-server are the same process. When the Web Push
-            // relay tells us a subscription is permanently gone
-            // (404/410), we mark the underlying `push_devices` row
-            // disabled inside the same tx that records the gone
-            // attempt — the next publish-job for this node will skip
-            // the device and `count_active_devices_for_node_tx` will
-            // see one fewer subscriber.
-            //
-            // We also disable on `web-invalid-keys` /
-            // `web-invalid-endpoint`: the stored material is
-            // structurally unusable, retrying with the same row is
-            // pointless. `web-unseal-failed` is deliberately NOT
-            // disabled — it usually signals a root-key drift across
-            // boots and is fixable without the user re-registering.
-            //
-            // Reverse direction (notifying the chat client so it can
-            // re-register a fresh subscription) lands in a follow-up
-            // commit — see `dispatch_web_device_owned`.
-            if attempt_status_warrants_device_disable(attempt.status) {
-                mark_device_disabled_tx(
-                    &mut tx,
-                    job.node(),
-                    &attempt.device_id,
-                    attempt.status,
-                    now_ms,
-                )
-                .await?;
-                any_device_disabled = true;
-            }
-        }
-        // XEP-0357 §6 forward cleanup (#775): §6 disables at
-        // (JID, node) granularity, with §6.1 latitude to stay enabled
-        // "until a sufficient number of errors have been received".
-        // Our criterion: the node can no longer deliver at all — this
-        // pass disabled a device AND no active device remains.
-        // Transition the user-server registration in the SAME tx, so
-        // the outbound target resolver (`get_for_user`, filtered on
-        // status='enabled') stops producing candidates for this node
-        // instead of enqueueing jobs that fail phase-1 forever.
-        if any_device_disabled {
-            if let Some(push_service_jid) = job.push_service_jid() {
-                if count_active_devices_for_node_tx(&mut tx, job.node()).await? == 0 {
-                    let disabled = crate::push_registrations::disable_registration_tx(
-                        &mut tx,
-                        job.owner_bare_jid(),
-                        push_service_jid,
-                        job.node(),
-                        "XEP-0357 §6: all devices permanently unreachable (subscription gone/invalid)",
-                    )
-                    .await
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                    if disabled > 0 {
-                        tracing::info!(
-
-                            "XEP-0357 §6 forward cleanup: last active device gone; registration disabled"
-                        );
-                    }
-                }
-            }
-        }
-        // Only this scheduler acceptance's confirmed deliveries resolve its
-        // logical notification. Include successes from this fenced pass as
-        // well as earlier retries, even if those devices are no longer active.
-        let has_confirmed_delivery = !delivered_device_ids_for_acceptance_tx(&mut tx, job.job_id())
-            .await?
-            .is_empty();
-        // Prefer the least definitive evidence from this fan-out. Earlier
-        // uncertainty remains separate from the current attempt's classification.
-        let retry_attempt = attempts
-            .iter()
-            .filter_map(|attempt| attempt.retry.map(|retry| (attempt, retry)))
-            .max_by_key(|(_, retry)| match retry.failure_class {
-                PushFailureClass::PreSend => 0,
-                PushFailureClass::ProvenRefusal => 1,
-                PushFailureClass::UnknownAfterSend => 2,
-            });
-        let mut retry_disposition = None;
-        if let Some((retry_attempt, retry)) = retry_attempt {
-            // Read the current `attempt_count` so we can enforce the
-            // §6.1 "sufficient number of errors" cap. The row is
-            // exclusively held by our claim (IN_PROGRESS); the read is
-            // serializable.
-            let attempt_count_so_far = read_publish_job_attempt_count_tx(&mut tx, job.job_id())
-                .await?
-                .unwrap_or(0);
-            let transient_error = retry_attempt
-                .last_error
-                .clone()
-                .unwrap_or_else(|| "Push transient failure".to_string());
-            let failure_class = retry.failure_class;
-            let reason = retry.reason;
-            // A later pre-send failure or proven refusal cannot erase an
-            // earlier possible provider acceptance.
-            let unknown_send =
-                prior_uncertainty || failure_class == PushFailureClass::UnknownAfterSend;
-            let exhausted = attempt_count_so_far + 1 >= PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS;
-            let disposition = if !exhausted {
-                PushDisposition::Retry
-            } else if unknown_send {
-                PushDisposition::Parked
-            } else {
-                PushDisposition::DeadLetter
-            };
-            retry_disposition = Some((
-                reason,
-                failure_class,
-                disposition,
-                attempt_count_so_far + 1,
-                unknown_send,
-                transient_error.clone(),
-            ));
-            if exhausted {
-                // XEP-0357 §6.1: "until a sufficient number of errors
-                // have been received in a row." The ceiling always removes
-                // the job from dispatch. Unknown sends retain uncertain_send:
-                // their failed status is parked custody, not terminal proof.
-                // The operator's audit trail
-                // (`push_delivery_attempts`) preserves every attempt.
-                //
-                // The `claim_token = ?` predicate is the at-most-once
-                // interlock: if a stale-claim recovery + concurrent
-                // re-claim happened between phase 1 and now, the row
-                // holds a different token and this UPDATE matches 0
-                // rows — our attempts insert is still durable, but
-                // the job-state transition is the responsibility of
-                // the worker that holds the *current* claim. Safe
-                // either way.
-                tx.execute(
-                    r#"
-                    UPDATE push_publish_jobs
-                    SET status = ?,
-                        attempt_count = attempt_count + 1,
-                        last_error = ?,
-                        uncertain_send = ?,
-                        next_retry_at_ms = NULL,
-                        claimed_at_ms = NULL,
-                        claim_token = NULL,
-                        updated_at_ms = ?
-                    WHERE job_id = ? AND status = ? AND claim_token = ?
-                    "#,
-                    crate::db_params![
-                        PUBLISH_JOB_STATUS_FAILED,
-                        truncate_last_error(&format!(
-                            "transient retry cap exceeded ({PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS}); last: {transient_error}"
-                        )),
-                        i64::from(unknown_send),
-                        now_ms,
-                        job.job_id().to_string(),
-                        PUBLISH_JOB_STATUS_IN_PROGRESS,
-                        job.claim_token().to_string(),
-                    ],
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            } else {
-                // Honor the largest Retry-After above the exponential
-                // scheduler backoff. Both remain capped at one hour.
-                let mut retry_at = retry_at_ms(now_ms, attempt_count_so_far + 1);
-                if let Some(retry_after_ms) = attempts
-                    .iter()
-                    .filter_map(|attempt| attempt.retry_after)
-                    .map(|d| d.as_millis().min(PUBLISH_JOB_MAX_RETRY_AFTER_MS as u128) as i64)
-                    .max()
-                {
-                    let relay_deadline = now_ms.saturating_add(retry_after_ms);
-                    retry_at = retry_at.max(relay_deadline);
-                }
-                tx.execute(
-                    r#"
-                    UPDATE push_publish_jobs
-                    SET status = ?,
-                        attempt_count = attempt_count + 1,
-                        last_error = ?,
-                        next_retry_at_ms = ?,
-                        uncertain_send = ?,
-                        claimed_at_ms = NULL,
-                        claim_token = NULL,
-                        updated_at_ms = ?
-                    WHERE job_id = ? AND status = ? AND claim_token = ?
-                    "#,
-                    crate::db_params![
-                        PUBLISH_JOB_STATUS_QUEUED,
-                        transient_error,
-                        retry_at,
-                        i64::from(unknown_send),
-                        now_ms,
-                        job.job_id().to_string(),
-                        PUBLISH_JOB_STATUS_IN_PROGRESS,
-                        job.claim_token().to_string(),
-                    ],
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            }
-        } else if prior_uncertainty
-            && !has_confirmed_delivery
-            && (attempts.is_empty()
-                || attempts.iter().any(|attempt| {
-                    !matches!(
-                        attempt.status,
-                        dispatch::ATTEMPT_STATUS_WEB_DELIVERED
-                            | apns_dispatch::ATTEMPT_STATUS_APNS_DELIVERED
-                            | fcm_dispatch::ATTEMPT_STATUS_FCM_DELIVERED
-                    )
-                }))
-        {
-            let error = attempts
-                .iter()
-                .find_map(|attempt| attempt.last_error.as_deref())
-                .unwrap_or("No definitive provider success after an earlier unknown send");
-            if let Some(failure) =
-                record_known_publish_job_failure_tx(&mut tx, job, error, now_ms).await?
-            {
-                // No current retry evidence exists. The earlier unresolved
-                // acceptance is why this job still retries or parks; do not
-                // reclassify the current nonretry provider outcome.
-                retry_disposition = Some((
-                    PushRetryReason::UnknownAfterSend,
-                    PushFailureClass::UnknownAfterSend,
-                    failure.disposition,
-                    failure.attempt_count,
-                    failure.uncertain_send,
-                    error.to_string(),
-                ));
-            }
-        } else if let Some(uniform_status) =
-            all_attempts_with_encoder_bug_signature(attempts).filter(|_| !has_confirmed_delivery)
-        {
-            // A confirmed delivery for this acceptance (#1123) means a
-            // uniform encoder-bug status among remaining devices is not an
-            // all-device failure. The job then completes as PUBLISHED,
-            // matching a single pass with mixed success/permanent outcomes.
-            // Every device returned the same encoder-bug status —
-            // either all `web-bad-request` (the relay rejected our
-            // payload shape) or all `web-payload-too-large` (every
-            // device exceeded the relay's per-message ceiling, which
-            // is a padding/bucket-class misconfiguration). Both
-            // recur identically on retry, so the job is a
-            // deterministic failure, not a per-device problem.
-            // Marking PUBLISHED would hide the regression behind a
-            // "successful" job status; mark FAILED with the
-            // diagnostic so monitoring on
-            // `push_publish_jobs.status='failed'` surfaces it
-            // without auditing the attempts table. Device rows
-            // stay active — re-publish succeeds once the bug is
-            // fixed.
-            let uniform_error = attempts
-                .iter()
-                .find_map(|attempt| attempt.last_error.clone())
-                .unwrap_or_else(|| format!("all devices returned {uniform_status}"));
-            tx.execute(
-                r#"
-                UPDATE push_publish_jobs
-                SET status = ?,
-                    attempt_count = attempt_count + 1,
-                    last_error = ?,
-                    next_retry_at_ms = NULL,
-                    claimed_at_ms = NULL,
-                    claim_token = NULL,
-                    updated_at_ms = ?
-                WHERE job_id = ? AND status = ? AND claim_token = ?
-                "#,
-                crate::db_params![
-                    PUBLISH_JOB_STATUS_FAILED,
-                    truncate_last_error(&format!(
-                        "all devices returned {uniform_status}; encoder/config bug suspected: {uniform_error}"
-                    )),
-                    now_ms,
-                    job.job_id().to_string(),
-                    PUBLISH_JOB_STATUS_IN_PROGRESS,
-                    job.claim_token().to_string(),
-                ],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        } else {
-            tx.execute(
-                r#"
-                UPDATE push_publish_jobs
-                SET status = ?,
-                    attempt_count = attempt_count + 1,
-                    last_error = NULL,
-                    next_retry_at_ms = NULL,
-                    claimed_at_ms = NULL,
-                    claim_token = NULL,
-                    updated_at_ms = ?,
-                    published_at_ms = ?
-                WHERE job_id = ? AND status = ? AND claim_token = ?
-                "#,
-                crate::db_params![
-                    PUBLISH_JOB_STATUS_PUBLISHED,
-                    now_ms,
-                    now_ms,
-                    job.job_id().to_string(),
-                    PUBLISH_JOB_STATUS_IN_PROGRESS,
-                    job.claim_token().to_string(),
-                ],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        }
-        super::publish_jobs::settle_terminal_notification_ancestry_tx(&mut tx, job).await?;
-        prune_delivery_attempts_tx(&mut tx, job.node(), retention_limit).await?;
-        prune_publish_jobs_tx(&mut tx, job.node(), MAX_PUBLISH_JOBS_PER_NODE).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
+        let (job, attempts) = (job.clone(), attempts.to_vec());
+        let retry_disposition = write_committed(&self.db, move |tx| {
+            finalize_publish_job_in_write(tx, &job, &attempts, retention_limit, now_ms)
+        })
+        .await?;
         if let Some((reason, failure_class, disposition, attempt_count, uncertain_send, error)) =
             retry_disposition
         {
@@ -1653,20 +1087,641 @@ impl DatabasePushServiceStore {
         error: &str,
         now_ms: i64,
     ) -> Result<(), XmppError> {
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        super::publish_jobs::lock_notification_ancestry_tx(&mut tx, job).await?;
-        lock_owner_tx(&mut tx, job.owner_bare_jid(), now_ms).await?;
-        lock_node_tx(&mut tx, job.node(), now_ms).await?;
-        record_known_publish_job_failure_tx(&mut tx, job, error, now_ms).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        Ok(())
+        let (job, error) = (job.clone(), error.to_owned());
+        write_committed(&self.db, move |tx| {
+            super::publish_jobs::lock_notification_ancestry_in_write(tx, &job)?;
+            lock_owner_in_write(tx, job.owner_bare_jid(), now_ms)?;
+            lock_node_in_write(tx, job.node(), now_ms)?;
+            record_known_publish_job_failure_in_write(tx, &job, &error, now_ms).map(|_| ())
+        })
+        .await
     }
 }
 
+/// Claim the job, validate node/owner/registration, and load its sealed
+/// devices and payload. A command that returns without a claim rolls back.
+fn process_publish_phase1_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job_id: &str,
+    now_ms: i64,
+    span: &tracing::Span,
+) -> Result<Settle<Phase1Outcome>, XmppError> {
+    let Some(lock_target) = get_publish_job_in_write(tx, job_id)? else {
+        return Ok(Settle::Rollback(Phase1Outcome::ShortCircuit(None)));
+    };
+    span.record("item_id", lock_target.item_id());
+    if let Some(ancestry_job_id) = lock_target.ancestry_job_id() {
+        span.record("ancestry_job_id", tracing::field::display(ancestry_job_id));
+    }
+    super::publish_jobs::lock_notification_ancestry_in_write(tx, &lock_target)?;
+    lock_owner_in_write(tx, lock_target.owner_bare_jid(), now_ms)?;
+    lock_node_in_write(tx, lock_target.node(), now_ms)?;
+    let Some(job) = claim_publish_job_in_write(tx, job_id, now_ms)? else {
+        return Ok(Settle::Commit(Phase1Outcome::ShortCircuit(None)));
+    };
+    let short_circuit = |job: &PushPublishJob| {
+        Settle::Commit(Phase1Outcome::ShortCircuit(Some(PushFanoutResult {
+            item_id: job.item_id().to_string(),
+            attempted_devices: 0,
+        })))
+    };
+    let Some(push_node) = get_node_in_write(tx, job.node())? else {
+        record_known_publish_job_failure_in_write(tx, &job, "Push node not found", now_ms)?;
+        super::publish_jobs::settle_terminal_notification_ancestry_in_write(tx, &job)?;
+        return Ok(short_circuit(&job));
+    };
+    if push_node.status != PushNodeStatus::Active {
+        record_known_publish_job_failure_in_write(tx, &job, "Push node not active", now_ms)?;
+        super::publish_jobs::settle_terminal_notification_ancestry_in_write(tx, &job)?;
+        return Ok(short_circuit(&job));
+    }
+    if push_node.owner_bare_jid != *job.owner_bare_jid() {
+        return Err(XmppError::forbidden(Some(
+            "Push publish job owner does not match node owner".to_string(),
+        )));
+    }
+    if let Some(push_service_jid) = job.push_service_jid() {
+        if let Err(error) = ensure_active_registration_in_write(
+            tx,
+            job.owner_bare_jid(),
+            push_service_jid.as_str(),
+            job.node(),
+        ) {
+            if matches!(
+                error,
+                XmppError::Stanza {
+                    condition: waddle_xmpp::StanzaErrorCondition::ItemNotFound,
+                    ..
+                }
+            ) {
+                record_known_publish_job_failure_in_write(
+                    tx,
+                    &job,
+                    "XEP-0357 registration not active",
+                    now_ms,
+                )?;
+                return Ok(short_circuit(&job));
+            }
+            return Err(error);
+        }
+    }
+
+    let sealed_devices = active_devices_with_subscription_for_node_in_write(tx, job.node())?;
+    // Delivery proof belongs to this durable acceptance, even when every
+    // device has since become inactive. Check it before the empty-node
+    // retry path so an already delivered notification can complete.
+    let already_delivered = delivered_device_ids_for_acceptance_in_write(tx, job.job_id())?;
+    let no_active_devices = sealed_devices.is_empty() && already_delivered.is_empty();
+    // #1123 per-device idempotency: a requeued job (one sibling
+    // failed transiently) must not fan out again to devices whose
+    // attempt for this same item already succeeded. Filter the
+    // dispatch set against the terminal-success attempts recorded
+    // by earlier passes.
+    let sealed_devices: Vec<_> = sealed_devices
+        .into_iter()
+        .filter(|device| !already_delivered.contains(&device.device_id))
+        .collect();
+    if sealed_devices.is_empty() && !no_active_devices {
+        // Every remaining active device already received this
+        // item (the failing sibling was disabled or unregistered
+        // between retries). The job is complete — finalize as
+        // PUBLISHED instead of spinning in the no-active-devices
+        // requeue loop. The `claim_token` predicate keeps the
+        // transition at-most-once (see `finalize_publish_job`).
+        tx.execute(
+            r#"
+            UPDATE push_publish_jobs
+            SET status = ?,
+                attempt_count = attempt_count + 1,
+                last_error = NULL,
+                next_retry_at_ms = NULL,
+                claimed_at_ms = NULL,
+                claim_token = NULL,
+                updated_at_ms = ?,
+                published_at_ms = ?
+            WHERE job_id = ? AND status = ? AND claim_token = ?
+            "#,
+            crate::db_params![
+                PUBLISH_JOB_STATUS_PUBLISHED,
+                now_ms,
+                now_ms,
+                job.job_id().to_string(),
+                PUBLISH_JOB_STATUS_IN_PROGRESS,
+                job.claim_token().to_string(),
+            ],
+        )
+        .map_err(database_error)?;
+        super::publish_jobs::settle_terminal_notification_ancestry_in_write(tx, &job)?;
+        return Ok(short_circuit(&job));
+    }
+    let payload_xml = get_publish_job_payload_xml_in_write(tx, job.job_id())?.ok_or_else(|| {
+        XmppError::internal(format!(
+            "publish-job {} disappeared between claim and payload read",
+            job.job_id()
+        ))
+    })?;
+    Ok(Settle::Commit(Phase1Outcome::Continue(Box::new(
+        PublishWorkPhase1 {
+            job,
+            sealed_devices,
+            payload_xml,
+            no_active_devices,
+            app_id: push_node.app_id,
+        },
+    ))))
+}
+
+/// The exhaustion of a deferred job's attempt budget, or `None` when this
+/// claim is no longer ours and the command rolls back.
+fn defer_empty_publish_job_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job: &PushPublishJob,
+    now_ms: i64,
+) -> Result<Settle<Option<bool>>, XmppError> {
+    super::publish_jobs::lock_notification_ancestry_in_write(tx, job)?;
+    lock_owner_in_write(tx, job.owner_bare_jid(), now_ms)?;
+    lock_node_in_write(tx, job.node(), now_ms)?;
+    if read_publish_job_claim_token_in_write(tx, job.job_id())?.as_deref()
+        != Some(job.claim_token())
+    {
+        return Ok(Settle::Rollback(None));
+    }
+    let failed_attempt_count =
+        read_publish_job_attempt_count_in_write(tx, job.job_id())?.unwrap_or(0) + 1;
+    let exhausted = failed_attempt_count >= PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS;
+    let status = if exhausted {
+        PUBLISH_JOB_STATUS_FAILED
+    } else {
+        PUBLISH_JOB_STATUS_QUEUED
+    };
+    let retry_at_ms = (!exhausted).then(|| retry_at_ms(now_ms, failed_attempt_count));
+    tx.execute(
+        r#"
+            UPDATE push_publish_jobs
+            SET status = ?,
+                attempt_count = attempt_count + 1,
+                last_error = ?,
+                next_retry_at_ms = ?,
+                claimed_at_ms = NULL,
+                claim_token = NULL,
+                updated_at_ms = ?
+            WHERE job_id = ? AND status = ? AND claim_token = ?
+            "#,
+        crate::db_params![
+            status,
+            PUBLISH_JOB_ERROR_NO_ACTIVE_DEVICES,
+            retry_at_ms,
+            now_ms,
+            job.job_id().to_string(),
+            PUBLISH_JOB_STATUS_IN_PROGRESS,
+            job.claim_token().to_string(),
+        ],
+    )
+    .map_err(database_error)?;
+    super::publish_jobs::settle_terminal_notification_ancestry_in_write(tx, job)?;
+    Ok(Settle::Commit(Some(exhausted)))
+}
+
+/// What a fenced pass reports once its transaction commits: the reason,
+/// class and disposition of a retry, the attempt count, whether a send is
+/// uncertain, and the error.
+type RetryDispositionRecord = (
+    PushRetryReason,
+    PushFailureClass,
+    PushDisposition,
+    i64,
+    bool,
+    String,
+);
+
+/// Phase 3: record one row per attempt, and either requeue within budget,
+/// park unresolved work, or persist the terminal outcome. A claim that is no
+/// longer ours records nothing, as its commit only releases the locks.
+fn finalize_publish_job_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job: &PushPublishJob,
+    attempts: &[DispatchedAttempt],
+    retention_limit: i64,
+    now_ms: i64,
+) -> Result<Option<RetryDispositionRecord>, XmppError> {
+    super::publish_jobs::lock_notification_ancestry_in_write(tx, job)?;
+    lock_owner_in_write(tx, job.owner_bare_jid(), now_ms)?;
+    lock_node_in_write(tx, job.node(), now_ms)?;
+    // Completion interlock: if our claim was reset by a
+    // stale-claim recovery between phase 1 and now, the row's
+    // current `claim_token` no longer matches the one phase 1
+    // captured. Abort BEFORE writing `push_delivery_attempts`
+    // rows or disabling devices — those side effects belong to
+    // the worker that holds the current claim. We still commit
+    // the empty tx so the locks release cleanly.
+    match read_publish_job_claim_token_in_write(tx, job.job_id())? {
+        Some(current) if current == job.claim_token() => {}
+        Some(_) | None => return Ok(None),
+    }
+    let prior_uncertainty = get_publish_job_in_write(tx, job.job_id())?
+        .ok_or_else(|| XmppError::internal("claimed publish job missing"))?
+        .uncertain_send;
+    let any_device_disabled = record_attempts_in_write(tx, job, attempts, now_ms)?;
+    // XEP-0357 §6 forward cleanup (#775): §6 disables at
+    // (JID, node) granularity, with §6.1 latitude to stay enabled
+    // "until a sufficient number of errors have been received".
+    // Our criterion: the node can no longer deliver at all — this
+    // pass disabled a device AND no active device remains.
+    // Transition the user-server registration in the SAME tx, so
+    // the outbound target resolver (`get_for_user`, filtered on
+    // status='enabled') stops producing candidates for this node
+    // instead of enqueueing jobs that fail phase-1 forever.
+    if any_device_disabled {
+        disable_registration_of_unreachable_node_in_write(tx, job)?;
+    }
+    // Only this scheduler acceptance's confirmed deliveries resolve its
+    // logical notification. Include successes from this fenced pass as
+    // well as earlier retries, even if those devices are no longer active.
+    let has_confirmed_delivery =
+        !delivered_device_ids_for_acceptance_in_write(tx, job.job_id())?.is_empty();
+    let retry_disposition = transition_job_in_write(
+        tx,
+        job,
+        attempts,
+        prior_uncertainty,
+        has_confirmed_delivery,
+        now_ms,
+    )?;
+    super::publish_jobs::settle_terminal_notification_ancestry_in_write(tx, job)?;
+    prune_delivery_attempts_in_write(tx, job.node(), retention_limit)?;
+    prune_publish_jobs_in_write(tx, job.node(), MAX_PUBLISH_JOBS_PER_NODE)?;
+    Ok(retry_disposition)
+}
+
+/// Insert one `push_delivery_attempts` row per attempt, disabling the devices
+/// whose subscription is permanently unusable. `true` when one was disabled.
+fn record_attempts_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job: &PushPublishJob,
+    attempts: &[DispatchedAttempt],
+    now_ms: i64,
+) -> Result<bool, XmppError> {
+    let mut any_device_disabled = false;
+    for attempt in attempts {
+        tx.execute(
+            r#"
+            INSERT INTO push_delivery_attempts (
+                publish_job_id,
+                attempt_id,
+                node,
+                device_id,
+                platform,
+                item_id,
+                status,
+                last_error,
+                created_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "#,
+            crate::db_params![
+                job.job_id(),
+                uuid::Uuid::new_v4().to_string(),
+                job.node().to_string(),
+                attempt.device_id.clone(),
+                attempt.platform.to_string(),
+                job.item_id().to_string(),
+                attempt.status,
+                attempt.last_error.clone(),
+                now_ms,
+            ],
+        )
+        .map_err(database_error)?;
+
+        // XEP-0357 §6 cleanup (forward direction):
+        //
+        //   "If a publish request is returned with an IQ-error,
+        //    then the server SHOULD consider the particular JID
+        //    and node combination to be disabled."
+        //
+        // The XEP frames this from the user-server's perspective,
+        // but in our deployment the push service AND the
+        // user-server are the same process. When the Web Push
+        // relay tells us a subscription is permanently gone
+        // (404/410), we mark the underlying `push_devices` row
+        // disabled inside the same tx that records the gone
+        // attempt — the next publish-job for this node will skip
+        // the device and `count_active_devices_for_node_in_write` will
+        // see one fewer subscriber.
+        //
+        // We also disable on `web-invalid-keys` /
+        // `web-invalid-endpoint`: the stored material is
+        // structurally unusable, retrying with the same row is
+        // pointless. `web-unseal-failed` is deliberately NOT
+        // disabled — it usually signals a root-key drift across
+        // boots and is fixable without the user re-registering.
+        //
+        // Reverse direction (notifying the chat client so it can
+        // re-register a fresh subscription) lands in a follow-up
+        // commit — see `dispatch_web_device_owned`.
+        if attempt_status_warrants_device_disable(attempt.status) {
+            mark_device_disabled_in_write(
+                tx,
+                job.node(),
+                &attempt.device_id,
+                attempt.status,
+                now_ms,
+            )?;
+            any_device_disabled = true;
+        }
+    }
+    Ok(any_device_disabled)
+}
+
+/// Disable the job's user-server registration when its node has no active
+/// device left.
+fn disable_registration_of_unreachable_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job: &PushPublishJob,
+) -> Result<(), XmppError> {
+    let Some(push_service_jid) = job.push_service_jid() else {
+        return Ok(());
+    };
+    if count_active_devices_for_node_in_write(tx, job.node())? != 0 {
+        return Ok(());
+    }
+    let disabled = crate::push_registrations::disable_registration_in_write(
+        tx,
+        job.owner_bare_jid(),
+        push_service_jid,
+        job.node(),
+        "XEP-0357 §6: all devices permanently unreachable (subscription gone/invalid)",
+    )
+    .map_err(|error| XmppError::internal(error.to_string()))?;
+    if disabled > 0 {
+        tracing::info!(
+            "XEP-0357 §6 forward cleanup: last active device gone; registration disabled"
+        );
+    }
+    Ok(())
+}
+
+/// Move the claimed job to the state this pass's attempts call for, and report
+/// the retry evidence to record once the transaction commits.
+fn transition_job_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job: &PushPublishJob,
+    attempts: &[DispatchedAttempt],
+    prior_uncertainty: bool,
+    has_confirmed_delivery: bool,
+    now_ms: i64,
+) -> Result<Option<RetryDispositionRecord>, XmppError> {
+    // Prefer the least definitive evidence from this fan-out. Earlier
+    // uncertainty remains separate from the current attempt's classification.
+    let retry_attempt = attempts
+        .iter()
+        .filter_map(|attempt| attempt.retry.map(|retry| (attempt, retry)))
+        .max_by_key(|(_, retry)| match retry.failure_class {
+            PushFailureClass::PreSend => 0,
+            PushFailureClass::ProvenRefusal => 1,
+            PushFailureClass::UnknownAfterSend => 2,
+        });
+    if let Some((retry_attempt, retry)) = retry_attempt {
+        return schedule_retry_in_write(
+            tx,
+            job,
+            attempts,
+            (retry_attempt, retry),
+            prior_uncertainty,
+            now_ms,
+        )
+        .map(Some);
+    }
+    if prior_uncertainty
+        && !has_confirmed_delivery
+        && (attempts.is_empty()
+            || attempts.iter().any(|attempt| {
+                !matches!(
+                    attempt.status,
+                    dispatch::ATTEMPT_STATUS_WEB_DELIVERED
+                        | apns_dispatch::ATTEMPT_STATUS_APNS_DELIVERED
+                        | fcm_dispatch::ATTEMPT_STATUS_FCM_DELIVERED
+                )
+            }))
+    {
+        let error = attempts
+            .iter()
+            .find_map(|attempt| attempt.last_error.as_deref())
+            .unwrap_or("No definitive provider success after an earlier unknown send");
+        // No current retry evidence exists. The earlier unresolved
+        // acceptance is why this job still retries or parks; do not
+        // reclassify the current nonretry provider outcome.
+        return Ok(
+            record_known_publish_job_failure_in_write(tx, job, error, now_ms)?.map(|failure| {
+                (
+                    PushRetryReason::UnknownAfterSend,
+                    PushFailureClass::UnknownAfterSend,
+                    failure.disposition,
+                    failure.attempt_count,
+                    failure.uncertain_send,
+                    error.to_string(),
+                )
+            }),
+        );
+    }
+    if let Some(uniform_status) =
+        all_attempts_with_encoder_bug_signature(attempts).filter(|_| !has_confirmed_delivery)
+    {
+        // A confirmed delivery for this acceptance (#1123) means a
+        // uniform encoder-bug status among remaining devices is not an
+        // all-device failure. The job then completes as PUBLISHED,
+        // matching a single pass with mixed success/permanent outcomes.
+        // Every device returned the same encoder-bug status —
+        // either all `web-bad-request` (the relay rejected our
+        // payload shape) or all `web-payload-too-large` (every
+        // device exceeded the relay's per-message ceiling, which
+        // is a padding/bucket-class misconfiguration). Both
+        // recur identically on retry, so the job is a
+        // deterministic failure, not a per-device problem.
+        // Marking PUBLISHED would hide the regression behind a
+        // "successful" job status; mark FAILED with the
+        // diagnostic so monitoring on
+        // `push_publish_jobs.status='failed'` surfaces it
+        // without auditing the attempts table. Device rows
+        // stay active — re-publish succeeds once the bug is
+        // fixed.
+        let uniform_error = attempts
+            .iter()
+            .find_map(|attempt| attempt.last_error.clone())
+            .unwrap_or_else(|| format!("all devices returned {uniform_status}"));
+        tx.execute(
+            r#"
+            UPDATE push_publish_jobs
+            SET status = ?,
+                attempt_count = attempt_count + 1,
+                last_error = ?,
+                next_retry_at_ms = NULL,
+                claimed_at_ms = NULL,
+                claim_token = NULL,
+                updated_at_ms = ?
+            WHERE job_id = ? AND status = ? AND claim_token = ?
+            "#,
+            crate::db_params![
+                PUBLISH_JOB_STATUS_FAILED,
+                truncate_last_error(&format!(
+                    "all devices returned {uniform_status}; encoder/config bug suspected: {uniform_error}"
+                )),
+                now_ms,
+                job.job_id().to_string(),
+                PUBLISH_JOB_STATUS_IN_PROGRESS,
+                job.claim_token().to_string(),
+            ],
+        )
+        .map_err(database_error)?;
+        return Ok(None);
+    }
+    tx.execute(
+        r#"
+        UPDATE push_publish_jobs
+        SET status = ?,
+            attempt_count = attempt_count + 1,
+            last_error = NULL,
+            next_retry_at_ms = NULL,
+            claimed_at_ms = NULL,
+            claim_token = NULL,
+            updated_at_ms = ?,
+            published_at_ms = ?
+        WHERE job_id = ? AND status = ? AND claim_token = ?
+        "#,
+        crate::db_params![
+            PUBLISH_JOB_STATUS_PUBLISHED,
+            now_ms,
+            now_ms,
+            job.job_id().to_string(),
+            PUBLISH_JOB_STATUS_IN_PROGRESS,
+            job.claim_token().to_string(),
+        ],
+    )
+    .map_err(database_error)?;
+    Ok(None)
+}
+
+/// Requeue the job within the §6.1 attempt budget, or fail it at the ceiling.
+fn schedule_retry_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job: &PushPublishJob,
+    attempts: &[DispatchedAttempt],
+    (retry_attempt, retry): (&DispatchedAttempt, dispatch::RetryMetadata),
+    prior_uncertainty: bool,
+    now_ms: i64,
+) -> Result<RetryDispositionRecord, XmppError> {
+    // Read the current `attempt_count` so we can enforce the
+    // §6.1 "sufficient number of errors" cap. The row is
+    // exclusively held by our claim (IN_PROGRESS); the read is
+    // serializable.
+    let attempt_count_so_far =
+        read_publish_job_attempt_count_in_write(tx, job.job_id())?.unwrap_or(0);
+    let transient_error = retry_attempt
+        .last_error
+        .clone()
+        .unwrap_or_else(|| "Push transient failure".to_string());
+    let failure_class = retry.failure_class;
+    let reason = retry.reason;
+    // A later pre-send failure or proven refusal cannot erase an
+    // earlier possible provider acceptance.
+    let unknown_send = prior_uncertainty || failure_class == PushFailureClass::UnknownAfterSend;
+    let exhausted = attempt_count_so_far + 1 >= PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS;
+    let disposition = if !exhausted {
+        PushDisposition::Retry
+    } else if unknown_send {
+        PushDisposition::Parked
+    } else {
+        PushDisposition::DeadLetter
+    };
+    let record = (
+        reason,
+        failure_class,
+        disposition,
+        attempt_count_so_far + 1,
+        unknown_send,
+        transient_error.clone(),
+    );
+    if exhausted {
+        // XEP-0357 §6.1: "until a sufficient number of errors
+        // have been received in a row." The ceiling always removes
+        // the job from dispatch. Unknown sends retain uncertain_send:
+        // their failed status is parked custody, not terminal proof.
+        // The operator's audit trail
+        // (`push_delivery_attempts`) preserves every attempt.
+        //
+        // The `claim_token = ?` predicate is the at-most-once
+        // interlock: if a stale-claim recovery + concurrent
+        // re-claim happened between phase 1 and now, the row
+        // holds a different token and this UPDATE matches 0
+        // rows — our attempts insert is still durable, but
+        // the job-state transition is the responsibility of
+        // the worker that holds the *current* claim. Safe
+        // either way.
+        tx.execute(
+            r#"
+            UPDATE push_publish_jobs
+            SET status = ?,
+                attempt_count = attempt_count + 1,
+                last_error = ?,
+                uncertain_send = ?,
+                next_retry_at_ms = NULL,
+                claimed_at_ms = NULL,
+                claim_token = NULL,
+                updated_at_ms = ?
+            WHERE job_id = ? AND status = ? AND claim_token = ?
+            "#,
+            crate::db_params![
+                PUBLISH_JOB_STATUS_FAILED,
+                truncate_last_error(&format!(
+                    "transient retry cap exceeded ({PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS}); last: {transient_error}"
+                )),
+                i64::from(unknown_send),
+                now_ms,
+                job.job_id().to_string(),
+                PUBLISH_JOB_STATUS_IN_PROGRESS,
+                job.claim_token().to_string(),
+            ],
+        )
+        .map_err(database_error)?;
+        return Ok(record);
+    }
+    // Honor the largest Retry-After above the exponential
+    // scheduler backoff. Both remain capped at one hour.
+    let mut retry_at = retry_at_ms(now_ms, attempt_count_so_far + 1);
+    if let Some(retry_after_ms) = attempts
+        .iter()
+        .filter_map(|attempt| attempt.retry_after)
+        .map(|d| d.as_millis().min(PUBLISH_JOB_MAX_RETRY_AFTER_MS as u128) as i64)
+        .max()
+    {
+        let relay_deadline = now_ms.saturating_add(retry_after_ms);
+        retry_at = retry_at.max(relay_deadline);
+    }
+    tx.execute(
+        r#"
+        UPDATE push_publish_jobs
+        SET status = ?,
+            attempt_count = attempt_count + 1,
+            last_error = ?,
+            next_retry_at_ms = ?,
+            uncertain_send = ?,
+            claimed_at_ms = NULL,
+            claim_token = NULL,
+            updated_at_ms = ?
+        WHERE job_id = ? AND status = ? AND claim_token = ?
+        "#,
+        crate::db_params![
+            PUBLISH_JOB_STATUS_QUEUED,
+            transient_error,
+            retry_at,
+            i64::from(unknown_send),
+            now_ms,
+            job.job_id().to_string(),
+            PUBLISH_JOB_STATUS_IN_PROGRESS,
+            job.claim_token().to_string(),
+        ],
+    )
+    .map_err(database_error)?;
+    Ok(record)
+}
 #[cfg(test)]
 #[path = "worker_uncertainty_tests.rs"]
 mod uncertainty_tests;

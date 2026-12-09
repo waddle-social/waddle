@@ -49,7 +49,7 @@ const rootClass = css({
   fontFamily: "body",
 });
 const tileClass = css({ flex: "1 1 0%", minHeight: 0 });
-const emptyClass = css({ display: "grid", placeItems: "center", width: "100%", height: "100%", borderRadius: "12px", border: "1px dashed {colors.border}", color: "fg.muted", fontSize: "sm" });
+const emptyClass = css({ display: "grid", placeItems: "center", width: "100%", height: "100%", borderRadius: "control", border: "1px dashed {colors.border}", color: "fg.muted", fontSize: "sm" });
 const controlsClass = css({ display: "flex", justifyContent: "center", gap: "2" });
 const buttonClass = cx(huddleCtl(), css({ px: 0, "& svg": { width: "20px", height: "20px" } }));
 const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "danger.hover" } });

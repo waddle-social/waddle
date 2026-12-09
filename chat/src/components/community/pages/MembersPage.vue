@@ -184,17 +184,17 @@ function cardLabel(card: MemberCardModel): string {
 
 // Members-Page board: a seg filter, a card grid (two up on phones) and a
 // dashed card for bots; the selected card gets the action edge.
-const filterSeg = cx(seg(), css({ _coarse: { "& > *": { height: "36px" } } }));
-const emptyClass = cx(empty(), css({ py: "10", "& h2": { margin: 0, font: "700 24px/1.25 {fonts.display}", color: "fg" } }));
+const filterSeg = cx(seg(), css({ _coarse: { "& > *": { height: "target.min" } } }));
+const emptyClass = cx(empty(), css({ py: "10", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg" } }));
 const sectionClass = css({ display: "flex", flexDirection: "column", gap: "3" });
 const grid = css({
   display: "grid",
   gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-  gap: "2.5",
+  gap: "3",
   margin: 0,
   padding: 0,
   listStyle: "none",
-  md: { gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: "3" },
+  md: { gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))" },
 });
 const cardClass = css({
   position: "relative",
@@ -206,7 +206,7 @@ const cardClass = css({
   height: "100%",
   minWidth: 0,
   padding: "3",
-  borderRadius: "14px",
+  borderRadius: "control",
   border: "1px solid {colors.border.soft}",
   bg: "surface",
   color: "fg",
@@ -218,11 +218,11 @@ const cardClass = css({
   _hover: { borderColor: "border.strong" },
   '&[aria-pressed="true"]': { borderColor: "action", boxShadow: "inset 0 0 0 1px {colors.action}" },
   "&[data-bot]": { borderStyle: "dashed", borderColor: "border" },
-  md: { padding: "4", borderRadius: "16px" },
+  md: { padding: "4", borderRadius: "panel" },
 });
 const cardText = css({ display: "flex", flexDirection: "column", gap: "0.5", width: "100%", minWidth: 0 });
-const cardName = css({ font: "700 15px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _narrow: { fontSize: "14px" } });
-const cardMeta = css({ display: "block", font: "400 13px/1.35 {fonts.body}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _firstLetter: { textTransform: "uppercase" } });
+const cardName = css({ textStyle: "author", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _narrow: { fontSize: "sm" } });
+const cardMeta = css({ display: "block", textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _firstLetter: { textTransform: "uppercase" } });
 const liveText = css({ color: "live.text" });
 const capitalize = css({ textTransform: "capitalize" });
 const dialogBody = css({ minHeight: 0, flex: 1, overflowY: "auto" });

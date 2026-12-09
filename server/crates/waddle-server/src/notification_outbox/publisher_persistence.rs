@@ -14,7 +14,6 @@ use super::{
     STATUS_QUEUED,
 };
 use crate::db::WriteTransaction;
-use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::push_service::CanonicalNotificationTerminalProof;
 
@@ -747,26 +746,6 @@ const LOCK_OUTBOX_LINEAGE_SQL: &str = "SELECT candidate_delivery_id FROM notific
 
 const SETTLE_OUTBOX_LINEAGE_SQL: &str = "UPDATE notification_outbox_lineage SET settled_at_ms = ? WHERE job_id = ? AND settled_at_ms IS NULL";
 
-pub(super) async fn lock_outbox_ancestry_tx(
-    tx: &mut EnteredTransaction<'_>,
-    job_id: &str,
-) -> Result<(), NotificationOutboxError> {
-    if let Ok(id) = uuid::Uuid::parse_str(job_id) {
-        {
-            EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
-        }
-        let mut rows = tx
-            .query(LOCK_OUTBOX_LINEAGE_SQL, crate::db_params![job_id])
-            .await?;
-        while rows.next().await?.is_some() {}
-        {
-            EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
-        }
-    }
-    Ok(())
-}
-
-/// [`lock_outbox_ancestry_tx`] inside a synchronous write closure.
 pub(super) fn lock_outbox_ancestry_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
@@ -780,24 +759,6 @@ pub(super) fn lock_outbox_ancestry_in_write(
     Ok(())
 }
 
-pub(super) async fn settle_outbox_ancestry_tx(
-    tx: &mut EnteredTransaction<'_>,
-    job_id: &str,
-) -> Result<(), NotificationOutboxError> {
-    if let Ok(id) = uuid::Uuid::parse_str(job_id) {
-        {
-            EffectDescendantRepository::settle_all_raw(tx, id, chrono::Utc::now()).await?;
-        }
-        tx.execute(
-            SETTLE_OUTBOX_LINEAGE_SQL,
-            crate::db_params![crate::time::now_ms(), job_id],
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-/// [`settle_outbox_ancestry_tx`] inside a synchronous write closure.
 pub(super) fn settle_outbox_ancestry_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
@@ -812,31 +773,28 @@ pub(super) fn settle_outbox_ancestry_in_write(
     Ok(())
 }
 
-pub(crate) async fn retire_registration_outbox_tx(
-    tx: &mut EnteredTransaction<'_>,
+const OUTBOX_EXISTS_SQL: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'";
+
+const DESCENDANT_FOUNDATION_EXISTS_SQL: &str =
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
+
+pub(crate) fn retire_registration_outbox_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
     service: Option<&BareJid>,
     node: Option<&str>,
 ) -> Result<u64, NotificationOutboxError> {
-    let exists =
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'";
-    let mut rows = tx.query(exists, ()).await?;
-    let initialized = rows.next().await?.is_some();
-    drop(rows);
-    if !initialized {
+    if tx.query_one(OUTBOX_EXISTS_SQL, ())?.is_none() {
         return Ok(0);
     }
-    let foundation_exists =
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
-    let mut rows = tx.query(foundation_exists, ()).await?;
-    let has_foundation = rows.next().await?.is_some();
-    drop(rows);
-    let canonical_custody = if has_foundation {
-        {
-            "EXISTS (SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = notification_outbox.job_id AND settled_at IS NULL)".to_owned()
-        }
+    let canonical_custody = if tx
+        .query_one(DESCENDANT_FOUNDATION_EXISTS_SQL, ())?
+        .is_some()
+    {
+        "EXISTS (SELECT 1 FROM ingress_effect_descendants WHERE descendant_key = notification_outbox.job_id AND settled_at IS NULL)"
     } else {
-        "0 = 1".to_owned()
+        "0 = 1"
     };
     // Settled known failures are terminal history, including their original
     // diagnosis and retention tail. Only outstanding custody permits retirement.
@@ -845,25 +803,24 @@ pub(crate) async fn retire_registration_outbox_tx(
     let mut rows = tx.query(
         &format!("SELECT job_id FROM notification_outbox WHERE recipient_bare_jid = ? AND (push_service_jid = ? OR ? = 0) AND (node = ? OR ? = 0) AND {eligible} ORDER BY job_id"),
         crate::db_params![owner.to_string(), service_raw.as_deref(), i64::from(service.is_some()), node, i64::from(node.is_some())],
-    ).await?;
+    )?;
     let mut jobs = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         jobs.push(row.get::<String>(0)?);
     }
-    drop(rows);
     let mut retired = 0_u64;
     for job_id in jobs {
         // Registration/node locks are held by the caller, so never wait while
         // reversing the canonical-parent-before-scheduler lock order.
-        lock_outbox_ancestry_tx(tx, &job_id).await?;
+        lock_outbox_ancestry_in_write(tx, &job_id)?;
         let changed = tx.execute(
             &format!("UPDATE notification_outbox SET status = ?, queue_acceptance_may_exist = 0, last_error = 'registration-revoked', next_attempt_at_ms = NULL, claimed_at_ms = NULL, claim_token = NULL, updated_at_ms = ? WHERE job_id = ? AND recipient_bare_jid = ? AND (push_service_jid = ? OR ? = 0) AND (node = ? OR ? = 0) AND {eligible}"),
             crate::db_params![STATUS_FAILED, crate::time::now_ms(), job_id.as_str(), owner.to_string(), service_raw.as_deref(), i64::from(service.is_some()), node, i64::from(node.is_some())],
-        ).await?;
+        )?;
         if changed > 0 {
             retired += changed;
-            settle_outbox_if_unowned_tx(tx, &job_id).await?;
-            crate::push_service::acknowledge_completed_outbox_tx(tx, &job_id).await?;
+            settle_outbox_if_unowned_in_write(tx, &job_id)?;
+            crate::push_service::acknowledge_completed_outbox_in_write(tx, &job_id)?;
         }
     }
     Ok(retired)
@@ -874,26 +831,6 @@ const HAS_PUBLISH_QUEUE_SQL: &str =
 
 const LIVE_PUBLISH_JOB_SQL: &str = "SELECT 1 FROM push_publish_jobs WHERE ancestry_job_id = ? AND (status IN ('queued', 'in-progress') OR (status = 'failed' AND uncertain_send = 1 AND terminal_disposition IS NULL)) LIMIT 1";
 
-pub(super) async fn settle_outbox_if_unowned_tx(
-    tx: &mut EnteredTransaction<'_>,
-    job_id: &str,
-) -> Result<(), NotificationOutboxError> {
-    let has_queue = {
-        let mut rows = tx.query(HAS_PUBLISH_QUEUE_SQL, ()).await?;
-        rows.next().await?.is_some()
-    };
-    if has_queue {
-        let mut rows = tx
-            .query(LIVE_PUBLISH_JOB_SQL, crate::db_params![job_id])
-            .await?;
-        if rows.next().await?.is_some() {
-            return Ok(());
-        }
-    }
-    settle_outbox_ancestry_tx(tx, job_id).await
-}
-
-/// [`settle_outbox_if_unowned_tx`] inside a synchronous write closure.
 pub(super) fn settle_outbox_if_unowned_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,

@@ -628,6 +628,8 @@ export interface WasmAdminSpaceListEntry {
   description?: string | null;
   icon_url?: string | null;
   channel_count: number;
+  /** Links to rooms on other servers, which are no channels. */
+  link_count: number;
   member_count: number;
 }
 

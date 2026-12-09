@@ -313,6 +313,31 @@ async function publishMucToSpace(client: HybridClient, spacesServiceJid: string,
 }
 
 /**
+ * List a room on another server in a Space (a link). The item carries the
+ * room's name only: a link joins nobody, and the server keeps nothing else.
+ */
+export async function publishSpaceLink(client: HybridClient, spacesServiceJid: string, spaceNode: string, roomJid: string, name: string): Promise<void> {
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB,
+    children: [{
+      name: "publish",
+      attrs: { node: spaceNode },
+      children: [{ name: "item", attrs: { id: roomJid }, children: [{ name: "conference", ns: NS_BOOKMARKS_1, attrs: { name } }] }],
+    }],
+  }, spacesServiceJid);
+}
+
+/** Take a linked room out of a Space; members' own bookmarks are theirs. */
+export async function retractSpaceLink(client: HybridClient, spacesServiceJid: string, spaceNode: string, roomJid: string): Promise<void> {
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB,
+    children: [{ name: "retract", attrs: { node: spaceNode }, children: [{ name: "item", attrs: { id: roomJid } }] }],
+  }, spacesServiceJid);
+}
+
+/**
  * Move a MUC bookmark to a different XEP-0503 Space.
  *
  * Implemented as a publish to the target Space — the server-side

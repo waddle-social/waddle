@@ -11,7 +11,7 @@ import { appController } from "@/stores/app-controller";
  */
 const props = defineProps<{ current: "unread" | "threads" }>();
 
-const navClass = cx(seg(), css({ alignSelf: "flex-start", _coarse: { "& > *": { height: "38px" } } }));
+const navClass = cx(seg(), css({ alignSelf: "flex-start" }));
 
 const tabs = [
   { id: "unread", label: "Unread", href: buildHref({ id: "unread" }) },

@@ -90,7 +90,7 @@ function relativeTime(iso: string): string {
 const cls = {
   root: css({ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, bg: "bg.rail", borderLeft: "1px solid {colors.border.soft}" }),
   head: css({ display: "flex", alignItems: "center", gap: "2", flex: "none", minHeight: "header", px: "4", borderBottom: "1px solid {colors.border.soft}" }),
-  title: css({ margin: 0, flex: 1, minWidth: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", truncate: true }),
+  title: css({ margin: 0, flex: 1, minWidth: 0, font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}", color: "fg", truncate: true }),
   state: css({ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "1.5", px: "6", textAlign: "center", fontSize: "sm", color: "fg.muted", "& p": { margin: 0 } }),
   stateIcon: css({ width: "24px", height: "24px", color: "fg.soft" }),
   hint: css({ textStyle: "caption" }),

@@ -32,8 +32,8 @@ const imageKinds: ReadonlyArray<{ kind: SpaceImageKind; label: string; hint: str
   { kind: "banner", label: "Banner", hint: "A wide image for the Space." },
 ];
 const inputs = ref<Partial<Record<SpaceImageKind, HTMLInputElement | null>>>({});
-const previewClass = css({ display: "block", objectFit: "cover", borderRadius: "8px", border: "1px solid {colors.border}" });
-const avatarPreviewClass = css({ width: "48px", height: "48px" });
+const previewClass = css({ display: "block", objectFit: "cover", borderRadius: "sm", border: "1px solid {colors.border}" });
+const avatarPreviewClass = css({ width: "{spacing.12}", height: "{spacing.12}" });
 const bannerPreviewClass = css({ width: "100%", maxWidth: "320px", aspectRatio: "16 / 5" });
 const imageRowClass = css({ display: "flex", alignItems: "center", gap: "3", flexWrap: "wrap" });
 
@@ -118,12 +118,12 @@ function pick(kind: SpaceImageKind, event: Event) {
             :aria-label="`Choose a ${item.label.toLowerCase()} image`"
             @change="pick(item.kind, $event)"
           />
-          <button :class="btn({ variant: 'outline' })" type="button" :disabled="isSubmitting" @click="inputs[item.kind]?.click()">
+          <button :class="btn()" type="button" :disabled="isSubmitting" @click="inputs[item.kind]?.click()">
             {{ (item.kind === 'avatar' ? waddle.avatarUrl : waddle.bannerUrl) ? "Replace" : "Upload" }}
           </button>
           <button
             v-if="item.kind === 'avatar' ? waddle.avatarUrl : waddle.bannerUrl"
-            :class="btn({ variant: 'ghost' })"
+            :class="btn()"
             type="button"
             :disabled="isSubmitting"
             @click="emit('image', item.kind, null)"
@@ -131,7 +131,7 @@ function pick(kind: SpaceImageKind, event: Event) {
             Remove
           </button>
         </div>
-        <span>{{ item.hint }}</span>
+        <span :class="f.caption">{{ item.hint }}</span>
       </div>
     </div>
 

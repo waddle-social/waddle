@@ -874,6 +874,27 @@ fn configure_form_renders_unbounded_max_items_as_max() {
     assert_eq!(render(200), "200");
 }
 
+/// A request refused by the service's own policy is a plain modify
+/// `not-acceptable`, with no PubSub condition beside it.
+#[test]
+fn not_acceptable_error_shape() {
+    let iq = iq_with_payload(
+        "policy",
+        Some("owner@example.com"),
+        None,
+        TestIqPayload::Set(pubsub_payload(NS_PUBSUB, [])),
+    );
+    let Iq::Error { error, .. } = build_pubsub_error(&iq, PubSubError::NotAcceptable) else {
+        panic!("expected error iq");
+    };
+    assert_eq!(
+        error.defined_condition,
+        xmpp_parsers::stanza_error::DefinedCondition::NotAcceptable
+    );
+    assert_eq!(error.type_, xmpp_parsers::stanza_error::ErrorType::Modify);
+    assert!(error.other.is_none());
+}
+
 /// XEP-0060 §8.1.3: unsupported access model is `not-acceptable` with the
 /// pubsub-specific `<unsupported-access-model/>`.
 #[test]

@@ -80,7 +80,6 @@ use crate::ingress_substrate::{
     IngressEntryTransaction,
 };
 use crate::notification_outbox::NotificationClass;
-pub(crate) use effect_descendants::begin_raw_ingress_writer;
 pub(crate) use error::display_chain;
 pub use error::IngressUowError;
 use waddle_db::TxSite;
@@ -377,9 +376,6 @@ mod tests;
 
 #[cfg(test)]
 mod lock_timeout_tests;
-
-#[cfg(test)]
-mod raw_writer_tests;
 
 /// Dialect-aware factory for ingress transactions bound to one lineage policy.
 #[derive(Clone)]

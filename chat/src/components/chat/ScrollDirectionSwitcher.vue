@@ -12,7 +12,7 @@ const options: ReadonlyArray<{ value: ScrollDirectionMode; label: string }> = [
 ];
 
 const rowClass = css({ display: "flex", alignItems: "center", gap: "3", flexWrap: "wrap" });
-const labelClass = css({ flex: 1, minWidth: 0, fontSize: "15px" });
+const labelClass = css({ flex: 1, minWidth: 0, fontSize: "md" });
 const segClass = cx(seg(), css({ flex: "none" }));
 </script>
 

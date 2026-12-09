@@ -48,15 +48,14 @@ const loaderClass = waddle();
 // Disc-List board: search, the All / Unread / Following switch and a sort.
 // The time-window and channel filters are cut to keep the page calm, so the
 // default window is all time; a `?active=` / `?channel=` URL still applies.
-const rootClass = css({ display: "flex", flexDirection: "column", gap: "2.5", md: { gap: "6" } });
+const rootClass = css({ display: "flex", flexDirection: "column", gap: "3", md: { gap: "6" } });
 const filtersClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2" });
 const searchClass = css({
   flex: "1 1 240px",
   display: "flex",
   alignItems: "center",
   gap: "2",
-  height: "44px",
-  md: { height: "40px" },
+  height: "controlH",
   boxSizing: "border-box",
   px: "3",
   borderRadius: "control",
@@ -65,11 +64,11 @@ const searchClass = css({
   color: "fg.muted",
   _focusWithin: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
   "& svg": { width: "16px", height: "16px", flex: "none" },
-  "& input": { flex: 1, minWidth: 0, border: 0, bg: "transparent", color: "fg", font: "14px {fonts.body}", outline: "none" },
+  "& input": { flex: 1, minWidth: 0, border: 0, bg: "transparent", color: "fg", textStyle: "input", outline: "none" },
   "& input::placeholder": { color: "fg.soft" },
 });
-const segClass = cx(seg(), css({ _coarse: { "& > *": { height: "38px" } } }));
-const sortClass = cx(input(), css({ height: "44px", minWidth: 0, md: { height: "40px", minHeight: "40px" } }));
+const segClass = seg();
+const sortClass = cx(input(), css({ height: "controlH", minHeight: "controlH", minWidth: 0 }));
 const summaryClass = css({ margin: 0, textStyle: "caption", color: "fg.muted" });
 const sectionClass = css({ display: "flex", flexDirection: "column", gap: "2" });
 const listClass = css({

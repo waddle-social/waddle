@@ -140,6 +140,7 @@ mod session_jid;
 mod spaces_bookmark_cleanup;
 mod spaces_discovery;
 mod spaces_items;
+mod spaces_links;
 mod spaces_publish;
 mod spaces_remote;
 mod spaces_retract;

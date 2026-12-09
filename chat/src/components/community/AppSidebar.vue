@@ -21,6 +21,7 @@ import {
   SquarePen,
   TriangleAlert,
   Users,
+  X,
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { avatar, badge, iconbtn, room } from "styled-system/recipes";
@@ -379,6 +380,29 @@ function go(action: () => void) {
   action();
 }
 
+/** Whether the account may link rooms on other servers into the home Space `spaceId`. */
+function canLinkIn(spaceId: string | null): spaceId is string {
+  return !!spaceId && waddles.federationAvailable.value && waddles.canManageChannelsIn(spaceId);
+}
+
+/** Look up a room a Space links; joining it is the user's own step. */
+function openLink(roomJid: string) {
+  void remoteCommunities.lookUp(roomJid);
+  ui.showRemoteCommunities.value = true;
+}
+
+/** Open the lookup to add a room from another server to the Space `spaceId`. */
+function linkRoomInto(spaceId: string) {
+  remoteCommunities.clearLookup();
+  ui.linkTargetSpaceId.value = spaceId;
+  ui.showRemoteCommunities.value = true;
+}
+
+async function unlink(spaceId: string, roomJid: string) {
+  const failure = await waddles.setSpaceLink(spaceId, roomJid, null);
+  if (failure) ui.actionError.value = failure;
+}
+
 const shellClass = css({ display: "flex", width: "100%", height: "100%", minHeight: 0, bg: "bg.rail", color: "fg" });
 const rootClass = css({
   "--ring-bg": "{colors.bg.rail}",
@@ -393,29 +417,29 @@ const rootClass = css({
   fontFamily: "body",
   overflow: "hidden",
 });
-const topClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.3} {spacing.2.5} {spacing.2} {spacing.3}", flex: "none" });
-const headClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "2.5", minHeight: "44px", paddingInlineStart: "1" });
-const headTextClass = css({ minWidth: 0, display: "flex", flexDirection: "column", "& h1, & h2": { margin: 0, font: "800 17px/1.2 {fonts.display}", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }, "& small": { font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } });
+const topClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.3} {spacing.2} {spacing.2} {spacing.3}", flex: "none" });
+const headClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "2.5", minHeight: "target", paddingInlineStart: "1" });
+const headTextClass = css({ minWidth: 0, display: "flex", flexDirection: "column", "& h1, & h2": { margin: 0, textStyle: "channel", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }, "& small": { font: "400 {fontSizes.2xs}/{lineHeights.2xs} {fonts.mono}", color: "fg.muted", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } });
 
-const linkedClass = css({ display: "inline-flex", alignItems: "center", gap: "1", flex: "0 1 auto", minWidth: 0, maxWidth: "40%", font: "400 11px/1 {fonts.mono}", color: "fg.soft", "& svg": { width: "12px", height: "12px", flex: "none" }, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
-const jumpWrapClass = css({ padding: "0 {spacing.2.5} {spacing.1.5}", flex: "none" });
+const linkedClass = css({ display: "inline-flex", alignItems: "center", gap: "1", flex: "0 1 auto", minWidth: 0, maxWidth: "40%", font: "400 {fontSizes.2xs}/1 {fonts.mono}", color: "fg.soft", "& svg": { width: "12px", height: "12px", flex: "none" }, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
+const jumpWrapClass = css({ padding: "0 {spacing.2} {spacing.2}", flex: "none" });
 const jumpClass = css({
   width: "100%",
   display: "flex",
   alignItems: "center",
   gap: "2",
-  height: "40px",
-  padding: "0 {spacing.2.5}",
+  height: "controlH",
+  padding: "0 {spacing.3}",
   borderRadius: "control",
   border: "1px solid {colors.border.strong}",
   bg: "surface",
   color: "fg.soft",
-  font: "400 14px/1 {fonts.body}",
+  font: "400 {fontSizes.sm}/1 {fonts.body}",
   cursor: "pointer",
   _hover: { borderColor: "fg.soft" },
-  "& svg": { width: "18px", height: "18px", flex: "none" },
+  "& svg": { width: "16px", height: "16px", flex: "none" },
   "& span": { flex: 1, textAlign: "left" },
-  "& kbd": { font: "600 12px/1 {fonts.mono}", padding: "{spacing.1} {spacing.1.5}", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted", _coarse: { display: "none" } },
+  "& kbd": { font: "600 {fontSizes.2xs}/1 {fonts.mono}", padding: "{spacing.1} {spacing.1.5}", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted", _coarse: { display: "none" } },
 });
 const scrollClass = css({ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 {spacing.2} {spacing.2}", display: "flex", flexDirection: "column", gap: "0.5" });
 const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" }, "& .wd-room__name": { minWidth: "6ch" } }));
@@ -428,8 +452,8 @@ const tileStyles = css.raw({
   flex: "none",
   width: "20px",
   height: "20px",
-  borderRadius: "6px",
-  font: "800 11px/1 {fonts.display}",
+  borderRadius: "tag",
+  font: "800 {fontSizes.2xs}/1 {fonts.display}",
   color: "var(--tile)",
   bg: "color-mix(in srgb, var(--tile) 20%, transparent)",
   "&[data-tint=action]": { "--tile": "{colors.action.text}" },
@@ -438,24 +462,23 @@ const tileStyles = css.raw({
   "&[data-tint=success]": { "--tile": "{colors.success.text}" },
 });
 const tileClass = css(tileStyles);
-const bannerClass = css({ display: "block", width: "100%", aspectRatio: "16 / 5", objectFit: "cover", borderRadius: "8px", marginBottom: "1" });
-const headTileClass = css(tileStyles, { width: "32px", height: "32px", borderRadius: "control", fontSize: "15px" });
+const bannerClass = css({ display: "block", width: "100%", aspectRatio: "16 / 5", objectFit: "cover", borderRadius: "sm", marginBottom: "1" });
+const headTileClass = css(tileStyles, { width: "32px", height: "32px", borderRadius: "control", fontSize: "md" });
 const tileImageClass = css({ objectFit: "cover", bg: "transparent" });
 const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "1" }));
 const spaceToggleClass = cx(room(), css({
   flex: 1,
   minWidth: 0,
   gap: "2",
-  paddingInlineStart: "1.5",
+  paddingInlineStart: "2",
   color: "fg",
   textAlign: "left",
   cursor: "pointer",
-  "& .wd-room__name": { flex: "none", maxWidth: "70%", font: "700 13px/1.3 {fonts.body}", letterSpacing: "0.01em", color: "fg" },
+  "& .wd-room__name": { flex: "none", maxWidth: "70%", textStyle: "sidebarSection", color: "fg" },
   // A collapsed space holding the open room stands in for it.
   "&[data-contains-current]": { bg: "state.selected" },
 }));
-const spaceRuleClass = css({ flex: 1, height: "1px", bg: "border", minWidth: "2" });
-const spaceCountClass = css({ flex: "none", font: "500 11px/1 {fonts.mono}", color: "fg.muted" });
+const spaceCountClass = css({ flex: "none", marginInlineStart: "auto", font: "500 {fontSizes.2xs}/1 {fonts.mono}", color: "fg.muted" });
 const chevronClass = css({
   width: "16px",
   height: "16px",
@@ -466,11 +489,26 @@ const chevronClass = css({
 const addRoomClass = css({
   width: "32px",
   height: "32px",
-  "& svg": { width: "18px", height: "18px" },
+  "& svg": { width: "16px", height: "16px" },
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
-const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "6" } });
+// A linked room's row leaves the second column to its remove button.
+const spaceRoomsClass = css({
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) auto",
+  rowGap: "0.5",
+  "& > *": { gridColumn: "1 / -1" },
+  "& > a, & > button:not(.wd-unlink)": { paddingInlineStart: "8" },
+  "& > :has(+ .wd-unlink)": { gridColumn: "1" },
+  // Shown with its row's hover or focus where there is a pointer; always shown on touch.
+  "@media (hover: hover)": {
+    "& > .wd-unlink": { opacity: 0 },
+    "& > :hover + .wd-unlink, & > :focus-visible + .wd-unlink, & > .wd-unlink:hover, & > .wd-unlink:focus-visible": { opacity: 1 },
+  },
+});
+const unlinkClass = cx("wd-unlink", css({ gridColumn: "2 !important", alignSelf: "center", width: "28px", height: "28px", "& svg": { width: "16px", height: "16px" } }));
+const unjoinedClass = css({ color: "fg.soft", "& .wd-room__name": { fontStyle: "italic" } });
 const srOnlyClass = css({ srOnly: true });
 // Who is in the room, in place of a # glyph: overlapping initials, or an empty slot of the same width.
 const whoClass = css({ display: "inline-flex", flex: "none", alignItems: "center" });
@@ -491,8 +529,8 @@ const whoAvatarClass = css({
   "&[data-tint=success]": { "--tile": "{colors.success.text}" },
   _first: { marginInlineStart: 0 },
 });
-const liveClass = css({ flex: "none", font: "600 11px/1 {fonts.mono}", color: "live.text", textTransform: "lowercase" });
-const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "12", fontSize: "sm", color: "fg.muted" });
+const liveClass = css({ flex: "none", font: "600 {fontSizes.2xs}/1 {fonts.mono}", color: "live.text", textTransform: "lowercase" });
+const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "8", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
 const emptySpaceActionClass = css({ padding: 0, border: 0, bg: "transparent", color: "fg", font: "inherit", textDecoration: "underline", cursor: "pointer" });
 // Group DMs sit among avatar rows: same 28px tile as a `sm` avatar.
 const groupAvatarClass = cx(avatar({ size: "sm" }), css({ "& svg": { width: "16px", height: "16px", color: "inherit" } }));
@@ -501,8 +539,8 @@ const sectionClass = css({
   alignItems: "center",
   gap: "1",
   padding: "{spacing.4} {spacing.2} {spacing.1} {spacing.3}",
-  "& h3": { margin: 0, flex: 1, font: "700 13px/1.3 {fonts.body}", color: "fg.muted" },
-  "& .wd-iconbtn": { width: "32px", height: "32px", "& svg": { width: "18px", height: "18px" } },
+  "& h3": { margin: 0, flex: 1, textStyle: "sidebarSection", color: "fg.muted" },
+  "& .wd-iconbtn": { width: "32px", height: "32px", "& svg": { width: "16px", height: "16px" } },
 });
 const downNoteClass = css({
   display: "grid",
@@ -514,14 +552,14 @@ const downNoteClass = css({
   bg: "warning.subtle",
   color: "fg",
   fontSize: "sm",
-  lineHeight: "1.45",
+  lineHeight: "sm",
   "& svg": { width: "16px", height: "16px", marginTop: "2px", color: "warning.text" },
   "& p": { margin: 0 },
-  "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 13px/1.4 {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
+  "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
 });
-const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "1.45", color: "fg.muted" });
-const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", padding: "{spacing.2.5} {spacing.2.5} {spacing.3} {spacing.4}", marginTop: "1.5", borderTop: "1px solid {colors.border.soft}", flex: "none" });
-const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", display: "flex", flexDirection: "column", gap: "2", _empty: { display: "none" } });
+const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
+const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", boxSizing: "border-box", height: "footer", padding: "0 {spacing.2} 0 {spacing.4}", marginTop: "2", borderTop: "1px solid {colors.border.soft}", flex: "none" });
+const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", display: "flex", flexDirection: "column", gap: "2", _empty: { display: "none" } });
 </script>
 
 <template>
@@ -600,8 +638,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <img v-if="entry.avatarUrl" :class="cx(tileClass, tileImageClass)" :src="entry.avatarUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
             <span v-else-if="!entry.id.startsWith('channels:')" :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
             <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
-            <span :class="spaceRuleClass" aria-hidden="true" />
-            <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length }}</span>
+            <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length + entry.links.length }}</span>
             <template v-if="entry.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.mentions) }}</span></template>
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
           </button>
@@ -614,10 +651,20 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           >
             <Plus aria-hidden="true" />
           </button>
+          <button
+            v-if="!entry.origin && canLinkIn(entry.spaceId)"
+            type="button"
+            :class="cx(iconbtn(), addRoomClass)"
+            :aria-label="`Add a room from another server to ${entry.name}`"
+            :title="`Add a room from another server to ${entry.name}`"
+            @click="go(() => linkRoomInto(entry.spaceId!))"
+          >
+            <Link aria-hidden="true" />
+          </button>
         </div>
         <div v-if="entry.kind === 'space'" v-show="entry.open" :id="panelId(entry.id)" :class="spaceRoomsClass">
           <img v-if="entry.bannerUrl" :class="bannerClass" :src="entry.bannerUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
-          <p v-if="entry.rooms.length === 0" :class="emptySpaceClass">
+          <p v-if="entry.rooms.length === 0 && entry.links.length === 0" :class="emptySpaceClass">
             No rooms yet.
             <button
               v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
@@ -626,9 +673,8 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
               @click="go(() => openCreateChannelDialog(entry.spaceId))"
             >Create one</button>
           </p>
+          <template v-for="row in entry.rooms" :key="row.channel.id">
           <a
-            v-for="row in entry.rooms"
-            :key="row.channel.id"
             :href="row.href"
             :class="rowClass"
             :aria-current="row.current ? 'page' : undefined"
@@ -644,6 +690,35 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <template v-if="row.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ row.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(row.mentions) }}</span></template>
             <template v-else-if="row.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ row.unread }}</span><span :class="srOnlyClass">, {{ `${row.unread} unread` }}</span></template>
           </a>
+          <button
+            v-if="row.host && canLinkIn(entry.spaceId)"
+            type="button"
+            :class="cx(iconbtn(), unlinkClass)"
+            :aria-label="`Remove ${row.channel.name} from ${entry.name}`"
+            :title="`Remove from ${entry.name}`"
+            @click="unlink(entry.spaceId!, row.channel.jid)"
+          >
+            <X aria-hidden="true" />
+          </button>
+          </template>
+          <!-- Rooms on other servers the Space links and you haven't joined: looked up, never joined on the Space's word. -->
+          <template v-for="link in entry.links" :key="link.roomJid">
+          <button type="button" :class="cx(rowClass, unjoinedClass)" @click="go(() => openLink(link.roomJid))">
+            <span :class="whoClass" aria-hidden="true" />
+            <span class="wd-room__name">{{ link.name }}<span :class="srOnlyClass">, hosted on {{ link.host }}, not joined</span></span>
+            <span :class="linkedClass" :title="`Hosted on ${link.host}`" aria-hidden="true"><Link /><span>{{ link.host }}</span></span>
+          </button>
+          <button
+            v-if="canLinkIn(entry.spaceId)"
+            type="button"
+            :class="cx(iconbtn(), unlinkClass)"
+            :aria-label="`Remove ${link.name} from ${entry.name}`"
+            :title="`Remove from ${entry.name}`"
+            @click="unlink(entry.spaceId!, link.roomJid)"
+          >
+            <X aria-hidden="true" />
+          </button>
+          </template>
         </div>
         <a
           v-if="entry.kind === 'room'"

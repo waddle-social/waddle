@@ -100,8 +100,8 @@ const drawerExtensionRoutes = computed(() =>
 const navWidthClass = css({ width: "min(92vw, 392px)" });
 const liveRowClass = cx(liveKicker, css({ display: "flex", alignItems: "center", gap: "2", padding: "{spacing.4} {spacing.3} {spacing.1}" }));
 const detailsClass = css({ display: "flex", flexDirection: "column", gap: "4", padding: "{spacing.2} {spacing.3} {spacing.8} {spacing.4}" });
-const spaceCardClass = cx(floe(), css({ "--pad": "14px", gap: "1", borderRadius: "14px", borderColor: "border.soft" }));
-const spaceNameClass = css({ font: "700 16px/1.3 {fonts.display}" });
+const spaceCardClass = cx(floe(), css({ "--pad": "{spacing.4}", gap: "1", borderColor: "border.soft" }));
+const spaceNameClass = css({ font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}" });
 const captionClass = css({ textStyle: "caption", color: "fg.muted" });
 const listClass = css({ display: "flex", flexDirection: "column", gap: "0.5" });
 const rowClass = css({
@@ -114,7 +114,7 @@ const rowClass = css({
   borderRadius: "control",
   bg: "transparent",
   color: "fg",
-  font: "600 15px/1.3 {fonts.body}",
+  font: "600 {fontSizes.md}/{lineHeights.md} {fonts.body}",
   textAlign: "left",
   cursor: "pointer",
   _hover: { bg: "state.hover" },
