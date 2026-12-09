@@ -474,43 +474,46 @@ impl Worker {
         }
     }
 
-    /// End the batch: `COMMIT`, then acknowledge the members that succeeded.
+    /// End the batch: `COMMIT`, record it, then acknowledge the members that
+    /// succeeded. The batch is counted before any reply is sent, so a caller
+    /// that sees its acknowledgement also sees its commit in the stats.
     fn settle(&mut self, mut batch: Batch) {
         let size = batch.ran;
-        let end = if batch.held.is_empty() {
-            self.finish_without_commit()
+        let committed = if batch.held.is_empty() {
+            self.finish_without_commit();
+            None
         } else {
-            self.commit_held(&mut batch)
+            Some(self.commit())
+        };
+        let end = match &committed {
+            None => BatchEnd::RolledBack,
+            Some(Ok(())) => BatchEnd::Committed,
+            Some(Err(_)) => BatchEnd::CommitFailed,
         };
         self.flush_schema_epoch();
         self.flush_cache_stats();
         self.stats.batch(size, end != BatchEnd::RolledBack);
         report_batch(&BatchReport { size, end });
+        match committed {
+            Some(Ok(())) => Self::acknowledge_held(&mut batch),
+            Some(Err(error)) => self.fail_held(&mut batch, &error, TxEnd::Failed),
+            None => {}
+        }
     }
 
     /// Every member failed, or an abort already answered them.
-    fn finish_without_commit(&mut self) -> BatchEnd {
+    fn finish_without_commit(&mut self) {
         if let Err(error) = self.ensure_autocommit() {
             tracing::warn!(path = %self.path.display(), error = %error, "tenant db batch rollback failed");
         }
-        BatchEnd::RolledBack
     }
 
-    fn commit_held(&mut self, batch: &mut Batch) -> BatchEnd {
-        match self.commit() {
-            Ok(()) => {
-                for mut held in batch.held.drain(..) {
-                    held.report.end = TxEnd::Commit;
-                    held.report.hold = held.started.elapsed();
-                    report_tx(&held.report);
-                    held.pending.deliver();
-                }
-                BatchEnd::Committed
-            }
-            Err(error) => {
-                self.fail_held(batch, &error, TxEnd::Failed);
-                BatchEnd::CommitFailed
-            }
+    fn acknowledge_held(batch: &mut Batch) {
+        for mut held in batch.held.drain(..) {
+            held.report.end = TxEnd::Commit;
+            held.report.hold = held.started.elapsed();
+            report_tx(&held.report);
+            held.pending.deliver();
         }
     }
 

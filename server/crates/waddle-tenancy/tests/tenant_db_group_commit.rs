@@ -1,13 +1,14 @@
 //! Group commit: queued write-transaction commands share one transaction and
 //! one `COMMIT`, with per-member isolation and acknowledgement after commit.
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
-use tokio::time::sleep;
 use waddle_tenancy::tenant_db::{Tx, TxMode};
 use waddle_tenancy::tenant_params;
 use waddle_tenancy::{TenantDb, TenantDbError, TenantDbOptions};
@@ -55,18 +56,31 @@ fn explode() -> Outcome<()> {
     panic!("member boom")
 }
 
-/// Queue a write command and give the owner thread's mailbox time to take it.
-/// Commands queued while a gate transaction is held are served in the order
-/// they were queued here.
+/// Poll `request` once, which sends it to the owner thread's mailbox, then
+/// let it finish in the background. Requests queued this way while a gate
+/// transaction is held are served in the order they were queued, with no
+/// dependence on timing.
+async fn queued<Fut>(request: Fut) -> JoinHandle<Fut::Output>
+where
+    Fut: Future + Send + 'static,
+    Fut::Output: Send + 'static,
+{
+    let mut request = Box::pin(request);
+    let first = std::future::poll_fn(|cx| Poll::Ready(request.as_mut().poll(cx))).await;
+    match first {
+        Poll::Ready(output) => tokio::spawn(async move { output }),
+        Poll::Pending => tokio::spawn(request),
+    }
+}
+
+/// Queue a write command; it is in the mailbox when this returns.
 async fn queue<T, F>(db: &TenantDb, f: F) -> JoinHandle<Outcome<T>>
 where
     T: Send + 'static,
     F: FnOnce(&mut Tx<'_>) -> Outcome<T> + Send + 'static,
 {
     let db = db.clone();
-    let handle = tokio::spawn(async move { db.transaction(f).await });
-    sleep(Duration::from_millis(60)).await;
-    handle
+    queued(async move { db.transaction(f).await }).await
 }
 
 /// Hold the writer with an interactive transaction; release it with
@@ -356,12 +370,12 @@ async fn a_job_between_transactions_is_not_overtaken() {
         handles.push(queue(&db, insert(name)).await);
     }
     let job_db = db.clone();
-    let job = tokio::spawn(async move {
+    let job = queued(async move {
         job_db
             .execute("INSERT INTO t (v) VALUES ('job')", tenant_params![])
             .await
-    });
-    sleep(Duration::from_millis(20)).await;
+    })
+    .await;
     for name in ["tx4", "tx5"] {
         handles.push(queue(&db, insert(name)).await);
     }
@@ -695,8 +709,7 @@ async fn a_shutdown_queued_behind_a_batch_is_served_after_its_commit() {
     let a = queue(&db, insert("a")).await;
     let b = queue(&db, insert("b")).await;
     let closer = db.clone();
-    let close = tokio::spawn(async move { closer.close().await });
-    sleep(Duration::from_millis(60)).await;
+    let close = queued(async move { closer.close().await }).await;
     release(g).await;
 
     a.await.expect("join").expect("a");
