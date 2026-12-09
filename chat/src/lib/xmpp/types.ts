@@ -260,6 +260,8 @@ export interface LiveRoomMessage {
   isSticker?: boolean;
   /** XEP-0513 */
   broadcastMention?: "everyone" | "here";
+  /** XEP-0513 mention ranges in the body. */
+  broadcastSpans?: import("@/lib/rich-message").BroadcastSpan[];
   /** XEP-0461 */
   replyTo?: ReplyPreview;
   /** RFC 6121 / XEP-0201 */

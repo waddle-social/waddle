@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
+import { directMentionCandidates } from "@/lib/mentions";
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
@@ -309,6 +310,10 @@ const contentPaneClass = computed(() => {
   return "";
 });
 const threadPanelIsDm = computed(() => ui.sidebarMode.value === "dms" && !!activeDmPeer.value);
+// A DM thread offers its peer, not the room's people or broadcasts.
+const threadMentionCandidates = computed(() =>
+  threadPanelIsDm.value && activeDmPeer.value ? directMentionCandidates(activeDmPeer.value.peerJid) : mentionCandidates.value,
+);
 const threadPanelConversationActive = computed(() =>
   (ui.sidebarMode.value === "channels" || ui.sidebarMode.value === "dms") &&
   activeRightPanel.value === "thread" &&
@@ -1148,7 +1153,7 @@ async function joinActiveRoomWithPassword(password: string) {
               :room-authority="authorAuthorityByNick"
               :room-presence="threadPanelIsDm ? {} : messaging.roomPresence.value"
               :room-last-seen="threadPanelIsDm ? {} : messaging.roomLastSeen.value"
-              :mention-candidates="mentionCandidates"
+              :mention-candidates="threadMentionCandidates"
               :slow-mode-cooldown="threadPanelIsDm ? 0 : messaging.slowModeCooldown.value"
               :is-sending="false"
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 2] ?? '')"
@@ -1197,7 +1202,7 @@ async function joinActiveRoomWithPassword(password: string) {
               :room-presence="threadPanelIsDm ? {} : messaging.roomPresence.value"
               :room-last-seen="threadPanelIsDm ? {} : messaging.roomLastSeen.value"
               :typing-users="threadPanelIsDm ? [] : (messaging.typingByThread.value[activeThreadStack[activeThreadStack.length - 1] ?? ''] ?? [])"
-              :mention-candidates="mentionCandidates"
+              :mention-candidates="threadMentionCandidates"
               :slow-mode-cooldown="threadPanelIsDm ? 0 : messaging.slowModeCooldown.value"
               :is-sending="activeIsSending"
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 1] ?? '')"

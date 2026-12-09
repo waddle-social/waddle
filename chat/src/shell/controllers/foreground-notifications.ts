@@ -1,6 +1,6 @@
 import { shouldShowChannelForegroundNotification } from "@/shell/notifications";
 import { barePeerJid, type LiveDmMessage, type RoomActivityEvent } from "@/lib/xmpp-client";
-import type { NotifySettingsStore } from "@/lib/notify-settings";
+import type { ConversationKind, NotifySettingsStore } from "@/lib/notify-settings";
 import { mentionMatchesBareJid } from "@/lib/mentions";
 import { addressLabel, displayNameFor, personLabel } from "@/lib/display-names";
 
@@ -34,6 +34,8 @@ export interface ChannelActivityNotificationDeps {
   isTabFocused?: () => boolean;
   sessionJid: string | null | undefined;
   resolveChannelNameFromJid: (roomJid: string) => string | null;
+  /** The room's XEP-0492 §3 group kind, which picks its default mode. */
+  resolveChannelKindFromJid: (roomJid: string) => ConversationKind;
   onNavigate: (roomJid: string) => void;
 }
 
@@ -70,13 +72,15 @@ export function showForegroundNotificationForChannelActivity(
   event: RoomActivityEvent,
   deps: ChannelActivityNotificationDeps,
 ): void {
+  // Our own message, sent from another device, never alerts us.
+  if (event.authorRealJid && barePeerJid(event.authorRealJid) === barePeerJid(deps.sessionJid ?? "")) return;
   const channelName = deps.resolveChannelNameFromJid(event.roomJid) ?? "unknown";
   const isBroadcast = !!event.broadcastMention;
   const isPersonalMention = event.mentions?.some((mention) =>
     mentionMatchesBareJid(mention, deps.sessionJid)
   ) ?? false;
   const isMention = isBroadcast || isPersonalMention;
-  const mode = deps.notifySettings.getMode(event.roomJid, "private-group");
+  const mode = deps.notifySettings.getMode(event.roomJid, deps.resolveChannelKindFromJid(event.roomJid));
 
   if (!shouldShowChannelForegroundNotification({ mode, isMention })) return;
   if (deps.isDoNotDisturb?.() === true) return;

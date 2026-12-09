@@ -9,6 +9,7 @@
  * edit/cancel actions still target the stored PubSub master item.
  */
 import { computed, ref, type Ref } from "vue";
+import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import {
   groupEventsWithRsvps,
   calendarDateKey,
@@ -29,16 +30,17 @@ import { barePeerJid } from "@/lib/xmpp/jid";
 
 /**
  * Whether `selfJid` is the organiser of `event`. `organizer` is an `xmpp:`
- * URI the server writes from the account that created the event; a bare
- * JID is compared without case, as the server compares accounts.
+ * URI the server writes from the account that created the event, its
+ * localpart percent-encoded; bare JIDs are compared without case, as the
+ * server compares accounts.
  */
 export function isEventOrganiser(
   event: Pick<CommunityEvent, "organizer">,
   selfJid: string | null,
 ): boolean {
   if (!selfJid || !event.organizer) return false;
-  const organizer = event.organizer.startsWith("xmpp:") ? event.organizer.slice(5) : event.organizer;
-  return barePeerJid(organizer).toLowerCase() === barePeerJid(selfJid).toLowerCase();
+  const organizer = mentionUriJid(event.organizer);
+  return !!organizer && organizer === barePeerJid(selfJid).toLowerCase();
 }
 
 /**
@@ -268,7 +270,7 @@ export function useCommunityEvents(
         id: rsvpId,
         uid: masterUid,
         summary: "",
-        attendees: [{ uri: `xmpp:${selfBareJid}`, partstat }],
+        attendees: [{ uri: xmppUri(selfBareJid), partstat }],
       };
       events.value = [
         placeholder,

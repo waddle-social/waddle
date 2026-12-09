@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.client.XmppSessionManager
+import social.waddle.android.client.bareJidOfMentionUri
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleCalendarDate
 import social.waddle.client.ffi.WaddleEvent
@@ -143,12 +144,11 @@ class EventsViewModel(
 
 /**
  * Whether `selfJid` organises the event. `organizer` is the `xmpp:` URI the server writes
- * from the account that created the event; bare JIDs are compared without case, as the
- * server compares accounts.
+ * from the account that created the event, its localpart percent-encoded; bare JIDs are
+ * compared without case, as the server compares accounts.
  */
 internal fun isEventOrganizer(organizer: String?, selfJid: String): Boolean =
-    organizer != null &&
-        organizer.removePrefix("xmpp:").substringBefore('/').equals(selfJid.substringBefore('/'), ignoreCase = true)
+    organizer != null && bareJidOfMentionUri(organizer).let { it != null && it == bareJidOfMentionUri(selfJid) }
 
 /**
  * Whether to offer Edit and Delete on an event: to its organiser and to community

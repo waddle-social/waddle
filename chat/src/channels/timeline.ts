@@ -48,6 +48,7 @@ export function mapLiveRoomMessageToTimeline(
   if (msg.extensionBodyFallback) tm.extensionBodyFallback = true;
   if (msg.isSticker) tm.isSticker = true;
   if (msg.broadcastMention) tm.broadcastMention = msg.broadcastMention;
+  if (msg.broadcastSpans && msg.broadcastSpans.length > 0) tm.broadcastSpans = msg.broadcastSpans;
   if (msg.markup && msg.markup.length > 0) tm.markup = msg.markup;
   if (msg.references && msg.references.length > 0) tm.references = msg.references;
   if (msg.replyTo) {

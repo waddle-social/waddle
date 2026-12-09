@@ -15,6 +15,7 @@ import social.waddle.client.ffi.WaddleLinkPreviewLookup
 import social.waddle.client.ffi.WaddleMamPage
 import social.waddle.client.ffi.WaddleNotifyMode
 import social.waddle.client.ffi.WaddleSendMessageOutcome
+import social.waddle.client.ffi.WaddleSendOptions
 import social.waddle.client.ffi.WaddleSetDmNotificationModeOutcome
 import social.waddle.client.ffi.WaddleSetRoomNotificationModeOutcome
 import social.waddle.client.ffi.WaddleThreadTarget
@@ -308,29 +309,19 @@ internal class ConversationVerbs(
     /** XEP-0308: replace an own message's body; applies locally on a
      *  successful send (no DM echo). [threadId] repeats the corrected
      *  message's XEP-0201 `<thread/>` (web parity) so the edit stays in
-     *  its thread. */
+     *  its thread. [mentions] are XEP-0372 mentions over [newBody], sent
+     *  like a normal send's so an edit keeps who it names. */
     suspend fun sendCorrection(
         conversationJid: String,
         isGroupchat: Boolean,
         targetId: String,
         newBody: String,
         threadId: String? = null,
+        mentions: List<MentionRef> = emptyList(),
     ): VerbResult {
         val lease = activeSession.captureOwnerLease() ?: return VerbResult.NotReady
         val sender = ownMutationSender(conversationJid, isGroupchat, lease) ?: return VerbResult.NotReady
-        val mentionDirectory = if (isGroupchat) {
-            stores.roomMentionDirectory(conversationJid)
-        } else {
-            stores.dmMentionDirectory(conversationJid)
-        }
-        val options = if (threadId == null && mentionDirectory == null) {
-            null
-        } else {
-            sendOptionsFor(newClientStanzaId()).copy(
-                thread = threadId?.let { WaddleThreadTarget(id = it, parent = null) },
-                mentionDirectory = mentionDirectory,
-            )
-        }
+        val options = correctionOptionsOf(conversationJid, isGroupchat, threadId, mentions)
         val outcome = try {
             when (
                 val result = activeSession.invokeIfCurrent(
@@ -372,6 +363,26 @@ internal class ConversationVerbs(
             return VerbResult.NotConnected
         }
         return VerbResult.Ok
+    }
+
+    /** [sendCorrection]'s options: thread, mention directory and mention references; `null` when none apply. */
+    private fun correctionOptionsOf(
+        conversationJid: String,
+        isGroupchat: Boolean,
+        threadId: String?,
+        mentions: List<MentionRef>,
+    ): WaddleSendOptions? {
+        val mentionDirectory = if (isGroupchat) {
+            stores.roomMentionDirectory(conversationJid)
+        } else {
+            stores.dmMentionDirectory(conversationJid)
+        }
+        if (threadId == null && mentionDirectory == null && mentions.isEmpty()) return null
+        return sendOptionsFor(newClientStanzaId()).copy(
+            thread = threadId?.let { WaddleThreadTarget(id = it, parent = null) },
+            mentionDirectory = mentionDirectory,
+            references = mentionReferences(mentions, shiftBy = 0u),
+        )
     }
 
     /** XEP-0424: retract an own message; tombstones locally on success. */

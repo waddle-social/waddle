@@ -375,6 +375,11 @@ describe("who may change an event (#2932)", () => {
     expect(mayChangeEvent({ organizer: "xmpp:Bob@example.com" }, "bob@example.com", false)).toBe(true);
   });
 
+  test("the organiser may when their localpart is percent-encoded in the URI", () => {
+    expect(mayChangeEvent({ organizer: "xmpp:issue%2342@example.com" }, "issue#42@example.com/web", false)).toBe(true);
+    expect(mayChangeEvent({ organizer: "xmpp:issue%2342@example.com" }, "issue@example.com", false)).toBe(false);
+  });
+
   test("another member may not", () => {
     expect(mayChangeEvent(bobs, "carol@example.com", false)).toBe(false);
     expect(mayChangeEvent(bobs, null, false)).toBe(false);

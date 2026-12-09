@@ -117,6 +117,19 @@ impl WaddleWindow {
             .replace(DirectorySearch::default());
     }
 
+    /// The account's XEP-0055 directory lists its own server's users, so
+    /// it serves only rooms on that server; a room elsewhere mentions its
+    /// occupants.
+    fn uses_directory(&self, conversation: &Conversation) -> bool {
+        conversation.kind == Kind::Room
+            && self.imp().session.borrow().as_ref().is_some_and(|session| {
+                !crate::remote_servers::is_remote(
+                    &conversation.jid,
+                    session.me.bare.domain().as_str(),
+                )
+            })
+    }
+
     /// Directory users for the `@query` typed in this conversation. Until
     /// the search answers, nobody; it is started after a pause.
     pub(super) fn directory_mentionable(
@@ -124,7 +137,7 @@ impl WaddleWindow {
         conversation: &Conversation,
         query: &str,
     ) -> Vec<Mentionable> {
-        if conversation.kind != Kind::Room || query.is_empty() {
+        if !self.uses_directory(conversation) || query.is_empty() {
             return Vec::new();
         }
         let imp = self.imp();
@@ -186,10 +199,11 @@ impl WaddleWindow {
     }
 
     /// Whom a send in this conversation resolves typed `@label`s to:
-    /// occupants, and the directory users this room's searches found.
+    /// occupants (or a DM's peer), and the directory users this room's
+    /// searches found.
     pub(super) fn mention_targets(&self, conversation: &Conversation) -> Vec<Mentionable> {
         let occupants = self.mentionable(conversation);
-        if conversation.kind != Kind::Room {
+        if !self.uses_directory(conversation) {
             return occupants;
         }
         let directory = self.imp().directory_search.borrow();

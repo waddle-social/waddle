@@ -46,6 +46,7 @@ import {
 import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
 import { isEventOrganiser, mayChangeEvent } from "@/services/community-events";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
+import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import spot from "@waddle/design/assets/spot-stickers.svg?url";
 import { css, cx } from "styled-system/css";
 import { btn, chip, iconbtn, input, kicker, scrim, seg } from "styled-system/recipes";
@@ -98,10 +99,10 @@ const selfBareJid = computed(() => {
   return raw ? barePeerJid(raw) : null;
 });
 
-const selfAttendeeUri = computed(() => {
-  const bare = selfBareJid.value;
-  return bare ? `xmpp:${bare}` : null;
-});
+function isSelfAttendee(uri: string): boolean {
+  const self = selfBareJid.value;
+  return !!self && mentionUriJid(uri) === self.toLowerCase();
+}
 
 // ─── Classes ──────────────────────────────────────────────────────────────────
 
@@ -376,9 +377,7 @@ function attendeesByPartstat(event: CommunityEvent): Record<PartStat, Attendee[]
 }
 
 function myPartstat(event: CommunityEvent): PartStat | null {
-  const uri = selfAttendeeUri.value;
-  if (!uri) return null;
-  return event.attendees?.find((a) => a.uri === uri)?.partstat ?? null;
+  return event.attendees?.find((a) => isSelfAttendee(a.uri))?.partstat ?? null;
 }
 
 function onRsvp(event: CommunityEvent, partstat: PartStat) {
@@ -389,10 +388,9 @@ function onRsvp(event: CommunityEvent, partstat: PartStat) {
 
 const filteredEvents = computed(() => {
   if (activeFilter.value === "all") return props.events;
-  const uri = selfAttendeeUri.value;
-  if (!uri) return props.events;
+  if (!selfBareJid.value) return props.events;
   return props.events.filter((e) => {
-    const a = e.attendees?.find((at) => at.uri === uri);
+    const a = e.attendees?.find((at) => isSelfAttendee(at.uri));
     return a?.partstat === "ACCEPTED" || a?.partstat === "TENTATIVE";
   });
 });
@@ -645,8 +643,7 @@ function summarizeRrule(rule: Rrule): string {
 
 function authorLabel(jid: string | undefined): string {
   if (!jid) return "Unknown";
-  const stripped = jid.startsWith("xmpp:") ? jid.slice(5) : jid;
-  return jidLocalpart(stripped);
+  return jidLocalpart(mentionUriJid(jid) ?? jid);
 }
 
 const planningRoomRequest = ref<{ jid: string; version: number } | null>(null);
@@ -879,7 +876,7 @@ function submit() {
   if (!dateFields) return;
   // An owner's edit leaves the event with its organiser. The server keeps
   // it whatever is sent; this keeps the card right until the next refresh.
-  const organizer = editingId.value ? editingOrganizer.value : props.selfJid ? `xmpp:${barePeerJid(props.selfJid)}` : undefined;
+  const organizer = editingId.value ? editingOrganizer.value : props.selfJid ? xmppUri(barePeerJid(props.selfJid)) : undefined;
   const input: CommunityEventInput = {
     summary: summaryValue,
     ...(workspaceRoom.value ? { workspaceRoom: workspaceRoom.value } : {}),

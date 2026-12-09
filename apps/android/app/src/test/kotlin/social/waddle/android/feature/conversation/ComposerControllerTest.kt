@@ -13,6 +13,8 @@ import social.waddle.android.client.store.TimelineItem
 import social.waddle.android.client.store.TimelineSource
 import social.waddle.android.client.testMessage
 import social.waddle.client.ffi.WaddleMessage
+import social.waddle.client.ffi.WaddleReference
+import social.waddle.client.ffi.WaddleReferenceType
 
 class ComposerControllerTest {
     private fun channelController(screenThreadId: String? = null) =
@@ -131,6 +133,33 @@ class ComposerControllerTest {
     }
 
     @Test
+    fun `editing carries the message's mentions over the shown body`() {
+        val controller = dmController()
+        // Wire: "> q\n\n" (5 code points) + "hi @Al 👋 @Al"; the second mention sits past an emoji.
+        val message = testMessage(
+            originId = "origin-1",
+            body = "> q\n\nhi @Al \uD83D\uDC4B @Al",
+            replyFallbackStart = 0u,
+            replyFallbackEnd = 5u,
+            references = listOf(
+                WaddleReference(WaddleReferenceType.Mention, "xmpp:alice@waddle.test", 8u, 11u, null),
+                WaddleReference(WaddleReferenceType.Mention, "xmpp:alice@waddle.test", 14u, 17u, null),
+            ),
+        )
+        val item = itemOf(message, isMine = true).copy(body = "hi @Al \uD83D\uDC4B @Al")
+
+        controller.startEdit(item)
+
+        assertEquals(
+            listOf(
+                MentionRef(uri = "xmpp:alice@waddle.test", begin = 3u, end = 6u),
+                MentionRef(uri = "xmpp:alice@waddle.test", begin = 9u, end = 12u),
+            ),
+            (controller.mode.value as ComposerMode.Editing).mentions,
+        )
+    }
+
+    @Test
     fun `failed correction restores edit mode with the attempted text`() {
         val controller = dmController()
         controller.startEdit(itemOf(testMessage(originId = "origin-1", body = "typo"), isMine = true))
@@ -138,11 +167,13 @@ class ComposerControllerTest {
         // The send path returns the composer to Normal before dispatch.
         controller.cancelEdit()
 
-        controller.restoreFailedEdit(mode, attemptedBody = "fixed text")
+        val mentions = listOf(MentionRef(uri = "xmpp:bob@waddle.test", begin = 0u, end = 4u))
+        controller.restoreFailedEdit(mode, attemptedBody = "@bob fixed text", mentions = mentions)
 
         val restored = controller.mode.value as ComposerMode.Editing
         assertEquals("origin-1", restored.targetId)
-        assertEquals("fixed text", restored.originalBody)
+        assertEquals("@bob fixed text", restored.originalBody)
+        assertEquals(mentions, restored.mentions)
         assertEquals("the composer re-runs its prefill", mode.attempt + 1, restored.attempt)
     }
 

@@ -299,6 +299,21 @@ describe("channel activity foreground notification dispatch", () => {
     expect(never.messageSound.play).not.toHaveBeenCalled();
   });
 
+  test("our own room message from another device never alerts us", () => {
+    const own = createChannelActivityDispatchHarness("always", { focused: false });
+    showForegroundNotificationForChannelActivity({
+      roomJid: "general@conference.example.com",
+      nick: "alice",
+      authorRealJid: "alice@example.com/phone",
+      body: "@everyone update",
+      broadcastMention: "everyone",
+      stanzaId: "stanza-own",
+    }, own.deps);
+    expect(own.notifications.showMentionNotification).not.toHaveBeenCalled();
+    expect(own.notifications.showChannelMessageNotification).not.toHaveBeenCalled();
+    expect(own.messageSound.play).not.toHaveBeenCalled();
+  });
+
   test("message sounds stop when foreground notifications or DND suppress the channel notification", () => {
     const notificationsOff = createChannelActivityDispatchHarness("always", {
       focused: false,
@@ -571,6 +586,7 @@ function createChannelActivityDispatchHarness(
       isTabFocused: () => options.focused ?? false,
       sessionJid: "alice@example.com/web",
       resolveChannelNameFromJid: mock((_roomJid: string) => options.channelName ?? "General"),
+      resolveChannelKindFromJid: mock((_roomJid: string) => "private-group" as const),
       onNavigate,
     },
   };

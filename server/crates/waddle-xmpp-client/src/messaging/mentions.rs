@@ -207,7 +207,7 @@ fn candidates_of(directory: &MentionDirectory) -> Vec<Candidate> {
         None => by_label.push((label, Some(target))),
     };
     for target in &directory.targets {
-        let uri = format!("xmpp:{}", target.jid);
+        let uri = waddle_xmpp_core::xmpp_uri::xmpp_uri(&target.jid);
         // A label and a display name are both ways to type the same
         // account; one shared with another account is ambiguous either way.
         let labels = std::iter::once(target.label.as_str()).chain(target.display_name.as_deref());

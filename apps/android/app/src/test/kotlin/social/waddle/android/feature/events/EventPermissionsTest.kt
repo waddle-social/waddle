@@ -18,6 +18,11 @@ class EventPermissionsTest {
         assertTrue(isEventOrganizer("xmpp:Bob@example.com", "bob@example.com"))
     }
 
+    @Test fun `the organiser may when their localpart is percent-encoded in the URI`() {
+        assertTrue(isEventOrganizer("xmpp:issue%2342@example.com", "issue#42@example.com/phone"))
+        assertFalse(isEventOrganizer("xmpp:issue%2342@example.com", "issue@example.com"))
+    }
+
     @Test fun `another member may not`() {
         assertFalse(mayChangeEvent(bobs, "carol@example.com/phone", isCommunityOwner = false))
     }

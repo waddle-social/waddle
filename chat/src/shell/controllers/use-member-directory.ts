@@ -48,9 +48,21 @@ export function useMemberDirectory(deps: MemberDirectoryDeps) {
   watch(mentionJidsForSend, (value) => {
     mentionJidsByNickForSend.value = value;
   }, { immediate: true });
+  // A remote room's affiliation list is that server's word, not who is
+  // here: offer only present occupants whose real JID is known.
+  const remotePresentOccupants = computed(() =>
+    waddles.currentChannel.value?.remoteHost
+      ? mergeMentionMembers({
+          members: [],
+          roomHats: messaging.roomHats.value,
+          roomPresence: messaging.roomPresence.value,
+          memberJidsByNick: memberJidByNick.value,
+        }).members
+      : null,
+  );
   const mentionCandidates = computed(() =>
     mentionAutocompleteCandidates(
-      mergedMentionMembers.value.members,
+      remotePresentOccupants.value ?? mergedMentionMembers.value.members,
       mentionDirectory.results.value,
       deps.selfJid.value,
       mentionDirectory.seenUsers.value,

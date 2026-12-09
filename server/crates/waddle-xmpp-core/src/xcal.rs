@@ -796,7 +796,7 @@ pub fn is_vcalendar_element(elem: &Element) -> bool {
 #[must_use]
 pub fn stamp_event_organizer(vcalendar: &Element, organizer: &BareJid) -> Element {
     let mut stamped = vcalendar.clone();
-    let uri = format!("xmpp:{organizer}");
+    let uri = crate::xmpp_uri::xmpp_uri(organizer);
     for vevent in stamped
         .children_mut()
         .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
@@ -1095,20 +1095,6 @@ fn parse_attendee(elem: &Element) -> Option<Attendee> {
         role,
         rsvp,
     })
-}
-
-/// Bare-JID localpart of an `xmpp:` URI, lower-cased. Returns `None`
-/// for non-XMPP URIs or malformed values. Used by the chat to map
-/// attendee URIs back to JIDs and by the server to authorise RSVP
-/// publishes (an attendee URI must match the publisher's bare JID).
-#[must_use]
-pub fn xmpp_uri_to_bare_jid(uri: &str) -> Option<String> {
-    let rest = uri.strip_prefix("xmpp:")?;
-    let stripped = rest.split(['?', '/']).next().unwrap_or(rest);
-    if !stripped.contains('@') {
-        return None;
-    }
-    Some(stripped.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -1572,30 +1558,6 @@ mod tests {
     }
 
     #[test]
-    fn xmpp_uri_to_bare_jid_handles_common_cases() {
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com").as_deref(),
-            Some("alice@example.com")
-        );
-        // Lowercases — JIDs are case-insensitive at the bare-JID layer.
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:Alice@Example.COM").as_deref(),
-            Some("alice@example.com")
-        );
-        // Strips resource and query.
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com/Resource").as_deref(),
-            Some("alice@example.com")
-        );
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com?message").as_deref(),
-            Some("alice@example.com")
-        );
-        // Rejects non-xmpp URIs and malformed values.
-        assert_eq!(xmpp_uri_to_bare_jid("mailto:alice@example.com"), None);
-        assert_eq!(xmpp_uri_to_bare_jid("xmpp:not-a-jid"), None);
-    }
-    #[test]
     fn planning_workspace_round_trips_in_waddle_namespace() {
         let mut event = VEvent::new("london", "London maintainers");
         event.workspace_room = Some("event-london@muc.example.test".parse().expect("room"));
@@ -1649,6 +1611,30 @@ mod tests {
         );
         let event = parse_vcalendar_event("club", &stamped).expect("still an event");
         assert_eq!(event.summary, "Club");
+    }
+
+    #[test]
+    fn the_stamped_organiser_is_percent_encoded_like_a_mention() {
+        let xml: Element =
+            "<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'><vevent><uid>club</uid></vevent></vcalendar>"
+                .parse()
+                .expect("xml");
+        let organiser: BareJid = "issue#42@example.com".parse().expect("jid");
+
+        let stamped = stamp_event_organizer(&xml, &organiser);
+
+        let event = parse_vcalendar_event("club", &stamped).expect("event");
+        assert_eq!(
+            event.organizer.as_deref(),
+            Some("xmpp:issue%2342@example.com")
+        );
+        assert_eq!(
+            event
+                .organizer
+                .as_deref()
+                .and_then(crate::xmpp_uri::bare_jid_of_xmpp_uri),
+            Some(organiser)
+        );
     }
 
     #[test]

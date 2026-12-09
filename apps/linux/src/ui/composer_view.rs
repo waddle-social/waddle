@@ -89,6 +89,9 @@ fn presentation(format: Format) -> &'static str {
     }
 }
 
+/// How long a quote or pin preview runs, as the shared timeline's snippets.
+const PREVIEW_CHARS: usize = 120;
+
 /// The markup spans recorded for a row of the open conversation.
 pub(super) fn spans_of(window: &WaddleWindow, item: &TimelineItem) -> Vec<markup::Span> {
     window
@@ -104,6 +107,25 @@ pub(super) fn spans_of(window: &WaddleWindow, item: &TimelineItem) -> Vec<markup
 }
 
 impl WaddleWindow {
+    /// A message of `conversation` as one plain line with its mentions by
+    /// display name, from what was recorded under `id`; else `fallback`
+    /// (a quote's snippet, a pin's server preview) as written.
+    pub(super) fn recorded_preview(
+        &self,
+        conversation: &str,
+        id: &str,
+        sender: &str,
+        fallback: &str,
+    ) -> String {
+        let session = self.imp().session.borrow().clone();
+        let name_of = |jid: &jid::BareJid| session.as_ref()?.display_name(jid.as_str());
+        let text = match markup::recorded(conversation, id) {
+            Some((body, spans)) => crate::message_text::preview(sender, &body, &spans, &name_of),
+            None => crate::message_text::preview(sender, fallback, &[], &name_of),
+        };
+        crate::message_text::one_line(&text, PREVIEW_CHARS)
+    }
+
     pub(super) fn setup_composer_view(&self) {
         let imp = self.imp();
         let entry = &imp.composer_entry;
