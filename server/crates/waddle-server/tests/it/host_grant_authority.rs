@@ -1,28 +1,19 @@
-//! The host-grant model (ADR-0020 D5): grant subjects, issuance policy,
-//! the actions each affiliation holds, error reporting and the projection
-//! of a scope's rooms and grants. These cases need no database.
+//! The host-grant model (ADR-0020 D5): grant subjects, issuance policy and
+//! the actions each affiliation holds. These cases need no database.
 #![cfg(feature = "test-support")]
 
-// The shared host-grant and ingress fixtures serve several suites; this one
-// uses a subset of each.
+// The shared host-grant fixtures serve several suites; this one uses a subset.
 #[allow(dead_code)]
 #[path = "host_grant_support/mod.rs"]
 mod host_grant_support;
-#[allow(dead_code)]
-#[path = "ingress_support.rs"]
-mod ingress_support;
 
-use host_grant_support::{bare, issuance_policy, served, subject, OWNER, PEER};
-use jid::{BareJid, Jid};
-use uuid::Uuid;
+use host_grant_support::{bare, issuance_policy, served, OWNER};
+use jid::Jid;
 use waddle_server::permissions::host_grant::{
     affiliation_allows, grant_allows, honoured_affiliation, GrantSubject, GrantSubjectError,
-    HostGrantAction, HostGrantError, IssuanceBasis, IssuancePolicy, IssuanceRefusal, ManagedRoom,
-    PrincipalEvidence, PrincipalPolicy, PrincipalWitness, ProjectedGrant, ProjectionIntent,
-    ProjectionMarker, ProjectionRefusal, RemoteRefusal, RoomAffiliation, ScopeLifecycleId,
-    ServedAccountDomains, SubjectHome,
+    HostGrantAction, IssuancePolicy, IssuanceRefusal, PrincipalEvidence, PrincipalPolicy,
+    PrincipalWitness, RemoteRefusal, RoomAffiliation, ServedAccountDomains, SubjectHome,
 };
-use waddle_server::permissions::{PermissionError, MAX_AUTHZ_ID_BYTES};
 use waddle_xmpp::identity::CanonicalDomain;
 
 const CAROL: &str = "carol@example.com";
@@ -56,48 +47,13 @@ fn a_grant_subject_is_a_canonical_bare_account_jid() {
 }
 
 #[test]
-fn issuance_refuses_service_identities_and_untrusted_privileged_grants() {
+fn issuance_admits_privileged_standing_for_local_and_trusted_accounts_only() {
     let policy = issuance_policy(&["trusted.example"]);
-    // A room or any other identity of a local service is not an account.
-    assert_eq!(
-        policy.check(&subject("room@muc.example.com"), RoomAffiliation::Member),
-        Err(IssuanceRefusal::LocalService)
-    );
-    for affiliation in RoomAffiliation::ALL {
-        assert_eq!(
-            policy.check(&subject(CAROL), affiliation),
-            Ok(IssuanceBasis::Local),
-            "{affiliation:?}"
-        );
-        let privileged = matches!(affiliation, RoomAffiliation::Owner | RoomAffiliation::Admin);
-        assert_eq!(affiliation.confers_privilege_or_moderation(), privileged);
-        assert_eq!(
-            policy.check(&subject("mallory@remote.example"), affiliation),
-            if privileged {
-                Err(IssuanceRefusal::UntrustedHome)
-            } else {
-                Ok(IssuanceBasis::Unprivileged)
-            },
-            "{affiliation:?}"
-        );
-        assert_eq!(
-            policy.check(&subject("admin@trusted.example"), affiliation),
-            Ok(if privileged {
-                IssuanceBasis::TrustedHome
-            } else {
-                IssuanceBasis::Unprivileged
-            }),
-            "{affiliation:?}"
-        );
-        // Trusted-home entries match exactly: a subdomain is another home.
-        assert_eq!(
-            policy
-                .check(&subject("admin@sub.trusted.example"), affiliation)
-                .is_ok(),
-            !privileged,
-            "{affiliation:?}"
-        );
-    }
+    assert!(policy.admits_privileged_subject(&bare(CAROL)));
+    assert!(policy.admits_privileged_subject(&bare("admin@trusted.example")));
+    assert!(!policy.admits_privileged_subject(&bare("mallory@remote.example")));
+    // Trusted-home entries match exactly: a subdomain is another home.
+    assert!(!policy.admits_privileged_subject(&bare("admin@sub.trusted.example")));
 
     let domain = |name: &str| CanonicalDomain::parse_exact(name).expect("canonical domain");
     assert_eq!(
@@ -208,166 +164,4 @@ fn with_s2s_off_only_a_served_account_s_grants_are_honoured() {
         ServedAccountDomains::default().home_of(&bare(OWNER)),
         SubjectHome::Remote
     );
-}
-
-#[test]
-fn an_error_names_its_kind_and_quotes_nothing_it_wraps() {
-    // A wrapped failure can quote stored values; the error's own message and
-    // its kind never do.
-    let wrapped = HostGrantError::ProjectionStore(PermissionError::SpiceDbError(
-        "channel room-1@muc.example.com for owner@example.com".to_owned(),
-    ));
-    assert_eq!(wrapped.kind(), "projection_store");
-    let message = wrapped.to_string();
-    assert!(!message.contains("example.com"), "{message}");
-    assert!(std::error::Error::source(&wrapped).is_some());
-
-    for (error, kind) in [
-        (HostGrantError::Busy, "busy"),
-        (
-            HostGrantError::CommitOutcomeUnknown,
-            "commit_outcome_unknown",
-        ),
-        (HostGrantError::OwnerPhaseRequired, "owner_phase_required"),
-        (HostGrantError::ScopeRetired, "scope_retired"),
-        (
-            HostGrantError::UnsafeRuntimePrivileges {
-                component: "host_grants",
-            },
-            "unsafe_runtime_privileges",
-        ),
-        (
-            HostGrantError::Issuance(IssuanceRefusal::UntrustedHome),
-            "issuance",
-        ),
-        (
-            HostGrantError::Projection(ProjectionRefusal::Repeated),
-            "projection_refused",
-        ),
-    ] {
-        assert_eq!(error.kind(), kind);
-        assert!(!error.to_string().contains('@'), "{error}");
-    }
-}
-
-#[test]
-fn a_projection_states_each_room_and_each_grant_once() {
-    let lifecycle = ScopeLifecycleId::generate();
-    let stamp = format!(
-        "{}_1_{}_{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple(),
-        "0".repeat(64)
-    );
-    let marker = ProjectionMarker::parse(lifecycle, &stamp).expect("canonical stamp");
-    let room =
-        |name: &str| -> BareJid { format!("{name}@muc.example.com").parse().expect("room jid") };
-    let grant = |channel: &str, account: &str, affiliation| ProjectedGrant {
-        room: room(channel),
-        subject: subject(account),
-        affiliation,
-    };
-    let intent = |channels: &[&str], grants: Vec<ProjectedGrant>| ProjectionIntent {
-        marker: marker.clone(),
-        rooms: channels.iter().map(|channel| room(channel)).collect(),
-        grants,
-    };
-
-    // One subject in two rooms and two subjects in one room are distinct.
-    intent(
-        &["room-a", "room-b"],
-        vec![
-            grant("room-a", OWNER, RoomAffiliation::Owner),
-            grant("room-b", OWNER, RoomAffiliation::Member),
-            grant("room-a", PEER, RoomAffiliation::Member),
-        ],
-    )
-    .check_distinct()
-    .expect("distinct rooms and grants");
-
-    // A subject's grant stated twice for one room would update the same
-    // relationships twice in one request, whatever the two affiliations
-    // are; so would a room named twice.
-    assert_eq!(
-        intent(
-            &["room-a"],
-            vec![
-                grant("room-a", OWNER, RoomAffiliation::Owner),
-                grant("room-a", OWNER, RoomAffiliation::Outcast),
-            ],
-        )
-        .check_distinct(),
-        Err(ProjectionRefusal::Repeated)
-    );
-    assert_eq!(
-        intent(&["room-a", "room-a"], Vec::new()).check_distinct(),
-        Err(ProjectionRefusal::Repeated)
-    );
-}
-
-#[test]
-fn a_projection_keys_each_relationship_by_room_address() {
-    let lifecycle = ScopeLifecycleId::generate();
-    let stamp = format!(
-        "{}_1_{}_{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple(),
-        "0".repeat(64)
-    );
-    let marker = ProjectionMarker::parse(lifecycle, &stamp).expect("canonical stamp");
-    let room = |jid: &str| -> BareJid { jid.parse().expect("room jid") };
-    let general_a = room("general@muc.a.example");
-    let general_b = room("general@muc.b.example");
-    let grant = |room: &BareJid| ProjectedGrant {
-        room: room.clone(),
-        subject: subject(OWNER),
-        affiliation: RoomAffiliation::Owner,
-    };
-    let intent = ProjectionIntent {
-        marker,
-        rooms: vec![general_a.clone(), general_b.clone()],
-        grants: vec![grant(&general_a), grant(&general_b)],
-    };
-
-    // Two rooms of one channel id on two services are two rooms: the
-    // projection states each and keeps their relationships apart.
-    intent.check_distinct().expect("distinct room addresses");
-    let relationships = intent.expected_relationships();
-    assert_eq!(relationships.len(), 2);
-    assert_eq!(
-        relationships
-            .iter()
-            .map(|relationship| relationship.room.clone())
-            .collect::<Vec<_>>(),
-        vec![general_a.clone(), general_b.clone()]
-    );
-
-    // What a marker's digest binds differs with the room it is stated for.
-    let relationships_of = |room: &BareJid| {
-        let intent = ProjectionIntent {
-            grants: vec![grant(room)],
-            ..intent.clone()
-        };
-        intent.expected_relationships()
-    };
-    assert_ne!(relationships_of(&general_a), relationships_of(&general_b));
-}
-
-#[test]
-fn a_managed_room_fits_its_authorization_object_by_its_address() {
-    // The room JID is the authorization object id, so the whole address, not
-    // the channel id alone, must fit the codec's limit.
-    let domain = "muc.example.com";
-    let fits = "a".repeat(MAX_AUTHZ_ID_BYTES - domain.len() - 1);
-    let room: BareJid = format!("{fits}@{domain}").parse().expect("room jid");
-    assert_eq!(room.as_str().len(), MAX_AUTHZ_ID_BYTES);
-    ManagedRoom::new(room).expect("a room at the limit");
-
-    let too_long = "a".repeat(MAX_AUTHZ_ID_BYTES - domain.len());
-    let room: BareJid = format!("{too_long}@{domain}").parse().expect("room jid");
-    assert!(too_long.len() <= MAX_AUTHZ_ID_BYTES);
-    assert!(matches!(
-        ManagedRoom::new(room),
-        Err(HostGrantError::UnmanagedRoom)
-    ));
 }

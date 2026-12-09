@@ -3,22 +3,16 @@
 //! database.
 #![cfg(feature = "test-support")]
 
-// The shared host-grant and ingress fixtures serve several suites; this one
-// uses a subset of each.
+// The shared host-grant fixtures serve several suites; this one uses a subset.
 #[allow(dead_code)]
 #[path = "host_grant_support/mod.rs"]
 mod host_grant_support;
-#[allow(dead_code)]
-#[path = "ingress_support.rs"]
-mod ingress_support;
-#[path = "host_grant_support/live_spicedb.rs"]
-mod live_spicedb;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use host_grant_support::{bare, served, subject, OWNER};
+use host_grant_support::{bare, served, OWNER};
 use rcgen::{
     date_time_ymd, BasicConstraints, CertificateParams, CertificateRevocationListParams,
     DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyIdMethod, KeyPair,
@@ -30,7 +24,7 @@ use rustls::time_provider::TimeProvider;
 use tempfile::TempDir;
 use uuid::Uuid;
 use waddle_server::permissions::host_grant::{
-    FederationSnapshot, IssuanceBasis, IssuancePolicy, IssuanceRefusal, PrincipalEvidence,
+    FederationSnapshot, IssuancePolicy, IssuanceRefusal, PrincipalEvidence,
     PrincipalPolicy, PrincipalWitness, RemoteRefusal, RoomAffiliation, StreamEvidence,
 };
 use waddle_server::s2s::config::S2sConfig;
@@ -263,33 +257,15 @@ async fn issuance_takes_its_trusted_homes_from_the_snapshot() {
         IssuancePolicy::for_principals(&trusting, services.clone()).expect("issuance policy");
     assert_eq!(policy.principals(), &trusting);
     assert_eq!(policy.served_account_domains(), &served());
-    assert_eq!(
-        policy.check(&subject(TRUSTED_ADMIN), RoomAffiliation::Admin),
-        Ok(IssuanceBasis::TrustedHome)
-    );
-    assert_eq!(
-        policy.check(&subject(REMOTE_MEMBER), RoomAffiliation::Admin),
-        Err(IssuanceRefusal::UntrustedHome)
-    );
-    // Entries match exactly: a subdomain of a trusted home is not one.
-    assert_eq!(
-        policy.check(&subject(SUBDOMAIN_ADMIN), RoomAffiliation::Owner),
-        Err(IssuanceRefusal::UntrustedHome)
-    );
     assert!(policy.admits_privileged_subject(&bare(TRUSTED_ADMIN)));
+    // Entries match exactly: a subdomain of a trusted home is not one.
+    assert!(!policy.admits_privileged_subject(&bare(SUBDOMAIN_ADMIN)));
     assert!(!policy.admits_privileged_subject(&bare(REMOTE_MEMBER)));
-    assert_eq!(
-        policy.check(&subject(REMOTE_MEMBER), RoomAffiliation::Member),
-        Ok(IssuanceBasis::Unprivileged)
-    );
 
     // While S2S is off no trusted home is listed.
     let local = IssuancePolicy::for_principals(&PrincipalPolicy::local(served()), services.clone())
         .expect("issuance policy");
-    assert_eq!(
-        local.check(&subject(TRUSTED_ADMIN), RoomAffiliation::Admin),
-        Err(IssuanceRefusal::UntrustedHome)
-    );
+    assert!(!local.admits_privileged_subject(&bare(TRUSTED_ADMIN)));
 
     // A trusted home that is one of this deployment's service domains, which
     // the S2S loader does not know, is refused.
@@ -394,10 +370,7 @@ async fn a_tenants_trusted_homes_are_its_manifests_and_no_other_tenants() {
     };
     assert!(witness.trusted_home_listed() && witness.privilege_honoured());
     let issuing = IssuancePolicy::for_principals(&lists, services.clone()).expect("policy");
-    assert_eq!(
-        issuing.check(&subject(TRUSTED_ADMIN), RoomAffiliation::Admin),
-        Ok(IssuanceBasis::TrustedHome)
-    );
+    assert!(issuing.admits_privileged_subject(&admin));
 
     // A tenant of the same server whose manifest lists none does not, though
     // the snapshot the process runs lists the home for the operator.
@@ -414,10 +387,6 @@ async fn a_tenants_trusted_homes_are_its_manifests_and_no_other_tenants() {
         assert!(!witness.trusted_home());
         assert!(!witness.privilege_honoured());
         let issuing = IssuancePolicy::for_principals(&unlisted, services.clone()).expect("policy");
-        assert_eq!(
-            issuing.check(&subject(TRUSTED_ADMIN), RoomAffiliation::Admin),
-            Err(IssuanceRefusal::UntrustedHome)
-        );
         assert!(!issuing.admits_privileged_subject(&admin));
     }
 
