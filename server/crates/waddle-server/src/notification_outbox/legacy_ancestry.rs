@@ -4,7 +4,7 @@ use super::{
     NotificationClass, NotificationOutboxError, NotificationOutboxStore, NotificationThreadId, Row,
     StanzaId, SuppressedReason, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED, STATUS_QUEUED,
 };
-use crate::db::Transaction;
+use crate::db::WriteTransaction;
 use crate::ingress_uow::{run_with_retry, EffectDescendantRepository, IngressUowError};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -18,10 +18,10 @@ mod quarantine;
 mod tests;
 
 mod implementation;
-use implementation::begin_bounded;
 #[cfg(test)]
 use implementation::load_page;
 use implementation::target;
+use implementation::write_bounded;
 #[cfg(test)]
 use implementation::AdoptionPhase;
 use implementation::Recorded;

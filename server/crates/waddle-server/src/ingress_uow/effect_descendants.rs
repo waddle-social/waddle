@@ -459,7 +459,7 @@ async fn descendant_foundation_exists(tx: &mut Transaction<'_>) -> Result<bool, 
 }
 
 /// Bound epoch and catalog waits, retaining any tighter transaction bounds.
-pub(crate) async fn bound_raw_transaction(tx: &mut Transaction<'_>) -> Result<(), IngressUowError> {
+async fn bound_raw_transaction(tx: &mut Transaction<'_>) -> Result<(), IngressUowError> {
     if !crate::ingress_substrate::tighten_local_transaction_timeouts(tx).await? {
         return Err(IngressUowError::TransactionBoundsUnproven);
     }
