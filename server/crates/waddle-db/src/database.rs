@@ -322,6 +322,14 @@ impl Database {
         self.begin_at(TxSite::caller())
     }
 
+    /// Fail the `COMMIT` of the next group commit on the writer (nothing it
+    /// holds becomes durable): the failure every command of that batch that
+    /// had succeeded receives.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn inject_fail_next_batch_commit(&self) {
+        self.db.inject_fail_next_batch_commit();
+    }
+
     /// [`Database::begin`] for a call site captured by a wrapper.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn begin_at(&self, site: TxSite) -> Result<Transaction<'_>, DatabaseError> {

@@ -8,16 +8,21 @@ use tempfile::TempDir;
 use tokio::time::sleep;
 use waddle_tenancy::tenant_db::{set_tx_observer, TxMode};
 use waddle_tenancy::tenant_params;
-use waddle_tenancy::{JobReport, TenantDb, TenantDbOptions, TxEnd, TxObserver, TxReport, TxSite};
+use waddle_tenancy::{
+    BatchEnd, BatchReport, JobReport, TenantDb, TenantDbOptions, TxEnd, TxObserver, TxReport,
+    TxSite,
+};
 
 struct Capture {
     txs: Mutex<Vec<TxReport>>,
     jobs: Mutex<Vec<JobReport>>,
+    batches: Mutex<Vec<BatchReport>>,
 }
 
 static CAPTURE: Capture = Capture {
     txs: Mutex::new(Vec::new()),
     jobs: Mutex::new(Vec::new()),
+    batches: Mutex::new(Vec::new()),
 };
 
 impl TxObserver for Capture {
@@ -27,6 +32,10 @@ impl TxObserver for Capture {
 
     fn job_finished(&self, report: &JobReport) {
         lock(&self.jobs).push(*report);
+    }
+
+    fn batch_finished(&self, report: &BatchReport) {
+        lock(&self.batches).push(*report);
     }
 }
 
@@ -187,4 +196,63 @@ async fn autocommit_job_reports_wait_and_run_against_its_site() {
         .find(|r| r.wait >= Duration::from_millis(100))
         .expect("queued job report");
     assert!(report.run < report.wait, "{report:?}");
+}
+
+#[tokio::test]
+async fn batched_members_report_per_member_and_one_batch() {
+    install();
+    let dir = TempDir::new().expect("tempdir");
+    let db = open(&dir, TenantDbOptions::default()).await;
+    let batches_before = lock(&CAPTURE.batches).len();
+
+    let gate = db.begin(TxMode::Write).await.expect("begin");
+    let slow_db = db.clone();
+    let slow = tokio::spawn(async move {
+        slow_db
+            .transaction(|tx| {
+                tx.execute("INSERT INTO t (v) VALUES ('slow')", tenant_params![])?;
+                std::thread::sleep(Duration::from_millis(120));
+                Ok::<_, waddle_tenancy::TenantDbError>(())
+            })
+            .await
+    });
+    sleep(Duration::from_millis(30)).await;
+    let fast_site = TxSite::caller();
+    let fast_db = db.clone();
+    let fast = tokio::spawn(async move {
+        fast_db
+            .transaction_at(fast_site, |tx| {
+                tx.execute("INSERT INTO t (v) VALUES ('fast')", tenant_params![])?;
+                Ok::<_, waddle_tenancy::TenantDbError>(())
+            })
+            .await
+    });
+    sleep(Duration::from_millis(30)).await;
+    gate.rollback().await.expect("release");
+    slow.await.expect("join").expect("slow");
+    fast.await.expect("join").expect("fast");
+
+    // The second member waited for the first's closure, and both were
+    // acknowledged by one shared COMMIT.
+    let fast_report = tx_report(fast_site.label()).await;
+    assert_eq!(fast_report.end, TxEnd::Commit);
+    assert_eq!(fast_report.statements, 1);
+    assert!(
+        fast_report.wait >= Duration::from_millis(100),
+        "{fast_report:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = lock(&CAPTURE.batches)
+            .get(batches_before..)
+            .is_some_and(|b| {
+                b.iter()
+                    .any(|r| r.size == 2 && r.end == BatchEnd::Committed)
+            });
+        if found {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no batch report");
+        sleep(Duration::from_millis(10)).await;
+    }
 }

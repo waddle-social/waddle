@@ -24,12 +24,9 @@ async fn open(dir: &TempDir, opts: TenantDbOptions) -> TenantDb {
     )
     .await
     .expect("create t");
-    db.execute(
-        "CREATE TABLE uniq (u TEXT PRIMARY KEY)",
-        tenant_params![],
-    )
-    .await
-    .expect("create uniq");
+    db.execute("CREATE TABLE uniq (u TEXT PRIMARY KEY)", tenant_params![])
+        .await
+        .expect("create uniq");
     db
 }
 
@@ -100,7 +97,11 @@ async fn queued_commands_commit_in_one_batch() {
     }
 
     let after = db.tx_stats();
-    assert_eq!(after.commits - before.commits, 1, "one COMMIT for the batch");
+    assert_eq!(
+        after.commits - before.commits,
+        1,
+        "one COMMIT for the batch"
+    );
     assert_eq!(after.batch_members - before.batch_members, 8);
     assert_eq!(after.max_batch, 8);
     assert_eq!(values(&db).await, strs(&names));
@@ -362,7 +363,11 @@ async fn a_job_between_transactions_is_not_overtaken() {
         strs(&["tx1", "tx2", "tx3", "job", "tx4", "tx5"])
     );
     let after = db.tx_stats();
-    assert_eq!(after.commits - before.commits, 2, "the job ends the first batch");
+    assert_eq!(
+        after.commits - before.commits,
+        2,
+        "the job ends the first batch"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -375,7 +380,10 @@ async fn members_may_use_their_own_savepoints() {
     let first = queue(&db, insert("first")).await;
     let inner = queue(&db, |tx| {
         tx.execute("SAVEPOINT waddle_source_alias_candidate", tenant_params![])?;
-        tx.execute("INSERT INTO t (v) VALUES ('inner-undone')", tenant_params![])?;
+        tx.execute(
+            "INSERT INTO t (v) VALUES ('inner-undone')",
+            tenant_params![],
+        )?;
         tx.execute(
             "ROLLBACK TO SAVEPOINT waddle_source_alias_candidate",
             tenant_params![],
@@ -471,7 +479,10 @@ async fn a_schema_change_ends_the_batch_and_statement_caches_stay_correct() {
         .await
         .expect("select *");
     assert_eq!(rows.len(), 3);
-    assert!(rows.iter().all(|r| r.len() == 3), "cached SELECT * is stale");
+    assert!(
+        rows.iter().all(|r| r.len() == 3),
+        "cached SELECT * is stale"
+    );
     assert!(db.stmt_cache_stats().schema_epoch_changes > 0);
 }
 
@@ -502,7 +513,10 @@ async fn a_rolled_back_schema_change_leaves_the_batch_and_caches_sound() {
         .await
         .expect("select");
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|r| r.len() == 2), "the undone column leaked");
+    assert!(
+        rows.iter().all(|r| r.len() == 2),
+        "the undone column leaked"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -578,7 +592,10 @@ async fn a_member_the_engine_ends_the_transaction_for_is_reported_to_all() {
     // `OR ROLLBACK` makes the engine roll back the whole transaction.
     let aborts = queue(&db, |tx| {
         tx.execute("INSERT INTO t (v) VALUES ('b')", tenant_params![])?;
-        tx.execute("INSERT OR ROLLBACK INTO uniq VALUES ('dup')", tenant_params![])?;
+        tx.execute(
+            "INSERT OR ROLLBACK INTO uniq VALUES ('dup')",
+            tenant_params![],
+        )?;
         Ok::<_, TenantDbError>(())
     })
     .await;
@@ -635,7 +652,10 @@ async fn concurrent_commands_all_commit_exactly_once() {
         let db = db.clone();
         handles.push(tokio::spawn(async move {
             db.transaction(move |tx| {
-                tx.execute("INSERT INTO t (v) VALUES (?1)", tenant_params![i.to_string()])?;
+                tx.execute(
+                    "INSERT INTO t (v) VALUES (?1)",
+                    tenant_params![i.to_string()],
+                )?;
                 Ok::<_, TenantDbError>(i)
             })
             .await

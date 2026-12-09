@@ -8,14 +8,14 @@ use waddle_server::ingress_uow::{IngressUowError, Settle};
 
 use crate::ingress_support::IngressFixture;
 
-/// Ends the transaction itself, so the writer's COMMIT that follows the
-/// command fails with "no transaction is active".
-fn end_transaction_early(
+/// A command that succeeds; the writer's COMMIT that follows is the part that
+/// the fault injected by each test makes fail.
+fn succeed(
     write: &mut waddle_server::ingress_uow::IngressWrite<'_, '_, '_>,
 ) -> Result<Settle<()>, IngressUowError> {
     write
         .test_transaction_mut()
-        .execute("COMMIT", ())
+        .execute("SELECT 1 WHERE 0", ())
         .map_err(IngressUowError::from)?;
     Ok(Settle::Commit(()))
 }
@@ -23,9 +23,10 @@ fn end_transaction_early(
 #[tokio::test]
 async fn failed_commit_is_ambiguous_for_the_ingress_commit() {
     let fixture = IngressFixture::sqlite().await;
+    fixture.db.inject_fail_next_batch_commit();
     let result = fixture
         .uow
-        .write_command_unknown_outcome(Duration::from_millis(100), end_transaction_early)
+        .write_command_unknown_outcome(Duration::from_millis(100), succeed)
         .await;
     assert!(
         matches!(result, Err(IngressUowError::AmbiguousCommit)),
@@ -37,9 +38,10 @@ async fn failed_commit_is_ambiguous_for_the_ingress_commit() {
 #[tokio::test]
 async fn failed_commit_is_a_database_error_for_other_commands() {
     let fixture = IngressFixture::sqlite().await;
+    fixture.db.inject_fail_next_batch_commit();
     let result = fixture
         .uow
-        .write_command(Duration::from_millis(100), end_transaction_early)
+        .write_command(Duration::from_millis(100), succeed)
         .await;
     assert!(
         matches!(result, Err(IngressUowError::Database { .. })),
@@ -64,6 +66,69 @@ async fn failure_of_the_commands_own_statement_is_not_ambiguous() {
     assert!(
         matches!(result, Err(IngressUowError::Database { .. })),
         "{result:?}"
+    );
+    fixture.close().await;
+}
+
+/// Commands queued behind a held writer share one transaction. When its
+/// COMMIT fails, each command that had succeeded gets the failure its own
+/// entry point reports (ambiguous for the ingress commit, a database error
+/// for the others), and a command that failed on its own keeps its error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_batch_commit_reaches_every_member_by_its_own_mapping() {
+    let fixture = IngressFixture::sqlite().await;
+    let gate = fixture.db.begin().await.expect("hold the writer");
+
+    let queue = |uow: waddle_server::ingress_uow::IngressUnitOfWork, kind: u8| {
+        tokio::spawn(async move {
+            let bound = Duration::from_secs(5);
+            match kind {
+                0 => uow.write_command_unknown_outcome(bound, succeed).await,
+                1 => uow.write_command(bound, succeed).await,
+                _ => {
+                    uow.write_command_unknown_outcome(bound, |write| {
+                        write
+                            .test_transaction_mut()
+                            .execute("INSERT INTO no_such_table VALUES (1)", ())
+                            .map_err(IngressUowError::from)?;
+                        Ok(Settle::Commit(()))
+                    })
+                    .await
+                }
+            }
+        })
+    };
+    let mut handles = Vec::new();
+    for kind in [0, 1, 2, 0] {
+        handles.push(queue(fixture.uow.clone(), kind));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    fixture.db.inject_fail_next_batch_commit();
+    gate.rollback().await.expect("release the writer");
+
+    let mut results = Vec::new();
+    for handle in handles {
+        results.push(handle.await.expect("join"));
+    }
+    assert!(
+        matches!(results[0], Err(IngressUowError::AmbiguousCommit)),
+        "{:?}",
+        results[0]
+    );
+    assert!(
+        matches!(results[1], Err(IngressUowError::Database { .. })),
+        "{:?}",
+        results[1]
+    );
+    assert!(
+        matches!(results[2], Err(IngressUowError::Database { .. })),
+        "a member that failed on its own is not ambiguous: {:?}",
+        results[2]
+    );
+    assert!(
+        matches!(results[3], Err(IngressUowError::AmbiguousCommit)),
+        "{:?}",
+        results[3]
     );
     fixture.close().await;
 }

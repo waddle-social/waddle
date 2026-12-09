@@ -14,6 +14,15 @@
 //! | `waddle_db_tx_max_gap_seconds`      | `site`            | longest idle gap between commands |
 //! | `waddle_db_job_wait_seconds`        | `site`            | autocommit job: queued to started |
 //! | `waddle_db_job_run_seconds`         | `site`            | autocommit job: started to finished |
+//! | `waddle_db_writer_batch_size`       | —                 | write commands that shared one transaction |
+//! | `waddle_db_writer_commits_total`    | `outcome`         | batch `COMMIT`s (`commit` or `failed`) |
+//!
+//! The writer runs the write commands already queued in one transaction with
+//! one `COMMIT` (group commit). The per-transaction series stay per command:
+//! `wait` is queued until the command's closure starts, and `hold` is the
+//! closure's start to the end of its transaction, so a command that ran
+//! before others in its batch holds until their closures and the shared
+//! `COMMIT` are done, because it is acknowledged only then.
 //!
 //! Prepared-statement cache of the tenant database connections (counters,
 //! `role` is `writer` or `reader`):
@@ -30,7 +39,9 @@
 //! is the wrapper's own call line rather than its caller's; that label is
 //! coarse but still bounded.
 
-use waddle_tenancy::{set_tx_observer, JobReport, StmtCacheReport, TxObserver, TxReport};
+use waddle_tenancy::{
+    set_tx_observer, BatchEnd, BatchReport, JobReport, StmtCacheReport, TxObserver, TxReport,
+};
 
 use super::attributes::{DbPrepareResult, DbRole, DbSite, DbTxOutcome};
 use super::SECOND_SCALE_BUCKETS;
@@ -40,6 +51,10 @@ use super::SECOND_SCALE_BUCKETS;
 const SECONDS_BUCKETS: [f64; 14] = [
     0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
+
+/// Write commands per group commit, up to the default cap of 16 and past it
+/// for a larger configured cap.
+const BATCH_SIZE_BUCKETS: [f64; 8] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
 
 /// Statements per transaction; the long tail is the interesting part.
 const STATEMENT_BUCKETS: [f64; 9] = [1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 55.0, 144.0];
@@ -112,6 +127,28 @@ impl TxObserver for Observer {
             buckets: SECONDS_BUCKETS,
             report.run.as_secs_f64(),
             site,
+        );
+    }
+
+    fn batch_finished(&self, report: &BatchReport) {
+        crate::histogram_record!(
+            "waddle.db.writer.batch_size",
+            "{transaction}",
+            "Write commands that shared one write transaction and its COMMIT on a tenant file's writer (group commit); a command that ran alone is a batch of one.",
+            buckets: BATCH_SIZE_BUCKETS,
+            report.size as f64,
+        );
+        let outcome = match report.end {
+            BatchEnd::Committed => DbTxOutcome::Commit,
+            BatchEnd::CommitFailed => DbTxOutcome::Failed,
+            BatchEnd::RolledBack => return,
+        };
+        crate::counter_add!(
+            "waddle.db.writer.commits",
+            "{commit}",
+            "COMMITs the tenant file writer issued for a batch of write commands, by outcome (`commit` or `failed`).",
+            1,
+            outcome,
         );
     }
 

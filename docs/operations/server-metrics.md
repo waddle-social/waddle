@@ -131,6 +131,14 @@ in `auth/session_endings.rs` and `notification_outbox/legacy_ancestry`,
 `#[track_caller]` non-async function that captures `TxSite::caller()` and
 passes it to the `*_at` variant of the layer below.
 
+Group commit: the writer runs the write commands that are already queued in
+one transaction with one `COMMIT`. The series above stay per command: `wait` is
+queued until the command's closure starts, and `hold` is the closure's start to
+the end of its transaction. A command that ran before others in its batch
+therefore holds until their closures and the shared `COMMIT` are done, because
+its caller is acknowledged only then; a command that failed on its own ends at
+its own rollback.
+
 `outcome` is `commit`, `rollback`, `drop` (handle dropped), `idle_timeout`
 (rolled back after the idle timeout) or `failed` (commit failed or the engine
 ended the transaction). A `BEGIN` that never succeeded records only its wait.
@@ -368,6 +376,8 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.db.stmt_cache.prepares` | counter | `{statement}` | `role`, `result` | `waddle_db_stmt_cache_prepares_total` | Statement prepares on tenant connections by `role` and cache `result`: `hit` (reused), `fill` (admitted, prepared and cached), `first_use` (seen for the first time, uncached), `ineligible` (DDL, `PRAGMA`, unrecognised or over-long SQL, uncached). Hit ratio of the writer: `sum(rate(waddle_db_stmt_cache_prepares_total{role="writer",result="hit"}[5m])) / sum(rate(waddle_db_stmt_cache_prepares_total{role="writer"}[5m]))`. |
 | `waddle.db.tx.max_gap` | histogram | `s` | `site` | `waddle_db_tx_max_gap_seconds_bucket / _sum / _count` | Longest time the writer thread sat idle waiting for the caller between commands of one write transaction (including before commit, and the idle timeout itself), by call site. |
 | `waddle.db.tx.statements` | histogram | `{statement}` | `site` | `waddle_db_tx_statements_bucket / _sum / _count` | Statements a write transaction ran before it ended, by call site. |
+| `waddle.db.writer.batch_size` | histogram | `{transaction}` | — | `waddle_db_writer_batch_size_bucket / _sum / _count` | Write commands that shared one write transaction and its `COMMIT` on a tenant file's writer (group commit, default cap 16); a command that ran alone is a batch of one. Includes batches that rolled back. |
+| `waddle.db.writer.commits` | counter | `{commit}` | `outcome` | `waddle_db_writer_commits_total` | `COMMIT`s the tenant file writer issued for a batch of write commands, by `outcome` (`commit` \| `failed`). `sum(rate(waddle_db_writer_batch_size_sum[5m])) / sum(rate(waddle_db_writer_commits_total[5m]))` approximates commands per fsync. A `failed` commit fails every command of the batch that had succeeded. |
 | `waddle.db.writer.hold` | histogram | `s` | `site`, `outcome` | `waddle_db_writer_hold_seconds_bucket / _sum / _count` | Time a write transaction held its tenant file's single writer thread, from `BEGIN IMMEDIATE` acquired to end, by call site and `outcome` (`commit` \| `rollback` \| `drop` \| `idle_timeout` \| `failed`). |
 | `waddle.db.writer.wait` | histogram | `s` | `site` | `waddle_db_writer_wait_seconds_bucket / _sum / _count` | Time a write transaction queued for the single writer, from request to `BEGIN IMMEDIATE` acquired (including failed acquisitions), by call site. |
 | `waddle.extension.observation.invocation.duration` | histogram | `ms` | — | `waddle_extension_observation_invocation_duration_milliseconds_bucket / _sum / _count` | Wall time of a room extension invocation including its provider request. |
@@ -431,8 +441,8 @@ Declarations for the table above are in
   `waddle.clustering.remote_resource_updates`.
 - `waddle-server/src/db/database.rs`: `waddle.db.health_check.failed`.
 - `waddle-xmpp/src/telemetry/db_writer.rs`: `waddle.db.job.run`, `waddle.db.job.wait`,
-  `waddle.db.tx.max_gap`, `waddle.db.tx.statements`, `waddle.db.writer.hold`,
-  `waddle.db.writer.wait`.
+  `waddle.db.tx.max_gap`, `waddle.db.tx.statements`, `waddle.db.writer.batch_size`,
+  `waddle.db.writer.commits`, `waddle.db.writer.hold`, `waddle.db.writer.wait`.
 - `waddle-server/src/ingress_substrate/substrate.rs`: `waddle.ingress.gc.orphan_sweep_failed`.
 - `waddle-server/src/ingress/append_authority/implementation.rs`:
   `waddle.clustering.ingress_append.authorization_failed`.
