@@ -3258,7 +3258,14 @@ async fn an_unresolved_join_receipt_holds_a_seat_only_for_the_pending_window() {
     let room = binding.call_id.clone();
     let alice = member("alice@example.test", Some("room@muc.example.test"));
     assert_eq!(
-        take_seat(&authority, &binding, 13, &[alice.clone()], Some(2)).await,
+        take_seat(
+            &authority,
+            &binding,
+            13,
+            std::slice::from_ref(&alice),
+            Some(2)
+        )
+        .await,
         Ok(())
     );
     let (first, second) = (
@@ -3299,7 +3306,14 @@ async fn an_unresolved_join_receipt_holds_a_seat_only_for_the_pending_window() {
         Ok(())
     );
     assert_eq!(
-        take_seat(&authority, &binding, 120_014, &[carol.clone()], Some(2)).await,
+        take_seat(
+            &authority,
+            &binding,
+            120_014,
+            std::slice::from_ref(&carol),
+            Some(2)
+        )
+        .await,
         full
     );
     assert_eq!(
