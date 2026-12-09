@@ -1,4 +1,4 @@
-use super::allocation::allocate_sqlite;
+use super::allocation::allocate_sqlite_sync;
 use super::decode::{
     decode_message_row, decode_rich_payload, encode_nickname_generation, encode_rich_payload,
 };
@@ -15,8 +15,8 @@ use waddle_xmpp_core::mam::{
     ArchiveOrdinal, ArchivedMessage, ArchivedRichMessage, ArchivedRichPayload, CorrectionScope,
 };
 
-pub(super) async fn store_message_sqlite_connection(
-    conn: &mut dyn MamSqlExecutor,
+pub(super) fn store_message_sqlite_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     archive_jid: &BareJid,
     message: &ArchivedMessage,
 ) -> Result<StoreOutcome, MamStorageError> {
@@ -28,11 +28,11 @@ pub(super) async fn store_message_sqlite_connection(
     } else {
         message.id.clone()
     };
-    if let Some(id) = find_origin_tombstone_sqlite(conn, archive_jid, message).await? {
+    if let Some(id) = find_origin_tombstone_sqlite_sync(conn, archive_jid, message)? {
         return Ok(StoreOutcome::TombstoneHit(id));
     }
-    let ordinal = allocate_sqlite(conn, archive_jid).await?;
-    insert_sqlite_message_on_connection(
+    let ordinal = allocate_sqlite_sync(conn, archive_jid)?;
+    insert_sqlite_message_sync(
         conn,
         MessageInsert {
             archive_id: &archive_id,
@@ -43,8 +43,7 @@ pub(super) async fn store_message_sqlite_connection(
             ordinal,
         },
         InsertConflict::Error,
-    )
-    .await?;
+    )?;
     Ok(StoreOutcome::Stored {
         stanza_id: archive_id,
         ordinal,
@@ -159,35 +158,38 @@ fn insert_statement(insert: &MessageInsert<'_>, conflict: &InsertConflict) -> Ma
     query
 }
 
-pub(super) async fn insert_sqlite_message_on_connection(
+/// Insert one archive row with `ON CONFLICT DO NOTHING`: the stored id, or
+/// `None` when the id already exists.
+pub(super) async fn insert_sqlite_message_do_nothing(
     conn: &mut dyn MamSqlExecutor,
+    insert: MessageInsert<'_>,
+) -> Result<Option<String>, MamSqlError> {
+    insert_statement(&insert, &InsertConflict::DoNothing)
+        .fetch_optional(conn)
+        .await?
+        .map(|row| row.get_text(0))
+        .transpose()
+}
+
+/// [`insert_sqlite_message_do_nothing`] on a synchronous executor, for either
+/// conflict policy: with [`InsertConflict::Error`] a duplicate id is an error
+/// and the stored id is always `Some`.
+pub(super) fn insert_sqlite_message_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     insert: MessageInsert<'_>,
     conflict: InsertConflict,
 ) -> Result<Option<String>, MamSqlError> {
     let query = insert_statement(&insert, &conflict);
     match conflict {
         InsertConflict::Error => {
-            query.execute(conn).await?;
+            query.execute_sync(conn)?;
             Ok(Some(insert.archive_id.to_string()))
         }
         InsertConflict::DoNothing => query
-            .fetch_optional(conn)
-            .await?
+            .fetch_optional_sync(conn)?
             .map(|row| row.get_text(0))
             .transpose(),
     }
-}
-
-/// [`insert_sqlite_message_on_connection`] with `ON CONFLICT DO NOTHING` on a
-/// synchronous executor: the stored id, or `None` when the id already exists.
-pub(super) fn insert_sqlite_message_do_nothing_sync(
-    conn: &mut dyn MamSqlSyncExecutor,
-    insert: MessageInsert<'_>,
-) -> Result<Option<String>, MamSqlError> {
-    insert_statement(&insert, &InsertConflict::DoNothing)
-        .fetch_optional_sync(conn)?
-        .map(|row| row.get_text(0))
-        .transpose()
 }
 
 /// The lookup of an archive's rows that carry the message's origin id, oldest
@@ -241,16 +243,33 @@ pub(super) fn find_origin_tombstone_sqlite_sync(
     origin_tombstone_hit(query.fetch_all_sync(conn)?, message)
 }
 
-pub(super) async fn replace_with_tombstone_sqlite_connection(
-    conn: &mut dyn MamSqlExecutor,
+/// The `rich_payload` of `archive_id`'s row: `None` when there is no row.
+fn rich_payload_query(archive_id: &str) -> MamSql {
+    let mut query = MamSql::new("SELECT rich_payload FROM main.mam_messages WHERE id = ");
+    query.push_bind(archive_id);
+    query
+}
+
+/// The statement that replaces a row's content with the encoded tombstone;
+/// the caller appends the `WHERE` condition.
+fn tombstone_update(encoded: &str, archive_id: &str) -> MamSql {
+    let mut update = MamSql::new(
+        "UPDATE main.mam_messages SET body = NULL, stanza_xml = NULL, thread_id = NULL, parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ",
+    );
+    update
+        .push_bind(encoded)
+        .push(" WHERE id = ")
+        .push_bind(archive_id);
+    update
+}
+
+pub(super) fn replace_with_tombstone_sqlite_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     archive_id: &str,
     tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
 ) -> Result<bool, MamStorageError> {
-    let mut current = MamSql::new("SELECT rich_payload FROM main.mam_messages WHERE id = ");
-    current.push_bind(archive_id);
-    let current_rich_payload = current
-        .fetch_optional(&mut *conn)
-        .await?
+    let current_rich_payload = rich_payload_query(archive_id)
+        .fetch_optional_sync(&mut *conn)?
         .map(|row| row.get_opt_text(0))
         .transpose()?
         .flatten();
@@ -258,32 +277,22 @@ pub(super) async fn replace_with_tombstone_sqlite_connection(
         tombstone.clone(),
         occupant_id_of(current_rich_payload.as_deref())?,
     )?;
-    let mut builder = MamSql::new(
-        "UPDATE main.mam_messages SET body = NULL, stanza_xml = NULL, thread_id = NULL, parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ",
-    );
-    builder
-        .push_bind(encoded.as_str())
-        .push(" WHERE id = ")
-        .push_bind(archive_id);
-    let rows = builder.execute(&mut *conn).await?;
+    let rows = tombstone_update(&encoded, archive_id).execute_sync(&mut *conn)?;
     debug!(archive_id = %archive_id, rows_affected = rows, "Replaced archived message with tombstone");
     if rows > 0 {
-        tombstone_corrections_sqlite(conn, archive_id, &tombstone).await?;
+        tombstone_corrections_sqlite_sync(conn, archive_id, &tombstone)?;
     }
     Ok(rows > 0)
 }
 
-pub(super) async fn replace_with_terminal_tombstone_sqlite_connection(
-    conn: &mut dyn MamSqlExecutor,
+pub(super) fn replace_with_terminal_tombstone_sqlite_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     archive_id: &str,
     tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
 ) -> Result<TerminalTombstoneOutcome, MamStorageError> {
     loop {
-        let mut query = MamSql::new("SELECT rich_payload FROM main.mam_messages WHERE id = ");
-        query.push_bind(archive_id);
-        let current_rich_payload = query
-            .fetch_optional(&mut *conn)
-            .await?
+        let current_rich_payload = rich_payload_query(archive_id)
+            .fetch_optional_sync(&mut *conn)?
             .map(|row| row.get_opt_text(0))
             .transpose()?;
         let Some(current_rich_payload) = current_rich_payload else {
@@ -303,18 +312,13 @@ pub(super) async fn replace_with_terminal_tombstone_sqlite_connection(
                 .and_then(|rich| rich.occupant_id.clone()),
         )?;
 
-        let mut update = MamSql::new(
-            "UPDATE main.mam_messages SET body = NULL, stanza_xml = NULL, thread_id = NULL, parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ",
-        );
+        let mut update = tombstone_update(&encoded, archive_id);
         update
-            .push_bind(encoded.as_str())
-            .push(" WHERE id = ")
-            .push_bind(archive_id)
             .push(" AND rich_payload IS ")
             .push_bind(current_rich_payload.as_deref());
-        if update.execute(&mut *conn).await? > 0 {
+        if update.execute_sync(&mut *conn)? > 0 {
             debug!(archive_id = %archive_id, "Replaced live archived message with terminal tombstone");
-            tombstone_corrections_sqlite(conn, archive_id, &tombstone).await?;
+            tombstone_corrections_sqlite_sync(conn, archive_id, &tombstone)?;
             return Ok(TerminalTombstoneOutcome::Replaced);
         }
     }
@@ -399,8 +403,8 @@ fn correction_updates(
         .collect()
 }
 
-async fn tombstone_corrections_sqlite(
-    conn: &mut dyn MamSqlExecutor,
+fn tombstone_corrections_sqlite_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     original_archive_id: &str,
     tombstone: &waddle_xmpp_core::mam::ArchivedTombstone,
 ) -> Result<(), MamStorageError> {
@@ -409,8 +413,7 @@ async fn tombstone_corrections_sqlite(
     );
     original_query.push_bind(original_archive_id);
     let original: Option<CorrectionOriginRow> = original_query
-        .fetch_optional(&mut *conn)
-        .await?
+        .fetch_optional_sync(&mut *conn)?
         .map(|row| {
             Ok::<_, MamSqlError>((
                 row.get_text(0)?,
@@ -428,8 +431,7 @@ async fn tombstone_corrections_sqlite(
         MamSql::new("SELECT id, from_jid, rich_payload FROM main.mam_messages WHERE room_jid = ");
     push_correction_candidates(&mut query, archive, original_archive_id.to_owned(), &scope);
     let rows = query
-        .fetch_all(&mut *conn)
-        .await?
+        .fetch_all_sync(&mut *conn)?
         .into_iter()
         .map(|row| Ok::<_, MamSqlError>((row.get_text(0)?, row.get_text(1)?, row.get_opt_text(2)?)))
         .collect::<Result<Vec<_>, _>>()?;
@@ -441,7 +443,7 @@ async fn tombstone_corrections_sqlite(
             .push_bind(encoded)
             .push(" WHERE id = ")
             .push_bind(id.as_str());
-        update.execute(&mut *conn).await?;
+        update.execute_sync(&mut *conn)?;
         debug!(archive_id = %id, "Replaced archived correction with tombstone");
     }
     Ok(())

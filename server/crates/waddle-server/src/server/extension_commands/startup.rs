@@ -10,6 +10,7 @@ use waddle_broker_core::identity::TenantId;
 use waddle_extensions::{ExtensionCapability, ExtensionManager};
 
 use crate::ingress_uow::IngressUnitOfWork;
+use crate::ingress_uow::Settle;
 use crate::ingress_uow::{
     ConfiguredPluginGrants, ExtensionGrantRepository, GrantSync, IngressUowError,
 };
@@ -41,10 +42,17 @@ pub(crate) async fn sync_extension_grants(
                 })
         })
         .collect();
-    let mut tx = uow.begin().await?;
-    let result = ExtensionGrantRepository::sync_configured(&mut tx, tenant, &configured).await?;
-    tx.commit().await?;
-    Ok(result)
+    let tenant = tenant.clone();
+    uow.write_command_default(move |write| {
+        Ok(Settle::Commit(
+            ExtensionGrantRepository::sync_configured_in_write(
+                write.transaction_mut(),
+                &tenant,
+                &configured,
+            )?,
+        ))
+    })
+    .await
 }
 
 /// The unit of work on the database of `tenant_id`'s ingress authority,

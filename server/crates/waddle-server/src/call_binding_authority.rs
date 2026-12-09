@@ -1265,19 +1265,18 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let call = call_id.clone();
-        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
-            let Some(binding) = CallBindingStore::binding_in(tx, id)? else {
-                return Ok(Settle::Rollback(None));
-            };
-            if binding.call_id != call {
-                return Err(CallBindingError::InvalidRecord.into());
-            }
-            Ok(Settle::Rollback(Some(
-                AuditTrailStore::participant_snapshot(tx, &binding)?,
-            )))
-        })
-        .await
+        // A read: the snapshot is compared again by the terminal CAS in its
+        // own transaction, so it fences no write here.
+        let mut tx = self.db.begin_read().await?;
+        let Some(binding) = CallBindingStore::binding_in_interactive(&mut tx, id).await? else {
+            return Ok(None);
+        };
+        if binding.call_id != *call_id {
+            return Err(CallBindingError::InvalidRecord.into());
+        }
+        Ok(Some(
+            AuditTrailStore::participant_snapshot_read(&mut tx, &binding).await?,
+        ))
     }
 
     /// Complete an ordinary authenticated room_finished event only when
@@ -1866,16 +1865,19 @@ impl CallBindingAuthority {
     ) -> Result<Option<ParticipantSnapshot>, CallBindingAuthorityError> {
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let cand = candidate.clone();
-        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
-            if CallBindingStore::binding_in(tx, cand.id)?.as_ref() != Some(&cand) {
-                return Ok(Settle::Rollback(None));
-            }
-            Ok(Settle::Rollback(Some(
-                AuditTrailStore::participant_snapshot(tx, &cand)?,
-            )))
-        })
-        .await
+        // A read: the terminal CAS compares the snapshot again in its own
+        // transaction.
+        let mut tx = self.db.begin_read().await?;
+        if CallBindingStore::binding_in_interactive(&mut tx, candidate.id)
+            .await?
+            .as_ref()
+            != Some(candidate)
+        {
+            return Ok(None);
+        }
+        Ok(Some(
+            AuditTrailStore::participant_snapshot_read(&mut tx, candidate).await?,
+        ))
     }
 
     async fn retire_drained_providers(&self) -> Result<(), CallBindingAuthorityError> {
