@@ -163,7 +163,10 @@ no effect.
 ### Deployment defaults and bounds
 
 Set them in the server's environment (in the Helm chart, under
-`config.extraEnv`). An unset variable keeps the built-in value.
+`config.extraEnv`). When the operator runs the server, set the three bounds in
+`WaddleServer.spec.calls`: `maxRecordingRetentionDays`, `minAuditRetentionDays`
+and `maxGuestInvitationLifetimeSeconds`. Do not set their variables in
+`spec.extraEnv`. An unset variable keeps the built-in value.
 
 | Variable | Built-in | Meaning |
 | --- | --- | --- |
@@ -181,8 +184,9 @@ Set them in the server's environment (in the Helm chart, under
 | `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_CAPTIONED_CALLS` | none | `maxConcurrentCaptionedCalls` for a tenant on the shared SFU that sets none. 0 or more, or `none`. |
 
 A value out of range, an audit default below the audit minimum, or a recording
-default above the recording maximum stops the server at startup. Every replica
-must run with the same values.
+default above the recording maximum stops the server at startup. The operator
+refuses defaults outside the bounds set in `WaddleServer.spec.calls`. Every
+replica must run with the same values.
 
 ### What is refused
 
@@ -192,18 +196,18 @@ must run with the same values.
 | `maxGuestInvitationLifetimeSeconds` below 60 | CRD, operator, server |
 | `defaultLanguage` that is not a language tag | CRD, operator, server |
 | A limit below 0 | CRD, operator, server |
-| `recordingRetentionDays` above the deployment's maximum | server |
-| `auditRetentionDays` below the deployment's minimum | server |
-| `maxGuestInvitationLifetimeSeconds` above the deployment's value | server |
+| `recordingRetentionDays` above the deployment's maximum | operator, server |
+| `auditRetentionDays` below the deployment's minimum | operator, server |
+| `maxGuestInvitationLifetimeSeconds` above the deployment's value | operator, server |
 
-The operator reports a value it refuses as an invalid spec (`SpecInvalid`) on
-the `WaddleTenant` and never writes it to the manifest. The three bounds a
-deployment sets are known to the server only, so the CRD and the operator
-accept such a value and the server refuses it. A value the server refuses
-turns off that tenant's calls, as above. Raising the audit minimum, or
-lowering the recording maximum or the invitation lifetime, therefore turns off
-the calls of every tenant whose manifest is now outside the bound, at the next
-start: check the manifests first.
+The operator reports a value outside the fixed ranges as an invalid spec
+(`SpecInvalid`) on the `WaddleTenant`, and one outside its server's bounds as
+`CallsInvalid`, and never writes the invalid value to the manifest. A valid
+last admitted manifest keeps serving. If a server's new bounds put an admitted
+manifest outside them, the operator keeps serving it and reports `CallsInvalid`;
+the server turns off that tenant's calls. A value the server refuses turns off
+that tenant's calls, as above. Before raising the audit minimum or lowering the
+recording maximum or invitation lifetime, check the manifests first.
 
 ### Policy changes in the audit trail
 

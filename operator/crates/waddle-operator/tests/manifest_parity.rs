@@ -8,7 +8,7 @@
 //! holds the manifests the operator projects for them, for the server's own tests to load.
 //! Set `UPDATE_TENANT_MANIFEST_FIXTURES=1` to rewrite those after an intended change.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -20,8 +20,9 @@ use waddle_operator::external_crds::DiscoveredEsoVersion;
 use waddle_operator::resources::build_config_map;
 use waddle_operator::tenant_projection::TenantProjectionSpec;
 use waddle_operator_crd::{
-    is_canonical_dns_name, is_canonical_localpart, validate_tenant_ingress_against_server,
-    validate_tenant_spec, GatewayRefSpec, IngressSpec, WaddleServer, WaddleTenant,
+    is_canonical_dns_name, is_canonical_localpart, validate_tenant_calls_against_server,
+    validate_tenant_ingress_against_server, validate_tenant_spec, GatewayRefSpec, IngressSpec,
+    ServerCallsSpec, WaddleServer, WaddleTenant,
 };
 
 /// Mirror of the server's `TenantManifestSpec` (unknown top-level fields are ignored).
@@ -770,6 +771,72 @@ fn valid_calls() -> serde_json::Value {
 
 fn set_calls(wt: &mut WaddleTenant, calls: serde_json::Value) {
     wt.spec.calls = Some(serde_json::from_value(calls).expect("calls spec"));
+}
+
+/// Mirror the deployment-dependent checks in `DeploymentCallSettings::resolve`,
+/// given an environment that passed `DeploymentCallSettings::from_vars`.
+fn server_call_bounds_accept(manifest: &ServerManifest, env: &BTreeMap<&str, &str>) -> bool {
+    let number = |name| {
+        env.get(name)
+            .map(|value| value.parse::<u32>().expect("valid env"))
+    };
+    let maximum_recording = number("WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS");
+    let minimum_audit = number("WADDLE_AUDIT_RETENTION_MIN_DAYS").unwrap_or(30);
+    let maximum_invitation =
+        number("WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS").unwrap_or(604800);
+    manifest.calls.as_ref().is_none_or(|calls| {
+        calls
+            .recording_retention_days
+            .is_none_or(|days| maximum_recording.is_none_or(|maximum| days <= maximum))
+            && calls
+                .audit_retention_days
+                .is_none_or(|days| days >= minimum_audit)
+            && calls
+                .max_guest_invitation_lifetime_seconds
+                .is_none_or(|seconds| seconds <= maximum_invitation)
+    })
+}
+
+#[test]
+fn tenant_calls_bounds_match_the_server_environment() {
+    let (_, mut wt) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    let server_calls = ServerCallsSpec {
+        max_recording_retention_days: Some(100),
+        min_audit_retention_days: Some(60),
+        max_guest_invitation_lifetime_seconds: Some(3600),
+    };
+    let env = BTreeMap::from([
+        ("WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS", "100"),
+        ("WADDLE_AUDIT_RETENTION_MIN_DAYS", "60"),
+        ("WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS", "3600"),
+    ]);
+    for (field, value, accepted) in [
+        ("recordingRetentionDays", 100, true),
+        ("recordingRetentionDays", 101, false),
+        ("auditRetentionDays", 60, true),
+        ("auditRetentionDays", 59, false),
+        ("maxGuestInvitationLifetimeSeconds", 3600, true),
+        ("maxGuestInvitationLifetimeSeconds", 3601, false),
+    ] {
+        set_calls(&mut wt, serde_json::json!({ (field): value }));
+        validate_tenant_spec(&wt.spec).expect("fixed ranges accept the calls block");
+        let raw = projected_manifest(&wt);
+        assert!(server_manifest_errors(&raw).is_empty(), "{field}");
+        let manifest = serde_json::from_str(&raw).expect("server manifest parses");
+        assert_eq!(
+            server_call_bounds_accept(&manifest, &env),
+            accepted,
+            "{field}"
+        );
+        assert_eq!(
+            validate_tenant_calls_against_server(&wt.spec, &server_calls).is_ok(),
+            accepted,
+            "{field}"
+        );
+    }
 }
 
 #[test]

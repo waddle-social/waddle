@@ -2651,6 +2651,139 @@ fn seed_ready_ingress_server_and_gateway(cluster: &MockCluster, ns: &str, server
 }
 
 #[tokio::test]
+async fn tenant_calls_outside_server_bounds_are_degraded_without_writing_the_edit() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let cluster = MockCluster::start().await;
+    let ns = "waddle-next";
+    let server_name = "waddle";
+    let tenant_name = "calls-policy";
+
+    seed_ready_ingress_server_and_gateway(&cluster, ns, server_name);
+    let server_path =
+        format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddleservers/{server_name}");
+    let mut server = cluster.get(&server_path).expect("server");
+    server["spec"]["calls"] = json!({ "maxRecordingRetentionDays": 120 });
+    cluster.put(&server_path, server.clone());
+
+    let (mock_openfga_url, _) = start_mock_openfga_server().await;
+    let ctx = Arc::new(TenantControllerContext {
+        client: cluster.client(),
+        metrics: Arc::new(OperatorMetrics::new()),
+        recorder: None,
+        leadership: LeadershipFence::always_active(),
+        openfga_endpoint_override: Some(mock_openfga_url),
+    });
+    let tenant_path =
+        format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddletenants/{tenant_name}");
+    cluster.put(
+        &tenant_path,
+        json!({
+            "apiVersion": "waddle.social/v1alpha1",
+            "kind": "WaddleTenant",
+            "metadata": { "name": tenant_name, "namespace": ns, "uid": "uid-calls", "generation": 1 },
+            "spec": {
+                "serverRef": { "name": server_name },
+                "tenantId": "calls.example",
+                "admins": ["admin@calls.example"],
+                "ingress": { "mode": "Disabled" },
+                "calls": { "recordingRetentionDays": 121 }
+            }
+        }),
+    );
+    let projection_path = format!("/api/v1/namespaces/{ns}/configmaps/waddle-tenant-{tenant_name}");
+    let aggregate_path = format!("/api/v1/namespaces/{ns}/configmaps/{server_name}-tenants");
+    let reconcile = || async {
+        reconcile_tenant(
+            Arc::new(cluster.get_tenant(ns, tenant_name)),
+            Arc::clone(&ctx),
+        )
+        .await
+        .expect("reconcile calls policy");
+    };
+    let assert_degraded = || {
+        let status = cluster.get_tenant(ns, tenant_name).status.expect("status");
+        assert_eq!(status.phase, WaddleTenantPhase::Degraded);
+        assert!(status.conditions.iter().any(|c| c.type_ == "CallsValid"
+            && c.status == "False"
+            && c.reason == "CallsInvalid"
+            && c.message.contains("recordingRetentionDays")));
+    };
+
+    reconcile().await;
+    assert_degraded();
+    assert!(cluster.get(&projection_path).is_none());
+    assert!(cluster
+        .get(&aggregate_path)
+        .is_none_or(|cm| cm["data"].get("calls.example.json").is_none()));
+
+    // Fix the spec, then try to edit the already-admitted settings outside the bounds.
+    let mut fixed = cluster.get(&tenant_path).expect("tenant");
+    fixed["spec"]["calls"]["recordingRetentionDays"] = json!(120);
+    cluster.put(&tenant_path, fixed);
+    reconcile().await;
+    let projection = cluster.get(&projection_path).expect("admitted projection");
+    let aggregate = cluster.get(&aggregate_path).expect("admitted aggregate");
+    assert_eq!(
+        cluster
+            .get_tenant(ns, tenant_name)
+            .status
+            .expect("status")
+            .phase,
+        WaddleTenantPhase::Ready
+    );
+    let mut edited = cluster.get(&tenant_path).expect("tenant");
+    edited["spec"]["calls"]["recordingRetentionDays"] = json!(121);
+    cluster.put(&tenant_path, edited);
+    reconcile().await;
+    assert_degraded();
+    assert_eq!(
+        cluster.get(&projection_path).expect("projection"),
+        projection
+    );
+    assert_eq!(cluster.get(&aggregate_path).expect("aggregate"), aggregate);
+
+    // Restore the admitted spec, then tighten the server bound so the tenant
+    // becomes invalid solely because the server's policy changed.
+    let mut restored = cluster.get(&tenant_path).expect("tenant");
+    restored["spec"]["calls"]["recordingRetentionDays"] = json!(120);
+    cluster.put(&tenant_path, restored);
+    reconcile().await;
+    assert_eq!(
+        cluster
+            .get_tenant(ns, tenant_name)
+            .status
+            .expect("status")
+            .phase,
+        WaddleTenantPhase::Ready
+    );
+    let projection = cluster.get(&projection_path).expect("restored projection");
+    assert_eq!(cluster.get(&aggregate_path).expect("aggregate"), aggregate);
+    server["spec"]["calls"]["maxRecordingRetentionDays"] = json!(119);
+    cluster.put(&server_path, server.clone());
+    reconcile().await;
+    assert_degraded();
+    assert_eq!(
+        cluster.get(&projection_path).expect("projection"),
+        projection
+    );
+    assert_eq!(cluster.get(&aggregate_path).expect("aggregate"), aggregate);
+
+    // Another reconciliation can rebuild the aggregate under the tightened
+    // bounds. It must continue serving the admitted manifest unchanged.
+    let tightened: WaddleServer = serde_json::from_value(server).expect("server");
+    waddle_operator::tenant_projection::sync_server_tenants_config_map(
+        &ctx.client,
+        ns,
+        server_name,
+        Some(&tightened),
+        &ctx.leadership,
+    )
+    .await
+    .expect("rebuild aggregate under tightened bounds");
+    assert_eq!(cluster.get(&aggregate_path).expect("aggregate"), aggregate);
+}
+
+#[tokio::test]
 async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_safety() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cluster = MockCluster::start().await;

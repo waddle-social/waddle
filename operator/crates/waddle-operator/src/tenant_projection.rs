@@ -15,9 +15,10 @@ use kube::api::{Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams, P
 use kube::{Client, ResourceExt};
 use serde::{Deserialize, Serialize};
 use waddle_operator_crd::{
-    tenant_claims, validate_tenant_spec, TenantAuthProvider, TenantCallsSpec, TenantDeletionPolicy,
-    TenantExtensionsSpec, TenantFederationSpec, TenantPlacementMode, TenantPushSpec,
-    TenantQuotasSpec, TenantRoomSpec, WaddleServer, WaddleTenant, TENANT_COMPONENT_PREFIXES,
+    tenant_claims, validate_tenant_calls_against_server, validate_tenant_spec, ServerCallsSpec,
+    TenantAuthProvider, TenantCallsSpec, TenantDeletionPolicy, TenantExtensionsSpec,
+    TenantFederationSpec, TenantPlacementMode, TenantPushSpec, TenantQuotasSpec, TenantRoomSpec,
+    WaddleServer, WaddleTenant, TENANT_COMPONENT_PREFIXES,
 };
 
 use crate::error::OperatorError;
@@ -288,6 +289,7 @@ pub struct ClaimConflict {
 pub fn find_claim_conflict(
     snapshot: &ServerTenantSnapshot,
     me: &WaddleTenant,
+    server_calls: Option<&ServerCallsSpec>,
 ) -> Option<ClaimConflict> {
     let my_name = me.metadata.name.as_deref().unwrap_or_default();
     let mine = tenant_claims(&me.spec);
@@ -335,7 +337,10 @@ pub fn find_claim_conflict(
             .projection_of(other)
             .map(|p| p.claims())
             .unwrap_or_default();
-        let other_desired = if validate_tenant_spec(&other.spec).is_ok() {
+        let other_desired = if validate_tenant_spec(&other.spec).is_ok()
+            && server_calls.is_none_or(|calls| {
+                validate_tenant_calls_against_server(&other.spec, calls).is_ok()
+            }) {
             tenant_claims(&other.spec)
         } else {
             BTreeSet::new()
@@ -796,8 +801,8 @@ mod tests {
             other_servers: Vec::new(),
             served: BTreeMap::new(),
         };
-        assert_eq!(find_claim_conflict(&snapshot, &serving), None);
-        let conflict = find_claim_conflict(&snapshot, &squatter).expect("squatter blocked");
+        assert_eq!(find_claim_conflict(&snapshot, &serving, None), None);
+        let conflict = find_claim_conflict(&snapshot, &squatter, None).expect("squatter blocked");
         assert_eq!(conflict.holder, "serving");
         assert_eq!(conflict.claim, "chat.example");
         assert!(conflict.is_hostname);
@@ -823,8 +828,8 @@ mod tests {
             other_servers: Vec::new(),
             served: BTreeMap::new(),
         };
-        assert_eq!(find_claim_conflict(&snapshot, &first), None);
-        let conflict = find_claim_conflict(&snapshot, &second).expect("second blocked");
+        assert_eq!(find_claim_conflict(&snapshot, &first, None), None);
+        let conflict = find_claim_conflict(&snapshot, &second, None).expect("second blocked");
         assert_eq!(conflict.holder, "first");
         assert!(
             !conflict.is_hostname,
@@ -861,7 +866,7 @@ mod tests {
             served: BTreeMap::new(),
         };
         assert_eq!(
-            find_claim_conflict(&snapshot, &newcomer).map(|c| c.holder),
+            find_claim_conflict(&snapshot, &newcomer, None).map(|c| c.holder),
             Some("leaving".to_owned())
         );
 
@@ -871,7 +876,81 @@ mod tests {
             other_servers: Vec::new(),
             served: BTreeMap::new(),
         };
-        assert_eq!(find_claim_conflict(&snapshot, &newcomer), None);
+        assert_eq!(find_claim_conflict(&snapshot, &newcomer, None), None);
+    }
+
+    #[test]
+    fn out_of_bounds_calls_do_not_claim_new_names_on_a_known_server() {
+        let mut invalid_spec = spec("waddle.social", &[]);
+        invalid_spec["calls"] = json!({ "auditRetentionDays": 29 });
+        let invalid = tenant("invalid", "uid-a", "2026-01-01T00:00:00Z", invalid_spec);
+        let newcomer = tenant(
+            "newcomer",
+            "uid-b",
+            "2026-06-01T00:00:00Z",
+            spec("waddle.social", &[]),
+        );
+        assert!(validate_tenant_spec(&invalid.spec).is_ok());
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![invalid, newcomer.clone()],
+            ..ServerTenantSnapshot::default()
+        };
+        assert_eq!(
+            find_claim_conflict(&snapshot, &newcomer, None).map(|c| c.holder),
+            Some("invalid".to_owned()),
+            "without a server, the fixed spec ranges still apply"
+        );
+        assert_eq!(
+            find_claim_conflict(&snapshot, &newcomer, Some(&ServerCallsSpec::default())),
+            None,
+            "the effective server minimum is 30"
+        );
+    }
+
+    #[test]
+    fn legacy_served_manifests_with_out_of_bounds_calls_are_kept() {
+        let mut invalid_spec = spec("waddle.social", &[]);
+        invalid_spec["calls"] = json!({ "auditRetentionDays": 29 });
+        let mut wt = tenant("legacy", "uid-a", "2026-01-01T00:00:00Z", invalid_spec);
+        assert!(
+            validate_tenant_calls_against_server(&wt.spec, &ServerCallsSpec::default()).is_err()
+        );
+        wt.status = Some(waddle_operator_crd::WaddleTenantStatus {
+            lease_epoch: Some(1),
+            ..waddle_operator_crd::WaddleTenantStatus::default()
+        });
+        // This manifest can be read by the server, but misses fields the operator's
+        // current TenantProjectionSpec requires.
+        let manifest = json!({
+            "tenantId": wt.spec.tenant_id,
+            "admins": wt.spec.admins,
+            "calls": { "auditRetentionDays": 29 }
+        });
+        let key = manifest_key(&wt.spec.tenant_id);
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![wt],
+            served: BTreeMap::from([(key, manifest.to_string())]),
+            ..ServerTenantSnapshot::default()
+        };
+        assert!(serde_json::from_value::<TenantProjectionSpec>(manifest.clone()).is_err());
+        let tombstones = BTreeMap::from([(
+            "waddle.social".to_owned(),
+            TenantTombstone {
+                tenant_id: "waddle.social".to_owned(),
+                server_name: "waddle".to_owned(),
+                tenant_name: "previous".to_owned(),
+                tenant_uid: "uid-previous".to_owned(),
+                deletion_policy: TenantDeletionPolicy::Purge,
+                deleted_at: "2025-11-28T00:00:00Z".to_owned(),
+                openfga_store_id: None,
+                openfga_store_deleted: true,
+            },
+        )]);
+        assert_eq!(
+            desired_server_tenants_data(&snapshot, &tombstones, "waddle"),
+            snapshot.served,
+            "a live legacy manifest keeps serving and is not replaced by a purge request"
+        );
     }
 
     #[test]
@@ -898,7 +977,7 @@ mod tests {
             other_servers: Vec::new(),
             served: BTreeMap::new(),
         };
-        let conflict = find_claim_conflict(&snapshot, &a_edited).expect("edit refused");
+        let conflict = find_claim_conflict(&snapshot, &a_edited, None).expect("edit refused");
         assert_eq!(conflict.holder, "b");
         assert!(!conflict.held_by_me, "a keeps serving its last projection");
 
@@ -973,7 +1052,7 @@ mod tests {
             served: BTreeMap::new(),
         };
         // Trusted homes are not claims: another tenant listing the same domain never conflicts.
-        assert_eq!(find_claim_conflict(&snapshot, &a), None);
+        assert_eq!(find_claim_conflict(&snapshot, &a, None), None);
         let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
         let waddle_manifest: serde_json::Value =
             serde_json::from_str(&data["waddle.social.json"]).expect("manifest");
@@ -1207,7 +1286,7 @@ mod tests {
             other_servers: vec![first],
             served: BTreeMap::new(),
         };
-        let conflict = find_claim_conflict(&snapshot, &elsewhere).expect("reserved");
+        let conflict = find_claim_conflict(&snapshot, &elsewhere, None).expect("reserved");
         assert_eq!(conflict.claim, "waddle.social");
         assert_eq!(conflict.holder, "first (server waddle)");
     }
@@ -1313,10 +1392,10 @@ mod tests {
         let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
         assert!(data.contains_key("waddle.social.json"));
         assert_eq!(
-            find_claim_conflict(&snapshot, &squatter).map(|c| c.holder),
+            find_claim_conflict(&snapshot, &squatter, None).map(|c| c.holder),
             Some("serving".to_owned())
         );
-        assert_eq!(find_claim_conflict(&snapshot, &serving), None);
+        assert_eq!(find_claim_conflict(&snapshot, &serving, None), None);
 
         // Withdrawn: the ConfigMap is there without a manifest key.
         let mut withdrawn = projection(&serving);

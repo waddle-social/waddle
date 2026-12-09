@@ -17,7 +17,7 @@ use crate::server_config::{
     PersistenceAccessMode, UpdateStrategyKind, SHUTDOWN_KILL_MARGIN_SECS,
     SHUTDOWN_RETIRE_BUDGET_SECS, SHUTDOWN_TERMINAL_SWEEP_BUDGET_SECS,
 };
-use crate::waddle_server::WaddleServerSpec;
+use crate::waddle_server::{ServerCallsSpec, WaddleServerSpec};
 
 const WS_KEEPALIVE_MAX_INTERVAL_SECS: u64 = 120;
 const WS_KEEPALIVE_MAX_MISS_LIMIT: u64 = 10;
@@ -37,7 +37,13 @@ const RESERVED_OPERATOR_ENV_KEYS: &[&str] = &[
     "WADDLE_DB_MIGRATOR_LOGIN",
     "WADDLE_XMPP_MAM_SCHEMA_OWNER",
     "WADDLE_XMPP_MAM_CLAIM_SCHEMA",
+    "WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS",
+    "WADDLE_AUDIT_RETENTION_MIN_DAYS",
+    "WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS",
 ];
+
+const DEFAULT_RECORDING_RETENTION_ENV: &str = "WADDLE_CALLS_DEFAULT_RECORDING_RETENTION_DAYS";
+const DEFAULT_AUDIT_RETENTION_ENV: &str = "WADDLE_AUDIT_RETENTION_DEFAULT_DAYS";
 
 /// Individual rule failure returned by [`validate_spec`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +146,25 @@ pub enum ValidationViolation {
     InvalidExtensions {
         /// Description of the invalid field.
         detail: String,
+    },
+    /// A call retention default is not a positive whole number.
+    InvalidCallRetentionDefault {
+        /// Environment variable name.
+        key: &'static str,
+    },
+    /// The maximum recording retention is below the effective default.
+    RecordingRetentionMaximumBelowDefault {
+        /// Configured maximum.
+        maximum: u32,
+        /// Effective default.
+        default: u32,
+    },
+    /// The minimum audit retention is above the effective default.
+    AuditRetentionMinimumAboveDefault {
+        /// Configured minimum.
+        minimum: u32,
+        /// Effective default.
+        default: u32,
     },
     /// `extraEnv` attempted to overwrite an operator-managed key.
     ReservedExtraEnvKey {
@@ -251,6 +276,18 @@ impl fmt::Display for ValidationViolation {
                 actual,
             } => write!(f, "{field} ({actual}) must be between {min} and {max}"),
             Self::InvalidExtensions { detail } => write!(f, "spec.extensions: {detail}"),
+            Self::InvalidCallRetentionDefault { key } => write!(
+                f,
+                "spec.extraEnv.{key} must be a whole number of at least 1"
+            ),
+            Self::RecordingRetentionMaximumBelowDefault { maximum, default } => write!(
+                f,
+                "spec.calls.maxRecordingRetentionDays ({maximum}) must not be below the default recording retention ({default})"
+            ),
+            Self::AuditRetentionMinimumAboveDefault { minimum, default } => write!(
+                f,
+                "spec.calls.minAuditRetentionDays ({minimum}) must not be above the default audit retention ({default})"
+            ),
             Self::ReservedExtraEnvKey { key } => write!(
                 f,
                 "spec.extraEnv cannot override operator-managed variable {key}"
@@ -323,6 +360,7 @@ pub fn validate_spec(spec: &WaddleServerSpec) -> Result<ValidatedSpec, Validatio
     validate_secrets(&spec.secrets, &mut violations);
     validate_numeric_knobs(spec, &mut violations);
     validate_ingress_routing(&spec.ingress, &mut violations);
+    validate_calls(spec, &mut violations);
     validate_s3_and_s2s_and_env(spec, &mut violations);
 
     if !violations.is_empty() {
@@ -1022,6 +1060,85 @@ fn validate_s3_and_s2s_and_env(spec: &WaddleServerSpec, violations: &mut Vec<Val
     }
 }
 
+fn validate_calls(spec: &WaddleServerSpec, violations: &mut Vec<ValidationViolation>) {
+    let calls = &spec.calls;
+    for (field, value, min) in [
+        (
+            "spec.calls.maxRecordingRetentionDays",
+            calls.max_recording_retention_days,
+            1,
+        ),
+        (
+            "spec.calls.minAuditRetentionDays",
+            calls.min_audit_retention_days,
+            1,
+        ),
+        (
+            "spec.calls.maxGuestInvitationLifetimeSeconds",
+            calls.max_guest_invitation_lifetime_seconds,
+            60,
+        ),
+    ] {
+        if let Some(actual) = value.filter(|&value| value < min) {
+            violations.push(ValidationViolation::OutOfRange {
+                field,
+                min: u64::from(min),
+                max: u64::from(u32::MAX),
+                actual: u64::from(actual),
+            });
+        }
+    }
+
+    // Match DeploymentCallSettings::from_vars in waddle-server.
+    if let Some(maximum) = calls.max_recording_retention_days {
+        match call_retention_default(
+            spec,
+            DEFAULT_RECORDING_RETENTION_ENV,
+            ServerCallsSpec::BUILT_IN_DEFAULT_RECORDING_RETENTION_DAYS,
+        ) {
+            Ok(default) if default > maximum => {
+                violations.push(ValidationViolation::RecordingRetentionMaximumBelowDefault {
+                    maximum,
+                    default,
+                });
+            }
+            Err(violation) => violations.push(violation),
+            _ => {}
+        }
+    }
+    if let Some(minimum) = calls.min_audit_retention_days {
+        match call_retention_default(
+            spec,
+            DEFAULT_AUDIT_RETENTION_ENV,
+            ServerCallsSpec::BUILT_IN_DEFAULT_AUDIT_RETENTION_DAYS,
+        ) {
+            Ok(default) if default < minimum => {
+                violations.push(ValidationViolation::AuditRetentionMinimumAboveDefault {
+                    minimum,
+                    default,
+                });
+            }
+            Err(violation) => violations.push(violation),
+            _ => {}
+        }
+    }
+}
+
+fn call_retention_default(
+    spec: &WaddleServerSpec,
+    key: &'static str,
+    built_in: u32,
+) -> Result<u32, ValidationViolation> {
+    match spec.extra_env.get(key) {
+        None => Ok(built_in),
+        Some(value) => value
+            .parse::<u32>()
+            .ok()
+            .filter(|&number| number >= 1)
+            .ok_or(ValidationViolation::InvalidCallRetentionDefault { key }),
+    }
+}
+
 /// Server defaults for the limits the operator cross-checks when only one side is set.
 const EXTENSION_DEFAULT_INVOCATION_TIMEOUT_MS: u32 = 45_000;
 const EXTENSION_DEFAULT_HTTP_TIMEOUT_MS: u32 = 30_000;
@@ -1362,6 +1479,7 @@ mod tests {
             telemetry: crate::server_config::TelemetrySpec::default(),
             ws_keepalive: WsKeepaliveSpec::default(),
             ingress: crate::server_config::IngressSpec::default(),
+            calls: ServerCallsSpec::default(),
             rust_log: "info".to_owned(),
             extra_env: std::collections::BTreeMap::new(),
             service: crate::server_config::ServiceSpec::default(),
@@ -1676,6 +1794,143 @@ mod tests {
             .violations()
             .iter()
             .any(|v| matches!(v, ValidationViolation::InvalidRestrictedRuntime { .. })));
+    }
+
+    #[test]
+    fn rejects_bound_variables_in_extra_env_even_without_calls_bounds() {
+        let mut spec = valid_postgres_eso_spec();
+        let keys = [
+            "WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS",
+            "WADDLE_AUDIT_RETENTION_MIN_DAYS",
+            "WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS",
+        ];
+        for key in keys {
+            spec.extra_env.insert(key.to_owned(), "100".to_owned());
+        }
+        let report = validate_spec(&spec).expect_err("bounds must use spec.calls");
+        for key in keys {
+            assert!(report
+                .violations()
+                .contains(&ValidationViolation::ReservedExtraEnvKey {
+                    key: key.to_owned(),
+                }));
+        }
+    }
+
+    #[test]
+    fn calls_bounds_must_include_effective_defaults() {
+        let mut spec = valid_postgres_eso_spec();
+        spec.calls = ServerCallsSpec {
+            max_recording_retention_days: Some(90),
+            min_audit_retention_days: Some(365),
+            max_guest_invitation_lifetime_seconds: Some(60),
+        };
+        assert!(validate_spec(&spec).is_ok());
+        WaddleServer::new("valid-calls", spec.clone())
+            .validate_cel()
+            .expect("valid calls bounds pass CEL");
+
+        spec.calls.max_recording_retention_days = Some(89);
+        spec.calls.min_audit_retention_days = Some(366);
+        let report = validate_spec(&spec).expect_err("bounds must include built-in defaults");
+        assert!(report.violations().contains(
+            &ValidationViolation::RecordingRetentionMaximumBelowDefault {
+                maximum: 89,
+                default: 90,
+            }
+        ));
+        assert!(report.violations().contains(
+            &ValidationViolation::AuditRetentionMinimumAboveDefault {
+                minimum: 366,
+                default: 365,
+            }
+        ));
+
+        spec.extra_env
+            .insert(DEFAULT_RECORDING_RETENTION_ENV.to_owned(), "89".to_owned());
+        spec.extra_env
+            .insert(DEFAULT_AUDIT_RETENTION_ENV.to_owned(), "366".to_owned());
+        assert!(
+            validate_spec(&spec).is_ok(),
+            "bounds include explicit defaults"
+        );
+
+        spec.extra_env
+            .insert(DEFAULT_RECORDING_RETENTION_ENV.to_owned(), "90".to_owned());
+        spec.extra_env
+            .insert(DEFAULT_AUDIT_RETENTION_ENV.to_owned(), "365".to_owned());
+        let report = validate_spec(&spec).expect_err("bounds must include explicit defaults");
+        assert!(report.violations().contains(
+            &ValidationViolation::RecordingRetentionMaximumBelowDefault {
+                maximum: 89,
+                default: 90,
+            }
+        ));
+        assert!(report.violations().contains(
+            &ValidationViolation::AuditRetentionMinimumAboveDefault {
+                minimum: 366,
+                default: 365,
+            }
+        ));
+    }
+
+    #[test]
+    fn call_retention_defaults_must_be_positive_whole_numbers_when_bounded() {
+        let mut spec = valid_postgres_eso_spec();
+        spec.calls.max_recording_retention_days = Some(90);
+        spec.calls.min_audit_retention_days = Some(30);
+        for value in ["", "not a number", "1.5", "-1", "0", "4294967296", " 90"] {
+            for key in [DEFAULT_RECORDING_RETENTION_ENV, DEFAULT_AUDIT_RETENTION_ENV] {
+                spec.extra_env.insert(key.to_owned(), value.to_owned());
+            }
+            let report = validate_spec(&spec).expect_err("invalid default must be refused");
+            for key in [DEFAULT_RECORDING_RETENTION_ENV, DEFAULT_AUDIT_RETENTION_ENV] {
+                assert!(
+                    report
+                        .violations()
+                        .contains(&ValidationViolation::InvalidCallRetentionDefault { key }),
+                    "{key} with {value:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn calls_bound_fields_enforce_their_minimum_values() {
+        let mut spec = valid_postgres_eso_spec();
+        spec.calls = ServerCallsSpec {
+            max_recording_retention_days: Some(1),
+            min_audit_retention_days: Some(1),
+            max_guest_invitation_lifetime_seconds: Some(60),
+        };
+        spec.extra_env
+            .insert(DEFAULT_RECORDING_RETENTION_ENV.to_owned(), "1".to_owned());
+        assert!(validate_spec(&spec).is_ok());
+        WaddleServer::new("valid-calls", spec.clone())
+            .validate_cel()
+            .expect("minimum calls bounds pass CEL");
+
+        spec.calls.max_recording_retention_days = Some(0);
+        spec.calls.min_audit_retention_days = Some(0);
+        spec.calls.max_guest_invitation_lifetime_seconds = Some(59);
+        assert!(WaddleServer::new("invalid-calls", spec.clone())
+            .validate_cel()
+            .is_err());
+        let report = validate_spec(&spec).expect_err("calls bounds below minimum must be refused");
+        for (field, min, actual) in [
+            ("spec.calls.maxRecordingRetentionDays", 1, 0),
+            ("spec.calls.minAuditRetentionDays", 1, 0),
+            ("spec.calls.maxGuestInvitationLifetimeSeconds", 60, 59),
+        ] {
+            assert!(report
+                .violations()
+                .contains(&ValidationViolation::OutOfRange {
+                    field,
+                    min,
+                    max: u64::from(u32::MAX),
+                    actual,
+                }));
+        }
     }
 
     #[test]

@@ -11,9 +11,10 @@ use kube::runtime::events::{Event, EventType, Recorder};
 use kube::{Client, Resource, ResourceExt};
 use serde_json::json;
 use waddle_operator_crd::{
-    unresolved_admins, validate_tenant_ingress_against_server, validate_tenant_spec,
-    AuthzBackendKind, TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase,
-    WaddleTenant, WaddleTenantPhase, WaddleTenantStatus, TENANT_S2S_TLS_MOUNT_ROOT,
+    unresolved_admins, validate_tenant_calls_against_server,
+    validate_tenant_ingress_against_server, validate_tenant_spec, AuthzBackendKind,
+    TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase, WaddleTenant,
+    WaddleTenantPhase, WaddleTenantStatus, TENANT_S2S_TLS_MOUNT_ROOT,
 };
 
 use crate::error::OperatorError;
@@ -241,6 +242,24 @@ pub async fn reconcile_tenant(
         .await;
     }
 
+    if let Err(err) = validate_tenant_calls_against_server(&wt.spec, &ws.spec.calls) {
+        let msg = err.to_string();
+        return report_degraded(
+            &ctx,
+            &wt,
+            &scope,
+            TenantStatusFields::carried(existing),
+            "CallsInvalid",
+            &msg,
+            vec![
+                scope.spec_valid(),
+                scope.server_ready(server_name),
+                scope.cond("CallsValid", "False", "CallsInvalid", &msg),
+            ],
+        )
+        .await;
+    }
+
     let resolved_ingress = match validate_tenant_ingress_against_server(&wt.spec, &ws.spec.ingress)
     {
         Ok(resolved) => resolved,
@@ -268,7 +287,7 @@ pub async fn reconcile_tenant(
     // itself overlaps another tenant's is withdrawn.
     let snapshot = ServerTenantSnapshot::load(&ctx.client, ns, server_name).await?;
     let holds_projection = snapshot.projection_of(&wt).is_some();
-    if let Some(conflict) = find_claim_conflict(&snapshot, &wt) {
+    if let Some(conflict) = find_claim_conflict(&snapshot, &wt, Some(&ws.spec.calls)) {
         let (reason, what) = if conflict.is_hostname {
             ("HostnameConflict", "Hostname")
         } else {

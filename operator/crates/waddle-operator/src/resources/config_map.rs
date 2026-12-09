@@ -40,6 +40,7 @@ pub fn build_config_map(
     insert_authz_env(&mut data, &bindings.authz);
     insert_broker_env(&mut data, ws);
     insert_extensions_env(&mut data, ws);
+    insert_calls_env(&mut data, ws);
 
     data.insert(
         "WADDLE_DEFAULT_TENANT_ID".to_owned(),
@@ -226,6 +227,28 @@ fn insert_authz_env(data: &mut BTreeMap<String, String>, authz: &AuthzBinding) {
                 "WADDLE_OPENFGA_CONSISTENCY".to_owned(),
                 fga.consistency.clone(),
             );
+        }
+    }
+}
+
+fn insert_calls_env(data: &mut BTreeMap<String, String>, ws: &WaddleServer) {
+    let calls = &ws.spec.calls;
+    for (key, value) in [
+        (
+            "WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS",
+            calls.max_recording_retention_days,
+        ),
+        (
+            "WADDLE_AUDIT_RETENTION_MIN_DAYS",
+            calls.min_audit_retention_days,
+        ),
+        (
+            "WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS",
+            calls.max_guest_invitation_lifetime_seconds,
+        ),
+    ] {
+        if let Some(value) = value {
+            data.insert(key.to_owned(), value.to_string());
         }
     }
 }

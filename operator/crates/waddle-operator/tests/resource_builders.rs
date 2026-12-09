@@ -20,7 +20,7 @@ use waddle_operator::tenant_secrets::{TenantSecretMount, ANNOTATION_TENANT_SECRE
 use waddle_operator::yolo::{
     generate_base64_secret_48, generate_ed25519_seed_base64, validate_keypair_pool, RedactedSecret,
 };
-use waddle_operator_crd::{validate_spec, ContentDigest, WaddleServer};
+use waddle_operator_crd::{validate_spec, ContentDigest, ServerCallsSpec, WaddleServer};
 
 const EXTENSION_DIGEST: &str =
     "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -799,6 +799,58 @@ fn extension_catalog(ws: &WaddleServer) -> Option<serde_json::Value> {
         .as_ref()
         .and_then(|data| data.get("WADDLE_EXTENSIONS_JSON"))
         .map(|raw| serde_json::from_str(raw).expect("catalog is JSON"))
+}
+
+#[test]
+fn config_map_renders_only_configured_calls_bounds() {
+    let mut ws = sample_eso_clustered_server();
+    let bindings = extensions_bindings();
+    let keys = [
+        "WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS",
+        "WADDLE_AUDIT_RETENTION_MIN_DAYS",
+        "WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS",
+    ];
+    for (calls, expected) in [
+        (ServerCallsSpec::default(), [None, None, None]),
+        (
+            ServerCallsSpec {
+                max_recording_retention_days: Some(120),
+                ..ServerCallsSpec::default()
+            },
+            [Some("120"), None, None],
+        ),
+        (
+            ServerCallsSpec {
+                min_audit_retention_days: Some(45),
+                ..ServerCallsSpec::default()
+            },
+            [None, Some("45"), None],
+        ),
+        (
+            ServerCallsSpec {
+                max_guest_invitation_lifetime_seconds: Some(900),
+                ..ServerCallsSpec::default()
+            },
+            [None, None, Some("900")],
+        ),
+        (
+            ServerCallsSpec {
+                max_recording_retention_days: Some(120),
+                min_audit_retention_days: Some(45),
+                max_guest_invitation_lifetime_seconds: Some(900),
+            },
+            [Some("120"), Some("45"), Some("900")],
+        ),
+    ] {
+        ws.spec.calls = calls;
+        let data = build_config_map(&ws, &bindings)
+            .expect("configmap")
+            .data
+            .expect("configmap data");
+        for (key, expected) in keys.into_iter().zip(expected) {
+            assert_eq!(data.get(key).map(String::as_str), expected, "{key}");
+        }
+    }
 }
 
 #[test]

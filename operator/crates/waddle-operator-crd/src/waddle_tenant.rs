@@ -14,7 +14,7 @@ use crate::canonical::{
 use crate::dependencies::LocalObjectRef;
 use crate::identifiers::{ResourceName, XmppDomain};
 use crate::server_config::IngressSpec;
-use crate::waddle_server::conditions_schema;
+use crate::waddle_server::{conditions_schema, ServerCallsSpec};
 
 /// Always-enforced built-in reserved single-label subdomains under `managedBaseDomain`.
 pub const BUILTIN_RESERVED_SUBDOMAINS: &[&str] = &[
@@ -483,8 +483,8 @@ fn is_plain_secret_file_name(name: &str) -> bool {
 
 impl TenantCallsSpec {
     /// Whether every value satisfies the server's fixed rules for the `calls` block. The
-    /// bounds a deployment sets (recording retention maximum, audit retention minimum,
-    /// guest invitation lifetime) are known to the server only, which checks them.
+    /// bounds a deployment sets are checked separately by
+    /// [`Self::validate_against_server`].
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.max_concurrent_rooms.is_none_or(|n| n >= 1)
@@ -499,6 +499,37 @@ impl TenantCallsSpec {
                 .is_none_or(|seconds| seconds >= 60)
             && self.default_language.as_deref().is_none_or(is_language_tag)
             && self.sfu.as_ref().is_none_or(TenantSfuSpec::is_valid)
+    }
+
+    /// Check the explicit tenant settings against the deployment's call bounds.
+    ///
+    /// # Errors
+    /// Returns [`TenantCallsError`] if a value exceeds a maximum or falls below
+    /// the minimum.
+    pub fn validate_against_server(
+        &self,
+        server_calls: &ServerCallsSpec,
+    ) -> Result<(), TenantCallsError> {
+        if let Some(maximum) = server_calls.max_recording_retention_days {
+            if self
+                .recording_retention_days
+                .is_some_and(|days| days > maximum)
+            {
+                return Err(TenantCallsError::RecordingRetentionAboveMaximum { maximum });
+            }
+        }
+        let minimum = server_calls.effective_min_audit_retention_days();
+        if self.audit_retention_days.is_some_and(|days| days < minimum) {
+            return Err(TenantCallsError::AuditRetentionBelowMinimum { minimum });
+        }
+        let maximum = server_calls.effective_max_guest_invitation_lifetime_seconds();
+        if self
+            .max_guest_invitation_lifetime_seconds
+            .is_some_and(|seconds| seconds > maximum)
+        {
+            return Err(TenantCallsError::GuestInvitationLifetimeAboveMaximum { maximum });
+        }
+        Ok(())
     }
 }
 
@@ -1532,6 +1563,48 @@ fn is_bare_http_origin(entry: &str) -> bool {
     })
 }
 
+/// Validation failure when a tenant's call settings violate its hosting
+/// `WaddleServer`'s bounds.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TenantCallsError {
+    /// Recording retention exceeds the deployment maximum.
+    #[error(
+        "spec.calls.recordingRetentionDays must not exceed the server maximum of {maximum} days"
+    )]
+    RecordingRetentionAboveMaximum {
+        /// Effective server maximum.
+        maximum: u32,
+    },
+    /// Audit retention falls below the deployment minimum.
+    #[error("spec.calls.auditRetentionDays must be at least the server minimum of {minimum} days")]
+    AuditRetentionBelowMinimum {
+        /// Effective server minimum.
+        minimum: u32,
+    },
+    /// Guest invitation lifetime exceeds the deployment maximum.
+    #[error("spec.calls.maxGuestInvitationLifetimeSeconds must not exceed the server maximum of {maximum} seconds")]
+    GuestInvitationLifetimeAboveMaximum {
+        /// Effective server maximum.
+        maximum: u32,
+    },
+}
+
+/// Validates the tenant's explicit call settings against the hosting `WaddleServer`'s
+/// bounds. Omitted settings inherit the deployment's defaults.
+///
+/// # Errors
+/// Returns [`TenantCallsError`] if a tenant setting is outside its effective server bound.
+pub fn validate_tenant_calls_against_server(
+    spec: &WaddleTenantSpec,
+    server_calls: &ServerCallsSpec,
+) -> Result<(), TenantCallsError> {
+    match &spec.calls {
+        None => Ok(()),
+        Some(calls) => calls.validate_against_server(server_calls),
+    }
+}
+
 /// Validates and resolves a tenant's ingress mode and hostnames against its hosting
 /// `WaddleServer`'s [`IngressSpec`].
 ///
@@ -2269,6 +2342,100 @@ mod tests {
                 "{name}: CEL"
             );
         }
+    }
+
+    #[test]
+    fn tenant_calls_validation_enforces_server_bounds() {
+        let server = ServerCallsSpec {
+            max_recording_retention_days: Some(90),
+            min_audit_retention_days: Some(60),
+            max_guest_invitation_lifetime_seconds: Some(3600),
+        };
+        let calls = TenantCallsSpec {
+            recording_retention_days: Some(90),
+            audit_retention_days: Some(60),
+            max_guest_invitation_lifetime_seconds: Some(3600),
+            ..TenantCallsSpec::default()
+        };
+        let mut spec = sample_tenant_spec();
+        spec.calls = Some(calls.clone());
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+
+        type Edit = fn(&mut TenantCallsSpec);
+        let cases: [(Edit, TenantCallsError); 3] = [
+            (
+                |c| c.recording_retention_days = Some(91),
+                TenantCallsError::RecordingRetentionAboveMaximum { maximum: 90 },
+            ),
+            (
+                |c| c.audit_retention_days = Some(59),
+                TenantCallsError::AuditRetentionBelowMinimum { minimum: 60 },
+            ),
+            (
+                |c| c.max_guest_invitation_lifetime_seconds = Some(3601),
+                TenantCallsError::GuestInvitationLifetimeAboveMaximum { maximum: 3600 },
+            ),
+        ];
+        for (edit, expected) in cases {
+            let mut edited = calls.clone();
+            edit(&mut edited);
+            spec.calls = Some(edited);
+            assert!(validate_tenant_spec(&spec).is_ok());
+            assert_eq!(
+                validate_tenant_calls_against_server(&spec, &server),
+                Err(expected)
+            );
+        }
+
+        spec.calls = Some(TenantCallsSpec::default());
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+        spec.calls = None;
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+    }
+
+    #[test]
+    fn tenant_calls_validation_uses_server_built_in_bounds_when_unset() {
+        let server = ServerCallsSpec::default();
+        let mut spec = sample_tenant_spec();
+        let mut calls = TenantCallsSpec {
+            recording_retention_days: Some(u32::MAX),
+            audit_retention_days: Some(30),
+            max_guest_invitation_lifetime_seconds: Some(604_800),
+            ..TenantCallsSpec::default()
+        };
+        spec.calls = Some(calls.clone());
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+
+        calls.audit_retention_days = Some(29);
+        spec.calls = Some(calls.clone());
+        assert_eq!(
+            validate_tenant_calls_against_server(&spec, &server),
+            Err(TenantCallsError::AuditRetentionBelowMinimum { minimum: 30 })
+        );
+
+        calls.audit_retention_days = Some(30);
+        calls.max_guest_invitation_lifetime_seconds = Some(604_801);
+        spec.calls = Some(calls);
+        assert_eq!(
+            validate_tenant_calls_against_server(&spec, &server),
+            Err(TenantCallsError::GuestInvitationLifetimeAboveMaximum { maximum: 604_800 })
+        );
+    }
+
+    #[test]
+    fn tenant_calls_validation_allows_server_bounds_looser_than_built_in() {
+        let server = ServerCallsSpec {
+            min_audit_retention_days: Some(1),
+            max_guest_invitation_lifetime_seconds: Some(604_801),
+            ..ServerCallsSpec::default()
+        };
+        let mut spec = sample_tenant_spec();
+        spec.calls = Some(TenantCallsSpec {
+            audit_retention_days: Some(1),
+            max_guest_invitation_lifetime_seconds: Some(604_801),
+            ..TenantCallsSpec::default()
+        });
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
     }
 
     #[test]
