@@ -31,6 +31,7 @@ const entry = (jid: string, channels = 0, members = 0): WasmAdminSpaceListEntry 
   description: null,
   icon_url: null,
   channel_count: channels,
+  link_count: 0,
   member_count: members,
 });
 

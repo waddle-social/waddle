@@ -174,7 +174,7 @@ const showEmptyState = computed(
             <span :class="a.jid">{{ entry.space_jid }}</span>
             <span v-if="entry.description" :class="a.sub">{{ entry.description }}</span>
           </div>
-          <span :class="a.meta">{{ entry.channel_count }} {{ entry.channel_count === 1 ? "room" : "rooms" }} · {{ entry.member_count }} {{ entry.member_count === 1 ? "member" : "members" }}</span>
+          <span :class="a.meta">{{ entry.channel_count }} {{ entry.channel_count === 1 ? "room" : "rooms" }}<template v-if="entry.link_count > 0"> · {{ entry.link_count }} {{ entry.link_count === 1 ? "link" : "links" }}</template> · {{ entry.member_count }} {{ entry.member_count === 1 ? "member" : "members" }}</span>
         </button>
       </li>
     </ul>

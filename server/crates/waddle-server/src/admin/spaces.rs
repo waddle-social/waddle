@@ -170,6 +170,8 @@ pub struct SpaceListEntry {
     pub description: Option<String>,
     pub icon_url: Option<String>,
     pub channel_count: u32,
+    /// Links to rooms on other servers, which are no Channels.
+    pub link_count: u32,
     pub member_count: u32,
 }
 
@@ -715,6 +717,7 @@ async fn run_list(
                 description: metadata.and_then(|row| row.description.clone()),
                 icon_url: metadata.and_then(|row| row.icon_url.clone()),
                 channel_count: 0,
+                link_count: 0,
                 member_count: 0,
             })
         })
@@ -749,10 +752,10 @@ async fn run_list(
     let mut entries = Vec::with_capacity(limit.min(total));
 
     for mut row in rows.into_iter().take(limit) {
-        let (channel_count, member_count) =
-            counts_for_space(&runtime, scope, &row.space_node).await?;
-        row.channel_count = channel_count;
-        row.member_count = member_count;
+        let counts = counts_for_space(&runtime, scope, &row.space_node).await?;
+        row.channel_count = counts.channels;
+        row.link_count = counts.links;
+        row.member_count = counts.members;
         entries.push(row);
     }
 
@@ -767,11 +770,18 @@ async fn run_list(
     })
 }
 
+/// What a Space holds, as `spaces:list` reports it.
+struct SpaceCounts {
+    channels: u32,
+    links: u32,
+    members: u32,
+}
+
 async fn counts_for_space(
     runtime: &TenantRuntime,
     scope: &TenantScope,
     node: &SpaceNode,
-) -> Result<(u32, u32), AdminErr> {
+) -> Result<SpaceCounts, AdminErr> {
     let items = runtime
         .pubsub_storage
         .get_items(&scope.spaces_jid, node, None, &[])
@@ -785,25 +795,26 @@ async fn counts_for_space(
     // A Space's items are its Channels' bookmarks, its links to rooms on
     // other servers and, at the reserved XEP-0503 image ids, its avatar and
     // banner metadata. Only the first are Channels.
-    let channels = items
+    let (links, channels): (Vec<_>, Vec<_>) = items
         .iter()
         .filter(|item| SpaceImage::from_item_id(&item.id).is_none())
-        .filter(|item| {
-            !item
-                .id
+        .partition(|item| {
+            item.id
                 .parse::<BareJid>()
                 .is_ok_and(|room| room.domain().as_str() != scope.muc_domain.as_str())
-        })
-        .count();
-    let channel_count = u32::try_from(channels).unwrap_or(u32::MAX);
-    let member_count = u32::try_from(
+        });
+    let members = u32::try_from(
         affiliations
             .iter()
             .filter(|(_, aff)| !matches!(aff, PubSubAffiliation::Outcast | PubSubAffiliation::None))
             .count(),
     )
     .unwrap_or(u32::MAX);
-    Ok((channel_count, member_count))
+    Ok(SpaceCounts {
+        channels: u32::try_from(channels.len()).unwrap_or(u32::MAX),
+        links: u32::try_from(links.len()).unwrap_or(u32::MAX),
+        members,
+    })
 }
 
 /// Whether the Space `space_node` is the parent of the channel of the room
@@ -2179,6 +2190,7 @@ pub fn build_list_form(result: &SpacesListResult) -> DataForm {
         .add_reported(Field::new("description", FieldType::TextSingle).with_label("Description"))
         .add_reported(Field::new("icon_url", FieldType::TextSingle).with_label("Icon URL"))
         .add_reported(Field::new("channel_count", FieldType::TextSingle).with_label("Channels"))
+        .add_reported(Field::new("link_count", FieldType::TextSingle).with_label("Links"))
         .add_reported(Field::new("member_count", FieldType::TextSingle).with_label("Members"));
     for entry in &result.entries {
         let row = vec![
@@ -2192,6 +2204,8 @@ pub fn build_list_form(result: &SpacesListResult) -> DataForm {
                 .with_value(entry.icon_url.clone().unwrap_or_default()),
             Field::new("channel_count", FieldType::TextSingle)
                 .with_value(entry.channel_count.to_string()),
+            Field::new("link_count", FieldType::TextSingle)
+                .with_value(entry.link_count.to_string()),
             Field::new("member_count", FieldType::TextSingle)
                 .with_value(entry.member_count.to_string()),
         ];
@@ -2373,13 +2387,14 @@ mod tests {
                 description: Some("Hack".to_string()),
                 icon_url: None,
                 channel_count: 3,
+                link_count: 2,
                 member_count: 5,
             }],
             next_cursor: Some("eng".to_string()),
         };
         let form = build_list_form(&result);
         assert!(matches!(form.form_type, FormType::Result));
-        assert_eq!(form.reported.len(), 7);
+        assert_eq!(form.reported.len(), 8);
         assert_eq!(form.items.len(), 1);
         assert!(
             form.fields.is_empty(),
