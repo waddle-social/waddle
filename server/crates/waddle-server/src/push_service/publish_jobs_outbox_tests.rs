@@ -135,7 +135,6 @@ async fn live_outbox_keeps_collected_parent_acceptance(
     let budget = AliasGcBudget {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         lock_timeout: std::time::Duration::from_secs(1),
-        statement_timeout: std::time::Duration::from_secs(2),
         scan_timeout: std::time::Duration::from_secs(2),
         progress: AliasGcProgress::default(),
     };

@@ -38,8 +38,7 @@ use waddle_xmpp::telemetry::authority::record_ingress_entry;
 
 use crate::ingress_epoch::{
     acquire_epoch_lock_first, acquire_epoch_lock_first_in_write, discard_database_error,
-    read_live_epoch_for_share, set_local_transaction_timeouts, supported_protocol_epoch,
-    EpochLockError, IngressSubstrateError,
+    set_local_transaction_timeouts, supported_protocol_epoch, IngressSubstrateError,
 };
 use crate::ingress_retry::DbRetryClass;
 use crate::{Database, DatabaseError, Transaction, WriteTransaction};
@@ -47,9 +46,12 @@ use crate::{Database, DatabaseError, Transaction, WriteTransaction};
 /// How the entry obtains its transaction from the admission lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngressEntryAcquisition {
-    /// SQLite takes its write lock up front; PostgreSQL uses a plain begin.
+    /// SQLite takes its write lock up front. Interactive writers exist only
+    /// for tests: production writes run as synchronous `Database::write`
+    /// commands.
+    #[cfg(any(test, feature = "test-support"))]
     WriterDefault,
-    /// A plain begin on both backends, for transactions that only read.
+    /// A read snapshot, for transactions that only read.
     Deferred,
 }
 
@@ -282,6 +284,7 @@ impl std::ops::DerefMut for EnteredTransaction<'_> {
 /// installs the epoch proof, keeping the clamp; without it the session's
 /// own timeouts are restored and no epoch is read. SQLite only takes its
 /// write lock.
+#[cfg(any(test, feature = "test-support"))]
 #[track_caller]
 pub fn begin_unattested_raw_writer(
     db: &Database,
@@ -290,6 +293,7 @@ pub fn begin_unattested_raw_writer(
 }
 
 /// [`begin_unattested_raw_writer`] for a call site captured by a wrapper.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn begin_unattested_raw_writer_at(
     site: TxSite,
     db: &Database,
@@ -305,6 +309,7 @@ async fn enter_ingress_transaction<'a>(
 ) -> Result<IngressEntryTransaction<'a>, IngressEntryError> {
     let acquisition = async {
         match request.acquisition {
+            #[cfg(any(test, feature = "test-support"))]
             IngressEntryAcquisition::WriterDefault => db.begin_at(site).await,
             IngressEntryAcquisition::Deferred => db.begin_read_at(site).await,
         }
@@ -338,105 +343,5 @@ pub async fn acquire_within_deadline<'a>(
             .await
             .map_err(|_| IngressEntryError::AcquisitionTimeout)??),
         None => Ok(acquisition.await?),
-    }
-}
-
-/// Begin the pooled receipt writer's transaction on a handle without
-/// physical attestation: READ COMMITTED on PostgreSQL, the epoch row lock
-/// first, and the epoch proof.
-#[track_caller]
-pub fn begin_unattested_receipt_writer(
-    db: &Database,
-) -> impl Future<Output = Result<EnteredTransaction<'_>, IngressSubstrateError>> + '_ {
-    begin_unattested_receipt_writer_at(TxSite::caller(), db)
-}
-
-/// [`begin_unattested_receipt_writer`] for a call site captured by a wrapper.
-pub async fn begin_unattested_receipt_writer_at(
-    site: TxSite,
-    db: &Database,
-) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
-    let mut tx = db.begin_at(site).await.map_err(discard_database_error)?;
-    let epoch = acquire_epoch_lock_first(&mut tx).await?;
-    if epoch > supported_protocol_epoch() {
-        return Err(IngressSubstrateError::UnsupportedLiveEpoch);
-    }
-    Ok(EnteredTransaction { transaction: tx })
-}
-
-/// An alias GC transaction on a handle without physical attestation that
-/// has its isolation and the GC's own lock and statement budgets installed
-/// but has not yet locked the epoch. The caller may drop it, which rolls
-/// back, if its cooperative deadline passed while it was being opened.
-pub struct UnprovenGcWriter<'a> {
-    transaction: Transaction<'a>,
-}
-
-/// Open an alias GC writing transaction on a handle without physical
-/// attestation.
-#[track_caller]
-pub fn open_unattested_gc_writer<'a>(
-    db: &'a Database,
-    lock_timeout: Duration,
-    statement_timeout: Duration,
-) -> impl Future<Output = Result<UnprovenGcWriter<'a>, IngressEntryError>> + 'a {
-    open_unattested_gc_writer_at(TxSite::caller(), db, lock_timeout, statement_timeout)
-}
-
-/// [`open_unattested_gc_writer`] for a call site captured by a wrapper.
-pub async fn open_unattested_gc_writer_at<'a>(
-    site: TxSite,
-    db: &'a Database,
-    lock_timeout: Duration,
-    statement_timeout: Duration,
-) -> Result<UnprovenGcWriter<'a>, IngressEntryError> {
-    let mut tx = db.begin_at(site).await?;
-    // First statement: PostgreSQL's READ COMMITTED mode is required so every
-    // lock and recheck sees the latest committed rows, and so a scan starts
-    // from a snapshot taken after the epoch lock.
-    if !set_local_transaction_timeouts(&mut tx, lock_timeout, statement_timeout).await? {
-        return Err(IngressEntryError::BoundsUnproven);
-    }
-    Ok(UnprovenGcWriter { transaction: tx })
-}
-
-impl<'a> UnprovenGcWriter<'a> {
-    /// Lock the live epoch and install its proof.
-    ///
-    /// GC is an epoch-aware writer: the transaction-bound proof lets its
-    /// deletes pass the V1009 guard at epoch >= 1 (a no-op at epoch 0). The
-    /// `FOR SHARE` epoch read holds to commit, so a concurrent activation
-    /// waits and the proof cannot go stale mid-transaction. The proof only
-    /// claims epochs this binary was built for: a future activation past the
-    /// supported epoch must fence this GC, not be auto-claimed.
-    pub async fn prove_epoch(self) -> Result<EnteredTransaction<'a>, IngressEntryError> {
-        let mut tx = self.transaction;
-        let live_epoch = match read_live_epoch_for_share(&mut tx).await {
-            Ok(epoch) => epoch,
-            Err(EpochLockError::Database(error)) => {
-                return Err(IngressEntryError::Database(error));
-            }
-            Err(EpochLockError::MissingRow) => {
-                return Err(IngressEntryError::Preparation(
-                    IngressSubstrateError::Database {
-                        retry_class: DbRetryClass::NotRetryable,
-                        cause: None,
-                    },
-                ));
-            }
-            Err(EpochLockError::UnsupportedLiveEpoch) => {
-                return Err(IngressEntryError::Preparation(
-                    IngressSubstrateError::UnsupportedLiveEpoch,
-                ));
-            }
-        };
-        let supported = supported_protocol_epoch();
-        if live_epoch > supported {
-            return Err(IngressEntryError::EpochUnsupported {
-                live: live_epoch,
-                supported,
-            });
-        }
-        Ok(EnteredTransaction { transaction: tx })
     }
 }

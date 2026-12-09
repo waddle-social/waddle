@@ -1150,3 +1150,19 @@ async fn reconcile_well_known_pep_node_config(state: &WebSocketState, owner: &Ba
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsubscribe_is_a_classified_space_request() {
+        let request = PubSubRequest::Unsubscribe {
+            node: "engineering".to_owned(),
+            jid: "alice@example.test".parse().expect("fixture JID"),
+            subid: Some("subscription-id".to_owned()),
+        };
+
+        assert!(!space_request_is_unclassified(&request));
+    }
+}

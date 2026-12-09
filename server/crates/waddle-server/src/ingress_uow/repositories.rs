@@ -2,6 +2,7 @@ pub use super::extension_grants::ExtensionGrantRepository;
 use crate::db::{Row, Transaction, WriteTransaction};
 use crate::inbox::InboxTxError;
 use crate::ingress::EffectReceiptKey;
+#[cfg(any(test, feature = "test-support"))]
 use crate::ingress_substrate::EnteredTransaction;
 use std::collections::BTreeSet;
 
@@ -1223,13 +1224,6 @@ impl EffectReceiptRepository {
         message_key: MessageKey,
     ) -> Result<bool, IngressUowError> {
         ingress_substrate::receipts_complete_in_write(tx, message_key).map_err(Into::into)
-    }
-
-    pub(crate) async fn receipts_complete_on_transaction(
-        transaction: &mut EnteredTransaction<'_>,
-        message_key: MessageKey,
-    ) -> Result<bool, ingress_substrate::IngressSubstrateError> {
-        ingress_substrate::receipts_complete(transaction, message_key).await
     }
 
     /// Every receipt identity recorded for the row, loaded in one query so a

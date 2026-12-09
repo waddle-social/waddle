@@ -16,7 +16,6 @@ fn gc_budget() -> AliasGcBudget {
     AliasGcBudget {
         deadline: Instant::now() + StdDuration::from_secs(30),
         lock_timeout: StdDuration::from_secs(5),
-        statement_timeout: StdDuration::from_secs(10),
         scan_timeout: StdDuration::from_secs(10),
         progress: AliasGcProgress::default(),
     }

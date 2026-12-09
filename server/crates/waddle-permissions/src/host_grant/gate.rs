@@ -279,4 +279,16 @@ mod unmanaged_space_reply_tests {
         assert!(!guard.permits_reply(&reply(None), &other));
         assert!(!guard.permits_reply(&reply(Some(other.into())), &requester));
     }
+
+    #[test]
+    fn the_default_enrolled_set_admits_an_unmanaged_space_effect() {
+        let gate = HostGrantGate::default();
+        let service: BareJid = "spaces.example.test".parse().expect("service JID");
+
+        let admitted = gate
+            .enrolled()
+            .admit_unmanaged_spaces(&service, ["docs", "design"], || "effect ran");
+
+        assert_eq!(admitted, Some("effect ran"));
+    }
 }

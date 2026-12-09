@@ -9,9 +9,9 @@ use super::types::{storage, RevisionError};
 /// Selecting this schema also requires a catalog/owner/privilege qualification
 /// on the serving pool, which is not supplied by this unselected module.
 pub async fn bootstrap_revisioned_sm_owner_schema(db: &Database) -> Result<(), RevisionError> {
-    let mut tx = db.begin_immediate().await.map_err(storage)?;
-    tx.execute_batch(
-        "CREATE TABLE sm_revision_generations (
+    waddle_db::settled::write_committed(db, storage, |tx| {
+        tx.execute_batch(
+            "CREATE TABLE sm_revision_generations (
             generation TEXT PRIMARY KEY,
             stream_id TEXT NOT NULL,
             occupancy_session TEXT NOT NULL,
@@ -41,8 +41,8 @@ pub async fn bootstrap_revisioned_sm_owner_schema(db: &Database) -> Result<(), R
             FOREIGN KEY (stream_id, generation)
                 REFERENCES sm_revision_generations (stream_id, generation)
         );",
-    )
+        )
+        .map_err(storage)
+    })
     .await
-    .map_err(storage)?;
-    tx.commit().await.map_err(storage)
 }

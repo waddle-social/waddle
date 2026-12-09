@@ -152,9 +152,10 @@ pub(crate) use waddle_db::ingress_epoch::{
 pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer;
+#[cfg(test)]
+pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer_at;
 pub use waddle_db::typed_entry::EnteredTransaction;
 pub(crate) use waddle_db::typed_entry::{
-    begin_ingress_entry_at, begin_unattested_raw_writer_at, begin_unattested_receipt_writer,
-    enter_ingress_write_transaction, open_unattested_gc_writer, record_entry_outcome,
+    begin_ingress_entry_at, enter_ingress_write_transaction, record_entry_outcome,
     IngressEntryAcquisition, IngressEntryError, IngressEntryRequest, IngressEntryTransaction,
 };
