@@ -26,6 +26,7 @@ import MessageReactionChips from "@/components/chat/MessageReactionChips.vue";
 import MessageSafetyScores from "@/components/chat/MessageSafetyScores.vue";
 import MessageSystemBand from "@/components/chat/MessageSystemBand.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import { toast } from "@/ui/toaster";
 import type {
   TimelineMessage,
   ExtensionAnnotationAction,
@@ -127,10 +128,19 @@ const props = defineProps<{
   editRequest?: number;
   /** The current user may delete other people's messages here (XEP-0425). */
   canModerate?: boolean;
+  /** XEP-0045 §7.5: the current user has no voice here, so replying is not offered. */
+  noVoice?: boolean;
 }>();
 
 const emit = defineEmits<{
-  edit: [messageId: string, newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload];
+  /** `done` reports whether the edit was sent; a refused edit keeps the form open. */
+  edit: [messageId: string, newBody: string, markup: MarkupSpan[] | undefined, references: MessageReference[] | undefined, linkPreview: ComposerLinkPreviewSendPayload | undefined, done: (ok: boolean) => void];
+  /** The inline edit form closed: the caret goes back to the composer. */
+  editClosed: [];
+  /** Send an unsent (failed or refused) message again. */
+  retrySend: [messageId: string];
+  /** Drop an unsent (failed or refused) message. */
+  discardSend: [messageId: string];
   retract: [messageId: string];
   /** Moderator delete of someone else's message (XEP-0425). */
   moderate: [messageId: string];
@@ -179,10 +189,8 @@ const deliveryStatusLabel = computed(() => {
       return "queued";
     case "sending":
       return "sending…";
-    case "rejected":
-    case "failed":
-      return "failed";
     default:
+      // Failed and refused sends get their own "Not sent" line under the body.
       return null;
   }
 });
@@ -191,9 +199,6 @@ const deliveryStatusTone = computed(() => {
   switch (props.message.deliveryStatus) {
     case "queued":
       return "warning";
-    case "rejected":
-    case "failed":
-      return "danger";
     default:
       return undefined;
   }
@@ -205,9 +210,6 @@ const deliveryStatusIcon = computed(() => {
       return Clock;
     case "sending":
       return Loader2;
-    case "rejected":
-    case "failed":
-      return AlertCircle;
     default:
       return null;
   }
@@ -297,7 +299,12 @@ const isForumReply = computed(() => props.message.forumPostKind === "reply");
 // XEP-0461 §3.2: groupchat replies require the room-assigned XEP-0359
 // stanza-id. Hide the reply action on messages that lack one rather than
 // surface a button that will refuse on click.
-const canReplyToMessage = computed(() => !!props.message.replyableId);
+// A visitor without voice cannot post, so replying is not offered either.
+const canReplyToMessage = computed(() => !!props.message.replyableId && !props.noVoice);
+// Opening a thread that has replies is reading; starting one is posting.
+const threadActionHidden = computed(() =>
+  !!props.hideThreadAction || (!!props.noVoice && threadReplyCountValue.value === 0),
+);
 const forumThreadLabel = computed(() =>
   props.message.forumPostKind === "topic"
     ? props.message.forumTitle
@@ -305,6 +312,8 @@ const forumThreadLabel = computed(() =>
 );
 
 const isEditing = ref(false);
+/** The edit was sent off and has not come back yet. */
+const editSaving = ref(false);
 
 function startEdit() {
   isEditing.value = true;
@@ -312,6 +321,8 @@ function startEdit() {
 
 function closeEdit() {
   isEditing.value = false;
+  editSaving.value = false;
+  emit("editClosed");
 }
 
 watch(() => props.editRequest, (request) => {
@@ -324,7 +335,13 @@ function submitEdit(
   references?: MessageReference[],
   linkPreview?: ComposerLinkPreviewSendPayload,
 ) {
-  emit("edit", props.message.id, newBody, markup, references, linkPreview);
+  editSaving.value = true;
+  emit("edit", props.message.id, newBody, markup, references, linkPreview, (ok) => {
+    if (!isEditing.value) return;
+    // Refused: the form stays open with the text, next to the error banner.
+    if (ok) closeEdit();
+    else editSaving.value = false;
+  });
 }
 
 function emitAvatarClick() {
@@ -378,6 +395,12 @@ const deletePreview = computed(() => {
   return `“${body.length > 80 ? `${body.slice(0, 80)}…` : body}” will be deleted for everyone. This can't be undone.`;
 });
 
+/** The "+" chip after the reactions: the picker on desktop, the sheet on touch. */
+function addReaction() {
+  if (prefersCoarsePointer()) openSheet();
+  else togglePicker();
+}
+
 function retractFromMenu(skipConfirm = false) {
   closePicker(true);
   closeSheet();
@@ -388,28 +411,40 @@ function retractFromMenu(skipConfirm = false) {
 // Own messages are retracted (XEP-0424); a moderator removes others' (XEP-0425).
 function confirmDelete() {
   confirmDeleteOpen.value = false;
+  if (isEditing.value) closeEdit();
   if (props.message.isSelf) emit("retract", props.message.id);
   else emit("moderate", props.message.id);
 }
 
 function copyText() {
-  void navigator.clipboard?.writeText(props.message.body);
   closePicker(true);
   closeSheet();
+  const written = navigator.clipboard?.writeText(props.message.body);
+  if (!written) {
+    toast({ title: "Couldn't copy the text", tone: "danger" });
+    return;
+  }
+  void written.then(
+    () => toast({ title: "Text copied" }),
+    () => toast({ title: "Couldn't copy the text", tone: "danger" }),
+  );
 }
 
 const gestures = useMessageGestures({
-  onLongPress: openSheet,
+  onLongPress: () => {
+    if (!isUnsent.value) openSheet();
+  },
   onSwipeLeft: () => {
     // Right-to-left drag opens (or enters) the thread for this message.
     // ThreadPanel can override the target so swiping a reply enters that
     // reply's child thread instead of reopening its parent thread.
-    if (props.hideThreadAction) return;
+    if (threadActionHidden.value || isUnsent.value) return;
     emit("openThread", threadActionTargetId.value);
   },
   onSwipeRight: () => {
     // Left-to-right drag fills the composer reply chip targeting this
     // message — same path as the toolbar reply button.
+    if (!canReplyToMessage.value || isUnsent.value) return;
     emit("reply", props.message);
   },
 });
@@ -439,6 +474,14 @@ function onRowClick(event: MouseEvent) {
 }
 
 const isPending = computed(() => props.message.deliveryStatus === "sending" || props.message.deliveryStatus === "queued");
+/** Our own send the server never took: delivery gave up or was refused. */
+const isFailed = computed(() =>
+  props.message.isSelf && (props.message.deliveryStatus === "failed" || props.message.deliveryStatus === "rejected"),
+);
+// Nobody else has this message yet, so there is nothing to react or reply to.
+const isUnsent = computed(() => isFailed.value || (props.message.isSelf && isPending.value));
+// Retry sends the text again; uploaded files are not attached a second time.
+const canRetry = computed(() => !props.message.sharedFiles?.length);
 const swipeArmed = computed(() => {
   if (!swipe.isArmed.value) return undefined;
   return swipe.direction.value === -1 ? "thread" : "reply";
@@ -459,6 +502,31 @@ const c = {
     "&[data-swiping]": { transition: "none", willChange: "transform" },
   }),
   pending: css({ opacity: 0.5 }),
+  failed: css({ bg: "danger.subtle", _hover: { bg: "danger.subtle" } }),
+  dim: css({ opacity: 0.6 }),
+  notSent: css({
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "1.5",
+    textStyle: "caption",
+    color: "danger.text",
+    "& svg": { width: "14px", height: "14px", flex: "none" },
+    "& button": {
+      p: 0,
+      border: 0,
+      bg: "transparent",
+      font: "inherit",
+      fontWeight: 700,
+      color: "inherit",
+      cursor: "pointer",
+      textDecoration: "underline",
+      textUnderlineOffset: "2px",
+      _focusVisible: { outline: "focus", outlineOffset: "2px", borderRadius: "xs" },
+      _coarse: { minHeight: "target" },
+    },
+  }),
+  groupedStatus: css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2" }),
   selected: css({ bg: "state.selected", boxShadow: "inset 0 0 0 1px {colors.border.strong}" }),
   forum: css({ bg: "surface", border: "1px solid {colors.border.soft}", py: "3", _hover: { bg: "surface" } }),
   quiet: css({ color: "fg.muted" }),
@@ -471,7 +539,7 @@ const c = {
     bg: "transparent",
     borderRadius: "pill",
     cursor: "pointer",
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px" },
   }),
   gutter: css({
     display: "flex",
@@ -509,7 +577,7 @@ const c = {
     textUnderlineOffset: "2px",
     transition: "text-decoration-color {durations.fast} {easings.out}",
     _hover: { textDecorationColor: "currentColor" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px", borderRadius: "xs" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px", borderRadius: "xs" },
   }),
   badge: css({
     flex: "none",
@@ -556,7 +624,7 @@ const c = {
     cursor: "pointer",
     _hover: { color: "fg" },
     _disabled: { cursor: "default" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px" },
   }),
   forumTopic: css({ display: "flex", flexDirection: "column", gap: "1", width: "100%", "& h3": { m: 0, textStyle: "subtitle", color: "fg" } }),
   forumKicker: cx(kicker(), css({ color: "action.text" })),
@@ -590,7 +658,7 @@ const c = {
     cursor: "pointer",
     transition: "background-color {durations.fast} {easings.out}, color {durations.fast} {easings.out}",
     _hover: { bg: "state.hover", color: "fg" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px" },
     "& > svg": { width: "12px", height: "12px", flex: "none", color: "action.text" },
   }),
   replyAuthor: css({ fontWeight: 700, color: "action.text" }),
@@ -614,7 +682,7 @@ const c = {
     transition: "background-color {durations.fast} {easings.out}",
     _hover: { bg: "state.hover" },
     _active: { bg: "state.press" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px" },
     "[data-own] &": { ml: 0, mr: "-2", alignItems: "flex-end" },
   }),
   threadSummary: css({
@@ -854,6 +922,7 @@ watch(bubbleEl, (row, previous) => {
       c.row,
       isForumTopic && c.forum,
       isPending && c.pending,
+      isFailed && c.failed,
       reactionModeSelected && c.selected,
     )"
     :style="swipe.isSwiping.value
@@ -869,8 +938,8 @@ watch(bubbleEl, (row, previous) => {
     @pointerleave="gestures.handlers.onPointerleave"
     @contextmenu="gestures.handlers.onContextMenu"
   >
-    <span :class="cx(c.hint, c.hintReply)" aria-hidden="true"><Reply /></span>
-    <span v-if="!hideThreadAction" :class="cx(c.hint, c.hintThread)" aria-hidden="true"><MessageSquare /></span>
+    <span v-if="canReplyToMessage && !isUnsent" :class="cx(c.hint, c.hintReply)" aria-hidden="true"><Reply /></span>
+    <span v-if="!threadActionHidden && !isUnsent" :class="cx(c.hint, c.hintThread)" aria-hidden="true"><MessageSquare /></span>
     <div v-if="grouped" :class="c.gutter" aria-hidden="true">
       <span>{{ formatTimelineTimeOfDay(message.createdAt) }}</span>
     </div>
@@ -962,23 +1031,54 @@ watch(bubbleEl, (row, previous) => {
       :link-previews="message.linkPreviews"
       :link-preview-lookup="linkPreviewLookup"
       :link-preview-scope="linkPreviewScope"
+      :saving="editSaving"
       @save="submitEdit"
+      @request-delete="confirmDeleteOpen = true"
       @close="closeEdit"
     />
 
     <MessageBody
       v-else
+      :class="isFailed && c.dim"
       :message="message"
       :invoke-extension-action="invokeExtensionAction"
       @mention-click="(jid, label) => emit('avatarClick', label, jid)"
     />
+
+    <!-- A grouped row has no meta line, so its state sits under the body. -->
+    <div v-if="grouped && statusBits.length > 0" :class="c.groupedStatus" data-grouped-status>
+      <span
+        v-for="bit in statusBits"
+        :key="bit.key"
+        :class="c.status"
+        :data-tone="bit.tone"
+        :title="bit.title"
+        :aria-label="bit.label"
+      >
+        <component :is="bit.icon" v-if="bit.icon" aria-hidden="true" />
+        <template v-if="bit.text">{{ bit.text }}</template>
+      </span>
+    </div>
+
+    <p v-if="isFailed" :class="c.notSent" role="status" data-not-sent>
+      <AlertCircle aria-hidden="true" />
+      <span>Not sent<template v-if="message.deliveryError">: {{ message.deliveryError }}</template></span>
+      <template v-if="canRetry">
+        <span aria-hidden="true">·</span>
+        <button type="button" @click.stop="emit('retrySend', message.id)">Retry</button>
+      </template>
+      <span aria-hidden="true">·</span>
+      <button type="button" @click.stop="emit('discardSend', message.id)">Delete</button>
+    </p>
 
     <MessageReactionChips
       v-if="message.reactions && Object.keys(message.reactions).length > 0"
       :reactions="message.reactions"
       :current-user="currentUser"
       :reactor-label="reactorLabel"
+      :can-add="!isUnsent"
       @react="(emoji) => emit('react', message.id, emoji)"
+      @add="addReaction"
     />
 
     <MessageSafetyScores
@@ -1041,7 +1141,7 @@ watch(bubbleEl, (row, previous) => {
     </button>
 
     <MessageHoverToolbar
-      v-if="!isEditing && !desktopToolbarLockedByAnother"
+      v-if="!isEditing && !isUnsent && !desktopToolbarLockedByAnother"
       :picker-open="pickerOpen"
       :visibility-class="desktopToolbarVisibilityClass"
       :reaction-mode-selected="reactionModeSelected ?? false"
@@ -1050,7 +1150,7 @@ watch(bubbleEl, (row, previous) => {
       :can-pin="!!(canPinMessages && message.id)"
       :is-pinned="isPinned ?? false"
       :is-self="message.isSelf"
-      :hide-thread-action="hideThreadAction"
+      :hide-thread-action="threadActionHidden"
       :can-delete="canDelete"
       @react="react"
       @toggle-picker="togglePicker"
@@ -1069,7 +1169,7 @@ watch(bubbleEl, (row, previous) => {
          out-shout the messages; full strength while the row is focused
          or pressed, or its sheet is open. -->
     <button
-      v-if="!isEditing"
+      v-if="!isEditing && !isUnsent"
       type="button"
       :class="c.trigger"
       aria-label="Message actions"
@@ -1088,7 +1188,7 @@ watch(bubbleEl, (row, previous) => {
     :can-pin="!!(canPinMessages && message.id)"
     :is-pinned="isPinned ?? false"
     :is-self="message.isSelf"
-    :hide-thread-action="hideThreadAction"
+    :hide-thread-action="threadActionHidden"
     :can-delete="canDelete"
     @react="react"
     @reply="startReplyFromMenu"
@@ -1104,7 +1204,7 @@ watch(bubbleEl, (row, previous) => {
     v-model:open="confirmDeleteOpen"
     title="Delete message?"
     :message="deletePreview"
-    confirm-label="Delete"
+    confirm-label="Delete message"
     destructive
     @confirm="confirmDelete"
   />

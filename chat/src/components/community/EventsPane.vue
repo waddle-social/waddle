@@ -16,6 +16,9 @@ import {
   Trash2,
 } from "lucide-vue-next";
 import EventPlanningPanel from "@/components/community/EventPlanningPanel.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import { newPlanningItem } from "@/lib/xmpp/event-planning";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import CalendarFeedUrlPanel from "@/components/community/CalendarFeedUrlPanel.vue";
@@ -44,7 +47,7 @@ import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import spot from "@waddle/design/assets/spot-stickers.svg?url";
 import { css, cx } from "styled-system/css";
-import { btn, chip, empty, iconbtn, input, kicker, scrim, seg } from "styled-system/recipes";
+import { btn, chip, iconbtn, input, kicker, scrim, seg } from "styled-system/recipes";
 
 interface EventsPaneProps {
   client?: BrowserXmppClient | null;
@@ -123,19 +126,6 @@ const formTitleId = useId();
 
 const ui = {
   root: css({ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, bg: "bg", color: "fg" }),
-  mobileBar: css({
-    display: "flex",
-    alignItems: "center",
-    gap: "1.5",
-    flex: "none",
-    padding: "2",
-    borderBottom: "1px solid {colors.border.soft}",
-    bg: "bg.rail",
-    color: "fg",
-    md: { display: "none" },
-  }),
-  mobileTitle: css({ flex: 1, minWidth: 0, textStyle: "subtitle" }),
-  mobileNav: cx(iconbtn(), css({ width: "target", height: "target" })),
   scroll: css({ flex: "1 1 0%", minHeight: 0, overflowX: "hidden", overflowY: "auto", scrollbarGutter: "stable" }),
   content: css({
     display: "flex",
@@ -153,14 +143,6 @@ const ui = {
   feedTools: css({ display: "flex", alignItems: "center", gap: "2", ml: "auto" }),
   status: css({ fontSize: "xs", color: "fg.muted", md: { minWidth: "5.5rem" } }),
   spin: css({ _motionSafe: { animation: "spin 1s linear infinite" } }),
-  error: css({
-    padding: "{spacing.2.5} {spacing.3}",
-    borderRadius: "control",
-    border: "1px solid {colors.danger}",
-    bg: "danger.subtle",
-    color: "danger.text",
-    fontSize: "sm",
-  }),
   // Form (Events-Form board)
   formTitle: css({ margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}" }),
   form: css({
@@ -193,7 +175,7 @@ const ui = {
     cursor: "pointer",
     "& input": { width: "16px", height: "16px", margin: 0, accentColor: "{colors.action}" },
     "&:has(input:checked)": { borderColor: "action", bg: "action.subtle" },
-    "&:has(input:focus-visible)": { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    "&:has(input:focus-visible)": { outline: "focus", outlineOffset: "1px" },
   }),
   alert: css({ display: "flex", alignItems: "center", gap: "1.5", margin: "calc({spacing.2} * -1) 0 0", fontSize: "xs", lineHeight: "xs", color: "danger.text", "& svg": { width: "16px", height: "16px", flex: "none" } }),
   formFoot: css({ display: "flex", justifyContent: "flex-end", gap: "2", pt: "1" }),
@@ -231,7 +213,7 @@ const ui = {
     cursor: "pointer",
     overflow: "hidden",
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    _focusVisible: { outline: "focus", outlineOffset: "1px" },
     _disabled: { cursor: "default", _hover: { bg: "transparent" } },
     "&[aria-pressed=true]": { bg: "surface.2", boxShadow: "inset 0 0 0 1px {colors.border.strong}" },
     "&[data-today]": { bg: "surface.2", boxShadow: "inset 0 0 0 2px {colors.gold}" },
@@ -298,7 +280,6 @@ const ui = {
     color: "fg.muted",
     textAlign: "center",
   }),
-  empty: cx(empty(), css({ py: "16", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg", textWrap: "balance" } })),
   // Cancel sheet (Events-Cancel / Mobile-Events boards)
   sheetPositioner: css({
     position: "fixed",
@@ -342,7 +323,7 @@ const ui = {
     textAlign: "left",
     cursor: "pointer",
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    _focusVisible: { outline: "focus", outlineOffset: "1px" },
     "& > :first-child": { flex: 1, fontWeight: 600 },
     "& > :last-child": { fontSize: "xs", color: "fg.muted" },
   }),
@@ -855,8 +836,15 @@ function startEdit(event: CommunityEvent) {
 // ── Cancel action sheet ──────────────────────────────────────────────────────
 // Tracks which event the user just clicked Trash on. For recurring
 // events we pop a small action sheet to choose just-this vs entire-
-// series; for one-off events a plain confirm() is enough.
+// series; a one-off event is confirmed in a dialog.
 const cancelTarget = ref<CommunityEvent | null>(null);
+/** The one-off event whose cancellation waits for confirmation. */
+const cancelOneOff = ref<CommunityEvent | null>(null);
+function confirmCancelOneOff() {
+  const event = cancelOneOff.value;
+  cancelOneOff.value = null;
+  if (event) emit("cancelSeries", (props.findMaster(event.uid) ?? event).id);
+}
 
 function onCancelEvent(event: CommunityEvent) {
   const master = props.findMaster(event.uid);
@@ -864,11 +852,7 @@ function onCancelEvent(event: CommunityEvent) {
     cancelTarget.value = event;
     return;
   }
-  const ok = window.confirm(
-    `Cancel "${event.summary}"? This removes the event for everyone.`,
-  );
-  if (!ok) return;
-  emit("cancelSeries", (master ?? event).id);
+  cancelOneOff.value = event;
 }
 
 function confirmCancelInstance() {
@@ -1036,35 +1020,28 @@ function isMine(event: CommunityEvent): boolean {
 <template>
   <div :class="ui.root">
     <!-- Phone header: the rail bar with the sidebar button (Mobile-Events board). -->
-    <header :class="ui.mobileBar" data-theme="night">
-      <button
-        type="button"
-        :class="ui.mobileNav"
-        aria-label="Back to home"
-        @click="emit('openNav')"
-      >
-        <ChevronLeft aria-hidden="true" />
-      </button>
-      <b :class="ui.mobileTitle">Calendar</b>
-      <button
-        v-if="canPost"
-        type="button"
-        :class="primarySmButtonClass"
-        @click="composerOpen ? resetComposer() : openComposer()"
-      >
-        {{ composerOpen ? (editingId ? "Cancel edit" : "Close") : "New event" }}
-      </button>
-      <button
-        v-else
-        type="button"
-        :class="iconButtonClass"
-        aria-label="Refresh"
-        :disabled="isLoading"
-        @click="emit('refresh')"
-      >
-        <RefreshCw :class="{ [ui.spin]: isLoading }" aria-hidden="true" />
-      </button>
-    </header>
+    <MobilePageHeader title="Calendar" @back="emit('openNav')">
+      <template #action>
+        <button
+          v-if="canPost"
+          type="button"
+          :class="primarySmButtonClass"
+          @click="composerOpen ? resetComposer() : openComposer()"
+        >
+          {{ composerOpen ? (editingId ? "Cancel edit" : "Close") : "New event" }}
+        </button>
+        <button
+          v-else
+          type="button"
+          :class="iconButtonClass"
+          aria-label="Refresh"
+          :disabled="isLoading"
+          @click="emit('refresh')"
+        >
+          <RefreshCw :class="{ [ui.spin]: isLoading }" aria-hidden="true" />
+        </button>
+      </template>
+    </MobilePageHeader>
 
     <div :class="ui.scroll">
       <div :class="ui.content">
@@ -1139,9 +1116,7 @@ function isMine(event: CommunityEvent): boolean {
 
         <CalendarFeedUrlPanel v-if="feedCopyUrl && !composerOpen" :url="feedCopyUrl" />
 
-        <div v-if="error" :class="ui.error" role="alert">
-          Couldn't load events: {{ error }}
-        </div>
+        <PageStatus v-if="error" state="error" :message="`Couldn't load events: ${error}`" @retry="emit('refresh')" />
 
         <!-- Composer (Events-Form board): replaces the calendar while open. -->
         <template v-if="composerOpen">
@@ -1361,20 +1336,21 @@ function isMine(event: CommunityEvent): boolean {
             </section>
           </template>
 
-          <div v-if="viewMode === 'week' && sections.length === 0 && !isLoading" :class="ui.empty">
-            <img :src="spotUrl" alt="" />
-            <h2>
-              {{ activeFilter === 'attending' ? "Nothing you're going to this week." : "Nothing scheduled this week." }}
-            </h2>
-            <p>
-              {{ activeFilter === 'attending'
-                ? "Say yes to something, or schedule one yourself."
-                : canPost ? "Schedule one to get everyone together." : "Check back later." }}
-            </p>
-            <button v-if="canPost" type="button" :class="primaryButtonClass" @click="openComposer">
-              New event
-            </button>
-          </div>
+          <PageStatus
+            v-if="viewMode === 'week' && sections.length === 0 && !isLoading"
+            state="empty"
+            :image="spotUrl"
+            :title="activeFilter === 'attending' ? `Nothing you're going to this week.` : 'Nothing scheduled this week.'"
+            :body="activeFilter === 'attending'
+              ? 'Say yes to something, or schedule one yourself.'
+              : canPost ? 'Schedule one to get everyone together.' : 'Check back later.'"
+          >
+            <template #action>
+              <button v-if="canPost" type="button" :class="primaryButtonClass" @click="openComposer">
+                New event
+              </button>
+            </template>
+          </PageStatus>
         </template>
 
         <!-- Private planning rooms: secondary to the calendar above. -->
@@ -1382,6 +1358,16 @@ function isMine(event: CommunityEvent): boolean {
         <p v-if="planningError" role="alert">{{ planningError }}</p>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="cancelOneOff !== null"
+      title="Cancel event?"
+      :message="`“${cancelOneOff?.summary ?? ''}” is removed for everyone.`"
+      confirm-label="Cancel event"
+      destructive
+      @update:open="(v: boolean) => { if (!v) cancelOneOff = null }"
+      @confirm="confirmCancelOneOff"
+    />
 
     <!-- Cancel sheet (recurring events only): a bottom sheet on phones, a dialog from md. -->
     <div v-if="cancelTarget" :class="ui.sheetPositioner">

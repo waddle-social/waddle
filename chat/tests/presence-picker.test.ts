@@ -15,10 +15,10 @@ describe("PresencePicker", () => {
   test("renders the four pickable statuses as a radiogroup", async () => {
     const html = await render();
     expect(html).toContain('role="radiogroup"');
-    expect(html).toContain("Available");
+    expect(html).toContain("Online");
     expect(html).toContain("Free to chat");
     expect(html).toContain("Away");
-    expect(html).toContain("Do Not Disturb");
+    expect(html).toContain("Do not disturb");
   });
 
   test("shows the Automatic hint by default and no reset action", async () => {

@@ -17,6 +17,10 @@ export function useChatReadActivity(options: {
   session: ReadonlyRef<WaddleSession | null>;
   xmppClient: ReadonlyRef<BrowserXmppClient | null>;
   activePage: ReadonlyRef<string>;
+  /** False while a view (Calendar, Feed) covers the conversation; read markers wait. */
+  conversationOnScreen?: ReadonlyRef<boolean>;
+  /** What the tab shows, for its title. */
+  pageTitle?: ReadonlyRef<string | null>;
   sidebarMode: ReadonlyRef<"channels" | "dms">;
   activeChannelId: ReadonlyRef<string | null>;
   channels: ReadonlyRef<ChannelSummary[]>;
@@ -44,6 +48,7 @@ export function useChatReadActivity(options: {
   );
 
   useChatTabUnreadIndicator(inboxUnreadCount, appBadgeUnreadCount, {
+    pageTitle: options.pageTitle,
     shouldAcceptServiceWorkerUnreadCount: () => canReadInbox.value,
     onServiceWorkerUnreadCount: () => Promise.all([
       options.dmConversations.hydrateFromInbox(),
@@ -54,6 +59,7 @@ export function useChatReadActivity(options: {
   const { isWindowFocused } = useChatWindowVisibility();
   const readReceiptsKind = computed<"channel" | "dm" | null>(() => {
     if (options.activePage.value !== "chat" || !options.activeTarget.value) return null;
+    if (options.conversationOnScreen?.value === false) return null;
     if (options.sidebarMode.value === "dms" && options.dmConversations.activePeerJid.value) return "dm";
     return options.activeChannelId.value ? "channel" : null;
   });

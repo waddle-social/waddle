@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { ChevronLeft } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
-import { btn, empty, waddle } from "styled-system/recipes";
+import { btn, empty } from "styled-system/recipes";
 import spotEmpty from "@waddle/design/assets/spot-empty.svg?url";
 import spotError from "@waddle/design/assets/spot-error.svg?url";
 import AdminLayout from "@/components/admin/AdminLayout.vue";
@@ -10,6 +10,7 @@ import UsersPanel from "@/components/admin/UsersPanel.vue";
 import SpacesPanel from "@/components/admin/SpacesPanel.vue";
 import ChannelsPanel from "@/components/admin/ChannelsPanel.vue";
 import AppSelect from "@/components/ui/AppSelect.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import { defaultAdminTenant, resolveAdminTargets, scopeAdminToTenant } from "@/components/admin/admin-tenants";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { AdminPanel } from "@/router";
@@ -83,7 +84,7 @@ const isOwner = computed(() => roleState.value === "owner");
 const showDenied = computed(() => roleState.value === "denied" || roleState.value === "error");
 const deniedMessage = computed(() =>
   roleState.value === "error"
-    ? "Couldn't verify your admin access. Please try again."
+    ? "Couldn't verify your server admin access. Try again."
     : "Ask a server owner if you need to manage this server.",
 );
 
@@ -101,9 +102,8 @@ onMounted(() => {
 
 <template>
   <div v-if="isLoading">
-    <div :class="centreClass" role="status">
-      <span :class="waddle()" aria-hidden="true"><i /><i /><i /></span>
-      Checking admin access…
+    <div :class="centreClass">
+      <PageStatus state="loading" label="Checking server admin access…" />
     </div>
   </div>
 
@@ -111,7 +111,7 @@ onMounted(() => {
     <div :class="centreClass">
       <section :class="deniedClass" role="status">
         <img :src="roleState === 'error' ? spotError : spotEmpty" alt="" />
-        <h1>Admin access only</h1>
+        <h1>Server admins only</h1>
         <p>{{ deniedMessage }}</p>
         <button type="button" :class="backClass" @click="emit('back')">
           <ChevronLeft aria-hidden="true" />

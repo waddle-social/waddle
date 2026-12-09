@@ -8,6 +8,7 @@ import type { MemberSummary } from "@/lib/chat-types";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 import { jidDomainOrEmpty } from "@/lib/xmpp/jid";
 import { memberIdentityLabel } from "@/waddles/remote-community-presentation";
+import { toast } from "@/ui/toaster";
 
 interface WorkspaceDialogsDeps {
   ui: ChatShellState;
@@ -19,44 +20,11 @@ interface WorkspaceDialogsDeps {
 }
 
 /**
- * Workspace management dialogs: first-run setup, create/edit/delete
+ * Workspace management dialogs: create/edit/delete
  * room and Space flows, and member-removal confirmation.
  */
 export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
   const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey } = deps;
-
-  let setupPromptShown = false;
-
-  function showFirstRunSetupIfNeeded() {
-    if (
-      setupPromptShown ||
-      connectionStore.appState !== "ready" ||
-      ui.sidebarMode.value !== "channels" ||
-      ui.activePage.value !== "chat" ||
-      !waddles.canManageChannels.value ||
-      !waddles.isEmptyDeployment.value ||
-      waddles.isLoadingStructure.value
-    ) {
-      return;
-    }
-
-    setupPromptShown = true;
-    ui.createChannelContextSpaceId.value = null;
-    waddles.createChannelForm.value = {
-      intent: "space-with-muc",
-      space_name: "",
-      space_description: "",
-      muc_name: "general",
-      muc_description: "",
-      muc_type: "text",
-    };
-    ui.showCreateChannel.value = true;
-  }
-
-  /** Logout teardown: allow the first-run prompt again for the next account. */
-  function resetSetupPrompt() {
-    setupPromptShown = false;
-  }
 
   function openCreateChannelDialog(spaceId: string | null = null) {
     ui.createChannelContextSpaceId.value = spaceId;
@@ -71,6 +39,7 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     ui.createChannelContextSpaceId.value = null;
     if (created.intent === "space") {
       // Space-only: topology reloaded, no room to load - leave channel unselected.
+      toast({ title: `${created.spaceName} created`, description: "Add its first room from the space's menu." });
       return;
     }
     // MUC was created (muc / space-muc / space-with-muc): select and load messages.
@@ -155,8 +124,6 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
   }
 
   return {
-    showFirstRunSetupIfNeeded,
-    resetSetupPrompt,
     openCreateChannelDialog,
     handleCreateChannel,
     handleUpdateChannel,

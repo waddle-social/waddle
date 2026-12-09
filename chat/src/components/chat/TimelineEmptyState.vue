@@ -18,6 +18,8 @@ const props = defineProps<{
   isForumChannel: boolean;
   dmPeerUsername?: string | null;
   channelName?: string | null;
+  /** A group DM: a conversation between people, named without a room's "#". */
+  isGroupDm?: boolean;
   /** The room is password-protected: the user can enter the password below. */
   passwordRequired?: boolean;
 }>();
@@ -42,6 +44,9 @@ const state = computed(() => {
     default:
       if (props.dmPeerUsername) {
         return { icon: MessageCircle, title: `Just you and ${props.dmPeerUsername}`, body: "Send the first message to get the conversation going." };
+      }
+      if (props.isGroupDm) {
+        return { icon: MessageCircle, title: `This is the start of ${props.channelName}`, body: "Send the first message to get the conversation going." };
       }
       return props.isForumChannel
         ? { icon: MessagesSquare, title: `Welcome to #${props.channelName}`, body: "Start the first topic with a clear title so people can follow the thread." }

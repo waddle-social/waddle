@@ -113,7 +113,7 @@ const pickerWrap = css({ position: "relative", display: "flex" });
       <button
         type="button"
         :class="emojiBtn"
-        :aria-label="`React to message with ${e}`"
+        :aria-label="`React with ${e}`"
         @click="emit('react', e)"
       >
         <span
@@ -149,7 +149,7 @@ const pickerWrap = css({ position: "relative", display: "flex" });
       <button
         type="button"
         :class="btn"
-        aria-label="Reply to message"
+        aria-label="Reply"
         @click="emit('reply')"
       >
         <Reply aria-hidden="true" />
@@ -169,15 +169,15 @@ const pickerWrap = css({ position: "relative", display: "flex" });
       <button
         type="button"
         :class="btn"
-        aria-label="Edit message"
+        aria-label="Edit"
         @click="emit('edit')"
       >
         <Pencil aria-hidden="true" />
       </button>
     </AppTooltip>
-    <AppMenu tooltip="More" aria-label="More message actions" @select="onMoreSelect">
+    <AppMenu tooltip="More" aria-label="More" @select="onMoreSelect">
       <template #trigger>
-        <button type="button" :class="btn" aria-label="More message actions">
+        <button type="button" :class="btn" aria-label="More">
           <Ellipsis aria-hidden="true" />
         </button>
       </template>
@@ -189,6 +189,7 @@ const pickerWrap = css({ position: "relative", display: "flex" });
         <span :class="menuItemIconClass" aria-hidden="true"><Copy /></span>
         <Menu.ItemText>Copy text</Menu.ItemText>
       </Menu.Item>
+      <Menu.Separator v-if="canDelete" :class="menuClasses.separator" />
       <!-- Capture runs before the menu's own select, so Shift is known by then. -->
       <Menu.Item
         v-if="canDelete"

@@ -100,7 +100,11 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
       isDoNotDisturb: isSelfDoNotDisturb,
       isTabFocused: () => isWindowFocused.value,
       sessionJid: session.value?.jid,
-      activePeerJid: ui.sidebarMode.value === "dms" ? dmConversations.activePeerJid.value : null,
+      // A conversation behind a view (Inbox, Settings, ...) is not being looked at.
+      activePeerJid:
+        ui.sidebarMode.value === "dms" && ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null
+          ? dmConversations.activePeerJid.value
+          : null,
       onNavigate: (peerJid) => {
         void openDm(peerJid);
       },

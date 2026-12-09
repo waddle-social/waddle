@@ -26,6 +26,7 @@ import {
   SquarePen,
   Trash2,
   TriangleAlert,
+  Unlink,
   Users,
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -97,7 +98,7 @@ const baseViews: { id: ViewId; label: string; icon: typeof Inbox; href: string; 
 ];
 const adminView: (typeof baseViews)[number] = {
   id: "admin",
-  label: "Admin",
+  label: "Server admin",
   icon: Shield,
   href: buildHref({ id: "admin", params: { panel: "users" } } as RouteMatch),
   go: () => openAdmin(),
@@ -198,8 +199,6 @@ const domains = computed(() =>
 /** The open rail tile: Home or a server's domain. */
 const openTile = computed(() => resolveRailTile(storedTile.value, domains.value));
 const atHome = computed(() => openTile.value === HOME);
-/** Home lists every view; a server keeps Inbox, so unread elsewhere stays in sight. */
-const views = computed(() => (atHome.value ? allViews.value : allViews.value.filter((view) => view.id === "inbox")));
 const shownGroup = computed(() => serverGroups.value.find((group) => group.domain === openTile.value) ?? null);
 
 const remoteRoomStates = computed(() =>
@@ -278,36 +277,51 @@ const here = computed<string | null>(() => {
   // On phones the Home page is this list, and coming back to it from a
   // room should show that room's server, so there it leaves the rail be.
   if (onDashboard.value) return wide.value ? HOME : null;
-  return activeView.value ? HOME : null;
+  // A view (Inbox, Calendar, People, Feed, Admin) opens in the page and
+  // leaves the rail and its list where they were.
+  return null;
 });
 
-// The rail follows the page: a room opened from search, a link or a
-// notification shows its server; a direct message or a view shows Home.
+// The rail follows the conversation: a room opened from search, a link or a
+// notification shows its server; a direct message shows Home.
 watch(here, (tile) => {
   if (tile) setRailTile(tile);
 }, { immediate: true });
-watch(() => [here.value, waddles.activeChannelId.value] as const, ([tile, id]) => {
-  if (tile && tile !== HOME && id) rememberRoom(tile, id);
+// Each tile remembers its last conversation, so its tile reopens it.
+watch(() => [here.value, waddles.activeChannelId.value, dmConversations.activePeerJid.value] as const, ([tile, id, peer]) => {
+  if (!tile || !inConversation.value) return;
+  if (tile === HOME && ui.sidebarMode.value === "dms" && peer) rememberRoom(HOME, `dm:${peer}`);
+  else if (id) rememberRoom(tile, id);
 }, { immediate: true });
 
 /** Said politely when a tile changes the list without changing the page. */
 const announcement = ref("");
 
 /**
- * Opening a tile shows its list. With the sidebar inline the Home tile also
- * opens Home, and a server's tile its last room (or its first), the way the
- * page follows the rail; on phones the list is what you came for, so the
- * page stays.
+ * Opening a tile shows its list. With the sidebar inline a tile also opens
+ * its last conversation, the way the page follows the rail: Home its last
+ * direct message (or the Home page), a server its last room (or its first).
+ * A server tile of the room on screen changes nothing; Home with a direct
+ * message on screen opens the Home page. On phones the list is what you
+ * came for, so the page stays.
  */
 function selectTile(tile: string) {
   setRailTile(tile);
   announcement.value = `Showing ${tileName(tile)}`;
   if (!wide.value) return;
-  if (tile === HOME) {
-    if (!onDashboard.value) openHome();
+  if (here.value === tile) {
+    if (tile === HOME && inConversation.value) openHome();
     return;
   }
-  if (here.value === tile) return;
+  if (tile === HOME) {
+    const last = lastRoomOn(HOME);
+    const dm = dms.value.find((entry) => `dm:${entry.conversation.peerJid}` === last);
+    const group = groupDms.value.find((entry) => entry.group.id === last);
+    if (dm) selectDm(dm.conversation.peerJid);
+    else if (group) selectGroupDm(group.group.roomJid);
+    else openHome();
+    return;
+  }
   const group = serverGroups.value.find((candidate) => candidate.domain === tile);
   const rooms = group ? roomsOf(group) : [];
   const remembered = lastRoomOn(tile);
@@ -419,7 +433,7 @@ const serverMenu = computed<{ value: string; label: string; icon: typeof Plus; d
   const manage = waddles.canManageChannels.value;
   return [
     ...(manage ? [{ value: "space", label: "New space", icon: FolderPlus }, { value: "room", label: "New room", icon: Plus }] : []),
-    ...(waddles.federationAvailable.value ? [{ value: "remote", label: "Add a room from another server", icon: Link }] : []),
+    ...(waddles.federationAvailable.value ? [{ value: "remote", label: "Link a room from another server", icon: Link }] : []),
     ...(canAdmin.value ? [{ value: "admin", label: "Server admin", icon: Shield }] : []),
   ];
 });
@@ -477,7 +491,7 @@ const headMenuClass = css({
   textAlign: "left",
   cursor: "pointer",
   _after: { content: '""', position: "absolute", inset: 0, borderRadius: "control" },
-  _focusVisible: { outline: "none", _after: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
+  _focusVisible: { outline: "none", _after: { outline: "focus", outlineOffset: "2px" } },
   "& > span": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" },
   "& svg": { width: "16px", height: "16px", flex: "none", color: "fg.muted" },
 });
@@ -617,7 +631,7 @@ const downNoteClass = css({
   lineHeight: "sm",
   "& svg": { width: "16px", height: "16px", marginTop: "2px", color: "warning.text" },
   "& p": { margin: 0 },
-  "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
+  "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "focus", outlineOffset: "2px" } },
 });
 const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
 const createFirstClass = cx(btn({ size: "sm" }), css({ alignSelf: "flex-start", marginInlineStart: "3" }));
@@ -656,10 +670,13 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
                   <ChevronsUpDown aria-hidden="true" />
                 </button>
               </template>
-              <Menu.Item v-for="item in serverMenu" :key="item.value" :value="item.value" :class="menuClasses.item" :data-tone="item.danger ? 'danger' : undefined">
-                <span :class="menuItemIconClass" aria-hidden="true"><component :is="item.icon" /></span>
-                <Menu.ItemText>{{ item.label }}</Menu.ItemText>
-              </Menu.Item>
+              <template v-for="(item, index) in serverMenu" :key="item.value">
+                <Menu.Separator v-if="item.danger && index > 0" :class="menuClasses.separator" />
+                <Menu.Item :value="item.value" :class="menuClasses.item" :data-tone="item.danger ? 'danger' : undefined">
+                  <span :class="menuItemIconClass" aria-hidden="true"><component :is="item.icon" /></span>
+                  <Menu.ItemText>{{ item.label }}</Menu.ItemText>
+                </Menu.Item>
+              </template>
             </AppMenu>
             <template v-else>{{ atHome ? "Home" : (serverName(openTile) ?? openTile) }}</template>
           </component>
@@ -685,7 +702,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
 
     <div :class="scrollClass">
       <a
-        v-for="view in views"
+        v-for="view in allViews"
         :key="view.id"
         :href="view.href"
         :class="viewRowClass"
@@ -752,7 +769,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
             </template>
             <Menu.Item v-if="canLinkIn(entry.spaceId)" value="link" :class="menuClasses.item">
               <span :class="menuItemIconClass" aria-hidden="true"><Link /></span>
-              <Menu.ItemText>Add a room from another server</Menu.ItemText>
+              <Menu.ItemText>Link a room from another server</Menu.ItemText>
             </Menu.Item>
             <Menu.Item v-if="canManage(entry.spaceId)" value="settings" :class="menuClasses.item">
               <span :class="menuItemIconClass" aria-hidden="true"><Settings /></span>
@@ -794,7 +811,8 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
                 <Ellipsis aria-hidden="true" />
               </button>
             </template>
-            <Menu.Item value="unlink" :class="menuClasses.item">
+            <Menu.Item value="unlink" :class="menuClasses.item" data-tone="danger">
+              <span :class="menuItemIconClass" aria-hidden="true"><Unlink /></span>
               <Menu.ItemText>Remove from {{ entry.name }}</Menu.ItemText>
             </Menu.Item>
           </AppMenu>
@@ -812,7 +830,8 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
                 <Ellipsis aria-hidden="true" />
               </button>
             </template>
-            <Menu.Item value="unlink" :class="menuClasses.item">
+            <Menu.Item value="unlink" :class="menuClasses.item" data-tone="danger">
+              <span :class="menuItemIconClass" aria-hidden="true"><Unlink /></span>
               <Menu.ItemText>Remove from {{ entry.name }}</Menu.ItemText>
             </Menu.Item>
           </AppMenu>
@@ -877,7 +896,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", disp
       <ProfilePanel
         :session="connectionStore.session"
         placement="top-start"
-        @open-settings="openUserSettings()"
+        @open-settings="openUserSettings"
         @logout="handleLogout"
       />
     </div>

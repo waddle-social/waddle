@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { AtSign, Hash, ListTree, RefreshCw, Users } from "lucide-vue-next";
 import spotStickers from "@waddle/design/assets/spot-stickers.svg?url";
 import { css } from "styled-system/css";
-import { badge, btn, waddle } from "styled-system/recipes";
+import { badge, btn } from "styled-system/recipes";
 import { connectionStore } from "@/lib/connection-store";
 import type { ChannelSummary } from "@/lib/chat-types";
 import type { DmConversation } from "@/lib/xmpp-client";
@@ -11,7 +11,8 @@ import type { InboxState } from "@/services/inbox";
 import { useUnreadOverview } from "@/lib/unread-overview-state";
 import UnreadMessageRow from "@/components/chat/UnreadMessageRow.vue";
 import InboxTabs from "@/components/chat/InboxTabs.vue";
-import SettingsMobileHeader from "@/components/chat/SettingsMobileHeader.vue";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import { pageClasses as pc } from "@/components/chat/inbox-classes";
 import { buildHref, type RouteMatch } from "@/router";
 
@@ -46,7 +47,6 @@ const kindIcon = { room: Hash, "group-dm": Users, dm: AtSign } as const;
 
 const countClass = badge();
 const smallButtonClass = btn({ size: "sm" });
-const loaderClass = waddle();
 const spinClass = css({ _motionSafe: { animation: "spin 1s linear infinite" } });
 
 // App-Unread board: one card per room, its new messages, then its threads.
@@ -89,7 +89,7 @@ const threadButtonClass = css({
   cursor: "pointer",
   transition: "background-color {durations.fast} {easings.out}",
   _hover: { bg: "state.hover" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+  _focusVisible: { outline: "focus", outlineOffset: "-3px" },
   "& > svg": { width: "16px", height: "16px", flex: "none" },
 });
 const threadTitleClass = css({ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
@@ -149,7 +149,7 @@ async function refreshUnread() {
 </script>
 
 <template>
-  <SettingsMobileHeader title="Inbox" @open-nav="emit('openNav')" />
+  <MobilePageHeader title="Inbox" @back="emit('openNav')" />
   <div :class="pc.scroll">
     <div :class="pc.page">
       <header :class="pc.head">
@@ -169,20 +169,20 @@ async function refreshUnread() {
         </button>
       </header>
 
-      <div v-if="isLoading && !hasGroups" :class="pc.status" role="status" aria-busy="true">
-        <span :class="loaderClass" aria-hidden="true"><i></i><i></i><i></i></span>
-        Loading unread…
-      </div>
-
-      <div v-else-if="error && !hasGroups" :class="pc.alert" role="alert">
-        Couldn't load unread: {{ error }}
-      </div>
-
-      <div v-else-if="!hasGroups" :class="pc.empty" role="status">
-        <img :src="spotStickers" alt="" />
-        <h2 :class="pc.emptyTitle">All caught up</h2>
-        <p>Nothing unread. The room is yours.</p>
-      </div>
+      <PageStatus v-if="isLoading && !hasGroups" state="loading" label="Loading unread…" />
+      <PageStatus
+        v-else-if="error && !hasGroups"
+        state="error"
+        :message="`Couldn't load unread: ${error}`"
+        @retry="refreshUnread()"
+      />
+      <PageStatus
+        v-else-if="!hasGroups"
+        state="empty"
+        :image="spotStickers"
+        title="All caught up"
+        body="Nothing unread. The room is yours."
+      />
 
       <template v-else>
         <section

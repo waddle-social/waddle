@@ -56,10 +56,10 @@ export type SidebarEntry = {
 );
 
 const REMOTE_SERVER_GROUP_PREFIX = "remote-server:";
-const REMOTE_OTHER_CHANNELS_NAME = "Channels";
+const REMOTE_OTHER_CHANNELS_NAME = "Rooms";
 
 export const STANDALONE_CHANNEL_GROUP_ID = "synthetic:standalone";
-export const STANDALONE_CHANNEL_GROUP_NAME = "Standalone channels";
+export const STANDALONE_CHANNEL_GROUP_NAME = "Other rooms";
 
 function sortChannels(items: ChannelSummary[]) {
   return [...items].sort(

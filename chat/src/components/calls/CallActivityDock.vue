@@ -349,7 +349,7 @@ const rowClass = css({
   _hover: { "& [data-part=action]": { bg: "live.hover" } },
   // Not `_disabled`: its class name would read "disabled" in SSR output.
   "&[data-selectable=false]": { cursor: "default", opacity: 0.6 },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
 });
 const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1.5" });
 const titleClass = css({ display: "flex", alignItems: "center", gap: "1.5", font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", "& > span:last-child": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });

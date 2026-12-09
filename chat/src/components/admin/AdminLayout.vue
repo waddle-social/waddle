@@ -34,7 +34,7 @@ const emit = defineEmits<{
 const PANELS: ReadonlyArray<PanelDef> = [
   { slug: "users", label: "Users", caption: "Every account on this server.", enabled: true },
   { slug: "spaces", label: "Spaces", caption: "Deleting a space also deletes its rooms.", enabled: true },
-  { slug: "channels", label: "Rooms", caption: "Open a room to edit its settings, roles and occupants.", enabled: true },
+  { slug: "channels", label: "Rooms", caption: "Open a room to edit its settings and roles, and see who is here now.", enabled: true },
   { slug: "audit", label: "Audit log", caption: "Server activity, once it ships.", enabled: false },
   { slug: "push-health", label: "Push health", caption: "Push delivery health, once it ships.", enabled: false },
   { slug: "settings", label: "Settings", caption: "Server settings, once they ship.", enabled: false },
@@ -49,7 +49,7 @@ function onPanelClick(panel: PanelDef): void {
 }
 
 const active = computed(() => PANELS.find((p) => p.slug === props.activePanel));
-const activeLabel = computed(() => active.value?.label ?? "Admin");
+const activeLabel = computed(() => active.value?.label ?? "Server admin");
 const isStub = computed(() => !active.value || !active.value.enabled);
 
 const rootClass = css({ flex: 1, minHeight: 0, overflowY: "auto", bg: "bg", color: "fg" });
@@ -108,20 +108,20 @@ const stubClass = cx(empty(), css({ pt: "16", "& h2": { margin: 0, font: "700 {f
 <template>
   <div :class="rootClass">
     <header :class="topBarClass" data-theme="night">
-      <button type="button" :class="bigIconClass" aria-label="Open admin navigation" @click="sidebarOpen = true">
+      <button type="button" :class="bigIconClass" aria-label="Open server admin navigation" @click="sidebarOpen = true">
         <Menu aria-hidden="true" />
       </button>
       <b>{{ activeLabel }}</b>
     </header>
 
-    <AppDrawer v-model:open="sidebarOpen" side="left" label="Admin navigation drawer" bare>
+    <AppDrawer v-model:open="sidebarOpen" side="left" label="Server admin navigation drawer" bare>
       <div :class="drawerHeadClass">
-        <b>Admin</b>
-        <button type="button" :class="bigIconClass" aria-label="Close admin navigation" @click="sidebarOpen = false">
+        <b>Server admin</b>
+        <button type="button" :class="bigIconClass" aria-label="Close" @click="sidebarOpen = false">
           <X aria-hidden="true" />
         </button>
       </div>
-      <nav :class="drawerNavClass" aria-label="Admin sections">
+      <nav :class="drawerNavClass" aria-label="Server admin sections">
         <button
           v-for="panel in NAV"
           :key="panel.slug"
@@ -139,13 +139,13 @@ const stubClass = cx(empty(), css({ pt: "16", "& h2": { margin: 0, font: "700 {f
     <main :class="mainClass">
       <header :class="headClass">
         <div :class="headTextClass">
-          <h1 :class="titleClass">Admin</h1>
+          <h1 :class="titleClass">Server admin</h1>
           <p :class="captionClass">{{ active?.caption }}</p>
         </div>
         <div id="admin-header-actions" :class="actionsClass" />
       </header>
       <slot name="tenant" />
-      <nav aria-label="Admin sections" :class="segClass">
+      <nav aria-label="Server admin sections" :class="segClass">
         <button
           v-for="panel in NAV"
           :key="panel.slug"

@@ -20,13 +20,13 @@ export interface StatusLine {
 export function addressErrorMessage(error: CommunityAddressError): string {
   switch (error) {
     case "empty":
-      return "Enter the address of a room, a Space or a server.";
+      return "Enter the address of a room, a space or a server.";
     case "resource":
       return "Use the room's address without a nickname: room@server, not room@server/name.";
     case "refused-domain":
       return "Other servers are reached by their domain name. IP addresses and single-word names can't be used.";
     default:
-      return "That doesn't look like a room, Space or server address.";
+      return "That doesn't look like a room, space or server address.";
   }
 }
 
@@ -61,7 +61,7 @@ export function departureNote(departure: RoomDeparture | null): string | null {
     case "outage":
       return "The connection to the room's server was lost.";
     case "destroyed":
-      return "The room was closed on its server. Your bookmark is kept until you forget it.";
+      return "The room was closed on its server. Your bookmark is kept until you leave the room.";
     default:
       return null;
   }

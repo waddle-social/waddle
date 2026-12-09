@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { CalendarDays, Check, ExternalLink, MessageSquare, Pin, Plus, RefreshCw, Trash2, Users } from "lucide-vue-next";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
@@ -208,8 +209,28 @@ async function saveEditor() {
     await publish(item); if (editor.value === draft) editor.value = null;
   });
 }
-async function remove(item: PlanningItem) {
-  if (!window.confirm(`Delete “${item.title}”?`)) return;
+/** A deletion or access removal waiting for confirmation. */
+const pending = ref<{ title: string; message: string; confirmLabel: string; run: () => Promise<void> } | null>(null);
+function confirmPending() {
+  const action = pending.value;
+  pending.value = null;
+  if (action) void action.run();
+}
+function remove(item: PlanningItem) {
+  pending.value = { title: "Delete item?", message: `“${item.title}” is deleted for everyone planning this event.`, confirmLabel: "Delete item", run: () => removeNow(item) };
+}
+function removeAccess(member: { jid: string; username: string }) {
+  pending.value = {
+    title: "Remove access?",
+    message: `${personLabel(member.jid, member.username)} can no longer see or plan this event.`,
+    confirmLabel: "Remove access",
+    run: () => mutate(async () => {
+      await props.client!.setEventRoomAffiliation(selectedRoom.value!, member.jid, "none");
+      members.value = members.value.filter((person) => person.jid !== member.jid);
+    }),
+  };
+}
+async function removeNow(item: PlanningItem) {
   await mutate(async () => {
     const room = selectedRoom.value; if (!room || !props.client) return;
     await props.client.retractEventPlanning(room, item.id);
@@ -338,7 +359,7 @@ onUnmounted(() => { destroyed = true; request++; if (refreshTimer) clearInterval
       </div>
       <div v-if="activeTab === 'people'" :class="ui.list">
         <form v-if="canOrganise" :class="ui.form" @submit.prevent="invite"><h4>Invite a member or co-organiser</h4><div :class="ui.grid"><label :class="ui.field">Waddle address<input v-model="inviteJid" :class="inputClass" type="text" placeholder="name@example.com" required /></label><label :class="ui.field">Role<AppSelect v-model="inviteRole" :options="INVITE_ROLE_OPTIONS" :class="inputClass" aria-label="Role" /></label></div><button type="submit" :class="primaryClass" :disabled="busy || !inviteJid.trim()"><Users :size="16" aria-hidden="true" /> Grant access and send invitation</button></form>
-        <div v-for="member in members" :key="member.jid" :class="ui.card"><div :class="ui.between"><span :title="member.jid">{{ personLabel(member.jid, member.username) }} · {{ member.affiliation === "owner" ? "Organiser" : member.affiliation === "admin" ? "Co-organiser" : "Attendee" }}</span><button v-if="canOrganise && member.jid !== self && member.affiliation !== 'owner'" type="button" :class="buttonClass" :disabled="busy" @click="mutate(async () => { await client!.setEventRoomAffiliation(selectedRoom!, member.jid, 'none'); members = members.filter(person => person.jid !== member.jid); })">Remove access</button></div><span :class="ui.subtitle">{{ rsvpLabel(attendance.find(item => item.author === member.jid)?.attendance) || 'Invited · no response yet' }}</span></div>
+        <div v-for="member in members" :key="member.jid" :class="ui.card"><div :class="ui.between"><span :title="member.jid">{{ personLabel(member.jid, member.username) }} · {{ member.affiliation === "owner" ? "Organiser" : member.affiliation === "admin" ? "Co-organiser" : "Attendee" }}</span><button v-if="canOrganise && member.jid !== self && member.affiliation !== 'owner'" type="button" :class="buttonClass" :disabled="busy" @click="removeAccess(member)">Remove access</button></div><span :class="ui.subtitle">{{ rsvpLabel(attendance.find(item => item.author === member.jid)?.attendance) || 'Invited · no response yet' }}</span></div>
         <div v-for="person in attendance.filter(person => !members.some(member => member.jid === person.author))" :key="person.id" :class="ui.card" :title="person.author ?? undefined">{{ personLabel(person.author) }} · {{ rsvpLabel(person.attendance) }}</div>
         <form :class="ui.row" @submit.prevent="setNotifications"><label :class="ui.field">Event notifications<AppSelect v-model="notifyMode" :options="NOTIFICATION_OPTIONS" :class="inputClass" aria-label="Event notifications" /></label><button :class="buttonClass" type="submit" :disabled="busy">Save notifications</button></form>
       </div>
@@ -379,5 +400,14 @@ onUnmounted(() => { destroyed = true; request++; if (refreshTimer) clearInterval
         </article>
       </div>
     </template>
+    <ConfirmDialog
+      :open="pending !== null"
+      :title="pending?.title ?? ''"
+      :message="pending?.message ?? ''"
+      :confirm-label="pending?.confirmLabel"
+      destructive
+      @update:open="(v: boolean) => { if (!v) pending = null }"
+      @confirm="confirmPending"
+    />
   </section>
 </template>

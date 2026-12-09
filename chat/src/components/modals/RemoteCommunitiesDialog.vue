@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Globe, Loader2, RefreshCw, Search, X } from "lucide-vue-next";
 import { iconbtn } from "styled-system/recipes";
 import AppDialog from "@/components/ui/AppDialog.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import RemoteServersSection from "@/components/modals/RemoteServersSection.vue";
 import { spin } from "@/components/chat/composer-classes";
 import { formClasses as f } from "@/components/modals/form-classes";
@@ -224,6 +225,20 @@ function suggestionSpaceName(spaceId: string): string {
   return props.homeSpaces?.find((space) => space.id === spaceId)?.name ?? spaceId;
 }
 
+/** The room whose "Leave" waits for confirmation. */
+const pendingLeave = ref<{ roomJid: string; name: string } | null>(null);
+function confirmLeave() {
+  const room = pendingLeave.value;
+  pendingLeave.value = null;
+  if (room) void props.remote.removeChannel(room.roomJid);
+}
+
+/** Unfollow a space and take it off the list. Rooms joined from it stay joined. */
+async function unfollowSpace(space: RemoteSpaceEntry) {
+  if (space.following) await props.remote.unsubscribeSpace(space.key);
+  await props.remote.forgetSpace(space.key);
+}
+
 function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
   return entry.name ?? (entry.kind === "space" ? entry.node : directoryEntryAddress(entry));
 }
@@ -233,7 +248,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
   <AppDialog v-model:open="open" labelled-by="remote-communities-title">
     <div :class="dialogParts.head">
       <h2 id="remote-communities-title" :class="r.title">
-        {{ props.linkTarget ? `Add a room to ${props.linkTarget.name}` : "Rooms and spaces on other servers" }}
+        {{ props.linkTarget ? `Link a room to ${props.linkTarget.name}` : "Add a server" }}
       </h2>
       <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
@@ -242,11 +257,11 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
 
     <div :class="dialogParts.body">
       <p v-if="!props.linkTarget" :class="r.intro">
-        Join a room or follow a Space hosted on another server. That server decides who may join;
-        following a Space gives no access to its rooms, and each room is joined on its own.
+        Join a room or follow a space hosted on another server. That server decides who may join;
+        following a space gives no access to its rooms, and each room is joined on its own.
       </p>
       <p v-if="props.linkTarget" :class="r.caption">
-        Look up a room to add it to {{ props.linkTarget.name }}. Members see it there and join it themselves;
+        Look up a room on another server to link it to {{ props.linkTarget.name }}. Members see it there and join it themselves;
         its server decides who gets in.
       </p>
 
@@ -278,7 +293,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
           {{ addressErrorMessage(lookup.error) }}
         </p>
         <p v-else-if="lookup.state === 'home'" :class="r.caption">
-          That address is on your own server. You'll find it with your rooms and Spaces.
+          That address is on your own server. You'll find it with your rooms and spaces.
         </p>
         <p v-else-if="lookup.state === 'working'" :class="r.working">
           <Loader2 :class="spin" aria-hidden="true" />
@@ -314,8 +329,8 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
               <span v-for="label in roomFlagLabels(foundRoom.flags)" :key="label" :class="r.tag">{{ label }}</span>
             </div>
             <p v-if="foundRoom.parent" :class="r.note">
-              The room says it belongs to the Space “{{ foundRoom.parent.node }}” on
-              {{ foundRoom.parent.serviceJid }}. Joining the room does not follow that Space.
+              The room says it belongs to the space “{{ foundRoom.parent.node }}” on
+              {{ foundRoom.parent.serviceJid }}. Joining the room does not follow that space.
             </p>
             <div :class="r.end">
               <span v-if="props.linkTarget && foundRoomLinked" :class="r.note">In {{ props.linkTarget.name }}</span>
@@ -326,7 +341,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                 :disabled="foundRoomLinking?.state === 'working'"
                 @click="linkFoundRoom"
               >
-                Add to {{ props.linkTarget.name }}
+                Link to {{ props.linkTarget.name }}
               </button>
               <button
                 :class="r.primaryButton"
@@ -384,14 +399,14 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
             </div>
             <p v-if="foundSpace.description.description" :class="r.body">{{ foundSpace.description.description }}</p>
             <p v-if="foundSpace.content && (foundSpace.content.hasAvatar || foundSpace.content.hasBanner)" :class="r.note">
-              This Space has an image. Waddle doesn't load images from other servers' Spaces.
+              This space has an image. Waddle doesn't load images from other servers' spaces.
             </p>
             <p v-if="foundSpace.contentFailure" :class="r.caption">
-              {{ describeRemoteFailure(foundSpace.contentFailure, 'space').title }}: the Space's rooms could not be read.
+              {{ describeRemoteFailure(foundSpace.contentFailure, 'space').title }}: the space's rooms could not be read.
             </p>
             <ul v-else-if="foundSpace.content" :class="r.list">
               <li v-if="foundSpace.content.rooms.length === 0" :class="r.rowEmpty">
-                The Space lists no rooms you can see.
+                The space lists no rooms you can see.
               </li>
               <li v-for="room in foundSpace.content.rooms" :key="room.roomJid" :class="r.row">
                 <div :class="r.text">
@@ -433,16 +448,16 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
           </article>
 
           <p v-else-if="foundOther" :class="r.caption">
-            {{ foundOther.jid }} answered, but it is not a room or a Space.
+            {{ foundOther.jid }} answered, but it is not a room or a space.
           </p>
         </template>
       </section>
 
       <!-- Spaces the user lists or follows -->
-      <section v-if="!props.linkTarget" :class="r.section" aria-label="Your Spaces on other servers">
-        <h3 :class="r.sectionTitle">Your Spaces on other servers</h3>
+      <section v-if="!props.linkTarget" :class="r.section" aria-label="Your spaces on other servers">
+        <h3 :class="r.sectionTitle">Your spaces on other servers</h3>
         <p v-if="spaces.length === 0" :class="r.caption">
-          {{ props.remote.isLoading.value ? "Loading…" : "You don't follow any Spaces on other servers." }}
+          {{ props.remote.isLoading.value ? "Loading…" : "You don't follow any spaces on other servers." }}
         </p>
         <article v-for="space in spaces" :key="space.key" :class="r.card">
           <div :class="r.head">
@@ -463,21 +478,13 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                   @click="props.remote.followSpace(space.serviceJid, space.node, space.name)"
                 >Follow</button>
                 <button
-                  v-else-if="action === 'unsubscribe-space'"
+                  v-else
                   :class="r.button"
                   type="button"
                   :disabled="space.status.state === 'working'"
-                  title="Stop receiving this Space's updates. Rooms you joined stay joined."
-                  @click="props.remote.unsubscribeSpace(space.key)"
+                  title="Stop following this space and take it off your list on every device. Rooms you joined stay joined."
+                  @click="unfollowSpace(space)"
                 >Unfollow</button>
-                <button
-                  v-else
-                  :class="r.dangerButton"
-                  type="button"
-                  :disabled="space.status.state === 'working'"
-                  title="Remove this Space from your list on every device. Rooms you joined are not affected."
-                  @click="props.remote.forgetSpace(space.key)"
-                >Forget</button>
               </template>
             </div>
           </div>
@@ -520,11 +527,11 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
         </article>
       </section>
 
-      <!-- Rooms on other servers that home Spaces list: suggestions only -->
-      <section v-if="!props.linkTarget && roomSuggestions.length > 0" :class="r.section" aria-label="Suggested by your Spaces">
-        <h3 :class="r.sectionTitle">Suggested by your Spaces</h3>
+      <!-- Rooms on other servers that home spaces list: suggestions only -->
+      <section v-if="!props.linkTarget && roomSuggestions.length > 0" :class="r.section" aria-label="Suggested by your spaces">
+        <h3 :class="r.sectionTitle">Suggested by your spaces</h3>
         <p :class="r.caption">
-          These rooms are on other servers. A Space listing them is not their server's word: look each up
+          These rooms are on other servers. A space listing them is not their server's word: look each up
           before you join.
         </p>
         <ul :class="r.list">
@@ -555,7 +562,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
             <div :class="r.text">
               <div :class="r.name">{{ room.name ?? room.roomJid }}</div>
               <div :class="r.meta">
-                {{ room.roomJid }} · {{ room.joined ? "Joined" : room.bookmarked ? (room.autojoin ? "Joins at sign-in" : "Saved") : "Not saved" }}
+                {{ room.roomJid }} · {{ room.joined ? "Joined" : room.bookmarked ? (room.autojoin ? "Joins at sign-in" : "Not joined") : "Not joined" }}
               </div>
             </div>
             <div v-if="props.linkTarget" :class="r.actions">
@@ -567,7 +574,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                 :disabled="roomLinking(room.roomJid)?.state === 'working'"
                 @click="linkRoomToTarget(room.roomJid, room.name)"
               >
-                Add to {{ props.linkTarget.name }}
+                Link to {{ props.linkTarget.name }}
               </button>
             </div>
             <div v-else :class="r.actions">
@@ -580,21 +587,12 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                   @click="props.remote.joinAndOpenRoom(room.roomJid, room.name)"
                 >Join</button>
                 <button
-                  v-else-if="action === 'leave-room'"
-                  :class="r.button"
-                  type="button"
-                  :disabled="room.status.state === 'working'"
-                  title="Leave the room and stop joining it at sign-in. It stays in your list."
-                  @click="props.remote.leaveRoom(room.roomJid)"
-                >Leave</button>
-                <button
                   v-else
                   :class="r.dangerButton"
                   type="button"
-                  :disabled="room.status.state === 'working' || room.joining"
-                  :title="room.joining ? 'A join of this room is under way.' : 'Remove the room\'s bookmark on every device. Your access to the room is not changed.'"
-                  @click="props.remote.forgetRoom(room.roomJid)"
-                >Forget</button>
+                  :disabled="room.status.state === 'working'"
+                  @click="pendingLeave = { roomJid: room.roomJid, name: room.name ?? room.roomJid }"
+                >Leave</button>
               </template>
             </div>
           </div>
@@ -629,5 +627,15 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
         </article>
       </section>
     </div>
+
+    <ConfirmDialog
+      :open="pendingLeave !== null"
+      title="Leave room?"
+      :message="`You leave ${pendingLeave?.name ?? 'this room'} and its bookmark is deleted on all your devices. The room itself is not changed; you can join it again later.`"
+      confirm-label="Leave room"
+      destructive
+      @update:open="(v: boolean) => { if (!v) pendingLeave = null }"
+      @confirm="confirmLeave"
+    />
   </AppDialog>
 </template>

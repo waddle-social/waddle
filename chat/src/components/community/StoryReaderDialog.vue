@@ -5,6 +5,7 @@ import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { QUICK_REACTION_EMOJIS } from "@/lib/reaction-mode";
 import type { Story, StoryReactionSummary } from "@/lib/xmpp-client";
 import { jidLocalpart } from "@/lib/xmpp/jid";
+import { timeAgo } from "@/channels/timeline";
 import { css } from "styled-system/css";
 import { btn, chip, iconbtn, scrim } from "styled-system/recipes";
 
@@ -122,17 +123,7 @@ watch(
 );
 
 function listedAgo(story: Story): string {
-  if (typeof story.postedMs !== "number") return "";
-  const delta = Math.max(0, Date.now() - story.postedMs);
-  if (delta < 60_000) return "just now";
-  if (delta < 3_600_000) return `${plural(Math.floor(delta / 60_000), "minute")} ago`;
-  if (delta < 86_400_000) return `${plural(Math.floor(delta / 3_600_000), "hour")} ago`;
-  if (delta < 604_800_000) return `${plural(Math.floor(delta / 86_400_000), "day")} ago`;
-  return new Date(story.postedMs).toLocaleDateString();
-}
-
-function plural(value: number, unit: string): string {
-  return `${value} ${unit}${value === 1 ? "" : "s"}`;
+  return typeof story.postedMs === "number" ? timeAgo(story.postedMs) : "";
 }
 
 function authorLabel(author: string | undefined): string {
@@ -226,7 +217,7 @@ function onKeydown(event: KeyboardEvent) {
           <button
             type="button"
             :class="ui.close"
-            aria-label="Close story"
+            aria-label="Close"
             @click="emit('close')"
           >
             <X aria-hidden="true" />

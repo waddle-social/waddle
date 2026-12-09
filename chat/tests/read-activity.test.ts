@@ -9,6 +9,7 @@ function makeReadActivityHarness(options: {
   sidebarMode?: "channels" | "dms";
   activePeerJid?: string | null;
   emptyConversation?: boolean;
+  conversationOnScreen?: boolean;
 }) {
   const roomJid = "general@conference.example.com";
   const unread = ref(options.unread);
@@ -27,6 +28,7 @@ function makeReadActivityHarness(options: {
       session: ref({} as never),
       xmppClient: ref({} as never),
       activePage: ref("chat"),
+      conversationOnScreen: ref(options.conversationOnScreen ?? true),
       sidebarMode: ref(options.sidebarMode ?? "channels"),
       activeChannelId: ref("general"),
       channels: ref([
@@ -92,6 +94,18 @@ describe("useChatReadActivity", () => {
 
       h.dmUnread.value = 5;
       expect(h.inboxUnreadCount.value).toBe(9);
+    } finally {
+      h.stop();
+    }
+  });
+
+  test("a room behind a view (Calendar, Feed) is not marked read or displayed", async () => {
+    const h = makeReadActivityHarness({ unread: 2, latestId: "remote-1", conversationOnScreen: false });
+    try {
+      await Promise.resolve();
+      expect(h.markDisplayed).not.toHaveBeenCalled();
+      expect(h.markRead).not.toHaveBeenCalled();
+      expect(h.clearChannelActivity).not.toHaveBeenCalled();
     } finally {
       h.stop();
     }

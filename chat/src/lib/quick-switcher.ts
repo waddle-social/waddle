@@ -80,7 +80,7 @@ export function buildQuickSwitcherEntries(sources: QuickSwitcherSources): QuickS
     ...accountConversations.map(conversationEntry),
     ...contactEntries(sources.contacts, accountConversations),
     ...PAGE_ENTRIES,
-    ...(sources.canAdmin ? [pageEntry("admin", "Admin")] : []),
+    ...(sources.canAdmin ? [pageEntry("admin", "Server admin")] : []),
   ];
 }
 

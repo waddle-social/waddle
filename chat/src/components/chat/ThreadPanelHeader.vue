@@ -59,7 +59,7 @@ const crumbClass = css({
   font: "inherit",
   cursor: "pointer",
   _hover: { bg: "state.hover", color: "fg" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+  _focusVisible: { outline: "focus", outlineOffset: "1px" },
 });
 const crumbActiveClass = cx(crumbClass, css({ color: "fg", fontFamily: "display", fontWeight: 700, fontSize: "md" }));
 const actionsClass = css({ display: "flex", alignItems: "center", gap: "1", flex: "none", ml: "auto" });
@@ -133,7 +133,7 @@ const overflowParticipants = computed(() => overflowThreadParticipantCount(props
             type="button"
             :class="closeClass"
             :data-root="breadcrumbLabels.length > 1 ? undefined : ''"
-            aria-label="Close thread"
+            aria-label="Close"
             @click="emit('close')"
           >
             <X aria-hidden="true" />

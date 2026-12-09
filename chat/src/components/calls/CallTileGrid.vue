@@ -248,7 +248,7 @@ const overflowClass = css({
   color: "fg",
   cursor: "pointer",
   _hover: { bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
 });
 const overflowCountClass = css({ font: "700 {fontSizes.xl}/1 {fonts.display}" });
 const overflowLabelClass = css({ fontSize: "sm", color: "fg.muted" });

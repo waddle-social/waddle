@@ -54,7 +54,7 @@ function onOpenChange(details: DialogOpenChangeDetails) {
           <div v-if="!bare" :class="headClass">
             <div :class="titleClass"><slot name="title" /></div>
             <Dialog.CloseTrigger as-child>
-              <button :class="closeClass" type="button" aria-label="Close drawer">
+              <button :class="closeClass" type="button" aria-label="Close">
                 <X aria-hidden="true" />
               </button>
             </Dialog.CloseTrigger>

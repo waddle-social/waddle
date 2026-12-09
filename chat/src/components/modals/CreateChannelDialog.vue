@@ -14,6 +14,8 @@ const open = defineModel<boolean>("open", { required: true });
 const props = defineProps<{
   form: CreateFormData;
   isSubmitting: boolean;
+  /** Why the last create failed. */
+  error?: string;
   /** The Spaces a new room can go into (node id and display name). */
   spaces?: { node: string; name: string }[];
   /** The Space whose "+" opened the dialog: the room goes there, so no mode switch is offered. */
@@ -36,11 +38,12 @@ const spaceName = computed(() =>
 );
 const firstRoomName = computed(() => (props.form.intent === "space-with-muc" ? props.form.muc_name : ""));
 
+/** Switch between a room and a space; the name typed so far is kept. */
 function selectMode(mode: "room" | "space") {
   if ((mode === "room") === !!roomForm.value) return;
   emit("update:form", mode === "room"
-    ? { intent: "muc", name: "", description: "", muc_type: "text" }
-    : { intent: "space", name: "", description: "" });
+    ? { intent: "muc", name: spaceName.value, description: "", muc_type: "text" }
+    : { intent: "space", name: roomForm.value?.name ?? "", description: "" });
 }
 
 /** Put the room in the Space `node`, or in none when it is empty. */
@@ -80,7 +83,7 @@ const isSubmitDisabled = computed(() => {
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
       <h2>{{ roomForm ? "New room" : "New space" }}</h2>
-      <button :class="iconbtn()" type="button" aria-label="Close create dialog" @click="open = false">
+      <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>
@@ -178,10 +181,12 @@ const isSubmitDisabled = computed(() => {
       />
     </div>
 
+    <p v-if="error" :class="f.alert" data-tone="danger" role="alert">{{ error }}</p>
+
     <div :class="dialogParts.foot">
       <button :class="btn()" type="button" @click="open = false">Cancel</button>
       <button :class="btn({ variant: 'primary' })" type="button" :disabled="isSubmitDisabled" @click="emit('submit')">
-        {{ isSubmitting ? "Creating…" : "Create" }}
+        {{ isSubmitting ? "Creating…" : roomForm ? "Create room" : "Create space" }}
       </button>
     </div>
   </AppDialog>

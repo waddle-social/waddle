@@ -304,6 +304,78 @@ describe("useMucSend.sendMessage — thread routing (GIF picks)", () => {
   });
 });
 
+describe("useMucSend.sendMessage — whose draft a send clears", () => {
+  test("a thread reply leaves the room draft alone and does not scroll the room", async () => {
+    const h = harness({ draft: "half-written room message" });
+    const sent = await h.send.sendMessage("in the thread", [], [], undefined, undefined, { threadId: "thread-42" });
+    expect(sent).toBe(true);
+    expect(h.draft.value).toBe("half-written room message");
+    expect(h.scrollToPinnedEdgeAndPin).not.toHaveBeenCalled();
+    expect(h.messages.value[0]?.threadId).toBe("thread-42");
+  });
+
+  test("a GIF pick (no markup) leaves the room draft alone", async () => {
+    const h = harness({ draft: "half-written room message" });
+    expect(await h.send.sendMessage("https://giphy.example/a.gif", undefined, [])).toBe(true);
+    expect(h.draft.value).toBe("half-written room message");
+    expect(h.scrollToPinnedEdgeAndPin).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failed or refused send resolves false", async () => {
+    const client = makeClient({ sendGroupMessage: mock(async () => { throw new Error("offline"); }) } as Partial<BrowserXmppClient>);
+    const h = harness({ client, draft: "hello" });
+    expect(await h.send.sendMessage("hello", [], [])).toBe(false);
+    expect(h.draft.value).toBe("hello");
+    expect(await harness({ channelId: null }).send.sendMessage("hello", [], [])).toBe(false);
+  });
+});
+
+describe("useMucSend unsent rows", () => {
+  function failedRow(h: ReturnType<typeof harness>, extra: Partial<TimelineMessage> = {}) {
+    h.messages.value = [{
+      id: "sid-failed",
+      author: "alice",
+      body: "did not go out",
+      createdAt: "2026-01-01T00:00:00Z",
+      isSelf: true,
+      deliveryStatus: "failed",
+      ...extra,
+    }];
+  }
+
+  test("discardFailedMessage drops the row; a delivered row stays", () => {
+    const h = harness();
+    failedRow(h);
+    h.send.discardFailedMessage("sid-failed");
+    expect(h.messages.value).toEqual([]);
+
+    failedRow(h, { deliveryStatus: "delivered" });
+    h.send.discardFailedMessage("sid-failed");
+    expect(h.messages.value).toHaveLength(1);
+  });
+
+  test("retryFailedMessage sends the text again in its thread, replaces the row and keeps the draft", async () => {
+    const sendGroupMessage = mock(async () => ({ id: "sid-2", state: "sending" }));
+    const h = harness({ client: makeClient({ sendGroupMessage } as Partial<BrowserXmppClient>), draft: "something else" });
+    failedRow(h, { threadId: "thread-42", markup: [{ type: "span", start: 0, end: 3, styles: ["strong"] }] });
+
+    expect(await h.send.retryFailedMessage("sid-failed")).toBe(true);
+    const call = (sendGroupMessage as unknown as ReturnType<typeof mock>).mock.calls[0]!;
+    expect(call[2]).toBe("did not go out");
+    expect(call[3].threadId).toBe("thread-42");
+    expect(call[3].markup).toHaveLength(1);
+    expect(h.messages.value.map((m) => m.id)).toEqual(["sid-2"]);
+    expect(h.draft.value).toBe("something else");
+  });
+
+  test("retrying a room message with markup does not clear the room draft", async () => {
+    const h = harness({ draft: "something else" });
+    failedRow(h, { deliveryStatus: "rejected", markup: [] });
+    expect(await h.send.retryFailedMessage("sid-failed")).toBe(true);
+    expect(h.draft.value).toBe("something else");
+  });
+});
+
 describe("useMucSend.editMessage", () => {
   test("delegates to client.sendCorrection with the message's correctionTargetId", async () => {
     const sendCorrection = mock(async () => undefined);

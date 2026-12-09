@@ -62,7 +62,7 @@ function count(value: number): string {
 }
 
 const BROWSE = "Browse rooms";
-const ADD = "Add a server or join a room";
+const ADD = "Add a server";
 
 const railClass = css({
   flex: "none",
@@ -111,7 +111,7 @@ const tileStyles = css.raw({
   bg: "color-mix(in srgb, var(--tile) 20%, transparent)",
   cursor: "pointer",
   _hover: { bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
   "&[aria-current='true']": { borderColor: "action" },
   "&[data-tint=action]": { "--tile": "{colors.action.text}" },
   "&[data-tint=gold]": { "--tile": "{colors.gold.text}" },

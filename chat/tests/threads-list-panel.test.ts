@@ -134,9 +134,9 @@ describe("ThreadsListPanel state", () => {
     expect(client.fetchThreads).not.toHaveBeenCalled();
     expect(panel.hasEntries.value).toBe(false);
     expect(panel.channelFilterMessage.value).toBe(
-      "Waiting for channel metadata before filtering threads.",
+      "Waiting for room details before filtering threads.",
     );
-    expect(panel.channelFilterOptionLabel.value).toBe("Loading selected channel");
+    expect(panel.channelFilterOptionLabel.value).toBe("Loading selected room");
 
     channelsRef.value = [{ id: "chat", name: "Chat", jid: "chat@muc.waddle.chat" }];
     await flushWatchers();
@@ -165,8 +165,8 @@ describe("ThreadsListPanel state", () => {
 
     expect(client.fetchThreads).not.toHaveBeenCalled();
     expect(panel.hasEntries.value).toBe(false);
-    expect(panel.channelFilterMessage.value).toBe("Selected channel is no longer available.");
-    expect(panel.channelFilterOptionLabel.value).toBe("Selected channel unavailable");
+    expect(panel.channelFilterMessage.value).toBe("Selected room is no longer available.");
+    expect(panel.channelFilterOptionLabel.value).toBe("Selected room unavailable");
     scope.stop();
   });
 

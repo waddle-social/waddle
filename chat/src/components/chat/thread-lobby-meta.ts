@@ -103,25 +103,3 @@ export function threadLastActivityFor(entry: MessageThreadEntry | null): string 
   const last = entry.directChildren.at(-1) ?? entry.root;
   return last?.createdAt ?? null;
 }
-
-/**
- * Relative-time label for the header's "active … ago" pulse. Distinct from
- * `formatThreadRecency` (thread chips): this one says "yesterday" and keeps
- * counting days instead of falling back to a short date.
- */
-export function formatThreadLastActivity(iso: string | null): string {
-  if (!iso) return "";
-  const ms = Date.now() - new Date(iso).getTime();
-  if (Number.isNaN(ms) || ms < 0) return "";
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 45) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 2) return "1 min ago";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 2) return "1 hour ago";
-  if (hours < 24) return `${hours} hours ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 2) return "yesterday";
-  return `${days} days ago`;
-}

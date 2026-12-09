@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { timelineRowKey } from "@/lib/timeline-row-key";
-import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance, type Ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance, type Ref } from "vue";
 import { CornerDownRight } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { separator, waddle } from "styled-system/recipes";
@@ -30,7 +30,9 @@ import { formatTimelineDayDivider } from "@/channels/timeline";
 import { callThreadAnchorReplyCount, useCallAnchorCardState } from "@/lib/call-thread-anchor";
 import { buildReplyChildThreadTargets, resolveReplyChildThreadTarget } from "@/lib/thread-child-target";
 import type { CallMedia } from "@/lib/calls/types";
+import { extractDroppedFiles } from "@/lib/xmpp/file-upload";
 import { currentDayMarkerLabelFor } from "./current-day-marker";
+import { prefersCoarsePointer } from "./message-row-tap";
 import { buildMessageDisplayMeta } from "./timeline-display-meta";
 import {
   chronologicalThreadReplies,
@@ -41,12 +43,12 @@ import {
   threadEdgeMessage,
 } from "./thread-panel-messages";
 import {
-  formatThreadLastActivity,
   threadBreadcrumbLabels,
   threadLastActivityFor,
   threadParticipantsFor,
   threadPreviewFor,
 } from "./thread-lobby-meta";
+import { formatThreadRecency } from "./message-thread-recency";
 import { useThreadComposer } from "./composables/use-thread-composer";
 import { useThreadDisplayedTracking } from "./composables/use-thread-displayed-tracking";
 import { useThreadOlderLoadRestore } from "./composables/use-thread-older-load-restore";
@@ -92,6 +94,8 @@ const props = defineProps<{
   linkPreviewScope?: string | null;
   /** The current user may delete other people's messages in this room (XEP-0425). */
   canModerate?: boolean;
+  /** XEP-0045 §7.5: the current user has no voice in this room and cannot reply. */
+  noVoice?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -105,9 +109,15 @@ const emit = defineEmits<{
     files: Array<File | Blob> | undefined,
     replyTo: { id: string; author: string; body?: string } | undefined,
     threadOverride: { threadId: string; parentThreadId?: string },
-    linkPreview?: ComposerLinkPreviewSendPayload,
+    linkPreview: ComposerLinkPreviewSendPayload | undefined,
+    /** Reports the outcome; a failed reply keeps its draft and shows `error` here. */
+    done: (ok: boolean, error?: string) => void,
   ];
-  editMessage: [messageId: string, newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload];
+  editMessage: [messageId: string, newBody: string, markup: MarkupSpan[] | undefined, references: MessageReference[] | undefined, linkPreview: ComposerLinkPreviewSendPayload | undefined, done: (ok: boolean) => void];
+  /** Send an unsent (failed or refused) reply again. */
+  retryMessage: [messageId: string];
+  /** Drop an unsent (failed or refused) reply. */
+  discardMessage: [messageId: string];
   retractMessage: [messageId: string];
   /** Moderator delete of someone else's message (XEP-0425). */
   moderateMessage: [messageId: string];
@@ -192,7 +202,10 @@ const currentDayMarkerLabel = ref("");
 const {
   draft,
   replyingTo,
+  sendError,
   setComposerRef,
+  focusComposer,
+  addAttachments,
   beginReplyInThread,
   cancelReplyInThread,
   resetForThreadSwitch,
@@ -204,11 +217,42 @@ const {
   parentThreadId: () => parentThreadId.value,
   rootMessage: () => activeEntry.value?.root ?? null,
   hideComposer: () => props.hideComposer ?? false,
-  emitSend: (body, markup, references, files, replyTo, threadOverride, linkPreview) =>
-    emit("send", body, markup, references, files, replyTo, threadOverride, linkPreview),
+  emitSend: (body, markup, references, files, replyTo, threadOverride, linkPreview, done) =>
+    emit("send", body, markup, references, files, replyTo, threadOverride, linkPreview, done),
   emitSelectGif: (url, threadOverride) => emit("selectGif", url, threadOverride),
   emitTyping: (threadOverride) => emit("typing", threadOverride),
 });
+
+// One draft per thread: the composer keeps the text and brings it back.
+const draftScope = computed(() =>
+  activeThreadId.value
+    ? `thread:${props.roomJid ?? props.linkPreviewScope ?? props.channelName}:${activeThreadId.value}`
+    : null,
+);
+
+/** A thread opened to reply in (no message to jump to) starts in its composer. Not on touch, where that raises the keyboard. */
+function focusComposerOnOpen() {
+  if (props.hideComposer || props.noVoice || props.targetMessageId || prefersCoarsePointer()) return;
+  focusComposer();
+}
+onMounted(focusComposerOnOpen);
+
+/** After an inline edit closes, the caret returns to the thread composer. */
+function focusComposerAfterEdit() {
+  if (!props.hideComposer && !prefersCoarsePointer()) focusComposer();
+}
+
+const rootEl = ref<HTMLElement | null>(null);
+
+/** Files dropped anywhere on the panel join the thread reply. */
+function onDrop(event: DragEvent) {
+  event.preventDefault();
+  // Handled here: the page-level drop guard has nothing left to do.
+  event.stopPropagation();
+  if (props.hideComposer || props.noVoice) return;
+  const files = extractDroppedFiles(event);
+  if (files.length > 0) addAttachments(files);
+}
 
 type VirtualTimelineHandle = ComponentPublicInstance & {
   scrollElement: HTMLDivElement | null;
@@ -226,6 +270,7 @@ const jumpToLive = useJumpToLiveEdge({
   scrollElement: computed(() => virtualTimelineRef.value?.scrollElement ?? null),
   mode: scrollDirectionMode,
   scrollToEdge: scrollToPinnedEdge,
+  rowKeys: () => chronologicalThreadReplies(activeEntry.value, activeThreadId.value).map(timelineRowKey),
 });
 const threadScrollFrame = createScrollFrameScheduler(() => {
   updateCurrentDayMarker();
@@ -276,6 +321,7 @@ const setVirtualTimelineRef = (instance: VirtualTimelineHandle | null) => {
 // Switching threads resets composer state and scrolls to the pinned edge.
 watch(activeThreadId, () => {
   resetForThreadSwitch();
+  focusComposerOnOpen();
   if (props.targetMessageId) {
     void targetScroll.scrollToTargetMessage();
     return;
@@ -356,6 +402,14 @@ watch(newestThreadMessageId, (newest, previousNewest) => {
 onBeforeUnmount(() => {
   threadScrollFrame.disconnect();
   pinnedEdgeScroller.disconnect();
+  // Closing the thread while working in it: the caret goes back to the
+  // conversation's composer (ContentArea, a sibling this panel has no handle
+  // on) instead of falling to the page. Not on touch.
+  if (props.hideComposer || prefersCoarsePointer()) return;
+  if (!rootEl.value?.contains(document.activeElement)) return;
+  void nextTick(() => {
+    document.querySelector<HTMLElement>("[data-part=main] .chat-composer [contenteditable=true]")?.focus();
+  });
 });
 
 // Thread "lobby" metadata for the rich header (see `thread-lobby-meta.ts`).
@@ -369,6 +423,7 @@ const threadReplyCount = computed(() => activeEntry.value?.count ?? 0);
 const rootClass = css({ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, bg: "bg.rail", color: "fg", borderLeft: "1px solid {colors.border.soft}" });
 const noneClass = css({ flex: "none" });
 const noticeClass = css({ flex: "none", padding: "{spacing.2} {spacing.4}", bg: "warning.subtle", borderBottom: "1px solid {colors.border.soft}", fontSize: "xs", color: "fg" });
+const sendErrorClass = css({ flex: "none", margin: 0, padding: "{spacing.2} {spacing.4}", bg: "danger.subtle", color: "danger.text", fontSize: "xs", fontWeight: 600 });
 const separatorClass = separator();
 const childClass = css({ position: "relative", py: "1" });
 const subThreadRowClass = css({ display: "flex", padding: "0 {spacing.4} {spacing.2} calc({sizes.msgAvatar} + 28px)" });
@@ -386,7 +441,7 @@ const subThreadClass = css({
   fontWeight: 600,
   cursor: "pointer",
   _hover: { textDecoration: "underline" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+  _focusVisible: { outline: "focus", outlineOffset: "1px" },
   _coarse: { minHeight: "target" },
   "& svg": { width: "16px", height: "16px" },
 });
@@ -412,7 +467,7 @@ const threadParticipants = computed(() =>
   threadParticipantsFor(activeEntry.value, avatarJidFor, props.roomPresence),
 );
 const threadLastActivityLabel = computed(() =>
-  formatThreadLastActivity(threadLastActivityFor(activeEntry.value)),
+  formatThreadRecency(threadLastActivityFor(activeEntry.value)),
 );
 
 function hatsFor(author: string): OccupantHat[] {
@@ -465,7 +520,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
 </script>
 
 <template>
-  <div :class="rootClass">
+  <div ref="rootEl" :class="rootClass" @dragover.prevent @drop="onDrop">
     <ThreadPanelHeader
       :breadcrumb-labels="breadcrumbLabels"
       :thread-preview="threadPreview"
@@ -482,6 +537,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
 
     <!-- Composer: top-pinned mode (social mode) -->
     <div v-if="!hideComposer && isTopPinned" :class="noneClass">
+      <p v-if="sendError" :class="sendErrorClass" role="alert">{{ sendError }}</p>
       <MessageComposer
         :ref="setComposerRef"
         v-model:draft="draft"
@@ -489,7 +545,9 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
         placeholder="Reply…"
         :show-extensions="false"
         :is-sending="isSending"
-        :disabled="false"
+        :disabled="!!noVoice"
+        :no-voice="noVoice"
+        :draft-scope="draftScope"
         :mention-candidates="mentionCandidates"
         :slow-mode-cooldown="slowModeCooldown"
         :upload-progress="uploadProgress"
@@ -577,11 +635,15 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
             :thread-action-thread-id="activeThreadId ?? message.id"
             hide-thread-action
             :can-moderate="canModerate"
+            :no-voice="noVoice"
             :edit-request="editRequest?.id === message.id ? editRequest.n : 0"
             :call-room-jid="props.roomJid ?? null"
             :call-channel-id="props.channelId ?? null"
             :hide-call-anchor-card="!!threadCallAnchorState"
-            @edit="(id, body, m, r, lp) => emit('editMessage', id, body, m, r, lp)"
+            @edit="(id, body, m, r, lp, done) => emit('editMessage', id, body, m, r, lp, done)"
+            @edit-closed="focusComposerAfterEdit"
+            @retry-send="(id) => emit('retryMessage', id)"
+            @discard-send="(id) => emit('discardMessage', id)"
             @retract="(id) => emit('retractMessage', id)"
             @moderate="(id) => emit('moderateMessage', id)"
             @react="(id, emoji) => emit('reactMessage', id, emoji)"
@@ -634,10 +696,14 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
               :thread-action-thread-id="replyChildThreadId(message)"
               :hide-thread-action="!replyChildHasNestedThread(message)"
               :can-moderate="canModerate"
+              :no-voice="noVoice"
               :edit-request="editRequest?.id === message.id ? editRequest.n : 0"
               :call-room-jid="props.roomJid ?? null"
               :call-channel-id="props.channelId ?? null"
-              @edit="(id, body, m, r, lp) => emit('editMessage', id, body, m, r, lp)"
+              @edit="(id, body, m, r, lp, done) => emit('editMessage', id, body, m, r, lp, done)"
+              @edit-closed="focusComposerAfterEdit"
+              @retry-send="(id) => emit('retryMessage', id)"
+              @discard-send="(id) => emit('discardMessage', id)"
               @retract="(id) => emit('retractMessage', id)"
             @moderate="(id) => emit('moderateMessage', id)"
               @react="(id, emoji) => emit('reactMessage', id, emoji)"
@@ -663,6 +729,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
     <JumpToLatestButton
       v-if="jumpToLive.shouldShow.value"
       :top="isTopPinned"
+      :new-count="jumpToLive.newCount.value"
       @jump="jumpToLive.jump"
     />
     </div>
@@ -696,6 +763,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
 
     <!-- Composer: bottom-pinned mode (chat mode) - hidden in parent context pane -->
     <div v-if="!hideComposer && !isTopPinned" :class="noneClass">
+      <p v-if="sendError" :class="sendErrorClass" role="alert">{{ sendError }}</p>
       <MessageComposer
         :ref="setComposerRef"
         v-model:draft="draft"
@@ -703,7 +771,9 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
         placeholder="Reply…"
         :show-extensions="false"
         :is-sending="isSending"
-        :disabled="false"
+        :disabled="!!noVoice"
+        :no-voice="noVoice"
+        :draft-scope="draftScope"
         :mention-candidates="mentionCandidates"
         :slow-mode-cooldown="slowModeCooldown"
         :upload-progress="uploadProgress"

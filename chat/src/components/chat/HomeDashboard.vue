@@ -152,7 +152,7 @@ const rowClass = css({
   cursor: "pointer",
   transition: "background-color {durations.fast} {easings.out}",
   _hover: { bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
 });
 const mentionRowClass = cx(rowClass, css({ boxShadow: "inset 3px 0 0 {colors.gold}" }));
 const quietRowClass = cx(rowClass, css({ bg: "transparent", color: "fg.muted", _hover: { color: "fg" } }));
@@ -529,6 +529,28 @@ const happeningNowChannels = computed(() => {
 const happeningNowCount = computed(() => activeCallEntries.value.length + happeningNowChannels.value.length);
 
 /** Empty-Home board: with no rooms yet, Home's one action is Browse rooms. */
+/** An empty server, seen by someone who may fill it: Home offers the first space. */
+const canCreateFirstSpace = computed(() => {
+  const waddles = appController.value?.waddles;
+  return !!waddles && waddles.canManageChannels.value && waddles.isEmptyDeployment.value;
+});
+
+/** Open the create dialog on a new space with its first room, "general". */
+function createFirstSpace() {
+  const controller = appController.value;
+  if (!controller) return;
+  controller.ui.createChannelContextSpaceId.value = null;
+  controller.waddles.createChannelForm.value = {
+    intent: "space-with-muc",
+    space_name: "",
+    space_description: "",
+    muc_name: "general",
+    muc_description: "",
+    muc_type: "text",
+  };
+  controller.ui.showCreateChannel.value = true;
+}
+
 function browseRooms() {
   appController.value?.openRooms();
 }
@@ -698,13 +720,15 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
           {{ heroCtaLabel }}
           <ArrowRight aria-hidden="true" />
         </button>
+        <button v-else-if="canCreateFirstSpace" type="button" :class="heroCtaClass" @click="createFirstSpace">Create your first space</button>
         <button v-else type="button" :class="heroCtaClass" @click="browseRooms">Browse rooms</button>
       </header>
 
       <div v-if="isQuiet && channels.length === 0" :class="pc.empty" role="status">
         <span :class="bellyClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
         <h2 :class="pc.emptyTitle">Nothing here yet</h2>
-        <p>Join a room and your mentions, events and people show up here.</p>
+        <p v-if="canCreateFirstSpace">This server has no rooms yet. Create a space with its first room to get people talking.</p>
+        <p v-else>Join a room and your mentions, events and people show up here.</p>
       </div>
 
       <section

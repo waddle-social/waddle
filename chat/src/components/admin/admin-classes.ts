@@ -10,7 +10,6 @@ export const adminClasses = {
   smallSelect: cx(input(), css({ height: "rowH", minHeight: "rowH", width: "120px", flex: "none", fontSize: "xs" })),
   search: cx(input(), css({ width: "100%", maxWidth: "480px" })),
   alert: css({ padding: "{spacing.2.5} {spacing.4}", borderRadius: "control", border: "1px solid {colors.danger}", bg: "danger.subtle", color: "fg", fontSize: "sm", lineHeight: "sm" }),
-  status: css({ padding: "12", textAlign: "center", color: "fg.muted", fontSize: "sm", lineHeight: "sm", "& p": { margin: 0 } }),
   list: css({ display: "flex", flexDirection: "column", margin: 0, padding: 0, listStyle: "none", border: "1px solid {colors.border.soft}", borderRadius: "panel", bg: "surface", overflow: "hidden", "& > li + li": { borderTop: "1px solid {colors.border.soft}" } }),
   row: css({
     display: "flex",
@@ -40,7 +39,6 @@ export const adminClasses = {
   danger: css({ display: "flex", flexDirection: "column", gap: "3", padding: "4", borderRadius: "control", border: "1px solid {colors.danger}", bg: "danger.subtle", "& h3": { margin: 0, font: "700 {fontSizes.md}/{lineHeights.md} {fonts.display}", color: "danger.text" }, "& p": { margin: 0, fontSize: "xs", lineHeight: "xs" } }),
   /** Small row inside a drawer list (member role, affiliation, occupant). */
   subRow: css({ display: "flex", alignItems: "center", gap: "3", py: "2", borderTop: "1px solid {colors.border.soft}", _first: { borderTop: 0 } }),
-  checks: css({ display: "flex", flexDirection: "column", gap: "2", "& label": { display: "flex", alignItems: "center", gap: "2", fontSize: "sm", lineHeight: "sm", color: "fg", cursor: "pointer" }, "& input": { width: "18px", height: "18px", accentColor: "{colors.action}" }, "& p": { margin: 0, fontSize: "xs", lineHeight: "xs", color: "fg.muted" } }),
   grid2: css({ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3", _narrow: { gridTemplateColumns: "1fr" } }),
   plain: css({ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column" }),
   grow: css({ flex: 1, minWidth: 0 }),
@@ -50,7 +48,23 @@ export const adminClasses = {
   drawerTitle: css({ display: "block", font: "700 {fontSizes.xl}/{lineHeights.xl} {fonts.display}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
 };
 
-/** Display label for an affiliation or Space role; "outcast" is the wire value for a ban. */
+/** Display label for a room or space role; "outcast" is the wire value for a ban, "none" for no role. */
 export function affiliationLabel(value: string): string {
-  return value === "outcast" ? "Banned" : value.charAt(0).toUpperCase() + value.slice(1);
+  if (value === "outcast") return "Banned";
+  if (value === "none") return "No role";
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+/** A role change that is asked first: making an owner, banning, or taking the role away. Member and admin apply at once. */
+export function roleChangeConfirmation(jid: string, role: string, place: "room" | "space"): { title: string; message: string; confirmLabel: string; destructive: boolean } | null {
+  switch (role) {
+    case "owner":
+      return { title: "Make owner?", message: `${jid} will be able to change this ${place}'s settings and roles, and delete it.`, confirmLabel: "Make owner", destructive: false };
+    case "outcast":
+      return { title: "Ban member?", message: `${jid} is removed from the ${place} and can't join again until the ban is lifted.`, confirmLabel: "Ban member", destructive: true };
+    case "none":
+      return { title: "Remove role?", message: `${jid} loses their role in this ${place}. If it is private, they can't join again until someone adds them.`, confirmLabel: "Remove role", destructive: true };
+    default:
+      return null;
+  }
 }

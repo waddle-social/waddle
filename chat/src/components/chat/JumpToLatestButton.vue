@@ -3,7 +3,11 @@ import { ArrowDown, ArrowUp } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { btn } from "styled-system/recipes";
 
-defineProps<{ top: boolean }>();
+defineProps<{
+  top: boolean;
+  /** Messages that arrived while scrolled away; the pill then reads "N new". */
+  newCount?: number;
+}>();
 const emit = defineEmits<{ jump: [] }>();
 
 const button = btn();
@@ -26,12 +30,11 @@ const atBottom = css({ bottom: "4" });
   <button
     type="button"
     :class="[button, floating, top ? atTop : atBottom]"
-    aria-label="Jump to latest message"
-    title="Jump to latest"
+    :aria-label="newCount ? `Jump to latest message, ${newCount} new` : 'Jump to latest message'"
     @click="emit('jump')"
   >
     <ArrowUp v-if="top" aria-hidden="true" />
     <ArrowDown v-else aria-hidden="true" />
-    <span>Latest</span>
+    <span>{{ newCount ? `${newCount} new` : "Latest" }}</span>
   </button>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Admin V2 — single occupant row used by ChannelDetailDrawer. Shows
-// nick + real JID + role and affiliation tags and a "Kick" button.
+// Admin V2 — one person who is in the room now, used by ChannelDetailDrawer:
+// nick, real JID, role tags and "Remove", which the drawer confirms.
 import { UserMinus } from "lucide-vue-next";
 import { btn } from "styled-system/recipes";
 import { adminClasses as a, affiliationLabel } from "@/components/admin/admin-classes";
@@ -28,11 +28,11 @@ const emit = defineEmits<{
       type="button"
       :class="btn({ variant: 'danger', size: 'sm' })"
       :disabled="kicking"
-      :aria-label="`Kick ${entry.nick}`"
+      :aria-label="`Remove ${entry.nick} from the room`"
       @click="emit('kick')"
     >
       <UserMinus aria-hidden="true" />
-      <span>{{ kicking ? "Kicking…" : "Kick" }}</span>
+      <span>{{ kicking ? "Removing…" : "Remove" }}</span>
     </button>
   </div>
 </template>

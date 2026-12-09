@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onBeforeUnmount, nextTick, inject } from "vue";
+import { ref, computed, watch, onBeforeUnmount, onMounted, nextTick, inject } from "vue";
 import { roomLinksKey } from "@/lib/room-links";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
 import { AtSign, CaseSensitive, CornerDownLeft, FileText, Hash, Loader2, Plus, SendHorizontal, Smile, X } from "lucide-vue-next";
@@ -32,8 +32,11 @@ import type { MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import {
   attachmentName,
   attachmentPreviewKind,
+  formatFileSize,
   type PendingAttachment,
 } from "./composer-attachments";
+import { discardComposerDraft, stashComposerDraft, takeComposerDraft } from "./composer-drafts";
+import { MAX_FILE_UPLOAD_BYTES } from "@/lib/xmpp/file-upload";
 import { composerPlaceholder } from "./composer-placeholder";
 import { composerPopover, spin } from "./composer-classes";
 import { useComposerAutocomplete } from "./composables/use-composer-autocomplete";
@@ -67,6 +70,12 @@ const props = withDefaults(defineProps<{
   showExtensions?: boolean;
   /** Overrides the default `Message #channel` placeholder (DMs, threads). */
   placeholder?: string;
+  /**
+   * Identifies the conversation (or thread) this composer writes to. Text
+   * and pending attachments are kept per scope, so switching away and back
+   * finds the draft again. Without it the composer keeps no drafts.
+   */
+  draftScope?: string | null;
 }>(), {
   // An omitted boolean prop resolves to `false` in Vue, so surfaces opt out
   // of the extensions launcher explicitly instead.
@@ -80,6 +89,8 @@ const emit = defineEmits<{
     references: MessageReference[],
     files?: Array<File | Blob>,
     linkPreview?: ComposerLinkPreviewSendPayload,
+    /** Call with the outcome: a failed send gets its attachments back. */
+    settle?: (ok: boolean) => void,
   ];
   typing: [];
   selectGif: [url: string];
@@ -124,7 +135,12 @@ const tiptapEditor = computed(() => {
   return e?.editor?.value ?? e?.editor ?? null;
 });
 
-const pendingAttachments = ref<PendingAttachment[]>([]);
+// The draft kept for this conversation, if the composer was here before.
+let appliedScope = props.draftScope ?? null;
+const initialDraft = appliedScope ? takeComposerDraft(appliedScope) : null;
+const pendingAttachments = ref<PendingAttachment[]>(initialDraft?.attachments ?? []);
+/** Why the last picked, pasted or dropped files were not attached. */
+const attachError = ref("");
 const isPreparingSend = ref(false);
 const linkPreview = useComposerLinkPreview(
   draft,
@@ -135,7 +151,16 @@ const linkPreview = useComposerLinkPreview(
 function addAttachments(files: Array<File | Blob>) {
   if (isPreparingSend.value) return;
   const next = pendingAttachments.value.slice();
+  // The upload service refuses larger files; say so now, not after Send.
+  const tooLarge = files.filter((file) => file.size > MAX_FILE_UPLOAD_BYTES);
+  const limit = formatFileSize(MAX_FILE_UPLOAD_BYTES);
+  attachError.value = tooLarge.length === 0
+    ? ""
+    : tooLarge.length === 1
+      ? `${attachmentName(tooLarge[0]!)} is too large (${formatFileSize(tooLarge[0]!.size)}). The limit is ${limit}.`
+      : `${tooLarge.length} files are too large. The limit is ${limit} each.`;
   for (const file of files) {
+    if (file.size > MAX_FILE_UPLOAD_BYTES) continue;
     const name = attachmentName(file);
     const mediaType = file.type || "application/octet-stream";
     next.push({
@@ -157,8 +182,28 @@ function removeAttachment(id: string) {
   pendingAttachments.value = pendingAttachments.value.filter((a) => a.id !== id);
 }
 
+function revokeAttachments(attachments: PendingAttachment[]) {
+  for (const a of attachments) URL.revokeObjectURL(a.previewUrl);
+}
+
+/** Keep the editor's text and the pending attachments for `scope`. */
+function stashDraft(scope: string) {
+  const editor = getTiptapEditor();
+  stashComposerDraft(scope, {
+    doc: editor && !editor.isEmpty ? editor.getJSON() : null,
+    attachments: pendingAttachments.value,
+  });
+}
+
+onMounted(() => {
+  // The parent's draft string follows the restored text (empty if none).
+  if (appliedScope) draft.value = initialDraft?.doc ? tiptapToRichMessage(initialDraft.doc).body : "";
+});
+
 onBeforeUnmount(() => {
-  for (const a of pendingAttachments.value) URL.revokeObjectURL(a.previewUrl);
+  if (appliedScope) stashDraft(appliedScope);
+  else revokeAttachments(pendingAttachments.value);
+  if (inFlight) revokeAttachments(inFlight.attachments);
 });
 
 const showForumTitleInput = computed(() => props.isForumChannel && !props.replyingTo);
@@ -229,7 +274,8 @@ const editorPlaceholder = computed(() =>
 
 function onEditorUpdate(doc: JSONContent) {
   draft.value = tiptapToRichMessage(doc).body;
-  emit("typing");
+  // Clearing the editor (a send, a draft switch) is not typing.
+  if (draft.value.trim()) emit("typing");
   checkAutocompleteFromEditor();
 }
 
@@ -254,14 +300,15 @@ async function sendDoc(doc: JSONContent) {
   if (!text && attachments.length === 0) return;
 
   isPreparingSend.value = true;
+  attachError.value = "";
   try {
     // Detach attachments before emitting so re-entry (e.g. Enter burst) cannot
-    // double-send them. Revoke preview URLs once ownership transfers to the parent.
+    // double-send them. They stay in flight until the send settles: a failed
+    // upload or send puts them back instead of losing them.
     const files = attachments.map((a) => a.file);
-    if (attachments.length > 0) {
-      pendingAttachments.value = [];
-      for (const a of attachments) URL.revokeObjectURL(a.previewUrl);
-    }
+    settleSend(true);
+    inFlight = { scope: appliedScope, attachments };
+    pendingAttachments.value = [];
     const prepared = await prepareComposerSendEvent({
       serialized,
       files,
@@ -275,10 +322,36 @@ async function sendDoc(doc: JSONContent) {
       prepared.references,
       prepared.files,
       prepared.linkPreview,
+      settleSend,
     );
   } finally {
     isPreparingSend.value = false;
     refocusAfterSend();
+  }
+}
+
+/** The attachments of the send that has not settled yet, and where it was sent. */
+let inFlight: { scope: string | null; attachments: PendingAttachment[] } | null = null;
+
+/** The send finished: release its attachments, or put them back if it failed. */
+function settleSend(ok: boolean) {
+  const sent = inFlight;
+  inFlight = null;
+  if (!sent) return;
+  if (ok) {
+    revokeAttachments(sent.attachments);
+    // Sent after the user moved on: the text kept for that conversation went out.
+    if (sent.scope && sent.scope !== appliedScope) discardComposerDraft(sent.scope);
+  } else if (sent.scope === appliedScope) {
+    pendingAttachments.value = [...sent.attachments, ...pendingAttachments.value];
+  } else if (sent.scope) {
+    const kept = takeComposerDraft(sent.scope);
+    stashComposerDraft(sent.scope, {
+      doc: kept?.doc ?? null,
+      attachments: [...sent.attachments, ...(kept?.attachments ?? [])],
+    });
+  } else {
+    revokeAttachments(sent.attachments);
   }
 }
 
@@ -314,6 +387,13 @@ function focus() {
   editorRef.value?.focus();
 }
 
+/** Type-to-focus: put a character typed elsewhere on the page into the editor. */
+function insertText(text: string): boolean {
+  if (props.disabled || isPreparingSend.value) return false;
+  editorRef.value?.insertText(text);
+  return true;
+}
+
 /**
  * Return the caret to the composer after a send so the user can keep typing
  * without re-clicking the input. Both send paths pull focus out of the
@@ -332,7 +412,7 @@ function focusExtensions() {
   addButtonRef.value?.focus();
 }
 
-defineExpose({ addAttachments, focus, focusExtensions });
+defineExpose({ addAttachments, focus, focusExtensions, insertText });
 
 function openFilePicker() {
   fileInputRef.value?.click();
@@ -349,7 +429,8 @@ function onFileInputChange(e: Event) {
   input.value = "";
 }
 
-function onEditorCancel() {
+/** Escape in the editor; `false` when there was nothing here to dismiss. */
+function onEditorCancel(): boolean {
   const action = getComposerEscapeAction({
     showMentions: showMentions.value || roomResults.value.length > 0,
     showEmoji: showEmoji.value,
@@ -359,17 +440,19 @@ function onEditorCancel() {
 
   if (action === "dismiss-autocomplete") {
     clearAutocomplete();
-    return;
+    return true;
   }
 
   if (action === "dismiss-slash") {
     dismissSlash();
-    return;
+    return true;
   }
 
-  if (action === "cancel-reply" && !isPreparingSend.value) {
-    emit("cancelReply");
+  if (action === "cancel-reply") {
+    if (!isPreparingSend.value) emit("cancelReply");
+    return true;
   }
+  return false;
 }
 
 /** Close every composer popover the toolbar opens, so only one shows. */
@@ -500,10 +583,30 @@ function onEditorPaste(event: ClipboardEvent): boolean {
   return true;
 }
 
+// Another conversation: keep this one's draft and bring back the other's.
+// Declared before the draft watcher below so the text is kept before a
+// draft reset from the new conversation could clear the editor.
+watch(
+  () => props.draftScope ?? null,
+  (next, previous) => {
+    if (previous) stashDraft(previous);
+    else revokeAttachments(pendingAttachments.value);
+    const restored = next ? takeComposerDraft(next) : null;
+    pendingAttachments.value = restored?.attachments ?? [];
+    editorRef.value?.setContent(restored?.doc ?? null);
+    clearAutocomplete();
+    attachError.value = "";
+    appliedScope = next;
+    draft.value = restored?.doc ? tiptapToRichMessage(restored.doc).body : "";
+  },
+);
+
 // Clear editor content when draft is reset externally (e.g. after successful send)
 watch(
   () => draft.value,
   (newVal) => {
+    // The conversation is changing; the watcher above owns the editor.
+    if ((props.draftScope ?? null) !== appliedScope) return;
     if (newVal === "") clearAutocomplete();
     if (newVal === "" && editorRef.value && !editorRef.value.isEmpty()) {
       editorRef.value.clear();
@@ -543,6 +646,8 @@ const cls = {
   replyPreview: css({ flex: 1, minWidth: 0, fontStyle: "italic", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
   muted: css({ margin: 0, color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
   pushEnd: css({ ml: "auto" }),
+  error: css({ borderColor: "danger.text", bg: "danger.subtle", color: "danger.text" }),
+  errorText: css({ flex: 1, minWidth: 0, fontWeight: 600, overflowWrap: "anywhere" }),
   previewIcon: css({ display: "flex", alignItems: "center", justifyContent: "center", width: "32px", height: "32px", flex: "none", borderRadius: "sm", bg: "surface.2", color: "fg.muted", "& svg": { width: "16px", height: "16px" } }),
   previewText: css({ minWidth: 0, flex: 1 }),
   previewTitle: css({ fontWeight: 700, color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
@@ -574,7 +679,7 @@ const cls = {
     @keydown.capture="onComposerKeydown"
   >
     <div
-      v-if="replyingTo || showForumTitleInput || linkPreview.showCard.value || uploadProgress.uploading || pendingPastes > 0"
+      v-if="replyingTo || showForumTitleInput || linkPreview.showCard.value || uploadProgress.uploading || pendingPastes > 0 || attachError"
       :class="cls.aux"
     >
       <!-- Reply context chip — appears above the composer when the
@@ -656,6 +761,20 @@ const cls = {
         <p :class="cls.muted">
           Top-level forum posts need a title.
         </p>
+      </div>
+
+      <div v-if="attachError" :class="[cls.chip, cls.error]" role="alert">
+        <span :class="cls.errorText">{{ attachError }}</span>
+        <AppTooltip label="Dismiss">
+          <button
+            type="button"
+            :class="[iconbtn({ size: 'sm' }), cls.pushEnd]"
+            aria-label="Dismiss"
+            @click="attachError = ''"
+          >
+            <X aria-hidden="true" />
+          </button>
+        </AppTooltip>
       </div>
 
       <output
@@ -770,7 +889,8 @@ const cls = {
           @send="onSend"
           @update="onEditorUpdate"
           @selection-update="checkAutocompleteFromEditor"
-          @cancel="onEditorCancel"
+          :initial-content="initialDraft?.doc ?? undefined"
+          :escape-handler="onEditorCancel"
           :paste-handler="onEditorPaste"
         />
       <ComposerAttachmentGrid

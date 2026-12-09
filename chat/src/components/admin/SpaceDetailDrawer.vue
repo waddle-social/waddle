@@ -3,9 +3,15 @@ import AppSelect from "@/components/ui/AppSelect.vue";
 // Admin V2 — slide-from-right drawer for editing a single space.
 // Three sections: editor, members, danger (delete) (Admin-Spaces board).
 import { computed, onMounted, ref, watch } from "vue";
-import { btn } from "styled-system/recipes";
+import { Dialog } from "@ark-ui/vue/dialog";
+import { X } from "lucide-vue-next";
+import { btn, iconbtn } from "styled-system/recipes";
+import AppDialog from "@/components/ui/AppDialog.vue";
 import AppDrawer from "@/components/ui/AppDrawer.vue";
-import { adminClasses as a, affiliationLabel } from "@/components/admin/admin-classes";
+import PageStatus from "@/components/ui/PageStatus.vue";
+import { dialogParts } from "@/ui/part-classes";
+import { formClasses as f } from "@/components/modals/form-classes";
+import { adminClasses as a, affiliationLabel, roleChangeConfirmation } from "@/components/admin/admin-classes";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import type { BrowserXmppClient } from "@/lib/xmpp";
 import type {
@@ -50,6 +56,26 @@ let membersRequestId = 0;
 const showDelete = ref(false);
 const deleting = ref(false);
 const deleteError = ref("");
+/** Deleting a space here deletes its rooms too, so its name is typed to confirm. */
+const deleteNameTyped = ref("");
+const deleteNameMatches = computed(() => deleteNameTyped.value.trim() === props.space.name.trim());
+watch(showDelete, () => {
+  deleteNameTyped.value = "";
+  deleteError.value = "";
+});
+
+/** A role change waiting for the admin's confirmation (owner, or no role). */
+const pendingRole = ref<{ title: string; message: string; confirmLabel: string; destructive: boolean; run: () => void } | null>(null);
+function confirmPendingRole() {
+  const action = pendingRole.value;
+  pendingRole.value = null;
+  action?.run();
+}
+function requestMemberRole(member: WasmAdminSpaceMemberEntry, role: Role) {
+  const ask = roleChangeConfirmation(member.jid, role, "space");
+  if (ask) pendingRole.value = { ...ask, run: () => void changeMemberRole(member, role) };
+  else void changeMemberRole(member, role);
+}
 
 watch(() => props.space, (s) => {
   editName.value = s.name;
@@ -76,7 +102,7 @@ async function loadMembers() {
     memberCursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== membersRequestId) return;
-    membersError.value = err instanceof Error ? err.message : "Failed to load members.";
+    membersError.value = err instanceof Error ? err.message : "Couldn't load members.";
   } finally {
     if (requestId === membersRequestId) {
       membersLoading.value = false;
@@ -102,7 +128,7 @@ async function loadMoreMembers() {
     memberCursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== membersRequestId) return;
-    membersError.value = err instanceof Error ? err.message : "Failed to load more members.";
+    membersError.value = err instanceof Error ? err.message : "Couldn't load more members.";
   } finally {
     membersLoadingMore.value = false;
   }
@@ -123,7 +149,7 @@ async function saveEdits() {
     });
     emit("changed");
   } catch (err: unknown) {
-    editError.value = err instanceof Error ? err.message : "Failed to update space.";
+    editError.value = err instanceof Error ? err.message : "Couldn't save the space.";
   } finally {
     editing.value = false;
   }
@@ -142,14 +168,14 @@ async function changeMemberRole(member: WasmAdminSpaceMemberEntry, newRole: Role
     await loadMembers();
     emit("changed");
   } catch (err: unknown) {
-    membersError.value = err instanceof Error ? err.message : "Failed to update role.";
+    membersError.value = err instanceof Error ? err.message : "Couldn't change the role.";
   } finally {
     memberMutating.value = null;
   }
 }
 
 async function confirmDelete() {
-  if (!props.xmppClient) return;
+  if (!props.xmppClient || !deleteNameMatches.value) return;
   deleting.value = true;
   deleteError.value = "";
   try {
@@ -160,7 +186,7 @@ async function confirmDelete() {
     showDelete.value = false;
     emit("deleted");
   } catch (err: unknown) {
-    deleteError.value = err instanceof Error ? err.message : "Failed to delete space.";
+    deleteError.value = err instanceof Error ? err.message : "Couldn't delete the space.";
   } finally {
     deleting.value = false;
   }
@@ -204,7 +230,7 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
       <section :class="a.section">
         <h3>Members</h3>
         <div v-if="membersError" :class="a.alert" role="alert">{{ membersError }}</div>
-        <p v-if="membersLoading" :class="a.sub">Loading…</p>
+        <PageStatus v-if="membersLoading" state="loading" />
         <template v-else-if="members.length > 0">
           <ul :class="a.plain" role="list">
             <li v-for="m in members" :key="m.jid" :class="a.subRow">
@@ -215,7 +241,7 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
                 :disabled="memberMutating === m.jid || membersLoadingMore || membersLoading"
                 :class="a.smallSelect"
                 :aria-label="`Role for ${m.jid}`"
-                @update:model-value="changeMemberRole(m, $event)"
+                @update:model-value="requestMemberRole(m, $event)"
               />
             </li>
           </ul>
@@ -229,7 +255,7 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
             {{ membersLoadingMore ? "Loading…" : "Load more members" }}
           </button>
         </template>
-        <p v-else :class="a.sub">No members yet.</p>
+        <PageStatus v-else state="empty" body="No members yet." />
       </section>
 
       <section :class="a.section">
@@ -240,7 +266,6 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
             <strong>{{ space.channel_count }}</strong>
             {{ space.channel_count === 1 ? "room" : "rooms" }}. This can't be undone.
           </p>
-          <div v-if="deleteError" :class="a.alert" role="alert">{{ deleteError }}</div>
           <button
             type="button"
             :class="[btn({ variant: 'danger', size: 'sm' }), a.start]"
@@ -252,14 +277,42 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
       </section>
     </div>
 
+    <!-- Not the shared ConfirmDialog: this deletion takes the rooms with it, so the name is typed. -->
+    <AppDialog v-model:open="showDelete" role="alertdialog" size="sm">
+      <div :class="dialogParts.head">
+        <Dialog.Title as-child><h2>Delete space?</h2></Dialog.Title>
+        <button :class="iconbtn()" type="button" aria-label="Close" @click="showDelete = false">
+          <X aria-hidden="true" />
+        </button>
+      </div>
+      <form :class="dialogParts.body" @submit.prevent="confirmDelete">
+        <Dialog.Description as-child>
+          <p>
+            This deletes {{ space.name }} and its {{ space.channel_count }}
+            {{ space.channel_count === 1 ? "room" : "rooms" }} for everyone. This can't be undone.
+          </p>
+        </Dialog.Description>
+        <label :class="a.field">
+          Type the space's name to confirm
+          <input v-model="deleteNameTyped" :class="a.input" type="text" autocomplete="off" :placeholder="space.name" />
+        </label>
+      </form>
+      <p v-if="deleteError" :class="f.alert" data-tone="danger" role="alert">{{ deleteError }}</p>
+      <div :class="dialogParts.foot">
+        <button :class="btn()" type="button" @click="showDelete = false">Cancel</button>
+        <button :class="btn({ variant: 'danger' })" type="button" :disabled="deleting || !deleteNameMatches" @click="confirmDelete">
+          {{ deleting ? "Deleting…" : "Delete space" }}
+        </button>
+      </div>
+    </AppDialog>
     <ConfirmDialog
-      v-model:open="showDelete"
-      title="Delete space?"
-      :message="`This deletes ${space.name} and its ${space.channel_count} room${space.channel_count === 1 ? '' : 's'}. This can't be undone.`"
-      confirm-label="Delete"
-      destructive
-      :loading="deleting"
-      @confirm="confirmDelete"
+      :open="pendingRole !== null"
+      :title="pendingRole?.title ?? ''"
+      :message="pendingRole?.message ?? ''"
+      :confirm-label="pendingRole?.confirmLabel"
+      :destructive="pendingRole?.destructive"
+      @update:open="(v: boolean) => { if (!v) pendingRole = null }"
+      @confirm="confirmPendingRole"
     />
   </AppDrawer>
 </template>

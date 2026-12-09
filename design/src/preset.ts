@@ -117,7 +117,7 @@ export const waddlePreset = definePreset({
     ':where(input, textarea, select, button)': { font: 'inherit' },
     '::selection': { bg: 'selection', color: 'inherit' },
     ':focus-visible': {
-      outline: '{borderWidths.focus} solid {colors.focus}',
+      outline: 'focus',
       outlineOffset: '2px',
       transition: 'outline-offset {durations.fast} {easings.out}',
       '@media (forced-colors: active)': { outlineColor: 'Highlight' },
@@ -192,6 +192,10 @@ export const waddlePreset = definePreset({
           hair: { value: '1px' },
           strong: { value: '2px' },
           focus: { value: '3px' },
+        },
+        // The one focus ring: `outline: 'focus'` (Panda's outline reads borders).
+        borders: {
+          focus: { value: '{borderWidths.focus} solid {colors.focus}' },
         },
         zIndex: {
           base: { value: 0 },
@@ -528,7 +532,7 @@ export const waddlePreset = definePreset({
         stackBox: { className: 'wd-stack', base: { display: 'flex', flexDirection: 'column', gap: '2', p: '4' } },
         focus: {
           className: 'wd-focus',
-          base: { outline: '{borderWidths.focus} solid {colors.focus}', outlineOffset: '2px', '@media (forced-colors: active)': { outlineColor: 'Highlight' } },
+          base: { outline: 'focus', outlineOffset: '2px', '@media (forced-colors: active)': { outlineColor: 'Highlight' } },
         },
 
         // 40px tall (control-h), 36px small; 44px on touch.
@@ -642,7 +646,7 @@ export const waddlePreset = definePreset({
             },
             '& textarea::placeholder': { color: 'fg.soft' },
             '& .wd-iconbtn': { borderRadius: concentric },
-            _focusWithin: { outline: '3px solid {colors.focus}', outlineOffset: '1px', boxShadow: `${focusHalo}, {shadows.elev.2}` },
+            _focusWithin: { outline: 'focus', outlineOffset: '1px', boxShadow: `${focusHalo}, {shadows.elev.2}` },
             ...forcedBorder,
           },
         },
@@ -668,7 +672,7 @@ export const waddlePreset = definePreset({
             _placeholder: { color: 'fg.soft' },
             _hover: { borderColor: 'fg.soft' },
             '&[aria-invalid="true"]': { borderColor: 'danger.text', boxShadow: 'inset 0 0 0 1px {colors.danger.text}' },
-            _focus: { outline: '3px solid {colors.focus}', outlineOffset: '1px', borderColor: 'border.strong', boxShadow: focusHalo },
+            _focus: { outline: 'focus', outlineOffset: '1px', borderColor: 'border.strong', boxShadow: focusHalo },
             ...forcedBorder,
           },
         },

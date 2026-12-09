@@ -1,5 +1,6 @@
 import { css, cx } from "styled-system/css";
 import { btn, input } from "styled-system/recipes";
+import { noticeClass } from "@/ui/part-classes";
 
 /**
  * Form parts shared by the room, community and member dialogs (Rooms-Dialogs
@@ -38,6 +39,8 @@ export const formClasses = {
   rowName: css({ font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", color: "fg" }),
   rowSub: css({ textStyle: "caption", color: "fg.muted" }),
   status: css({ display: "flex", alignItems: "center", gap: "2", minHeight: "{spacing.5}", textStyle: "caption", color: "fg.muted" }),
+  /** A failed action, as a danger strip between a dialog's body and its footer (`role="alert"`). */
+  alert: cx(noticeClass, css({ mx: "6", mb: "2" })),
   /** Footer that stacks on phones: danger action above Cancel / Save. */
   footSplit: css({ flexWrap: "wrap" }),
 };

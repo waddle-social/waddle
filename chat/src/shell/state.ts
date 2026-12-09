@@ -27,6 +27,10 @@ export function useChatShellState() {
   const showEditChannel = ref(false);
   const showWaddleSettings = ref(false);
   const showMembers = ref(false);
+  /** "Add people" opens the members dialog with its search focused. */
+  const focusMemberSearch = ref(false);
+  /** The Settings section to open at, by its element id; `null` opens at the top. */
+  const settingsSection = ref<string | null>(null);
   /** Look up, join and follow communities hosted on other servers. */
   const showRemoteCommunities = ref(false);
   /** The home Space a room found in that dialog can be linked into, when opened for one. */
@@ -64,6 +68,8 @@ export function useChatShellState() {
     showEditChannel,
     showWaddleSettings,
     showMembers,
+    focusMemberSearch,
+    settingsSection,
     showRemoteCommunities,
     linkTargetSpaceId,
     showPinnedPanel,

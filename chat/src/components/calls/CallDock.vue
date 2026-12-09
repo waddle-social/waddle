@@ -112,7 +112,7 @@ const unreadClass = badge();
       <button
         type="button"
         :class="iconbtn({ size: 'sm' })"
-        aria-label="Close dock"
+        aria-label="Close"
         @click="emit('close')"
       >
         <X aria-hidden="true" />

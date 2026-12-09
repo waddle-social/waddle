@@ -271,9 +271,20 @@ describe("useNotificationOrchestration DM activity", () => {
 
   test("suppresses the banner while the user is viewing that DM", () => {
     const h = makeHarness({ sidebarMode: "dms", activePeerJid: "bob@example.test" });
+    h.ui.activePage.value = "chat";
     h.orchestration.notifyDmActivity(dmMessage());
 
     expect(h.showDmNotification).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+
+  test.each(["unread", "settings", "feed"] as const)("shows the banner while that DM is behind %s", (view) => {
+    const h = makeHarness({ sidebarMode: "dms", activePeerJid: "bob@example.test" });
+    h.ui.activePage.value = view === "feed" ? "chat" : view;
+    if (view === "feed") h.ui.activeCommunitySurface.value = "feed";
+    h.orchestration.notifyDmActivity(dmMessage());
+
+    expect(h.showDmNotification).toHaveBeenCalledTimes(1);
     h.scope.stop();
   });
 

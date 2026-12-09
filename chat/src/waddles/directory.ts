@@ -143,6 +143,8 @@ export function useWaddleDirectory(
     description: "",
     position: 0,
   });
+  /** Why the open room's access settings are not shown; empty once they loaded. */
+  const channelAccessError = ref("");
 
   const currentChannel = computed(
     () => channels.value.find((c) => c.id === activeChannelId.value) ?? null,
@@ -160,10 +162,11 @@ export function useWaddleDirectory(
   const roomBots = computed(() => botsByChannelId.value[activeChannelId.value ?? ""] ?? []);
 
   const currentRole = computed(() => {
-    if (!session.value || !currentSpace.value) return null;
+    // A room outside any space has roles too: the account's own affiliation in it.
+    if (!session.value) return null;
     return (
       members.value.find((m) => m.jid === barePeerJid(session.value!.jid))?.affiliation ??
-      currentSpace.value.role ??
+      currentSpace.value?.role ??
       null
     );
   });
@@ -199,10 +202,15 @@ export function useWaddleDirectory(
     ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? ""),
   );
 
+  /**
+   * Whether the account may create rooms and spaces here: the server's
+   * owner, or the owner of any space. It does not depend on what is
+   * selected, so the server menu offers the same actions everywhere.
+   */
   const canManageChannels = computed(() =>
     homeHostsRooms.value && (
-      ["owner"].includes(serverRole.value ?? "") ||
-      ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? "")
+      serverRole.value === "owner" ||
+      waddles.value.some((space) => space.role === "owner")
     ),
   );
 
@@ -226,9 +234,23 @@ export function useWaddleDirectory(
     members.value.find((m) => m.jid === barePeerJid(session.value!.jid))?.affiliation === "owner",
   );
 
-  /** Room settings for the selected room: a channel manager, in a room of this deployment. */
+  /**
+   * Editing and moving the selected room: the server's owner, or the owner
+   * of the room's space (of the room itself when it is in none), in a room
+   * of this deployment.
+   */
   const canManageCurrentChannel = computed(() =>
-    canManageChannels.value && !currentChannelIsRemote.value,
+    homeHostsRooms.value &&
+    !currentChannelIsRemote.value &&
+    !!currentChannel.value && (
+      serverRole.value === "owner" ||
+      (currentSpaceRole.value ?? currentRole.value) === "owner"
+    ),
+  );
+
+  /** Whether Room settings has anything for the account: editing the room, or deleting it. */
+  const canOpenRoomSettings = computed(() =>
+    canManageCurrentChannel.value || canDeleteCurrentChannel.value,
   );
 
   const canManageMembers = computed(() =>
@@ -813,6 +835,7 @@ export function useWaddleDirectory(
     const generation = clientGeneration;
     const channel = currentChannel.value;
     const client = xmppClient.value;
+    channelAccessError.value = "";
     if (!channel?.jid || !client) return;
     try {
       const access = await fetchMucRoomAccess(client, channel.jid);
@@ -826,8 +849,13 @@ export function useWaddleDirectory(
         password: "",
         remove_password: false,
       };
-    } catch {
-      // Not an owner: the form is unavailable, so access stays read-only.
+    } catch (error) {
+      if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
+      // The owner form is the room owner's alone; anything else is a failed load.
+      const refused = ["forbidden", "not-allowed"].includes(stanzaErrorContext(error).condition ?? "");
+      channelAccessError.value = refused
+        ? "Only the room's owner can change who can join."
+        : "Couldn't load access settings. Close and reopen Room settings to try again.";
     }
   }
 
@@ -995,6 +1023,7 @@ export function useWaddleDirectory(
     createChannelForm,
     editChannelForm,
     loadChannelAccessSettings,
+    channelAccessError,
     currentSpace,
     isEmptyDeployment,
     currentChannel,
@@ -1008,6 +1037,7 @@ export function useWaddleDirectory(
     homeHostsRooms,
     canManageCurrentChannel,
     canDeleteCurrentChannel,
+    canOpenRoomSettings,
     currentChannelIsRemote,
     canManageMembers,
     canManageCurrentMembers,
@@ -1034,14 +1064,14 @@ export function useWaddleDirectory(
 function spaceLinkError(error: unknown): string {
   switch (stanzaErrorContext(error).condition) {
     case "not-acceptable":
-      return "This server can't link that room. Only rooms on servers it reaches can be linked, and a Space holds up to 100 of them.";
+      return "This server can't link that room. Only rooms on servers it reaches can be linked, and a space holds up to 100 of them.";
     case "bad-request":
       return "That isn't a room address.";
     case "forbidden":
-      return "Only the Space's admins can change its rooms.";
+      return "Only the space's admins can change its rooms.";
     case "item-not-found":
-      return "The Space no longer lists that room.";
+      return "The space no longer lists that room.";
     default:
-      return "The Space couldn't be changed. Try again.";
+      return "The space couldn't be changed. Try again.";
   }
 }

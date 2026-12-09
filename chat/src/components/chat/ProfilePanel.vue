@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useStore } from "@nanostores/vue";
 import { Popover } from "@ark-ui/vue/popover";
 import type { PopoverOpenChangeDetails, PopoverRootProps } from "@ark-ui/vue/popover";
-import { LogOut, Settings, UserPlus } from "lucide-vue-next";
+import { LogOut, Pencil, Settings, Smile, UserPlus } from "lucide-vue-next";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { connectionStore } from "@/lib/connection-store";
 import { css, cx } from "styled-system/css";
@@ -12,6 +12,7 @@ import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { personLabel } from "@/lib/display-names";
 import PresencePicker from "@/components/chat/PresencePicker.vue";
 import { $selfPresenceShow } from "@/presence/presence-store";
+import { presenceLabel } from "@/presence/presence-label";
 import { menuClasses } from "@/ui/menu-classes";
 import type { OccupantPresence } from "@/lib/xmpp-client";
 import type { WaddleSession } from "@/lib/server-auth";
@@ -28,7 +29,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   logout: [];
-  "open-settings": [];
+  /** Open Settings, at `section` (a section id of the settings page) when given. */
+  "open-settings": [section?: "profile" | "status"];
 }>();
 
 /** Our own display name (learned from the server's stamps), else the username. */
@@ -36,16 +38,13 @@ const selfName = computed(() => personLabel(props.session.jid, props.session.use
 const accountMenuLabel = computed(() => `${selfName.value} — Account menu`);
 
 // The footer trigger reads the own status as others see it, auto-away
-// included, so it matches the own avatar's dot (Sidebar board: "Available").
+// included, so it matches the own avatar's dot.
 const selfShow = useStore($selfPresenceShow);
-const STATUS: Record<string, { label: string; presence: OccupantPresence }> = {
-  available: { label: "Available", presence: "online" },
-  chat: { label: "Free to chat", presence: "online" },
-  away: { label: "Away", presence: "away" },
-  xa: { label: "Away", presence: "away" },
-  dnd: { label: "Do Not Disturb", presence: "dnd" },
-};
-const status = computed(() => STATUS[selfShow.value] ?? STATUS.available!);
+const DOT: Record<string, OccupantPresence> = { away: "away", xa: "away", dnd: "dnd" };
+const status = computed(() => ({
+  label: presenceLabel(selfShow.value),
+  presence: DOT[selfShow.value] ?? "online",
+}));
 
 const menuOpen = ref(false);
 
@@ -59,9 +58,9 @@ function closeMenu() {
   menuOpen.value = false;
 }
 
-function handleOpenSettings() {
+function handleOpenSettings(section?: "profile" | "status") {
   closeMenu();
-  emit("open-settings");
+  emit("open-settings", section);
 }
 
 function handleAddAccount() {
@@ -216,7 +215,15 @@ const footerText = css({ minWidth: 0, display: "flex", flexDirection: "column", 
             </template>
             <div :class="separator" aria-hidden="true" />
             <PresencePicker />
-            <button :class="row" type="button" @click="handleOpenSettings">
+            <button :class="row" type="button" @click="handleOpenSettings('status')">
+              <Smile aria-hidden="true" />
+              <span>Set a status</span>
+            </button>
+            <button :class="row" type="button" @click="handleOpenSettings('profile')">
+              <Pencil aria-hidden="true" />
+              <span>Edit profile</span>
+            </button>
+            <button :class="row" type="button" @click="handleOpenSettings()">
               <Settings aria-hidden="true" />
               <span>Settings</span>
             </button>

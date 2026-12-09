@@ -283,20 +283,13 @@ function roomsPageController(options: { federation: boolean; channels?: unknown[
 }
 
 describe("the room browser", () => {
-  test("offers joining from another server only while the home server advertises federation", async () => {
+  test("leaves joining from another server to the rail's add button", async () => {
     const federating = await renderVueComponent(
       "../src/components/community/pages/RoomsPage.vue",
       { controller: roomsPageController({ federation: true }) },
       import.meta.url,
     );
-    expect(federating).toContain("Join from another server");
-
-    const notFederating = await renderVueComponent(
-      "../src/components/community/pages/RoomsPage.vue",
-      { controller: roomsPageController({ federation: false }) },
-      import.meta.url,
-    );
-    expect(notFederating).not.toContain("Join from another server");
+    expect(federating).not.toContain("Join from another server");
   });
 
   test("names the server of a joined room on another server, and not of a home room", async () => {

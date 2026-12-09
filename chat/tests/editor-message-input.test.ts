@@ -166,17 +166,64 @@ describe("message input editor", () => {
     }
   });
 
-  test("leaves Enter to Tiptap while editing in the middle of a document", () => {
-    const editor = createEditor({
-      type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text: "hello world" }] }],
-    });
+  test("uses Enter to send from the middle of a plain paragraph", () => {
+    let submitted: Record<string, unknown> | undefined;
+    const editor = createEditor(
+      {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "hello world" }] }],
+      },
+      (doc) => {
+        submitted = doc;
+      },
+    );
 
     try {
       editor.commands.setTextSelection(6);
-      expect(isChatSubmitBoundary(editor)).toBe(false);
+      expect(isChatSubmitBoundary(editor)).toBe(true);
       expect(dispatchEditorKeydown(editor)).toBe(true);
+      expect(editor.getJSON().content).toHaveLength(1);
+      expect(submitted).toEqual(editor.getJSON());
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  test("uses Enter to send with paragraphs after the caret", () => {
+    let submitted = 0;
+    const editor = createEditor(
+      {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "first" }] },
+          { type: "paragraph", content: [{ type: "text", text: "second" }] },
+        ],
+      },
+      () => {
+        submitted += 1;
+      },
+    );
+
+    try {
+      editor.commands.setTextSelection(3);
+      expect(dispatchEditorKeydown(editor)).toBe(true);
+      expect(submitted).toBe(1);
       expect(editor.getJSON().content).toHaveLength(2);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  test("hands an empty editor's Enter to the owner without changing the document", () => {
+    let submitted = 0;
+    const editor = createEditor({ type: "doc", content: [{ type: "paragraph" }] }, () => {
+      submitted += 1;
+    });
+
+    try {
+      expect(dispatchChatEnter(editor)).toBe(true);
+      expect(submitted).toBe(1);
+      expect(editor.isEmpty).toBe(true);
     } finally {
       editor.destroy();
     }
@@ -206,17 +253,24 @@ describe("message input editor", () => {
     }
   });
 
-  test("leaves Enter to Tiptap when selected text has content after it", () => {
-    const editor = createEditor({
-      type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text: "hello world" }] }],
-    });
+  test("uses Enter to send when selected text has content after it", () => {
+    let submitted = 0;
+    const editor = createEditor(
+      {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "hello world" }] }],
+      },
+      () => {
+        submitted += 1;
+      },
+    );
 
     try {
       editor.commands.setTextSelection({ from: 1, to: 6 });
-      expect(isChatSubmitBoundary(editor)).toBe(false);
+      expect(isChatSubmitBoundary(editor)).toBe(true);
       expect(dispatchEditorKeydown(editor)).toBe(true);
-      expect(editor.getJSON().content).toHaveLength(2);
+      expect(submitted).toBe(1);
+      expect(editor.getJSON().content).toHaveLength(1);
     } finally {
       editor.destroy();
     }

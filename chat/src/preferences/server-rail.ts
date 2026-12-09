@@ -1,9 +1,9 @@
 import { ref, type Ref } from "vue";
-import { readStoredRailTile, writeStoredRailTile } from "@/lib/server-rail";
+import { readStoredLastRooms, readStoredRailTile, writeStoredLastRooms, writeStoredRailTile } from "@/lib/server-rail";
 
 interface AccountRail {
   tile: Ref<string | null>;
-  /** The room last open on each server, for this page's life. */
+  /** The conversation last open under each tile: a room on a server, a direct message on Home. */
   lastRoom: Map<string, string>;
 }
 
@@ -12,7 +12,7 @@ const rails = new Map<string, AccountRail>();
 function railOf(account: string): AccountRail {
   let rail = rails.get(account);
   if (!rail) {
-    rail = { tile: ref(readStoredRailTile(account)), lastRoom: new Map() };
+    rail = { tile: ref(readStoredRailTile(account)), lastRoom: readStoredLastRooms(account) };
     rails.set(account, rail);
   }
   return rail;
@@ -28,7 +28,11 @@ export function useRailTile(account: string) {
       rail.tile.value = value;
       writeStoredRailTile(account, value);
     },
-    rememberRoom: (domain: string, roomId: string) => void rail.lastRoom.set(domain, roomId),
-    lastRoomOn: (domain: string) => rail.lastRoom.get(domain),
+    rememberRoom(tile: string, id: string) {
+      if (rail.lastRoom.get(tile) === id) return;
+      rail.lastRoom.set(tile, id);
+      writeStoredLastRooms(account, rail.lastRoom);
+    },
+    lastRoomOn: (tile: string) => rail.lastRoom.get(tile),
   };
 }

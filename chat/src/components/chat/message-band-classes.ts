@@ -93,7 +93,7 @@ export const actionChipClasses = {
     transition: "background-color {durations.fast} {easings.out}, border-color {durations.fast} {easings.out}, color {durations.fast} {easings.out}",
     "& svg": { width: "16px", height: "16px", flex: "none", opacity: 0.75 },
     "&:hover:not(:disabled)": { bg: "action.subtle", borderColor: "action.text", color: "action.text" },
-    _focusVisible: { outline: "{borderWidths.focus} solid {colors.focus}", outlineOffset: "2px" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px" },
     _disabled: { cursor: "not-allowed", opacity: 0.55 },
     "&[data-state=error]": { borderColor: "danger.text", color: "danger.text" },
     "&[data-state=warning]": { borderColor: "warning", color: "warning.text" },

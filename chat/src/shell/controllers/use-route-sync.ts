@@ -63,8 +63,14 @@ export function applyMatchToShellState(ui: ChatShellState, match: RouteMatch): v
     ui.feedDefaultFilter.value = "all";
     ui.feedDefaultComposerMode.value = "post";
   }
-  ui.sidebarMode.value =
-    match.id === "dm" || match.id === "groupDmRoom" ? "dms" : "channels";
+  // A view opens over the conversation and leaves its kind as it was.
+  if (match.id === "dm" || match.id === "groupDmRoom") {
+    ui.sidebarMode.value = "dms";
+  } else if (
+    match.id === "home" || match.id === "dmList" || match.id === "channel" || match.id === "channelExtension"
+  ) {
+    ui.sidebarMode.value = "channels";
+  }
   // #414/#951: channel and DM conversation routes carry the pinned-panel flag.
   ui.showPinnedPanel.value =
     match.id === "channel" || match.id === "channelExtension" || match.id === "dm" || match.id === "groupDmRoom"
@@ -85,7 +91,14 @@ interface RouteSyncDeps {
   activeRightPanel: Ref<ActiveRightPanel | null>;
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
   clearPendingChannelRoomJidSelection: () => void;
-  openDm: (peerJid: string, options?: { intent?: ChannelLoadIntent; scope?: "muc-occupant" }) => Promise<void>;
+  openDm: (
+    peerJid: string,
+    options?: { intent?: ChannelLoadIntent; scope?: "muc-occupant"; keepIfOpen?: boolean },
+  ) => Promise<void>;
+  /** The selected room with its timeline loaded and nothing missed (`useRoomSync`). */
+  isRoomTimelineCurrent: (channelId: string) => boolean;
+  /** Unread messages in a room, for the unread divider of a fresh load. */
+  channelUnreadCount: (channelId: string) => number;
   selectGroupDm: (
     roomJid: string,
     options?: { updateUrl?: boolean; intent?: ChannelLoadIntent; fromRoute?: boolean },
@@ -116,6 +129,8 @@ export function useRouteSync(deps: RouteSyncDeps) {
     activeExtensionRouteKey,
     clearPendingChannelRoomJidSelection,
     openDm,
+    isRoomTimelineCurrent,
+    channelUnreadCount,
     selectGroupDm,
     clearPendingChannelRoute,
   } = deps;
@@ -260,33 +275,34 @@ export function useRouteSync(deps: RouteSyncDeps) {
     if (match.id === "dmList") {
       navigate({ id: "home" }, { replace: true });
     }
-    // Routes that don't reference a specific channel/DM target also
-    // drop the chat-context state. (Channel/extension/dm routes set
+    // Home closes the conversation. (Channel/extension/dm routes set
     // their own context further down.)
-    if (
-      match.id === "home"
-      || match.id === "feed"
-      || match.id === "stories"
-      || match.id === "events"
-      || match.id === "dmList"
-      || match.id === "rooms"
-      || match.id === "members"
-    ) {
+    if (match.id === "home" || match.id === "dmList") {
       dmConversations.closeDm();
       waddles.activeChannelId.value = null;
       activeExtensionRouteKey.value = null;
       activeRightPanel.value = null;
       activeThreadTargetMessageId.value = null;
       activeThreadStack.value = [];
-      if (match.id === "home" || match.id === "dmList") messaging.clearMessages();
+      messaging.clearMessages();
       return;
     }
+    // A view opens over the conversation: the room or direct message stays
+    // selected and loaded behind it.
     if (
       match.id === "admin"
       || match.id === "settings"
       || match.id === "threads"
       || match.id === "unread"
+      || match.id === "feed"
+      || match.id === "stories"
+      || match.id === "events"
+      || match.id === "rooms"
+      || match.id === "members"
     ) {
+      if (match.id !== "admin" && match.id !== "settings" && match.id !== "threads" && match.id !== "unread") {
+        activeRightPanel.value = null;
+      }
       activeThreadTargetMessageId.value = null;
       activeThreadStack.value = [];
       activeExtensionRouteKey.value = null;
@@ -294,7 +310,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
     }
     if (match.id === "dm") {
       activeExtensionRouteKey.value = null;
-      await openDm(match.params.peerJid, { intent: "automatic",
+      await openDm(match.params.peerJid, { intent: "automatic", keepIfOpen: options.intent === "explicit-navigation",
         ...(match.search.scope === "occupant" ? { scope: "muc-occupant" as const } : {}) });
       if (requestId !== routeRequestId) return;
       activeThreadTargetMessageId.value = null;
@@ -414,13 +430,17 @@ export function useRouteSync(deps: RouteSyncDeps) {
       }
       return;
     }
-    waddles.activeChannelId.value = ch.id;
-    void waddles.reloadChannelMembers(ch.id);
-    messaging.clearMessages();
-    await messaging.loadMessages(ch.spaceId ?? "", ch.id, 0, [], {
-      intent: options.intent ?? "automatic",
-    });
-    if (!isCurrentRouteRequest(requestId)) return;
+    // Back/Forward into the room that is already loaded keeps its timeline.
+    if (options.intent !== "explicit-navigation" || !isRoomTimelineCurrent(ch.id)) {
+      const unreadAtLoad = channelUnreadCount(ch.id);
+      waddles.activeChannelId.value = ch.id;
+      void waddles.reloadChannelMembers(ch.id);
+      messaging.clearMessages();
+      await messaging.loadMessages(ch.spaceId ?? "", ch.id, unreadAtLoad, [], {
+        intent: options.intent ?? "automatic",
+      });
+      if (!isCurrentRouteRequest(requestId)) return;
+    }
 
     // Restore the thread panel from the URL and initialize paging for every
     // visible thread pane. Dedupe in the messaging composable keeps already

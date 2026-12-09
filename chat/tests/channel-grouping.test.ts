@@ -69,7 +69,7 @@ describe("groupChannelsBySpace", () => {
 
     expect(groups).toHaveLength(1);
     expect(groups[0]?.id).toBe(STANDALONE_CHANNEL_GROUP_ID);
-    expect(groups[0]?.name).toBe("Standalone channels");
+    expect(groups[0]?.name).toBe("Other rooms");
     expect(groups[0]?.space).toBeNull();
   });
 });
@@ -120,9 +120,9 @@ describe("groupChannelsBySpace with rooms on other servers", () => {
     );
     expect(groups.map((group) => [group.name, group.server?.name ?? null, group.channels.map((channel) => channel.id)])).toEqual([
       ["General", null, ["chat"]],
-      ["Channels", "chat.example.org", ["lobby"]],
+      ["Rooms", "chat.example.org", ["lobby"]],
       ["Engineering", "waddle.social", ["alpha", "beta"]],
-      ["Channels", "waddle.social", ["stray"]],
+      ["Rooms", "waddle.social", ["stray"]],
     ]);
     expect(groups[2]!.server!.id).toBe(groups[3]!.server!.id);
   });

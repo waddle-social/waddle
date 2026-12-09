@@ -16,6 +16,7 @@ import { mapLiveRoomMessageToTimeline } from "@/channels/timeline";
 import { fromLiveDmMessage } from "@/dms/message-timeline-state";
 import type { TimelineMessage } from "@/lib/chat-ui";
 import type { ContentAreaHandle } from "@/shell/controllers/use-active-conversation";
+import { toast } from "@/ui/toaster";
 
 interface PinnedMessagesDeps {
   ui: ChatShellState;
@@ -63,15 +64,17 @@ export function usePinnedMessages(deps: PinnedMessagesDeps) {
     if (isActiveDirectDmSurface()) {
       const peer = dmConversations.activePeerJid.value;
       if (!peer || !("pinDirectMessage" in client)) return;
-      void client.pinDirectMessage(peer, stanzaId).catch((error: unknown) => {
+      void client.pinDirectMessage(peer, stanzaId).then(() => toast({ title: "Pinned" }), (error: unknown) => {
         console.warn("pinDirectMessage failed", error);
+        toast({ title: "Couldn't pin the message", tone: "danger" });
       });
       return;
     }
     const channel = waddles.currentChannel.value;
     if (!channel) return;
-    void client.pinMessage(channel.spaceId ?? "", channel.id, stanzaId).catch((error: unknown) => {
+    void client.pinMessage(channel.spaceId ?? "", channel.id, stanzaId).then(() => toast({ title: "Pinned" }), (error: unknown) => {
       console.warn("pinMessage failed", error);
+      toast({ title: "Couldn't pin the message", tone: "danger" });
     });
   }
 
@@ -89,6 +92,7 @@ export function usePinnedMessages(deps: PinnedMessagesDeps) {
       if (!peer || !("unpinDirectMessage" in client)) return;
       void client.unpinDirectMessage(peer, stanzaId).catch((error: unknown) => {
         console.warn("unpinDirectMessage failed", error);
+        toast({ title: "Couldn't unpin the message", tone: "danger" });
       });
       return;
     }
@@ -96,6 +100,7 @@ export function usePinnedMessages(deps: PinnedMessagesDeps) {
     if (!channel) return;
     void client.unpinMessage(channel.spaceId ?? "", channel.id, stanzaId).catch((error: unknown) => {
       console.warn("unpinMessage failed", error);
+      toast({ title: "Couldn't unpin the message", tone: "danger" });
     });
   }
 

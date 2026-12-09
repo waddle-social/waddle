@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { ChevronLeft, Hash, MessagesSquare } from "lucide-vue-next";
+import { computed, ref } from "vue";
+import { Hash, MessagesSquare } from "lucide-vue-next";
 import spot from "@waddle/design/assets/spot-empty.svg?url";
 import { css, cx } from "styled-system/css";
-import { badge, btn, empty } from "styled-system/recipes";
+import { badge, btn, input } from "styled-system/recipes";
 import { isForumChannel } from "@/lib/channel-types";
 import { pageClasses as page } from "@/components/community/pages/page-classes";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { useCallParticipantAvatarJid } from "@/lib/avatars/use-call-participant-avatar";
 import { buildHomeChannelUnreadMap } from "@/home/dashboard-props";
@@ -144,6 +146,13 @@ const tiles = computed<RoomTile[]>(() => {
     );
 });
 
+/** Narrows the list to rooms whose name contains what was typed. */
+const filter = ref("");
+const shownTiles = computed(() => {
+  const needle = filter.value.trim().toLowerCase();
+  return needle ? tiles.value.filter((tile) => tile.channel.name.toLowerCase().includes(needle)) : tiles.value;
+});
+
 const liveCount = computed(() => tiles.value.filter((tile) => tile.live).length);
 
 function tileAvatars(tile: RoomTile): { nick: string; jid: string | null }[] {
@@ -169,11 +178,11 @@ const newRoomBtn = btn({ variant: "primary" });
 const desktopOnly = css({ display: "none", md: { display: "inline-flex" } });
 const newRoomSmBtn = btn({ variant: "primary", size: "sm" });
 const joinBtn = btn({ variant: "live", size: "sm" });
-const joinRemoteBtn = btn();
+const filterInput = cx(input(), css({ width: "100%", maxWidth: "480px" }));
+const srOnly = css({ srOnly: true });
 const forgetBtn = cx(btn({ size: "sm" }), css({ color: "danger.text" }));
 const mentionBadge = badge();
 const unreadBadge = badge({ variant: "quiet" });
-const emptyClass = cx(empty(), css({ pt: "16", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg" } }));
 const loadingClass = css({ py: "6", textAlign: "center", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
 const list = css({ margin: 0, padding: 0, listStyle: "none", borderRadius: "panel", border: "1px solid {colors.border.soft}", bg: "surface", overflow: "hidden", "--ring-bg": "{colors.surface}" });
 const row = css({
@@ -216,15 +225,13 @@ const section = css({ display: "flex", flexDirection: "column", gap: "3" });
 <template>
   <div :class="page.root">
     <!-- Phone header: back to the home screen, which is the sidebar. -->
-    <header :class="page.mobileBar" data-theme="night">
-      <button type="button" :class="page.mobileNav" aria-label="Back to home" @click="emit('openNav')">
-        <ChevronLeft aria-hidden="true" />
-      </button>
-      <b :class="page.mobileTitle">Browse rooms</b>
-      <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomSmBtn" @click="openCreateChannelDialog()">
-        New room
-      </button>
-    </header>
+    <MobilePageHeader title="Browse rooms" @back="emit('openNav')">
+      <template #action>
+        <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomSmBtn" @click="openCreateChannelDialog()">
+          New room
+        </button>
+      </template>
+    </MobilePageHeader>
 
     <div :class="page.scroll">
       <div :class="page.content">
@@ -237,36 +244,32 @@ const section = css({ display: "flex", flexDirection: "column", gap: "3" });
             <h1 :class="page.h1">Browse rooms</h1>
             <p :class="page.lead">Sorted by what is happening: huddles first, then mentions and unread.</p>
           </div>
-          <!-- Offered only while the home server federates with other servers;
-               shown at every width, since the phone bar has no room for it. -->
-          <button
-            v-if="waddles.federationAvailable.value"
-            type="button"
-            :class="joinRemoteBtn"
-            @click="ui.showRemoteCommunities.value = true"
-          >
-            Join from another server
-          </button>
           <button v-if="waddles.canManageChannels.value && tiles.length > 0" type="button" :class="[newRoomBtn, desktopOnly]" @click="openCreateChannelDialog()">
             New room
           </button>
         </header>
 
         <section aria-label="Rooms" :class="section">
-          <div v-if="waddles.isLoadingStructure.value && tiles.length === 0" :class="loadingClass" role="status">
-            Finding your rooms.
-          </div>
-          <div v-else-if="tiles.length === 0" :class="emptyClass" role="status">
-            <img :src="spot" alt="" />
-            <h2>No rooms yet</h2>
-            <p v-if="waddles.canManageChannels.value">Create the first one to get people talking.</p>
-            <p v-else>They show up here once a server owner creates one.</p>
-            <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomBtn" @click="openCreateChannelDialog()">
-              New room
-            </button>
-          </div>
+          <PageStatus v-if="waddles.isLoadingStructure.value && tiles.length === 0" state="loading" label="Finding your rooms." />
+          <PageStatus
+            v-else-if="tiles.length === 0"
+            state="empty"
+            :image="spot"
+            title="No rooms yet"
+            :body="waddles.canManageChannels.value ? 'Create the first one to get people talking.' : 'They show up here once a server owner creates one.'"
+          >
+            <template #action>
+              <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomBtn" @click="openCreateChannelDialog()">
+                New room
+              </button>
+            </template>
+          </PageStatus>
+          <template v-else>
+          <label :class="srOnly" for="rooms-filter">Filter rooms</label>
+          <input id="rooms-filter" v-model="filter" :class="filterInput" type="search" autocomplete="off" placeholder="Filter rooms" />
+          <p v-if="shownTiles.length === 0" :class="loadingClass" role="status">No rooms match “{{ filter.trim() }}”</p>
           <ul v-else :class="list">
-            <li v-for="tile in tiles" :key="tile.channel.id" :class="row" :data-live="tile.live ? '' : undefined">
+            <li v-for="tile in shownTiles" :key="tile.channel.id" :class="row" :data-live="tile.live ? '' : undefined">
               <MessagesSquare v-if="isForumChannel(tile.channel)" :class="rowIcon" aria-hidden="true" />
               <Hash v-else :class="rowIcon" aria-hidden="true" />
               <button
@@ -296,6 +299,7 @@ const section = css({ display: "flex", flexDirection: "column", gap: "3" });
               </div>
             </li>
           </ul>
+          </template>
         </section>
 
         <!-- Rooms on other servers the user bookmarked, while this server

@@ -7,7 +7,7 @@ import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import { resolveChannelIdForRoomJid } from "@/lib/threads-channel-resolve";
 import ThreadsListPanel from "@/components/chat/ThreadsListPanel.vue";
 import InboxTabs from "@/components/chat/InboxTabs.vue";
-import SettingsMobileHeader from "@/components/chat/SettingsMobileHeader.vue";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
 import { pageClasses as pc } from "@/components/chat/inbox-classes";
 
 const props = defineProps<{
@@ -43,7 +43,7 @@ function joinCall(entry: WasmThreadEntry, media: CallMedia) {
 </script>
 
 <template>
-  <SettingsMobileHeader title="Inbox" @open-nav="emit('openNav')" />
+  <MobilePageHeader title="Inbox" @back="emit('openNav')" />
   <div :class="pc.scroll">
     <div :class="pc.page">
       <header :class="pc.head">

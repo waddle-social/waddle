@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { timelineRowKey } from "@/lib/timeline-row-key";
 import { messageMentionsBareJid } from "@/lib/mentions";
-import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from "vue";
 import { useStore } from "@nanostores/vue";
-import { Globe, RefreshCw, Upload } from "lucide-vue-next";
+import { Globe, RefreshCw, Upload, X } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
-import { btn, separator } from "styled-system/recipes";
+import { btn, iconbtn, separator } from "styled-system/recipes";
+import AppTooltip from "@/components/ui/AppTooltip.vue";
 import { $pinnedStanzaIds } from "@/stores/pinned-messages";
 import { isForumChannel as detectForumChannel } from "@/lib/channel-types";
 import type { NotifySettingsStore } from "@/lib/notify-settings";
@@ -72,6 +73,8 @@ import {
   type ThreadAttention,
 } from "./thread-reply-card";
 import { $livePresence, liveShow, presenceFromShow } from "@/presence/live-presence";
+import { presenceLabel, type PresenceShow } from "@/presence/presence-label";
+import { prefersCoarsePointer } from "./message-row-tap";
 import { useConnectionNotice } from "./composables/use-connection-notice";
 import { useMessageJump } from "./composables/use-message-jump";
 import { canModerateMessages } from "./message-moderation";
@@ -142,18 +145,27 @@ const props = defineProps<{
     threadOverride: { threadId: string; parentThreadId?: string },
     linkPreview?: ComposerLinkPreviewSendPayload,
   ) => Promise<void>;
+  /** The user may add people to the open room: the header menu offers "Add people". */
+  canAddPeopleToRoom?: boolean;
+  /** The user may leave the open room: the header menu offers "Leave room". */
+  canLeaveRoom?: boolean;
 }>();
 
 const emit = defineEmits<{
   openSettings: [];
+  /**
+   * `markup` is undefined for a GIF pick: not the composer's text, so the
+   * draft stays. `done` reports the outcome back to the composer.
+   */
   send: [
     body: string,
-    markup: MarkupSpan[],
+    markup: MarkupSpan[] | undefined,
     references: MessageReference[],
     files?: Array<File | Blob>,
     replyTo?: { id: string; author: string; body?: string },
     forumTitle?: string,
     linkPreview?: ComposerLinkPreviewSendPayload,
+    done?: (ok: boolean) => void,
   ];
   sendCallChat: [
     body: string,
@@ -165,7 +177,17 @@ const emit = defineEmits<{
     linkPreview?: ComposerLinkPreviewSendPayload,
   ];
   typing: [];
-  editMessage: [messageId: string, newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload];
+  editMessage: [messageId: string, newBody: string, markup: MarkupSpan[] | undefined, references: MessageReference[] | undefined, linkPreview: ComposerLinkPreviewSendPayload | undefined, done: (ok: boolean) => void];
+  /** Send an unsent (failed or refused) message again. */
+  retryMessage: [messageId: string];
+  /** Drop an unsent (failed or refused) message. */
+  discardMessage: [messageId: string];
+  /** The X on the error banner. */
+  dismissError: [];
+  /** Header menu, room only: open member management to add people. */
+  addPeopleToRoom: [];
+  /** Header menu, room only: leave the open room. */
+  leaveRoom: [];
   retractMessage: [messageId: string];
   /** Moderator delete of someone else's message (XEP-0425); rooms only. */
   moderateMessage: [messageId: string];
@@ -249,6 +271,7 @@ type MessageComposerHandle = {
   addAttachments: (files: Array<File | Blob>) => void;
   focus: () => void;
   focusExtensions: () => void;
+  insertText: (text: string) => boolean;
 };
 type ExtensionPaletteHandle = {
   focus: () => void;
@@ -258,6 +281,11 @@ function focusComposer() {
   // Wait for the reply chip/state update so the editor focus wins over the
   // message action button that was just clicked.
   void nextTick(() => composerRef.value?.focus());
+}
+
+/** Hand the caret back to the composer after something closes. Not on touch, where that raises the keyboard. */
+function returnFocusToComposer() {
+  if (!prefersCoarsePointer()) focusComposer();
 }
 
 function closeExtensionLauncher() {
@@ -295,10 +323,11 @@ async function openSearchResult(result: MessageSearchResult) {
 
 function onSend(
   body: string,
-  markup: MarkupSpan[],
+  markup: MarkupSpan[] | undefined,
   references: MessageReference[],
   files?: Array<File | Blob>,
   linkPreview?: ComposerLinkPreviewSendPayload,
+  settle?: (ok: boolean) => void,
 ) {
   const pending = replyingTo.value;
   emit(
@@ -310,12 +339,14 @@ function onSend(
     pending ? { id: pending.id, author: pending.author, ...(pending.body ? { body: pending.body } : {}) } : undefined,
     !pending && detectForumChannel(props.channel) ? forumTitle.value : undefined,
     linkPreview,
+    settle,
   );
   // Don't clear replyingTo here — wait for send to complete (success or failure)
 }
 
 function onSelectGif(url: string) {
-  onSend(url, [], []);
+  // No markup: a GIF is not what the composer holds, so its draft stays.
+  onSend(url, undefined, []);
 }
 
 const messagesContainer = ref<HTMLDivElement | null>(null);
@@ -359,6 +390,7 @@ const jumpToLive = useJumpToLiveEdge({
   scrollElement: computed(() => virtualTimelineRef.value?.scrollElement ?? null),
   mode: scrollDirection,
   scrollToEdge: (mode) => virtualTimelineRef.value?.scrollToPinnedEdge(mode) ?? false,
+  rowKeys: () => feedMessages.value.map(timelineRowKey),
 });
 const timelineScrollFrame = createScrollFrameScheduler(() => {
   updateCurrentDayMarker();
@@ -598,20 +630,36 @@ async function scrollToPinnedEdge(mode: ScrollDirectionMode) {
   return true;
 }
 
-/** Opens the message search panel (or focuses it when already open);
- * the header's Search button calls this through the shell. */
-function openSearch(): void {
-  showSearch.value = true;
+type SearchPanelHandle = { focus: () => void };
+const searchPanelRef = ref<SearchPanelHandle | null>(null);
+const setSearchPanelRef = (instance: SearchPanelHandle | null) => {
+  searchPanelRef.value = instance;
+};
+
+/**
+ * Opens the message search panel, or focuses it when already open (the
+ * header's Search button, Cmd/Ctrl+F). False with no conversation open.
+ */
+function openSearch(): boolean {
+  if (!props.channel && !props.dmPeer) return false;
+  if (showSearch.value) searchPanelRef.value?.focus();
+  else showSearch.value = true;
+  return true;
 }
 
-defineExpose({ messagesContainer, scrollToPinnedEdge, scrollToMessage, openSearch, openProfile: onAvatarClick });
+defineExpose({
+  messagesContainer,
+  scrollToPinnedEdge,
+  scrollToMessage,
+  openSearch,
+  openProfile: onAvatarClick,
+  /** Put the caret in the composer (after picking a room or DM). */
+  focus: focusComposer,
+});
 
+const SHOWS = new Set<string>(["available", "chat", "away", "xa", "dnd"]);
 function presenceText(show?: string): string {
-  if (show === "available") return "online";
-  if (show === "away") return "away";
-  if (show === "dnd") return "do not disturb";
-  if (show === "xa") return "extended away";
-  return "offline";
+  return presenceLabel(show && SHOWS.has(show) ? (show as PresenceShow) : "offline");
 }
 
 // The drawer's dot reads the person's presence by JID; its caption must too.
@@ -622,7 +670,7 @@ function presenceTextForAuthor(author: { username: string; avatarJid: string | n
   if (props.dmPeer?.peerUsername === username) return presenceText(props.dmPeer?.presenceShow);
   const roomShow = props.roomPresence[username];
   if (roomShow) return presenceText(roomShow === "online" ? "available" : roomShow);
-  return "offline";
+  return presenceText();
 }
 
 function onAvatarClick(author: string, avatarJid: string | null) {
@@ -667,6 +715,42 @@ function onDrop(e: DragEvent) {
   if (files.length > 0) composerRef.value?.addAttachments(files);
 }
 
+// A file dropped beside a drop target (the sidebar, a panel) must not make
+// the browser open it in place of the app.
+function preventFileNavigation(e: DragEvent) {
+  if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+}
+
+/**
+ * Type to focus: a character typed with the focus on the page or in the
+ * timeline goes to the composer, as in Slack and Discord. Not on touch, in
+ * reaction mode, in a field, or under an open dialog or menu.
+ */
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  // Space scrolls the page and presses the focused button.
+  if (e.key.length !== 1 || e.key === " ") return;
+  if (prefersCoarsePointer() || props.reactionMode?.selectedMessageId) return;
+  const active = document.activeElement;
+  const onPage = !active || active === document.body;
+  if (!onPage && !messagesContainer.value?.contains(active)) return;
+  if (active instanceof HTMLElement && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return;
+  // Ark menus and dialogs are mounted only while open.
+  if (document.querySelector("[aria-modal='true'], [role='menu'], [role='dialog'][data-state='open']")) return;
+  if (composerRef.value?.insertText(e.key)) e.preventDefault();
+}
+
+onMounted(() => {
+  window.addEventListener("dragover", preventFileNavigation);
+  window.addEventListener("drop", preventFileNavigation);
+  window.addEventListener("keydown", onWindowKeydown);
+});
+
+// Closing the pinned panel hands the caret back to the composer.
+watch(pinnedPanelOpen, (open, wasOpen) => {
+  if (wasOpen && !open) returnFocusToComposer();
+});
+
 watch(conversationScope, () => {
   cancelReply();
   clearReplyJumpNotice();
@@ -688,6 +772,9 @@ watch(() => props.isSending, (sending, prevSending) => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("dragover", preventFileNavigation);
+  window.removeEventListener("drop", preventFileNavigation);
+  window.removeEventListener("keydown", onWindowKeydown);
   timelineScrollFrame.disconnect();
   clearReconnectedNotice();
   clearReplyJumpNotice();
@@ -853,6 +940,8 @@ const cls = {
   }),
   noticeError: css({ bg: "danger.subtle", color: "danger.text", fontWeight: 600 }),
   noticeButton: css({ flex: "none" }),
+  noticeText: css({ flex: 1, minWidth: 0 }),
+  noticeActions: css({ display: "flex", flex: "none", alignItems: "center", gap: "2" }),
   emptyScroll: css({ flex: 1, minHeight: 0, overflowX: "hidden", overflowY: "auto", px: "gutter", py: "4" }),
   // A short timeline sits on the composer, like a chat log (App-Room / App-DM).
   liveEdgeEnd: css({ mt: "auto" }),
@@ -871,7 +960,7 @@ const cls = {
     font: "700 {fontSizes.xs}/{lineHeights.xs} {fonts.body}",
     cursor: "pointer",
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "{borderWidths.focus} solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
     "&[data-mention]": { color: "gold.text" },
   }),
   dayMarker: css({ flex: "none", pt: "1" }),
@@ -912,10 +1001,15 @@ const cls = {
       :xmpp-client="xmppClient"
       :notify-settings="notifySettings"
       @open-nav="emit('openNav')"
+      :can-add-people="canAddPeopleToRoom"
+      :can-leave-room="canLeaveRoom"
       @open-details="emit('openDetails')"
       @edit-channel="emit('editChannel')"
       @select-member="onAvatarClick"
       @add-people="dmPeer?.peerJid && emit('addPeopleToDm', dmPeer.peerJid)"
+      @search="openSearch"
+      @add-people-to-room="emit('addPeopleToRoom')"
+      @leave-room="emit('leaveRoom')"
     />
     <p v-if="location?.remoteServer" :class="remoteNoticeClass" data-remote-room-notice>
       <Globe aria-hidden="true" />
@@ -935,6 +1029,7 @@ const cls = {
       @end-dm="(peerJid, sid) => emit('endDm', peerJid, sid)"
     />
     <MessageSearchPanel
+      :ref="setSearchPanelRef"
       v-model:open="showSearch"
       :results="searchResults"
       :is-searching="isSearching"
@@ -953,16 +1048,23 @@ const cls = {
       aria-live="assertive"
       aria-atomic="true"
     >
-      <span>{{ actionError }}</span>
-      <button
-        v-if="errorActionLabel"
-        type="button"
-        :class="cx(btn({ size: 'sm' }), cls.noticeButton)"
-        @click="emit('retryLoad')"
-      >
-        <RefreshCw aria-hidden="true" />
-        {{ errorActionLabel }}
-      </button>
+      <span :class="cls.noticeText">{{ actionError }}</span>
+      <span :class="cls.noticeActions">
+        <button
+          v-if="errorActionLabel"
+          type="button"
+          :class="cx(btn({ size: 'sm' }), cls.noticeButton)"
+          @click="emit('retryLoad')"
+        >
+          <RefreshCw aria-hidden="true" />
+          {{ errorActionLabel }}
+        </button>
+        <AppTooltip label="Dismiss">
+          <button type="button" :class="iconbtn({ size: 'sm' })" aria-label="Dismiss" @click="emit('dismissError')">
+            <X aria-hidden="true" />
+          </button>
+        </AppTooltip>
+      </span>
     </div>
     <div
       v-if="replyJumpNotice"
@@ -990,6 +1092,7 @@ const cls = {
       :is-sending="isSending"
       :disabled="!canShowComposer || roomNoVoice"
       :no-voice="roomNoVoice"
+      :draft-scope="conversationScope"
       :mention-candidates="mentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"
@@ -1084,6 +1187,7 @@ const cls = {
         :is-forum-channel="isForumChannel"
         :dm-peer-username="dmPeer ? dmPeerTitle : null"
         :channel-name="channel?.name ?? null"
+        :is-group-dm="!!channel?.isGroupDm"
       />
 
     </div>
@@ -1156,7 +1260,11 @@ const cls = {
             :call-channel-id="channel?.id ?? null"
             :edit-request="editRequest?.id === msg.id ? editRequest.n : 0"
             :can-moderate="currentUserCanModerate"
-            @edit="(id, body, m, r, lp) => emit('editMessage', id, body, m, r, lp)"
+            :no-voice="roomNoVoice"
+            @edit="(id, body, m, r, lp, done) => emit('editMessage', id, body, m, r, lp, done)"
+            @edit-closed="returnFocusToComposer"
+            @retry-send="(id) => emit('retryMessage', id)"
+            @discard-send="(id) => emit('discardMessage', id)"
             @retract="(id) => emit('retractMessage', id)"
             @moderate="(id) => emit('moderateMessage', id)"
             @react="(id, emoji) => emit('reactMessage', id, emoji)"
@@ -1182,6 +1290,7 @@ const cls = {
     <JumpToLatestButton
       v-if="jumpToLive.shouldShow.value"
       :top="isTopPinned"
+      :new-count="jumpToLive.newCount.value"
       @jump="jumpToLive.jump"
     />
     </div>
@@ -1207,6 +1316,7 @@ const cls = {
       :is-sending="isSending"
       :disabled="!canShowComposer || roomNoVoice"
       :no-voice="roomNoVoice"
+      :draft-scope="conversationScope"
       :mention-candidates="mentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"

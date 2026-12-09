@@ -5,7 +5,9 @@ import AppSelect from "@/components/ui/AppSelect.vue";
 import { X, Search } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { iconbtn, input, seg, waddle } from "styled-system/recipes";
+import { nextTick, ref, watch } from "vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { dialogParts } from "@/ui/part-classes";
 import { formClasses as f } from "@/components/modals/form-classes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
@@ -17,7 +19,11 @@ import { memberIdentityLabel } from "@/waddles/remote-community-presentation";
 
 const open = defineModel<boolean>("open", { required: true });
 
-defineProps<{
+const props = defineProps<{
+  /** Why the last add, role change or removal failed. */
+  error?: string;
+  /** Open with the "add people" search focused (the header's "Add people"). */
+  focusSearch?: boolean;
   /** The room whose members are shown, for the title. */
   roomName?: string | null;
   members: MemberSummary[];
@@ -43,8 +49,8 @@ const emit = defineEmits<{
 }>();
 
 const affiliations: EditableAffiliation[] = ["member", "admin", "owner", "outcast"];
-/** What a new member can be added as; banning is done from a member's row. */
-const addAffiliations: EditableAffiliation[] = ["member", "admin", "owner"];
+/** What a new member can be added as; owners are made, and bans set, from a member's row, where both are confirmed. */
+const addAffiliations: EditableAffiliation[] = ["member", "admin"];
 
 /**
  * Display label for an XEP-0045 affiliation. "Outcast" is the wire
@@ -55,6 +61,26 @@ const addAffiliations: EditableAffiliation[] = ["member", "admin", "owner"];
 function affiliationLabel(affiliation: EditableAffiliation): string {
   return affiliation === "outcast" ? "Banned" : affiliation;
 }
+
+const searchInput = ref<HTMLInputElement | null>(null);
+watch([open, searchInput], ([isOpen, el]) => {
+  if (isOpen && el && props.focusSearch) void nextTick(() => el.focus());
+});
+
+/** Making someone an owner or banning them is asked first; member and admin apply at once. */
+const pendingChange = ref<{ member: MemberSummary; affiliation: "owner" | "outcast"; label: string } | null>(null);
+function changeAffiliation(member: MemberSummary, affiliation: EditableAffiliation) {
+  if (affiliation === "owner" || affiliation === "outcast") {
+    pendingChange.value = { member, affiliation, label: memberIdentityLabel(member, props.homeDomain) };
+  } else {
+    emit("updateAffiliation", member, affiliation);
+  }
+}
+function confirmChange() {
+  const change = pendingChange.value;
+  pendingChange.value = null;
+  if (change) emit("updateAffiliation", change.member, change.affiliation);
+}
 const addSection = css({ display: "flex", flexDirection: "column", gap: "3", px: "6", pt: "4", pb: "4", borderBottom: "1px solid {colors.border.soft}" });
 const search = cx(input(), css({
   display: "flex",
@@ -62,7 +88,7 @@ const search = cx(input(), css({
   gap: "2",
   width: "100%",
   bg: "bg",
-  _focusWithin: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+  _focusWithin: { outline: "focus", outlineOffset: "1px" },
   "& svg": { width: "16px", height: "16px", flex: "none", color: "fg.soft" },
   "& input": { flex: 1, minWidth: 0, height: "100%", border: 0, bg: "transparent", color: "fg", font: "inherit", outline: "none" },
   "& input::placeholder": { color: "fg.soft" },
@@ -83,7 +109,7 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
       <h2 :class="titleClass">{{ roomName ? `Members of ${roomName}` : "Members" }}</h2>
-      <button :class="iconbtn()" type="button" aria-label="Close members dialog" @click="open = false">
+      <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>
@@ -93,6 +119,7 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
       <div :class="search">
         <Search aria-hidden="true" />
         <input
+          ref="searchInput"
           :value="memberQuery"
           placeholder="Search people to add…"
           aria-label="Search people to add"
@@ -135,7 +162,10 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
         <span :class="waddle()" aria-hidden="true"><i /><i /><i /></span>
         <span>Searching…</span>
       </div>
+      <p v-else-if="memberQuery.trim() && searchResults.length === 0" :class="f.caption" role="status">No accounts found</p>
     </section>
+
+    <p v-if="error" :class="f.alert" data-tone="danger" role="alert">{{ error }}</p>
 
     <!-- Member list -->
     <div :class="list">
@@ -155,14 +185,14 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
             :model-value="member.affiliation"
             :options="affiliations.map((value) => ({ value, label: affiliationLabel(value) }))"
             :class="affiliationSelect"
-            :aria-label="`Affiliation for ${personLabel(member.jid, member.username)}`"
-            @update:model-value="emit('updateAffiliation', member, $event)"
+            :aria-label="`Role for ${personLabel(member.jid, member.username)}`"
+            @update:model-value="changeAffiliation(member, $event)"
           />
           <button
             :class="iconbtn({ size: 'sm' })"
             type="button"
-            :aria-label="`Revoke ${memberIdentityLabel(member, homeDomain)}'s access`"
-            :title="`Revoke ${memberIdentityLabel(member, homeDomain)}'s access`"
+            :aria-label="`Remove ${memberIdentityLabel(member, homeDomain)} from the room`"
+            :title="`Remove ${memberIdentityLabel(member, homeDomain)} from the room`"
             @click="emit('removeMember', member)"
           >
             <X aria-hidden="true" />
@@ -184,5 +214,17 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
         No members
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="pendingChange !== null"
+      :title="pendingChange?.affiliation === 'owner' ? 'Make owner?' : 'Ban member?'"
+      :message="pendingChange?.affiliation === 'owner'
+        ? `${pendingChange.label} will be able to change this room's settings and roles, and delete the room. Only another owner can undo this.`
+        : `${pendingChange?.label ?? 'This member'} is removed from the room and can't join again until an admin lifts the ban.`"
+      :confirm-label="pendingChange?.affiliation === 'owner' ? 'Make owner' : 'Ban member'"
+      :destructive="pendingChange?.affiliation === 'outcast'"
+      @update:open="(v: boolean) => { if (!v) pendingChange = null }"
+      @confirm="confirmChange"
+    />
   </AppDialog>
 </template>

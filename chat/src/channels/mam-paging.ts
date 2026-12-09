@@ -86,6 +86,8 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
   } = deps;
 
   const isLoadingMessages = ref(false);
+  /** The selected room's latest page is in `messages`, so live merges extend real history. */
+  const isTimelineLoaded = ref(false);
   const isLoadingOlderMessages = ref(false);
   const hasOlderMessages = ref(true);
   const loadingOlderThreadIds = ref<Set<string>>(new Set());
@@ -200,6 +202,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     if (!roomJid) return "aborted";
     initialLatestPagePinned = false;
     isLoadingMessages.value = true;
+    isTimelineLoaded.value = false;
     isLoadingOlderMessages.value = false;
     hasOlderMessages.value = true;
     oldestArchiveId = null;
@@ -285,6 +288,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
       messages.value = timelineWithQueue;
       if (requestId === messageRequestId) {
         isLoadingMessages.value = false;
+        isTimelineLoaded.value = true;
       }
 
       const feedTimeline = timelineWithQueue.filter(isFeedVisible);
@@ -590,6 +594,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     hasOlderMessages.value = true;
     isLoadingOlderMessages.value = false;
     isLoadingMessages.value = false;
+    isTimelineLoaded.value = false;
     loadingOlderThreadIds.value = new Set();
     threadHasOlder.value = {};
     oldestThreadArchiveIds.clear();
@@ -605,6 +610,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
 
   return {
     isLoadingMessages,
+    isTimelineLoaded,
     isLoadingOlderMessages,
     hasOlderMessages,
     loadingOlderThreadIds,

@@ -620,6 +620,14 @@ describe("useDirectMessageConversations", () => {
     expect(composable.totalUnreadCount.value).toBe(0);
   });
 
+  test("receiveIncomingDm counts unread for the active conversation while a view covers it", async () => {
+    const onScreen = ref(false);
+    const composable = useDirectMessageConversations(ref(makeSession("alice@example.com/web")), ref(null), ref([]), onScreen);
+    await composable.openDm("bob@example.com");
+    composable.receiveIncomingDm(makeDmMessage());
+    expect(composable.conversations.value[0].unreadCount).toBe(1);
+  });
+
   test("receiveIncomingDm does not auto-sync inbox read for active conversation", async () => {
     // Auto-mark-read responsibility lives in useChatReadReceipts (gated on
     // viewport + window focus); useDirectMessageConversations only suppresses the

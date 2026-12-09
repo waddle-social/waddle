@@ -52,7 +52,7 @@ const openClass = css({
   color: "fg",
   textAlign: "left",
   cursor: "pointer",
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px", borderRadius: "control" },
+  _focusVisible: { outline: "focus", outlineOffset: "-3px", borderRadius: "control" },
 });
 const avatarClass = css({ display: "flex", flex: "none" });
 const textClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5" });

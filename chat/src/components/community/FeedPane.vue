@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ChevronLeft, Film, RefreshCw, SmilePlus } from "lucide-vue-next";
+import { Film, RefreshCw, SmilePlus } from "lucide-vue-next";
 import spot from "@waddle/design/assets/spot-empty.svg?url";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import Skeleton from "@/components/ui/Skeleton.vue";
 import EmojiPicker from "@/components/chat/EmojiPicker.vue";
@@ -11,8 +13,9 @@ import type { FeedSurfaceComposerMode, FeedSurfaceFilter } from "@/shell/state";
 import type { FeedEntry, FeedPostInput, FeedSourceKind, Story, StoryPostInput, StoryReactionSummary } from "@/lib/xmpp-client";
 import { jidLocalpart } from "@/lib/xmpp/jid";
 import { safeExternalUrl } from "@/lib/chat-ui";
+import { timeAgo } from "@/channels/timeline";
 import { css, cx } from "styled-system/css";
-import { btn, chip, empty, floe, iconbtn, seg } from "styled-system/recipes";
+import { btn, chip, floe, iconbtn, seg } from "styled-system/recipes";
 
 const SOURCE_LABELS: Record<FeedSourceKind, string> = {
   mood: "Mood",
@@ -34,27 +37,12 @@ const ui = {
     maxWidth: "page",
     padding: { base: "{spacing.4} {spacing.gutter} {spacing.8}", md: "{spacing.8} {spacing.gutter}" },
   }),
-  bar: css({
-    display: { base: "flex", md: "none" },
-    position: "sticky",
-    top: 0,
-    zIndex: "sticky",
-    alignItems: "center",
-    gap: "1.5",
-    padding: "2",
-    borderBottom: "1px solid {colors.border.soft}",
-    bg: "bg.rail",
-    color: "fg",
-    "& b": { flex: 1, minWidth: 0, textStyle: "subtitle" },
-    "& .wd-iconbtn": { width: "target", height: "target" },
-  }),
   head: css({ display: { base: "none", md: "flex" }, alignItems: "flex-end", gap: "3", flexWrap: "wrap" }),
   headText: css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1.5" }),
   title: css({ margin: 0, textStyle: "headline" }),
   sub: css({ margin: 0, textStyle: "body", color: "fg.muted" }),
   filters: cx(seg(), css({ alignSelf: "flex-start", maxWidth: "100%", overflowX: "auto", flex: "none" })),
   count: css({ fontFamily: "mono", fontSize: "2xs", lineHeight: "2xs", color: "fg.muted", fontVariantNumeric: "tabular-nums" }),
-  alert: css({ padding: "{spacing.2.5} {spacing.3}", borderRadius: "control", bg: "danger.subtle", border: "1px solid {colors.danger}", color: "danger.text", fontSize: "sm" }),
   list: css({ display: "flex", flexDirection: "column", gap: "3" }),
   card: cx(floe(), css({ "--pad": "{spacing.4}", gap: "3" })),
   who: css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0 }),
@@ -111,10 +99,10 @@ const ui = {
   skel: cx(floe(), css({ "--pad": "{spacing.4}", gap: "3" })),
   skelRow: css({ display: "flex", alignItems: "center", gap: "3" }),
   skelText: css({ flex: 1, display: "flex", flexDirection: "column", gap: "1.5" }),
-  empty: cx(empty(), css({ pt: "10", "& h2": { margin: "{spacing.2} 0 0", font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}" } })),
 };
 const refreshClass = btn({ size: "sm" });
 const iconClass = iconbtn();
+const mobileRefreshClass = cx(iconClass, css({ width: "target", height: "target" }));
 
 function labelFor(source: FeedSourceKind | undefined): string {
   return source ? SOURCE_LABELS[source] : "Post";
@@ -177,30 +165,8 @@ watch(() => props.stories, (stories) => {
   }
 });
 
-function timeAgo(ms: number): string {
-  const delta = Date.now() - ms;
-  if (delta < 60_000) return "just now";
-  if (delta < 3_600_000) return `${Math.floor(delta / 60_000)}m ago`;
-  if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)}h ago`;
-  if (delta < 604_800_000) return `${Math.floor(delta / 86_400_000)}d ago`;
-  return new Date(ms).toLocaleDateString();
-}
-
-function longTimeAgo(ms: number): string {
-  const delta = Math.max(0, Date.now() - ms);
-  if (delta < 60_000) return "just now";
-  if (delta < 3_600_000) return `${plural(Math.floor(delta / 60_000), "minute")} ago`;
-  if (delta < 86_400_000) return `${plural(Math.floor(delta / 3_600_000), "hour")} ago`;
-  if (delta < 604_800_000) return `${plural(Math.floor(delta / 86_400_000), "day")} ago`;
-  return new Date(ms).toLocaleDateString();
-}
-
-function plural(value: number, unit: string): string {
-  return `${value} ${unit}${value === 1 ? "" : "s"}`;
-}
-
 function listedAgo(story: Story): string {
-  return typeof story.postedMs === "number" ? longTimeAgo(story.postedMs) : "";
+  return typeof story.postedMs === "number" ? timeAgo(story.postedMs) : "";
 }
 
 function authorLabel(author: string | undefined): string {
@@ -353,21 +319,19 @@ function selectStoryReaction(emoji: string) {
 
 <template>
   <div :class="ui.scroll">
-    <header :class="ui.bar" data-theme="night">
-      <button type="button" :class="iconClass" aria-label="Back to home" @click="emit('openNav')">
-        <ChevronLeft aria-hidden="true" />
-      </button>
-      <b>Feed</b>
-      <button
-        type="button"
-        :class="iconClass"
-        :disabled="loadingAny"
-        :aria-label="loadingAny ? 'Refreshing' : 'Refresh feed'"
-        @click="emit('refresh')"
-      >
-        <RefreshCw aria-hidden="true" />
-      </button>
-    </header>
+    <MobilePageHeader title="Feed" @back="emit('openNav')">
+      <template #action>
+        <button
+          type="button"
+          :class="mobileRefreshClass"
+          :disabled="loadingAny"
+          :aria-label="loadingAny ? 'Refreshing' : 'Refresh feed'"
+          @click="emit('refresh')"
+        >
+          <RefreshCw aria-hidden="true" />
+        </button>
+      </template>
+    </MobilePageHeader>
 
     <div :class="ui.main">
       <header :class="ui.head">
@@ -410,12 +374,8 @@ function selectStoryReaction(emoji: string) {
         </button>
       </div>
 
-      <div v-if="error" :class="ui.alert">
-        Couldn't load the feed: {{ error }}
-      </div>
-      <div v-if="storiesError" :class="ui.alert">
-        Couldn't load stories: {{ storiesError }}
-      </div>
+      <PageStatus v-if="error" state="error" :message="`Couldn't load the feed: ${error}`" @retry="emit('refresh')" />
+      <PageStatus v-if="storiesError" state="error" :message="`Couldn't load stories: ${storiesError}`" @retry="emit('refresh')" />
       <div :class="ui.list">
         <template v-for="item in feedItems" :key="item.id">
           <article v-if="item.kind === 'entry'" :class="ui.card">
@@ -424,7 +384,7 @@ function selectStoryReaction(emoji: string) {
               <div :class="ui.whoText">
                 <b>{{ authorLabel(item.entry.author) }}</b>
                 <span :class="ui.caption">
-                  {{ labelFor(item.entry.source) }}<template v-if="item.entry.publishedMs"> · {{ timeAgo(item.entry.publishedMs) }}</template>
+                  {{ labelFor(item.entry.source) }}<template v-if="item.entry.publishedMs"> · {{ timeAgo(item.entry.publishedMs, "short") }}</template>
                 </span>
               </div>
             </header>
@@ -510,11 +470,7 @@ function selectStoryReaction(emoji: string) {
             <Skeleton width="45%" height="0.75rem" />
           </div>
         </div>
-        <div v-else-if="feedItems.length === 0" role="status" :class="ui.empty">
-          <img :src="spot" alt="" />
-          <h2>It is quiet in here.</h2>
-          <p>{{ emptyCopy }}</p>
-        </div>
+        <PageStatus v-else-if="feedItems.length === 0" state="empty" :image="spot" title="It is quiet in here" :body="emptyCopy" />
       </div>
     </div>
   </div>

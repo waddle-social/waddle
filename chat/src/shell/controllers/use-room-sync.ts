@@ -30,6 +30,8 @@ interface RoomSyncDeps {
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
   cancelPendingRoute: () => void;
   updateUrl: () => void;
+  /** Put the caret in the composer after the user picked a conversation. */
+  focusComposer?: () => void;
 }
 
 /**
@@ -52,6 +54,7 @@ export function useRoomSync(deps: RoomSyncDeps) {
     activeExtensionRouteKey,
     cancelPendingRoute,
     updateUrl,
+    focusComposer = () => {},
   } = deps;
 
   const selectedChannelRoomJids = ref<Record<string, string>>({});
@@ -132,6 +135,17 @@ export function useRoomSync(deps: RoomSyncDeps) {
     },
   );
 
+  /**
+   * Whether `channelId` is the selected room with its history loaded. A room
+   * behind a view keeps merging live messages, so what arrived meanwhile is
+   * already in the timeline, below the "new messages" divider.
+   */
+  function isRoomTimelineCurrent(channelId: string): boolean {
+    return waddles.activeChannelId.value === channelId
+      && messaging.isTimelineLoaded.value
+      && messaging.messages.value.length > 0;
+  }
+
   function roomJidForChannelId(channelId: string): string | null {
     const sess = session.value;
     if (!sess || xmppClient.value?.isRoomIdAmbiguous?.(channelId)) return null;
@@ -149,23 +163,35 @@ export function useRoomSync(deps: RoomSyncDeps) {
     } = {},
   ) {
     xmppClient.value?.assertRoomIdAvailable?.(channelId);
-    // Clicking the room that is already on screen keeps it as it is, like
-    // Slack and Discord: no history reload, no scroll reset. Route-driven
-    // and automatic loads still run, so history retries keep working.
+    // Clicking the room that is already open keeps it as it is, like Slack
+    // and Discord: no history reload, no scroll reset. Route-driven and
+    // automatic loads still run, so history retries keep working.
     const surface = options.surface ?? "channels";
+    const explicit = !options.fromRoute && options.intent !== "automatic";
     if (
-      !options.fromRoute &&
-      options.intent !== "automatic" &&
-      ui.activePage.value === "chat" &&
-      ui.activeCommunitySurface.value === null &&
-      activeExtensionRouteKey.value === null &&
+      explicit &&
       ui.sidebarMode.value === surface &&
       waddles.activeChannelId.value === channelId &&
       (!options.roomJid ||
         selectedChannelRoomJids.value[channelId] === barePeerJid(options.roomJid) ||
         roomJidForChannelId(channelId) === barePeerJid(options.roomJid))
     ) {
-      return;
+      const onScreen = ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null;
+      if (onScreen && activeExtensionRouteKey.value === null) {
+        focusComposer();
+        return;
+      }
+      // Behind a view (Inbox, Calendar, Settings, ...): show it again as it was.
+      if (!onScreen && isRoomTimelineCurrent(channelId)) {
+        cancelPendingRoute();
+        clearPendingChannelRoomJidSelection();
+        ui.activePage.value = "chat";
+        ui.activeCommunitySurface.value = null;
+        activeExtensionRouteKey.value = null;
+        updateUrl();
+        focusComposer();
+        return;
+      }
     }
     // An explicit JID is an observation, not permission to overwrite an ID.
     if (options.roomJid) xmppClient.value?.rememberRoomJidForChannel(channelId, barePeerJid(options.roomJid));
@@ -187,7 +213,10 @@ export function useRoomSync(deps: RoomSyncDeps) {
     }
     waddles.activeChannelId.value = channelId;
     // The panel watcher must clear the previous room's thread before URL sync.
-    if (options.intent !== "automatic" && !options.fromRoute) void nextTick(updateUrl);
+    if (explicit) {
+      void nextTick(updateUrl);
+      focusComposer();
+    }
     void waddles.reloadChannelMembers(channelId);
     messaging.clearMessages();
     // XEP-0502: Clear activity indicator for this channel
@@ -278,6 +307,7 @@ export function useRoomSync(deps: RoomSyncDeps) {
     clearPendingChannelRoomJidSelection,
     activeChannelRoomJid,
     roomJidForChannelId,
+    isRoomTimelineCurrent,
     selectChannel,
     selectChannelByRoomJid,
     selectGroupDm,

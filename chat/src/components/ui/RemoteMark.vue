@@ -35,7 +35,7 @@ const button = css({
   cursor: "pointer",
   verticalAlign: "middle",
   _hover: { color: "fg" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+  _focusVisible: { outline: "focus", outlineOffset: "1px" },
   "& svg": { width: "12px", height: "12px" },
 });
 const content = cx(menuClasses.content, css({ width: "auto", maxWidth: "280px", p: "2.5", gap: "1" }));

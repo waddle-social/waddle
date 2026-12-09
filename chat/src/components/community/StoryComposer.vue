@@ -46,7 +46,7 @@ const ui = {
     minHeight: "180px",
     borderRadius: "control",
     border: "2px dashed {colors.border}",
-    "&:has(input:focus-visible) label": { outline: "{borderWidths.focus} solid {colors.focus}", outlineOffset: "2px" },
+    "&:has(input:focus-visible) label": { outline: "focus", outlineOffset: "2px" },
   }),
   srOnly: css({ srOnly: true }),
   caption: css({ textStyle: "caption", color: "fg.muted" }),

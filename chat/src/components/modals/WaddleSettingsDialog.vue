@@ -18,6 +18,8 @@ defineProps<{
   isOwner: boolean;
   form: CommunityFormData;
   isSubmitting: boolean;
+  /** Why the last save, image change or delete failed. */
+  error?: string;
 }>();
 
 const emit = defineEmits<{
@@ -28,8 +30,8 @@ const emit = defineEmits<{
 }>();
 
 const imageKinds: ReadonlyArray<{ kind: SpaceImageKind; label: string; hint: string }> = [
-  { kind: "avatar", label: "Avatar", hint: "Shown beside the Space's name." },
-  { kind: "banner", label: "Banner", hint: "A wide image for the Space." },
+  { kind: "avatar", label: "Avatar", hint: "Shown beside the space's name." },
+  { kind: "banner", label: "Banner", hint: "A wide image for the space." },
 ];
 const inputs = ref<Partial<Record<SpaceImageKind, HTMLInputElement | null>>>({});
 const previewClass = css({ display: "block", objectFit: "cover", borderRadius: "sm", border: "1px solid {colors.border}" });
@@ -49,7 +51,7 @@ function pick(kind: SpaceImageKind, event: Event) {
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
       <h2>Space settings</h2>
-      <button :class="iconbtn()" type="button" aria-label="Close space settings" @click="open = false">
+      <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>
@@ -117,6 +119,8 @@ function pick(kind: SpaceImageKind, event: Event) {
       </div>
     </div>
 
+    <p v-if="error" :class="f.alert" data-tone="danger" role="alert">{{ error }}</p>
+
     <div :class="[dialogParts.foot, f.footSplit]">
       <button v-if="isOwner" :class="f.dangerOutline" type="button" :disabled="isSubmitting" @click="emit('delete')">Delete space</button>
       <button :class="btn()" type="button" @click="open = false">{{ isOwner ? "Cancel" : "Close" }}</button>
@@ -127,7 +131,7 @@ function pick(kind: SpaceImageKind, event: Event) {
         :disabled="isSubmitting || !form.name.trim()"
         @click="emit('save')"
       >
-        {{ isSubmitting ? "Saving…" : "Save" }}
+        {{ isSubmitting ? "Saving…" : "Save changes" }}
       </button>
     </div>
   </AppDialog>

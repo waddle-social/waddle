@@ -28,16 +28,4 @@ export const pageClasses = {
   sub: css({ margin: 0, textStyle: "body", color: "fg.muted" }),
   empty: cx(empty(), css({ pt: "12", md: { pt: "16" } })),
   emptyTitle: css({ margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg" }),
-  status: css({ display: "flex", alignItems: "center", justifyContent: "center", gap: "2.5", padding: "{spacing.12} 0", color: "fg.muted", fontSize: "sm" }),
-  alert: css({
-    display: "flex",
-    alignItems: "center",
-    gap: "3",
-    padding: "{spacing.3} {spacing.4}",
-    borderRadius: "panel",
-    bg: "danger.subtle",
-    border: "1px solid {colors.danger}",
-    fontSize: "sm",
-    color: "fg",
-  }),
 };

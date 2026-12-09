@@ -7,6 +7,7 @@ import MessageComposer from "@/components/chat/MessageComposer.vue";
 import type { MarkupSpan, MessageReference, TimelineMessage } from "@/lib/chat-ui";
 import type { MentionCandidate } from "@/lib/mentions";
 import { messageAuthorLabel } from "@/lib/display-names";
+import { formatTimelineTimeOfDay } from "@/channels/timeline";
 import type {
   ComposerLinkPreviewLookup,
   ComposerLinkPreviewSendPayload,
@@ -51,9 +52,7 @@ const emit = defineEmits<{
 const hasMessages = computed(() => props.messages.length > 0);
 
 function timeLabel(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(Date.parse(iso)) ? "" : formatTimelineTimeOfDay(iso);
 }
 
 // Keep the latest message in view when one arrives — but only when the reader is

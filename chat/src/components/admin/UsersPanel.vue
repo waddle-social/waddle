@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { css, cx } from "styled-system/css";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { adminClasses as a } from "@/components/admin/admin-classes";
 import type { AdminUserEntry, AdminUsersPage } from "@/lib/xmpp";
@@ -38,7 +39,7 @@ async function fetchFirstPage(currentPrefix: string): Promise<void> {
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== localRequestId) return;
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load users.";
+    errorMessage.value = err instanceof Error ? err.message : "Couldn't load users.";
   } finally {
     if (requestId === localRequestId) isLoading.value = false;
   }
@@ -52,7 +53,7 @@ async function loadMore(): Promise<void> {
     entries.value = entries.value.concat(page.entries);
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load more users.";
+    errorMessage.value = err instanceof Error ? err.message : "Couldn't load more users.";
   } finally {
     isLoadingMore.value = false;
   }
@@ -95,9 +96,7 @@ const showEmptyState = computed(() => !isLoading.value && entries.value.length =
 
     <div v-if="errorMessage" :class="a.alert" role="alert">{{ errorMessage }}</div>
 
-    <div v-if="isLoading && entries.length === 0" :class="a.status" role="status">
-      Loading users…
-    </div>
+    <PageStatus v-if="isLoading && entries.length === 0" state="loading" label="Loading users…" />
 
     <ul v-else-if="entries.length > 0" :class="a.list" role="list">
       <li v-for="entry in entries" :key="entry.jid" :class="a.row">
@@ -110,10 +109,11 @@ const showEmptyState = computed(() => !isLoading.value && entries.value.length =
       </li>
     </ul>
 
-    <div v-else-if="showEmptyState" :class="a.status" role="status">
-      <p v-if="prefix">No users match “{{ prefix }}”.</p>
-      <p v-else>No users registered yet.</p>
-    </div>
+    <PageStatus
+      v-else-if="showEmptyState"
+      state="empty"
+      :body="prefix ? `No users match “${prefix}”.` : 'No users registered yet.'"
+    />
 
     <button
       v-if="hasMore"

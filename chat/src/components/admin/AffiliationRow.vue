@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
-// Admin V2 — single affiliation row used by ChannelDetailDrawer.
-// Decoupled from the drawer so the mutation choice (set new
-// affiliation) is composed via a v-model-style event and the parent
-// owns the network call.
+// Admin V2 — one person's role in a room, used by ChannelDetailDrawer.
+// The row only reports the choice; the drawer confirms the risky ones
+// (owner, banned, no role) and owns the network call.
 import { css } from "styled-system/css";
 import type { WasmAdminChannelAffiliationEntry } from "@/lib/xmpp";
 import { adminClasses as a, affiliationLabel } from "@/components/admin/admin-classes";
@@ -35,7 +34,7 @@ const jidClass = css({ font: "400 {fontSizes.xs}/{lineHeights.xs} {fonts.mono}",
       :options="AFFILIATION_OPTIONS"
       :disabled="mutating"
       :class="a.smallSelect"
-      :aria-label="`Affiliation for ${entry.jid}`"
+      :aria-label="`Role for ${entry.jid}`"
       @update:model-value="emit('change', $event)"
     />
   </div>

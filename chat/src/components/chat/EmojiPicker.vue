@@ -249,7 +249,7 @@ const cellPopover = css({ width: "target.min", height: "target.min", fontSize: "
           <button
             type="button"
             :class="[iconbtn({ size: 'sm' }), pickerSearch.close]"
-            aria-label="Close emoji picker"
+            aria-label="Close"
             @click="emit('close', 'button')"
           >
             <X aria-hidden="true" />

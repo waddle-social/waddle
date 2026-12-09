@@ -14,7 +14,10 @@ export interface ThreadReplyTarget {
   body?: string;
 }
 
-type ComposerHandle = { focus: () => void };
+type ComposerHandle = {
+  focus: () => void;
+  addAttachments?: (files: Array<File | Blob>) => void;
+};
 
 /**
  * Composer state for the thread panel: the draft, the in-thread reply
@@ -35,17 +38,28 @@ export function useThreadComposer(input: {
     files: Array<File | Blob> | undefined,
     replyTo: ThreadReplyTarget | undefined,
     threadOverride: ThreadSendOverride,
-    linkPreview?: ComposerLinkPreviewSendPayload,
+    linkPreview: ComposerLinkPreviewSendPayload | undefined,
+    done: (ok: boolean, error?: string) => void,
   ) => void;
   emitSelectGif: (url: string, threadOverride: ThreadSendOverride) => void;
   emitTyping: (threadOverride?: ThreadSendOverride) => void;
 }) {
   const draft = ref("");
   const replyingTo = ref<ThreadReplyTarget | null>(null);
+  /** Why the last reply was not sent; shown above the thread composer. */
+  const sendError = ref("");
   const composerRef = ref<ComposerHandle | null>(null);
 
   function setComposerRef(el: ComposerHandle | null) {
     composerRef.value = el;
+  }
+
+  function focusComposer() {
+    void nextTick(() => composerRef.value?.focus());
+  }
+
+  function addAttachments(files: Array<File | Blob>) {
+    composerRef.value?.addAttachments?.(files);
   }
 
   function activeThreadOverride(): ThreadSendOverride | null {
@@ -64,17 +78,18 @@ export function useThreadComposer(input: {
       author: replyAuthorAddress(message),
       ...(message.body ? { body: message.body } : {}),
     };
-    void nextTick(() => composerRef.value?.focus());
+    focusComposer();
   }
 
   function cancelReplyInThread() {
     replyingTo.value = null;
   }
 
-  // Switching threads discards the draft and any pending reply target.
+  // Switching threads drops the pending reply target and the last error. The
+  // draft text is the composer's: it keeps one per thread and brings it back.
   function resetForThreadSwitch() {
     replyingTo.value = null;
-    draft.value = "";
+    sendError.value = "";
   }
 
   function onSend(
@@ -83,9 +98,13 @@ export function useThreadComposer(input: {
     references: MessageReference[],
     files?: Array<File | Blob>,
     linkPreview?: ComposerLinkPreviewSendPayload,
+    settle?: (ok: boolean) => void,
   ) {
     const override = activeThreadOverride();
-    if (!override) return;
+    if (!override) {
+      settle?.(false);
+      return;
+    }
     const root = input.rootMessage();
     const pending = replyingTo.value;
     // Default target = the thread root so the reply chip still points
@@ -95,9 +114,20 @@ export function useThreadComposer(input: {
       : root
         ? { id: root.id, author: replyAuthorAddress(root), ...(root.body ? { body: root.body } : {}) }
         : undefined;
-    input.emitSend(body, markup, references, files, effectiveReply, override, linkPreview);
-    replyingTo.value = null;
-    draft.value = "";
+    sendError.value = "";
+    input.emitSend(body, markup, references, files, effectiveReply, override, linkPreview, (ok, error) => {
+      settle?.(ok);
+      // The draft and reply target stay until the reply is out, so a failed
+      // send can be tried again as it was.
+      const sameThread = input.activeThreadId() === override.threadId;
+      if (!ok) {
+        if (sameThread) sendError.value = error || "Reply not sent. Try again.";
+        return;
+      }
+      if (!sameThread) return;
+      if (replyingTo.value === pending) replyingTo.value = null;
+      draft.value = "";
+    });
   }
 
   // GIF picks mirror onSend's thread routing: derive the active thread (and
@@ -123,7 +153,10 @@ export function useThreadComposer(input: {
   return {
     draft,
     replyingTo,
+    sendError,
     setComposerRef,
+    focusComposer,
+    addAttachments,
     beginReplyInThread,
     cancelReplyInThread,
     resetForThreadSwitch,

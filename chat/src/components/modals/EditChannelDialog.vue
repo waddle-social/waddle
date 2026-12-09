@@ -22,6 +22,10 @@ const props = defineProps<{
   channel: ChannelSummary | null;
   form: ChannelEditFormData;
   isSubmitting: boolean;
+  /** Why the last save or delete failed. */
+  error?: string;
+  /** Why the access settings are not shown (the owner form was refused or failed to load). */
+  accessError?: string;
   /** Spaces the user can move the room into. */
   spaces: SpaceSummary[];
   /** Whether the user may move the room between Spaces. */
@@ -56,7 +60,7 @@ const strong = css({ color: "fg", fontWeight: 700 });
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
       <h2 :class="titleClass">Room settings</h2>
-      <button :class="iconbtn()" type="button" aria-label="Close room settings" @click="open = false">
+      <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>
@@ -105,6 +109,7 @@ const strong = css({ color: "fg", fontWeight: 700 });
         :remove-password="form.remove_password"
         @update="$emit('update:form', { ...form, ...$event })"
       />
+      <p v-else-if="accessError" :class="f.caption" role="status">{{ accessError }}</p>
 
       <!-- XEP-0503 Space membership: a PubSub publish against the
            Spaces service, applied by Save after the room's own edits.
@@ -137,6 +142,8 @@ const strong = css({ color: "fg", fontWeight: 700 });
       </div>
     </div>
 
+    <p v-if="error" :class="f.alert" data-tone="danger" role="alert">{{ error }}</p>
+
     <div :class="[dialogParts.foot, f.footSplit]">
       <button v-if="canDelete" :class="f.dangerOutline" type="button" :disabled="isSubmitting" @click="emit('delete')">Delete room</button>
       <button :class="btn()" type="button" @click="open = false">Cancel</button>
@@ -146,7 +153,7 @@ const strong = css({ color: "fg", fontWeight: 700 });
         :disabled="isSubmitting || !form.name.trim()"
         @click="emit('save', pendingTargetSpaceId)"
       >
-        {{ isSubmitting ? "Saving…" : "Save" }}
+        {{ isSubmitting ? "Saving…" : "Save changes" }}
       </button>
     </div>
   </AppDialog>

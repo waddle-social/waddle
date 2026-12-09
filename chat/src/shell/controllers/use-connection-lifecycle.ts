@@ -68,8 +68,6 @@ interface ConnectionLifecycleDeps {
   routeSync: ReturnType<typeof useRouteSync>;
   refreshExtensionRoutes: () => Promise<void>;
   clearPendingChannelRoomJidSelection: () => void;
-  showFirstRunSetupIfNeeded: () => void;
-  resetSetupPrompt: () => void;
 }
 
 /**
@@ -109,8 +107,6 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
     routeSync,
     refreshExtensionRoutes,
     clearPendingChannelRoomJidSelection,
-    showFirstRunSetupIfNeeded,
-    resetSetupPrompt,
   } = deps;
 
   // #754: the single bootstrap choreographer. Every per-session hydrate
@@ -428,7 +424,6 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
       if (!preserveCurrentUrl && routeSync.isCurrentRouteRequest(requestId)) {
         await routeSync.applyRouteTarget(match, requestId);
       }
-      showFirstRunSetupIfNeeded();
     } finally {
       if (routeSync.isCurrentRouteRequest(requestId)) {
         isApplyingRoute.value = false;
@@ -463,7 +458,6 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
     selectedChannelRoomJids.value = {};
     activeExtensionRouteKey.value = null;
     activeRightPanel.value = null;
-    resetSetupPrompt();
     messaging.clearMessages();
     dmMessaging.clearMessages();
     // #414: drop all pin state on logout so a subsequent login doesn't

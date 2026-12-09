@@ -153,12 +153,11 @@ describe("MucAdmin tenant plumbing", () => {
 });
 
 describe("admin dialogs", () => {
-  test("create dialog and detail drawer expose description, listed and members-only", () => {
+  test("create dialog and detail drawer expose description and the shared access fields", () => {
     for (const file of ["ChannelCreateDialog.vue", "ChannelDetailDrawer.vue"]) {
       const source = readFileSync(new URL(`../src/components/admin/${file}`, import.meta.url), "utf8");
       expect(source).toContain("Description");
-      expect(source).toContain("Listed in discovery");
-      expect(source).toContain("Members only");
+      expect(source).toContain("<RoomAccessFields");
       expect(source).not.toMatch(/federated/i);
     }
   });

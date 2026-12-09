@@ -83,7 +83,7 @@ const threadClass = css({
   color: "action.text",
   cursor: "pointer",
   _hover: { textDecoration: "underline" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px", borderRadius: "xs" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px", borderRadius: "xs" },
   "& svg": { width: "14px", height: "14px", flex: "none" },
   "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
 });

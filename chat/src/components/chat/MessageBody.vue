@@ -450,7 +450,7 @@ const c = {
     cursor: "zoom-in",
     transition: "opacity {durations.fast} {easings.out}",
     _hover: { opacity: 0.9 },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
   }),
   encryptedTag: css({
     display: "flex",
@@ -501,7 +501,7 @@ const c = {
     cursor: "pointer",
     transition: "background-color {durations.fast} {easings.out}, border-color {durations.fast} {easings.out}",
     _hover: { borderColor: "border" , bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px" },
     "& > svg": { width: "16px", height: "16px", flex: "none", color: "fg.muted" },
   }),
   fileInfo: css({ flex: 1, minWidth: 0 }),
