@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { ref } from "vue";
-import { mayChangeEvent, useCommunityEvents } from "../src/services/community-events";
+import { mayCancelEvent, mayChangeEvent, useCommunityEvents } from "../src/services/community-events";
 import { dateTimeValue, dateValue } from "../src/lib/xmpp-client";
 import type {
   BrowserXmppClient,
@@ -418,5 +418,24 @@ describe("who may change an event (#2932)", () => {
     });
     expect(await events.refresh()).toBe(true);
     expect(events.isCommunityOwner.value).toBe(false);
+  });
+});
+
+describe("who may cancel an event (#3612)", () => {
+  const room = "trip@muc.example.com";
+  const bobsInRoom = { organizer: "xmpp:bob@example.com", workspaceRoom: room };
+
+  test("an owner or admin of the event's room may cancel it", () => {
+    expect(mayCancelEvent(bobsInRoom, "carol@example.com", false, new Set([room]))).toBe(true);
+  });
+
+  test("administering another room gives nothing", () => {
+    expect(mayCancelEvent(bobsInRoom, "carol@example.com", false, new Set(["other@muc.example.com"]))).toBe(false);
+    expect(mayCancelEvent({ organizer: "xmpp:bob@example.com" }, "carol@example.com", false, new Set([room]))).toBe(false);
+  });
+
+  test("whoever may change an event may cancel it", () => {
+    expect(mayCancelEvent(bobsInRoom, "bob@example.com", false, new Set())).toBe(true);
+    expect(mayCancelEvent(bobsInRoom, "admin@example.com", true, new Set())).toBe(true);
   });
 });

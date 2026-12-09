@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
-import { computed, onUnmounted, ref, useId } from "vue";
+import { computed, onUnmounted, ref, useId, watch } from "vue";
 import {
   CalendarDays,
   ChevronLeft,
@@ -44,7 +44,7 @@ import {
   sortEventsForDay,
 } from "@/lib/xmpp-client";
 import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
-import { isEventOrganiser, mayChangeEvent } from "@/services/community-events";
+import { isEventOrganiser, mayCancelEvent, mayChangeEvent } from "@/services/community-events";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import spot from "@waddle/design/assets/spot-stickers.svg?url";
@@ -91,6 +91,38 @@ function isOrganiser(event: CommunityEvent): boolean {
 function mayChange(event: CommunityEvent): boolean {
   return mayChangeEvent(event, selfBareJid.value, props.isCommunityOwner);
 }
+
+function mayCancel(event: CommunityEvent): boolean {
+  return mayCancelEvent(event, selfBareJid.value, props.isCommunityOwner, administeredRooms.value);
+}
+
+/** Event rooms this account owns or administers, so may cancel their events (#3612). */
+const administeredRooms = ref<ReadonlySet<string>>(new Set());
+let askedRooms = new Set<string>();
+watch(
+  () => props.client,
+  () => {
+    administeredRooms.value = new Set();
+    askedRooms = new Set();
+  },
+);
+watch(
+  [() => props.events, () => props.client] as const,
+  ([events, client]) => {
+    if (!client) return;
+    for (const event of events) {
+      const room = event.workspaceRoom;
+      if (!room || askedRooms.has(room) || mayChange(event)) continue;
+      askedRooms.add(room);
+      void client.administersRoom(room).then((administers) => {
+        if (administers && client === props.client) {
+          administeredRooms.value = new Set([...administeredRooms.value, room]);
+        }
+      }, () => undefined);
+    }
+  },
+  { immediate: true },
+);
 
 // ─── Identity ────────────────────────────────────────────────────────────────
 
@@ -1289,24 +1321,24 @@ function isMine(event: CommunityEvent): boolean {
                       {{ [event.location, event.organizer ? `Hosted by ${authorLabel(event.organizer)}` : null].filter(Boolean).join(" · ") }}
                     </span>
                   </div>
-                  <template v-if="mayChange(event)">
-                    <button
-                      type="button"
-                      :class="iconButtonClass"
-                      aria-label="Edit event"
-                      @click="startEdit(event)"
-                    >
-                      <Pencil aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      :class="iconButtonClass"
-                      aria-label="Cancel event"
-                      @click="onCancelEvent(event)"
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </button>
-                  </template>
+                  <button
+                    v-if="mayChange(event)"
+                    type="button"
+                    :class="iconButtonClass"
+                    aria-label="Edit event"
+                    @click="startEdit(event)"
+                  >
+                    <Pencil aria-hidden="true" />
+                  </button>
+                  <button
+                    v-if="mayCancel(event)"
+                    type="button"
+                    :class="iconButtonClass"
+                    aria-label="Cancel event"
+                    @click="onCancelEvent(event)"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </button>
                 </div>
                 <button v-if="client && event.workspaceRoom" type="button" :class="quietButtonClass" @click="openPlanning(event.workspaceRoom)">Open planning</button>
                 <button v-else-if="client && isOrganiser(event)" type="button" :class="quietButtonClass" :disabled="planningBusy" @click="createPlanning(event)">{{ planningBusy ? 'Creating…' : 'Add a private planning room' }}</button>
@@ -1383,7 +1415,7 @@ function isMine(event: CommunityEvent): boolean {
           Cancel “{{ cancelTarget.summary }}”
         </h2>
         <p :class="ui.sheetBody">This event repeats. Choose what to cancel:</p>
-        <button type="button" :class="ui.option" @click="confirmCancelInstance">
+        <button v-if="mayChange(cancelTarget)" type="button" :class="ui.option" @click="confirmCancelInstance">
           <span>Just this occurrence</span>
           <span>{{ formatStart(cancelTarget) }}</span>
         </button>
