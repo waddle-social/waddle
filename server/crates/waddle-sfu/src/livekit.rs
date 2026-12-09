@@ -2153,15 +2153,12 @@ impl LiveKitSfu {
         Ok((rooms, dropped))
     }
 
-    fn mint_participant_token(
+    /// Validate room ownership before participant signing can access credentials.
+    fn validate_participant_token_owner(
         &self,
         call_id: &CallId,
-        identity: &Identity,
-        capabilities: MediaCapabilities,
-        ttl_cap: Option<ChronoDuration>,
-        occupant_session: Option<OccupancySessionGeneration>,
         binding_id: Option<CallBindingId>,
-    ) -> Result<JoinToken, SfuError> {
+    ) -> Result<(), SfuError> {
         // Durable calls must have a room-derived owner. Dedicated keys must
         // never authorize another owner's room, even during provider drain.
         let owner = CallRoomOwner::parse(call_id.as_str());
@@ -2173,6 +2170,19 @@ impl LiveKitSfu {
         {
             return Err(SfuError::BindingUnavailable);
         }
+        Ok(())
+    }
+
+    fn mint_participant_token(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+        ttl_cap: Option<ChronoDuration>,
+        occupant_session: Option<OccupancySessionGeneration>,
+        binding_id: Option<CallBindingId>,
+    ) -> Result<JoinToken, SfuError> {
+        self.validate_participant_token_owner(call_id, binding_id)?;
         let credentials = credential_snapshot(&self.credentials);
         let config = &credentials.config;
         mint_join_token(MintInputs {
@@ -3800,15 +3810,13 @@ impl LiveKitSfu {
                 // call. A fresh single listing is acceptable here: this
                 // path only runs for registry-vacant (restart) rooms. On
                 // listing failure adopt sid-less; later observations
-                // teach the current sid under the usual gates.
+                // teach the current sid under the usual gates. Count drops
+                // only in the initial inventory, not on each SID revalidation.
                 let adoption_room_sid = match self.list_owned_rooms().await {
-                    Ok((rooms, dropped)) => {
-                        foreign_rooms_dropped += dropped;
-                        rooms
-                            .into_iter()
-                            .find(|room| room.name.as_waddle() == Some(&call_id))
-                            .and_then(|room| room.sid)
-                    }
+                    Ok((rooms, _)) => rooms
+                        .into_iter()
+                        .find(|room| room.name.as_waddle() == Some(&call_id))
+                        .and_then(|room| room.sid),
                     Err(error) => {
                         tracing::warn!(
                             call_id = %call_id,

@@ -334,6 +334,7 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.call.client.kind` | counter | `1` | `kind`, `setup_outcome` | `waddle_call_client_kind_total` | Every permitted client lifecycle report, by call kind and the setup outcome the client reports. |
 | `waddle.call.client.setup` | counter | `1` | `platform`, `setup_outcome` | `waddle_call_client_setup_total` | Every permitted client lifecycle report, by platform and the setup outcome the client reports. |
 | `waddle.call.control.rate_limited` | counter | `1` | `surface` | `waddle_call_control_rate_limited_total` | Call-control requests rejected by local rate limits. |
+| `waddle.call.reconcile.foreign_rooms_dropped` | counter | `1` | — | `waddle_call_reconcile_foreign_rooms_dropped_total` | Room entries outside the dedicated SFU tenant in the initial reconciliation inventory; SID revalidation does not recount them. |
 | `waddle.call.reconcile.occupancy_failures` | counter | `1` | — | `waddle_call_reconcile_occupancy_failures_total` | LiveKit room occupancy probes failed during call reconciliation. |
 | `waddle.call.reconcile.pass_duration` | histogram | `s` | — | `waddle_call_reconcile_pass_duration_seconds_bucket / _sum / _count` | Wall-clock duration of one LiveKit call reconciliation pass. |
 | `waddle.call.reconcile.rooms_adopted` | counter | `1` | — | `waddle_call_reconcile_rooms_adopted_total` | LiveKit rooms adopted into the local call registry. |
@@ -460,7 +461,8 @@ Declarations for the table above are in
 - `waddle-xmpp/src/telemetry/actor.rs`: `waddle.actor.message.handle.duration`,
   `waddle.actor.message.queue_wait`, `waddle.actor.started`, `waddle.actor.stopped`.
 - `waddle-xmpp/src/telemetry/call.rs`: `waddle.call.admin.call_failed`,
-  `waddle.call.control.rate_limited`, `waddle.call.reconcile.occupancy_failures`,
+  `waddle.call.control.rate_limited`, `waddle.call.reconcile.foreign_rooms_dropped`,
+  `waddle.call.reconcile.occupancy_failures`,
   `waddle.call.reconcile.pass_duration`, `waddle.call.reconcile.rooms_adopted`,
   `waddle.call.reconcile.rooms_examined`, `waddle.call.reconcile.rooms_swept`,
   `waddle.call.setup.attempted`, `waddle.call.setup.failed`, `waddle.call.setup.ok`,

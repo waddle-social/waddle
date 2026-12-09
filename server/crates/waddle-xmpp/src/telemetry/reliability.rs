@@ -1505,6 +1505,7 @@ mod tests {
             ])
             .chain([
                 "waddle.call.admin.call_failed",
+                "waddle.call.reconcile.foreign_rooms_dropped",
                 "waddle.call.setup.attempted",
                 "waddle.call.setup.ok",
                 "waddle.call.setup.failed",

@@ -503,12 +503,12 @@ pub fn add_reconcile_rooms_swept(count: u64) {
     );
 }
 
-/// Count dedicated-provider room reports outside the provider's tenant.
+/// Count entries outside the dedicated provider's tenant in its initial reconciliation inventory.
 pub fn add_reconcile_foreign_rooms_dropped(count: u64) {
     crate::counter_add!(
         "waddle.call.reconcile.foreign_rooms_dropped",
         "1",
-        "LiveKit room reports dropped outside the dedicated SFU tenant.",
+        "LiveKit initial reconciliation inventory entries dropped outside the dedicated SFU tenant.",
         count,
     );
 }
