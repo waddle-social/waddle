@@ -1,4 +1,5 @@
 import type { SidebarEntry } from "@/lib/channel-grouping";
+import { HOME } from "@/lib/server-rail";
 
 /** One stop of Alt+Up / Alt+Down: a room, a group DM or a direct message. */
 export type RoomCycleTarget = { key: string; unread: boolean } & (
@@ -18,39 +19,40 @@ export function dmCycleKey(peerJid: string): string {
 }
 
 /**
- * Every conversation the sidebar lists, top to bottom across the rail: Home's
- * group DMs and direct messages, then each server's spaces and rooms, this
- * account's own server first and the others by domain. Rooms of a collapsed
- * space are included.
+ * The conversations the sidebar lists under the open rail tile, top to
+ * bottom: on Home the group DMs and direct messages, on a server its spaces
+ * and rooms. Rooms of a collapsed space are included.
  */
 export function buildRoomCycle(input: {
   /** `buildSidebarEntries(...)`, as the sidebar renders it. */
   entries: readonly SidebarEntry[];
+  /** The open rail tile: `HOME` or a server's domain. */
+  tile: string;
   ownDomain: string;
   groupDms: readonly { id: string; roomJid: string; unreadCount?: number }[];
   dms: readonly { peerJid: string; unreadCount: number }[];
   /** Whether a listed room has unread messages or mentions. */
   roomUnread: (channelId: string) => boolean;
 }): RoomCycleTarget[] {
-  const targets: RoomCycleTarget[] = [
-    ...input.groupDms.map((group) => ({
-      kind: "group-dm" as const,
-      key: roomCycleKey(group.id),
-      roomJid: group.roomJid,
-      unread: (group.unreadCount ?? 0) > 0,
-    })),
-    ...input.dms.map((dm) => ({
-      kind: "dm" as const,
-      key: dmCycleKey(dm.peerJid),
-      peerJid: dm.peerJid,
-      unread: dm.unreadCount > 0,
-    })),
-  ];
-  // Stable sort: entries keep their sidebar order inside a server.
-  const byServer = [...input.entries].sort((a, b) =>
-    Number(b.origin === null) - Number(a.origin === null)
-    || (a.origin ?? input.ownDomain).localeCompare(b.origin ?? input.ownDomain));
-  for (const entry of byServer) {
+  if (input.tile === HOME) {
+    return [
+      ...input.groupDms.map((group) => ({
+        kind: "group-dm" as const,
+        key: roomCycleKey(group.id),
+        roomJid: group.roomJid,
+        unread: (group.unreadCount ?? 0) > 0,
+      })),
+      ...input.dms.map((dm) => ({
+        kind: "dm" as const,
+        key: dmCycleKey(dm.peerJid),
+        peerJid: dm.peerJid,
+        unread: dm.unreadCount > 0,
+      })),
+    ];
+  }
+  const targets: RoomCycleTarget[] = [];
+  for (const entry of input.entries) {
+    if ((entry.origin ?? input.ownDomain) !== input.tile) continue;
     for (const channel of entry.kind === "room" ? [entry.channel] : entry.channels) {
       targets.push({ kind: "room", key: roomCycleKey(channel.id), channelId: channel.id, unread: input.roomUnread(channel.id) });
     }

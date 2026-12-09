@@ -3,7 +3,7 @@ import { computed } from "vue";
 import { ChevronRight, Users } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { floe, kicker } from "styled-system/recipes";
-import SettingsMobileHeader from "@/components/chat/SettingsMobileHeader.vue";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
 import AppDrawer from "@/components/ui/AppDrawer.vue";
 import { extensionRouteIconComponent, extensionRouteRailItems } from "./extension-route-rail-model";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
@@ -21,7 +21,7 @@ const {
   activeExtensionRouteKey,
   activeRightPanel,
   selectExtensionRoute,
-  openHome,
+  goBack,
 } = props.controller;
 
 const drawerExtensionRoutes = computed(() =>
@@ -67,10 +67,11 @@ function openExtensionRoute(route: DiscoveredExtensionRoute) {
 
 <template>
     <!-- Mobile header (settings page only - chat pages render the consolidated header inside ContentArea).
-         Phone-only: its back button goes to the home screen, which is the sidebar. -->
-    <SettingsMobileHeader
+         Phone-only: its back button goes to where Settings was opened from. -->
+    <MobilePageHeader
       v-if="ui.activePage.value === 'settings'"
-      @open-nav="openHome()"
+      title="Settings"
+      @back="goBack()"
     />
 
     <!-- Mobile details drawer (Mobile-Details board) -->

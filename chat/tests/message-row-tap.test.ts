@@ -297,11 +297,12 @@ describe("thread pane profiles", () => {
   });
 
   test("an anonymous occupant's profile opens but can never be messaged", async () => {
+    // The drawer renders the shared profile card, which owns the Message action.
+    expect(read("../src/components/chat/UserProfileDrawer.vue")).toContain("<MemberProfileCard");
     const emitted: unknown[][] = [];
-    const open = { value: true };
     const anonymous = await setupVueComponent(
-      "../src/components/chat/UserProfileDrawer.vue",
-      { username: "guest", jid: "", avatarJid: null, open: open.value },
+      "../src/components/community/pages/MemberProfileCard.vue",
+      { member: { jid: "", name: "guest" }, avatarJid: null },
       import.meta.url,
       (...args) => emitted.push(args),
     );
@@ -310,8 +311,8 @@ describe("thread pane profiles", () => {
     expect(emitted.filter(([name]) => name === "message")).toEqual([]);
 
     const known = await setupVueComponent(
-      "../src/components/chat/UserProfileDrawer.vue",
-      { username: "alice", jid: "alice@example.com", avatarJid: "alice@example.com", open: true },
+      "../src/components/community/pages/MemberProfileCard.vue",
+      { member: { jid: "alice@example.com", name: "alice" }, avatarJid: "alice@example.com" },
       import.meta.url,
       (...args) => emitted.push(args),
     );

@@ -6,6 +6,7 @@ import { css, cx } from "styled-system/css";
 import { presence } from "styled-system/recipes";
 import { $presenceMode, $selfShow, pickPresence } from "@/presence/presence-store";
 import type { ManualStatus } from "@/presence/effective-show";
+import { presenceLabel } from "@/presence/presence-label";
 
 const mode = useStore($presenceMode);
 const selfShow = useStore($selfShow);
@@ -13,12 +14,12 @@ const selfShow = useStore($selfShow);
 type DotState = "available" | "away" | "dnd";
 
 const options: { status: ManualStatus; label: string; dot: DotState }[] = [
-  { status: "available", label: "Available", dot: "available" },
+  { status: "available", label: presenceLabel("available"), dot: "available" },
   // RFC 6121 `<show>chat</show>` — "free for chat". An available substate, so
   // it shares the green dot; contacts render it as Available (ADR-010 fold).
-  { status: "chat", label: "Free to chat", dot: "available" },
-  { status: "away", label: "Away", dot: "away" },
-  { status: "dnd", label: "Do Not Disturb", dot: "dnd" },
+  { status: "chat", label: presenceLabel("chat"), dot: "available" },
+  { status: "away", label: presenceLabel("away"), dot: "away" },
+  { status: "dnd", label: presenceLabel("dnd"), dot: "dnd" },
 ];
 
 const isAutomatic = computed(() => mode.value.kind === "automatic");

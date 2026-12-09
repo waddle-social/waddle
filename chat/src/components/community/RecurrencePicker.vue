@@ -109,7 +109,7 @@ const ui = {
     font: "600 {fontSizes.xs}/1 {fonts.body}",
     cursor: "pointer",
     _hover: { color: "fg", bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    _focusVisible: { outline: "focus", outlineOffset: "1px" },
     _pressed: { bg: "action", borderColor: "action", color: "action.fg", _hover: { bg: "action.hover" } },
     _coarse: { width: "target", height: "target" },
   }),

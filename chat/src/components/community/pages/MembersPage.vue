@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useStore } from "@nanostores/vue";
-import { ChevronLeft } from "lucide-vue-next";
+import { Search } from "lucide-vue-next";
 import spot from "@waddle/design/assets/spot-empty.svg?url";
 import { css, cx } from "styled-system/css";
-import { empty, seg } from "styled-system/recipes";
+import { btn, seg } from "styled-system/recipes";
 import { pageClasses as page } from "@/components/community/pages/page-classes";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import MemberProfileCard from "@/components/community/pages/MemberProfileCard.vue";
@@ -31,6 +33,8 @@ const {
   rosterContacts,
   dmConversations,
   handleOpenDm,
+  openUserSettings,
+  ui,
 } = props.controller;
 
 const livePresence = useStore($livePresence);
@@ -76,10 +80,17 @@ const hereCards = computed(() => cards.value.filter(isHere));
 const visibleCards = computed(() => (filter.value === "here" ? hereCards.value : cards.value));
 
 /** Everyone known by JID: roster contacts and DM peers. */
-const headline = computed(() => {
+const lead = computed(() => {
   const count = cards.value.length;
-  return `${count} ${count === 1 ? "person" : "people"}`;
+  return `${count} ${count === 1 ? "contact" : "contacts"}, ${hereCards.value.length} here now. Pick someone to see their profile.`;
 });
+/** The roster has not arrived yet: an empty list would read as "no contacts". */
+const isLoading = computed(() => cards.value.length === 0 && rosterContacts.isLoadingContacts.value);
+
+function editOwnProfile() {
+  closeProfileDialog();
+  openUserSettings("profile");
+}
 
 const selectedCard = computed(() =>
   selectedJid.value ? cards.value.find((card) => card.jid === selectedJid.value) ?? null : null,
@@ -142,7 +153,6 @@ function cardLabel(card: MemberCardModel): string {
 // Members-Page board: a seg filter and a card grid (two up on phones);
 // the selected card gets the action edge.
 const filterSeg = cx(seg(), css({ _coarse: { "& > *": { height: "target.min" } } }));
-const emptyClass = cx(empty(), css({ py: "10", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg" } }));
 const grid = css({
   display: "grid",
   gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
@@ -179,29 +189,26 @@ const cardText = css({ display: "flex", flexDirection: "column", gap: "0.5", wid
 const cardName = css({ textStyle: "author", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _narrow: { fontSize: "sm" } });
 const cardMeta = css({ display: "block", textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", _firstLetter: { textTransform: "uppercase" } });
 const liveText = css({ color: "live.text" });
+const findBtn = btn();
 const dialogBody = css({ minHeight: 0, flex: 1, overflowY: "auto" });
 </script>
 
 <template>
   <div :class="page.root">
     <!-- Phone header: back to the home screen, which is the sidebar (Mobile-Members board). -->
-    <header :class="page.mobileBar" data-theme="night">
-      <button type="button" :class="page.mobileNav" aria-label="Back to home" @click="emit('openNav')">
-        <ChevronLeft aria-hidden="true" />
-      </button>
-      <b :class="page.mobileTitle">People</b>
-    </header>
+    <MobilePageHeader title="People" @back="emit('openNav')" />
 
     <div :class="page.scroll">
       <div :class="page.content">
         <header :class="page.head">
           <div :class="page.heading">
-            <span :class="page.kicker">Your contacts</span>
-            <h1 :class="page.h1">{{ headline }}</h1>
-            <p :class="page.lead">
-              {{ hereCards.length }} here now. Pick someone to see their profile.
-            </p>
+            <h1 :class="page.h1">People</h1>
+            <p :class="page.lead">{{ lead }}</p>
           </div>
+          <button type="button" :class="findBtn" @click="ui.showNewDm.value = true">
+            <Search aria-hidden="true" />
+            Find people
+          </button>
           <div :class="filterSeg" role="group" aria-label="Filter people">
             <button type="button" :aria-pressed="filter === 'here'" @click="filter = 'here'">
               Here now
@@ -212,17 +219,14 @@ const dialogBody = css({ minHeight: 0, flex: 1, overflowY: "auto" });
           </div>
         </header>
 
-        <div v-if="visibleCards.length === 0" :class="emptyClass" role="status">
-          <img :src="spot" alt="" />
-          <template v-if="filter === 'here' && cards.length > 0">
-            <h2>Nobody is here right now.</h2>
-            <p>Switch to Everyone to see the whole list.</p>
-          </template>
-          <template v-else>
-            <h2>No contacts yet.</h2>
-            <p>Say hello in a room and people will show up here.</p>
-          </template>
-        </div>
+        <PageStatus v-if="isLoading" state="loading" label="Finding your contacts…" />
+        <PageStatus
+          v-else-if="visibleCards.length === 0"
+          state="empty"
+          :image="spot"
+          :title="filter === 'here' && cards.length > 0 ? 'Nobody is here right now' : 'No contacts yet'"
+          :body="filter === 'here' && cards.length > 0 ? 'Switch to Everyone to see the whole list.' : 'Say hello in a room and people will show up here, or find someone to message.'"
+        />
         <ul v-if="visibleCards.length > 0" :class="grid">
           <li v-for="card in visibleCards" :key="card.jid">
             <button
@@ -259,6 +263,7 @@ const dialogBody = css({ minHeight: 0, flex: 1, overflowY: "auto" });
           :xmpp-client="xmppClient"
           :is-self="selectedIsSelf"
           @message="messageFromProfile"
+          @edit-profile="editOwnProfile"
           @close="closeProfileDialog"
         />
       </div>

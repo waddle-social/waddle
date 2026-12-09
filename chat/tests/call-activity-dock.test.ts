@@ -2948,7 +2948,7 @@ describe("CallActivityDock rendering", () => {
       members: [{ nick: "ana", name: "Ana", jid: "ana@example.com", avatarJid: null, presence: "online" }],
     });
     expect(html).toMatch(/<header [^>]*class="wd-header/);
-    expect(html).toContain('role="group" aria-label="People here"');
+    expect(html).toContain('role="group" aria-label="Members here"');
     expect(html).toMatch(/<button type="button"[^>]*aria-label="Ana · [^"]+"/);
     expect(html).not.toContain("tabindex");
     // No button nests inside another.

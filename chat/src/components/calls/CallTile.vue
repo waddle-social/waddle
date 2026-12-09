@@ -117,7 +117,7 @@ const rootClass = css({
 const interactiveClass = css({
   cursor: "pointer",
   _hover: { boxShadow: "0 0 0 1px {colors.border.strong}" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
 });
 const speakingClass = css({
   boxShadow: "0 0 0 2px {colors.live}, 0 0 0 6px color-mix(in srgb, {colors.live} 22%, transparent)",

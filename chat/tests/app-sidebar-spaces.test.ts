@@ -82,13 +82,29 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).toMatch(/<a href="\/r\/general"[^>]*aria-current="page"/);
     // Another server's room waits behind its own tile.
     expect(html).not.toContain(">jdev<");
-    // Home's views and direct messages wait behind the Home tile; Inbox stays.
+    // Direct messages wait behind the Home tile; the views are on every tile.
     expect(html).not.toContain("Direct messages");
-    expect(html).not.toContain(">Calendar<");
-    expect(html).not.toContain(">Feed<");
-    expect(html).toContain(">Inbox<");
+    for (const view of ["Inbox", "Calendar", "People", "Feed"]) expect(html).toContain(`>${view}<`);
     // Tile switches are said in a polite status region.
     expect(html).toContain('role="status"');
+  });
+
+  test("a view opens in the page and leaves the rail and its list where they were", async () => {
+    await render(); // the rail is on home.test
+    const onView = controller();
+    onView.ui.activePage.value = "members";
+    const html = await renderVueComponent("../src/components/community/AppSidebar.vue", { controller: onView }, import.meta.url);
+    expect(html).toMatch(/aria-current="true" aria-label="home\.test, your server[",]/);
+    expect(html).toContain("Spaces and rooms");
+    expect(html).toMatch(/<a href="\/members"[^>]*aria-current="page"/);
+    // The room behind the view is not the page any more.
+    expect(html).not.toMatch(/<a href="\/r\/general"[^>]*aria-current="page"/);
+  });
+
+  test("menus set destructive items apart", async () => {
+    const source = await Bun.file(new URL("../src/components/community/AppSidebar.vue", import.meta.url)).text();
+    expect(source).toContain('<Menu.Separator v-if="item.danger && index > 0"');
+    expect(source.match(/value="unlink" :class="menuClasses.item" data-tone="danger"/g)).toHaveLength(2);
   });
 
   test("lists the own server first, then the others, each with what its rooms hold", async () => {
@@ -145,10 +161,12 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).not.toContain("Hosted on");
   });
 
-  test("offers room creation only in spaces the account owns", async () => {
+  test("room creation follows the server's rule (its owner only), not a space role", async () => {
+    // The fixture directory reports the server owner (canManageChannels),
+    // who may create rooms in any space, theirs included.
     const html = await render();
     expect(html).toContain('aria-label="Create a room in Mine"');
-    expect(html).not.toContain('aria-label="Create a room in Theirs"');
+    expect(html).toContain('aria-label="Create a room in Theirs"');
   });
 
   test("a Space lists a room elsewhere you haven't joined as a lookup, not a room", async () => {
@@ -167,9 +185,9 @@ describe("AppSidebar spaces and rooms", () => {
   });
 
   test("linked rooms can be taken out, and servers added, only while the server federates", async () => {
-    expect(await render()).toContain('aria-label="Add a server or join a room"');
+    expect(await render()).toContain('aria-label="Add a server"');
     const off = await render([], {}, { unjoined: true, linked: true, federation: false });
-    expect(off).not.toContain('aria-label="Add a server or join a room"');
+    expect(off).not.toContain('aria-label="Add a server"');
     expect(off).not.toContain('aria-label="More for Zoo"');
     expect(off).not.toContain('aria-label="More for federation-lab"');
   });

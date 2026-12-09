@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HOME, readStoredRailTile, resolveRailTile, serverDomainsOf, unreachableServers, writeStoredRailTile } from "../src/lib/server-rail";
+import { HOME, readStoredLastRooms, readStoredRailTile, resolveRailTile, writeStoredLastRooms, serverDomainsOf, unreachableServers, writeStoredRailTile } from "../src/lib/server-rail";
 
 function memoryStorage() {
   const data = new Map<string, string>();
@@ -14,6 +14,19 @@ describe("server rail preference", () => {
     expect(readStoredRailTile("ada@waddle.social", store)).toBe("rawkode.chat");
     expect(readStoredRailTile("ada@fjord.town", store)).toBeNull();
     expect(readStoredRailTile("ada@waddle.social", null)).toBeNull();
+  });
+
+  test("remembers each tile's last conversation per account, across reloads", () => {
+    const store = memoryStorage();
+    expect(readStoredLastRooms("ada@waddle.social", store).size).toBe(0);
+    writeStoredLastRooms("ada@waddle.social", new Map([[HOME, "dm:bob@x"], ["rawkode.chat", "general"]]), store);
+    expect([...readStoredLastRooms("ada@waddle.social", store)]).toEqual([[HOME, "dm:bob@x"], ["rawkode.chat", "general"]]);
+    expect(readStoredLastRooms("ada@fjord.town", store).size).toBe(0);
+    // Anything unreadable is no memory, not an error.
+    store.setItem("waddle:server-rail:last-room:ada@waddle.social", "{not json");
+    expect(readStoredLastRooms("ada@waddle.social", store).size).toBe(0);
+    store.setItem("waddle:server-rail:last-room:ada@waddle.social", '{"a":1,"b":"room"}');
+    expect([...readStoredLastRooms("ada@waddle.social", store)]).toEqual([["b", "room"]]);
   });
 });
 

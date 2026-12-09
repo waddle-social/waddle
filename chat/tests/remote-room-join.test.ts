@@ -180,7 +180,7 @@ describe("rooms on other servers", () => {
     const join = client.ensureJoined("general@muc.example.com");
     await Promise.resolve();
     deliver({ from: "general@muc.example.com/alice", presence_type: "error", error_type: "cancel", error_condition: "item-not-found" });
-    await expect(join).rejects.toThrow("Channel presence was rejected. Try again in a moment.");
+    await expect(join).rejects.toThrow("Room presence was rejected. Try again in a moment.");
   });
 
   test("a denial of a room on another server is asked again in the next epoch, and a join clears it", async () => {

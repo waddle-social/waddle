@@ -4,6 +4,7 @@ import { useEditor, EditorContent } from "@tiptap/vue-3";
 import type { JSONContent } from "@tiptap/core";
 import { css } from "styled-system/css";
 import { createChatEditorExtensions } from "@/lib/editor/chat-editor-extensions";
+import { declineEscape } from "@/lib/escape-key";
 
 const props = withDefaults(
   defineProps<{
@@ -18,6 +19,12 @@ const props = withDefaults(
      * handled so ProseMirror inserts nothing; `false` for a normal paste.
      */
     pasteHandler?: (event: ClipboardEvent) => boolean;
+    /**
+     * Escape decision. Return `true` when Escape did something (closed a
+     * popover, cancelled a reply); `false` leaves the key to the page, which
+     * closes the open side panel. Without it, Escape emits `cancel`.
+     */
+    escapeHandler?: () => boolean;
   }>(),
   {
     placeholder: "Type a message…",
@@ -52,7 +59,11 @@ const editor = useEditor({
   editorProps: {
     handleKeyDown: (_view, event) => {
       if (event.key === "Escape") {
-        emit("cancel");
+        // ProseMirror prevents the default of Escape either way, so an
+        // Escape with nothing to cancel is declined for the page-level
+        // Escape ladder, which then closes the open panel.
+        if (!props.escapeHandler) emit("cancel");
+        else if (!props.escapeHandler()) declineEscape(event);
         return true;
       }
       return false;
@@ -95,6 +106,10 @@ onBeforeUnmount(() => {
 defineExpose({
   focus: () => editor.value?.commands.focus(),
   clear: () => editor.value?.commands.clearContent(),
+  /** Replace the document without an `update` event (restoring a draft). */
+  setContent: (doc: JSONContent | null) => editor.value?.commands.setContent(doc ?? "", { emitUpdate: false }),
+  /** Type `text` at the end, as if the user had focused the editor first. */
+  insertText: (text: string) => editor.value?.chain().focus("end").insertContent({ type: "text", text }).run(),
   isEmpty: () => editor.value?.isEmpty ?? true,
   getJSON: () => editor.value?.getJSON(),
   editor: editor,
@@ -134,7 +149,7 @@ const framedClass = css({
   borderRadius: "control",
   border: "1px solid {colors.border.strong}",
   bg: "surface",
-  _focusWithin: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+  _focusWithin: { outline: "focus", outlineOffset: "1px" },
 });
 const disabledClass = css({ opacity: 0.4, pointerEvents: "none" });
 const contentClass = css({ width: "100%", minWidth: 0 });

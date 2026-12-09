@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ChevronLeft } from "lucide-vue-next";
 import spotError from "@waddle/design/assets/spot-error.svg?url";
 import { css, cx } from "styled-system/css";
@@ -42,7 +42,26 @@ const props = defineProps<{
   notificationsEnabled?: boolean;
   webCommitSha?: string;
   serverVersion?: XmppServerVersion | null;
+  /** The section to open at, by its id ("status", "profile", …). */
+  section?: string | null;
 }>();
+
+/** The page's sections, in order; each `id` is the section's element id. */
+const SECTIONS = [
+  { id: "profile", label: "Profile" },
+  { id: "status", label: "Status" },
+  { id: "appearance", label: "Appearance" },
+  { id: "notifications", label: "Notifications" },
+  { id: "messages", label: "Messages" },
+  { id: "voice-video", label: "Voice & video" },
+  { id: "about", label: "About" },
+] as const;
+function goToSection(id: string) {
+  document.getElementById(id)?.scrollIntoView({ block: "start" });
+}
+watch(() => props.section, (id) => { if (id) void nextTick(() => goToSection(id)); }, { immediate: true });
+const sectionNavClass = css({ display: "flex", flexWrap: "wrap", gap: "1.5" });
+const sectionLinkClass = btn({ size: "sm" });
 
 const emit = defineEmits<{
   close: [];
@@ -96,7 +115,7 @@ const themeOptionClass = css({
   border: "2px solid {colors.border.soft}",
   cursor: "pointer",
   "&:has(input:checked)": { borderColor: "action" },
-  "&:has(input:focus-visible)": { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  "&:has(input:focus-visible)": { outline: "focus", outlineOffset: "2px" },
 });
 const themeSwatchClass = css({
   display: "flex",
@@ -424,11 +443,19 @@ async function clearActivityStatus() {
         Reconnect to edit your profile, mood and activity.
       </p>
 
-      <VCardEditor :xmpp-client="xmppClient" :self-jid="session.jid">
-        <template #avatar>
-          <UserAvatar :name="session.username" :jid="session.jid" :fallback-src="session.avatar_url" size="lg" />
-        </template>
-      </VCardEditor>
+      <nav :class="sectionNavClass" aria-label="Settings sections">
+        <button v-for="item in SECTIONS" :key="item.id" type="button" :class="sectionLinkClass" @click="goToSection(item.id)">
+          {{ item.label }}
+        </button>
+      </nav>
+
+      <div id="profile">
+        <VCardEditor :xmpp-client="xmppClient" :self-jid="session.jid">
+          <template #avatar>
+            <UserAvatar :name="session.username" :jid="session.jid" :fallback-src="session.avatar_url" size="lg" />
+          </template>
+        </VCardEditor>
+      </div>
 
       <section id="status" :class="sc.card" aria-labelledby="status-title">
         <div :class="sc.cardHead">

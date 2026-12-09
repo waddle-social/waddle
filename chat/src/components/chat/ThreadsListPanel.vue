@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import { computed, onMounted } from "vue";
 import { Search } from "lucide-vue-next";
 import spotEmpty from "@waddle/design/assets/spot-empty.svg?url";
 import { css, cx } from "styled-system/css";
-import { btn, input, seg, waddle } from "styled-system/recipes";
-import { pageClasses as pc } from "@/components/chat/inbox-classes";
+import { btn, input, seg } from "styled-system/recipes";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { ChannelSummary } from "@/lib/chat-types";
 import type { CallMedia } from "@/lib/calls/types";
@@ -42,8 +42,6 @@ const emit = defineEmits<{
 }>();
 
 const loadMoreClass = cx(btn({ size: "sm" }), css({ alignSelf: "flex-start" }));
-const retryClass = btn({ size: "sm" });
-const loaderClass = waddle();
 
 // Disc-List board: search, the All / Unread / Following switch and a sort.
 // The time-window and channel filters are cut to keep the page calm, so the
@@ -62,7 +60,7 @@ const searchClass = css({
   bg: "surface",
   border: "1px solid {colors.border.strong}",
   color: "fg.muted",
-  _focusWithin: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  _focusWithin: { outline: "focus", outlineOffset: "2px" },
   "& svg": { width: "16px", height: "16px", flex: "none" },
   "& input": { flex: 1, minWidth: 0, border: 0, bg: "transparent", color: "fg", textStyle: "input", outline: "none" },
   "& input::placeholder": { color: "fg.soft" },
@@ -83,7 +81,6 @@ const listClass = css({
 });
 const inlineErrorClass = css({ margin: 0, textStyle: "caption", color: "danger.text" });
 const srOnly = css({ srOnly: true });
-const grow = css({ flex: 1, minWidth: 0 });
 
 const browserUrlState = typeof window === "undefined" ? undefined : {
   readSearch: () => window.location.search,
@@ -152,15 +149,13 @@ onMounted(() => {
 
     <p v-if="resultSummary" :class="summaryClass">{{ resultSummary }}</p>
 
-    <div v-if="loading && !hasEntries" :class="pc.status" role="status" aria-busy="true">
-      <span :class="loaderClass" aria-hidden="true"><i></i><i></i><i></i></span>
-      Loading threads…
-    </div>
-
-    <div v-else-if="error && !hasEntries" :class="pc.alert" role="alert">
-      <span :class="grow">Couldn't load threads: {{ error }}</span>
-      <button type="button" :class="retryClass" @click="fetchThreadsPage(false)">Retry</button>
-    </div>
+    <PageStatus v-if="loading && !hasEntries" state="loading" label="Loading threads…" />
+    <PageStatus
+      v-else-if="error && !hasEntries"
+      state="error"
+      :message="`Couldn't load threads: ${error}`"
+      @retry="fetchThreadsPage(false)"
+    />
 
     <template v-else>
       <section
@@ -186,13 +181,13 @@ onMounted(() => {
         </ul>
       </section>
 
-      <div v-if="!hasEntries" :class="pc.empty" role="status">
-        <img :src="spotEmpty" alt="" />
-        <h2 :class="pc.emptyTitle">{{ search ? "Nothing matches" : "It is quiet here" }}</h2>
-        <p>
-          {{ channelFilterMessage || (search ? "Try another search, or ask a room and start a thread." : "Ask a room something and start a thread.") }}
-        </p>
-      </div>
+      <PageStatus
+        v-if="!hasEntries"
+        state="empty"
+        :image="spotEmpty"
+        :title="search ? 'Nothing matches' : 'It is quiet here'"
+        :body="channelFilterMessage || (search ? 'Try another search, or ask a room and start a thread.' : 'Ask a room something and start a thread.')"
+      />
 
       <p v-if="error && hasEntries" :class="inlineErrorClass" role="alert">
         Couldn't refresh threads: {{ error }}

@@ -143,6 +143,8 @@ export function useWaddleDirectory(
     description: "",
     position: 0,
   });
+  /** Why the open room's access settings are not shown; empty once they loaded. */
+  const channelAccessError = ref("");
 
   const currentChannel = computed(
     () => channels.value.find((c) => c.id === activeChannelId.value) ?? null,
@@ -160,10 +162,11 @@ export function useWaddleDirectory(
   const roomBots = computed(() => botsByChannelId.value[activeChannelId.value ?? ""] ?? []);
 
   const currentRole = computed(() => {
-    if (!session.value || !currentSpace.value) return null;
+    // A room outside any space has roles too: the account's own affiliation in it.
+    if (!session.value) return null;
     return (
       members.value.find((m) => m.jid === barePeerJid(session.value!.jid))?.affiliation ??
-      currentSpace.value.role ??
+      currentSpace.value?.role ??
       null
     );
   });
@@ -199,18 +202,28 @@ export function useWaddleDirectory(
     ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? ""),
   );
 
-  const canManageChannels = computed(() =>
-    homeHostsRooms.value && (
-      ["owner"].includes(serverRole.value ?? "") ||
-      ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? "")
-    ),
-  );
+  /**
+   * Whether the account may create rooms here. The server grants room
+   * creation (`create_muc`) to its owner only, in or outside a space, so a
+   * space owner is not offered an action the server would refuse. It does
+   * not depend on what is selected.
+   */
+  const canManageChannels = computed(() => homeHostsRooms.value && serverRole.value === "owner");
 
   /** Whether the account may create rooms in one space, judged by that space's own role rather than the current one. */
   function canManageChannelsIn(spaceId: string): boolean {
     const role = waddles.value.find((space) => space.id === spaceId)?.role;
     return homeHostsRooms.value && (serverRole.value === "owner" || role === "owner");
   }
+
+  /**
+   * Whether the account may create spaces, and rooms outside any space: the
+   * server grants both (`create_space`, `create_muc`) to its owner only.
+   */
+  const canCreateSpaces = computed(() => homeHostsRooms.value && serverRole.value === "owner");
+
+  /** The spaces the create dialog offers: every space for the server owner, the only account that may create rooms. */
+  const creatableSpaces = computed(() => (canManageChannels.value ? sortedSpaces.value : []));
 
   /**
    * Whether the selected room is hosted by another server, as discovery
@@ -226,9 +239,23 @@ export function useWaddleDirectory(
     members.value.find((m) => m.jid === barePeerJid(session.value!.jid))?.affiliation === "owner",
   );
 
-  /** Room settings for the selected room: a channel manager, in a room of this deployment. */
+  /**
+   * Editing and moving the selected room: the server's owner, or the owner
+   * of the room's space (of the room itself when it is in none), in a room
+   * of this deployment.
+   */
   const canManageCurrentChannel = computed(() =>
-    canManageChannels.value && !currentChannelIsRemote.value,
+    homeHostsRooms.value &&
+    !currentChannelIsRemote.value &&
+    !!currentChannel.value && (
+      serverRole.value === "owner" ||
+      (currentSpaceRole.value ?? currentRole.value) === "owner"
+    ),
+  );
+
+  /** Whether Room settings has anything for the account: editing the room, or deleting it. */
+  const canOpenRoomSettings = computed(() =>
+    canManageCurrentChannel.value || canDeleteCurrentChannel.value,
   );
 
   const canManageMembers = computed(() =>
@@ -351,7 +378,11 @@ export function useWaddleDirectory(
   }
 
   function prepareCreateChannelForContext(spaceId: string | null = currentSpace.value?.id ?? null) {
-    createChannelForm.value = defaultCreateFormForContext(spaceId);
+    // Without a space to start from, an account that may not create a room
+    // outside one starts in the first space it may create rooms in.
+    createChannelForm.value = defaultCreateFormForContext(
+      spaceId ?? (canCreateSpaces.value ? null : creatableSpaces.value[0]?.id ?? null),
+    );
   }
 
   async function loadStructure(preferredChannelId?: string | null, opts?: LoadStructureOptions): Promise<string | null> {
@@ -813,6 +844,7 @@ export function useWaddleDirectory(
     const generation = clientGeneration;
     const channel = currentChannel.value;
     const client = xmppClient.value;
+    channelAccessError.value = "";
     if (!channel?.jid || !client) return;
     try {
       const access = await fetchMucRoomAccess(client, channel.jid);
@@ -826,8 +858,13 @@ export function useWaddleDirectory(
         password: "",
         remove_password: false,
       };
-    } catch {
-      // Not an owner: the form is unavailable, so access stays read-only.
+    } catch (error) {
+      if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
+      // The owner form is the room owner's alone; anything else is a failed load.
+      const refused = ["forbidden", "not-allowed"].includes(stanzaErrorContext(error).condition ?? "");
+      channelAccessError.value = refused
+        ? "Only the room's owner can change who can join."
+        : "Couldn't load access settings. Close and reopen Room settings to try again.";
     }
   }
 
@@ -995,6 +1032,7 @@ export function useWaddleDirectory(
     createChannelForm,
     editChannelForm,
     loadChannelAccessSettings,
+    channelAccessError,
     currentSpace,
     isEmptyDeployment,
     currentChannel,
@@ -1005,9 +1043,12 @@ export function useWaddleDirectory(
     canManageCommunity,
     canManageChannels,
     canManageChannelsIn,
+    canCreateSpaces,
+    creatableSpaces,
     homeHostsRooms,
     canManageCurrentChannel,
     canDeleteCurrentChannel,
+    canOpenRoomSettings,
     currentChannelIsRemote,
     canManageMembers,
     canManageCurrentMembers,
@@ -1034,14 +1075,14 @@ export function useWaddleDirectory(
 function spaceLinkError(error: unknown): string {
   switch (stanzaErrorContext(error).condition) {
     case "not-acceptable":
-      return "This server can't link that room. Only rooms on servers it reaches can be linked, and a Space holds up to 100 of them.";
+      return "This server can't link that room. Only rooms on servers it reaches can be linked, and a space holds up to 100 of them.";
     case "bad-request":
       return "That isn't a room address.";
     case "forbidden":
-      return "Only the Space's admins can change its rooms.";
+      return "Only the space's admins can change its rooms.";
     case "item-not-found":
-      return "The Space no longer lists that room.";
+      return "The space no longer lists that room.";
     default:
-      return "The Space couldn't be changed. Try again.";
+      return "The space couldn't be changed. Try again.";
   }
 }

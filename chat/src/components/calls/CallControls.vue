@@ -315,7 +315,7 @@ const ctlClass = cx(huddleCtl(), css({
   position: "relative",
   "& svg": { width: "20px", height: "20px", flex: "none" },
   _expanded: { bg: "action.subtle", color: "action.text" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
   _narrow: { width: "52px", height: "52px", px: 0 },
 }));
 // Labels drop to screen-reader text when the bar runs out of room.
@@ -371,7 +371,7 @@ const reactionItemClass = css({
   lineHeight: 1,
   cursor: "pointer",
   _hover: { bg: "state.hover" },
-  _focusVisible: { bg: "state.hover", outline: "2px solid {colors.focus}" },
+  _focusVisible: { bg: "state.hover", outline: "focus" },
 });
 const moreMenuClass = cx(menuClasses.content, css({ position: "absolute", bottom: "calc(100% + {spacing.2})", right: 0, zIndex: 10 }));
 const moreItemClass = cx(menuClasses.item, css({
@@ -389,7 +389,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="rootClass">
-    <AppTooltip :label="micEnabled ? 'Mute' : 'Unmute'">
+    <AppTooltip :label="micEnabled ? 'Mute' : 'Unmute'" shortcut="M">
       <button
         type="button"
         :class="ctlClass"
@@ -401,7 +401,7 @@ onBeforeUnmount(() => {
         <span :class="isExpanded ? ctlLabelClass : srOnly">{{ micEnabled ? "Mute" : "Unmute" }}</span>
       </button>
     </AppTooltip>
-    <AppTooltip :label="camEnabled ? 'Stop video' : 'Start video'">
+    <AppTooltip :label="camEnabled ? 'Stop video' : 'Start video'" shortcut="V">
       <button
         type="button"
         :class="ctlClass"
@@ -413,7 +413,7 @@ onBeforeUnmount(() => {
         <span :class="isExpanded ? ctlLabelClass : srOnly">{{ camEnabled ? "Camera" : "Start video" }}</span>
       </button>
     </AppTooltip>
-    <AppTooltip v-if="screenShareSupported" :label="screenShareEnabled ? 'Stop sharing' : 'Share screen'">
+    <AppTooltip v-if="screenShareSupported" :label="screenShareEnabled ? 'Stop sharing' : 'Share screen'" shortcut="S">
       <button
         type="button"
         :class="ctlClass"
@@ -441,7 +441,7 @@ onBeforeUnmount(() => {
         <component :is="isExpanded ? Minimize2 : Maximize2" aria-hidden="true" />
       </button>
     </AppTooltip>
-    <AppTooltip v-if="isExpanded" :label="isImmersive ? 'Exit fullscreen' : 'Fullscreen'">
+    <AppTooltip v-if="isExpanded" :label="isImmersive ? 'Exit fullscreen' : 'Fullscreen'" :shortcut="isImmersive ? 'Esc' : 'F'">
       <button
         type="button"
         :class="ctlClass"
@@ -486,7 +486,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-    <AppTooltip v-if="raisedHandAvailable" :label="raisedHandActive ? 'Lower hand' : 'Raise hand'">
+    <AppTooltip v-if="raisedHandAvailable" :label="raisedHandActive ? 'Lower hand' : 'Raise hand'" shortcut="R">
       <button
         type="button"
         :class="ctlClass"

@@ -26,22 +26,22 @@ const buttonClass = cx(iconbtn(), css({ _disabled: { opacity: 0.4, cursor: "not-
 
 <template>
   <div v-if="showStartControls" :class="groupClass">
-    <AppTooltip label="Start a voice huddle">
+    <AppTooltip label="Start voice huddle">
       <button
         :class="buttonClass"
         type="button"
-        aria-label="Start a voice huddle in this room"
+        aria-label="Start voice huddle"
         :disabled="callBusy"
         @click="startCall({ audio: true, video: false })"
       >
         <Phone aria-hidden="true" />
       </button>
     </AppTooltip>
-    <AppTooltip label="Start a video huddle">
+    <AppTooltip label="Start video huddle">
       <button
         :class="buttonClass"
         type="button"
-        aria-label="Start a video huddle in this room"
+        aria-label="Start video huddle"
         :disabled="callBusy"
         @click="startCall({ audio: true, video: true })"
       >

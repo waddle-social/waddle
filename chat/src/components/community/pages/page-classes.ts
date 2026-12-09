@@ -1,26 +1,13 @@
 import { css, cx } from "styled-system/css";
-import { iconbtn, kicker } from "styled-system/recipes";
+import { kicker } from "styled-system/recipes";
 
 /**
  * Page frame shared by the People and Browse rooms pages (Members-Page,
- * Rooms-Page and Mobile-Members boards): an ink header bar with the sidebar
- * button on phones, then a scrolling column with a display heading.
+ * Rooms-Page and Mobile-Members boards): a scrolling column with a display
+ * heading, under the phone header.
  */
 export const pageClasses = {
   root: css({ display: "flex", flexDirection: "column", flex: "1 1 0%", minWidth: 0, minHeight: 0, bg: "bg", color: "fg" }),
-  mobileBar: css({
-    display: "flex",
-    alignItems: "center",
-    gap: "1.5",
-    flex: "none",
-    padding: "2",
-    borderBottom: "1px solid {colors.border.soft}",
-    bg: "bg.rail",
-    color: "fg",
-    md: { display: "none" },
-  }),
-  mobileTitle: css({ flex: 1, minWidth: 0, textStyle: "subtitle" }),
-  mobileNav: cx(iconbtn(), css({ width: "target", height: "target" })),
   scroll: css({ flex: "1 1 0%", minHeight: 0, overflowX: "hidden", overflowY: "auto" }),
   content: css({
     display: "flex",

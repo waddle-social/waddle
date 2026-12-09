@@ -38,7 +38,7 @@ const option = css({
   transition: "background-color {durations.fast} {easings.out}, border-color {durations.fast} {easings.out}",
   _hover: { bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
   "&:has(> div > input:checked)": { borderColor: "action", bg: "action.subtle" },
-  "&:has(> div > input:focus-visible)": { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  "&:has(> div > input:focus-visible)": { outline: "focus", outlineOffset: "2px" },
   "& > div": { display: "flex", alignItems: "center", gap: "2.5" },
 });
 const dot = css({

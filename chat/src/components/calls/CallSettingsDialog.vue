@@ -547,7 +547,7 @@ const switchClass = css({
     backgroundImage: "radial-gradient(circle at 30px 50%, {colors.action.fg} 9px, transparent 10px)",
   },
   _disabled: { opacity: 0.5, cursor: "not-allowed" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
   "@media (forced-colors: active)": { appearance: "auto" },
 });
 const processingListClass = css({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "2" });
@@ -587,7 +587,7 @@ const tileClass = css({
   overflow: "hidden",
   _disabled: { opacity: 0.6, cursor: "not-allowed" },
   '&:is([aria-checked="true"], [data-selected])': { boxShadow: "0 0 0 2px {colors.action}", color: "fg" },
-  "&:has(input:focus-visible)": { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  "&:has(input:focus-visible)": { outline: "focus", outlineOffset: "2px" },
   "& svg": { width: "16px", height: "16px" },
 });
 const tileCheckClass = css({ position: "absolute", top: "2px", right: "2px", borderRadius: "pill", bg: "surface", color: "action.text", padding: "1px" });
@@ -606,7 +606,7 @@ const footClass = cx(dialogParts.foot, css({ paddingTop: "4", paddingBottom: "4"
       <button
         type="button"
         :class="iconbtn()"
-        aria-label="Close settings"
+        aria-label="Close"
         @click="close"
       >
         <X aria-hidden="true" />

@@ -44,6 +44,13 @@ watch(open, async (isOpen) => {
   searchInputEl.value?.focus();
 });
 
+/** Put the caret back in the open search (the header button, Cmd/Ctrl+F). */
+function focus() {
+  searchInputEl.value?.focus();
+  searchInputEl.value?.select();
+}
+defineExpose({ focus });
+
 function doSearch() {
   searchSubmitted.value = !!searchInput.value.trim();
   emit("search", searchInput.value);
@@ -78,7 +85,7 @@ const cls = {
     cursor: "pointer",
     _first: { borderTop: 0 },
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "{borderWidths.focus} solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
   }),
   stack: css({ minWidth: 0, flex: 1 }),
   meta: css({ display: "flex", alignItems: "baseline", gap: "2" }),
@@ -99,11 +106,11 @@ const cls = {
       aria-label="Search messages"
       :class="cls.input"
       @keydown.enter="doSearch"
-      @keydown.escape="closeSearch"
+      @keydown.escape.prevent="closeSearch"
     />
     <button
       :class="iconbtn({ size: 'sm' })"
-      aria-label="Close search"
+      aria-label="Close"
       type="button"
       @click="closeSearch"
     >

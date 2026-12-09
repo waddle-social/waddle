@@ -44,7 +44,7 @@ describe("CallDock", () => {
     // The roster panel is embedded for real (not stubbed).
     expect(html).toContain("You");
     expect(html).toContain("alice");
-    expect(html).toContain('aria-label="Close dock"');
+    expect(html).toContain('aria-label="Close"');
   });
 
   test("selects the Chat tab when it is the active tab", async () => {

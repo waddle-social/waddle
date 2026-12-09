@@ -30,6 +30,7 @@ import {
 } from "@/lib/displayed-state";
 import { getMdsDisplayed, mdsChatKey, type MdsDisplayedState } from "@/lib/last-seen-store";
 import { findMessageById } from "@/lib/message-ids";
+import { timelineRowKey } from "@/lib/timeline-row-key";
 import { mergeQueuedIntoTimeline } from "@/lib/timeline-queue-merge";
 import { findMessageElementByRowKey } from "@/lib/message-targeting";
 import { isTopPinnedScrollDirection, type ScrollDirectionMode } from "@/lib/scroll-direction";
@@ -74,7 +75,10 @@ export function useChannelMessages(
   actionError: Ref<string>,
   clearActionError: () => void,
   mentionJidsByNick?: Ref<Record<string, string>>,
+  /** The selected room is the conversation; its timeline takes live merges. */
   isChannelTimelineActive: Ref<boolean> = computed(() => true),
+  /** False while a view covers the room: arrivals merge but count as activity, not as seen. */
+  isChannelOnScreen: Ref<boolean> = computed(() => true),
 ) {
   const { mode: scrollDirection } = useScrollDirectionPreference();
   // xmppStatus is owned by $xmppStatus (written from XmppProvider, which is
@@ -199,6 +203,13 @@ export function useChannelMessages(
     return mergeQueuedIntoTimeline(timeline, queuedMessagesForRoom(roomJid), applyForumContext);
   }
 
+  // Sync: read the edge state before the covered timeline unmounts.
+  let hiddenArrivalStartsUnread = false;
+  watch(isChannelOnScreen, (onScreen) => {
+    hiddenArrivalStartsUnread =
+      !onScreen && (firstUnseenId.value === null || pinnedEdgeScroller.isPinnedAtEdge.value);
+  }, { flush: "sync" });
+
   watch(xmppClient, (client) => {
     if (client) {
       client.setMessageHandler((msg) => {
@@ -206,8 +217,11 @@ export function useChannelMessages(
         // (channel-list unread badge, etc.) and do not route to the
         // in-room live-merge path. Retractions / corrections targeting
         // other rooms are silently ignored.
+        const isTimelineRoom =
+          !!activeTimelineRoomJid.value && msg.roomJid === activeTimelineRoomJid.value;
+        const isSeen = isTimelineRoom && isChannelOnScreen.value;
         if (
-          (!activeTimelineRoomJid.value || msg.roomJid !== activeTimelineRoomJid.value) &&
+          !isSeen &&
           msg.type === "message" &&
           msg.body &&
           !msg.replacesId &&
@@ -224,14 +238,10 @@ export function useChannelMessages(
             ...(msg.broadcastMention ? { broadcastMention: msg.broadcastMention } : {}),
             ...(msg.createdAtSource === "archive" ? { fromArchive: true } : {}),
           });
-          return;
         }
-        if (
-          !activeTimelineRoomJid.value ||
-          msg.roomJid !== activeTimelineRoomJid.value ||
-          msg.type !== "message"
-        )
-          return;
+        // The selected room keeps its timeline whole behind a view: messages,
+        // corrections and retractions still merge there.
+        if (!isTimelineRoom || msg.type !== "message") return;
         // When a user sends a real message, clear their typing state
         removeTypingUser(msg.nick);
 
@@ -244,6 +254,18 @@ export function useChannelMessages(
         // it depends on cross-room session state and the tab-visibility
         // signal, both of which are out of scope for live-merge.
         if (classified.kind !== "live") return;
+        if (!isSeen) {
+          // Recorded as activity above. The first arrival after the reader
+          // had caught up starts the unread run the divider marks.
+          const row = hiddenArrivalStartsUnread && isFeedVisibleRoomMessage(msg)
+            ? findMessageById(messages.value, msg.id)
+            : undefined;
+          if (row && !row.isSelf) {
+            firstUnseenId.value = timelineRowKey(row);
+            hiddenArrivalStartsUnread = false;
+          }
+          return;
+        }
         const isMentioned =
           !!msg.broadcastMention ||
           msg.mentions?.some(isSessionMention);
@@ -557,6 +579,8 @@ export function useChannelMessages(
     uploadProgress,
     pendingEchoClientIds,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     editMessage,
     onMessageAck,
     onMessageQueueStatus,
@@ -619,6 +643,7 @@ export function useChannelMessages(
   });
   const {
     isLoadingMessages,
+    isTimelineLoaded,
     isLoadingOlderMessages,
     hasOlderMessages,
     loadingOlderThreadIds,
@@ -846,9 +871,15 @@ export function useChannelMessages(
       const requestId = paging.currentRequestId();
       const spaceId = activeSpaceId.value ?? "";
       const channelId = activeChannelId.value;
-      const pinned = await scrollToPinnedEdgeAndPin();
+      // Back from a view: messages that arrived behind it start at their
+      // divider and stay unread; otherwise the timeline opens at its edge.
+      // ponytail: a reader who had scrolled up lands at the edge again; keep
+      // the scroll offset per conversation if that should survive a view.
+      const unseen = firstUnseenId.value !== null;
+      if (unseen) await alignTimelineToPreference();
+      const aligned = unseen || await scrollToPinnedEdgeAndPin();
       if (
-        pinned &&
+        aligned &&
         requestId === paging.currentRequestId() &&
         (activeSpaceId.value ?? "") === spaceId &&
         activeChannelId.value === channelId &&
@@ -856,7 +887,7 @@ export function useChannelMessages(
       ) {
         paging.markInitialLatestPagePinned();
         const newest = [...messages.value].reverse().find(isFeedVisible);
-        if (channelId && newest) persistLastSeen(channelId, newest.id);
+        if (!unseen && channelId && newest) persistLastSeen(channelId, newest.id);
       }
     },
     { flush: "post" },
@@ -869,6 +900,7 @@ export function useChannelMessages(
     draft,
     forumPostTitle,
     isLoadingMessages,
+    isTimelineLoaded,
     isLoadingOlderMessages,
     hasOlderMessages,
     isSending,
@@ -893,6 +925,8 @@ export function useChannelMessages(
     threadHasOlder,
     selectChannel,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     uploadProgress,
     editMessage,
     retractMessage,
@@ -914,7 +948,7 @@ export function useChannelMessages(
     clearSearch,
     clearChannelActivity,
     scrollToPinnedEdge,
-    isPinnedAtEdge: pinnedEdgeScroller.isPinnedAtEdge,
+    isPinnedAtEdge: pinnedEdgeScroller.isShowingEdge,
     latestRemoteMessageId,
     lastMentionActivity,
     pendingNotificationActivities,

@@ -19,10 +19,15 @@ const props = defineProps<{
   linkPreviews?: LinkPreview[];
   linkPreviewLookup?: ComposerLinkPreviewLookup | null;
   linkPreviewScope?: string | null;
+  /** The edit is on its way: the form waits, and stays open if it is refused. */
+  saving?: boolean;
 }>();
 
 const emit = defineEmits<{
+  /** The parent closes the form once the edit is sent. */
   save: [newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload];
+  /** Saved with no text left: the parent asks whether to delete the message. */
+  requestDelete: [];
   close: [];
 }>();
 
@@ -90,10 +95,14 @@ function updateEditDraft(doc: JSONContent) {
 }
 
 async function submitEditFromEditor(doc: JSONContent) {
-  if (isSubmittingEdit.value) return;
+  if (isSubmittingEdit.value || props.saving) return;
   const { body, markup, references } = tiptapToRichMessage(doc);
   const draftAtSubmit = editDraft.value;
   const trimmed = body.trim();
+  if (!trimmed) {
+    emit("requestDelete");
+    return;
+  }
   const originalPreviewUrl = editOriginalPreviewUrl.value;
   const originalHasPreview = editOriginalHasPreview.value;
   const previewDismissed = editLinkPreview.state.value.kind === "dismissed";
@@ -120,9 +129,9 @@ async function submitEditFromEditor(doc: JSONContent) {
       || originalPreviewUrlRemoved
       || (!!linkPreview && linkPreview.preview.originalUrl !== originalPreviewUrl)
     : !!linkPreview;
-  const changed = contentChanged || previewChanged;
-  if (trimmed && changed) {
+  if (contentChanged || previewChanged) {
     emit("save", body, markup, references, linkPreview);
+    return;
   }
   closed.value = true;
   emit("close");
@@ -143,6 +152,7 @@ function submitEditFromLink() {
         :ref="setEditEditorRef"
         compact
         :initial-content="editInitialContent"
+        :disabled="saving"
         placeholder="Edit message…"
         @send="submitEditFromEditor"
         @update="updateEditDraft"
@@ -196,7 +206,7 @@ function submitEditFromLink() {
         <button
           type="button"
           :class="btn({ variant: 'primary', size: 'sm' })"
-          :disabled="isSubmittingEdit"
+          :disabled="isSubmittingEdit || saving"
           @click="submitEditFromLink"
         >Save</button>
       </div>

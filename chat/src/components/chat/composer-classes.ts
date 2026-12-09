@@ -70,7 +70,7 @@ export const pickerSearch = {
     minWidth: 0,
     borderRadius: "control",
     bg: "surface.2",
-    _focusWithin: { outline: "{borderWidths.focus} solid {colors.focus}", outlineOffset: "1px" },
+    _focusWithin: { outline: "focus", outlineOffset: "1px" },
   }),
   icon: css({ position: "absolute", left: "3", top: "50%", translate: "0 -50%", width: "16px", height: "16px", color: "fg.muted", pointerEvents: "none" }),
   input: css({

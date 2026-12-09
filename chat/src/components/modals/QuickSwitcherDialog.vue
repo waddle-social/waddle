@@ -99,11 +99,21 @@ const resultIds = computed(() => results.value.map((entry) => entry.id));
 const current = computed(() => resolveQuickSwitcherHighlight(highlighted.value, resultIds.value));
 const currentIndex = computed(() => (current.value === null ? -1 : resultIds.value.indexOf(current.value)));
 
+let chose = false;
 watch(open, (isOpen) => {
   if (!isOpen) return;
+  chose = false;
   query.value = "";
   highlighted.value = null;
 });
+/**
+ * After a pick the caret belongs in the conversation's composer, not back on
+ * whatever had focus before Cmd+K. Not on touch, where it raises the keyboard.
+ */
+function focusAfterClose(): HTMLElement | null {
+  if (!chose || !window.matchMedia?.("(pointer: fine)").matches) return null;
+  return document.querySelector<HTMLElement>('.chat-composer [contenteditable="true"]');
+}
 
 watch(query, () => {
   highlighted.value = null;
@@ -133,6 +143,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 function choose(entry: QuickSwitcherEntry) {
+  chose = true;
   open.value = false;
   const { target } = entry;
   switch (target.kind) {
@@ -208,7 +219,7 @@ function badgeLabel(entry: QuickSwitcherEntry): string {
 </script>
 
 <template>
-  <AppDialog v-model:open="open" :labelled-by="titleId" size="lg">
+  <AppDialog v-model:open="open" :labelled-by="titleId" size="lg" :final-focus="focusAfterClose">
     <h2 :id="titleId" :class="srOnly">Jump to a room, person or page</h2>
     <div :class="searchRow">
       <Search aria-hidden="true" />

@@ -5,6 +5,8 @@ import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
+import { composerAccountKey } from "@/components/chat/composer-drafts";
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
 import { useStore } from "@nanostores/vue";
 import {
@@ -91,6 +93,7 @@ const controller = props.controller;
 // Room composers (main, thread, call chat) report their `@query` here so
 // people without room presence can be mentioned via the user directory.
 provide(mentionDirectoryKey, controller.mentionDirectory);
+provide(composerAccountKey, () => (connectionStore.session ? sessionAccountKey(connectionStore.session) : ""));
 // Media in messages from other servers waits for the user to load it.
 provide(remoteMediaPolicyKey, (message) => {
   const accountDomain = controller.selfDomain.value;
@@ -167,7 +170,7 @@ const {
   handleToggleNotifications,
   handleToggleMessageSounds,
   openUserSettings,
-  openHome,
+  goBack,
   openCommunitySurface,
   closeUserSettings,
   handleLogout,
@@ -197,6 +200,8 @@ const {
   notifyActiveComposing,
   editActiveMessage,
   retractActiveMessage,
+  retryActiveMessage,
+  discardActiveMessage,
   moderateActiveMessage,
   reactActiveMessage,
   markActiveDisplayed,
@@ -595,7 +600,7 @@ function onAdminNavigate(match: AdminMatch) {
   navigate(match);
 }
 function onAdminBack() {
-  openHome();
+  goBack();
 }
 function markInboxRead(roomJid: string, threadId?: string) {
   if (threadId) {
@@ -628,6 +633,16 @@ const threadCanModerate = computed(() => {
   const me = selfNickIn(activeChannelRoomJid.value);
   return !!me && canModerateMessages(authorAuthorityByNick.value[me]);
 });
+/** XEP-0045 §7.5: a visitor in a moderated room has no voice (as ContentArea's `roomNoVoice`). */
+const threadNoVoice = computed(() => {
+  if (threadPanelIsDm.value || !waddles.currentChannel.value?.features?.includes("muc_moderated")) return false;
+  const me = selfNickIn(activeChannelRoomJid.value);
+  return !!me && authorAuthorityByNick.value[me]?.role === "visitor";
+});
+function addPeopleToRoom() {
+  ui.focusMemberSearch.value = true;
+  ui.showMembers.value = true;
+}
 
 // Connection and update notices show on every page, not only in a conversation.
 const { connectionNotice } = useConnectionNotice({
@@ -756,9 +771,9 @@ async function joinActiveRoomWithPassword(password: string) {
       class="current-call-panel--mobile"
       :channels="waddles.sortedChannels.value"
       :conversations="dmConversations.conversations.value"
-      :active-channel-id="waddles.activeChannelId.value"
+      :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
       :active-channel-room-jid="activeChannelRoomJid"
-      :active-peer-jid="dmConversations.activePeerJid.value"
+      :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
       @select-channel="onSelectChannelFromSidebar"
       @select-dm="selectDm"
     />
@@ -767,9 +782,9 @@ async function joinActiveRoomWithPassword(password: string) {
       :channels="waddles.sortedChannels.value"
       :group-dms="groupDmConversations"
       :conversations="dmConversations.conversations.value"
-      :active-channel-id="waddles.activeChannelId.value"
+      :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
       :active-channel-room-jid="activeChannelRoomJid"
-      :active-peer-jid="dmConversations.activePeerJid.value"
+      :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
       :sidebar-mode="ui.sidebarMode.value"
       :active-channel-jids="messaging.activeChannels.value"
       :call-participants="retainedMucCallParticipantsStore"
@@ -855,7 +870,7 @@ async function joinActiveRoomWithPassword(password: string) {
         @refresh="socialFeed.refresh(); stories.refresh()"
         @story-selected="(id) => stories.markStoryRead(id)"
         @react="(id, emoji) => stories.toggleReaction(id, emoji)"
-        @open-nav="openHome()"
+        @open-nav="goBack()"
       />
       <EventsPane
         v-else-if="ui.activeCommunitySurface.value === 'events'"
@@ -877,7 +892,7 @@ async function joinActiveRoomWithPassword(password: string) {
         @cancel-series="(id) => communityEvents.cancel(id)"
         @cancel-instance="(uid, dtstart) => communityEvents.cancelInstance(uid, dtstart)"
         @rsvp="(event, partstat) => onCommunityRsvp(event, partstat)"
-        @open-nav="openHome()"
+        @open-nav="goBack()"
       />
       <ThreadsView
         v-else-if="ui.activePage.value === 'threads'"
@@ -885,7 +900,7 @@ async function joinActiveRoomWithPassword(password: string) {
         :root-author-jid="threadsListRootAuthorJid"
         :on-select-thread-entry="onSelectThreadEntry"
         :on-join-channel-call="joinChannelCallFromActivity"
-        @open-nav="openHome()"
+        @open-nav="goBack()"
       />
       <UnreadView
         v-else-if="ui.activePage.value === 'unread'"
@@ -899,7 +914,7 @@ async function joinActiveRoomWithPassword(password: string) {
         :on-select-group-dm="(roomJid: string) => selectGroupDm(roomJid)"
         @mark-read="markInboxRead"
         @mark-dm-read="(peerJid: string) => dmConversations.markRead(peerJid)"
-        @open-nav="openHome()"
+        @open-nav="goBack()"
       />
       <RoomsPage
         v-else-if="ui.activePage.value === 'rooms'"
@@ -909,13 +924,13 @@ async function joinActiveRoomWithPassword(password: string) {
         :call-media-by-room="retainedMucCallMediaStore"
         :managed-muc-domain="managedMucDomain"
         :join-channel-call="joinChannelCallFromActivity"
-        @open-nav="openHome()"
+        @open-nav="goBack()"
       />
       <MembersPage
         v-else-if="ui.activePage.value === 'members'"
         :controller="controller"
         @select-member="onSelectMember"
-        @open-nav="openHome()"
+        @open-nav="goBack()"
       />
       <UserSettingsPage
         v-else-if="ui.activePage.value === 'settings' && connectionStore.session"
@@ -926,6 +941,7 @@ async function joinActiveRoomWithPassword(password: string) {
         :notifications-enabled="notifications.notificationsEnabled.value"
         :web-commit-sha="version.webCommitSha.value"
         :server-version="version.serverVersion.value"
+        :section="ui.settingsSection.value"
         @close="closeUserSettings"
         @toggle-message-sounds="handleToggleMessageSounds"
         @request-notifications="handleRequestNotifications"
@@ -959,7 +975,7 @@ async function joinActiveRoomWithPassword(password: string) {
             ]"
           >
             <ContentArea
-              @open-settings="openUserSettings()"
+              @open-settings="openUserSettings('profile')"
               :ref="setContentAreaRef"
               v-model:draft="activeDraft"
               v-model:forum-title="activeForumTitle"
@@ -982,7 +998,9 @@ async function joinActiveRoomWithPassword(password: string) {
               :is-loading-older-messages="activeIsLoadingOlderMessages"
               :has-older-messages="activeHasOlderMessages"
               :is-sending="activeIsSending"
-              :can-manage-channels="waddles.canManageCurrentChannel.value"
+              :can-manage-channels="waddles.canOpenRoomSettings.value"
+              :can-add-people-to-room="waddles.canManageCurrentMembers.value"
+              :can-leave-room="false"
               :member-count="displayedMemberCount"
               :member-state="displayedMemberState"
               :typing-users="activeTypingUsers"
@@ -1011,6 +1029,10 @@ async function joinActiveRoomWithPassword(password: string) {
               @typing="notifyActiveComposing"
               @edit-message="editActiveMessage"
               @retract-message="retractActiveMessage"
+              @retry-message="retryActiveMessage"
+              @discard-message="discardActiveMessage"
+              @dismiss-error="ui.clearActionError()"
+              @add-people-to-room="addPeopleToRoom"
               @moderate-message="moderateActiveMessage"
               @react-message="reactActiveMessage"
               @pin-message="pinActiveMessage"
@@ -1021,7 +1043,7 @@ async function joinActiveRoomWithPassword(password: string) {
               @load-older="loadOlderActiveMessages"
               @retry-load="retryActiveLoad"
               @edit-channel="openChannelEdit"
-              @open-nav="openHome()"
+              @open-nav="goBack()"
               @open-details="openRoomDetails"
               @open-dm="handleOpenDm"
               @add-people-to-dm="handleAddPeopleToDm"
@@ -1143,6 +1165,8 @@ async function joinActiveRoomWithPassword(password: string) {
               @push-thread="(threadId) => pushThreadFromStack(activeThreadStack.slice(0, -1), threadId)"
               @edit-message="editActiveMessage"
               @retract-message="retractActiveMessage"
+              @retry-message="retryActiveMessage"
+              @discard-message="discardActiveMessage"
               @react-message="reactActiveMessage"
               :invoke-extension-action="invokeActiveExtensionAction"
               @displayed="markActiveDisplayed"
@@ -1183,6 +1207,7 @@ async function joinActiveRoomWithPassword(password: string) {
               :target-message-id="activeThreadTargetMessageId"
               :target-message-request-id="activeThreadTargetRequestId"
               :can-moderate="threadCanModerate"
+              :no-voice="threadNoVoice"
               @moderate-message="moderateActiveMessage"
               :link-preview-lookup="lookupActiveConversationLinkPreview"
               :link-preview-scope="threadPanelIsDm ? activeDmPeer?.peerJid ?? null : activeChannelRoomJid"
@@ -1192,6 +1217,8 @@ async function joinActiveRoomWithPassword(password: string) {
               @send="sendThreadMessage"
               @edit-message="editActiveMessage"
               @retract-message="retractActiveMessage"
+              @retry-message="retryActiveMessage"
+              @discard-message="discardActiveMessage"
               @react-message="reactActiveMessage"
               :invoke-extension-action="invokeActiveExtensionAction"
               @displayed="markActiveDisplayed"
@@ -1273,6 +1300,7 @@ async function joinActiveRoomWithPassword(password: string) {
               :xmpp-client="xmppClient"
               :is-self="!!connectionStore.session && barePeerJid(connectionStore.session.jid).toLowerCase() === selectedMember.jid"
               @message="handleOpenDm"
+              @edit-profile="openUserSettings('profile')"
               @close="selectedMember = null"
             />
             <div v-else :class="noOnePickedClass" role="status">
@@ -1290,9 +1318,9 @@ async function joinActiveRoomWithPassword(password: string) {
           :channels="waddles.sortedChannels.value"
           :group-dms="groupDmConversations"
           :conversations="dmConversations.conversations.value"
-          :active-channel-id="waddles.activeChannelId.value"
+          :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
           :active-channel-room-jid="activeChannelRoomJid"
-          :active-peer-jid="dmConversations.activePeerJid.value"
+          :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
           :sidebar-mode="ui.sidebarMode.value"
           :active-channel-jids="messaging.activeChannels.value"
           :call-participants="retainedMucCallParticipantsStore"
@@ -1315,9 +1343,9 @@ async function joinActiveRoomWithPassword(password: string) {
         <CurrentCallPanel
           :channels="waddles.sortedChannels.value"
           :conversations="dmConversations.conversations.value"
-          :active-channel-id="waddles.activeChannelId.value"
+          :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
           :active-channel-room-jid="activeChannelRoomJid"
-          :active-peer-jid="dmConversations.activePeerJid.value"
+          :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
           @select-channel="onSelectChannelFromSidebar"
           @select-dm="selectDm"
         />

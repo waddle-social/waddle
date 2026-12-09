@@ -940,7 +940,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     } catch {
       if (!current()) return;
       updateSpace(preference, {
-        note: "You follow this Space, but it was not added to the list your other devices read.",
+        note: "You follow this space, but it was not added to the list your other devices read.",
       });
     }
     if (current()) void refreshSpace(preference);
@@ -1034,8 +1034,8 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     updateSpace(space, { following: false, subscription: null, subscriptionId: null, status: { state: "ready" } });
     let note: string | null = remoteFailure
       ? remoteFailure.kind === "outage"
-        ? `You no longer follow this Space here. Its server could not be told yet; ${brandName()} tells it again at your next sign-in.`
-        : "You no longer follow this Space here, but its server refused to end the subscription."
+        ? `You no longer follow this space here. Its server could not be told yet; ${brandName()} tells it again at your next sign-in.`
+        : "You no longer follow this space here, but its server refused to end the subscription."
       : null;
     try {
       const written = await writeUnfollowed(space, { fresh: true, current });

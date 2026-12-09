@@ -1,4 +1,5 @@
 import type { ManualStatus } from "@/presence/effective-show";
+import { presenceLabel } from "@/presence/presence-label";
 
 /**
  * Client-local slash commands available in every composer. They add no new
@@ -60,19 +61,19 @@ export const BUILTIN_SLASH_COMMANDS: readonly BuiltinSlashCommand[] = [
     name: "away",
     aliases: [],
     usage: "/away",
-    description: "Set your status to Away",
+    description: `Set your status to ${presenceLabel("away")}`,
   },
   {
     name: "active",
     aliases: [],
     usage: "/active",
-    description: "Set your status to Available",
+    description: `Set your status to ${presenceLabel("available")}`,
   },
   {
     name: "dnd",
     aliases: [],
     usage: "/dnd",
-    description: "Set your status to Do Not Disturb",
+    description: `Set your status to ${presenceLabel("dnd")}`,
   },
 ];
 

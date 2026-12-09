@@ -55,6 +55,8 @@ export function useDirectMessageConversations(
   session: Ref<WaddleSession | null>,
   xmppClient: Ref<BrowserXmppClient | null>,
   roomJids: Readonly<Ref<readonly string[]>>,
+  /** False while a view covers the conversation: arrivals there count as unread. */
+  isConversationOnScreen: Readonly<Ref<boolean>> = ref(true),
 ) {
   const conversations = ref<DmConversation[]>([]);
   const activePeerJid = ref<string | null>(null);
@@ -436,7 +438,7 @@ export function useDirectMessageConversations(
     const mucPmUsername = msg.mucPm ? mucPmDisplayName(msg.peerJid) : undefined;
     const existing = ensureConversation(bare, mucPmUsername, msg.mucPm ? barePeerJid(msg.peerJid) : undefined);
     const isSelfMessage = barePeerJid(msg.fromJid) === selfBareJid.value;
-    const isActiveConversation = activePeerJid.value === bare;
+    const isActiveConversation = activePeerJid.value === bare && isConversationOnScreen.value;
     // Archive-decoded arrivals are MAM catch-up re-emissions: the message
     // may already have been counted live before a reconnect, and
     // genuinely-missed messages are accounted by the server inbox

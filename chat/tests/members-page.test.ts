@@ -16,44 +16,52 @@ function conversation(peerJid: string, presenceShow?: DmConversation["presenceSh
  * roster merged with DM peers. Only the controller fields the page reads
  * are faked here.
  */
-function fakeController(contacts: RosterContact[], conversations: DmConversation[]) {
+function fakeController(contacts: RosterContact[], conversations: DmConversation[], isLoadingContacts = false) {
   return {
+    ui: { showNewDm: ref(false) },
+    openUserSettings: () => undefined,
     connectionStore: { session: { jid: "me@example.com", username: "me" } },
     xmppClient: computed(() => null),
-    rosterContacts: { contacts: ref(contacts) },
+    rosterContacts: { contacts: ref(contacts), isLoadingContacts: ref(isLoadingContacts) },
     dmConversations: { conversations: ref(conversations) },
     handleOpenDm: () => undefined,
   };
 }
 
-async function renderMembersPage(contacts: RosterContact[], conversations: DmConversation[]) {
+async function renderMembersPage(contacts: RosterContact[], conversations: DmConversation[], isLoadingContacts = false) {
   return renderVueComponent(
     "../src/components/community/pages/MembersPage.vue",
-    { controller: fakeController(contacts, conversations) },
+    { controller: fakeController(contacts, conversations, isLoadingContacts) },
     import.meta.url,
   );
 }
 
 describe("MembersPage", () => {
-  test("the headline counts the cards the grid shows, roster and DM peers alike", async () => {
+  test("the title is the page's name and the lead counts the cards the grid shows, roster and DM peers alike", async () => {
     const html = await renderMembersPage(
       [contact("bob@example.com", "available", "Bob B"), contact("carol@example.com", "away")],
       [conversation("amy@example.com", "available"), conversation("dan@example.com", "offline"), conversation("eve@example.com")],
     );
 
-    // Two roster contacts plus three DM peers: the H1 must not read "2 members".
-    expect(html).toContain("5 people</h1>");
-    expect(html).not.toContain("members</h1>");
-    // "Here now" follows the shared around rule: away is not here.
-    expect(html).toContain("2 here now.");
+    expect(html).toContain(">People</h1>");
+    expect(html).not.toContain("Your contacts");
+    // Two roster contacts plus three DM peers; "here now" follows the shared around rule: away is not here.
+    expect(html).toContain("5 contacts, 2 here now.");
+    expect(html).toContain("Find people");
     expect(html).toContain('aria-label="Bob B, available"');
     expect(html).toContain('aria-label="amy, available"');
     expect(html).not.toContain('aria-label="carol, away"');
   });
 
-  test("an empty directory reads 0 people", async () => {
+  test("an empty directory says so, without a trailing full stop", async () => {
     const html = await renderMembersPage([], []);
-    expect(html).toContain("0 people</h1>");
-    expect(html).toContain("No contacts yet.");
+    expect(html).toContain("0 contacts, 0 here now.");
+    expect(html).toMatch(/<h2[^>]*>No contacts yet<\/h2>/);
+  });
+
+  test("while the roster loads, the page says so instead of 'No contacts yet'", async () => {
+    const html = await renderMembersPage([], [], true);
+    expect(html).toContain("Finding your contacts");
+    expect(html).not.toContain("No contacts yet");
   });
 });

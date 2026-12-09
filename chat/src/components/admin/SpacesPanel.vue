@@ -7,6 +7,7 @@ import { Plus } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { btn } from "styled-system/recipes";
 import { adminClasses as a } from "@/components/admin/admin-classes";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import type { BrowserXmppClient } from "@/lib/xmpp";
 import type {
   WasmAdminSpaceListEntry,
@@ -32,6 +33,9 @@ const debouncedPrefix = ref("");
 const activePrefix = ref("");
 const showCreate = ref(false);
 const isSubmitting = ref(false);
+/** Why the last create failed; shown inside the create dialog, which stays open. */
+const createError = ref("");
+watch(showCreate, () => { createError.value = ""; });
 const selected = ref<WasmAdminSpaceListEntry | null>(null);
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let requestId = 0;
@@ -54,7 +58,7 @@ async function fetchFirstPage(currentPrefix: string): Promise<void> {
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== localRequestId) return;
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load spaces.";
+    errorMessage.value = err instanceof Error ? err.message : "Couldn't load spaces.";
   } finally {
     if (requestId === localRequestId) isLoading.value = false;
   }
@@ -83,7 +87,7 @@ async function loadMore(): Promise<void> {
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== localRequestId) return;
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load more spaces.";
+    errorMessage.value = err instanceof Error ? err.message : "Couldn't load more spaces.";
   } finally {
     isLoadingMore.value = false;
   }
@@ -92,12 +96,13 @@ async function loadMore(): Promise<void> {
 async function onCreate(payload: { name: string; description?: string | null; iconUrl?: string | null }) {
   if (!props.xmppClient) return;
   isSubmitting.value = true;
+  createError.value = "";
   try {
     await props.xmppClient.adminSpacesCreate(payload);
     showCreate.value = false;
     await fetchFirstPage(prefix.value);
   } catch (err: unknown) {
-    errorMessage.value = err instanceof Error ? err.message : "Failed to create space.";
+    createError.value = err instanceof Error ? err.message : "Couldn't create the space.";
   } finally {
     isSubmitting.value = false;
   }
@@ -162,9 +167,7 @@ const showEmptyState = computed(
 
     <div v-if="errorMessage" :class="a.alert" role="alert">{{ errorMessage }}</div>
 
-    <div v-if="isLoading && entries.length === 0" :class="a.status" role="status">
-      Loading spaces…
-    </div>
+    <PageStatus v-if="isLoading && entries.length === 0" state="loading" label="Loading spaces…" />
 
     <ul v-else-if="entries.length > 0" :class="a.list" role="list">
       <li v-for="entry in entries" :key="entry.space_node">
@@ -179,10 +182,11 @@ const showEmptyState = computed(
       </li>
     </ul>
 
-    <div v-else-if="showEmptyState" :class="a.status" role="status">
-      <p v-if="prefix">No spaces match “{{ prefix }}”.</p>
-      <p v-else>No spaces yet. Create one to get started.</p>
-    </div>
+    <PageStatus
+      v-else-if="showEmptyState"
+      state="empty"
+      :body="prefix ? `No spaces match “${prefix}”.` : 'No spaces yet. Create one to get started.'"
+    />
 
     <button
       v-if="hasMore"
@@ -197,6 +201,7 @@ const showEmptyState = computed(
     <SpaceCreateDialog
       v-model:open="showCreate"
       :is-submitting="isSubmitting"
+      :error="createError"
       @submit="onCreate"
     />
     <SpaceDetailDrawer

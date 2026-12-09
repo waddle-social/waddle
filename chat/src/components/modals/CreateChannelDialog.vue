@@ -11,14 +11,21 @@ import type { CreateFormData, MucAccessFormData, MucSubtype } from "@/lib/chat-u
 
 const open = defineModel<boolean>("open", { required: true });
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   form: CreateFormData;
   isSubmitting: boolean;
+  /** Why the last create failed. */
+  error?: string;
   /** The Spaces a new room can go into (node id and display name). */
   spaces?: { node: string; name: string }[];
   /** The Space whose "+" opened the dialog: the room goes there, so no mode switch is offered. */
   defaultSpaceNode?: string | null;
-}>();
+  /**
+   * Whether the account may create a space, or a room outside any space
+   * (the server's owner). Without it only a room in one of `spaces` is offered.
+   */
+  canCreateSpace?: boolean;
+}>(), { canCreateSpace: true });
 
 const emit = defineEmits<{
   submit: [];
@@ -36,11 +43,12 @@ const spaceName = computed(() =>
 );
 const firstRoomName = computed(() => (props.form.intent === "space-with-muc" ? props.form.muc_name : ""));
 
+/** Switch between a room and a space; the name typed so far is kept. */
 function selectMode(mode: "room" | "space") {
   if ((mode === "room") === !!roomForm.value) return;
   emit("update:form", mode === "room"
-    ? { intent: "muc", name: "", description: "", muc_type: "text" }
-    : { intent: "space", name: "", description: "" });
+    ? { intent: "muc", name: spaceName.value, description: "", muc_type: "text" }
+    : { intent: "space", name: roomForm.value?.name ?? "", description: "" });
 }
 
 /** Put the room in the Space `node`, or in none when it is empty. */
@@ -70,6 +78,7 @@ function setMucType(subtype: MucSubtype) {
 const isSubmitDisabled = computed(() => {
   if (props.isSubmitting) return true;
   const form = props.form;
+  if (!props.canCreateSpace && form.intent !== "space-muc") return true;
   if (form.intent === "space-muc") return !form.space_node.trim() || !form.name.trim();
   if (form.intent === "space-with-muc") return !form.space_name.trim() || !form.muc_name.trim();
   return !form.name.trim();
@@ -80,13 +89,13 @@ const isSubmitDisabled = computed(() => {
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
       <h2>{{ roomForm ? "New room" : "New space" }}</h2>
-      <button :class="iconbtn()" type="button" aria-label="Close create dialog" @click="open = false">
+      <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>
 
     <div :class="dialogParts.body">
-      <div v-if="!defaultSpaceNode" :class="f.options" role="group" aria-label="What to create">
+      <div v-if="!defaultSpaceNode && canCreateSpace" :class="f.options" role="group" aria-label="What to create">
         <button type="button" :class="option()" :aria-pressed="!!roomForm" @click="selectMode('room')">
           <span :class="f.optionTitle"><Hash aria-hidden="true" />Room</span>
           <span :class="f.caption">A place to talk, on its own or in a space.</span>
@@ -124,7 +133,7 @@ const isSubmitDisabled = computed(() => {
           <AppSelect
             id="create-room-space"
             :model-value="roomForm.intent === 'space-muc' ? roomForm.space_node : ''"
-            :options="[{ value: '', label: 'No space' }, ...spaces.map((s) => ({ value: s.node, label: s.name }))]"
+            :options="[...(canCreateSpace ? [{ value: '', label: 'No space' }] : []), ...spaces.map((s) => ({ value: s.node, label: s.name }))]"
             :class="f.input"
             @update:model-value="setRoomSpace"
           />
@@ -178,10 +187,12 @@ const isSubmitDisabled = computed(() => {
       />
     </div>
 
+    <p v-if="error" :class="f.alert" data-tone="danger" role="alert">{{ error }}</p>
+
     <div :class="dialogParts.foot">
       <button :class="btn()" type="button" @click="open = false">Cancel</button>
       <button :class="btn({ variant: 'primary' })" type="button" :disabled="isSubmitDisabled" @click="emit('submit')">
-        {{ isSubmitting ? "Creating…" : "Create" }}
+        {{ isSubmitting ? "Creating…" : roomForm ? "Create room" : "Create space" }}
       </button>
     </div>
   </AppDialog>

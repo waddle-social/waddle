@@ -5,7 +5,8 @@
 
 import { describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { requireMembershipForUnlistedChannel } from "@/components/admin/channelAdmissionPolicy";
+import { customRoomAccessNote, policyForRoomAccess, roomAccessOf, type RoomAccess } from "@/components/admin/channelAdmissionPolicy";
+import { roleChangeConfirmation } from "@/components/admin/admin-classes";
 import type {
   WasmAdminChannelListEntry,
   WasmAdminChannelsListResult,
@@ -83,12 +84,12 @@ class ChannelsPanelModel {
     this.selected = null;
   }
 
-  async updateSelectedVisibility(isPublic: boolean): Promise<void> {
+  /** Save with the Public / Private choice `access`, or with the room's settings as they are when it is not touched. */
+  async updateSelectedAccess(access?: RoomAccess): Promise<void> {
     if (!this.selected || !this.client.adminChannelsUpdate) return;
-    const policy = requireMembershipForUnlistedChannel({
-      isPublic,
-      membersOnly: this.selected.members_only,
-    });
+    const policy = access
+      ? policyForRoomAccess(access)
+      : { isPublic: this.selected.is_public, membersOnly: this.selected.members_only };
     await this.updateSelectedConfig(policy.isPublic, policy.membersOnly);
   }
 
@@ -252,7 +253,7 @@ describe("ChannelsPanel model — destructive actions", () => {
     expect(client.adminChannelsAffiliations).toHaveBeenCalledTimes(1);
   });
 
-  test("private visibility update also requests members-only admission", async () => {
+  test("choosing Private requests an unlisted, members-only room", async () => {
     const client: FakeClient = {
       adminChannelsList: mock(async () => ({ entries: [], next_cursor: null })),
       adminChannelsCreate: mock(async () => ({})),
@@ -270,11 +271,11 @@ describe("ChannelsPanel model — destructive actions", () => {
     };
     const model = new ChannelsPanelModel(client);
     model.selected = entry("general@muc.localhost", { name: "general", topic: null });
-    await model.updateSelectedVisibility(false);
+    await model.updateSelectedAccess("private");
     expect(client.adminChannelsUpdate).toHaveBeenCalledTimes(1);
   });
 
-  test("unchanged visibility update preserves existing members-only policy", async () => {
+  test("an untouched access choice preserves a listed, members-only room", async () => {
     const client: FakeClient = {
       adminChannelsList: mock(async () => ({ entries: [], next_cursor: null })),
       adminChannelsCreate: mock(async () => ({})),
@@ -296,7 +297,7 @@ describe("ChannelsPanel model — destructive actions", () => {
       is_public: true,
       members_only: true,
     });
-    await model.updateSelectedVisibility(true);
+    await model.updateSelectedAccess();
     expect(client.adminChannelsUpdate).toHaveBeenCalledTimes(1);
   });
 
@@ -330,58 +331,56 @@ describe("ChannelsPanel model — destructive actions", () => {
 describe("ChannelsPanel source wiring — XEP visibility vs admission", () => {
   const readSource = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
-  test("shared policy requires explicit membership when a channel becomes unlisted", () => {
-    expect(requireMembershipForUnlistedChannel({
-      isPublic: false,
-      membersOnly: false,
-    })).toEqual({
-      isPublic: false,
-      membersOnly: true,
-    });
-    expect(requireMembershipForUnlistedChannel({
-      isPublic: true,
-      membersOnly: false,
-    })).toEqual({
-      isPublic: true,
-      membersOnly: false,
-    });
-    expect(requireMembershipForUnlistedChannel({
-      isPublic: false,
-      membersOnly: true,
-    })).toEqual({
-      isPublic: false,
-      membersOnly: true,
-    });
+  test("shared policy maps the Public / Private choice onto both room settings", () => {
+    expect(policyForRoomAccess("public")).toEqual({ isPublic: true, membersOnly: false });
+    expect(policyForRoomAccess("private")).toEqual({ isPublic: false, membersOnly: true });
+    expect(roomAccessOf({})).toBe("public");
+    expect(roomAccessOf({ isPublic: true, membersOnly: false })).toBe("public");
+    expect(roomAccessOf({ isPublic: false, membersOnly: true })).toBe("private");
+    // A mix is neither choice, and says what it is.
+    expect(roomAccessOf({ isPublic: true, membersOnly: true })).toBeNull();
+    expect(roomAccessOf({ isPublic: false, membersOnly: false })).toBeNull();
+    expect(customRoomAccessNote({ membersOnly: true })).toBe("Custom: listed but members only.");
+    expect(customRoomAccessNote({ isPublic: false })).toBe("Custom: unlisted but open to anyone with the address.");
+    expect(customRoomAccessNote({ isPublic: false, membersOnly: true })).toBeNull();
   });
 
-  test("create dialog exposes separate listed and members-only controls", () => {
+  test("create dialog sends both settings from the shared access fields", () => {
     const source = readSource("../src/components/admin/ChannelCreateDialog.vue");
-    expect(source).toContain("const membersOnly = ref(false)");
-    expect(source).toContain("handlePublicToggleChange");
-    expect(source).toContain("requireMembershipForUnlistedChannel");
-    expect(source).toContain("Listed in discovery");
-    expect(source).toContain("Members only");
-    expect(source).toContain("membersOnly: membersOnly.value");
+    expect(source).toContain("<RoomAccessFields");
+    expect(source).toContain("isPublic: access.value.is_public ?? true");
+    expect(source).toContain("membersOnly: access.value.members_only ?? false");
+    // A failed create is shown inside the dialog.
+    expect(source).toContain('role="alert"');
   });
 
-  test("detail drawer save sends both independent room settings", () => {
+  test("detail drawer save sends both room settings and confirms risky actions", () => {
     const source = readSource("../src/components/admin/ChannelDetailDrawer.vue");
     expect(source).toContain("const editMembersOnly = ref(props.channel.members_only)");
-    expect(source).toContain("editMembersOnly.value = policy.membersOnly");
-    expect(source).toContain('v-model="editIsPublic" type="checkbox" @change="handlePublicToggleChange"');
+    expect(source).toContain("<RoomAccessFields");
     expect(source).toContain("membersOnly: editMembersOnly.value");
-    expect(source).toContain("Listed in discovery");
-    expect(source).toContain("Members only");
     expect(source).toMatch(
       /adminChannelsKick[\s\S]*await loadOccupants\(\);[\s\S]*await loadAffiliations\(\);/,
     );
+    // Owner, banned, no role and "Remove" go through a confirmation; the rows never call the server.
+    expect(source).toContain('@change="(value) => requestAffiliation(entry, value)"');
+    expect(source).toContain('@kick="requestKick(entry)"');
+    expect(source).toContain("roleChangeConfirmation");
   });
 
-  test("channel list labels hidden and members-only independently", () => {
+  test("only owner, banned and no role are confirmed; member and admin apply at once", () => {
+    expect(roleChangeConfirmation("a@x", "member", "room")).toBeNull();
+    expect(roleChangeConfirmation("a@x", "admin", "room")).toBeNull();
+    expect(roleChangeConfirmation("a@x", "owner", "room")?.confirmLabel).toBe("Make owner");
+    expect(roleChangeConfirmation("a@x", "outcast", "room")?.confirmLabel).toBe("Ban member");
+    expect(roleChangeConfirmation("a@x", "none", "space")?.confirmLabel).toBe("Remove role");
+  });
+
+  test("room list labels not-listed and members-only independently", () => {
     const source = readSource("../src/components/admin/ChannelsPanel.vue");
     expect(source).toContain("entry.members_only");
-    expect(source).toContain(">Hidden<");
-    expect(source).toContain(">Members-only<");
+    expect(source).toContain(">Not listed<");
+    expect(source).toContain(">Members only<");
     expect(source).not.toContain(">Private<");
   });
 

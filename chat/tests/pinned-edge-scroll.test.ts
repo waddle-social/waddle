@@ -45,6 +45,24 @@ test("restores the current history position and ignores a stale page", async () 
 });
 
 describe("pinned edge scroller", () => {
+  test("a timeline that is not rendered follows the edge but shows nothing", async () => {
+    const element = ref<HTMLElement | null>(null);
+    const scroller = createPinnedEdgeScroller({ element, mode: ref<"chat" | "social">("chat") });
+    // The next mount pins, yet read markers must not treat this as displayed.
+    expect(scroller.isPinnedAtEdge.value).toBe(true);
+    expect(scroller.isShowingEdge.value).toBe(false);
+
+    const el = new ScrollHarness();
+    el.scrollTop = 800;
+    element.value = el as unknown as HTMLElement;
+    await nextTick();
+    expect(scroller.isShowingEdge.value).toBe(true);
+    el.scrollTop = 100;
+    el.dispatchScroll();
+    expect(scroller.isShowingEdge.value).toBe(false);
+    scroller.disconnect();
+  });
+
   test("updates pinned-state reads synchronously on user scroll", () => {
     const el = new ScrollHarness();
     el.scrollTop = 800;

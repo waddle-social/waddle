@@ -112,7 +112,7 @@ const attribution = css({ display: "flex", alignItems: "center", justifyContent:
         <button
           type="button"
           :class="[iconbtn({ size: 'sm' }), pickerSearch.close]"
-          aria-label="Close GIF picker"
+          aria-label="Close"
           @click="emit('close')"
         >
           <X aria-hidden="true" />

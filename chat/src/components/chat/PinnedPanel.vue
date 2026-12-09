@@ -12,7 +12,7 @@
 // `<MessageBody compact />` renders images, video, audio, PDFs,
 // downloadables, and extension cards. Empty preview.text + no live
 // body → "Original message no longer available." italic fallback.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useStore } from "@nanostores/vue";
 import { Pin, PinOff, X } from "lucide-vue-next";
 import { css } from "styled-system/css";
@@ -21,6 +21,8 @@ import { iconbtn } from "styled-system/recipes";
 import { $pinnedRooms } from "@/stores/pinned-messages";
 import { $pinnedMessageBodies } from "@/stores/pinned-message-bodies";
 import MessageBody from "@/components/chat/MessageBody.vue";
+import AppTooltip from "@/components/ui/AppTooltip.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { personLabel } from "@/lib/display-names";
 import type { TimelineMessage } from "@/lib/chat-ui";
 import type { WasmPinEntry } from "@/lib/xmpp/wasm-types";
@@ -77,6 +79,25 @@ const resolvedEntries = computed<ResolvedEntry[]>(() =>
   })),
 );
 
+/** The pin waiting for "Unpin message?"; unpinning changes the room for everyone. */
+const unpinTarget = ref<string | null>(null);
+const confirmUnpinOpen = computed({
+  get: () => unpinTarget.value !== null,
+  set: (open: boolean) => {
+    if (!open) unpinTarget.value = null;
+  },
+});
+function confirmUnpin() {
+  const stanzaId = unpinTarget.value;
+  unpinTarget.value = null;
+  if (stanzaId) emit("unpin", stanzaId);
+}
+
+/** The pinned message's author: display name when the address is known, else the room nick. */
+function authorLabel(entry: WasmPinEntry): string {
+  return personLabel(entry.preview.author_jid, entry.preview.author_nick);
+}
+
 function relativeTime(iso: string): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "";
@@ -111,7 +132,7 @@ const cls = {
     outline: "none",
     transition: "border-color {durations.fast} {easings.out}",
     _hover: { borderColor: "border.strong" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    _focusVisible: { outline: "focus", outlineOffset: "1px" },
   }),
   bylineRow: css({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "2" }),
   byline: css({ textStyle: "caption", color: "gold.text", minWidth: 0, truncate: true }),
@@ -133,7 +154,7 @@ const cls = {
       <button
         type="button"
         :class="iconbtn()"
-        aria-label="Close pinned"
+        aria-label="Close"
         @click="emit('close')"
       >
         <X aria-hidden="true" />
@@ -165,34 +186,42 @@ const cls = {
           <span :class="cls.byline">
             Pinned by {{ personLabel(entry.pinner_jid) }} · {{ relativeTime(entry.pinned_at) }}
           </span>
-          <button
-            v-if="canPin"
-            type="button"
-            :class="iconbtn({ size: 'sm' })"
-            aria-label="Unpin"
-            title="Unpin"
-            @click.stop="emit('unpin', entry.target_stanza_id)"
-            @keydown.enter.stop
-            @keydown.space.stop
-          >
-            <PinOff aria-hidden="true" />
-          </button>
+          <AppTooltip v-if="canPin" label="Unpin">
+            <button
+              type="button"
+              :class="iconbtn({ size: 'sm' })"
+              aria-label="Unpin"
+              @click.stop="unpinTarget = entry.target_stanza_id"
+              @keydown.enter.stop
+              @keydown.space.stop
+            >
+              <PinOff aria-hidden="true" />
+            </button>
+          </AppTooltip>
         </div>
         <div :class="cls.meta">
-          <span :class="cls.author">{{ entry.preview.author_nick ?? entry.preview.author_jid }}</span>
+          <span :class="cls.author">{{ authorLabel(entry) }}</span>
           <span :class="cls.time">{{ relativeTime(entry.preview.message_timestamp) }}</span>
         </div>
 
         <!-- Rich render or fallback -->
         <template v-if="live !== null">
-          <p v-if="live.isRetracted" :class="cls.gone">Message retracted</p>
+          <p v-if="live.isRetracted" :class="cls.gone">This message was deleted.</p>
           <MessageBody v-else :message="live" compact />
         </template>
         <template v-else>
           <p v-if="entry.preview.text" :class="cls.text">{{ entry.preview.text }}</p>
-          <p v-else :class="cls.gone">Original message no longer available.</p>
+          <p v-else :class="cls.gone">This message was deleted.</p>
         </template>
       </li>
     </ol>
+    <ConfirmDialog
+      v-if="confirmUnpinOpen"
+      v-model:open="confirmUnpinOpen"
+      title="Unpin message?"
+      message="It comes off the pinned list for everyone in this conversation."
+      confirm-label="Unpin"
+      @confirm="confirmUnpin"
+    />
   </aside>
 </template>

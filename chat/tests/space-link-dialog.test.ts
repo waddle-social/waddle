@@ -49,8 +49,9 @@ async function render(suggestions: { spaceId: string; roomJid: string }[] = []):
 describe("linking a room from another server into a Space", () => {
   test("a looked-up room is offered for the Space, beside joining it", async () => {
     const html = await render();
-    expect(html).toContain("Look up a room to add it to Mine.");
-    expect(html).toContain("Add to Mine");
+    expect(html).toContain("Link a room to Mine</h2>");
+    expect(html).toContain("Look up a room on another server to link it to Mine.");
+    expect(html).toContain("Link to Mine");
     expect(html).toContain("Where the kelp grows");
     expect(html).toContain("Join");
   });

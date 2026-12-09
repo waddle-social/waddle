@@ -52,6 +52,7 @@ const c = {
     animation: "wd-rise {durations.slow} {easings.spring.snappy} backwards",
     sm: { maxWidth: "384px", borderRadius: "sheet" },
   }),
+  rule: css({ width: "100%", height: "1px", my: "1", border: 0, bg: "border.soft" }),
   handle: css({ display: "flex", justifyContent: "center", pb: "1", sm: { display: "none" }, "& > div": { width: "{spacing.10}", height: "{spacing.1}", borderRadius: "pill", bg: "border.strong" } }),
   reactions: css({ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: "1", pb: "1" }),
   reaction: css({
@@ -69,7 +70,7 @@ const c = {
     transition: "background-color {durations.fast} {easings.out}",
     _hover: { bg: "state.hover", color: "fg" },
     _active: { bg: "state.press" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
     "& svg": { width: "20px", height: "20px" },
   }),
   row: css({
@@ -89,7 +90,7 @@ const c = {
     transition: "background-color {durations.fast} {easings.out}",
     _hover: { bg: "state.hover" },
     _active: { bg: "state.press" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
     "& svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" },
     "&[data-tone=danger], &[data-tone=danger] svg": { color: "danger.text" },
     "&[data-tone=danger]:hover": { bg: "danger.subtle" },
@@ -173,6 +174,15 @@ watch(
             <span>{{ threadReplyCount > 0 ? "Open thread" : "Reply in thread" }}</span>
           </button>
           <button
+            v-if="isSelf"
+            type="button"
+            :class="c.row"
+            @click="emit('edit')"
+          >
+            <Pencil aria-hidden="true" />
+            <span>Edit</span>
+          </button>
+          <button
             v-if="canPin"
             type="button"
             :class="c.row"
@@ -189,15 +199,7 @@ watch(
             <Copy aria-hidden="true" />
             <span>Copy text</span>
           </button>
-          <button
-            v-if="isSelf"
-            type="button"
-            :class="c.row"
-            @click="emit('edit')"
-          >
-            <Pencil aria-hidden="true" />
-            <span>Edit</span>
-          </button>
+          <hr v-if="canDelete" :class="c.rule" />
           <button
             v-if="canDelete"
             type="button"

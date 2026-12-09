@@ -72,9 +72,13 @@ function makeHarness() {
     openDm,
     forgetPeer,
   } as unknown as ReturnType<typeof useDirectMessageConversations>;
+  const messages = ref<unknown[]>([]);
+  const focusComposer = mock(() => {});
   const dmMessaging = {
     clearMessages,
     loadMessages,
+    messages,
+    isLoadingMessages: ref(false),
   } as unknown as ReturnType<typeof useDirectMessages>;
   const contacts = ref<{ jid: string; name?: string }[]>([]);
   const rosterContacts = {
@@ -97,11 +101,15 @@ function makeHarness() {
       cancelPendingRoute,
       updateUrl: () => {},
       selectGroupDm,
+      focusComposer,
     }),
   )!;
 
   return {
     scope,
+    messages,
+    focusComposer,
+    clearMessages,
     ui,
     searchUsers,
     createGroupDm,
@@ -167,6 +175,33 @@ describe("useDmSync refuses server-hosted bots", () => {
 });
 
 describe("useDmSync handleOpenDm / handleNewDm", () => {
+  test("the open direct message keeps its timeline when picked again, on screen or behind a view", async () => {
+    const h = makeHarness();
+    await h.dmSync.handleOpenDm("bob@example.com");
+    h.messages.value = [{ id: "m1" }];
+    h.loadMessages.mockClear();
+    h.clearMessages.mockClear();
+    h.focusComposer.mockClear();
+
+    await h.dmSync.selectDm("bob@example.com");
+    h.ui.activePage.value = "unread";
+    await h.dmSync.selectDm("bob@example.com/phone");
+
+    expect(h.ui.activePage.value).toBe("chat");
+    expect(h.ui.sidebarMode.value).toBe("dms");
+    expect(h.openDm).toHaveBeenCalledTimes(1);
+    expect(h.loadMessages).not.toHaveBeenCalled();
+    expect(h.clearMessages).not.toHaveBeenCalled();
+    expect(h.focusComposer).toHaveBeenCalledTimes(2);
+
+    // An automatic load is a retry and runs; Back/Forward keeps what is loaded.
+    await h.dmSync.handleOpenDm("bob@example.com", { intent: "automatic", keepIfOpen: true });
+    expect(h.loadMessages).not.toHaveBeenCalled();
+    await h.dmSync.handleOpenDm("bob@example.com", { intent: "automatic" });
+    expect(h.loadMessages).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+
   test("opening a full user-domain JID stays a 1:1 even when the node matches a channel id", async () => {
     const h = makeHarness();
     await h.dmSync.handleOpenDm("general@example.com");

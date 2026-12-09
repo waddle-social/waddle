@@ -2,7 +2,7 @@ import type { ComputedRef, Ref } from "vue";
 import type { useDirectMessageConversations } from "@/dms/conversations";
 import type { useWaddleDirectory } from "@/waddles/directory";
 import type { ChatShellState } from "@/shell/state";
-import { navigate, type AdminPanel } from "@/router";
+import { appHistoryDepth, navigate, type AdminPanel } from "@/router";
 import { splitAccountPath } from "@/accounts/account-route";
 import type { ActiveRightPanel } from "@/shell/controllers/use-thread-panels";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
@@ -25,6 +25,11 @@ interface PageNavigationDeps {
  * surfaces / settings): each mutates the in-page shell state up front so
  * ChatReadyShell's v-else-if cascade re-renders this tick, then pushes
  * the URL so refresh and back/forward land on the same place.
+ *
+ * A view (Inbox, Calendar, People, Feed, Browse rooms, Server admin,
+ * Settings) opens over the conversation: the open room or direct message
+ * stays selected and loaded, so coming back to it shows it as it was. Only
+ * Home closes the conversation.
  */
 export function usePageNavigation(deps: PageNavigationDeps) {
   const {
@@ -40,7 +45,10 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     updateUrl,
   } = deps;
 
-  function openUserSettings() {
+  /** Open Settings, at `section` (a section's element id) when given. */
+  function openUserSettings(section?: unknown) {
+    // Also bound as a plain click handler, which passes the event.
+    ui.settingsSection.value = typeof section === "string" ? section : null;
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
     ui.showMobileDetails.value = false;
@@ -49,9 +57,8 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   }
 
   /**
-   * Navigate to the global Threads view. Clears any channel/DM
-   * selection, drops local thread-panel state, syncs the URL so a
-   * page refresh lands back on /threads.
+   * Navigate to the global Threads view. Drops local thread-panel state
+   * and syncs the URL so a page refresh lands back on /threads.
    */
   function openThreads() {
     cancelPendingRoute();
@@ -64,8 +71,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     // and ThreadsView would silently not render even though the URL
     // changed. Clear the surface so the threads v-else-if matches.
     ui.activeCommunitySurface.value = null;
-    waddles.activeChannelId.value = null;
-    dmConversations.closeDm();
     activeRightPanel.value = null;
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
@@ -73,8 +78,7 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   }
 
   /**
-   * Navigate to the global Unread view. Mirrors `openThreads()`: clears
-   * any channel/DM selection and local thread-panel state, clears the
+   * Navigate to the Inbox (`/unread`). Mirrors `openThreads()`: clears the
    * active community surface so the `unread` v-else-if branch in
    * ChatReadyShell wins, and syncs the URL so a refresh lands on /unread.
    */
@@ -84,27 +88,19 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     ui.showMobileDetails.value = false;
     ui.activePage.value = "unread";
     ui.activeCommunitySurface.value = null;
-    waddles.activeChannelId.value = null;
-    dmConversations.closeDm();
     activeRightPanel.value = null;
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
     navigate({ id: "unread" });
   }
 
-  /**
-   * Navigate to the Rooms page (`/rooms`). Mirrors `openUnread()`: the
-   * page has no conversation target, so any channel/DM selection and
-   * thread-panel state is dropped before the URL is pushed.
-   */
+  /** Navigate to Browse rooms (`/rooms`). Mirrors `openUnread()`. */
   function openRooms() {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
     ui.showMobileDetails.value = false;
     ui.activePage.value = "rooms";
     ui.activeCommunitySurface.value = null;
-    waddles.activeChannelId.value = null;
-    dmConversations.closeDm();
     activeRightPanel.value = null;
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
@@ -120,8 +116,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     ui.showMobileDetails.value = false;
     ui.activePage.value = "members";
     ui.activeCommunitySurface.value = null;
-    waddles.activeChannelId.value = null;
-    dmConversations.closeDm();
     activeRightPanel.value = null;
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
@@ -135,8 +129,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     ui.showMobileDetails.value = false;
     ui.activePage.value = "admin";
     ui.activeCommunitySurface.value = null;
-    waddles.activeChannelId.value = null;
-    dmConversations.closeDm();
     activeRightPanel.value = null;
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
@@ -162,9 +154,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
       ui.feedDefaultFilter.value = "all";
       ui.feedDefaultComposerMode.value = "post";
     }
-    ui.sidebarMode.value = "channels";
-    dmConversations.closeDm();
-    waddles.activeChannelId.value = null;
     activeRightPanel.value = null;
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
@@ -189,6 +178,19 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
     navigate({ id: "home" });
+  }
+
+  /**
+   * The phone Back button of a page or conversation: the entry before this
+   * one when the app pushed this one, otherwise Home.
+   */
+  function goBack() {
+    if (appHistoryDepth() > 0) {
+      cancelPendingRoute();
+      window.history.back();
+      return;
+    }
+    openHome();
   }
 
   function closeUserSettings() {
@@ -220,6 +222,7 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     openAdmin,
     openCommunitySurface,
     openHome,
+    goBack,
     closeUserSettings,
   };
 }

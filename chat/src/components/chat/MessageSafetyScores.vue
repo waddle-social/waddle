@@ -59,7 +59,7 @@ const c = {
     cursor: "pointer",
     transition: "background-color {durations.fast} {easings.out}",
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    _focusVisible: { outline: "focus", outlineOffset: "1px" },
     "& svg": { width: "12px", height: "12px" },
   })),
   panel: css({ width: "100%", maxWidth: "320px", px: "3", py: "2", borderRadius: "control", border: "1px solid {colors.border.soft}", bg: "surface" }),

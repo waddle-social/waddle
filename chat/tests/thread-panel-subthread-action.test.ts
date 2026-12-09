@@ -235,9 +235,9 @@ describe("ThreadPanel desktop sub-thread action", () => {
     );
     expect(swipeAction).toContain('emit("openThread", threadActionTargetId.value)');
     expect(swipeAction).not.toContain("props.message.threadId ?? props.message.id");
-    expect(swipeAction).toContain("if (props.hideThreadAction) return;");
-    expect(toolbarWiring).toContain(':hide-thread-action="hideThreadAction"');
-    expect(actionSheetWiring).toContain(':hide-thread-action="hideThreadAction"');
+    expect(swipeAction).toContain("if (threadActionHidden.value || isUnsent.value) return;");
+    expect(toolbarWiring).toContain(':hide-thread-action="threadActionHidden"');
+    expect(actionSheetWiring).toContain(':hide-thread-action="threadActionHidden"');
   });
 
   test("ThreadPanel targets a reply row's own child thread", () => {

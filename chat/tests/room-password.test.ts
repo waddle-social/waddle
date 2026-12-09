@@ -198,13 +198,30 @@ describe("password UI", () => {
     expect(protectedRoom).toContain("Change password");
     expect(protectedRoom).toContain("Remove password");
     expect(protectedRoom).toContain('type="password"');
-    expect(protectedRoom).toContain("Listed in discovery");
-    expect(protectedRoom).toContain("Members only");
+    // One Public / Private choice; the password sits under "Advanced", open when the room has one.
+    expect(protectedRoom).toMatch(/aria-pressed="true"[^>]*>(?:(?!<\/button>)[\s\S])*Private/);
+    expect(protectedRoom).toMatch(/aria-pressed="false"[^>]*>(?:(?!<\/button>)[\s\S])*Public/);
+    expect(protectedRoom).toContain("<details");
+    expect(protectedRoom).toMatch(/<details[^>]* open/);
+    expect(protectedRoom).toContain("Advanced");
+    expect(protectedRoom).not.toContain("Listed in discovery");
     expect(protectedRoom).not.toMatch(/<input[^>]*type="password"[^>]*value=/);
     const open = await render({ value: {} });
     expect(open).not.toContain("Password protected");
     expect(open).not.toContain("Remove password");
     expect(open).toContain("Password (optional)");
+    expect(open).toMatch(/aria-pressed="true"[^>]*>(?:(?!<\/button>)[\s\S])*Public/);
+    expect(open).not.toMatch(/<details[^>]* open/);
+    expect(open).not.toContain("Custom:");
+    // A mixed configuration is neither choice and is named in one line.
+    const mixed = await render({ value: { is_public: true, members_only: true } });
+    expect(mixed).not.toContain('aria-pressed="true"');
+    expect(mixed).toContain("Custom: listed but members only.");
+    expect(await render({ value: { is_public: false, members_only: false } }))
+      .toContain("Custom: unlisted but open to anyone with the address.");
+    // Clicking a choice always writes both settings, also from a mix.
+    const source = readFileSync(new URL("../src/components/modals/RoomAccessFields.vue", import.meta.url), "utf8");
+    expect(source).not.toContain("if (next === access.value) return;");
   });
 
   test("the create and edit dialogs mount the access fields", () => {
@@ -221,11 +238,12 @@ describe("password UI", () => {
   test("the admin dialogs expose a write-only password and the protected indicator", () => {
     const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
     const create = read("../src/components/admin/ChannelCreateDialog.vue");
-    expect(create).toContain('type="password"');
-    expect(create).toContain("password: password.value || null");
+    // Both mount the access fields the chat dialogs use, which own the password input.
+    expect(create).toContain("<RoomAccessFields");
+    expect(create).toContain("password: access.value.password || null");
     const drawer = read("../src/components/admin/ChannelDetailDrawer.vue");
-    expect(drawer).toContain('type="password"');
-    expect(drawer).toContain("Password protected");
+    expect(drawer).toContain("<RoomAccessFields");
+    expect(drawer).toContain(':password-protected="passwordProtected"');
     expect(drawer).toContain('{ password: "" }');
     expect(drawer).not.toContain("newPassword.value = props.channel");
     expect(read("../src/components/admin/ChannelsPanel.vue")).toContain("entry.password_protected");

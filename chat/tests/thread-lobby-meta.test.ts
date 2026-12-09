@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  formatThreadLastActivity,
   overflowThreadParticipantCount,
   threadBreadcrumbLabels,
   threadLastActivityFor,
@@ -32,10 +31,6 @@ function entry(partial: Partial<MessageThreadEntry> = {}): MessageThreadEntry {
     lastTs: "2026-01-01T00:00:00Z",
     ...partial,
   };
-}
-
-function isoAgo(ms: number): string {
-  return new Date(Date.now() - ms).toISOString();
 }
 
 describe("threadBreadcrumbLabels", () => {
@@ -148,23 +143,5 @@ describe("threadLastActivityFor", () => {
     expect(threadLastActivityFor(e)).toBe("2026-01-02T00:00:00Z");
     expect(threadLastActivityFor(entry())).toBe("2026-01-01T00:00:00Z");
     expect(threadLastActivityFor(null)).toBeNull();
-  });
-});
-
-describe("formatThreadLastActivity", () => {
-  test("is empty for null, invalid, or future timestamps", () => {
-    expect(formatThreadLastActivity(null)).toBe("");
-    expect(formatThreadLastActivity("not-a-date")).toBe("");
-    expect(formatThreadLastActivity(isoAgo(-60_000))).toBe("");
-  });
-
-  test("buckets relative times", () => {
-    expect(formatThreadLastActivity(isoAgo(10_000))).toBe("just now");
-    expect(formatThreadLastActivity(isoAgo(90_000))).toBe("1 min ago");
-    expect(formatThreadLastActivity(isoAgo(5 * 60_000))).toBe("5 min ago");
-    expect(formatThreadLastActivity(isoAgo(90 * 60_000))).toBe("1 hour ago");
-    expect(formatThreadLastActivity(isoAgo(5 * 3_600_000))).toBe("5 hours ago");
-    expect(formatThreadLastActivity(isoAgo(30 * 3_600_000))).toBe("yesterday");
-    expect(formatThreadLastActivity(isoAgo(10 * 86_400_000))).toBe("10 days ago");
   });
 });

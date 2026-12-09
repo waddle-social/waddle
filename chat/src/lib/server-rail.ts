@@ -39,6 +39,27 @@ export function writeStoredRailTile(account: string, tile: string, target: Stora
   }
 }
 
+const LAST_ROOM_KEY = "waddle:server-rail:last-room";
+
+/** The conversation last open under each tile (tile -> id), as stored. */
+export function readStoredLastRooms(account: string, source: StorageReader | null = storage()): Map<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(source?.getItem(`${LAST_ROOM_KEY}:${account}`) || "{}");
+    if (!parsed || typeof parsed !== "object") return new Map();
+    return new Map(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  } catch {
+    return new Map();
+  }
+}
+
+export function writeStoredLastRooms(account: string, rooms: ReadonlyMap<string, string>, target: StorageWriter | null = storage()): void {
+  try {
+    target?.setItem(`${LAST_ROOM_KEY}:${account}`, JSON.stringify(Object.fromEntries(rooms)));
+  } catch {
+    // Storage can be disabled or quota-limited; runtime state stays in memory.
+  }
+}
+
 /** The servers on the rail, from the origin of each entry (`null`: the account's own): own first, then the rest by domain. */
 export function serverDomainsOf(origins: readonly (string | null)[], own: string): string[] {
   const domains = [...new Set([own, ...origins.map((origin) => origin ?? own)])];

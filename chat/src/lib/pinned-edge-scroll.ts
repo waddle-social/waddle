@@ -1,4 +1,4 @@
-import { nextTick, ref, watch, type Ref } from "vue";
+import { computed, nextTick, ref, watch, type Ref } from "vue";
 import {
   getPinnedScrollTop,
   isTopPinnedScrollDirection,
@@ -210,5 +210,11 @@ export function createPinnedEdgeScroller(options: {
     refreshPinnedState,
     scrollToPinnedEdge,
     isPinnedAtEdge: isPinnedAtEdge as Readonly<Ref<boolean>>,
+    /**
+     * The newest message is on screen. Unlike `isPinnedAtEdge`, which stays
+     * true without a timeline so the next mount follows the edge, a timeline
+     * that is not rendered shows nothing: read markers wait for it.
+     */
+    isShowingEdge: computed(() => options.element.value !== null && isPinnedAtEdge.value),
   };
 }

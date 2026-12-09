@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 // Admin V2 — Channels panel. Mirrors `SpacesPanel.vue` plus a row of
 // space-filter chips above the search input.
 import { computed, onMounted, ref, watch } from "vue";
@@ -40,6 +41,9 @@ const activeSpaceJid = ref<string | null>(null);
 const activeSpaceNode = ref<string | null>(null);
 const showCreate = ref(false);
 const isSubmitting = ref(false);
+/** Why the last create failed; shown inside the create dialog, which stays open. */
+const createError = ref("");
+watch(showCreate, () => { createError.value = ""; });
 const selected = ref<WasmAdminChannelListEntry | null>(null);
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let requestId = 0;
@@ -101,7 +105,7 @@ async function fetchFirstPage(currentPrefix: string, currentSpace: SpaceOption |
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== localRequestId) return;
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load rooms.";
+    errorMessage.value = err instanceof Error ? err.message : "Couldn't load rooms.";
   } finally {
     if (requestId === localRequestId) isLoading.value = false;
   }
@@ -136,7 +140,7 @@ async function loadMore(): Promise<void> {
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== localRequestId) return;
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load more rooms.";
+    errorMessage.value = err instanceof Error ? err.message : "Couldn't load more rooms.";
   } finally {
     isLoadingMore.value = false;
   }
@@ -145,12 +149,13 @@ async function loadMore(): Promise<void> {
 async function onCreate(payload: { name: string; topic?: string | null; channelType?: WasmAdminChannelType | null; spaceJid?: string | null; spaceNode?: string | null; isPublic?: boolean | null; membersOnly?: boolean | null; password?: string | null }) {
   if (!props.xmppClient) return;
   isSubmitting.value = true;
+  createError.value = "";
   try {
     await props.xmppClient.adminChannelsCreate(payload);
     showCreate.value = false;
     await fetchFirstPage(prefix.value, spaceFilter.value);
   } catch (err: unknown) {
-    errorMessage.value = err instanceof Error ? err.message : "Failed to create room.";
+    createError.value = err instanceof Error ? err.message : "Couldn't create the room.";
   } finally {
     isSubmitting.value = false;
   }
@@ -259,9 +264,7 @@ const dialogSpaces = computed(() =>
 
     <div v-if="errorMessage" :class="a.alert" role="alert">{{ errorMessage }}</div>
 
-    <div v-if="isLoading && entries.length === 0" :class="a.status" role="status">
-      Loading channels…
-    </div>
+    <PageStatus v-if="isLoading && entries.length === 0" state="loading" label="Loading rooms…" />
 
     <ul v-else-if="entries.length > 0" :class="a.list" role="list">
       <li v-for="entry in entries" :key="entry.channel_jid">
@@ -270,8 +273,8 @@ const dialogSpaces = computed(() =>
             <span :class="a.rowTitle">
               <b :class="a.truncate">{{ entry.name }}</b>
               <span :class="a.tag">{{ channelTypeLabel(entry.channel_type) }}</span>
-              <span v-if="!entry.is_public" :class="a.tag">Hidden</span>
-              <span v-if="entry.members_only" :class="a.tag">Members-only</span>
+              <span v-if="!entry.is_public" :class="a.tag">Not listed</span>
+              <span v-if="entry.members_only" :class="a.tag">Members only</span>
               <span v-if="entry.password_protected" :class="a.tag">Password protected</span>
             </span>
             <span :class="a.jid">{{ entry.channel_jid }}</span>
@@ -282,11 +285,11 @@ const dialogSpaces = computed(() =>
       </li>
     </ul>
 
-    <div v-else-if="showEmptyState" :class="a.status" role="status">
-      <p v-if="prefix">No rooms match “{{ prefix }}”.</p>
-      <p v-else-if="spaceFilter">No rooms in this space yet.</p>
-      <p v-else>No rooms yet. Create one to get started.</p>
-    </div>
+    <PageStatus
+      v-else-if="showEmptyState"
+      state="empty"
+      :body="prefix ? `No rooms match “${prefix}”.` : spaceFilter ? 'No rooms in this space yet.' : 'No rooms yet. Create one to get started.'"
+    />
 
     <button
       v-if="hasMore"
@@ -301,6 +304,7 @@ const dialogSpaces = computed(() =>
     <ChannelCreateDialog
       v-model:open="showCreate"
       :is-submitting="isSubmitting"
+      :error="createError"
       :spaces="dialogSpaces"
       @submit="onCreate"
     />

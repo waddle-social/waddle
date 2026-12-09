@@ -1163,8 +1163,8 @@ export class BrowserXmppClient {
       this.isRemoteRoom(room)
         ? remoteJoinFailureMessage(errorContext)
         : terminalAuthorizationCondition
-          ? "You need access to this channel."
-          : "Channel presence was rejected. Try again in a moment.",
+          ? "You need access to this room."
+          : "Room presence was rejected. Try again in a moment.",
       { roomJid: key, ...errorContext },
     );
     waiter?.reject(rejection);
@@ -1888,7 +1888,7 @@ export class BrowserXmppClient {
       const rejection = new RoomJoinError(
         this.isRemoteRoom(roomJid)
           ? remoteJoinFailureMessage({ timedOut: true })
-          : "Channel presence did not finish syncing. Try again in a moment.",
+          : "Room presence did not finish syncing. Try again in a moment.",
         { roomJid: key, timedOut: true },
       );
       this.events.emitSafe("roomJoinFailed", key, rejection);
@@ -2334,7 +2334,7 @@ export class BrowserXmppClient {
     ) {
       this.currentRoom = nextRoom;
       this.dispatchFocusedRoomHandlers();
-      throw new Error("You need access to this channel.");
+      throw new Error("You need access to this room.");
     }
     if (this.roomSwitchPromise) {
       if (this.roomSwitchTarget === nextRoom) return this.roomSwitchPromise;

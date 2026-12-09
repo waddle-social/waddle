@@ -5,7 +5,7 @@ import type { BrowserXmppClient } from "@/lib/xmpp-client";
 
 export function useWaddleMembers(
   xmppClient: Ref<BrowserXmppClient | null>,
-  activeSpaceId: Ref<string | null>,
+  _activeSpaceId: Ref<string | null>,
   activeChannelId: Ref<string | null>,
   members: Ref<MemberSummary[]>,
   canManageMembers: Ref<boolean>,
@@ -29,24 +29,29 @@ export function useWaddleMembers(
     }
 
     const trimmed = query.trim();
-    if (!trimmed || !canManageMembers.value || !activeSpaceId.value) {
+    // A room outside any space has members to add too, so no space is asked for.
+    if (!trimmed || !canManageMembers.value || !xmppClient.value) {
       searchRequestId++;
       memberSearchResults.value = [];
       isSearchingUsers.value = false;
       return;
     }
 
+    // Searching from the first keystroke, so "No accounts found" never shows mid-debounce.
+    isSearchingUsers.value = true;
+    const requestId = ++searchRequestId;
     searchTimer = setTimeout(async () => {
-      const requestId = ++searchRequestId;
-      const spaceId = activeSpaceId.value;
-      if (!spaceId || !canManageMembers.value || !xmppClient.value) return;
+      const channelId = activeChannelId.value;
+      if (!canManageMembers.value || !xmppClient.value) {
+        if (requestId === searchRequestId) isSearchingUsers.value = false;
+        return;
+      }
 
-      isSearchingUsers.value = true;
       try {
         const results = await xmppClient.value.searchUsers(trimmed);
         if (
           requestId === searchRequestId &&
-          activeSpaceId.value === spaceId &&
+          activeChannelId.value === channelId &&
           memberQuery.value.trim() === trimmed
         ) {
           const existing = new Set(members.value.map((member) => member.jid));
@@ -62,26 +67,39 @@ export function useWaddleMembers(
     }, 220);
   });
 
-  async function addMember(userId: string) {
+  /**
+   * Set `jid`'s affiliation in the open room and reload its members.
+   * A refusal lands in `actionError`, which the members dialog shows;
+   * the list is left as the server has it, so the row's select shows
+   * the affiliation the member still holds.
+   */
+  async function setAffiliation(jid: string, affiliation: EditableAffiliation | "none"): Promise<boolean> {
     clearActionError();
-    if (!canManageMembers.value || !xmppClient.value || !activeChannelId.value) return;
-    await xmppClient.value.setRoomAffiliation(activeChannelId.value, userId, newMemberAffiliation.value);
-    members.value = await xmppClient.value.listRoomMembers(activeChannelId.value);
-    clearSearch();
+    const client = xmppClient.value;
+    const channelId = activeChannelId.value;
+    if (!canManageMembers.value || !client || !channelId) return false;
+    try {
+      await client.setRoomAffiliation(channelId, jid, affiliation);
+      members.value = await client.listRoomMembers(channelId);
+      return true;
+    } catch (e) {
+      actionError.value = _normalizeError(e);
+      // A new array re-renders the rows from what the server last confirmed.
+      members.value = [...members.value];
+      return false;
+    }
+  }
+
+  async function addMember(userId: string) {
+    if (await setAffiliation(userId, newMemberAffiliation.value)) clearSearch();
   }
 
   async function updateMemberAffiliation(member: MemberSummary, affiliation: EditableAffiliation) {
-    clearActionError();
-    if (!canManageMembers.value || !xmppClient.value || !activeChannelId.value) return;
-    await xmppClient.value.setRoomAffiliation(activeChannelId.value, member.jid, affiliation);
-    members.value = await xmppClient.value.listRoomMembers(activeChannelId.value);
+    await setAffiliation(member.jid, affiliation);
   }
 
   async function removeMember(member: MemberSummary) {
-    clearActionError();
-    if (!canManageMembers.value || !xmppClient.value || !activeChannelId.value) return;
-    await xmppClient.value.setRoomAffiliation(activeChannelId.value, member.jid, "none");
-    members.value = await xmppClient.value.listRoomMembers(activeChannelId.value);
+    await setAffiliation(member.jid, "none");
   }
 
   function clearSearch() {

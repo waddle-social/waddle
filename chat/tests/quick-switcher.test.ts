@@ -58,7 +58,7 @@ describe("buildQuickSwitcherEntries", () => {
       "Home", "Inbox", "Threads", "People", "Calendar", "Browse rooms", "Feed", "Settings",
     ]);
     // Admin is offered only to accounts that may open it.
-    expect(titles(build({ canAdmin: true })).at(-1)).toBe("Admin");
+    expect(titles(build({ canAdmin: true })).at(-1)).toBe("Server admin");
     expect(entries[0]?.target).toEqual({ kind: "channel", channelId: "c1", roomJid: "general@muc.example.com" });
     expect(entries[1]?.forum).toBe(true);
     expect(entries[4]).toMatchObject({ subtitle: "Group chat", unread: 2, target: { kind: "groupDm", roomJid: "g1@groups.example.com" } });

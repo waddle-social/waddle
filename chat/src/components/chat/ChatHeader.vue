@@ -16,6 +16,7 @@ import { useDmCallStart, useMucCallStart } from "@/lib/calls/use-call-start";
 import { formatIdle } from "@/presence/idle-duration";
 import { useInCallOverlay } from "@/presence/in-call-overlay-store";
 import { useLivePresence } from "@/presence/live-presence";
+import { presenceLabel, type PresenceShow } from "@/presence/presence-label";
 import type { ChannelSummary, SpaceSummary } from "@/lib/chat-types";
 import type { RoomLocation } from "@/lib/channel-grouping";
 import type { ConnectionNoticeCopy } from "@/lib/connection-notice";
@@ -72,6 +73,10 @@ const props = defineProps<{
   /** Per-controller XEP-0492 settings store — explicit wiring,
    * NOT a module singleton, per the PR-compliance note. */
   notifySettings: NotifySettingsStore;
+  /** The user may add people to this room: the overflow menu offers it. */
+  canAddPeople?: boolean;
+  /** The user may leave this room: the overflow menu offers it. */
+  canLeaveRoom?: boolean;
 }>();
 
 const MAX_HEADER_AVATARS = 4;
@@ -145,7 +150,7 @@ const roomCaption = computed(() =>
     .join(" · "),
 );
 const dmHeaderSecondaryText = computed(() =>
-  dmPeerInCall.value ? "in a call" : dmPeerPresenceText.value,
+  dmPeerInCall.value ? "In a call" : dmPeerPresenceText.value,
 );
 
 const emit = defineEmits<{
@@ -156,6 +161,12 @@ const emit = defineEmits<{
   selectMember: [name: string, avatarJid: string | null];
   /** 1:1 DM only: start a group with this person and more. */
   addPeople: [];
+  /** The Search button: open the search, or focus it when it is already open. */
+  search: [];
+  /** Room only: open member management to add people. */
+  addPeopleToRoom: [];
+  /** Room only: leave this room. */
+  leaveRoom: [];
 }>();
 
 // Below `lg` the header keeps search, one voice start and members inline;
@@ -170,16 +181,8 @@ const compactCall = computed(() => {
 });
 const showCompactCall = computed(() => compactCall.value?.canStart.value ?? false);
 const compactCallBusy = computed(() => compactCall.value?.busy.value ?? false);
-const compactCallLabel = computed(() => (props.dmPeer ? "Start call" : "Start huddle"));
-
-function presenceLabel(p: OccupantPresence): string {
-  switch (p) {
-    case "online": return "online";
-    case "away":   return "away";
-    case "dnd":    return "do not disturb";
-    default:       return "offline";
-  }
-}
+const compactCallLabel = computed(() => (props.dmPeer ? "Start voice call" : "Start voice huddle"));
+const compactVideoLabel = computed(() => (props.dmPeer ? "Start video call" : "Start video huddle"));
 
 function memberLabel(member: ChannelHeaderMember): string {
   return member.presence ? `${member.name} · ${presenceLabel(member.presence)}` : member.name;
@@ -195,12 +198,9 @@ function openDmPeerProfile() {
   emit("selectMember", peer.peerUsername, peer.peerJid && !peer.mucPm ? conversationPeerAvatarJid(peer.peerJid) : null);
 }
 
+const SHOWS = new Set<string>(["available", "chat", "away", "xa", "dnd"]);
 function presenceText(show?: string): string {
-  if (show === "available") return "online";
-  if (show === "away") return "away";
-  if (show === "dnd") return "do not disturb";
-  if (show === "xa") return "extended away";
-  return "offline";
+  return presenceLabel(show && SHOWS.has(show) ? (show as PresenceShow) : "offline");
 }
 
 const dmPeerPresence = computed<OccupantPresence>(() => {
@@ -229,7 +229,7 @@ const peerButtonClass = css({
   minWidth: 0,
   maxWidth: "100%",
   truncate: true,
-  _focusVisible: { outline: "{borderWidths.focus} solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
 });
 // Same 36px tile as the 1:1 DM header avatar.
 const groupAvatarClass = cx(avatar(), css({ "& svg": { width: "20px", height: "20px" } }));
@@ -328,7 +328,7 @@ const memberButtonCopy = computed(() => {
     <button
       :class="navButtonClass"
       type="button"
-      aria-label="Back to home"
+      aria-label="Back"
       @click="emit('openNav')"
     >
       <ChevronLeft aria-hidden="true" />
@@ -369,7 +369,14 @@ const memberButtonCopy = computed(() => {
               :aria-label="`${dmPeerTitle}, open profile`"
               @click="openDmPeerProfile"
             >{{ dmPeerTitle }}</button>
-            <template v-else>{{ channel?.name ?? "…" }}</template>
+            <button
+              v-else-if="channel"
+              type="button"
+              :class="peerButtonClass"
+              :aria-label="`${channel.name}, open details`"
+              @click="emit('openDetails')"
+            >{{ channel.name }}</button>
+            <template v-else>…</template>
           </h1>
           <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
           <span v-if="isForumChannel" :class="tag()">Forum</span>
@@ -394,7 +401,7 @@ const memberButtonCopy = computed(() => {
           aria-label="Search messages"
           :aria-pressed="showSearch"
           type="button"
-          @click="showSearch = !showSearch"
+          @click="emit('search')"
         >
           <Search aria-hidden="true" />
         </button>
@@ -450,25 +457,28 @@ const memberButtonCopy = computed(() => {
           :room-jid="callRoomJid"
         />
         <!-- Who is here right now: each face opens that person, the count opens the room details. -->
-        <div v-if="channel" role="group" aria-label="People here" :class="stackClass">
+        <div v-if="channel" role="group" aria-label="Members here" :class="stackClass">
           <span v-if="visibleMembers.length > 0" :class="stackFacesClass">
-            <button
+            <AppTooltip
               v-for="member in visibleMembers"
               :key="`hdr-avatar:${member.nick}`"
-              type="button"
-              :class="stackFaceClass"
-              :data-presence="member.presence"
-              :title="memberLabel(member)"
-              :aria-label="memberLabel(member)"
-              @click="onAvatarClick(member)"
+              :label="memberLabel(member)"
             >
-              <UserAvatar
-                :name="member.name"
-                :jid="member.avatarJid"
-                :presence="member.presence"
-                size="sm"
-              />
-            </button>
+              <button
+                type="button"
+                :class="stackFaceClass"
+                :data-presence="member.presence"
+                :aria-label="memberLabel(member)"
+                @click="onAvatarClick(member)"
+              >
+                <UserAvatar
+                  :name="member.name"
+                  :jid="member.avatarJid"
+                  :presence="member.presence"
+                  size="sm"
+                />
+              </button>
+            </AppTooltip>
           </span>
           <AppTooltip :label="memberButtonCopy.title">
             <button
@@ -485,10 +495,21 @@ const memberButtonCopy = computed(() => {
         </div>
         <!-- Where a room shows who is here, a 1:1 DM offers to bring more people in. -->
         <AppTooltip v-else-if="dmPeer && !dmPeer.mucPm" label="Add people">
-          <button :class="iconbtn()" type="button" aria-label="Add people to this conversation" @click="emit('addPeople')">
+          <button :class="iconbtn()" type="button" aria-label="Add people" @click="emit('addPeople')">
             <UserPlus aria-hidden="true" />
           </button>
         </AppTooltip>
+        <!-- Room actions with no button of their own. -->
+        <ChatHeaderOverflowMenu
+          v-if="channel && (canAddPeople || canLeaveRoom)"
+          :compact="false"
+          :pinned-open="showPinnedPanel"
+          :show-channel-settings="false"
+          :can-add-people="canAddPeople"
+          :can-leave-room="canLeaveRoom"
+          @add-people="emit('addPeopleToRoom')"
+          @leave-room="emit('leaveRoom')"
+        />
       </div>
       <!-- Compact-layout actions: one voice start, members, then everything else in one overflow menu. -->
       <div v-if="channel || dmPeer" :class="compactOnlyClass">
@@ -514,15 +535,22 @@ const memberButtonCopy = computed(() => {
           </button>
         </AppTooltip>
         <AppTooltip v-else-if="dmPeer && !dmPeer.mucPm" label="Add people">
-          <button :class="iconbtn()" type="button" aria-label="Add people to this conversation" @click="emit('addPeople')">
+          <button :class="iconbtn()" type="button" aria-label="Add people" @click="emit('addPeople')">
             <UserPlus aria-hidden="true" />
           </button>
         </AppTooltip>
         <ChatHeaderOverflowMenu
+          compact
           :pinned-open="showPinnedPanel"
           :show-channel-settings="canManageChannels && !!channel"
+          :video-call-label="showCompactCall && !compactCallBusy ? compactVideoLabel : null"
+          :can-add-people="!!channel && canAddPeople"
+          :can-leave-room="!!channel && canLeaveRoom"
           @toggle-pinned="showPinnedPanel = !showPinnedPanel"
           @edit-channel="emit('editChannel')"
+          @start-video="compactCall?.start({ audio: true, video: true })"
+          @add-people="emit('addPeopleToRoom')"
+          @leave-room="emit('leaveRoom')"
         >
           <NotifyModeButton
             v-if="channel?.jid"

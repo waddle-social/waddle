@@ -183,8 +183,8 @@ const textarea = css({ height: "auto", minHeight: "96px", py: "2" });
           :ref="setCloseButtonRef"
           type="button"
           :class="iconbtn()"
-          title="Close extensions"
-          aria-label="Close extensions"
+          title="Close"
+          aria-label="Close"
           @click="emit('close')"
         >
           <X aria-hidden="true" />
@@ -197,7 +197,7 @@ const textarea = css({ height: "auto", minHeight: "96px", py: "2" });
       </div>
 
       <p v-else-if="state === 'error'" :class="danger" role="alert">
-        {{ detail || "Could not load extensions." }}
+        {{ detail || "Couldn't load extensions." }}
       </p>
 
       <p v-else-if="commands.length === 0" :class="muted">

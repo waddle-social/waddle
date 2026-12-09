@@ -27,6 +27,8 @@ interface DmSyncDeps {
   cancelPendingRoute: () => void;
   updateUrl: () => void;
   selectGroupDm: (roomJid: string, options?: { updateUrl?: boolean }) => Promise<boolean>;
+  /** Put the caret in the composer after the user picked a conversation. */
+  focusComposer?: () => void;
 }
 
 /** Server-hosted bots bounce 1:1 messages and MUC PMs with service-unavailable. */
@@ -52,6 +54,7 @@ export function useDmSync(deps: DmSyncDeps) {
     cancelPendingRoute,
     updateUrl,
     selectGroupDm,
+    focusComposer = () => {},
   } = deps;
 
   // Closing the compose dialog forgets its seed and every recipient it vetted.
@@ -61,19 +64,42 @@ export function useDmSync(deps: DmSyncDeps) {
     recipientSearch = null;
   });
 
-  async function handleOpenDm(peerJid: string, options: { intent?: ChannelLoadIntent; scope?: DmConversationScope } = {}) {
+  async function handleOpenDm(
+    peerJid: string,
+    options: {
+      intent?: ChannelLoadIntent;
+      scope?: DmConversationScope;
+      /** Browser Back/Forward into the conversation that is already loaded. */
+      keepIfOpen?: boolean;
+    } = {},
+  ) {
     // Refuse before touching navigation state or subscribing to the bot's
     // presence; a MUC private-message occupant JID resolves to its real JID.
     if (isBotJid(peerJid) || isBotJid(conversationPeerAvatarJid(peerJid))) {
       ui.actionError.value = BOT_DM_ERROR;
       return;
     }
-    if (options.intent !== "automatic") cancelPendingRoute();
+    const explicit = options.intent !== "automatic";
+    if (explicit) cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
+    // The conversation that is already open keeps its timeline, on screen or
+    // behind a view; automatic loads still run, so retries keep working.
+    const active = dmConversations.activePeerJid.value;
+    const alreadyOpen = !!active
+      && (active === peerJid || active === barePeerJid(peerJid))
+      && !dmMessaging.isLoadingMessages.value
+      && dmMessaging.messages.value.length > 0;
     ui.activePage.value = "chat";
     ui.activeCommunitySurface.value = null;
     ui.sidebarMode.value = "dms";
     activeExtensionRouteKey.value = null;
+    if (alreadyOpen && (explicit || options.keepIfOpen)) {
+      if (explicit) {
+        void nextTick(updateUrl);
+        focusComposer();
+      }
+      return;
+    }
     // A rejected target must not retain a previous account or group as send target.
     dmConversations.closeDm();
     waddles.activeChannelId.value = null;
@@ -82,7 +108,10 @@ export function useDmSync(deps: DmSyncDeps) {
     const selectedPeer = dmConversations.activePeerJid.value;
     // Let the panel watcher clear the old thread; reselecting a restored peer
     // still needs a URL update even when no watched ref changes.
-    if (options.intent !== "automatic") void nextTick(updateUrl);
+    if (explicit) {
+      void nextTick(updateUrl);
+      focusComposer();
+    }
     await opening;
     if (!selectedPeer || selectedPeer !== dmConversations.activePeerJid.value) return;
     const unreadAtLoad = dmConversations.conversations.value.find((c) => c.peerJid === selectedPeer)?.unreadCount ?? 0;

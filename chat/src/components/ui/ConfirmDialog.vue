@@ -32,7 +32,7 @@ const emit = defineEmits<{
         <h2>{{ title }}</h2>
       </Dialog.Title>
       <Dialog.CloseTrigger as-child>
-        <button :class="iconbtn()" type="button" aria-label="Close confirmation dialog">
+        <button :class="iconbtn()" type="button" aria-label="Close">
           <X aria-hidden="true" />
         </button>
       </Dialog.CloseTrigger>
@@ -52,9 +52,10 @@ const emit = defineEmits<{
         :class="btn({ variant: destructive ? 'danger' : 'primary' })"
         type="button"
         :disabled="loading"
+        :aria-busy="loading ? 'true' : undefined"
         @click="emit('confirm')"
       >
-        {{ loading ? "Deleting…" : (confirmLabel ?? "Confirm") }}
+        {{ confirmLabel ?? "Confirm" }}
       </button>
     </div>
   </AppDialog>
