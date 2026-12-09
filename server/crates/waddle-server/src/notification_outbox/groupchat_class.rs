@@ -1,6 +1,6 @@
 //! Pure message-frozen groupchat notification classification.
 use crate::notification_outbox::NotificationClass;
-use jid::{BareJid, Jid};
+use jid::BareJid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupchatNotificationClassDecision {
