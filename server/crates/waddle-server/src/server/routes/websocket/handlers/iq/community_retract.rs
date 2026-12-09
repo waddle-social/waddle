@@ -22,62 +22,43 @@ pub(super) async fn handle_community_retract(
     let Ok(community_jid) = community_domain.parse::<BareJid>() else {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     };
-    if node == waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED {
-        match spaces_node_mutation_allowed(
-            state,
-            session.map(ResolvedPrincipal::from_authenticated_session),
-            node,
-        )
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => match community_member_publisher(state, session, &community_jid, node)
-                .await
-            {
-                Ok(Some(entity)) => {
-                    if let Some(error) =
-                        community_item_retract_error(state, &community_jid, node, item_id, &entity)
-                            .await
-                    {
-                        return vec![iq_to_xml(build_pubsub_error(iq, error))];
-                    }
+    // A community owner retracts any item. A member retracts what they
+    // published: their own feed post, or an event they organise (#2932).
+    // Reply items carry no publisher, so only an owner retracts one.
+    match spaces_node_mutation_allowed(
+        state,
+        session.map(ResolvedPrincipal::from_authenticated_session),
+        node,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => match community_member_publisher(state, session, &community_jid, node).await {
+            Ok(Some(entity)) => {
+                if let Some(error) =
+                    community_item_retract_error(state, &community_jid, node, item_id, &entity)
+                        .await
+                {
+                    return vec![iq_to_xml(build_pubsub_error(iq, error))];
                 }
-                Ok(None) => {
-                    return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
-                }
-                Err(error) => {
-                    warn!(node, error = %error, "Failed to authorize community member retract");
-                    return vec![iq_to_xml(build_pubsub_error(
-                        iq,
-                        PubSubError::InternalServerError,
-                    ))];
-                }
-            },
+            }
+            Ok(None) => {
+                return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
+            }
             Err(error) => {
-                warn!(node, error = %error, "Failed to authorize community owner retract");
+                warn!(node, error = %error, "Failed to authorize community member retract");
                 return vec![iq_to_xml(build_pubsub_error(
                     iq,
                     PubSubError::InternalServerError,
                 ))];
             }
-        }
-    } else {
-        match spaces_node_mutation_allowed(
-            state,
-            session.map(ResolvedPrincipal::from_authenticated_session),
-            node,
-        )
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))],
-            Err(error) => {
-                warn!(node, error = %error, "Failed to authorize community retract");
-                return vec![iq_to_xml(build_pubsub_error(
-                    iq,
-                    PubSubError::InternalServerError,
-                ))];
-            }
+        },
+        Err(error) => {
+            warn!(node, error = %error, "Failed to authorize community owner retract");
+            return vec![iq_to_xml(build_pubsub_error(
+                iq,
+                PubSubError::InternalServerError,
+            ))];
         }
     }
     match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
@@ -99,8 +80,8 @@ pub(super) async fn handle_community_retract(
 }
 
 /// Refuse to let `entity` retract an open community item published by a
-/// different member. The feed node is member-postable, but item
-/// deletion remains owner-admin or original-publisher only.
+/// different member. The feed and events nodes are member-postable, but
+/// item deletion remains owner-admin or original-publisher only.
 async fn community_item_retract_error(
     state: &WebSocketState,
     community_jid: &BareJid,

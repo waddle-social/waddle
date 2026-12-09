@@ -6,6 +6,32 @@ private event metadata, travel details and planning objects must never be publis
 to that calendar. The existing room conversation supplies replies, attachments,
 mentions and per-room notification controls.
 
+## Who may change a community calendar event
+
+The calendar is the XEP-0060 node `urn:xmpp:calendar:0` on the community
+service; an event is one xCal item, published and retracted there (#2932).
+
+- **Create.** The node's publish model is open, so any account the node lets
+  publish (every member; an outcast is refused) creates an event. The service
+  records the creator as the item's publisher and writes it as the
+  `<organizer/>` of every `<vevent/>`, replacing what the client sent.
+- **Edit, or cancel one date.** Both are a republish of the item. The
+  organiser and community owners may; anyone else gets `<forbidden/>`. The
+  organiser check is made by the store in the transaction that writes the item.
+  An owner's edit leaves the event with its organiser.
+- **Cancel.** A retract, for the organiser and community owners.
+- An event stored before organisers were recorded has no publisher, and only a
+  community owner changes it.
+- A community owner is an account that may create Spaces on the server or
+  owns the node, as before.
+- Replies are separate items (`<uid>-rsvp-<localpart>`), each written by the
+  attendee it names. Only that carve-out and community owners write an item
+  with such an id, so an event cannot be stored where a reply would be read.
+
+Clients decide only what to offer: New event to every member, Edit and Cancel
+to the organiser (`<organizer/>` against their own bare JID) and to community
+owners (the admin-command probe they already use for the admin console).
+
 ## Transport and access
 
 Use XEP-0060 IQs addressed to the event room's **bare JID**, with node

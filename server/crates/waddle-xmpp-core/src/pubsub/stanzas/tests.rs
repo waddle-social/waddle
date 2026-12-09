@@ -358,6 +358,11 @@ fn space_presets_carry_the_spaces_pubsub_type_and_the_calendar_does_not() {
         Some(PubSubNodeType::Space)
     );
     assert_eq!(NodeConfig::community_calendar().node_type, None);
+    // Any member creates an event; the service guards changes (#2932).
+    assert_eq!(
+        NodeConfig::community_calendar().publish_model,
+        crate::pubsub::PublishModel::Open
+    );
 }
 
 #[test]

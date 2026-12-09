@@ -81,6 +81,12 @@ pub(super) fn is_well_formed_rsvp_item(
     attendee_bare.as_deref() == Some(expected_jid.as_str())
 }
 
+/// Whether `item_id` has the shape of a reply item's id,
+/// `<uid>-rsvp-<localpart>`.
+pub(super) fn is_rsvp_item_id(item_id: &str) -> bool {
+    parse_rsvp_item_id(item_id).is_some()
+}
+
 /// Split a string like `evt-launch-rsvp-alice` into
 /// `("evt-launch", "alice")`. Returns `None` for inputs without the
 /// `-rsvp-` separator.

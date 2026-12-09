@@ -787,6 +787,26 @@ pub fn is_vcalendar_element(elem: &Element) -> bool {
     elem.ns() == NS_XCAL && elem.name() == "vcalendar"
 }
 
+/// A copy of a `<vcalendar/>` whose every `<vevent/>` names `organizer`
+/// as its `<organizer/>`, replacing whatever the client wrote. The
+/// community calendar lets any member create an event, so the service
+/// writes the organiser from the account that created the item: a member
+/// cannot put another person's name on an event, or their own on someone
+/// else's. Everything else is kept.
+#[must_use]
+pub fn stamp_event_organizer(vcalendar: &Element, organizer: &BareJid) -> Element {
+    let mut stamped = vcalendar.clone();
+    let uri = format!("xmpp:{organizer}");
+    for vevent in stamped
+        .children_mut()
+        .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
+    {
+        while vevent.remove_child("organizer", NS_XCAL).is_some() {}
+        append_text_child(vevent, "organizer", &uri);
+    }
+    stamped
+}
+
 fn xcal_text(parent: &Element, name: &str) -> Option<String> {
     parent
         .children()
@@ -1574,5 +1594,40 @@ mod tests {
     fn invalid_workspace_address_is_rejected() {
         let xml: Element = "<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'><vevent><uid>london</uid><summary>London</summary><workspace xmlns='urn:waddle:event-planning:0' room='not a jid'/></vevent></vcalendar>".parse().expect("xml");
         assert!(parse_vcalendar_event("london", &xml).is_none());
+    }
+
+    #[test]
+    fn stamping_the_organiser_replaces_what_the_client_wrote_on_every_vevent() {
+        let xml: Element = "<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'><version>2.0</version>\
+            <vevent><uid>club</uid><summary>Club</summary>\
+            <organizer>xmpp:mallory@example.com</organizer>\
+            <organizer>xmpp:eve@example.com</organizer></vevent>\
+            <vevent><uid>club</uid><summary>Club, moved</summary></vevent></vcalendar>"
+            .parse()
+            .expect("xml");
+        let bob: BareJid = "bob@example.com".parse().expect("jid");
+
+        let stamped = stamp_event_organizer(&xml, &bob);
+
+        let organizers: Vec<Vec<String>> = stamped
+            .children()
+            .filter(|child| child.name() == "vevent")
+            .map(|vevent| {
+                vevent
+                    .children()
+                    .filter(|child| child.name() == "organizer")
+                    .map(Element::text)
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            organizers,
+            vec![
+                vec!["xmpp:bob@example.com".to_owned()],
+                vec!["xmpp:bob@example.com".to_owned()]
+            ]
+        );
+        let event = parse_vcalendar_event("club", &stamped).expect("still an event");
+        assert_eq!(event.summary, "Club");
     }
 }

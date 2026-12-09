@@ -409,12 +409,15 @@ impl NodeConfig {
         }
     }
 
-    /// Configuration for the community calendar node: open to read, owner
-    /// published. It is not a Space, so it carries no Space `pubsub#type`.
+    /// Configuration for the community calendar node: open to read, and
+    /// open to publish so any member creates an event (the service keeps
+    /// changing an event to its organiser and community owners). It is not
+    /// a Space, so it carries no Space `pubsub#type`.
     #[must_use]
     pub fn community_calendar() -> Self {
         Self {
             node_type: None,
+            publish_model: PublishModel::Open,
             ..Self::spaces_public()
         }
     }
