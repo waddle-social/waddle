@@ -69,7 +69,16 @@ async fn execute(args: &Args) -> Result<(), String> {
     let root = base.join(format!("waddle-writer-latency-{}", std::process::id()));
     fs::create_dir_all(&root).map_err(|e| format!("creating {}: {e}", root.display()))?;
 
-    let fsync_before = (!args.no_fsync_probe).then(|| sysinfo::fsync_probe(&root, 1000));
+    let fsync_before = (!args.no_fsync_probe).then(|| {
+        let mut probe = sysinfo::fsync_probe(&root, 1000);
+        if args.tenants > 1 {
+            let parallel = sysinfo::parallel_fsync_probe(&root, args.tenants.min(64), 30);
+            if let Some(map) = probe.as_object_mut() {
+                map.insert("parallel_append_128k".to_owned(), parallel);
+            }
+        }
+        probe
+    });
     let load_start = sysinfo::load_average();
     let dbs = fixture::open_tenants(args, &root)
         .await

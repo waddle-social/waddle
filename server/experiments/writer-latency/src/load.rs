@@ -31,6 +31,7 @@ struct Recorder {
     completed: AtomicU64,
     errors: AtomicU64,
     shed: AtomicU64,
+    started: AtomicU64,
     first_error: Mutex<Option<String>>,
 }
 
@@ -126,6 +127,7 @@ impl Tenant {
                 completed: AtomicU64::new(0),
                 errors: AtomicU64::new(0),
                 shed: AtomicU64::new(0),
+                started: AtomicU64::new(0),
                 first_error: Mutex::new(None),
             },
         })
@@ -137,6 +139,9 @@ impl Tenant {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let message = build_message(self.kind, self.id as u64 + 1, n, self.users, self.users);
         let start = Instant::now();
+        if self.rec.in_window(start) {
+            self.rec.started.fetch_add(1, Ordering::Relaxed);
+        }
         let result: Result<(), TenantDbError> =
             self.db.transaction(move |tx| run(tx, message)).await;
         self.rec.record(start, start.elapsed(), &result);
@@ -284,7 +289,11 @@ pub async fn run_load(
                 completed,
                 errors,
                 shed,
-                unfinished: offered.saturating_sub(completed + errors + shed),
+                unfinished: t
+                    .rec
+                    .started
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(completed + errors),
                 first_error: t.rec.first_error.lock().ok().and_then(|f| f.clone()),
                 engine,
             }

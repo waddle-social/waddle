@@ -104,8 +104,15 @@ share the writer thread, and the XMPP, actor and WebSocket layers above the writ
   `synchronous`, ...), the build's opt-level, CPU and kernel, the load average
   before and after, and an **fsync probe** run in the data directory before and
   after the load: p50, p95, p99 and max of a 4 KiB overwrite and a 4 KiB append
-  each followed by `fdatasync`, 1000 samples each. That is the cost floor of one
-  commit on this disk.
+  (1000 samples each) and a 256 KiB append (250 samples), each followed by
+  `fdatasync`: the cost floor of one commit on this disk. With `--tenants` above 1
+  it also runs `parallel_append_128k`: one thread per tenant (at most 64), each
+  appending 128 KiB and calling `fdatasync` back to back, which shows what many
+  files committing at once cost on this disk and file system. One ingress message
+  dirties tens of pages (13 tables and their indexes), so a commit writes
+  roughly 250 KiB to the WAL.
+* JSON `unfinished_at_drain`: messages that started inside the window and had not
+  finished when the drain timeout ended.
 
 ## Caveats
 
