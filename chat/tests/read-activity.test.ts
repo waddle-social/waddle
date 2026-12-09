@@ -14,6 +14,7 @@ function makeReadActivityHarness(options: {
   const unread = ref(options.unread);
   const groupJid = "group@conference.example.com";
   const inboxState = ref(createInboxState());
+  const dmUnread = ref(0);
   const latestRemoteMessageId = ref<string | null>(options.latestId);
   const markRead = mock(() => undefined);
   const clearChannelActivity = mock(() => undefined);
@@ -41,7 +42,7 @@ function makeReadActivityHarness(options: {
         unreadForRoomJid: (jid: string) => jid === roomJid ? unread.value : 0,
       } as never,
       dmConversations: {
-        totalUnreadCount: ref(0),
+        totalUnreadCount: dmUnread,
         conversations: ref([]),
         activePeerJid: ref(options.activePeerJid ?? null),
         hydrateFromInbox: mock(async () => true),
@@ -65,6 +66,7 @@ function makeReadActivityHarness(options: {
     roomJid,
     groupJid,
     inboxState,
+    dmUnread,
     inboxUnreadCount: activity.inboxUnreadCount,
     clearChannelActivity,
     markDisplayed,
@@ -74,7 +76,7 @@ function makeReadActivityHarness(options: {
 }
 
 describe("useChatReadActivity", () => {
-  test("counts unread threads in Inbox rooms and excludes group DMs and unknown rooms", () => {
+  test("counts what the Inbox lists: room threads, group DMs and direct messages, not unknown rooms", () => {
     const h = makeReadActivityHarness({ unread: 0, latestId: null });
     const entry = { kind: "muc" as const, lastStanzaId: "s", lastUpdated: 1 };
     try {
@@ -83,10 +85,13 @@ describe("useChatReadActivity", () => {
         { ...entry, partner: h.groupJid, unread: 4 },
         { ...entry, partner: "general@old.example.com", unread: 3 },
       ]);
-      expect(h.inboxUnreadCount.value).toBe(2);
+      expect(h.inboxUnreadCount.value).toBe(6);
 
       h.inboxState.value = markReadInState(h.inboxState.value, h.roomJid, "t1");
-      expect(h.inboxUnreadCount.value).toBe(0);
+      expect(h.inboxUnreadCount.value).toBe(4);
+
+      h.dmUnread.value = 5;
+      expect(h.inboxUnreadCount.value).toBe(9);
     } finally {
       h.stop();
     }

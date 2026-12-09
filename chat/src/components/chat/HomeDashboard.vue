@@ -16,14 +16,11 @@ import {
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { badge, btn, kicker } from "styled-system/recipes";
-import SettingsMobileHeader from "@/components/chat/SettingsMobileHeader.vue";
 import { pageClasses as pc } from "@/components/chat/inbox-classes";
 import { appController } from "@/stores/app-controller";
-import type { OccupantPresence } from "@/lib/xmpp/types";
 import { cardClasses, liveKicker } from "@/ui/part-classes";
 import type { ChannelSummary } from "@/lib/chat-types";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
-import { conversationPeerAvatarJid } from "@/lib/avatars/author-jid";
 import { useCallParticipantAvatarJid } from "@/lib/avatars/use-call-participant-avatar";
 import Skeleton from "@/components/ui/Skeleton.vue";
 import { isForumChannel } from "@/lib/channel-types";
@@ -64,10 +61,6 @@ import { $callState } from "@/lib/calls/call-store";
 import { useInCallOverlays } from "@/presence/in-call-overlay-store";
 import { $livePresence, liveShow } from "@/presence/live-presence";
 import {
-  dmCallActivitiesForPeer,
-  hasKnownDmCallMedia,
-} from "@/lib/calls/dm-call-activity";
-import {
   callRoomJidForChannel,
   callParticipantCountForChannel,
 } from "@/lib/calls/muc-call-indicators";
@@ -83,9 +76,7 @@ import {
   channelHomeLabel,
   channelUnreadBadgeCount,
   compareChannelActivityPriority,
-  dmHomeLabel,
   dmPresenceLabel,
-  dmPreviewText,
   type ChannelActivityState,
 } from "@/home/activity";
 
@@ -102,7 +93,6 @@ const emit = defineEmits<{
   selectContact: [jid: string];
   reconnectDm: [peerJid: string, media: CallMedia];
   endDm: [peerJid: string, sid?: string];
-  openNav: [];
 }>();
 
 // Recipe classes (Panda). Computed once; the variants are static.
@@ -171,11 +161,9 @@ const rowTextClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection:
 const rowTitleLineClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
 const rowTitleClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "md", fontWeight: 600, color: "fg" });
 const rowNameClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "md" });
-const rowNameUnreadClass = cx(rowNameClass, css({ fontWeight: 700 }));
 const rowLineClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "xs", color: "fg.muted" });
 const rowLiveLineClass = cx(rowLineClass, css({ color: "live.text" }));
 const pillClass = css({ display: "inline-flex", alignItems: "center", gap: "1", height: "20px", px: "1.5", flex: "none", borderRadius: "pill", border: "1px solid {colors.border}", fontSize: "xs", color: "fg.muted", whiteSpace: "nowrap", "& svg": { width: "12px", height: "12px" } });
-const livePillClass = cx(pillClass, css({ borderColor: "live", color: "live.text" }));
 const openPillShapeClass = cx(openPillClass, css({ flex: "none", borderRadius: "pill" }));
 const noteClass = css({ margin: 0, padding: "{spacing.6} {spacing.4}", borderRadius: "panel", border: "1px dashed {colors.border}", textStyle: "caption", color: "fg.muted", md: { gridColumn: "1 / -1" } });
 const skeletonRowClass = css({ display: "flex", alignItems: "center", gap: "3", padding: "{spacing.2.5} {spacing.4}", borderRadius: "panel", border: "1px solid {colors.border.soft}", bg: "surface" });
@@ -448,10 +436,6 @@ function selectHomeChannel(channel: ChannelSummary): void {
   emit("selectChannel", channel.id);
 }
 
-function dmCallActivityFor(peerJid: string) {
-  return dmCallActivitiesForPeer(dmCallActivities.value, peerJid, props.selfFullJid ?? null)[0] ?? null;
-}
-
 function unreadBadgeCount(activity: { unread: number; threadUnread?: number }): number {
   return channelUnreadBadgeCount(activity);
 }
@@ -544,45 +528,9 @@ const happeningNowChannels = computed(() => {
 
 const happeningNowCount = computed(() => activeCallEntries.value.length + happeningNowChannels.value.length);
 
-/** XMPP show → the avatar's presence dot (xa reads as away). */
-function avatarPresence(show?: "available" | "away" | "xa" | "dnd" | "offline"): OccupantPresence {
-  if (show === "available") return "online";
-  if (show === "away" || show === "xa") return "away";
-  if (show === "dnd") return "dnd";
-  return "offline";
-}
-
 /** Empty-Home board: with no rooms yet, Home's one action is Browse rooms. */
 function browseRooms() {
   appController.value?.openRooms();
-}
-
-function dmDisplayName(conversation: { peerUsername?: string; peerJid: string; mucPm?: boolean }): string {
-  return dmPeerLabel({ ...conversation, peerUsername: conversation.peerUsername ?? "" }) || conversation.peerJid;
-}
-
-function dmSecondaryText(conversation: { peerUsername?: string; peerJid: string; lastMessageBody?: string }): string {
-  const preview = dmPreviewText(conversation.lastMessageBody);
-  if (preview && conversation.peerUsername && conversation.peerUsername !== conversation.peerJid) {
-    return `${conversation.peerJid} · ${preview}`;
-  }
-  return preview || conversation.peerJid;
-}
-
-function dmCallLabel(peerJid: string): string {
-  const activity = dmCallActivityFor(peerJid);
-  if (!activity) return "";
-  if (!hasKnownDmCallMedia(activity)) {
-    if (activity.state === "accepted") return "Call live";
-    if (activity.direction === "incoming") return "Incoming call";
-    if (activity.direction === "outgoing") return "Calling";
-    return "Call ringing";
-  }
-  const media = activity.media.video ? "Video" : "Voice";
-  if (activity.state === "accepted") return `${media} call live`;
-  if (activity.direction === "incoming") return `Incoming ${media.toLowerCase()} call`;
-  if (activity.direction === "outgoing") return `Calling ${media.toLowerCase()} call`;
-  return `${media} call ringing`;
 }
 
 function channelHomeAriaLabel(channel: ChannelSummary): string {
@@ -604,22 +552,6 @@ function channelCallActionHint(entry: Extract<CallActivityDockEntry, { kind: "ch
     default:
       return "click to open call";
   }
-}
-
-function dmHomeAriaLabel(conversation: {
-  peerUsername?: string;
-  peerJid: string;
-  lastMessageBody?: string;
-  lastMessageAt?: string;
-  unreadCount: number;
-  presenceShow?: "available" | "away" | "xa" | "dnd" | "offline";
-}): string {
-  const base = dmHomeLabel(
-    conversation,
-    conversation.lastMessageAt ? formatTimelineStamp(conversation.lastMessageAt) : "",
-  );
-  const call = dmCallLabel(conversation.peerJid);
-  return call ? `${base}, ${call}` : base;
 }
 
 function callEntryLabel(entry: CallActivityDockEntry): string {
@@ -731,14 +663,13 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
   if (action === "Open") {
     return entry.kind === "dm"
       ? `Open ${entry.title} conversation`
-      : `Open ${entry.title} channel`;
+      : `Open ${entry.title} room`;
   }
   return `${action} ${entry.title} call`;
 }
 </script>
 
 <template>
-  <SettingsMobileHeader title="Home" @open-nav="emit('openNav')" />
   <div :class="pc.scroll">
     <div :class="pageClass">
       <header :class="pc.head" :aria-label="`${heroGreeting} ${heroKicker}.`">
@@ -929,66 +860,6 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
             </span>
             <span :class="openPillShapeClass" aria-hidden="true">Open</span>
           </button>
-        </div>
-      </section>
-
-      <section :class="sectionClass" aria-label="Direct messages">
-        <h2 :class="headingClass">Direct messages</h2>
-        <div :class="twoColClass">
-          <button
-            v-for="conversation in directMessages"
-            :key="conversation.peerJid"
-            :class="rowClass"
-            type="button"
-            :aria-label="dmHomeAriaLabel(conversation)"
-            @click="emit('selectContact', conversation.peerJid)"
-          >
-            <UserAvatar
-              :name="dmDisplayName(conversation)"
-              :jid="conversationPeerAvatarJid(conversation.peerJid)"
-              size="md"
-              :presence="avatarPresence(conversation.presenceShow)"
-              :in-call="peerInCall(conversation.peerJid)"
-            />
-            <span :class="rowTextClass">
-              <span :class="conversation.unreadCount > 0 ? rowNameUnreadClass : rowNameClass">{{ dmDisplayName(conversation) }}</span>
-              <span :class="rowLineClass">{{ dmSecondaryText(conversation) }}</span>
-              <span :class="rowLineClass">{{ dmPresenceLabel(conversation.presenceShow) }}</span>
-            </span>
-            <span
-              v-if="dmCallActivityFor(conversation.peerJid)"
-              :class="livePillClass"
-              aria-hidden="true"
-            >
-              <PhoneCall />
-              <span>{{ dmCallActivityFor(conversation.peerJid)?.state === 'accepted' ? 'Live' : 'Ringing' }}</span>
-            </span>
-            <span v-if="conversation.lastMessageAt" :class="stampClass">
-              {{ formatTimelineStamp(conversation.lastMessageAt) }}
-            </span>
-            <span
-              v-if="conversation.unreadCount > 0"
-              :class="countClass"
-              aria-hidden="true"
-            >{{ conversation.unreadCount }}</span>
-          </button>
-          <template v-if="isLoading && directMessages.length === 0">
-            <div
-              v-for="i in 2"
-              :key="`dm-skel-${i}`"
-              :class="skeletonRowClass"
-              aria-hidden="true"
-            >
-              <Skeleton width="2rem" height="2rem" radius="var(--radii-pill)" />
-              <div :class="skeletonTextClass">
-                <Skeleton width="50%" height="0.7rem" />
-                <Skeleton width="75%" height="0.6rem" />
-              </div>
-            </div>
-          </template>
-          <p v-else-if="directMessages.length === 0" :class="noteClass">
-            No direct messages yet.
-          </p>
         </div>
       </section>
 

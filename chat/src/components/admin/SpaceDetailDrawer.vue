@@ -5,7 +5,7 @@ import AppSelect from "@/components/ui/AppSelect.vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { btn } from "styled-system/recipes";
 import AppDrawer from "@/components/ui/AppDrawer.vue";
-import { adminClasses as a } from "@/components/admin/admin-classes";
+import { adminClasses as a, affiliationLabel } from "@/components/admin/admin-classes";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import type { BrowserXmppClient } from "@/lib/xmpp";
 import type {
@@ -211,7 +211,7 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
               <span :class="[a.jid, a.grow]">{{ m.jid }}</span>
               <AppSelect
                 :model-value="m.role"
-                :options="ROLES.map((r) => ({ value: r, label: r }))"
+                :options="ROLES.map((r) => ({ value: r, label: affiliationLabel(r) }))"
                 :disabled="memberMutating === m.jid || membersLoadingMore || membersLoading"
                 :class="a.smallSelect"
                 :aria-label="`Role for ${m.jid}`"
@@ -238,7 +238,7 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
           <p>
             This also deletes its
             <strong>{{ space.channel_count }}</strong>
-            {{ space.channel_count === 1 ? "channel" : "channels" }}. This can't be undone.
+            {{ space.channel_count === 1 ? "room" : "rooms" }}. This can't be undone.
           </p>
           <div v-if="deleteError" :class="a.alert" role="alert">{{ deleteError }}</div>
           <button
@@ -255,7 +255,7 @@ const hasMoreMembers = computed(() => memberCursor.value !== null);
     <ConfirmDialog
       v-model:open="showDelete"
       title="Delete space?"
-      :message="`This deletes ${space.name} and its ${space.channel_count} channel${space.channel_count === 1 ? '' : 's'}. This can't be undone.`"
+      :message="`This deletes ${space.name} and its ${space.channel_count} room${space.channel_count === 1 ? '' : 's'}. This can't be undone.`"
       confirm-label="Delete"
       destructive
       :loading="deleting"

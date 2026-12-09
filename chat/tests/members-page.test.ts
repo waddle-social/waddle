@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { computed, ref } from "vue";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
-import type { MemberSummary, RoomBotSummary } from "../src/lib/chat-types";
 import type { DmConversation, RosterContact } from "../src/lib/xmpp/types";
 
 function contact(jid: string, presenceShow?: RosterContact["presenceShow"], name?: string): RosterContact {
@@ -12,38 +11,25 @@ function conversation(peerJid: string, presenceShow?: DmConversation["presenceSh
   return { peerJid, peerUsername: peerJid.split("@")[0] ?? peerJid, unreadCount: 0, presenceShow };
 }
 
-interface FakeRoom {
-  members: MemberSummary[];
-  roomBots: RoomBotSummary[];
-}
-
 /**
- * The Members page mounts only after `openMembers()` / the `/members`
- * route cleared the focused channel, so the directory is the roster
- * merged with DM peers; a `room` fakes the focused-room variant. Only the
- * controller fields the page reads are faked here.
+ * The People page opens with no room focused, so the directory is the
+ * roster merged with DM peers. Only the controller fields the page reads
+ * are faked here.
  */
-function fakeController(contacts: RosterContact[], conversations: DmConversation[], room?: FakeRoom) {
+function fakeController(contacts: RosterContact[], conversations: DmConversation[]) {
   return {
     connectionStore: { session: { jid: "me@example.com", username: "me" } },
     xmppClient: computed(() => null),
-    messaging: { roomPresence: ref(room ? { bob: "online" } : {}) },
     rosterContacts: { contacts: ref(contacts) },
     dmConversations: { conversations: ref(conversations) },
-    displayedMembers: ref(room?.members ?? []),
-    roomBots: ref(room?.roomBots ?? []),
-    displayedMemberState: ref("ready"),
-    authorJidByNick: ref(room ? { bob: "bob@example.com" } : {}),
-    activeChannelRoomJid: ref(room ? "general@conference.example.com" : null),
-    activeRoomChannel: ref(room ? { name: "general" } : null),
     handleOpenDm: () => undefined,
   };
 }
 
-async function renderMembersPage(contacts: RosterContact[], conversations: DmConversation[], room?: FakeRoom) {
+async function renderMembersPage(contacts: RosterContact[], conversations: DmConversation[]) {
   return renderVueComponent(
     "../src/components/community/pages/MembersPage.vue",
-    { controller: fakeController(contacts, conversations, room) },
+    { controller: fakeController(contacts, conversations) },
     import.meta.url,
   );
 }
@@ -69,30 +55,5 @@ describe("MembersPage", () => {
     const html = await renderMembersPage([], []);
     expect(html).toContain("0 people</h1>");
     expect(html).toContain("No contacts yet.");
-  });
-});
-
-describe("MembersPage bots", () => {
-  const BOT = "helper@extensions.example.com";
-  const bob: MemberSummary = { jid: "bob@example.com", username: "Bob B", affiliation: "member", joined_at: "" };
-
-  test("a declared bot is listed under Bots, not counted as a member, and shows no status", async () => {
-    const html = await renderMembersPage([], [], { members: [bob], roomBots: [{ jid: BOT, name: "Helper" }] });
-
-    expect(html).toContain("1 member</h1>");
-    expect(html).toContain("1 here now.");
-    expect(html).toContain("Bots · 1");
-    expect(html).toContain('aria-label="Helper, bot"');
-    expect(html).not.toContain('aria-label="Helper, available"');
-    // Only Bob's avatar carries a presence dot.
-    expect(html.match(/data-presence=/g)).toHaveLength(1);
-  });
-
-  test("a declared bot is never here now, but is still listed when nobody else is", async () => {
-    const html = await renderMembersPage([], [], { members: [], roomBots: [{ jid: BOT, name: "Helper" }] });
-
-    expect(html).toContain("0 members</h1>");
-    expect(html).toContain("0 here now.");
-    expect(html).toContain("Bots · 1");
   });
 });

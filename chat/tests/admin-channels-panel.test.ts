@@ -360,7 +360,7 @@ describe("ChannelsPanel source wiring — XEP visibility vs admission", () => {
     expect(source).toContain("handlePublicToggleChange");
     expect(source).toContain("requireMembershipForUnlistedChannel");
     expect(source).toContain("Listed in discovery");
-    expect(source).toContain("Require explicit membership");
+    expect(source).toContain("Members only");
     expect(source).toContain("membersOnly: membersOnly.value");
   });
 
@@ -371,7 +371,7 @@ describe("ChannelsPanel source wiring — XEP visibility vs admission", () => {
     expect(source).toContain('v-model="editIsPublic" type="checkbox" @change="handlePublicToggleChange"');
     expect(source).toContain("membersOnly: editMembersOnly.value");
     expect(source).toContain("Listed in discovery");
-    expect(source).toContain("Require explicit membership");
+    expect(source).toContain("Members only");
     expect(source).toMatch(
       /adminChannelsKick[\s\S]*await loadOccupants\(\);[\s\S]*await loadAffiliations\(\);/,
     );

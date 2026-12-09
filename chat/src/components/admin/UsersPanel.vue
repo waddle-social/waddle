@@ -106,7 +106,7 @@ const showEmptyState = computed(() => !isLoading.value && entries.value.length =
           <b :class="a.truncate">{{ entry.display_name || entry.jid.split('@')[0] }}</b>
           <span :class="a.jid">{{ entry.jid }}</span>
         </div>
-        <span v-if="entry.has_owner_hat" :class="ownerClass" title="Community owner">Owner</span>
+        <span v-if="entry.has_owner_hat" :class="ownerClass" title="Server owner">Owner</span>
       </li>
     </ul>
 

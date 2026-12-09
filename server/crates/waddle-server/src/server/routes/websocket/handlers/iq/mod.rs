@@ -133,6 +133,7 @@ pub(crate) mod roster;
 mod sans_io;
 mod search;
 mod session_jid;
+mod space_labels;
 mod spaces_bookmark_cleanup;
 mod spaces_discovery;
 mod spaces_items;

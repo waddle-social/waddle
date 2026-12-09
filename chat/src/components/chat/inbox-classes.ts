@@ -2,8 +2,8 @@ import { css, cx } from "styled-system/css";
 import { empty } from "styled-system/recipes";
 
 /**
- * Page frame shared by the Inbox (Unread / Discussions) and Home pages
- * (App-Unread, App-Discussions, App-Home boards): a scrolling column with a
+ * Page frame shared by the Inbox (Unread / Threads) and Home pages
+ * (App-Unread, App-Threads, App-Home boards): a scrolling column with a
  * 1000px reading width, the 30px display title and the board empty state.
  */
 export const pageClasses = {

@@ -185,7 +185,6 @@ export function useRoomSync(deps: RoomSyncDeps) {
       [],
       { intent: options.intent ?? "explicit-navigation" },
     );
-    ui.showMobileNav.value = false;
   }
 
   async function selectChannelByRoomJid(roomJid: string) {
@@ -206,7 +205,6 @@ export function useRoomSync(deps: RoomSyncDeps) {
         activeExtensionRouteKey.value = null;
         dmConversations.closeDm();
         memberJidByNick.value = {};
-        ui.showMobileNav.value = false;
       }
       return;
     }
@@ -233,15 +231,16 @@ export function useRoomSync(deps: RoomSyncDeps) {
     if (!channelId) {
       if (options.intent !== "automatic" && !options.fromRoute) cancelPendingRoute();
       clearPendingChannelRoomJidSelection();
-      ui.activePage.value = "chat";
+      // Home lists direct messages; the shell shows the error as a toast there.
+      ui.activePage.value = "dashboard";
       ui.activeCommunitySurface.value = null;
-      ui.sidebarMode.value = "dms";
+      ui.sidebarMode.value = "channels";
       ui.showPinnedPanel.value = false;
       activeExtensionRouteKey.value = null;
       dmConversations.closeDm();
       waddles.activeChannelId.value = null;
       ui.actionError.value = "Group message is not available yet.";
-      navigate({ id: "dmList" }, { replace: true });
+      navigate({ id: "home" }, { replace: true });
       return false;
     }
     dmConversations.closeDm();

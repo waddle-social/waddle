@@ -87,7 +87,6 @@ export function useDmSync(deps: DmSyncDeps) {
     if (!selectedPeer || selectedPeer !== dmConversations.activePeerJid.value) return;
     const unreadAtLoad = dmConversations.conversations.value.find((c) => c.peerJid === selectedPeer)?.unreadCount ?? 0;
     await dmMessaging.loadMessages(selectedPeer, unreadAtLoad);
-    ui.showMobileNav.value = false;
   }
 
   async function selectDm(peerJid: string) {

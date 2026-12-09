@@ -1364,7 +1364,7 @@ export async function sendMujiSessionTerminate(
   }
   const mixerJid = mujiSessionMixers.get(sid) ?? await resolveRoomCallService(rawSender, roomJid);
   if (!mixerJid) {
-    throw new Error(`No group-call service is known for ${roomJid}; cannot end its Muji session`);
+    throw new Error(`No huddle service is known for ${roomJid}; cannot end its Muji session`);
   }
   await rawSender.send_muji_session_terminate(roomJid, mixerJid, sid, iqId);
   mujiSessionMixers.delete(sid);
@@ -1428,21 +1428,21 @@ export async function beginMucCall(
   const normalizedRoomJid = normalizeMucCallRoomJid(roomJid);
   if (!normalizedRoomJid) {
     reportFailedCallAttempt(attemptId, "muc");
-    throw new Error("Cannot start a group call without a room JID");
+    throw new Error("Cannot start a huddle without a room JID");
   }
   // The room's own deployment serves its calls; a room whose server
   // offers no mixer has no group call to join.
   const mixer = mixerJid || await resolveRoomCallService(sender, normalizedRoomJid);
   if (!mixer) {
     reportFailedCallAttempt(attemptId, "muc");
-    throw new Error("This room's server does not offer group calls");
+    throw new Error("This room's server does not offer huddles");
   }
   // Fresh call: a hand left raised from a prior session in this room must
   // not silently re-raise on the new active presence (#1029).
   setSelfRaisedHand(normalizedRoomJid, false);
   if (!selfNick) {
     reportFailedCallAttempt(attemptId, "muc");
-    throw new Error("Cannot start a group call before MUC presence has a nick");
+    throw new Error("Cannot start a huddle before joining the room");
   }
   if (!sender.update_muji_presence) {
     reportFailedCallAttempt(attemptId, "muc");
@@ -1453,7 +1453,7 @@ export async function beginMucCall(
   const current = $callState.get();
   if (current.phase !== "idle" && current.phase !== "ended") {
     reportFailedCallAttempt(attemptId, "muc");
-    throw new Error("Cannot start a group call while another call is active or starting");
+    throw new Error("Cannot start a huddle while another call is active or starting");
   }
 
   $callState.set({

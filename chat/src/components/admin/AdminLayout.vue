@@ -33,8 +33,8 @@ const emit = defineEmits<{
 // left out of the switch (Admin product note).
 const PANELS: ReadonlyArray<PanelDef> = [
   { slug: "users", label: "Users", caption: "Every account on this server.", enabled: true },
-  { slug: "spaces", label: "Spaces", caption: "Deleting a space also deletes its channels.", enabled: true },
-  { slug: "channels", label: "Channels", caption: "Open a channel to edit its settings, roles and occupants.", enabled: true },
+  { slug: "spaces", label: "Spaces", caption: "Deleting a space also deletes its rooms.", enabled: true },
+  { slug: "channels", label: "Rooms", caption: "Open a room to edit its settings, roles and occupants.", enabled: true },
   { slug: "audit", label: "Audit log", caption: "Server activity, once it ships.", enabled: false },
   { slug: "push-health", label: "Push health", caption: "Push delivery health, once it ships.", enabled: false },
   { slug: "settings", label: "Settings", caption: "Server settings, once they ship.", enabled: false },

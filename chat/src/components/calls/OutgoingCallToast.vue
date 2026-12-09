@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, watch } from "vue";
 import { useStore } from "@nanostores/vue";
 import { Phone, PhoneOff, Video, X } from "lucide-vue-next";
 import { callToastClasses } from "./call-toast-classes";
@@ -7,6 +7,8 @@ import { $callState, $lastCallError, clearCallState, reportCallError } from "@/l
 import { clearDmCallActivity } from "@/lib/calls/dm-call-activity";
 import { outboundCalls } from "@/lib/calls/outbound";
 import { connectionStore } from "@/lib/connection-store";
+import { personLabel } from "@/lib/display-names";
+import { barePeerJid } from "@/lib/xmpp/jid";
 
 // Ink in both themes (Huddle-DM board): ringing out pulses; "call ended"
 // is a quiet notice.
@@ -16,11 +18,8 @@ const state = useStore($callState);
 const lastError = useStore($lastCallError);
 
 const peerLabel = computed(() => {
-  if (state.value.phase === "outgoing") {
-    const at = state.value.to.indexOf("@");
-    return at > 0 ? state.value.to.slice(0, at) : state.value.to;
-  }
-  return "";
+  if (state.value.phase !== "outgoing") return "";
+  return personLabel(barePeerJid(state.value.to));
 });
 
 const mediaLabel = computed(() => {
@@ -52,7 +51,7 @@ const endedCopy = computed(() => {
     case "cancel":
       return "Call cancelled";
     case "busy":
-      return "Peer is busy";
+      return "They are busy";
     case "timeout":
       return "No answer";
     default:
@@ -88,6 +87,18 @@ function dismissEnded(): void {
   if (state.value.phase !== "ended") return;
   clearCallState();
 }
+
+// The "call ended" notice clears itself, like the call error line does.
+const ENDED_DISMISS_MS = 5_000;
+watch(
+  () => (state.value.phase === "ended" ? state.value.sid : null),
+  (sid, _previous, onCleanup) => {
+    if (sid === null) return;
+    const timer = setTimeout(dismissEnded, ENDED_DISMISS_MS);
+    onCleanup(() => clearTimeout(timer));
+  },
+  { immediate: true },
+);
 </script>
 
 <template>

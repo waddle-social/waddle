@@ -9,7 +9,6 @@ import {
   Copy,
   List,
   MapPin,
-  Menu,
   Pencil,
   Plus,
   RefreshCw,
@@ -1041,10 +1040,10 @@ function isMine(event: CommunityEvent): boolean {
       <button
         type="button"
         :class="ui.mobileNav"
-        aria-label="Open navigation"
+        aria-label="Back to home"
         @click="emit('openNav')"
       >
-        <Menu aria-hidden="true" />
+        <ChevronLeft aria-hidden="true" />
       </button>
       <b :class="ui.mobileTitle">Calendar</b>
       <button
@@ -1069,8 +1068,6 @@ function isMine(event: CommunityEvent): boolean {
 
     <div :class="ui.scroll">
       <div :class="ui.content">
-        <div v-if="client" ref="planningPanel"><EventPlanningPanel :client="client" :self-jid="selfJid" :requested-room="planningRoomRequest" @open-conversation="(roomJid) => emit('openEventConversation', roomJid)" /></div>
-        <p v-if="planningError" role="alert">{{ planningError }}</p>
         <div :class="ui.head">
           <h1 :class="ui.h1">Calendar</h1>
           <button
@@ -1337,8 +1334,8 @@ function isMine(event: CommunityEvent): boolean {
                     </button>
                   </template>
                 </div>
-                <button v-if="client && event.workspaceRoom" type="button" :class="quietButtonClass" @click="openPlanning(event.workspaceRoom)">Open planning space</button>
-                <button v-else-if="client && isOrganiser(event)" type="button" :class="quietButtonClass" :disabled="planningBusy" @click="createPlanning(event)">{{ planningBusy ? 'Creating…' : 'Add a private planning space' }}</button>
+                <button v-if="client && event.workspaceRoom" type="button" :class="quietButtonClass" @click="openPlanning(event.workspaceRoom)">Open planning</button>
+                <button v-else-if="client && isOrganiser(event)" type="button" :class="quietButtonClass" :disabled="planningBusy" @click="createPlanning(event)">{{ planningBusy ? 'Creating…' : 'Add a private planning room' }}</button>
                 <p v-if="event.description" :class="ui.cardDesc">{{ event.description }}</p>
                 <span v-if="event.rrule" :class="ui.cardRepeat">
                   <Repeat aria-hidden="true" />
@@ -1372,13 +1369,17 @@ function isMine(event: CommunityEvent): boolean {
             <p>
               {{ activeFilter === 'attending'
                 ? "Say yes to something, or schedule one yourself."
-                : canPost ? "Schedule one to get the community together." : "Check back later." }}
+                : canPost ? "Schedule one to get everyone together." : "Check back later." }}
             </p>
             <button v-if="canPost" type="button" :class="primaryButtonClass" @click="openComposer">
               New event
             </button>
           </div>
         </template>
+
+        <!-- Private planning rooms: secondary to the calendar above. -->
+        <div v-if="client" ref="planningPanel"><EventPlanningPanel :client="client" :self-jid="selfJid" :requested-room="planningRoomRequest" @open-conversation="(roomJid) => emit('openEventConversation', roomJid)" /></div>
+        <p v-if="planningError" role="alert">{{ planningError }}</p>
       </div>
     </div>
 

@@ -15,6 +15,7 @@ import VirtualTimeline from "@/components/chat/VirtualTimeline.vue";
 import type { ExtensionAnnotationAction, TimelineMessage, MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import { authorAvatarJid } from "@/lib/avatars/author-jid";
 import { messageAuthorLabel } from "@/lib/display-names";
+import { lastOwnEditableMessageId } from "@/lib/reply-ux";
 import type { MentionCandidate } from "@/lib/mentions";
 import type { ComposerLinkPreviewLookup, ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
 import type { OccupantAuthority, OccupantHat, OccupantPresence, RoomAuthority, RoomHats, RoomPresence } from "@/lib/xmpp-client";
@@ -89,6 +90,8 @@ const props = defineProps<{
   invokeExtensionAction?: (action: ExtensionAnnotationAction) => Promise<unknown>;
   linkPreviewLookup?: ComposerLinkPreviewLookup | null;
   linkPreviewScope?: string | null;
+  /** The current user may delete other people's messages in this room (XEP-0425). */
+  canModerate?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -106,6 +109,8 @@ const emit = defineEmits<{
   ];
   editMessage: [messageId: string, newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload];
   retractMessage: [messageId: string];
+  /** Moderator delete of someone else's message (XEP-0425). */
+  moderateMessage: [messageId: string];
   reactMessage: [messageId: string, emoji: string];
   displayed: [messageId: string, options?: { syncMds?: boolean }];
   selectGif: [
@@ -145,6 +150,13 @@ const replyChildThreadTargets = computed(() =>
 const latestRemoteThreadMessageId = computed(() =>
   latestRemoteMessageIdFor(chronologicalThreadReplies(activeEntry.value, activeThreadId.value)),
 );
+
+// ArrowUp in the empty thread composer: the matching row opens its edit form.
+const editRequest = ref<{ id: string; n: number } | null>(null);
+function editLastOwnMessage() {
+  const id = lastOwnEditableMessageId(orderedThreadMessages.value);
+  if (id) editRequest.value = { id, n: (editRequest.value?.n ?? 0) + 1 };
+}
 
 // Burst grouping and day dividers match the main feed (ContentArea.vue).
 const threadDisplayMeta = computed(() => buildMessageDisplayMeta(orderedThreadMessages.value));
@@ -489,6 +501,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
         @cancel-reply="cancelReplyInThread"
         @typing="onTyping"
         @select-gif="onSelectGif"
+        @edit-last="editLastOwnMessage"
       />
     </div>
 
@@ -509,7 +522,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
       :class="noticeClass"
       role="status"
     >
-      Thread root isn't in the loaded history. Scroll the main channel or reload to backfill.
+      Thread root isn't in the loaded history. Scroll the room or reload to load it.
     </div>
 
     <div v-if="activeEntry" class="chat-message-pane">
@@ -562,11 +575,15 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
             :link-preview-lookup="props.linkPreviewLookup"
             :link-preview-scope="props.linkPreviewScope"
             :thread-action-thread-id="activeThreadId ?? message.id"
+            hide-thread-action
+            :can-moderate="canModerate"
+            :edit-request="editRequest?.id === message.id ? editRequest.n : 0"
             :call-room-jid="props.roomJid ?? null"
             :call-channel-id="props.channelId ?? null"
             :hide-call-anchor-card="!!threadCallAnchorState"
             @edit="(id, body, m, r, lp) => emit('editMessage', id, body, m, r, lp)"
             @retract="(id) => emit('retractMessage', id)"
+            @moderate="(id) => emit('moderateMessage', id)"
             @react="(id, emoji) => emit('reactMessage', id, emoji)"
             @reply="beginReplyInThread"
             @avatar-click="(author, jid) => emit('avatarClick', author, jid)"
@@ -615,10 +632,14 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
               :link-preview-lookup="props.linkPreviewLookup"
               :link-preview-scope="props.linkPreviewScope"
               :thread-action-thread-id="replyChildThreadId(message)"
+              :hide-thread-action="!replyChildHasNestedThread(message)"
+              :can-moderate="canModerate"
+              :edit-request="editRequest?.id === message.id ? editRequest.n : 0"
               :call-room-jid="props.roomJid ?? null"
               :call-channel-id="props.channelId ?? null"
               @edit="(id, body, m, r, lp) => emit('editMessage', id, body, m, r, lp)"
               @retract="(id) => emit('retractMessage', id)"
+            @moderate="(id) => emit('moderateMessage', id)"
               @react="(id, emoji) => emit('reactMessage', id, emoji)"
               @reply="beginReplyInThread"
               @avatar-click="(author, jid) => emit('avatarClick', author, jid)"
@@ -694,6 +715,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
         @cancel-reply="cancelReplyInThread"
         @typing="onTyping"
         @select-gif="onSelectGif"
+        @edit-last="editLastOwnMessage"
       />
     </div>
   </div>

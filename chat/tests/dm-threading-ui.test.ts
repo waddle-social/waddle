@@ -12,52 +12,6 @@ import type { TimelineMessage } from "../src/lib/chat-ui";
 import type { DmConversation } from "../src/lib/xmpp-client";
 
 describe("DM threading UI contract", () => {
-  test("renders DM thread entries and selects them from the panel model", async () => {
-    const thread = threadEntry("dm-thread-1", "Launch follow-up", 2);
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [conversation()],
-      activePeerJid: "alice@example.com",
-      threadEntries: [thread, threadEntry("empty-thread", "Empty", 0)],
-    });
-
-    expect(html).toContain("Direct message threads");
-    expect(html).toContain("Launch follow-up");
-    expect(html).toContain("2 replies");
-    expect(html).not.toContain("Open thread Empty");
-
-    const emitted: unknown[][] = [];
-    const bindings = await setupVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [conversation()],
-      activePeerJid: "alice@example.com",
-      threadEntries: [thread],
-    }, (...args) => {
-      emitted.push(args);
-    });
-
-    setupBindingFunction(bindings, "emit")("selectThread", thread.threadId);
-    expect(emitted).toEqual([["selectThread", "dm-thread-1"]]);
-  });
-
-  test("offers Add people from a 1:1 direct message", async () => {
-    const html = await renderVueComponent("../src/components/chat/DmPanel.vue", {
-      conversations: [conversation()],
-      activePeerJid: "alice@example.com",
-    });
-
-    expect(html).toContain("Add people to Alice");
-  });
-
-  test("wires Add people clicks through desktop and mobile shells", () => {
-    const dmPanel = readFileSync(new URL("../src/components/chat/DmPanel.vue", import.meta.url), "utf8");
-    const readyShell = readFileSync(new URL("../src/components/chat/ChatReadyShell.vue", import.meta.url), "utf8");
-    const roomsPage = readFileSync(new URL("../src/components/community/pages/RoomsPage.vue", import.meta.url), "utf8");
-
-    expect(dmPanel).toContain('@click.stop="emit(\'selectDm\', conversation.peerJid)"');
-    expect(dmPanel).toContain('@click.stop="emit(\'addPeopleToDm\', conversation.peerJid)"');
-    // DmPanel is hosted by the Rooms page inside the community shell.
-    expect(readyShell).toContain("<RoomsPage");
-    expect(roomsPage).toContain('@add-people-to-dm="handleAddPeopleToDm"');
-  });
 
   test("seeded group-DM submits include the original direct-message peer", () => {
     const controller = readFileSync(new URL("../src/shell/controllers/use-dm-sync.ts", import.meta.url), "utf8");

@@ -154,12 +154,12 @@ function handleLogin(providerId?: string) {
       <img :src="spot" :alt="brandName()" :class="spotClass" width="120" height="120" />
       <div :class="heading">
         <h1 :class="title">{{ cancelable ? "Add an account" : `Sign in to ${brandName()}` }}</h1>
-        <p :class="lead">Rooms, discussions, and the people in them.</p>
+        <p :class="lead">Rooms, threads, and the people in them.</p>
       </div>
 
       <div :class="card">
         <div :class="row">
-          <span :class="grow">Homeserver</span>
+          <span :class="grow">Server</span>
           <button
             v-if="!isHomeserverLocked()"
             :class="editButton"
@@ -178,7 +178,7 @@ function handleLogin(providerId?: string) {
           {{ activeServerDisplay }}
         </span>
 
-        <div v-else id="login-server-options" role="radiogroup" aria-label="Homeserver" :class="options">
+        <div v-else id="login-server-options" role="radiogroup" aria-label="Server" :class="options">
           <label :class="option">
             <div>
               <input type="radio" name="server" :checked="!useCustom" :class="srOnly" @change="selectDefault" />
@@ -203,7 +203,7 @@ function handleLogin(providerId?: string) {
             autocomplete="off"
             spellcheck="false"
             placeholder="example.com or you@example.com"
-            aria-label="Homeserver domain or your address"
+            aria-label="Server domain or your address"
             :class="urlInput"
             @focus="selectCustom"
           />

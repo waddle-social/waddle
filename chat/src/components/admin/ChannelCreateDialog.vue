@@ -75,11 +75,11 @@ function onSubmit() {
 <template>
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
-      <Dialog.Title as-child><h2>New channel</h2></Dialog.Title>
+      <Dialog.Title as-child><h2>New room</h2></Dialog.Title>
       <button
         :class="iconbtn({ size: 'sm' })"
         type="button"
-        aria-label="Close create-channel dialog"
+        aria-label="Close new room dialog"
         @click="open = false"
       >
         <X aria-hidden="true" />
@@ -105,7 +105,7 @@ function onSubmit() {
           v-model="topic"
           :class="a.textarea"
           rows="2"
-          placeholder="What's this channel for?"
+          placeholder="What's this room for?"
         />
       </label>
       <div :class="a.grid2">
@@ -139,7 +139,7 @@ function onSubmit() {
         </label>
         <label>
           <input v-model="membersOnly" type="checkbox" />
-          Require explicit membership
+          Members only
         </label>
         <p>Discovery visibility and room admission are separate XMPP room settings.</p>
       </div>
@@ -155,7 +155,7 @@ function onSubmit() {
         :disabled="!name.trim() || isSubmitting"
         @click="onSubmit"
       >
-        {{ isSubmitting ? "Creating…" : "Create channel" }}
+        {{ isSubmitting ? "Creating…" : "Create room" }}
       </button>
     </div>
   </AppDialog>

@@ -9,9 +9,8 @@ import { btn, separator } from "styled-system/recipes";
 import { $pinnedStanzaIds } from "@/stores/pinned-messages";
 import { isForumChannel as detectForumChannel } from "@/lib/channel-types";
 import type { NotifySettingsStore } from "@/lib/notify-settings";
-import { getReplyJumpNotice } from "@/lib/reply-ux";
+import { getReplyJumpNotice, lastOwnEditableMessageId } from "@/lib/reply-ux";
 import { callThreadAnchorReplyCount } from "@/lib/call-thread-anchor";
-import { findThreadToAutoOpen } from "@/lib/thread-auto-open";
 import { activeCallChatThreadId } from "@/lib/calls/call-chat-composer";
 import { $callState } from "@/lib/calls/call-store";
 import { $callDockOpen, $callDockTab } from "@/lib/calls/call-dock-state";
@@ -73,9 +72,9 @@ import {
   type ThreadAttention,
 } from "./thread-reply-card";
 import { $livePresence, liveShow, presenceFromShow } from "@/presence/live-presence";
-import ConnectionNotice from "./ConnectionNotice.vue";
 import { useConnectionNotice } from "./composables/use-connection-notice";
 import { useMessageJump } from "./composables/use-message-jump";
+import { canModerateMessages } from "./message-moderation";
 
 const draft = defineModel<string>("draft", { required: true });
 const forumTitle = defineModel<string>("forumTitle", { default: "" });
@@ -105,12 +104,8 @@ const props = defineProps<{
   /** Joins the open room with an entered password; rejects when refused. */
   joinWithPassword?: ((password: string) => Promise<void>) | null;
   errorActionLabel?: string | null;
-  updateAvailable: boolean;
-  isApplyingUpdate: boolean;
   isLoadingMessages: boolean;
   isLoadingOlderMessages: boolean;
-  /** A thread, pinned, or extension panel is open; live replies must not replace it. */
-  rightPanelOpen?: boolean;
   hasOlderMessages: boolean;
   isSending: boolean;
   canManageChannels: boolean;
@@ -150,6 +145,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  openSettings: [];
   send: [
     body: string,
     markup: MarkupSpan[],
@@ -171,6 +167,8 @@ const emit = defineEmits<{
   typing: [];
   editMessage: [messageId: string, newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload];
   retractMessage: [messageId: string];
+  /** Moderator delete of someone else's message (XEP-0425); rooms only. */
+  moderateMessage: [messageId: string];
   reactMessage: [messageId: string, emoji: string];
   editChannel: [];
   openNav: [];
@@ -185,7 +183,6 @@ const emit = defineEmits<{
   answerDm: [peerJid: string, remoteFullJid: string, sid: string, media: CallMedia];
   reconnectDm: [peerJid: string, media: CallMedia];
   endDm: [peerJid: string, sid?: string];
-  refreshUpdate: [];
   loadOlder: [];
   retryLoad: [];
   pinMessage: [messageId: string];
@@ -227,8 +224,6 @@ const channelHeaderMembers = computed<ChannelHeaderMember[]>(() => {
     members.push({
       nick,
       name: personLabel(realJid, nick),
-      // A bot takes no DM: without a jid the avatar opens the room details instead.
-      jid: bot ? undefined : jid,
       avatarJid,
       // A bot's presence only says when it last posted: it has no status.
       presence: bot ? undefined : presenceFromShow(liveShow(livePresence.value, avatarJid)) ?? p,
@@ -243,7 +238,12 @@ const olderSentinelPosition = computed(() => scrollDirection.value === "social" 
 const callState = useStore($callState);
 
 const replyingTo = ref<{ id: string; author: string; body?: string; preview?: string } | null>(null);
-const autoOpenedThreadIds = new Set<string>();
+// ArrowUp in an empty composer: the row whose id matches opens its edit form.
+const editRequest = ref<{ id: string; n: number } | null>(null);
+function editLastOwnMessage() {
+  const id = lastOwnEditableMessageId(feedMessages.value);
+  if (id) editRequest.value = { id, n: (editRequest.value?.n ?? 0) + 1 };
+}
 
 type MessageComposerHandle = {
   addAttachments: (files: Array<File | Blob>) => void;
@@ -539,6 +539,12 @@ const currentUserCanPin = computed(() => {
   const myAffiliation = props.roomAuthority[me]?.affiliation ?? "none";
   return myAffiliation === "owner" || myAffiliation === "admin";
 });
+/** Deleting other people's messages: rooms only, never a 1:1 or group DM. */
+const currentUserCanModerate = computed(() => {
+  const me = props.currentUser;
+  if (!me || props.dmPeer || !props.channel || props.channel.isGroupDm || props.sidebarMode === "dms") return false;
+  return canModerateMessages(props.roomAuthority[me]);
+});
 const canShowComposer = computed(() =>
   !!(props.channel || props.dmPeer) && !props.channelAccessRequired,
 );
@@ -568,42 +574,11 @@ const conversationScope = computed(() => [
 ].join(":"));
 
 watch(conversationScope, () => {
-  autoOpenedThreadIds.clear();
   // Closing the search panel also resets its internal input state.
   showSearch.value = false;
   emit("clearSearch");
 });
 
-watch(() => props.messages, (newMessages, oldMessages) => {
-  // On the initial load (messages transition from 0 → N, e.g. MAM backfill),
-  // suppress auto-open for all threads already present in the archive so we
-  // don't pop open a thread panel every time the user enters a room.
-  if (!oldMessages || oldMessages.length === 0) {
-    const byId = new Map(newMessages.map((m) => [m.id, m]));
-    for (const msg of newMessages) {
-      if (!msg.threadId || msg.threadId === msg.id) continue;
-      if (autoOpenedThreadIds.has(msg.threadId)) continue;
-      if (byId.get(msg.threadId)?.isSelf) autoOpenedThreadIds.add(msg.threadId);
-    }
-    return;
-  }
-  // Don't auto-open when the user is paging backward through older history —
-  // those messages have older timestamps and are not live replies.
-  if (props.isLoadingOlderMessages || props.rightPanelOpen) return;
-  const maxOldCreatedAt = oldMessages.reduce(
-    (max, m) => (m.createdAt > max ? m.createdAt : max),
-    "",
-  );
-  const prevIds = new Set(oldMessages.map((m) => m.id));
-  const incoming = newMessages.filter(
-    (m) => !prevIds.has(m.id) && m.createdAt > maxOldCreatedAt,
-  );
-  const threadId = findThreadToAutoOpen(incoming, newMessages, autoOpenedThreadIds);
-  if (threadId) {
-    autoOpenedThreadIds.add(threadId);
-    emit("openThread", threadId);
-  }
-});
 const {
   connectionNotice,
   connectionStatusIcon,
@@ -613,17 +588,6 @@ const {
   status: () => props.xmppStatus,
   queuedMessageCount: () => queuedMessageCount.value,
 });
-
-const updateNoticeBody = computed(() =>
-  props.isApplyingUpdate
-    ? "Refreshing to load the latest version."
-    : "A newer version is ready. Refresh to load it.",
-);
-
-async function handleConnectionNoticeAction() {
-  if (connectionNotice.value?.actionKind !== "recover-superseded") return;
-  await props.xmppClient?.recoverSupersededSession();
-}
 
 async function scrollToPinnedEdge(mode: ScrollDirectionMode) {
   if (await virtualTimelineRef.value?.scrollToPinnedEdge(mode)) return true;
@@ -635,7 +599,7 @@ async function scrollToPinnedEdge(mode: ScrollDirectionMode) {
 }
 
 /** Opens the message search panel (or focuses it when already open);
- * the community header's Search button calls this through the shell. */
+ * the header's Search button calls this through the shell. */
 function openSearch(): void {
   showSearch.value = true;
 }
@@ -874,7 +838,7 @@ const cls = {
     "& svg": { width: "32px", height: "32px" },
   }),
   dropLabel: css({ textStyle: "subtitle" }),
-  // Full-width notice rows under the header (update ready, load error, reply jump).
+  // Full-width notice rows under the header (load error, reply jump).
   notice: css({
     flex: "none",
     display: "flex",
@@ -887,23 +851,7 @@ const cls = {
     color: "fg.muted",
     sm: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   }),
-  noticeUpdate: css({ bg: "action.subtle", color: "fg" }),
   noticeError: css({ bg: "danger.subtle", color: "danger.text", fontWeight: 600 }),
-  noticeLead: css({ display: "flex", alignItems: "flex-start", gap: "3", minWidth: 0 }),
-  noticeIcon: css({
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: "32px",
-    height: "32px",
-    flex: "none",
-    borderRadius: "pill",
-    bg: "surface",
-    color: "action.text",
-    "& svg": { width: "16px", height: "16px" },
-  }),
-  noticeTitle: css({ margin: 0, fontWeight: 700, color: "fg", fontSize: "sm", lineHeight: "sm" }),
-  noticeBody: css({ margin: 0, color: "fg.muted", maxWidth: "measure.body" }),
   noticeButton: css({ flex: "none" }),
   emptyScroll: css({ flex: 1, minHeight: 0, overflowX: "hidden", overflowY: "auto", px: "gutter", py: "4" }),
   // A short timeline sits on the composer, like a chat log (App-Room / App-DM).
@@ -963,13 +911,10 @@ const cls = {
       :connection-status-icon="connectionStatusIcon"
       :xmpp-client="xmppClient"
       :notify-settings="notifySettings"
-      :show-call-active-pill="false"
-      :show-dm-call-activity-controls="false"
-      :hide-muc-start-controls-when-active-call="true"
       @open-nav="emit('openNav')"
       @open-details="emit('openDetails')"
       @edit-channel="emit('editChannel')"
-      @select-member="(jid: string) => emit('openDm', jid)"
+      @select-member="onAvatarClick"
       @add-people="dmPeer?.peerJid && emit('addPeopleToDm', dmPeer.peerJid)"
     />
     <p v-if="location?.remoteServer" :class="remoteNoticeClass" data-remote-room-notice>
@@ -989,36 +934,6 @@ const cls = {
       @reconnect-dm="(peerJid, media) => emit('reconnectDm', peerJid, media)"
       @end-dm="(peerJid, sid) => emit('endDm', peerJid, sid)"
     />
-    <ConnectionNotice
-      v-if="connectionNotice"
-      :notice="connectionNotice"
-      @action="handleConnectionNoticeAction"
-    />
-    <div
-      v-if="updateAvailable"
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      :class="cx(cls.notice, cls.noticeUpdate)"
-    >
-      <div :class="cls.noticeLead">
-        <span :class="cls.noticeIcon" aria-hidden="true"><RefreshCw /></span>
-        <div>
-          <p :class="cls.noticeTitle">Update ready</p>
-          <p :class="cls.noticeBody">{{ updateNoticeBody }}</p>
-        </div>
-      </div>
-      <button
-        type="button"
-        :class="cx(btn({ variant: 'primary', size: 'sm' }), cls.noticeButton)"
-        :disabled="isApplyingUpdate"
-        @click="emit('refreshUpdate')"
-      >
-        <RefreshCw aria-hidden="true" />
-        <span>{{ isApplyingUpdate ? "Refreshing…" : "Refresh" }}</span>
-      </button>
-    </div>
-
     <MessageSearchPanel
       v-model:open="showSearch"
       :results="searchResults"
@@ -1090,6 +1005,7 @@ const cls = {
       @typing="emit('typing')"
       @select-gif="onSelectGif"
       @open-extensions="openExtensionLauncher"
+      @edit-last="editLastOwnMessage"
     />
 
     <ExtensionPalette
@@ -1238,8 +1154,11 @@ const cls = {
             :link-preview-scope="linkPreviewScope"
             :call-room-jid="callAnchorConversationJid"
             :call-channel-id="channel?.id ?? null"
+            :edit-request="editRequest?.id === msg.id ? editRequest.n : 0"
+            :can-moderate="currentUserCanModerate"
             @edit="(id, body, m, r, lp) => emit('editMessage', id, body, m, r, lp)"
             @retract="(id) => emit('retractMessage', id)"
+            @moderate="(id) => emit('moderateMessage', id)"
             @react="(id, emoji) => emit('reactMessage', id, emoji)"
             @reply="beginReply"
             @scroll-to-message="scrollToMessage"
@@ -1302,6 +1221,7 @@ const cls = {
       @typing="emit('typing')"
       @select-gif="onSelectGif"
       @open-extensions="openExtensionLauncher"
+      @edit-last="editLastOwnMessage"
     />
     <ExtensionPalette
       v-if="extensionLauncherOpen && !isTopPinned"
@@ -1329,6 +1249,7 @@ const cls = {
       :is-self="popoverIsSelf"
       :xmpp-client="xmppClient"
       @message="openPopoverDm"
+      @edit-profile="emit('openSettings')"
     />
     </div>
     <!-- Huddle-Room / HuddlePanel: the active call opens in the right-hand

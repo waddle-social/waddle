@@ -132,11 +132,11 @@ onMounted(() => {
         <input
           v-model="search"
           type="search"
-          placeholder="Search discussions"
-          aria-label="Search discussions"
+          placeholder="Search threads"
+          aria-label="Search threads"
         />
       </label>
-      <div :class="segClass" role="group" aria-label="Discussion status filter">
+      <div :class="segClass" role="group" aria-label="Thread status filter">
         <button
           v-for="option in STATUS_OPTIONS"
           :key="option.value"
@@ -147,18 +147,18 @@ onMounted(() => {
           {{ option.label }}
         </button>
       </div>
-      <AppSelect v-model="sort" :options="SORT_OPTIONS" :class="sortClass" aria-label="Sort discussions" />
+      <AppSelect v-model="sort" :options="SORT_OPTIONS" :class="sortClass" aria-label="Sort threads" />
     </div>
 
     <p v-if="resultSummary" :class="summaryClass">{{ resultSummary }}</p>
 
     <div v-if="loading && !hasEntries" :class="pc.status" role="status" aria-busy="true">
       <span :class="loaderClass" aria-hidden="true"><i></i><i></i><i></i></span>
-      Loading discussions…
+      Loading threads…
     </div>
 
     <div v-else-if="error && !hasEntries" :class="pc.alert" role="alert">
-      <span :class="grow">Couldn't load discussions: {{ error }}</span>
+      <span :class="grow">Couldn't load threads: {{ error }}</span>
       <button type="button" :class="retryClass" @click="fetchThreadsPage(false)">Retry</button>
     </div>
 
@@ -190,12 +190,12 @@ onMounted(() => {
         <img :src="spotEmpty" alt="" />
         <h2 :class="pc.emptyTitle">{{ search ? "Nothing matches" : "It is quiet here" }}</h2>
         <p>
-          {{ channelFilterMessage || (search ? "Try another search, or ask a room and start a discussion." : "Ask a room something and start a discussion.") }}
+          {{ channelFilterMessage || (search ? "Try another search, or ask a room and start a thread." : "Ask a room something and start a thread.") }}
         </p>
       </div>
 
       <p v-if="error && hasEntries" :class="inlineErrorClass" role="alert">
-        Couldn't refresh discussions: {{ error }}
+        Couldn't refresh threads: {{ error }}
       </p>
 
       <button
@@ -209,7 +209,7 @@ onMounted(() => {
       </button>
 
       <div v-if="markingReadKey" :class="srOnly" aria-live="polite">
-        Marking discussion read
+        Marking thread read
       </div>
     </template>
   </div>

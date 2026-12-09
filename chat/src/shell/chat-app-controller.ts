@@ -1,4 +1,6 @@
 import { sessionAccountKey } from "@/accounts/session-scope";
+import { buildRoomCycle, dmCycleKey, roomCycleKey } from "@/lib/room-cycle";
+import { buildSidebarEntries } from "@/lib/channel-grouping";
 import { computed, ref, watch } from "vue";
 import { useWaddleDirectory } from "@/waddles/directory";
 import { useWaddleMembers } from "@/waddles/members";
@@ -420,6 +422,35 @@ export function useChatAppController() {
     closePinnedPanel: panels.closePinnedPanel,
     normalizeActiveRightPanel: panels.normalizeActiveRightPanel,
     reactionMode,
+    roomCycle: {
+      targets: () => buildRoomCycle({
+        entries: buildSidebarEntries(
+          waddles.sortedSpaces.value,
+          waddles.sortedChannels.value,
+          remoteCommunities.sidebarSpaces.value,
+          waddles.remoteRoomSuggestions.value,
+        ),
+        ownDomain: selfDomain.value,
+        groupDms: groupDmConversations.value,
+        dms: dmConversations.conversations.value,
+        roomUnread: (id) => {
+          const activity = computedChannelUnreadMap.value[id];
+          return (activity?.unread ?? 0) > 0 || (activity?.mentions ?? 0) > 0;
+        },
+      }),
+      currentKey: () => {
+        if (ui.activePage.value !== "chat" || ui.activeCommunitySurface.value !== null) return null;
+        if (ui.sidebarMode.value === "dms" && dmConversations.activePeerJid.value) {
+          return dmCycleKey(dmConversations.activePeerJid.value);
+        }
+        return waddles.activeChannelId.value ? roomCycleKey(waddles.activeChannelId.value) : null;
+      },
+      open: (target) => {
+        if (target.kind === "room") void roomSync.selectChannel(target.channelId);
+        else if (target.kind === "group-dm") void roomSync.selectGroupDm(target.roomJid);
+        else void dmSync.selectDm(target.peerJid);
+      },
+    },
   });
 
   const notificationOrchestration = useNotificationOrchestration({
@@ -597,7 +628,6 @@ export function useChatAppController() {
     handleToggleMessageSounds: notificationOrchestration.handleToggleMessageSounds,
     openUserSettings: pageNavigation.openUserSettings,
     openHome: pageNavigation.openHome,
-    openDmList: pageNavigation.openDmList,
     openThreads: pageNavigation.openThreads,
     openUnread: pageNavigation.openUnread,
     openRooms: pageNavigation.openRooms,
@@ -623,7 +653,6 @@ export function useChatAppController() {
     handleCreateChannel: workspaceDialogs.handleCreateChannel,
     handleUpdateChannel: workspaceDialogs.handleUpdateChannel,
     handleDeleteChannel: workspaceDialogs.handleDeleteChannel,
-    handleMoveChannelToSpace: workspaceDialogs.handleMoveChannelToSpace,
     confirmDeleteChannel: workspaceDialogs.confirmDeleteChannel,
     handleUpdateWaddle: workspaceDialogs.handleUpdateWaddle,
     handleDeleteWaddle: workspaceDialogs.handleDeleteWaddle,
@@ -631,6 +660,7 @@ export function useChatAppController() {
     handleRemoveMember: workspaceDialogs.handleRemoveMember,
     confirmRemoveMember: workspaceDialogs.confirmRemoveMember,
     openChannelEdit: workspaceDialogs.openChannelEdit,
+    openSpaceSettings: workspaceDialogs.openSpaceSettings,
     sendActiveMessage: send.sendActiveMessage,
     sendThreadMessage: send.sendThreadMessage,
     sendCallChatMessage: send.sendCallChatMessage,
@@ -646,9 +676,11 @@ export function useChatAppController() {
     notifyActiveComposing: send.notifyActiveComposing,
     editActiveMessage: send.editActiveMessage,
     retractActiveMessage: send.retractActiveMessage,
+    moderateActiveMessage: send.moderateActiveMessage,
     reactActiveMessage: send.reactActiveMessage,
     pinActiveMessage: pinned.pinActiveMessage,
     unpinActiveMessage: pinned.unpinActiveMessage,
+    unpinActiveStanza: pinned.unpinActiveStanza,
     jumpToPinnedMessage: pinned.jumpToPinnedMessage,
     markActiveDisplayed: send.markActiveDisplayed,
     invokeActiveExtensionAction: send.invokeActiveExtensionAction,

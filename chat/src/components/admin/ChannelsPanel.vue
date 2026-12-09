@@ -101,7 +101,7 @@ async function fetchFirstPage(currentPrefix: string, currentSpace: SpaceOption |
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== localRequestId) return;
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load channels.";
+    errorMessage.value = err instanceof Error ? err.message : "Failed to load rooms.";
   } finally {
     if (requestId === localRequestId) isLoading.value = false;
   }
@@ -136,7 +136,7 @@ async function loadMore(): Promise<void> {
     cursor.value = page.next_cursor ?? null;
   } catch (err: unknown) {
     if (requestId !== localRequestId) return;
-    errorMessage.value = err instanceof Error ? err.message : "Failed to load more channels.";
+    errorMessage.value = err instanceof Error ? err.message : "Failed to load more rooms.";
   } finally {
     isLoadingMore.value = false;
   }
@@ -150,7 +150,7 @@ async function onCreate(payload: { name: string; topic?: string | null; channelT
     showCreate.value = false;
     await fetchFirstPage(prefix.value, spaceFilter.value);
   } catch (err: unknown) {
-    errorMessage.value = err instanceof Error ? err.message : "Failed to create channel.";
+    errorMessage.value = err instanceof Error ? err.message : "Failed to create room.";
   } finally {
     isSubmitting.value = false;
   }
@@ -230,23 +230,23 @@ const dialogSpaces = computed(() =>
 </script>
 
 <template>
-  <section :class="panelClass" aria-label="Channels">
+  <section :class="panelClass" aria-label="Rooms">
     <Teleport defer to="#admin-header-actions">
-      <button type="button" :class="newClass" aria-label="Create channel" @click="showCreate = true">
+      <button type="button" :class="newClass" aria-label="Create room" @click="showCreate = true">
         <Plus aria-hidden="true" />
-        <span>New channel</span>
+        <span>New room</span>
       </button>
     </Teleport>
     <div :class="filtersClass">
-      <label :class="a.srOnly" for="channels-prefix">Search channels</label>
+      <label :class="a.srOnly" for="channels-prefix">Search rooms</label>
       <input
         id="channels-prefix"
         v-model="prefix"
         :class="a.search"
         type="search"
         autocomplete="off"
-        placeholder="Search channels"
-        aria-label="Filter channels by prefix"
+        placeholder="Search rooms"
+        aria-label="Filter rooms by prefix"
       />
       <AppSelect
         v-if="spaces.length > 0"
@@ -283,9 +283,9 @@ const dialogSpaces = computed(() =>
     </ul>
 
     <div v-else-if="showEmptyState" :class="a.status" role="status">
-      <p v-if="prefix">No channels match “{{ prefix }}”.</p>
-      <p v-else-if="spaceFilter">No channels in this space yet.</p>
-      <p v-else>No channels yet. Create one to get started.</p>
+      <p v-if="prefix">No rooms match “{{ prefix }}”.</p>
+      <p v-else-if="spaceFilter">No rooms in this space yet.</p>
+      <p v-else>No rooms yet. Create one to get started.</p>
     </div>
 
     <button

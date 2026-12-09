@@ -2,7 +2,7 @@
 import { ref, computed, watch, onBeforeUnmount, nextTick, inject } from "vue";
 import { roomLinksKey } from "@/lib/room-links";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
-import { AtSign, CaseSensitive, CornerDownLeft, FileText, Hash, Loader2, Plus, SendHorizontal, Smile, SquareSlash, X } from "lucide-vue-next";
+import { AtSign, CaseSensitive, CornerDownLeft, FileText, Hash, Loader2, Plus, SendHorizontal, Smile, X } from "lucide-vue-next";
 import type { JSONContent } from "@tiptap/core";
 import { css } from "styled-system/css";
 import { composer, iconbtn, kicker } from "styled-system/recipes";
@@ -85,6 +85,8 @@ const emit = defineEmits<{
   selectGif: [url: string];
   cancelReply: [];
   openExtensions: [];
+  /** ArrowUp in an empty composer: edit your last message in this view. */
+  editLast: [];
 }>();
 
 const replyAuthorName = computed(() => addressLabel(props.replyingTo?.author));
@@ -432,22 +434,17 @@ function startMention() {
   editor.chain().focus().insertContent(needsSpace ? " @" : "@").run();
 }
 
-/** Arm slash-command mode: prefix the first paragraph with `/` so the
- * command list opens; any text already typed becomes the arguments. */
-function startSlashCommand() {
-  const editor = getTiptapEditor();
-  if (!editor) return;
-  const first = editor.state.doc.firstChild;
-  if (!first || first.type.name !== "paragraph") {
-    editor.commands.focus();
-    return;
-  }
-  if (first.textContent.startsWith("/")) {
-    editor.chain().focus().setTextSelection(2).run();
-    return;
-  }
-  const prefix = first.textContent.length > 0 ? "/ " : "/";
-  editor.chain().focus().insertContentAt(1, prefix).setTextSelection(2).run();
+/** ArrowUp in an empty composer, with nothing else open, edits your last message. */
+function onComposerKeydown(e: KeyboardEvent) {
+  onKeydown(e);
+  if (e.defaultPrevented || e.key !== "ArrowUp" || e.isComposing) return;
+  if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || !isEmpty.value) return;
+  if (showAddMenu.value || showEmojiPicker.value || showGifPicker.value) return;
+  if (showMentions.value || showEmoji.value || showSlash.value || roomResults.value.length > 0) return;
+  const dom: HTMLElement | undefined = getTiptapEditor()?.view?.dom;
+  if (!dom?.contains(e.target as Node)) return;
+  e.preventDefault();
+  emit("editLast");
 }
 
 function toggleFormatting() {
@@ -562,7 +559,7 @@ const cls = {
   // Too narrow for editor and tools on one row: the editor takes its own row above them.
   editor: css({ flex: "1 1 0", minWidth: 0, alignSelf: "center", "@container (max-width: 340px)": { order: -2, flexBasis: "100%" } }),
   add: css({ order: -1, "& svg": { transition: "rotate {durations.base} {easings.spring.bouncy}" }, _expanded: { bg: "state.selected", color: "fg", "& svg": { rotate: "45deg" } } }),
-  // Phones and narrow panels keep +, emoji and send (Mobile Room board); @, / and the selection toolbar cover the rest.
+  // Phones and narrow panels keep +, emoji and send (Mobile Room board); typing @ and the selection toolbar cover the rest.
   wide: css({ _narrow: { display: "none" }, "@container (max-width: 480px)": { display: "none" } }),
   send: css({ "@container (max-width: 340px)": { ml: "auto" } }),
   tool: css({ _expanded: { bg: "state.selected", color: "fg" } }),
@@ -574,7 +571,7 @@ const cls = {
 <template>
   <div
     :class="['chat-composer', cls.root, isTopPinned ? cls.rootTop : cls.rootBottom]"
-    @keydown.capture="onKeydown"
+    @keydown.capture="onComposerKeydown"
   >
     <div
       v-if="replyingTo || showForumTitleInput || linkPreview.showCard.value || uploadProgress.uploading || pendingPastes > 0"
@@ -746,8 +743,8 @@ const cls = {
     />
 
     <!-- Slack-style card: optional formatting row, the editor, pending
-         attachments, then one action row (add, format, emoji, mention,
-         command on the left; send on the right). -->
+         attachments, then one action row (add, format, emoji, mention on
+         the left; send on the right). -->
     <div :class="[composer(), cls.card, disabled && cls.cardDisabled]" :data-disabled="disabled || undefined">
       <input
         :ref="setFileInputRef"
@@ -791,12 +788,12 @@ const cls = {
         @extensions="onAddMenuExtensions"
         @close="onAddMenuClose"
       />
-        <AppTooltip label="Attach">
+        <AppTooltip label="Add">
           <button
             :ref="setAddButtonRef"
             type="button"
             :class="[iconbtn(), cls.add]"
-            aria-label="Attach"
+            aria-label="Add"
             aria-haspopup="menu"
             :aria-expanded="showAddMenu"
             :disabled="disabled || isPreparingSend"
@@ -844,25 +841,13 @@ const cls = {
             <AtSign aria-hidden="true" />
           </button>
         </AppTooltip>
-        <AppTooltip label="Run a command">
-          <button
-            type="button"
-            :class="[iconbtn(), cls.wide]"
-            data-composer-wide
-            aria-label="Run a command"
-            :disabled="disabled || isPreparingSend"
-            @click="startSlashCommand"
-          >
-            <SquareSlash aria-hidden="true" />
-          </button>
-        </AppTooltip>
-        <AppTooltip :label="isSendBusy ? 'Sending message' : 'Send now'">
+        <AppTooltip label="Send">
           <button
             type="button"
             :class="[iconbtn({ variant: 'send' }), cls.send, !canSend && cls.sendIdle]"
             :data-armed="canSend || undefined"
             :disabled="!canSend"
-            :aria-label="isSendBusy ? 'Sending message' : 'Send message'"
+            aria-label="Send"
             :aria-busy="isSendBusy"
             @click="onSend(editorRef?.getJSON?.() ?? { type: 'doc', content: [] })"
           >

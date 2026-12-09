@@ -41,7 +41,7 @@ const buttonClass = css({ "&[aria-current=page]": { bg: "state.selected", color:
   <aside
     v-if="routes.length > 0"
     :class="railClass"
-    aria-label="Channel extension routes"
+    aria-label="Room extension routes"
   >
     <button
       v-for="item in items"

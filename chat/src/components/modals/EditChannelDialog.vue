@@ -22,29 +22,23 @@ const props = defineProps<{
   channel: ChannelSummary | null;
   form: ChannelEditFormData;
   isSubmitting: boolean;
-  /** Spaces the user can move the channel into. */
+  /** Spaces the user can move the room into. */
   spaces: SpaceSummary[];
-  /** Whether the user has permission to move the channel between
-   * spaces. Falls back to the same `canManageChannels` gate as
-   * editing other channel attributes. */
+  /** Whether the user may move the room between Spaces. */
   canMoveChannel: boolean;
+  /** Only the room's owner may delete it. */
+  canDelete: boolean;
 }>();
 
 const emit = defineEmits<{
-  save: [];
+  /** Save the edits; `targetSpaceId` is the Space chosen for the room. */
+  save: [targetSpaceId: string | null];
   delete: [];
   "update:form": [form: ChannelEditFormData];
-  /** Move the current channel to a different Space. Wired to the
-   * `moveChannelToSpace` waddle action. Distinct from `save` because
-   * the move is a separate XMPP publish (not part of MUC owner
-   * config), and we want the user to see immediate Move feedback
-   * without the rest of the dialog gating on it. */
-  moveToSpace: [targetSpaceId: string];
 }>();
 
-// Pending target Space for the "Move" subsection. Resets to the
-// channel's current Space whenever the dialog is (re)opened, so the
-// user starts each session at "no pending change."
+// The Space chosen for the room. Resets to the room's current Space
+// whenever the dialog is (re)opened; Save moves the room when it differs.
 const pendingTargetSpaceId = ref<string | null>(null);
 watch(
   () => [open.value, props.channel?.id, props.channel?.spaceId] as const,
@@ -54,22 +48,15 @@ watch(
   { immediate: true },
 );
 
-function onMoveClick() {
-  const target = pendingTargetSpaceId.value;
-  if (!target) return;
-  if (target === (props.channel?.spaceId ?? null)) return;
-  emit("moveToSpace", target);
-}
 const titleClass = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const moveRow = css({ display: "flex", alignItems: "center", gap: "2", "& select": { flex: 1, minWidth: 0 } });
 const strong = css({ color: "fg", fontWeight: 700 });
 </script>
 
 <template>
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
-      <h2 :class="titleClass">{{ channel ? `Edit ${channel.name}` : "Edit room" }}</h2>
-      <button :class="iconbtn()" type="button" aria-label="Close edit channel dialog" @click="open = false">
+      <h2 :class="titleClass">Room settings</h2>
+      <button :class="iconbtn()" type="button" aria-label="Close room settings" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>
@@ -119,44 +106,26 @@ const strong = css({ color: "fg", fontWeight: 700 });
         @update="$emit('update:form', { ...form, ...$event })"
       />
 
-      <!-- XEP-0503 Space membership. Distinct from name/description
-           because the server-side change goes through a PubSub
-           publish against the Spaces service (not the MUC owner
-           form), so we surface its own Move button rather than
-           folding it into the dialog-wide Save. The server enforces
-           single-membership per #620: publishing to the target
-           Space retracts the bookmark from any prior Space, so the
-           client just issues the publish. -->
+      <!-- XEP-0503 Space membership: a PubSub publish against the
+           Spaces service, applied by Save after the room's own edits.
+           The server keeps a room in one Space, so publishing to the
+           target Space takes it out of the prior one. -->
       <div v-if="canMoveChannel" :class="f.field">
         <label for="edit-channel-space" :class="f.label">Space</label>
-        <div :class="moveRow">
-          <AppSelect
-            id="edit-channel-space"
-            :model-value="pendingTargetSpaceId ?? ''"
-            :options="spaces.map((space) => ({ value: space.id, label: space.name }))"
-            placeholder="No other spaces"
-            :class="f.input"
-            :disabled="isSubmitting || spaces.length === 0"
-            @update:model-value="pendingTargetSpaceId = $event || null"
-          />
-          <button
-            :class="btn()"
-            type="button"
-            :disabled="
-              isSubmitting
-                || !pendingTargetSpaceId
-                || pendingTargetSpaceId === (channel?.spaceId ?? null)
-            "
-            @click="onMoveClick"
-          >
-            {{ isSubmitting ? "Moving…" : "Move" }}
-          </button>
-        </div>
+        <AppSelect
+          id="edit-channel-space"
+          :model-value="pendingTargetSpaceId ?? ''"
+          :options="spaces.map((space) => ({ value: space.id, label: space.name }))"
+          placeholder="No space"
+          :class="f.input"
+          :disabled="isSubmitting || spaces.length === 0"
+          @update:model-value="pendingTargetSpaceId = $event || null"
+        />
         <p
           v-if="channel?.spaceId && pendingTargetSpaceId && pendingTargetSpaceId !== channel.spaceId"
           :class="f.caption"
         >
-          The room will move from
+          Saving moves the room from
           <span :class="strong">
             {{ spaces.find((s) => s.id === channel?.spaceId)?.name ?? channel.spaceId }}
           </span>
@@ -169,13 +138,13 @@ const strong = css({ color: "fg", fontWeight: 700 });
     </div>
 
     <div :class="[dialogParts.foot, f.footSplit]">
-      <button :class="f.dangerOutline" type="button" @click="emit('delete')">Delete room</button>
+      <button v-if="canDelete" :class="f.dangerOutline" type="button" :disabled="isSubmitting" @click="emit('delete')">Delete room</button>
       <button :class="btn()" type="button" @click="open = false">Cancel</button>
       <button
         :class="btn({ variant: 'primary' })"
         type="button"
         :disabled="isSubmitting || !form.name.trim()"
-        @click="emit('save')"
+        @click="emit('save', pendingTargetSpaceId)"
       >
         {{ isSubmitting ? "Saving…" : "Save" }}
       </button>

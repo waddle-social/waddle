@@ -2,7 +2,7 @@ import type { ComputedRef, Ref } from "vue";
 import type { useDirectMessageConversations } from "@/dms/conversations";
 import type { useWaddleDirectory } from "@/waddles/directory";
 import type { ChatShellState } from "@/shell/state";
-import { navigate } from "@/router";
+import { navigate, type AdminPanel } from "@/router";
 import { splitAccountPath } from "@/accounts/account-route";
 import type { ActiveRightPanel } from "@/shell/controllers/use-thread-panels";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
@@ -21,7 +21,7 @@ interface PageNavigationDeps {
 }
 
 /**
- * Top-level page switches (home / DM list / threads / unread / community
+ * Top-level page switches (home / threads / unread / community
  * surfaces / settings): each mutates the in-page shell state up front so
  * ChatReadyShell's v-else-if cascade re-renders this tick, then pushes
  * the URL so refresh and back/forward land on the same place.
@@ -43,7 +43,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   function openUserSettings() {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "settings";
     ui.activeCommunitySurface.value = null;
@@ -57,7 +56,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   function openThreads() {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "threads";
     // ChatReadyShell renders FeedPane / EventsPane on
@@ -83,7 +81,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   function openUnread() {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "unread";
     ui.activeCommunitySurface.value = null;
@@ -103,7 +100,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   function openRooms() {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "rooms";
     ui.activeCommunitySurface.value = null;
@@ -121,7 +117,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   function openMembers() {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "members";
     ui.activeCommunitySurface.value = null;
@@ -133,11 +128,10 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     navigate({ id: "members" });
   }
 
-  /** Navigate to the Admin view (`/admin/users`). Same shape as `openMembers()`. */
-  function openAdmin() {
+  /** Navigate to an Admin panel (`/admin/users` unless another is named). Same shape as `openMembers()`. */
+  function openAdmin(panel: AdminPanel = "users") {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "admin";
     ui.activeCommunitySurface.value = null;
@@ -146,7 +140,7 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     activeRightPanel.value = null;
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
-    navigate({ id: "admin", params: { panel: "users" } });
+    navigate({ id: "admin", params: { panel } });
   }
 
   /**
@@ -161,7 +155,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
   function openCommunitySurface(surface: "feed" | "events") {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "chat";
     ui.activeCommunitySurface.value = surface;
@@ -180,14 +173,12 @@ export function usePageNavigation(deps: PageNavigationDeps) {
 
   /**
    * Navigate back to the Home dashboard from anywhere. Clears any
-   * channel/DM selection, drops thread state, closes the mobile nav
-   * drawer, and resyncs the URL so a refresh returns the user to home
+   * channel/DM selection, drops thread state, and resyncs the URL so a refresh returns the user to home
    * rather than re-entering the last channel.
    */
   function openHome() {
     cancelPendingRoute();
     clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
     ui.showMobileDetails.value = false;
     ui.activePage.value = "dashboard";
     ui.sidebarMode.value = "channels";
@@ -198,28 +189,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     activeThreadStack.value = [];
     activeExtensionRouteKey.value = null;
     navigate({ id: "home" });
-  }
-
-  /**
-   * Navigate to the DM list (`/dm`). Mirrors `openHome` / `openThreads`:
-   * mutates the in-page state up front so the v-else-if cascade in
-   * ChatReadyShell switches to DM mode this tick, then pushes the URL
-   * so refresh and back/forward land on the same place.
-   */
-  function openDmList() {
-    cancelPendingRoute();
-    clearPendingChannelRoomJidSelection();
-    ui.showMobileNav.value = false;
-    ui.showMobileDetails.value = false;
-    ui.activePage.value = "chat";
-    ui.sidebarMode.value = "dms";
-    ui.activeCommunitySurface.value = null;
-    waddles.activeChannelId.value = null;
-    dmConversations.closeDm();
-    activeRightPanel.value = null;
-    activeThreadStack.value = [];
-    activeExtensionRouteKey.value = null;
-    navigate({ id: "dmList" });
   }
 
   function closeUserSettings() {
@@ -251,7 +220,6 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     openAdmin,
     openCommunitySurface,
     openHome,
-    openDmList,
     closeUserSettings,
   };
 }

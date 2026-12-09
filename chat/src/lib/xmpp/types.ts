@@ -597,6 +597,8 @@ export interface DiscoveredSpace {
   /** PubSub service that hosts the Space node; `id` is the node on this service. */
   serviceJid?: string;
   name: string;
+  /** `pubsub#description` of the Space node's `pubsub#meta-data`. */
+  description?: string;
   role?: "owner" | "admin" | "moderator" | "member" | null;
   /** First-party avatar and banner the Space's owner published (XEP-0503 0.3.0). */
   avatarUrl?: string;

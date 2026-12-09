@@ -1,21 +1,27 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Hash, ListTree, RefreshCw } from "lucide-vue-next";
+import { AtSign, Hash, ListTree, RefreshCw, Users } from "lucide-vue-next";
 import spotStickers from "@waddle/design/assets/spot-stickers.svg?url";
 import { css } from "styled-system/css";
 import { badge, btn, waddle } from "styled-system/recipes";
 import { connectionStore } from "@/lib/connection-store";
 import type { ChannelSummary } from "@/lib/chat-types";
+import type { DmConversation } from "@/lib/xmpp-client";
 import type { InboxState } from "@/services/inbox";
 import { useUnreadOverview } from "@/lib/unread-overview-state";
 import UnreadMessageRow from "@/components/chat/UnreadMessageRow.vue";
 import InboxTabs from "@/components/chat/InboxTabs.vue";
 import SettingsMobileHeader from "@/components/chat/SettingsMobileHeader.vue";
 import { pageClasses as pc } from "@/components/chat/inbox-classes";
+import { buildHref, type RouteMatch } from "@/router";
 
 const props = defineProps<{
   channels: readonly ChannelSummary[];
   inboxState: InboxState;
+  /** 1:1 conversations; the unread ones get a card like a room's. */
+  dmConversations?: readonly DmConversation[];
+  onSelectDm?: (peerJid: string) => void | Promise<void>;
+  onSelectGroupDm?: (roomJid: string) => void | Promise<unknown>;
   onSelectChannel: (channelId: string) => void | Promise<void>;
   onSelectThread: (channelId: string, threadId: string) => void | Promise<void>;
   onRefreshInbox?: () => void | Promise<unknown>;
@@ -24,6 +30,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   openNav: [];
   markRead: [roomJid: string, threadId?: string];
+  markDmRead: [peerJid: string];
 }>();
 
 const { groups, isLoading, error, refresh } = useUnreadOverview({
@@ -31,7 +38,11 @@ const { groups, isLoading, error, refresh } = useUnreadOverview({
   session: computed(() => connectionStore.session),
   channels: computed(() => props.channels),
   inboxState: computed(() => props.inboxState),
+  dmConversations: computed(() => props.dmConversations ?? []),
 });
+
+type UnreadGroup = (typeof groups.value)[number];
+const kindIcon = { room: Hash, "group-dm": Users, dm: AtSign } as const;
 
 const countClass = badge();
 const smallButtonClass = btn({ size: "sm" });
@@ -48,7 +59,17 @@ const cardHeadClass = css({
   borderBottom: "1px solid {colors.border.soft}",
   "& > svg": { width: "16px", height: "16px", flex: "none", color: "fg.soft" },
 });
-const cardTitleClass = css({ margin: 0, flex: 1, minWidth: 0, font: "700 {fontSizes.md}/{lineHeights.md} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const cardTitleClass = css({
+  margin: 0,
+  flex: 1,
+  minWidth: 0,
+  font: "700 {fontSizes.md}/{lineHeights.md} {fonts.body}",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  // The room's name is the way into the room.
+  "& a": { color: "inherit", textDecoration: "none", _hover: { textDecoration: "underline", textUnderlineOffset: "3px" } },
+});
 const messagesClass = css({ display: "flex", flexDirection: "column" });
 const previewStatusClass = css({ margin: 0, px: "4", py: "2", color: "fg.muted", fontSize: "sm" });
 const threadClass = css({ borderTop: "1px solid {colors.border.soft}" });
@@ -77,7 +98,40 @@ const hasGroups = computed(() => groups.value.length > 0);
 const isRefreshingInbox = ref(false);
 const isRefreshBusy = computed(() => isLoading.value || isRefreshingInbox.value);
 
-function markRoomRead(group: (typeof groups.value)[number]) {
+function groupHref(group: UnreadGroup) {
+  const search = { thread: [], pinned: false };
+  if (group.kind === "dm") {
+    return buildHref({
+      id: "dm",
+      params: { peerJid: group.roomJid },
+      search: { ...search, ...(group.roomJid.includes("/") ? { scope: "occupant" } : {}) },
+    } as RouteMatch);
+  }
+  if (group.kind === "group-dm") return buildHref({ id: "groupDmRoom", params: { roomJid: group.roomJid }, search } as RouteMatch);
+  return buildHref({ id: "channel", params: { channelId: group.channelId }, search } as RouteMatch);
+}
+
+/** Plain clicks stay in the app; modified or middle clicks open the link the browser's way. */
+function openGroup(event: MouseEvent, group: UnreadGroup) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  // Without an in-app opener the link itself navigates.
+  if (group.kind === "dm" && props.onSelectDm) {
+    event.preventDefault();
+    void props.onSelectDm(group.roomJid);
+  } else if (group.kind === "group-dm" && props.onSelectGroupDm) {
+    event.preventDefault();
+    void props.onSelectGroupDm(group.roomJid);
+  } else if (group.kind === "room") {
+    event.preventDefault();
+    void props.onSelectChannel(group.channelId);
+  }
+}
+
+function markRoomRead(group: UnreadGroup) {
+  if (group.kind === "dm") {
+    emit("markDmRead", group.roomJid);
+    return;
+  }
   if (group.channelUnreadCount > 0) emit("markRead", group.roomJid);
   for (const thread of group.threads) emit("markRead", group.roomJid, thread.threadId);
 }
@@ -138,19 +192,15 @@ async function refreshUnread() {
           :aria-label="group.channelName"
         >
           <header :class="cardHeadClass">
-            <Hash aria-hidden="true" />
-            <h2 :class="cardTitleClass">{{ group.channelName }}</h2>
+            <component :is="kindIcon[group.kind]" aria-hidden="true" />
+            <h2 :class="cardTitleClass">
+              <a :href="groupHref(group)" @click="openGroup($event, group)">{{ group.channelName }}</a>
+            </h2>
             <span
               v-if="group.channelUnreadCount > 0"
               :class="countClass"
               :aria-label="`${group.channelUnreadCount} unread`"
             >{{ group.channelUnreadCount }}</span>
-            <button
-              type="button"
-              :class="smallButtonClass"
-              :aria-label="`Open ${group.channelName}`"
-              @click="props.onSelectChannel(group.channelId)"
-            >Open</button>
             <button
               type="button"
               :class="smallButtonClass"

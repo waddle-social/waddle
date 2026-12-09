@@ -47,10 +47,8 @@ const props = withDefaults(defineProps<{
   managedMucDomain?: string | null;
   selfFullJid?: string | null;
   showDmCalls?: boolean;
-  hideCurrentCall?: boolean;
 }>(), {
   showDmCalls: true,
-  hideCurrentCall: false,
   groupDms: () => [],
 });
 
@@ -96,14 +94,14 @@ const entries = computed(() =>
     props.selfFullJid ?? null,
   )
 );
+// The dock lists what is live elsewhere. The call you are in has its own
+// panel, the open conversation's banner owns joining there, and a ringing
+// call is answered or cancelled from its toast.
 const visibleEntries = computed(() =>
-  props.hideCurrentCall
-    ? entries.value.filter((entry) => !isCurrentCallEntry(entry))
-    : entries.value
+  entries.value.filter((entry) => !entry.isActive && !isCurrentCallEntry(entry))
 );
 const entryCount = computed(() => visibleEntries.value.length);
 const currentCallHidden = computed(() => {
-  if (!props.hideCurrentCall) return false;
   const current = callState.value;
   if (current.phase === "muc-pending") return current.kind === "muc";
   if (current.phase !== "active") return false;
@@ -112,12 +110,12 @@ const currentCallHidden = computed(() => {
 });
 const statusMessage = computed(() => {
   const count = entryCount.value;
-  const qualifier = props.showDmCalls === false ? "group " : "";
   const other = currentCallHidden.value ? "other " : "";
-  if (count === 0) {
-    return `No ${other}active ${qualifier}calls.`;
-  }
-  return `${count} ${other}active ${qualifier}${count === 1 ? "call" : "calls"}.`;
+  const dm = props.showDmCalls !== false;
+  const one = dm ? "huddle or call" : "huddle";
+  const many = dm ? "huddles or calls" : "huddles";
+  if (count === 0) return `No ${other}live ${many}.`;
+  return `${count} ${other}live ${count === 1 ? one : many}.`;
 });
 
 function isCurrentCallEntry(entry: CallActivityDockEntry): boolean {
@@ -127,8 +125,13 @@ function isCurrentCallEntry(entry: CallActivityDockEntry): boolean {
     if (current.kind !== "muc") return false;
     return normalizeMucCallRoomJid(entry.roomJid) === normalizeMucCallRoomJid(current.peer);
   }
-  if (current.phase !== "active" || current.kind !== "dm") return false;
-  return entry.peerJid.toLowerCase() === barePeerJid(current.peer).toLowerCase() &&
+  // A ringing call (either direction) counts: its toast owns it.
+  let peer: string;
+  if (current.phase === "active" && current.kind === "dm") peer = current.peer;
+  else if (current.phase === "incoming") peer = current.from;
+  else if (current.phase === "outgoing") peer = current.to;
+  else return false;
+  return entry.peerJid.toLowerCase() === barePeerJid(peer).toLowerCase() &&
     entry.sid === current.sid;
 }
 
@@ -151,14 +154,14 @@ function acceptedDmEntryStatus(entry: Extract<CallActivityDockEntry, { kind: "dm
   if (reason === null) return "Live";
   if (reason === "other-resource") return "Other device";
   if (reason === "expired-token" || reason === "invalid-token") {
-    return entryCanEndDm(entry) ? "End available" : "Expired";
+    return entryCanEndDm(entry) ? "Can hang up" : "Expired";
   }
   return "Details pending";
 }
 
 function entryKindLabel(entry: CallActivityDockEntry): string {
   if (entry.kind === "channel") {
-    const media = entry.media.video ? "Group video call" : "Group call";
+    const media = entry.media.video ? "Video huddle" : "Huddle";
     return entry.isKnownChannel ? media : `${media} · syncing`;
   }
   if (entry.mediaKnown === false) return "Call";
@@ -191,7 +194,7 @@ function entryAction(entry: CallActivityDockEntry): string {
 
 function entryTitle(entry: CallActivityDockEntry): string {
   const participants = entryParticipantPreview(entry);
-  const participantPart = participants ? `, ${participants} in call` : "";
+  const participantPart = participants ? `, ${participants} in the huddle` : "";
   return `${entryAction(entry)} ${entry.title}, ${entryMeta(entry)}${participantPart}`;
 }
 
@@ -222,7 +225,7 @@ function entryCanEnd(entry: CallActivityDockEntry): boolean {
 }
 
 function endEntryLabel(entry: CallActivityDockEntry): string {
-  if (entry.kind === "channel") return `Leave ${entry.title} call`;
+  if (entry.kind === "channel") return `Leave ${entry.title} huddle`;
   return endDmLabel(entry);
 }
 
@@ -241,7 +244,7 @@ function endDmLabel(entry: CallActivityDockEntry): string {
   const media = entry.mediaKnown !== false
     ? `${entry.media.video ? "video" : "voice"} call`
     : "call";
-  return `End ${entry.title} ${media}`;
+  return `Hang up ${entry.title} ${media}`;
 }
 
 function visibleParticipantLabels(entry: CallActivityDockEntry): string[] {
@@ -368,7 +371,7 @@ const endClass = cx(iconbtn({ size: "sm" }), css({ marginRight: "2", bg: "danger
       v-if="visibleEntries.length > 0"
       :class="[rootClass, $attrs.class]"
       role="region"
-      aria-label="Active calls"
+      aria-label="Live huddles and calls"
     >
       <h2 :class="headClass">Live now <span aria-hidden="true">· {{ entryCount }}</span></h2>
       <div :class="listClass">

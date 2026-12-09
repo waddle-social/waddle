@@ -417,7 +417,7 @@ function scheduleActivityPrune(now = new Date()): void {
   (pruneTimer as { unref?: () => void }).unref?.();
 }
 
-export function refreshDmCallActivityAffordances(): void {
+function refreshDmCallActivityAffordances(): void {
   $dmCallActivities.set({ ...$dmCallActivities.get() });
 }
 

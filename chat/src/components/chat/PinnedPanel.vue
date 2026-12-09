@@ -14,13 +14,14 @@
 // body → "Original message no longer available." italic fallback.
 import { computed } from "vue";
 import { useStore } from "@nanostores/vue";
-import { Pin, X } from "lucide-vue-next";
+import { Pin, PinOff, X } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { iconbtn } from "styled-system/recipes";
 
 import { $pinnedRooms } from "@/stores/pinned-messages";
 import { $pinnedMessageBodies } from "@/stores/pinned-message-bodies";
 import MessageBody from "@/components/chat/MessageBody.vue";
+import { personLabel } from "@/lib/display-names";
 import type { TimelineMessage } from "@/lib/chat-ui";
 import type { WasmPinEntry } from "@/lib/xmpp/wasm-types";
 
@@ -30,11 +31,14 @@ const props = defineProps<{
   /** Optional — when present, used to short-circuit MAM cache lookups
    * for pinned entries that already live in the loaded timeline. */
   timelineMessages?: ReadonlyArray<TimelineMessage>;
+  /** The current user may pin and unpin here. */
+  canPin?: boolean;
 }>();
 
 const emit = defineEmits<{
   close: [];
   jumpToMessage: [stanzaId: string];
+  unpin: [stanzaId: string];
 }>();
 
 const pinnedRooms = useStore($pinnedRooms);
@@ -109,7 +113,11 @@ const cls = {
     _hover: { borderColor: "border.strong" },
     _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
   }),
-  byline: css({ textStyle: "caption", color: "gold.text" }),
+  bylineRow: css({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "2" }),
+  byline: css({ textStyle: "caption", color: "gold.text", minWidth: 0, truncate: true }),
+  // How to pin depends on the pointer: hover toolbar or long-press sheet.
+  hintFine: css({ _coarse: { display: "none" } }),
+  hintCoarse: css({ display: "none", _coarse: { display: "block" } }),
   meta: css({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "2" }),
   author: css({ fontSize: "sm", fontWeight: 700, color: "fg", truncate: true }),
   time: css({ textStyle: "caption", color: "fg.muted", flex: "none", fontVariantNumeric: "tabular-nums" }),
@@ -119,13 +127,13 @@ const cls = {
 </script>
 
 <template>
-  <aside :class="cls.root" aria-label="Pinned messages">
+  <aside :class="cls.root" aria-label="Pinned">
     <header :class="cls.head">
       <h2 :class="cls.title">Pinned in {{ channelName }}</h2>
       <button
         type="button"
         :class="iconbtn()"
-        aria-label="Close pinned messages"
+        aria-label="Close pinned"
         @click="emit('close')"
       >
         <X aria-hidden="true" />
@@ -133,12 +141,15 @@ const cls = {
     </header>
 
     <div v-if="!hydrated" :class="cls.state" role="status">
-      <span>Loading pinned messages…</span>
+      <span>Loading pinned…</span>
     </div>
     <div v-else-if="entries.length === 0" :class="cls.state">
       <Pin :class="cls.stateIcon" aria-hidden="true" />
-      <p>No pinned messages yet.</p>
-      <p :class="cls.hint">Pin a message from the message menu.</p>
+      <p>Nothing pinned yet.</p>
+      <template v-if="canPin">
+        <p :class="[cls.hint, cls.hintFine]">Hover a message and choose Pin</p>
+        <p :class="[cls.hint, cls.hintCoarse]">Long-press a message and choose Pin</p>
+      </template>
     </div>
     <ol v-else :class="cls.list" role="list">
       <li
@@ -150,9 +161,23 @@ const cls = {
         @keydown.enter.prevent="emit('jumpToMessage', entry.target_stanza_id)"
         @keydown.space.prevent="emit('jumpToMessage', entry.target_stanza_id)"
       >
-        <span :class="cls.byline">
-          Pinned by {{ entry.pinner_jid }} · {{ relativeTime(entry.pinned_at) }}
-        </span>
+        <div :class="cls.bylineRow">
+          <span :class="cls.byline">
+            Pinned by {{ personLabel(entry.pinner_jid) }} · {{ relativeTime(entry.pinned_at) }}
+          </span>
+          <button
+            v-if="canPin"
+            type="button"
+            :class="iconbtn({ size: 'sm' })"
+            aria-label="Unpin"
+            title="Unpin"
+            @click.stop="emit('unpin', entry.target_stanza_id)"
+            @keydown.enter.stop
+            @keydown.space.stop
+          >
+            <PinOff aria-hidden="true" />
+          </button>
+        </div>
         <div :class="cls.meta">
           <span :class="cls.author">{{ entry.preview.author_nick ?? entry.preview.author_jid }}</span>
           <span :class="cls.time">{{ relativeTime(entry.preview.message_timestamp) }}</span>

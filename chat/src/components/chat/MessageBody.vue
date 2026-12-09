@@ -232,12 +232,22 @@ const withheldMedia = computed(() => {
 // edited `/me` message follows the same path.
 const isMeAction = computed(() => parseMeAction(displayBody.value) !== null);
 const roomLinks = inject(roomLinksKey);
+const emit = defineEmits<{
+  /** A mention of a known person was clicked: open their profile. */
+  mentionClick: [jid: string, label: string];
+}>();
 function onBodyClick(event: MouseEvent) {
-  if (!roomLinks || !(event.target instanceof Element)
+  if (!(event.target instanceof Element)
     || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const mention = event.target.closest<HTMLElement>(".rich-mention[data-mention-jid]");
+  if (mention?.dataset.mentionJid) {
+    event.stopPropagation();
+    emit("mentionClick", mention.dataset.mentionJid, (mention.textContent ?? "").replace(/^@/, ""));
+    return;
+  }
   const link = event.target.closest<HTMLAnchorElement>("a[data-room-jid]");
   const roomJid = link?.dataset.roomJid;
-  if (!roomJid) return;
+  if (!roomLinks || !roomJid) return;
   event.preventDefault();
   event.stopPropagation();
   roomLinks.open(roomJid);
@@ -267,7 +277,7 @@ const shouldRenderTextBody = computed(() =>
 const styledBodyRef = ref<HTMLDivElement | null>(null);
 
 watch(styledBodyRef, (body, _previous, onCleanup) => {
-  if (!body || !roomLinks) return;
+  if (!body) return;
   body.addEventListener("click", onBodyClick);
   onCleanup(() => body.removeEventListener("click", onBodyClick));
 });
@@ -337,6 +347,7 @@ const c = {
       _hover: { color: "fg", textDecorationColor: "currentColor" },
     },
     "& .rich-mention": { color: "gold.text", bg: "gold.subtle", fontWeight: 700, padding: "0 {spacing.1}", borderRadius: "tag" },
+    "& .rich-mention[data-mention-jid]": { cursor: "pointer" },
   }),
   text: css({ textStyle: "message" }),
   compact: css({ textStyle: "body", lineClamp: 3 }),

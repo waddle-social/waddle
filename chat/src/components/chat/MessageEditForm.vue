@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { Loader2, X } from "lucide-vue-next";
 import type { JSONContent } from "@tiptap/core";
 import { css } from "styled-system/css";
-import { iconbtn } from "styled-system/recipes";
+import { btn, iconbtn } from "styled-system/recipes";
 import ChatEditor from "@/components/chat/ChatEditor.vue";
 import EditorBubbleToolbar from "@/components/chat/EditorBubbleToolbar.vue";
 import { spin } from "./composer-classes";
@@ -33,7 +33,9 @@ const spinner = css({ width: "16px", height: "16px", flex: "none", color: "actio
 const previewText = css({ minWidth: 0, flex: 1, "& > div": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
 const previewTitle = css({ textStyle: "caption", fontWeight: 700, color: "fg" });
 const previewDesc = css({ textStyle: "caption", color: "fg.muted" });
-const hint = css({ textStyle: "caption", color: "fg.muted" });
+// Keyboards get the hint; touch gets Cancel and Save buttons.
+const hint = css({ textStyle: "caption", color: "fg.muted", _coarse: { display: "none" } });
+const touchActions = css({ display: "none", justifyContent: "flex-end", gap: "2", _coarse: { display: "flex" } });
 const hintAction = css({ border: 0, bg: "transparent", p: 0, font: "inherit", fontWeight: 700, color: "action.text", cursor: "pointer", _hover: { textDecoration: "underline" } });
 const dot = css({ mx: "1", color: "fg.soft" });
 
@@ -189,6 +191,15 @@ function submitEditFromLink() {
         </button>
         to save
       </p>
+      <div :class="touchActions">
+        <button type="button" :class="btn({ size: 'sm' })" @click="cancelEdit">Cancel</button>
+        <button
+          type="button"
+          :class="btn({ variant: 'primary', size: 'sm' })"
+          :disabled="isSubmittingEdit"
+          @click="submitEditFromLink"
+        >Save</button>
+      </div>
     </div>
     <EditorBubbleToolbar v-if="editTiptapEditor" :editor="editTiptapEditor" />
   </div>

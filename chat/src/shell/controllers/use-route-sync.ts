@@ -20,13 +20,14 @@ import type { ChannelLoadIntent } from "@/channels/room-access";
 export function applyMatchToShellState(ui: ChatShellState, match: RouteMatch): void {
   switch (match.id) {
     case "home":
+    // `/dm` has no page of its own: direct messages are listed on Home.
+    case "dmList":
       ui.activePage.value = "dashboard";
       break;
     case "channel":
     case "channelExtension":
     case "dm":
     case "groupDmRoom":
-    case "dmList":
     case "feed":
     case "stories":
     case "events":
@@ -63,7 +64,7 @@ export function applyMatchToShellState(ui: ChatShellState, match: RouteMatch): v
     ui.feedDefaultComposerMode.value = "post";
   }
   ui.sidebarMode.value =
-    match.id === "dm" || match.id === "groupDmRoom" || match.id === "dmList" ? "dms" : "channels";
+    match.id === "dm" || match.id === "groupDmRoom" ? "dms" : "channels";
   // #414/#951: channel and DM conversation routes carry the pinned-panel flag.
   ui.showPinnedPanel.value =
     match.id === "channel" || match.id === "channelExtension" || match.id === "dm" || match.id === "groupDmRoom"
@@ -213,7 +214,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
           search: { thread: activeThreadStack.value, pinned: ui.showPinnedPanel.value },
         });
       } else {
-        navigate({ id: "dmList" });
+        navigate({ id: "home" });
       }
     } else if (channel) {
       navigate({
@@ -256,6 +257,9 @@ export function useRouteSync(deps: RouteSyncDeps) {
     if (match.id === "stories") {
       navigate({ id: "feed" }, { replace: true });
     }
+    if (match.id === "dmList") {
+      navigate({ id: "home" }, { replace: true });
+    }
     // Routes that don't reference a specific channel/DM target also
     // drop the chat-context state. (Channel/extension/dm routes set
     // their own context further down.)
@@ -274,7 +278,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
       activeRightPanel.value = null;
       activeThreadTargetMessageId.value = null;
       activeThreadStack.value = [];
-      if (match.id === "home") messaging.clearMessages();
+      if (match.id === "home" || match.id === "dmList") messaging.clearMessages();
       return;
     }
     if (
@@ -321,7 +325,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
       });
       if (requestId !== routeRequestId) return;
       if (!selected) {
-        await applyRouteTarget({ id: "dmList" }, requestId, options);
+        await applyRouteTarget({ id: "home" }, requestId, options);
         return;
       }
       activeThreadTargetMessageId.value = null;
@@ -394,7 +398,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
       });
       if (!isCurrentRouteRequest(requestId)) return;
       if (!selected) {
-        await applyRouteTarget({ id: "dmList" }, requestId, options);
+        await applyRouteTarget({ id: "home" }, requestId, options);
         return;
       }
       ui.showPinnedPanel.value = match.search.pinned;

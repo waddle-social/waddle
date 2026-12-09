@@ -668,6 +668,7 @@ export async function discoverTopology(
         }
         if (!isSpacesNodeInfo(info)) return { kind: "not-space" as const };
         const role = parseDiscoveryRole(info?.fields.get("pubsub#affiliation") ?? null) ?? serverRole;
+        const description = info ? formField(info, NS_PUBSUB_METADATA, "pubsub#description") : null;
         let bookmarks: Array<{ jid?: string; name?: string; autojoin?: boolean }> = [];
         let images: SpaceImages = {};
         let bookmarksFailed = false;
@@ -678,7 +679,7 @@ export async function discoverTopology(
         }
         return {
           kind: "space" as const,
-          space: { id: spaceId, serviceJid: services.spaces, name: item.name ?? spaceId, role, ...images },
+          space: { id: spaceId, serviceJid: services.spaces, name: item.name ?? spaceId, ...(description ? { description } : {}), role, ...images },
           bookmarks,
           bookmarksFailed,
         };

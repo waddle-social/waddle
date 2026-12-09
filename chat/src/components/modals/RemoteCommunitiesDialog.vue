@@ -158,27 +158,36 @@ function joinFoundRoom() {
   if (room) void props.remote.joinAndOpenRoom(room.roomJid, room.name);
 }
 
-/** The link of the room just looked up into `linkTarget`, while and after it is made. */
+/** The link of a room into `linkTarget`, while and after it is made. */
 const linking = ref<{ roomJid: string; spaceId: string; state: "working" | "failed"; message?: string } | null>(null);
-const foundRoomLinked = computed(() => {
-  const room = foundRoom.value;
-  const target = props.linkTarget;
-  return !!room && !!target && (props.suggestions ?? []).some((s) => s.spaceId === target.id && s.roomJid === room.roomJid);
-});
-const foundRoomLinking = computed(() => {
-  const current = linking.value;
-  return current && current.roomJid === foundRoom.value?.roomJid && current.spaceId === props.linkTarget?.id ? current : null;
-});
 
-async function linkFoundRoom() {
-  const room = foundRoom.value;
+/** Whether `linkTarget` already lists the room. */
+function roomLinked(roomJid: string): boolean {
   const target = props.linkTarget;
-  if (!room || !target || !props.linkRoom) return;
-  const attempt = { roomJid: room.roomJid, spaceId: target.id };
+  return !!target && (props.suggestions ?? []).some((s) => s.spaceId === target.id && s.roomJid === roomJid);
+}
+
+function roomLinking(roomJid: string | undefined) {
+  const current = linking.value;
+  return current && current.roomJid === roomJid && current.spaceId === props.linkTarget?.id ? current : null;
+}
+
+const foundRoomLinked = computed(() => !!foundRoom.value && roomLinked(foundRoom.value.roomJid));
+const foundRoomLinking = computed(() => roomLinking(foundRoom.value?.roomJid));
+
+async function linkRoomToTarget(roomJid: string, name: string | null) {
+  const target = props.linkTarget;
+  if (!target || !props.linkRoom) return;
+  const attempt = { roomJid, spaceId: target.id };
   linking.value = { ...attempt, state: "working" };
-  const failure = await props.linkRoom(room.roomJid, room.name ?? room.roomJid.split("@")[0]!);
+  const failure = await props.linkRoom(roomJid, name ?? roomJid.split("@")[0]!);
   if (linking.value?.roomJid !== attempt.roomJid || linking.value.spaceId !== attempt.spaceId) return;
   linking.value = failure ? { ...attempt, state: "failed", message: failure } : null;
+}
+
+function linkFoundRoom() {
+  const room = foundRoom.value;
+  if (room) void linkRoomToTarget(room.roomJid, room.name);
 }
 
 function followFoundSpace() {
@@ -224,15 +233,15 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
   <AppDialog v-model:open="open" labelled-by="remote-communities-title">
     <div :class="dialogParts.head">
       <h2 id="remote-communities-title" :class="r.title">
-        Communities on other servers
+        {{ props.linkTarget ? `Add a room to ${props.linkTarget.name}` : "Rooms and spaces on other servers" }}
       </h2>
-      <button :class="iconbtn()" type="button" aria-label="Close communities on other servers" @click="open = false">
+      <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>
 
     <div :class="dialogParts.body">
-      <p :class="r.intro">
+      <p v-if="!props.linkTarget" :class="r.intro">
         Join a room or follow a Space hosted on another server. That server decides who may join;
         following a Space gives no access to its rooms, and each room is joined on its own.
       </p>
@@ -241,7 +250,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
         its server decides who gets in.
       </p>
 
-      <RemoteServersSection :remote="props.remote" />
+      <RemoteServersSection v-if="!props.linkTarget" :remote="props.remote" />
 
       <form :class="f.field" @submit.prevent="submitLookup">
         <label for="remote-community-address" :class="f.label">
@@ -413,7 +422,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                 <div :class="r.text">
                   <div :class="r.name">{{ directoryEntryTitle(entry) }}</div>
                   <div :class="r.meta">
-                    {{ entry.kind === 'room' ? 'Room' : entry.kind === 'space' ? 'PubSub node' : 'Service' }}
+                    {{ entry.kind === 'room' ? 'Room' : entry.kind === 'space' ? 'Space' : 'Service' }}
                   </div>
                 </div>
                 <button :class="r.button" type="button" @click="lookUpAddress(directoryEntryAddress(entry))">
@@ -430,7 +439,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
       </section>
 
       <!-- Spaces the user lists or follows -->
-      <section :class="r.section" aria-label="Your Spaces on other servers">
+      <section v-if="!props.linkTarget" :class="r.section" aria-label="Your Spaces on other servers">
         <h3 :class="r.sectionTitle">Your Spaces on other servers</h3>
         <p v-if="spaces.length === 0" :class="r.caption">
           {{ props.remote.isLoading.value ? "Loading…" : "You don't follow any Spaces on other servers." }}
@@ -512,7 +521,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
       </section>
 
       <!-- Rooms on other servers that home Spaces list: suggestions only -->
-      <section v-if="roomSuggestions.length > 0" :class="r.section" aria-label="Suggested by your Spaces">
+      <section v-if="!props.linkTarget && roomSuggestions.length > 0" :class="r.section" aria-label="Suggested by your Spaces">
         <h3 :class="r.sectionTitle">Suggested by your Spaces</h3>
         <p :class="r.caption">
           These rooms are on other servers. A Space listing them is not their server's word: look each up
@@ -549,7 +558,19 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                 {{ room.roomJid }} · {{ room.joined ? "Joined" : room.bookmarked ? (room.autojoin ? "Joins at sign-in" : "Saved") : "Not saved" }}
               </div>
             </div>
-            <div :class="r.actions">
+            <div v-if="props.linkTarget" :class="r.actions">
+              <span v-if="roomLinked(room.roomJid)" :class="r.note">In {{ props.linkTarget.name }}</span>
+              <button
+                v-else-if="props.linkRoom"
+                :class="r.button"
+                type="button"
+                :disabled="roomLinking(room.roomJid)?.state === 'working'"
+                @click="linkRoomToTarget(room.roomJid, room.name)"
+              >
+                Add to {{ props.linkTarget.name }}
+              </button>
+            </div>
+            <div v-else :class="r.actions">
               <template v-for="action in roomActions({ joined: room.joined, bookmarked: room.bookmarked })" :key="action">
                 <button
                   v-if="action === 'join'"
@@ -577,6 +598,14 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
               </template>
             </div>
           </div>
+          <p
+            v-if="room.roomJid !== foundRoom?.roomJid && roomLinking(room.roomJid)?.state === 'failed'"
+            :class="r.notice"
+            data-tone="danger"
+            role="alert"
+          >
+            {{ roomLinking(room.roomJid)?.message }}
+          </p>
           <template v-if="roomStatus(room) && room.roomJid !== foundRoom?.roomJid">
             <div :class="r.notice" :data-tone="noticeTone(roomStatus(room)!)">
               <p :class="r.noticeTitle">{{ roomStatus(room)!.title }}</p>

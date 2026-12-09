@@ -11,6 +11,7 @@ import {
   MessagesSquare,
   Search,
   Settings,
+  Shield,
   Users,
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -54,6 +55,8 @@ const {
   openMembers,
   openCommunitySurface,
   openUserSettings,
+  openAdmin,
+  canAdmin,
 } = props.controller;
 
 const PAGES: Record<QuickSwitcherPage, { icon: Component; open: () => void }> = {
@@ -65,6 +68,7 @@ const PAGES: Record<QuickSwitcherPage, { icon: Component; open: () => void }> = 
   feed: { icon: MessageSquareText, open: () => openCommunitySurface("feed") },
   events: { icon: CalendarDays, open: () => openCommunitySurface("events") },
   settings: { icon: Settings, open: openUserSettings },
+  admin: { icon: Shield, open: () => openAdmin() },
 };
 
 const open = ui.showQuickSwitcher;
@@ -87,6 +91,7 @@ const entries = computed(() => {
     groupDms: groupDmConversations.value,
     conversations: dmConversations.conversations.value,
     contacts: rosterContacts.contacts.value,
+    canAdmin: canAdmin.value,
   });
 });
 const results = computed(() => rankQuickSwitcherEntries(entries.value, query.value));
@@ -216,7 +221,7 @@ function badgeLabel(entry: QuickSwitcherEntry): string {
         :aria-expanded="results.length > 0"
         :aria-controls="results.length > 0 ? listId : undefined"
         :aria-activedescendant="currentIndex >= 0 ? optionId(currentIndex) : undefined"
-        placeholder="Search or jump to…"
+        placeholder="Jump to…"
         autocomplete="off"
         spellcheck="false"
         :class="inputClass"

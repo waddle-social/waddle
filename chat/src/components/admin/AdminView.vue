@@ -84,7 +84,7 @@ const showDenied = computed(() => roleState.value === "denied" || roleState.valu
 const deniedMessage = computed(() =>
   roleState.value === "error"
     ? "Couldn't verify your admin access. Please try again."
-    : "Ask a community owner if you need to manage this server.",
+    : "Ask a server owner if you need to manage this server.",
 );
 
 // Admin-Access board: a centred loader, or the empty state with one way back.

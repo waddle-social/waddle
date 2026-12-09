@@ -20,7 +20,7 @@ interface WorkspaceDialogsDeps {
 
 /**
  * Workspace management dialogs: first-run setup, create/edit/delete
- * channel and Waddle flows, and member-removal confirmation.
+ * room and Space flows, and member-removal confirmation.
  */
 export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
   const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey } = deps;
@@ -80,25 +80,23 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     await messaging.loadMessages(waddles.currentChannel.value?.spaceId ?? "", created.channelId);
   }
 
-  async function handleUpdateChannel() {
-    const ok = await waddles.updateChannel();
-    if (ok) ui.showEditChannel.value = false;
+  /** Save the room's edits, then move it to `targetSpaceId` when that is another Space. */
+  async function handleUpdateChannel(targetSpaceId?: string | null) {
+    const channel = waddles.currentChannel.value;
+    if (!(await waddles.updateChannel())) return;
+    if (channel && targetSpaceId && targetSpaceId !== channel.spaceId) {
+      if (!(await waddles.moveChannelToSpace(channel.id, targetSpaceId))) return;
+    }
+    ui.showEditChannel.value = false;
   }
 
   async function handleDeleteChannel() {
     ui.confirmDeleteChannel.value = true;
   }
 
-  async function handleMoveChannelToSpace(targetSpaceId: string) {
-    const channel = waddles.currentChannel.value;
-    if (!channel) return;
-    const ok = await waddles.moveChannelToSpace(channel.id, targetSpaceId);
-    if (ok) ui.showEditChannel.value = false;
-  }
-
   async function confirmDeleteChannel() {
     ui.confirmDeleteChannel.value = false;
-    await waddles.deleteChannel();
+    if (!(await waddles.deleteChannel())) return;
     ui.showEditChannel.value = false;
     if (waddles.activeChannelId.value) {
       messaging.clearMessages();
@@ -106,9 +104,14 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     }
   }
 
+  /** Open the Space settings dialog for the Space `spaceId`. */
+  function openSpaceSettings(spaceId: string) {
+    waddles.settingsSpaceId.value = spaceId;
+    ui.showWaddleSettings.value = true;
+  }
+
   async function handleUpdateWaddle() {
-    await waddles.updateWaddle();
-    ui.showWaddleSettings.value = false;
+    if (await waddles.updateWaddle()) ui.showWaddleSettings.value = false;
   }
 
   async function handleDeleteWaddle() {
@@ -117,7 +120,7 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
 
   async function confirmDeleteWaddle() {
     ui.confirmDeleteWaddle.value = false;
-    await waddles.deleteWaddle();
+    if (!(await waddles.deleteWaddle())) return;
     ui.showWaddleSettings.value = false;
     if (waddles.activeChannelId.value) {
       messaging.clearMessages();
@@ -158,8 +161,8 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     handleCreateChannel,
     handleUpdateChannel,
     handleDeleteChannel,
-    handleMoveChannelToSpace,
     confirmDeleteChannel,
+    openSpaceSettings,
     handleUpdateWaddle,
     handleDeleteWaddle,
     confirmDeleteWaddle,

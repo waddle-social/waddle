@@ -158,7 +158,7 @@ describe("admin dialogs", () => {
       const source = readFileSync(new URL(`../src/components/admin/${file}`, import.meta.url), "utf8");
       expect(source).toContain("Description");
       expect(source).toContain("Listed in discovery");
-      expect(source).toContain("Require explicit membership");
+      expect(source).toContain("Members only");
       expect(source).not.toMatch(/federated/i);
     }
   });

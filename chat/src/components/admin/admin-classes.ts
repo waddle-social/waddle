@@ -49,3 +49,8 @@ export const adminClasses = {
   drawerWidth: css({ width: "min(100vw, {sizes.dialog.md})" }),
   drawerTitle: css({ display: "block", font: "700 {fontSizes.xl}/{lineHeights.xl} {fonts.display}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
 };
+
+/** Display label for an affiliation or Space role; "outcast" is the wire value for a ban. */
+export function affiliationLabel(value: string): string {
+  return value === "outcast" ? "Banned" : value.charAt(0).toUpperCase() + value.slice(1);
+}

@@ -344,7 +344,7 @@ export interface CommunityFormData {
 // ── Create intent typed form model ──────────────────────────────────
 
 /** The four possible targets for the create flow. */
-export type CreateIntent = "space" | "muc" | "space-muc" | "space-with-muc";
+type CreateIntent = "space" | "muc" | "space-muc" | "space-with-muc";
 
 /** MUC subtype — only applicable when a MUC is being created. */
 export type MucSubtype = "text" | "forum";

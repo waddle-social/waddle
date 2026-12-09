@@ -102,9 +102,8 @@ const cls = {
       @keydown.escape="closeSearch"
     />
     <button
-      v-if="searchInput"
       :class="iconbtn({ size: 'sm' })"
-      aria-label="Clear search"
+      aria-label="Close search"
       type="button"
       @click="closeSearch"
     >

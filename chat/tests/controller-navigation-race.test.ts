@@ -230,7 +230,7 @@ describe("navigation during connection discovery", () => {
     expect(h.activeRightPanel.value).toBeNull();
     expect(h.ui.showPinnedPanel.value).toBe(false);
     expect(h.messaging.backfillThread).not.toHaveBeenCalled();
-    expect(h.location.pathname + h.location.search).toBe("/dm");
+    expect(h.location.pathname + h.location.search).toBe("/");
   });
 
   test("explicit selection of a missing group leaves no old channel selected", async () => {
@@ -243,8 +243,9 @@ describe("navigation during connection discovery", () => {
     await flush();
     expect(h.waddles.activeChannelId.value).toBeNull();
     expect(h.dmConversations.activePeerJid.value).toBeNull();
-    expect(h.ui.sidebarMode.value).toBe("dms");
-    expect(h.location.pathname).toBe("/dm");
+    // A group that cannot be opened lands on Home, which lists direct messages.
+    expect(h.ui.activePage.value).toBe("dashboard");
+    expect(h.location.pathname).toBe("/");
   });
 
   test.each(["dm", "channel"])("selecting a %s writes one clean history entry and Back restores the previous thread", async (target) => {
@@ -419,7 +420,7 @@ describe("navigation during connection discovery", () => {
     expect(h.messaging.loadMessages).toHaveBeenCalledWith("", group.id, 0, [], { intent: "explicit-navigation" });
   });
 
-  test("Chat stays selected after reconnect discovery with rooms and no spaces", async () => {
+  test("Home stays selected after reconnect discovery with rooms and no spaces", async () => {
     const h = harness();
     h.xmppStatus.value = { state: "online" };
     h.connectionStore.appState = "ready";
@@ -433,39 +434,40 @@ describe("navigation during connection discovery", () => {
     await flush();
     expect(h.discoverTopology).toHaveBeenCalledTimes(beforeReconnect + 1);
 
-    h.page.openDmList();
+    h.page.openHome();
     finishDiscovery();
     await flush();
 
-    expect(h.location.pathname).toBe("/dm");
-    expect(h.ui.sidebarMode.value).toBe("dms");
+    expect(h.location.pathname).toBe("/");
+    expect(h.ui.activePage.value).toBe("dashboard");
     expect(h.waddles.currentChannel.value).toBeNull();
     expect(h.waddles.channels.value).toHaveLength(1);
   });
 
-  test("Chat cancels an initial channel route before discovery completes", async () => {
+  test("Home cancels an initial channel route before discovery completes", async () => {
     const h = harness();
     const finishDiscovery = delayDiscovery(h);
     h.connectionStore.appState = "ready";
     await flush();
     expect(h.isApplyingRoute.value).toBe(true);
 
-    h.page.openDmList();
+    h.page.openHome();
     finishDiscovery();
     await flush();
 
-    expect(h.location.pathname).toBe("/dm");
-    expect(h.ui.sidebarMode.value).toBe("dms");
+    expect(h.location.pathname).toBe("/");
+    expect(h.ui.activePage.value).toBe("dashboard");
     expect(h.waddles.activeChannelId.value).toBeNull();
     expect(h.isApplyingRoute.value).toBe(false);
     expect(h.messaging.loadMessages).not.toHaveBeenCalled();
   });
 
-  test("a direct Chat route stays unselected after discovery", async () => {
+  test("/dm resolves to Home and stays unselected after discovery", async () => {
     const h = harness("/dm");
     h.connectionStore.appState = "ready";
     await flush();
-    expect(h.location.pathname).toBe("/dm");
+    expect(h.location.pathname).toBe("/");
+    expect(h.ui.activePage.value).toBe("dashboard");
     expect(h.waddles.activeChannelId.value).toBeNull();
     expect(h.isApplyingRoute.value).toBe(false);
   });
@@ -510,7 +512,7 @@ describe("New DM recipient identity through the full shell", () => {
     await h.dmSync.handleNewDm("chat@example.com");
     finishDiscovery();
     await flush();
-    expect(h.location.pathname).toBe("/dm");
+    expect(h.location.pathname).toBe("/");
     expect(h.dmConversations.conversations.value).toEqual([]);
     expect(h.dmConversations.activePeerJid.value).toBeNull();
     expect(h.waddles.activeChannelId.value).toBeNull();
