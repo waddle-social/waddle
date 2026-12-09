@@ -24,16 +24,18 @@ use waddle_client_session::{
     strip_fallback, Attachment, Encryption, IncomingMessage, ReactionUpdate, ReplyTo,
 };
 use waddle_xmpp_client_ffi::{
-    WaddleAdhocAction, WaddleArchivedMessage, WaddleBookmarkItem, WaddleCarbonDirection,
-    WaddleChannel, WaddleClient, WaddleClientEvent, WaddleConfig, WaddleDmBookmarkItem,
-    WaddleEncryptedFile, WaddleEncryptedFileHash, WaddleEventListener, WaddleExtensionCommand,
-    WaddleExtensionCommandResult, WaddleExtensionFormField, WaddleFallbackRange, WaddleInboxEntry,
-    WaddleInboxMessageContent, WaddleInboxReadFilter, WaddleMarkupSpan, WaddleMentionDirectory,
-    WaddleMentionTarget, WaddleMessage, WaddleMessageAudience, WaddlePresence, WaddleReplyTarget,
+    WaddleAdhocAction, WaddleArchivedMessage, WaddleBookmarkItem, WaddleBroadcastSpan,
+    WaddleCarbonDirection, WaddleChannel, WaddleClient, WaddleClientEvent, WaddleConfig,
+    WaddleDmBookmarkItem, WaddleEncryptedFile, WaddleEncryptedFileHash, WaddleEventListener,
+    WaddleExtensionCommand, WaddleExtensionCommandResult, WaddleExtensionFormField,
+    WaddleFallbackRange, WaddleInboxEntry, WaddleInboxMessageContent, WaddleInboxReadFilter,
+    WaddleMarkupSpan, WaddleMentionDirectory, WaddleMentionTarget, WaddleMessage,
+    WaddleMessageAudience, WaddlePresence, WaddleReference, WaddleReplyTarget,
     WaddleSendMessageOutcome, WaddleSendOptions, WaddleSharedFile, WaddleStanzaId,
     WaddleStatusPreference, WaddleStickerHash, WaddleStickerRef, WaddleTopology,
     WaddleUserSearchEntry,
 };
+use waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri;
 
 use crate::attachments::{self, TransferError};
 use crate::auth::store::StoredAccount;
@@ -632,6 +634,11 @@ impl Session {
         matches!(outcome, Ok(WaddleSendMessageOutcome::Sent { .. }))
     }
 
+    /// The display name the client learned for the bare JID `jid`.
+    pub fn display_name(&self, jid: &str) -> Option<String> {
+        self.client.display_name(jid.to_string())
+    }
+
     /// XEP-0055: people in the account domain's user directory whose
     /// username matches `query`, as mention candidates. `None` when the
     /// search fails.
@@ -712,22 +719,21 @@ impl Session {
     }
 }
 
-/// Whom a room send's typed `@label`s may resolve to (XEP-0372): the
+/// Whom a send's typed `@label`s may resolve to (XEP-0372): in a room the
 /// occupants whose real JID is known, directory users found from this
-/// room's composer, and the room broadcasts. A DM
-/// mentions nobody.
+/// room's composer, and the room broadcasts; in a DM the peer only.
 fn mention_directory(kind: Kind, mentionable: &[Mentionable]) -> Option<WaddleMentionDirectory> {
-    (kind == Kind::Room).then(|| WaddleMentionDirectory {
+    Some(WaddleMentionDirectory {
         targets: mentionable
             .iter()
             .map(|person| WaddleMentionTarget {
                 label: person.nick.clone(),
                 jid: person.jid.clone(),
-                // The client fills in the display name it learned for `jid`.
-                display_name: None,
+                // `None` lets the client fill in the name it learned for `jid`.
+                display_name: person.display_name.clone(),
             })
             .collect(),
-        broadcasts: true,
+        broadcasts: kind == Kind::Room,
     })
 }
 
@@ -889,6 +895,25 @@ pub fn direct_conversation(peer: &str) -> Option<Conversation> {
     })
 }
 
+/// XEP-0372 mention of `me`, or an XEP-0513 room mention that reaches it.
+/// `@here` (`active='true'`) addresses whoever was active when it was
+/// sent, so an archived or delayed copy of it mentions nobody.
+pub(crate) fn mentions(
+    broadcast: Option<&str>,
+    uris: &[String],
+    me: &BareJid,
+    archived: bool,
+) -> bool {
+    let room = match broadcast {
+        Some("everyone") => true,
+        Some(_) => !archived,
+        None => false,
+    };
+    room || uris
+        .iter()
+        .any(|uri| bare_jid_of_xmpp_uri(uri).as_ref() == Some(me))
+}
+
 fn display_name(jid: &BareJid) -> String {
     jid.node()
         .map(|node| node.as_str().to_string())
@@ -956,11 +981,12 @@ fn room_arrival(message: WaddleMessage, from: Jid, me: &Me) -> Option<Arrival> {
         ],
         &Markup::of(&message),
     );
-    let mentions_me = message.broadcast_mention.is_some()
-        || message
-            .mention_uris
-            .iter()
-            .any(|uri| uri.strip_prefix("xmpp:") == Some(me.bare.as_str()));
+    let mentions_me = mentions(
+        message.broadcast_mention.as_deref(),
+        &message.mention_uris,
+        &me.bare,
+        delayed,
+    );
     let own = nick == me.nick;
     let score_target = judgments::target(&room, stanza_id.as_deref(), message.origin_id.as_deref());
     let incoming = IncomingMessage {
@@ -1169,6 +1195,8 @@ pub fn archived_from(
         &Markup {
             body: message.body.as_deref(),
             spans: &message.markup_spans,
+            references: &message.references,
+            broadcasts: &message.broadcast_spans,
             fallback: message.reply_fallback_start.zip(message.reply_fallback_end),
             replaces: message.replaces_id.as_deref(),
         },
@@ -1218,6 +1246,9 @@ pub fn archived_from(
 struct Markup<'a> {
     body: Option<&'a str>,
     spans: &'a [WaddleMarkupSpan],
+    /// XEP-0372 references and XEP-0513 room mentions, drawn as mentions.
+    references: &'a [WaddleReference],
+    broadcasts: &'a [WaddleBroadcastSpan],
     fallback: Option<(u32, u32)>,
     /// The message this one corrects.
     replaces: Option<&'a str>,
@@ -1228,15 +1259,17 @@ impl<'a> Markup<'a> {
         Self {
             body: message.body.as_deref(),
             spans: &message.markup_spans,
+            references: &message.references,
+            broadcasts: &message.broadcast_spans,
             fallback: message.reply_fallback_start.zip(message.reply_fallback_end),
             replaces: message.replaces_id.as_deref(),
         }
     }
 }
 
-/// Remember the XEP-0394 spans a message carries, moved onto the body the
-/// timeline shows (the shared timeline has no place for them; see
-/// `markup.rs`). A correction records them under the id it replaces, so
+/// Remember the XEP-0394 spans and the mentions a message carries, moved
+/// onto the body the timeline shows (the shared timeline has no place for
+/// them; see `markup.rs`). A correction records them under the id it replaces, so
 /// the corrected row draws the new markup, or none.
 fn record_markup(conversation: &str, ids: &[Option<&str>], markup: &Markup<'_>) {
     let Some(wire_body) = markup.body else {
@@ -1244,11 +1277,9 @@ fn record_markup(conversation: &str, ids: &[Option<&str>], markup: &Markup<'_>) 
     };
     let (start, end) = markup.fallback.unzip();
     let body = reply_body(Some(wire_body.to_string()), start, end).unwrap_or_default();
-    let spans = markup::without_fallback(
-        markup::from_wire(markup.spans),
-        wire_body.chars().count(),
-        markup.fallback,
-    );
+    let mut spans = markup::from_wire(markup.spans);
+    spans.extend(markup::mentions(markup.references, markup.broadcasts));
+    let spans = markup::without_fallback(spans, wire_body.chars().count(), markup.fallback);
     match markup.replaces {
         Some(replaced) => markup::record(conversation, &[replaced], &body, &spans, true),
         None => {
@@ -1572,13 +1603,43 @@ pub(crate) mod tests {
         message.mention_uris = vec!["xmpp:david@waddle.social".into()];
         assert!(arrival(message, &me()).expect("arrival").mentions_me);
 
+        // RFC 5122: the localpart is percent-encoded.
+        let mut encoded = wire("general@muc.waddle.social/ann", "groupchat", "@david hi");
+        encoded.mention_uris = vec!["xmpp:d%61vid@waddle.social/phone".into()];
+        assert!(arrival(encoded, &me()).expect("arrival").mentions_me);
+
         let mut everyone = wire("general@muc.waddle.social/ann", "groupchat", "@here");
+        everyone.timestamp = None;
         everyone.broadcast_mention = Some("here".into());
         assert!(arrival(everyone, &me()).expect("arrival").mentions_me);
+
+        // XEP-0513: a delayed `@here` reaches nobody; `@everyone` still does.
+        let mut late = wire("general@muc.waddle.social/ann", "groupchat", "@here");
+        late.broadcast_mention = Some("here".into());
+        assert!(!arrival(late, &me()).expect("arrival").mentions_me);
+        let mut late = wire("general@muc.waddle.social/ann", "groupchat", "@everyone");
+        late.broadcast_mention = Some("everyone".into());
+        assert!(arrival(late, &me()).expect("arrival").mentions_me);
 
         let mut own = wire("general@muc.waddle.social/david", "groupchat", "@here");
         own.broadcast_mention = Some("here".into());
         assert!(!arrival(own, &me()).expect("arrival").mentions_me);
+    }
+
+    #[test]
+    fn archived_mentions_skip_here_and_decode_the_uri() {
+        let me = me().bare;
+        let uris = |uri: &str| vec![uri.to_string()];
+        assert!(!mentions(Some("here"), &[], &me, true));
+        assert!(mentions(Some("everyone"), &[], &me, true));
+        assert!(mentions(
+            None,
+            &uris("xmpp:d%61vid@waddle.social"),
+            &me,
+            true
+        ));
+        assert!(!mentions(None, &uris("xmpp:ann@waddle.social"), &me, true));
+        assert!(!mentions(None, &uris("david@waddle.social"), &me, false));
     }
 
     #[test]
@@ -1712,17 +1773,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_room_sends_resolve_mentions() {
+    fn only_room_sends_resolve_broadcasts() {
         let ann = [Mentionable {
             nick: "ann".into(),
             jid: "ann@waddle.social".into(),
-            display_name: None,
+            display_name: Some("Ann Lee".into()),
         }];
         let room = mention_directory(Kind::Room, &ann).expect("a room directory");
         assert!(room.broadcasts);
         assert_eq!(room.targets[0].label, "ann");
         assert_eq!(room.targets[0].jid, "ann@waddle.social");
-        assert_eq!(mention_directory(Kind::Direct, &ann), None);
+        assert_eq!(room.targets[0].display_name.as_deref(), Some("Ann Lee"));
+        let direct = mention_directory(Kind::Direct, &ann).expect("a DM directory");
+        assert!(!direct.broadcasts);
+        assert_eq!(direct.targets, room.targets);
     }
 
     #[test]

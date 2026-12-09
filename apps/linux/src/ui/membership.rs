@@ -172,18 +172,38 @@ impl WaddleWindow {
                 || self.imp().membership.borrow().joined(&conversation.jid))
     }
 
-    /// Whom a message in this conversation can mention.
+    /// Whom a message in this conversation can mention: a room's
+    /// occupants or a DM's peer, with the display names the client learned.
     pub(super) fn mentionable(&self, conversation: &Conversation) -> Vec<Mentionable> {
         let imp = self.imp();
-        if conversation.kind != Kind::Room {
-            return Vec::new();
-        }
-        let Some(own_nick) = imp.session.borrow().as_ref().map(|s| s.me.nick.clone()) else {
+        let session = imp.session.borrow();
+        let Some(session) = session.as_ref() else {
             return Vec::new();
         };
-        imp.membership
-            .borrow()
-            .mentionable(&conversation.jid, &own_nick)
+        let mut people = match conversation.kind {
+            Kind::Room => imp
+                .membership
+                .borrow()
+                .mentionable(&conversation.jid, &session.me.nick),
+            Kind::Direct => conversation
+                .jid
+                .parse::<BareJid>()
+                .ok()
+                .filter(|peer| *peer != session.me.bare)
+                .map(|peer| Mentionable {
+                    nick: peer
+                        .node()
+                        .map_or_else(|| peer.to_string(), |node| node.to_string()),
+                    jid: peer.to_string(),
+                    display_name: None,
+                })
+                .into_iter()
+                .collect(),
+        };
+        for person in &mut people {
+            person.display_name = session.display_name(&person.jid);
+        }
+        people
     }
 
     /// XEP-0045 §7.5: a visitor has no voice, so a moderated room refuses
