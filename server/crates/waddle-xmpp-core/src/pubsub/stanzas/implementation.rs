@@ -286,6 +286,10 @@ pub enum PubSubError {
     /// payload fails the per-node payload-conformance contract
     /// (e.g. the typed parser rejects the inner element).
     InvalidPayload,
+    /// `<not-acceptable/>` with no PubSub condition: a well-formed request
+    /// this service refuses by its own policy (RFC 6120 §8.3.3.12), such as
+    /// a publish naming an address the node may not hold.
+    NotAcceptable,
     /// XEP-0060 §7.1.3.3: `<bad-request/>` + pubsub-namespaced
     /// `<payload-required/>` extension. Used when a publish that
     /// requires a payload arrives without one.

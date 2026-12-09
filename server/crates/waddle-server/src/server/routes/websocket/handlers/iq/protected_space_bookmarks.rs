@@ -81,8 +81,13 @@ pub(super) async fn write(
     let Some(tenant) = state.tenant_of(service) else {
         return build_pubsub_error(iq, PubSubError::ItemNotFound);
     };
-    if room.as_str() != id || !tenant.is_muc(room.domain()) {
+    if room.as_str() != id {
         return build_pubsub_error(iq, PubSubError::InvalidJid);
+    }
+    // An enrolled Space lists only rooms of its own tenant's MUC service:
+    // it links no room elsewhere.
+    if !tenant.is_muc(room.domain()) {
+        return build_pubsub_error(iq, PubSubError::NotAcceptable);
     }
     let gate = &state.deps.app_state.host_grants;
     let (Some(store), Some(attachment)) = (gate.store(), gate.attachment()) else {
