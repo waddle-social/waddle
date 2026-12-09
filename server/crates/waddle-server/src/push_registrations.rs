@@ -15,7 +15,7 @@ use minidom::Element;
 use waddle_xmpp::push::{PushError, PushSubscription, PushSubscriptionStore};
 use waddle_xmpp::xep::NS_DATA_FORMS;
 
-use crate::db::{Database, IntoParams};
+use crate::db::{Database, DatabaseError, IntoParams, Value};
 
 pub(crate) const STATUS_ENABLED: &str = "enabled";
 pub(crate) const STATUS_DISABLED: &str = "disabled";
@@ -210,25 +210,7 @@ impl PushSubscriptionStore for DatabasePushRegistrationStore {
     }
 }
 
-pub(crate) async fn register_subscription_tx(
-    tx: &mut Transaction<'_>,
-    sub: &PushSubscription,
-) -> Result<(), PushError> {
-    if sub
-        .publish_options
-        .as_ref()
-        .is_some_and(publish_options_contains_provider_credentials)
-    {
-        return Err(PushError::StorageError(
-            "provider credential fields are not allowed in durable XEP-0357 registrations"
-                .to_string(),
-        ));
-    }
-    let now_ms = crate::time::now_ms();
-    let node = sub.node.clone().unwrap_or_default();
-    let publish_options_xml = sub.publish_options.as_ref().map(String::from);
-    tx.execute(
-        r#"
+const REGISTER_SUBSCRIPTION_SQL: &str = r#"
         INSERT INTO push_registrations (
             owner_bare_jid,
             push_service_jid,
@@ -248,16 +230,41 @@ pub(crate) async fn register_subscription_tx(
             last_error = NULL,
             next_retry_at_ms = NULL,
             updated_at_ms = excluded.updated_at_ms
-        "#,
-        crate::db_params![
-            sub.user_jid.clone(),
-            sub.service_jid.clone(),
-            node,
-            publish_options_xml,
-            STATUS_ENABLED,
-            now_ms,
-            now_ms,
-        ],
+        "#;
+
+/// The registration's statement parameters, refusing provider credentials.
+fn register_subscription_params(sub: &PushSubscription) -> Result<Vec<Value>, PushError> {
+    if sub
+        .publish_options
+        .as_ref()
+        .is_some_and(publish_options_contains_provider_credentials)
+    {
+        return Err(PushError::StorageError(
+            "provider credential fields are not allowed in durable XEP-0357 registrations"
+                .to_string(),
+        ));
+    }
+    let now_ms = crate::time::now_ms();
+    let node = sub.node.clone().unwrap_or_default();
+    let publish_options_xml = sub.publish_options.as_ref().map(String::from);
+    Ok(crate::db_params![
+        sub.user_jid.clone(),
+        sub.service_jid.clone(),
+        node,
+        publish_options_xml,
+        STATUS_ENABLED,
+        now_ms,
+        now_ms,
+    ])
+}
+
+pub(crate) async fn register_subscription_tx(
+    tx: &mut Transaction<'_>,
+    sub: &PushSubscription,
+) -> Result<(), PushError> {
+    tx.execute(
+        REGISTER_SUBSCRIPTION_SQL,
+        register_subscription_params(sub)?,
     )
     .await
     .map_err(|error| PushError::StorageError(error.to_string()))?;
@@ -412,16 +419,23 @@ pub(crate) async fn remove_subscription_tx(
     Ok(removed)
 }
 
+/// A registration writer-command failure.
+struct RegisterWriteError(PushError);
+
+impl From<DatabaseError> for RegisterWriteError {
+    fn from(error: DatabaseError) -> Self {
+        Self(PushError::StorageError(error.to_string()))
+    }
+}
+
 async fn register_subscription(db: &Database, sub: &PushSubscription) -> Result<(), PushError> {
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|error| PushError::StorageError(error.to_string()))?;
-    register_subscription_tx(&mut tx, sub).await?;
-    tx.commit()
-        .await
-        .map_err(|error| PushError::StorageError(error.to_string()))?;
-    Ok(())
+    let params = register_subscription_params(sub)?;
+    db.write(move |tx| {
+        tx.execute(REGISTER_SUBSCRIPTION_SQL, params)?;
+        Ok(())
+    })
+    .await
+    .map_err(|RegisterWriteError(error)| error)
 }
 
 pub(crate) fn publish_options_contains_provider_credentials(form: &Element) -> bool {

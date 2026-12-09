@@ -13,6 +13,7 @@ use super::MessageKey;
 use super::Row;
 use super::Rows;
 use super::StanzaId;
+#[cfg(any(test, feature = "test-support"))]
 use super::Transaction;
 use super::Value;
 use super::{decode_row, encode_call_thread_columns, encode_kind, SELECT_COLS};
@@ -281,15 +282,7 @@ pub(in crate::inbox) fn groupchat_notification_recovery_params(
 
 /// Upsert an inbox entry using the caller's transaction and return the
 /// post-upsert state.
-pub(crate) async fn upsert_in_transaction(
-    tx: &mut Transaction<'_>,
-    user: &BareJid,
-    entry: InboxEntry,
-    increment_unread: bool,
-) -> Result<InboxEntry, InboxTxError> {
-    upsert_in_prepared_transaction(tx, user, entry, increment_unread).await
-}
-
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn upsert_in_prepared_transaction(
     tx: &mut Transaction<'_>,
     user: &BareJid,
@@ -510,6 +503,7 @@ fn projection_params(owner: &BareJid, partner: &BareJid, thread: Option<&str>) -
 
 /// Insert a groupchat notification recovery item using the caller's
 /// transaction.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn insert_groupchat_notification_recovery_in_transaction(
     tx: &mut Transaction<'_>,
     recovery: GroupchatNotificationRecovery,
@@ -699,23 +693,17 @@ impl InboxStorage for DatabaseInboxStorage {
         increment_unread: bool,
         recovery: Option<GroupchatNotificationRecovery>,
     ) -> Result<InboxEntry, InboxStorageError> {
-        let mut tx = self
-            .db
-            .begin()
+        let user = user.clone();
+        self.db
+            .write(move |tx| {
+                let updated = upsert_in_write(tx, &user, entry, increment_unread)?;
+                if let Some(recovery) = recovery {
+                    insert_groupchat_notification_recovery_in_write(tx, recovery)?;
+                }
+                Ok::<_, InboxTxError>(updated)
+            })
             .await
-            .map_err(|error| InboxStorageError::Other(error.to_string()))?;
-        let updated = upsert_in_transaction(&mut tx, user, entry, increment_unread)
-            .await
-            .map_err(InboxStorageError::from)?;
-        if let Some(recovery) = recovery {
-            insert_groupchat_notification_recovery_in_transaction(&mut tx, recovery)
-                .await
-                .map_err(InboxStorageError::from)?;
-        }
-        tx.commit()
-            .await
-            .map_err(|error| InboxStorageError::Other(error.to_string()))?;
-        Ok(updated)
+            .map_err(InboxStorageError::from)
     }
 
     async fn insert_groupchat_notification_recovery(

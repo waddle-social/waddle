@@ -9,7 +9,7 @@
 //!
 //! `pubsub/item.rs` writes the projection in the same transaction as
 //! the `pubsub_items` insert (publish), retract, and node purge — all
-//! via [`upsert_dnd_projection_tx`] / [`delete_dnd_projection_tx`] so
+//! via [`upsert_dnd_projection_in_write`] / [`delete_dnd_projection_in_write`] so
 //! there is exactly one place that knows the table layout.
 //!
 //! ## Parse-failure-on-upgrade contract
@@ -46,7 +46,7 @@ use minidom::Element;
 use thiserror::Error;
 use waddle_xmpp::xep::xep_waddle_dnd::{DndParseError, WaddleDnd};
 
-use crate::db::{Database, DatabaseError, Transaction};
+use crate::db::{Database, DatabaseError, WriteTransaction};
 
 /// One projection row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,16 +82,18 @@ impl DndProjectionStore {
     }
 
     pub async fn upsert(&self, projection: &DndProjection) -> Result<(), DndProjectionError> {
-        let mut tx = self.db.begin().await?;
-        upsert_dnd_projection_tx(&mut tx, projection).await?;
-        tx.commit().await?;
-        Ok(())
+        let projection = projection.clone();
+        self.db
+            .write(move |tx| upsert_dnd_projection_in_write(tx, &projection))
+            .await
     }
 
     pub async fn delete(&self, owner_bare_jid: &BareJid) -> Result<bool, DndProjectionError> {
-        let mut tx = self.db.begin().await?;
-        let affected = delete_dnd_projection_tx(&mut tx, owner_bare_jid).await?;
-        tx.commit().await?;
+        let owner_bare_jid = owner_bare_jid.clone();
+        let affected = self
+            .db
+            .write(move |tx| delete_dnd_projection_in_write(tx, &owner_bare_jid))
+            .await?;
         Ok(affected > 0)
     }
 
@@ -114,7 +116,7 @@ impl DndProjectionStore {
     }
 }
 
-/// Upsert a DND projection row inside an open transaction.
+/// Upsert a DND projection row inside a writer command.
 ///
 /// The `ON CONFLICT … WHERE excluded.source_version > source_version`
 /// guard makes the upsert idempotent under concurrent racers: an
@@ -122,8 +124,8 @@ impl DndProjectionStore {
 /// newer one that already committed. Equal source_version (same-ms
 /// collisions on wall-clock millis) is also rejected — first writer
 /// wins for ties.
-pub async fn upsert_dnd_projection_tx(
-    tx: &mut Transaction<'_>,
+pub fn upsert_dnd_projection_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     projection: &DndProjection,
 ) -> Result<(), DndProjectionError> {
     let payload_xml = element_to_string(&projection.state.to_element())?;
@@ -148,24 +150,20 @@ pub async fn upsert_dnd_projection_tx(
             projection.source_version,
             projection.updated_at_ms,
         ],
-    )
-    .await?;
+    )?;
     Ok(())
 }
 
-/// Delete the projection row inside an open transaction. Returns the
+/// Delete the projection row inside a writer command. Returns the
 /// number of rows removed (0 or 1).
-pub async fn delete_dnd_projection_tx(
-    tx: &mut Transaction<'_>,
+pub fn delete_dnd_projection_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
 ) -> Result<u64, DndProjectionError> {
-    let affected = tx
-        .execute(
-            "DELETE FROM dnd_projection WHERE owner_bare_jid = ?",
-            crate::db_params![owner_bare_jid.to_string()],
-        )
-        .await?;
-    Ok(affected)
+    Ok(tx.execute(
+        "DELETE FROM dnd_projection WHERE owner_bare_jid = ?",
+        crate::db_params![owner_bare_jid.to_string()],
+    )?)
 }
 
 fn decode_row(row: Row) -> Result<DndProjection, DndProjectionError> {
@@ -375,14 +373,14 @@ mod tests {
         assert!(matches!(result, Err(DndParseError::InvalidTimezone(_))));
     }
 
-    /// The `delete_dnd_projection_tx` helper is invoked from
+    /// The `delete_dnd_projection_in_write` helper is invoked from
     /// `pubsub/item.rs::retract_item_impl` and `purge_node_impl` to
     /// clear the projection when the user retracts or purges their
     /// own `urn:waddle:dnd:0` node. Skipping that cleanup would leave
     /// a stale projection row and silently suppress push notifications
     /// even after the user explicitly cleared their DND state.
     #[tokio::test]
-    async fn delete_tx_removes_row_for_owner() {
+    async fn delete_in_write_removes_row_for_owner() {
         let storage = crate::pubsub::DatabasePubSubStorage::open(Some("sqlite::memory:"))
             .await
             .expect("pubsub storage");
@@ -397,25 +395,22 @@ mod tests {
             })
             .await
             .expect("upsert");
-        {
-            let mut tx = db.begin().await.expect("begin");
-            let removed = delete_dnd_projection_tx(&mut tx, &alice())
-                .await
-                .expect("delete in tx");
-            assert_eq!(removed, 1);
-            tx.commit().await.expect("commit");
-        }
+        let removed = db
+            .write(|tx| delete_dnd_projection_in_write(tx, &alice()))
+            .await
+            .expect("delete in write");
+        assert_eq!(removed, 1);
         assert!(
             store.get(&alice()).await.expect("get").is_none(),
             "retract/purge MUST leave no stale projection row"
         );
     }
 
-    /// Direct `upsert_dnd_projection_tx` test — the publish hook in
+    /// Direct `upsert_dnd_projection_in_write` test — the publish hook in
     /// `pubsub/item.rs` and the `DndProjectionStore::upsert` wrapper
     /// both share this implementation, so this test pins the contract.
     #[tokio::test]
-    async fn upsert_tx_writes_row_visible_after_commit() {
+    async fn upsert_in_write_writes_row_visible_after_commit() {
         let storage = crate::pubsub::DatabasePubSubStorage::open(Some("sqlite::memory:"))
             .await
             .expect("pubsub storage");
@@ -426,13 +421,10 @@ mod tests {
             source_version: 1,
             updated_at_ms: 1_700_000_000_000,
         };
-        {
-            let mut tx = db.begin().await.expect("begin");
-            upsert_dnd_projection_tx(&mut tx, &projection)
-                .await
-                .expect("upsert in tx");
-            tx.commit().await.expect("commit");
-        }
+        let written = projection.clone();
+        db.write(move |tx| upsert_dnd_projection_in_write(tx, &written))
+            .await
+            .expect("upsert in write");
         let store = DndProjectionStore::new(db);
         let loaded = store
             .get(&alice())

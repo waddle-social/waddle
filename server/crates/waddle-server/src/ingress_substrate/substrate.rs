@@ -68,9 +68,7 @@ pub const INGRESS_GUARDED_TABLES: [&str; 19] = [
 /// under the same triggers since migration V1034.
 ///
 /// They are not ingress tables: the runtime role writes them directly, in
-/// transactions their stores open through
-/// [`begin_guarded_store_writer_at`](super::begin_guarded_store_writer_at), and no
-/// definer API covers them. Profiles that describe the ingress heaps alone
+/// writer commands their stores run, and no definer API covers them. Profiles that describe the ingress heaps alone
 /// use [`INGRESS_GUARDED_TABLES`].
 pub const AUTHORITY_GUARDED_TABLES: [&str; 4] = [
     "sm_durable_sessions",
