@@ -18,7 +18,7 @@ extension SampleSession {
         ]
         for var message in messages {
             if message.body?.hasPrefix("@Ana Lindqvist") == true {
-                message.references = [Reference(kind: .mention, uri: "xmpp:\(general)/Ana%20Lindqvist", begin: 0, end: 14)]
+                message.references = [Reference(kind: .mention, uri: Reference.mentionURI(for: SampleSession.ana.jid), begin: 0, end: 14)]
             }
             coordinator.timelines.ingest(message)
         }
