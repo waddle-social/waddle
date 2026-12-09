@@ -21,16 +21,20 @@ mod options;
 mod stmt_cache;
 mod template;
 mod tx;
+mod tx_control;
 mod value;
 mod worker;
 
 pub use error::TenantDbError;
 pub use handle::TenantDb;
 pub use observe::{
-    set_tx_observer, ConnRole, JobReport, StmtCacheReport, TxEnd, TxObserver, TxReport, TxSite,
-    OVERFLOW_LABEL,
+    set_tx_observer, BatchEnd, BatchReport, ConnRole, JobReport, StmtCacheReport, TxEnd,
+    TxObserver, TxReport, TxSite, OVERFLOW_LABEL,
 };
-pub use options::{OpenLimit, TenantDbOptions, DEFAULT_MAX_OPEN};
+pub use options::{
+    OpenLimit, TenantDbOptions, DEFAULT_GROUP_COMMIT_BUDGET, DEFAULT_GROUP_COMMIT_MAX,
+    DEFAULT_MAX_OPEN,
+};
 pub use template::{build_template, provision_from_template};
 pub use tx::{
     reentrancy_scope, StmtCacheRoleStats, StmtCacheStats, TenantTxHandle, TxMode, TxStats,

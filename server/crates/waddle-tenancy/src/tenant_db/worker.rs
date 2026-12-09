@@ -20,13 +20,23 @@ use crate::tenant_db::observe::{
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
 use crate::tenant_db::stmt_cache::{self, Checkout, StmtCache, StmtClass, MAX_CACHED};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
+use crate::tenant_db::tx_control::{
+    ends_transaction, rolls_back_to_savepoint, script_ends_transaction,
+};
 use crate::tenant_db::value::{Row, Value};
 use crate::tenant_schema::{migration_chain, TenantMigration};
+
+mod group_commit;
+
+pub(crate) use group_commit::WriteCmd;
 
 pub(crate) type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 pub(crate) enum Msg {
     Job(Job),
+    /// A write-transaction closure, which the writer may run in one
+    /// transaction with the write commands queued right behind it.
+    Write(WriteCmd),
     Begin(BeginReq),
     Shutdown(oneshot::Sender<Result<(), TenantDbError>>),
 }
@@ -59,6 +69,7 @@ pub(crate) struct Worker {
     cookie_stmt: RefCell<Option<turso::Statement>>,
     /// The schema changed inside a transaction that has not ended yet.
     schema_dirty: Cell<bool>,
+    group: group_commit::GroupCommit,
 }
 
 /// A statement checked out of the cache, or prepared for one execution.
@@ -85,13 +96,34 @@ pub struct Tx<'a> {
     statements: &'a Cell<u64>,
 }
 
-impl Tx<'_> {
+impl<'a> Tx<'a> {
+    fn new(worker: &'a Worker, statements: &'a Cell<u64>) -> Self {
+        Self { worker, statements }
+    }
+
+    /// The transaction belongs to the writer, not to the closure, and with
+    /// group commit other callers' work is in it: `COMMIT`, `END` and
+    /// `ROLLBACK` (but not `ROLLBACK TO`) are refused before they run.
+    fn refuse_ending(sql: &str, script: bool) -> Result<(), TenantDbError> {
+        let ends = if script {
+            script_ends_transaction(sql)
+        } else {
+            ends_transaction(sql)
+        };
+        if ends {
+            Err(TenantDbError::TransactionEnded)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Execute a statement that returns no rows; returns the rows changed.
     pub fn execute(
         &mut self,
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<u64, TenantDbError> {
+        Self::refuse_ending(sql, false)?;
         self.statements.set(self.statements.get() + 1);
         self.worker.raw_execute(sql, &params.into())
     }
@@ -102,12 +134,14 @@ impl Tx<'_> {
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<Vec<Row>, TenantDbError> {
+        Self::refuse_ending(sql, false)?;
         self.statements.set(self.statements.get() + 1);
         self.worker.raw_query(sql, &params.into())
     }
 
     /// Run several `;`-separated statements without parameters.
     pub fn execute_batch(&mut self, sql: &str) -> Result<(), TenantDbError> {
+        Self::refuse_ending(sql, true)?;
         self.statements.set(self.statements.get() + 1);
         self.worker.raw_batch(sql)
     }
@@ -115,22 +149,6 @@ impl Tx<'_> {
 
 fn to_turso_params(params: &[Value]) -> Vec<turso::Value> {
     params.iter().map(Value::to_turso).collect()
-}
-
-/// `ROLLBACK TO [SAVEPOINT] name`, which keeps the transaction open.
-fn rolls_back_to_savepoint(sql: &str) -> bool {
-    stmt_cache::head_is(sql, "ROLLBACK")
-        && sql
-            .split_whitespace()
-            .nth(1)
-            .is_some_and(|w| w.eq_ignore_ascii_case("TO"))
-}
-
-fn ends_transaction(sql: &str) -> bool {
-    ["COMMIT", "END", "ROLLBACK"]
-        .iter()
-        .any(|kw| stmt_cache::head_is(sql, kw))
-        && !rolls_back_to_savepoint(sql)
 }
 
 /// `ATTACH`/`DETACH` change what names resolve to without touching the main
@@ -248,6 +266,7 @@ impl Worker {
             schema_cookie: Cell::new(None),
             cookie_stmt: RefCell::new(None),
             schema_dirty: Cell::new(false),
+            group: group_commit::GroupCommit::from_options(opts),
         })
     }
 
@@ -878,12 +897,7 @@ impl Worker {
             return Err(e.into());
         }
         let statements = Cell::new(0);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            f(&mut Tx {
-                worker: &*self,
-                statements: &statements,
-            })
-        }));
+        let outcome = catch_unwind(AssertUnwindSafe(|| f(&mut Tx::new(&*self, &statements))));
         let (result, end) = match outcome {
             Ok(Ok(value)) => {
                 if matches!(self.conn.is_autocommit(), Ok(true)) {
@@ -1015,12 +1029,15 @@ impl Worker {
 /// Thread body: serve requests until the channel closes or a shutdown arrives,
 /// then checkpoint.
 pub(crate) fn serve(mut worker: Worker, mut rx: UnboundedReceiver<Msg>, _slot: Option<LimitSlot>) {
-    while let Some(msg) = rx.blocking_recv() {
+    // The message that ended a write batch; served before reading further.
+    let mut carried: Option<Msg> = None;
+    while let Some(msg) = carried.take().or_else(|| rx.blocking_recv()) {
         match msg {
             Msg::Job(job) => {
                 job(&mut worker);
                 worker.flush_cache_stats();
             }
+            Msg::Write(first) => carried = worker.serve_write_batch(first, &mut rx),
             Msg::Begin(req) => worker.serve_begin(req),
             Msg::Shutdown(reply) => {
                 let result = if worker.read_only {

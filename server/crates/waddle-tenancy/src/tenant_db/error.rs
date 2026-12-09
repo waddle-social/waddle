@@ -107,3 +107,39 @@ impl TenantDbError {
         }
     }
 }
+
+/// A copy for each member of a failed group commit. [`std::io::Error`] is not
+/// `Clone`, so an `Io` error is rebuilt from its kind and text.
+impl Clone for TenantDbError {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Busy(m) => Self::Busy(m.clone()),
+            Self::Conflict(m) => Self::Conflict(m.clone()),
+            Self::Constraint(m) => Self::Constraint(m.clone()),
+            Self::Sql(m) => Self::Sql(m.clone()),
+            Self::Io { context, source } => Self::Io {
+                context: context.clone(),
+                source: std::io::Error::new(source.kind(), source.to_string()),
+            },
+            Self::Closed => Self::Closed,
+            Self::TooManyOpen { max } => Self::TooManyOpen { max: *max },
+            Self::Panicked(m) => Self::Panicked(m.clone()),
+            Self::Poisoned(m) => Self::Poisoned(m.clone()),
+            Self::SchemaVersion {
+                path,
+                expected,
+                found,
+            } => Self::SchemaVersion {
+                path: path.clone(),
+                expected: *expected,
+                found: *found,
+            },
+            Self::TransactionEnded => Self::TransactionEnded,
+            Self::TransactionTimedOut => Self::TransactionTimedOut,
+            Self::TransactionCancelled => Self::TransactionCancelled,
+            Self::ReentrantTransaction => Self::ReentrantTransaction,
+            Self::CommitOutcomeUnknown => Self::CommitOutcomeUnknown,
+            Self::RowAccess(m) => Self::RowAccess(m.clone()),
+        }
+    }
+}
