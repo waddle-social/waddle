@@ -78,16 +78,15 @@ impl NotificationOutboxStore {
         &self,
         candidate: &NotificationCandidate,
     ) -> Result<NotificationCandidateInsertOutcome, NotificationOutboxError> {
-        let mut tx = self.db.begin().await?;
-        let outcome =
-            Self::insert_candidate_in_transaction(&mut tx, candidate, crate::time::now_ms())
-                .await?;
-        tx.commit().await?;
-        Ok(outcome)
+        let candidate = candidate.clone();
+        self.db
+            .write(move |tx| Self::insert_candidate_in_write(tx, &candidate, crate::time::now_ms()))
+            .await
+            .map_err(Into::into)
     }
 
-    /// Use the caller's transaction so candidate and ingress receipts commit together.
-    /// Preserve the original receipt timestamp so recovery retains outbox ordering.
+    /// Insert inside an interactive fixture transaction.
+    #[cfg(test)]
     pub(crate) async fn insert_candidate_in_transaction(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
@@ -107,9 +106,9 @@ impl NotificationOutboxStore {
         Ok(record_created(candidate))
     }
 
-    /// [`Self::insert_candidate_in_transaction`] inside a synchronous write
-    /// closure: the same statements in the same order, with the same outcome
-    /// and telemetry.
+    /// Use the caller's write closure so candidate and ingress receipts commit
+    /// together. Preserve the original receipt timestamp so recovery retains
+    /// outbox ordering.
     pub(crate) fn insert_candidate_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         candidate: &NotificationCandidate,
@@ -166,6 +165,7 @@ impl NotificationOutboxStore {
 
     /// Read the stable host identity after inserting a canonical candidate.
     /// Cross-archive aliases resolve to the same stored identity.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn candidate_delivery_id_in_transaction(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,

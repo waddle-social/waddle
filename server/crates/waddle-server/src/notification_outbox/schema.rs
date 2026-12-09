@@ -987,7 +987,7 @@ mod tests {
     use waddle_xmpp_core::xep0359::StanzaId;
 
     use super::*;
-    use crate::notification_outbox::candidate_persistence::record_candidate_suppressed_reason_tx;
+    use crate::notification_outbox::candidate_persistence::record_candidate_suppressed_reason_in_write;
     use crate::notification_outbox::test_support::{bare, store};
 
     /// Regression: a SQLite `CREATE TABLE` body that contains the
@@ -1071,11 +1071,14 @@ mod tests {
                     .expect("insert candidate"),
                 NotificationCandidateInsertOutcome::Inserted,
             );
-            let mut tx = store.db.begin().await.expect("begin tx");
-            record_candidate_suppressed_reason_tx(&mut tx, &candidate, *reason)
+            let (candidate, reason) = (candidate.clone(), *reason);
+            store
+                .db
+                .write(move |tx| {
+                    record_candidate_suppressed_reason_in_write(tx, &candidate, reason)
+                })
                 .await
                 .expect("record reason");
-            tx.commit().await.expect("commit");
         }
 
         // A nonsense value MUST be rejected by the CHECK.

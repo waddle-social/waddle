@@ -225,7 +225,7 @@ const {
 
 /** Server and space of the open room, for the conversation header's breadcrumb and remote-room notice. */
 const activeRoomLocation = computed(() =>
-  roomLocation(activeRoomChannel.value, waddles.sortedSpaces.value, remoteCommunities.sidebarSpaces.value),
+  roomLocation(activeRoomChannel.value, waddles.sortedSpaces.value, remoteCommunities.sidebarSpaces.value, waddles.remoteRoomSuggestions.value),
 );
 
 /**

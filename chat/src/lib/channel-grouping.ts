@@ -22,6 +22,15 @@ export interface RemoteSpaceGrouping {
   bannerUrl?: string;
 }
 
+/**
+ * A home Space's item naming a room on another server. The Space's say-so
+ * joins nothing; a room the user joined themselves is listed in that Space.
+ */
+export interface SpaceRoomLink {
+  spaceId: string;
+  roomJid: string;
+}
+
 /** One top-level row of the sidebar's combined list. */
 export type SidebarEntry = {
   /** Stable id, shared with the Rooms page's collapse state for spaces. */
@@ -148,15 +157,18 @@ export function groupChannelsBySpace(
 /**
  * The sidebar's combined list: local spaces, Spaces on other servers that list
  * a joined room, and rooms no Space lists, as siblings sorted by name. Rooms
- * inside a space keep their position order.
+ * inside a space keep their position order. A joined room on another server
+ * that a local space links sits in that space.
  */
 export function buildSidebarEntries(
   spaces: SpaceSummary[],
   channels: ChannelSummary[],
   remoteSpaces: readonly RemoteSpaceGrouping[] = [],
+  links: readonly SpaceRoomLink[] = [],
 ): SidebarEntry[] {
   const entries: SidebarEntry[] = [];
   const localSpaces = new Set(spaces.map((space) => space.id));
+  const linkedSpaceOf = linkedSpaces(spaces, links);
   const remoteSpaceOf = new Map<string, RemoteSpaceGrouping>();
   for (const space of remoteSpaces) {
     for (const jid of space.roomJids) if (!remoteSpaceOf.has(roomKey(jid))) remoteSpaceOf.set(roomKey(jid), space);
@@ -166,8 +178,10 @@ export function buildSidebarEntries(
   const add = (id: string, channel: ChannelSummary) => inSpace.set(id, [...(inSpace.get(id) ?? []), channel]);
   for (const channel of channels) {
     if (channel.isGroupDm) continue;
+    const linked = channel.remoteHost ? linkedSpaceOf.get(roomKey(channel.jid)) : undefined;
     const remote = channel.remoteHost ? remoteSpaceOf.get(roomKey(channel.jid)) : undefined;
-    if (remote) add(`remote-space:${remote.key}`, channel);
+    if (linked) add(`space:${linked}`, channel);
+    else if (remote) add(`remote-space:${remote.key}`, channel);
     else if (!channel.remoteHost && channel.spaceId && localSpaces.has(channel.spaceId)) add(`space:${channel.spaceId}`, channel);
     else {
       entries.push({
@@ -201,6 +215,15 @@ export function buildSidebarEntries(
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || (a.origin ?? "").localeCompare(b.origin ?? ""));
 }
 
+function linkedSpaces(spaces: readonly SpaceSummary[], links: readonly SpaceRoomLink[]): Map<string, string> {
+  const local = new Set(spaces.map((space) => space.id));
+  const bySpace = new Map<string, string>();
+  for (const link of links) {
+    if (local.has(link.spaceId) && !bySpace.has(roomKey(link.roomJid))) bySpace.set(roomKey(link.roomJid), link.spaceId);
+  }
+  return bySpace;
+}
+
 /**
  * Where a room lives, for the conversation header: the space that lists it,
  * and the server hosting it when that is not the account's own.
@@ -214,10 +237,13 @@ export function roomLocation(
   channel: ChannelSummary | null,
   spaces: readonly SpaceSummary[],
   remoteSpaces: readonly RemoteSpaceGrouping[],
+  links: readonly SpaceRoomLink[] = [],
 ): RoomLocation | null {
   if (!channel || channel.isGroupDm) return null;
   if (channel.remoteHost) {
     const key = roomKey(channel.jid);
+    const linked = linkedSpaces(spaces, links).get(key);
+    if (linked) return { space: spaces.find((space) => space.id === linked)?.name ?? null, remoteServer: serverDomainForHost(channel.remoteHost) };
     const space = remoteSpaces.find((candidate) => candidate.roomJids.some((jid) => roomKey(jid) === key));
     return { space: space ? (space.name ?? space.node) : null, remoteServer: serverDomainForHost(channel.remoteHost) };
   }

@@ -18,7 +18,7 @@ defineProps<{
 const rootClass = css({ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0, overflow: "hidden", bg: "bg", color: "fg" });
 const sidebarClass = css({
   display: "none",
-  md: { display: "flex", flex: "none", width: "sidebar", minHeight: 0, borderRight: "1px solid {colors.border.soft}" },
+  md: { display: "flex", flex: "none", width: "calc({sizes.sidebar} + {sizes.sidebar.rail})", minHeight: 0, borderRight: "1px solid {colors.border.soft}" },
 });
 // Page grids size themselves to this column (`@container community-main`).
 const mainClass = css({

@@ -14,7 +14,7 @@ packages:
   # SFU version in infrastructure/waddle.cloud/charts/livekit-sfu.
   LiveKit:
     url: https://github.com/livekit/client-sdk-swift
-    exactVersion: 2.19.0
+    exactVersion: 2.21.0
   # Self-update for the Developer ID build only; see Waddle-macOS-Direct.
   # Pinned exactly: it installs code, and developer-id-dmg.sh runs its
   # sign_update tool.

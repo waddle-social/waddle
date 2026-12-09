@@ -305,61 +305,17 @@ pub(crate) async fn collect_observer_history(
         .unwrap_or(MaintenanceOutcome::TimedOut)
 }
 
-/// Run `command` as one write transaction on the writer thread, with
-/// `acquisition` bounding only the wait for the writer, as the lock bound of
-/// a `begin_immediate` did: when it passes before the writer starts the
-/// command, the command never runs and the answer is
-/// [`ObservationError::Timeout`]. A command the writer has started runs to
-/// completion even if this future is dropped.
-async fn write_within<T, F>(
-    database: &Database,
-    acquisition: Duration,
-    command: F,
-) -> Result<T, ObservationError>
-where
-    T: Send + 'static,
-    F: FnOnce(&mut crate::db::WriteTransaction<'_, '_>) -> Result<T, ObservationError>
-        + Send
-        + 'static,
-{
-    const QUEUED: u8 = 0;
-    const ENTERED: u8 = 1;
-    const WITHDRAWN: u8 = 2;
-    let state = Arc::new(std::sync::atomic::AtomicU8::new(QUEUED));
-    let started = Arc::clone(&state);
-    let write = database.write(move |tx| {
-        if started
-            .compare_exchange(QUEUED, ENTERED, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(ObservationError::Timeout);
-        }
-        command(tx)
-    });
-    tokio::pin!(write);
-    tokio::select! {
-        biased;
-        outcome = &mut write => outcome,
-        () = tokio::time::sleep(acquisition) => {
-            if state
-                .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Err(ObservationError::Timeout);
-            }
-            write.await
-        }
-    }
-}
-
 pub(in crate::ingress::maintenance) async fn observer_retention_batch(
     database: &Database,
     budget: RetentionGcBudget,
     now_ms: i64,
 ) -> Result<ObserverRetentionBatch, ObservationError> {
-    let batch = write_within(database, budget.lock_timeout, move |tx| {
-        RoomObservationRepository::collect_expired(tx, now_ms, OBSERVER_GC_BATCH_LIMIT)
-    })
+    let batch = crate::ingress_uow::write_within(
+        database,
+        budget.lock_timeout,
+        || ObservationError::Timeout,
+        move |tx| RoomObservationRepository::collect_expired(tx, now_ms, OBSERVER_GC_BATCH_LIMIT),
+    )
     .await?;
     for (table, rows) in [
         (ObserverHistoryTable::Publication, batch.publications),

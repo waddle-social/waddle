@@ -4,7 +4,7 @@ import type { ChannelSummary, SpaceSummary } from "../src/lib/chat-types";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
 
 /** The parts of the controller AppSidebar reads, for an account that owns one space but not another. */
-function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}) {
+function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}, options: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean } = {}) {
   const spaces: SpaceSummary[] = [
     { id: "mine", name: "Mine", role: "owner" },
     { id: "theirs", name: "Theirs", role: "member" },
@@ -14,13 +14,14 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
     { id: "general", name: "general", jid: "general@muc.home.test", spaceId: "mine", position: 0 },
     { id: "lobby", name: "lobby", jid: "lobby@muc.home.test", spaceId: "theirs", position: 0 },
     { id: "jdev", name: "jdev", jid: "jdev@conference.example.org", remoteHost: "conference.example.org" },
+    ...(options.linked ? [{ id: "lab", name: "federation-lab", jid: "lab@rooms.kelp.dev", remoteHost: "rooms.kelp.dev" }] : []),
   ];
   const noop = () => {};
   return {
     ui: {
       activePage: ref("chat"),
       activeCommunitySurface: ref(null),
-      sidebarMode: ref("channels"),
+      sidebarMode: ref(options.dms ? "dms" : "channels"),
       collapsedSpaceGroupIds: ref(new Set(collapsed)),
       showMobileNav: ref(false),
       showNewDm: ref(false),
@@ -30,7 +31,8 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       sortedSpaces: ref(spaces),
       sortedChannels: ref(channels),
       activeChannelId: ref("general"),
-      homeHostsRooms: ref(true),
+      homeHostsRooms: ref(!options.noHomeRooms),
+      remoteRoomSuggestions: ref(options.linked ? [{ spaceId: "mine", roomJid: "lab@rooms.kelp.dev" }] : []),
       canManageChannelsIn: (id: string) => spaces.find((space) => space.id === id)?.role === "owner",
     },
     messaging: { mentionedChannelCounts: ref({ "lobby@muc.home.test": 2 }) },
@@ -41,7 +43,10 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
     dmConversations: { conversations: ref([]), activePeerJid: ref(null) },
     notifications: {},
     version: {},
-    remoteCommunities: { sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {}, loadServerSpaces: async () => {} },
+    remoteCommunities: {
+      rooms: ref(options.down ? [{ roomJid: "jdev@conference.example.org", joined: false, status: { state: "failed", failure: { kind: "outage", retry: "automatic" }, retryAt: null } }] : []),
+      retryRoom: noop,
+      sidebarSpaces: ref([]), serverNames: ref(serverNames), loadServerName: async () => {}, loadServerSpaces: async () => {} },
     selfDomain: ref("home.test"),
     canAdmin: ref(false),
     ...Object.fromEntries(
@@ -50,27 +55,78 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
   };
 }
 
-const render = (collapsed?: string[], serverNames?: Record<string, string | null>) =>
+const render = (collapsed?: string[], serverNames?: Record<string, string | null>, options?: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean }) =>
   renderVueComponent(
     "../src/components/community/AppSidebar.vue",
-    { controller: controller(collapsed, serverNames) },
+    { controller: controller(collapsed, serverNames, options) },
     import.meta.url,
   );
 
 describe("AppSidebar spaces and rooms", () => {
-  test("names the home server and lists spaces and rooms in one list", async () => {
+  test("the open room's server is open on the rail, with only its spaces and rooms listed", async () => {
     const html = await render();
-    expect(html).toContain('aria-label="home.test, go to Home"');
+    expect(html).toContain('aria-label="Servers"');
+    expect(html).toMatch(/aria-current="true" aria-label="home\.test, your server[",]/);
+    expect(html).toContain("<h2>home.test</h2><small>your server</small>");
     expect(html).toContain("Spaces and rooms");
     // Rooms are links, the current one marked.
     expect(html).toMatch(/<a href="\/r\/general"[^>]*aria-current="page"/);
-    // A room no Space is known to list is shown plainly: no invented category.
-    expect(html).not.toContain("Channels");
-    expect(html).toMatch(/example\.org<\/strong>[\s\S]*?>jdev</);
+    // Another server's room waits behind its own tile.
+    expect(html).not.toContain(">jdev<");
+    // Home's views and direct messages wait behind the Home tile; Inbox stays.
+    expect(html).not.toContain("Direct messages");
+    expect(html).not.toContain(">Calendar<");
+    expect(html).toContain(">Inbox<");
+    // Tile switches are said in a polite status region.
+    expect(html).toContain('role="status"');
+  });
+
+  test("lists the own server first, then the others, each with what its rooms hold", async () => {
+    const html = await render();
+    expect(html.indexOf('aria-label="home.test, your server')).toBeLessThan(html.indexOf('aria-label="example.org, another server"'));
+    expect(html).toContain('aria-label="home.test, your server, 2 mentions"');
+  });
+
+  test("a server whose rooms failed with an outage is marked and explained", async () => {
+    const html = await render([], {}, { down: true });
+    expect(html).toContain('aria-label="example.org, another server, can&#39;t be reached"');
+    const open = controller([], {}, { down: true });
+    open.waddles.activeChannelId.value = "jdev";
+    const list = await renderVueComponent("../src/components/community/AppSidebar.vue", { controller: open }, import.meta.url);
+    expect(list).toContain("example.org can&#39;t be reached right now");
+    expect(list).toContain("Try again");
+  });
+
+  test("a server that cannot host rooms and lists none has no tile", async () => {
+    const html = await render([], {}, { noHomeRooms: true });
+    expect(html).toContain('aria-label="home.test, your server');
+    const empty = controller([], {}, { noHomeRooms: true });
+    empty.waddles.sortedSpaces.value = [];
+    empty.waddles.sortedChannels.value = empty.waddles.sortedChannels.value.filter((channel) => channel.remoteHost);
+    const bare = await renderVueComponent("../src/components/community/AppSidebar.vue", { controller: empty }, import.meta.url);
+    expect(bare).not.toContain('aria-label="home.test, your server');
+    expect(bare).toContain('aria-label="example.org, another server"');
+  });
+
+  test("a direct message opens Home: views and conversations, no spaces", async () => {
+    const html = await render([], {}, { dms: true });
+    expect(html).toMatch(/aria-current="true" aria-label="Home"/);
+    expect(html).toContain("<h2>Home</h2><small>every server</small>");
+    expect(html).toContain("Direct messages");
+    expect(html).toContain(">Inbox<");
+    expect(html).not.toContain("Spaces and rooms");
+  });
+
+  test("a room another server hosts that a space here links shows its host", async () => {
+    const html = await render([], {}, { linked: true });
+    expect(html).toMatch(/>federation-lab<!--[^>]*--><span[^>]*>, hosted on kelp\.dev<\/span>/);
+    expect(html).toContain('title="Hosted on kelp.dev"');
+    // It sits in the space, not behind a kelp.dev tile.
+    expect(html).not.toContain('aria-label="kelp.dev');
   });
 
   test("channel rows carry no # glyph, globe or repeated domain", async () => {
-    const html = await render();
+    const html = await render([], {}, { dms: false });
     expect(html).not.toContain("lucide-hash");
     expect(html).not.toContain("lucide-globe");
     expect(html).not.toContain("Hosted on");
@@ -89,19 +145,12 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).not.toMatch(/<span[^>]*aria-label=/);
   });
 
-  test("groups spaces under the server they are on, then lists channels", async () => {
-    const html = await render();
-    expect(html).toMatch(/<strong>home\.test<\/strong><small>your server<\/small>/);
-    expect(html).toMatch(/<strong>example\.org<\/strong><small>remote<\/small>/);
-    expect(html.indexOf("<strong>home.test</strong>")).toBeLessThan(html.indexOf("<strong>example.org</strong>"));
-    expect(html.indexOf("<strong>home.test</strong>")).toBeLessThan(html.indexOf(">Mine"));
-  });
-
   test("a server that advertises a name leads with it and keeps the domain beneath", async () => {
     const html = await render([], { "home.test": "Home Chat", "example.org": null });
-    expect(html).toMatch(/<strong>Home Chat<\/strong><small>home\.test<\/small>/);
-    // One without a name shows the domain alone, as before.
-    expect(html).toMatch(/<strong>example\.org<\/strong><small>remote<\/small>/);
+    expect(html).toContain("<h2>Home Chat</h2><small>home.test · your server</small>");
+    expect(html).toContain('aria-label="Home Chat, your server, 2 mentions"');
+    // One without a name shows the domain alone.
+    expect(html).toContain('aria-label="example.org, another server"');
   });
 
   test("a collapsed space holding the open room says so", async () => {

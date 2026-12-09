@@ -6,15 +6,17 @@ use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
 use crate::notification_outbox::candidate_persistence::{
-    enqueue_outbox_job_tx, lock_candidate_ancestry_tx, mark_candidate_outboxed_tx,
-    settle_candidate_ancestry_tx,
+    enqueue_outbox_job_in_write, lock_candidate_ancestry_in_write,
+    mark_candidate_outboxed_in_write, settle_candidate_ancestry_in_write,
 };
-use crate::notification_outbox::publisher_persistence::settle_outbox_ancestry_tx;
+use crate::notification_outbox::publisher_persistence::{
+    lock_outbox_ancestry_in_write, settle_outbox_ancestry_in_write,
+};
 use crate::notification_outbox::test_support::{candidate, target_named};
-use crate::notification_outbox::{lock_outbox_ancestry_tx, DrainScope, RichSummary};
 use crate::notification_outbox::{
     retire_registration_outbox_tx, NotificationOutboxPruneOutcome, PushServiceNodeName,
 };
+use crate::notification_outbox::{DrainScope, RichSummary};
 use minidom::Element;
 use waddle_xmpp::ingress::{
     IngressEffectIntent, MessageKey, NotificationActivityMutation, NotificationCandidateOutcome,
@@ -71,32 +73,29 @@ async fn fanout(
     candidate: &NotificationCandidate,
     targets: &[NotificationOutboxTarget],
 ) {
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        store.db.begin_immediate().await.expect("drain tx"),
-    );
-    lock_candidate_ancestry_tx(&mut tx, candidate)
+    let candidate = candidate.clone();
+    let targets = targets.to_vec();
+    store
+        .db
+        .write(move |tx| {
+            lock_candidate_ancestry_in_write(tx, &candidate)?;
+            let now = crate::time::now_ms();
+            mark_candidate_outboxed_in_write(tx, &candidate, now)?;
+            for target in &targets {
+                enqueue_outbox_job_in_write(
+                    tx,
+                    &candidate,
+                    target,
+                    &build_waddle_context(&candidate, 0),
+                    &RichSummary::minimal(),
+                    now,
+                )?;
+            }
+            settle_candidate_ancestry_in_write(tx, &candidate)?;
+            Ok::<_, NotificationOutboxError>(())
+        })
         .await
-        .expect("parent lock");
-    let now = crate::time::now_ms();
-    mark_candidate_outboxed_tx(&mut tx, candidate, now)
-        .await
-        .expect("outboxed");
-    for target in targets {
-        enqueue_outbox_job_tx(
-            &mut tx,
-            candidate,
-            target,
-            &build_waddle_context(candidate, 0),
-            &RichSummary::minimal(),
-            now,
-        )
-        .await
-        .expect("job");
-    }
-    settle_candidate_ancestry_tx(&mut tx, candidate)
-        .await
-        .expect("handoff");
-    tx.commit().await.expect("commit drain");
+        .expect("drain");
 }
 
 async fn notification_ancestry_fanout_coalescing_and_late_parent(fixture: IngressFixture) {
@@ -134,20 +133,16 @@ async fn notification_ancestry_fanout_coalescing_and_late_parent(fixture: Ingres
         6,
         "a late canonical parent follows both existing jobs"
     );
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("provider terminal tx"),
-    );
-    lock_outbox_ancestry_tx(&mut tx, jobs[0].job_id.as_str())
-        .await
-        .expect("parent lock");
-    settle_outbox_ancestry_tx(&mut tx, jobs[0].job_id.as_str())
+    let terminal = jobs[0].job_id.clone();
+    fixture
+        .db
+        .write(move |tx| {
+            lock_outbox_ancestry_in_write(tx, terminal.as_str())?;
+            settle_outbox_ancestry_in_write(tx, terminal.as_str())?;
+            Ok::<_, NotificationOutboxError>(())
+        })
         .await
         .expect("provider terminal");
-    tx.commit().await.expect("commit terminal");
     assert_eq!(
         fixture
             .count("ingress_effect_descendants WHERE settled_at IS NULL")

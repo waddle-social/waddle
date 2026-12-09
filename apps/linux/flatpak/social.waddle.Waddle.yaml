@@ -105,16 +105,16 @@ modules:
       # would download this over the network, which the build sandbox
       # forbids; LK_CUSTOM_WEBRTC above points it at the unpacked copy.
       # The tag is webrtc-sys-build's WEBRTC_TAG for the locked
-      # webrtc-sys (0.3.55). Update both when `cargo update` moves it.
+      # webrtc-sys (0.4.0). Update both when `cargo update` moves it.
       - type: archive
-        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-a545de4/webrtc-linux-x64-release.zip
-        sha256: 2ece73b9a72a2cacd73d0c62ac3a414e202f37885c3c8f49dddb43c1443ac0bd
+        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-a6e4448/webrtc-linux-x64-release.zip
+        sha256: f132b5744dc5b3d0a4a5cf5e06b8331a0a71fc955e73901cacb9f0ca027031fa
         strip-components: 0
         dest: webrtc
         only-arches: [x86_64]
       - type: archive
-        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-a545de4/webrtc-linux-arm64-release.zip
-        sha256: e87dff71422c5cb1470f6cf00ecc4ad6964e746c5039831b7206b946b5d13c5f
+        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-a6e4448/webrtc-linux-arm64-release.zip
+        sha256: a64d2f14e125e51ceb7a855527401df0d3fce21772c67e2aef95afff0caebdf3
         strip-components: 0
         dest: webrtc
         only-arches: [aarch64]

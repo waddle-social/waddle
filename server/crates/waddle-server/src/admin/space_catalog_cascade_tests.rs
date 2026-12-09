@@ -285,3 +285,50 @@ async fn a_space_holding_a_declared_room_is_not_deleted() {
         .expect("link")
         .is_some());
 }
+
+/// A Space item naming a room on another service, whose localpart is a
+/// local channel's id, is no room of the Space: it does not take the local
+/// channel's parent grant, so the local channel the Space is parent of is
+/// still destroyed with it. The foreign address sorts before the local one,
+/// so it is walked first.
+#[tokio::test]
+async fn a_room_elsewhere_with_a_local_channels_name_does_not_spare_that_channel() {
+    let state = fresh_state().await;
+    let space = space(&state, "Mixed").await;
+    let jid = catalog_channel(&state).await;
+    link(&state, &jid, &space).await;
+    let foreign = waddle_xmpp::xep::build_channel_item(
+        &ChannelInfo {
+            id: "dormant".to_owned(),
+            name: "Dormant elsewhere".to_owned(),
+            channel_type: "text".to_owned(),
+        },
+        "aaa.example",
+    )
+    .expect("foreign bookmark");
+    assert!(foreign
+        .id
+        .as_deref()
+        .is_some_and(|id| id < jid.to_string().as_str()));
+    state
+        .pubsub_storage
+        .publish_item(&state.spaces_jid, &space.space_node, &foreign, None, false)
+        .await
+        .expect("foreign item");
+    run_delete(
+        &state,
+        &state.default_tenant_scope(),
+        &delete_args(&space),
+        "localhost",
+    )
+    .await
+    .unwrap_or_else(|_| panic!("deleting a Space that names a room elsewhere"));
+    assert!(get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::TenantKey::localhost(),
+        "dormant"
+    )
+    .await
+    .expect("catalog")
+    .is_none());
+}

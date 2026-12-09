@@ -386,3 +386,46 @@ fn ambiguous_unless_retryable(error: IngressUowError) -> IngressUowError {
         IngressUowError::AmbiguousCommit
     }
 }
+
+/// Run `command` as one write transaction on the writer thread, with
+/// `acquisition` bounding only the wait for the writer, as the lock bound of
+/// a `begin_immediate` did: when it passes before the writer starts the
+/// command, the command never runs and the answer is `timeout()`. A command
+/// the writer has started runs to completion even if this future is dropped.
+pub(crate) async fn write_within<T, E, F>(
+    database: &crate::db::Database,
+    acquisition: Duration,
+    timeout: fn() -> E,
+    command: F,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<DatabaseError> + Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, E> + Send + 'static,
+{
+    let state = Arc::new(AtomicU8::new(QUEUED));
+    let started = Arc::clone(&state);
+    let write = database.write(move |tx| {
+        if started
+            .compare_exchange(QUEUED, ENTERED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(timeout());
+        }
+        command(tx)
+    });
+    tokio::pin!(write);
+    tokio::select! {
+        biased;
+        outcome = &mut write => outcome,
+        () = tokio::time::sleep(acquisition) => {
+            if state
+                .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Err(timeout());
+            }
+            write.await
+        }
+    }
+}
