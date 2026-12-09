@@ -15,8 +15,11 @@ pub const DEFAULT_MAX_OPEN: usize = 1024;
 pub const DEFAULT_GROUP_COMMIT_MAX: usize = 16;
 
 /// Default execution budget of one group commit. Every command of a batch is
-/// acknowledged only after the whole batch commits, so the budget bounds the
-/// latency that batching adds to the first command.
+/// acknowledged only after the whole batch commits. The budget is checked only
+/// before a further command is admitted, never during one, so it does not
+/// bound the latency batching adds to the first command: the worst case is
+/// just under the budget plus the full runtime of the last admitted command
+/// plus the `COMMIT`.
 pub const DEFAULT_GROUP_COMMIT_BUDGET: Duration = Duration::from_millis(10);
 
 /// A shared counter bounding how many tenant databases may be open at once.

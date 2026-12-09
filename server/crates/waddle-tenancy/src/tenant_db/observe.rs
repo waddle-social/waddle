@@ -106,8 +106,11 @@ pub enum TxEnd {
 pub struct TxReport {
     pub site: TxSite,
     /// Queued to `BEGIN IMMEDIATE` acquired (to the failure for `BeginFailed`).
+    /// For a write closure command, queued to the start of its closure.
     pub wait: Duration,
-    /// `BEGIN` acquired to the end. Zero for `BeginFailed`.
+    /// `BEGIN` acquired to the end. Zero for `BeginFailed`. For a write
+    /// closure command, the start of its closure to the batch `COMMIT` (or to
+    /// its own rollback).
     pub hold: Duration,
     /// Statements sent by the caller, excluding commit and rollback.
     pub statements: u64,
@@ -186,7 +189,11 @@ pub struct StmtCacheReport {
 pub trait TxObserver: Send + Sync {
     fn tx_finished(&self, report: &TxReport);
     fn job_finished(&self, report: &JobReport);
-    /// A write batch ended (after its members' own reports).
+    /// A write batch ended. Called before the batch's held members are
+    /// acknowledged (but after the reports of members that failed on their
+    /// own and were answered earlier), so a caller that sees its
+    /// acknowledgement sees the commit counted. A held member's own report
+    /// follows this one, as it is acknowledged.
     fn batch_finished(&self, _report: &BatchReport) {}
     /// Statement cache activity, batched per finished operation.
     fn stmt_cache_flushed(&self, _report: &StmtCacheReport) {}

@@ -8,14 +8,20 @@
 //!
 //! | metric (Prometheus name)            | attributes        | meaning |
 //! |-------------------------------------|-------------------|---------|
-//! | `waddle_db_writer_hold_seconds`     | `site`, `outcome` | `BEGIN` acquired to end |
-//! | `waddle_db_writer_wait_seconds`     | `site`            | queued to `BEGIN` acquired |
+//! | `waddle_db_writer_hold_seconds`     | `site`, `outcome` | closure start (or `BEGIN` acquired) to end |
+//! | `waddle_db_writer_wait_seconds`     | `site`            | queued to closure start (or `BEGIN` acquired) |
 //! | `waddle_db_tx_statements`           | `site`            | statements the caller ran |
 //! | `waddle_db_tx_max_gap_seconds`      | `site`            | longest idle gap between commands |
 //! | `waddle_db_job_wait_seconds`        | `site`            | autocommit job: queued to started |
 //! | `waddle_db_job_run_seconds`         | `site`            | autocommit job: started to finished |
 //! | `waddle_db_writer_batch_size`       | —                 | write commands that shared one transaction |
 //! | `waddle_db_writer_commits_total`    | `outcome`         | batch `COMMIT`s (`commit` or `failed`) |
+//!
+//! An interactive transaction is measured from its `BEGIN IMMEDIATE`
+//! acquired. For a write closure command, `wait` is queued until the closure
+//! starts (the batch's `BEGIN IMMEDIATE`, for its first member, is taken just
+//! before and is part of the wait) and `hold` is the closure's start until
+//! the batch `COMMIT` returns, or until the member's own rollback.
 //!
 //! The writer runs the write commands already queued in one transaction with
 //! one `COMMIT` (group commit). The per-transaction series stay per command:
