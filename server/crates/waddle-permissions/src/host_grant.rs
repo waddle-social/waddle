@@ -50,7 +50,7 @@ impl SpaceReplyAuthority {
     }
 }
 pub use attachment::HostGrantAttachmentGate;
-pub use gate::{HostGrantGate, HostGrantUnavailable, ManagedRoomGrants, RoomGate};
+pub use gate::{HostGrantGate, HostGrantUnavailable, RoomGate};
 pub use issuance::{
     IssuancePolicy, IssuanceRefusal, ServedAccountDomains, SubjectHome,
 };

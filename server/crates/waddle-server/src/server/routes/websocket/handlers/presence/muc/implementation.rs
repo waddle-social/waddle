@@ -1133,7 +1133,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             use crate::permissions::host_grant::RoomGate;
             match state.deps.app_state.host_grants.room(room_jid).await {
                 RoomGate::Unmanaged => {}
-                RoomGate::Managed(_) | RoomGate::Unavailable => {
+                RoomGate::Unavailable => {
                     return deny_join_admission(
                         room_jid,
                         sender_jid,
@@ -1152,13 +1152,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 }
             }
         }
-        // Whether an enrolled host-grant scope manages the room: its actor
-        // is then created members-only whatever its channel row says.
-        let mut host_grant_managed = false;
-        // The revocation-fence ticket of the decision that admits the joiner
-        // to a managed room. The room actor asks it in the turn that seats
-        // the occupant.
-        let mut host_grant_ticket = None;
         let managed_affiliation = if let Some(channel) = managed_channel.as_ref() {
             let Some(session) = authenticated_session else {
                 return deny_join_admission(
@@ -1208,16 +1201,9 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 // Join admission repairs a stale Space→channel projection.
                 true,
             )
-            .await
-            .map(|(resolved, ticket)| {
-                host_grant_ticket = ticket;
-                resolved
-            });
+            .await;
             let admission_members_only = match &resolved {
-                Ok(resolved) => {
-                    host_grant_managed = resolved.host_grant_managed;
-                    resolved.members_only
-                }
+                Ok(resolved) => resolved.members_only,
                 Err(()) => admission_members_only,
             };
             let resolved_affiliation = resolved.map(|resolved| resolved.affiliation);
@@ -1228,8 +1214,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             // is still an owner of its tenant's rooms.
             let resolved_affiliation = match resolved_affiliation {
                 Ok(affiliation)
-                    if !host_grant_managed
-                        && state
+                    if state
                             .deps
                             .app_state
                             .declared_room(room_jid)
@@ -1361,7 +1346,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         // contributes nothing, and the actor would count it, so the join is
         // refused. A room without a channel row is never created for a
         // remote principal: creating a room makes its creator the owner.
-        if remote && !host_grant_managed {
+        if remote {
             let stored = existing_room_snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.room.affiliation(&sender_jid.to_bare()));
@@ -1497,10 +1482,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         members_only: false,
                         ..Default::default()
                     });
-                // The room binding of an enrolled scope is members-only
-                // (`host_grant_rooms.access_model`).
-                config.members_only |= host_grant_managed;
-
                 let (waddle_id, channel_id) = managed_channel
                     .as_ref()
                     .map(|channel| {
@@ -1645,33 +1626,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             local_domain: domain.as_str().into(),
             admission_revision,
         };
-        // A managed room's joiner was admitted by a decision the revocation
-        // fence can overtake while the join waits for the actor: the actor
-        // asks the decision's ticket before it seats the occupant, and a
-        // decision that is no longer current is made again like a stale
-        // admission revision.
-        let joined = match host_grant_ticket.clone() {
-            Some(ticket) => room_actor
-                .ask(
-                    waddle_xmpp::muc::room_actor::JoinWithAffiliationIfAdmitted {
-                        join,
-                        admission: waddle_xmpp::muc::room_actor::AdmissionCheck::new(move || {
-                            ticket.is_current()
-                        }),
-                    },
-                )
-                .await
-                .map_err(|error| error.map_msg(|admitted| admitted.join)),
-            None => room_actor.ask(join).await,
-        };
-        // A seat that was admitted and then recorded while a newer
-        // generation was installed is one the sweep has not seen: it sweeps
-        // the scope again.
-        if let (Ok(_), Some(ticket)) = (&joined, &host_grant_ticket) {
-            if !ticket.is_current() {
-                ticket.request_sweep();
-            }
-        }
+        let joined = room_actor.ask(join).await;
         let join_outcome = match joined {
             Ok(outcome) => outcome,
             Err(error) => {

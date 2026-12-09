@@ -121,19 +121,8 @@ impl IngressUnitOfWork {
         self.occupant_id_secret.get()
     }
 
-    /// Record that this replica verified its runtime role's privileges on
-    /// the host-grant store and its restore fence. Until then every
-    /// acceptance for a room an enrolled scope manages is refused. The first
-    /// attachment stays until the gate verifies a changed authority again;
-    /// the answer is whether this call set it.
-    pub fn attach_host_grants(
-        &self,
-        attachment: crate::permissions::host_grant::HostGrantAttachment,
-    ) -> bool {
-        self.host_grant_gate.attach(attachment)
-    }
-
-    /// The gate that holds this replica's host-grant attachment.
+    /// The gate that holds the stream evidence of the remote occupants this
+    /// replica seats.
     pub fn host_grant_gate(&self) -> Arc<crate::permissions::host_grant::HostGrantAttachmentGate> {
         Arc::clone(&self.host_grant_gate)
     }
@@ -386,12 +375,8 @@ pub struct IngressUnitOfWork {
     db: Arc<Database>,
     standalone_receipt_writer: StandaloneReceiptWriter,
     lineage: LineageConfig,
-    /// Set once a transaction has seen the host-grant relations on an
-    /// unattested PostgreSQL handle, so later transactions do not look for
-    /// them again. Shared by every clone.
-    /// What this replica established about the host-grant store; empty
-    /// until [`Self::attach_host_grants`]. A room an enrolled scope manages
-    /// is admitted only while it holds an attachment. Shared by every clone.
+    /// The stream evidence of the remote occupants this replica seats.
+    /// Shared by every clone.
     host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
     /// The deployment secret room-authored stanzas derive their XEP-0421
     /// occupant-id from. Bound once at boot; invitation reconstruction

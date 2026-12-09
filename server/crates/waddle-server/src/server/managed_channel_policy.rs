@@ -69,18 +69,5 @@ pub(crate) async fn host_grant_channel_permission(
     match host_grants.room(room).await {
         RoomGate::Unmanaged => Ok(None),
         RoomGate::Unavailable => Err("the host-grant authority is unavailable".to_string()),
-        RoomGate::Managed(room) => {
-            let Some(action) = host_grant_channel_action(permission) else {
-                return Ok(Some(false));
-            };
-            let Ok(subject) = subject.parse::<jid::BareJid>() else {
-                return Ok(Some(false));
-            };
-            Ok(Some(room.allows_as(
-                &subject,
-                &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-                action,
-            )))
-        }
     }
 }

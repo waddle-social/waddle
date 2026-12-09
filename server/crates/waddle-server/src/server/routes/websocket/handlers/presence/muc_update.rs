@@ -172,21 +172,10 @@ async fn host_grant_call_refusal(
         .deps
         .app_state
         .host_grants
-        .allows_as(
-            room_jid,
-            &sender_jid.to_bare(),
-            &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-            HostGrantAction::SendMessage,
-        )
+        .room(room_jid)
         .await
     {
-        RoomGate::Unmanaged | RoomGate::Managed(true) => None,
-        RoomGate::Managed(false) => Some(StanzaError::new(
-            ErrorType::Auth,
-            DefinedCondition::Forbidden,
-            "en",
-            "You may not take part in calls in this room.",
-        )),
+        RoomGate::Unmanaged => None,
         RoomGate::Unavailable => Some(StanzaError::new(
             ErrorType::Wait,
             DefinedCondition::InternalServerError,

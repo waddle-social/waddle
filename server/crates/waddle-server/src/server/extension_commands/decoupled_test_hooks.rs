@@ -43,7 +43,6 @@ use crate::notification_activity::NotificationActivityStore;
 use crate::notification_outbox::NotificationOutboxStore;
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
 use crate::pep_feed_bridge::PepFeedBridge;
-use crate::permissions::host_grant::RestoreEpoch;
 use crate::permissions::PermissionActor;
 use crate::profile::ProfileLockMap;
 use crate::pubsub::DatabasePubSubStorage;
@@ -107,7 +106,6 @@ fn build_fixture_server_config() -> ServerConfig {
         fcm: None,
         trusted_web_origins,
         gif_proxy_origin: None,
-        host_grant_restore_epoch: RestoreEpoch::INITIAL,
     }
 }
 

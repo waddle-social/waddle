@@ -186,23 +186,10 @@ pub(super) async fn handle_pin_query_iq(
             .deps
             .app_state
             .host_grants
-            .allows_as(
-                &room_jid,
-                &sender_bare,
-                &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-                HostGrantAction::Read,
-            )
+            .room(&room_jid)
             .await
         {
-            RoomGate::Unmanaged | RoomGate::Managed(true) => {}
-            RoomGate::Managed(false) => {
-                return vec![build_iq_error_xml_typed(
-                    iq.id(),
-                    response_from,
-                    response_to,
-                    forbidden_iq_error("Pin list is visible only to current room occupants."),
-                )];
-            }
+            RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return vec![build_iq_error_xml_typed(
                     iq.id(),

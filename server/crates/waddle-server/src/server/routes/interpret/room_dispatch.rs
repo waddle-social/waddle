@@ -923,16 +923,10 @@ async fn host_grant_channel_mention(
         .deps
         .app_state
         .host_grants
-        .allows_as(
-            room,
-            &sender.to_bare(),
-            &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-            HostGrantAction::Moderate,
-        )
+        .room(room)
         .await
     {
         RoomGate::Unmanaged => None,
-        RoomGate::Managed(allowed) => Some(allowed),
         RoomGate::Unavailable => Some(false),
     }
 }

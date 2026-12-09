@@ -569,10 +569,6 @@ pub struct ServerConfig {
     /// tenant's GIF search (`WADDLE_GIF_PROXY_ORIGIN`). Other tenants name
     /// theirs in their manifest (`gifProxyOrigin`).
     pub gif_proxy_origin: Option<url::Origin>,
-    /// The declared host-grant restore epoch
-    /// ([`HOST_GRANT_RESTORE_EPOCH_ENV`]). A replica serves only a canonical
-    /// grant store established under this epoch.
-    pub host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch,
 }
 
 /// Dedicated ingress authority transaction limits.
@@ -788,36 +784,6 @@ fn parse_occupant_id_secret(raw: Option<&str>) -> Result<OccupantIdSecret, Strin
              (generate with: openssl rand -base64 48)"
         )
     })
-}
-
-/// The deployment's declared host-grant restore epoch: zero, or unset,
-/// until the first restore is declared, and raised for each later one. The
-/// owner phase and every replica must be configured with the same value. See
-/// `docs/operations/authz-host-grant-restore.md`.
-pub const HOST_GRANT_RESTORE_EPOCH_ENV: &str = "WADDLE_HOST_GRANT_RESTORE_EPOCH";
-
-/// The declared host-grant restore epoch from
-/// [`HOST_GRANT_RESTORE_EPOCH_ENV`]; [`RestoreEpoch::INITIAL`] when unset.
-///
-/// [`RestoreEpoch::INITIAL`]: crate::permissions::host_grant::RestoreEpoch::INITIAL
-pub fn host_grant_restore_epoch_from_env(
-) -> Result<crate::permissions::host_grant::RestoreEpoch, String> {
-    parse_host_grant_restore_epoch(std::env::var(HOST_GRANT_RESTORE_EPOCH_ENV).ok().as_deref())
-}
-
-fn parse_host_grant_restore_epoch(
-    raw: Option<&str>,
-) -> Result<crate::permissions::host_grant::RestoreEpoch, String> {
-    use crate::permissions::host_grant::RestoreEpoch;
-    match raw {
-        None => Ok(RestoreEpoch::INITIAL),
-        Some(value) => RestoreEpoch::parse(value).ok_or_else(|| {
-            format!(
-                "{HOST_GRANT_RESTORE_EPOCH_ENV} must be a decimal integer from 0 to {}",
-                u32::MAX
-            )
-        }),
-    }
 }
 
 const SESSION_KEY_MIN_BYTES: usize = 32;
@@ -1068,7 +1034,6 @@ impl Default for ServerConfig {
             fcm: None,
             trusted_web_origins: test_trusted_web_origins(),
             gif_proxy_origin: None,
-            host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch::INITIAL,
         }
     }
 }
@@ -1133,7 +1098,6 @@ impl ServerConfig {
                     .map_err(|error| format!("WADDLE_GIF_PROXY_ORIGIN: {error}"))
             })
             .transpose()?;
-        let host_grant_restore_epoch = host_grant_restore_epoch_from_env()?;
 
         Ok(Self {
             mode,
@@ -1155,7 +1119,6 @@ impl ServerConfig {
             fcm,
             trusted_web_origins,
             gif_proxy_origin,
-            host_grant_restore_epoch,
         })
     }
 
@@ -1219,7 +1182,6 @@ impl ServerConfig {
             fcm: None,
             trusted_web_origins: test_trusted_web_origins(),
             gif_proxy_origin: None,
-            host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch::INITIAL,
         }
     }
 
@@ -1245,7 +1207,6 @@ impl ServerConfig {
             fcm: None,
             trusted_web_origins: test_trusted_web_origins(),
             gif_proxy_origin: None,
-            host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch::INITIAL,
         }
     }
 }

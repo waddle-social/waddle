@@ -594,23 +594,6 @@ async fn rollback_config_or_arm_reservation(
     }
 }
 
-/// Whether the grants of a managed room let `initiator`, whose request
-/// reached the room with `evidence`, configure it, with a decision that is
-/// still current.
-fn owner_config_admitted(
-    grants: &crate::permissions::host_grant::ManagedRoomGrants,
-    initiator: Option<&FullJid>,
-    evidence: &crate::permissions::host_grant::PrincipalEvidence,
-) -> bool {
-    initiator.is_some_and(|initiator| {
-        grants.allows_as(
-            &initiator.to_bare(),
-            evidence,
-            crate::permissions::host_grant::HostGrantAction::Manage,
-        )
-    })
-}
-
 /// Whether `next` changes a setting a declared room's configuration fixes:
 /// its name, description, kind (forum or moderated) or membership mode.
 fn declared_settings_changed(
@@ -853,32 +836,13 @@ async fn apply_muc_owner_config_form(
     {
         return Err(OwnerConfigError::DeclaredRoom);
     }
-    // A room an enrolled host-grant scope manages stays members-only (its
-    // binding's access model) and its owners are its canonical grants, so
-    // configuring it writes no owner relationship. Its grants are read
-    // under the configuration lock and decide the initiator again.
-    let host_grant_decision = {
-        use crate::permissions::host_grant::RoomGate;
-        match state.deps.app_state.host_grants.room(room_jid).await {
-            RoomGate::Unmanaged => None,
-            RoomGate::Managed(grants) => {
-                if !owner_config_admitted(&grants, initiator, evidence) {
-                    return Err(OwnerConfigError::Forbidden);
-                }
-                Some(grants)
-            }
-            RoomGate::Unavailable => {
-                return Err("the host-grant authority is unavailable".to_string().into());
-            }
-        }
-    };
-    let host_grant_managed = host_grant_decision.is_some();
-    if host_grant_managed {
-        config.members_only = true;
-    }
-    if let (Some(channel_id), Some(session), false) =
-        (channel_id.as_deref(), session, host_grant_managed)
     {
+        use crate::permissions::host_grant::RoomGate;
+        if let RoomGate::Unavailable = state.deps.app_state.host_grants.room(room_jid).await {
+            return Err("the host-grant authority is unavailable".to_string().into());
+        }
+    }
+    if let (Some(channel_id), Some(session)) = (channel_id.as_deref(), session) {
         write_channel_tuple_if_absent(
             state,
             room_jid,
@@ -921,15 +885,6 @@ async fn apply_muc_owner_config_form(
         waddle_xmpp::muc::room_actor::ConfigEffectPlan::DirectAudience
     };
     let mut config_reservation = None;
-    // The last check before the room actor is asked, with nothing awaited
-    // between them: a decision overtaken while this request read and
-    // prepared applies nothing.
-    if host_grant_decision
-        .as_ref()
-        .is_some_and(|grants| !owner_config_admitted(grants, initiator, evidence))
-    {
-        return Err(OwnerConfigError::Forbidden);
-    }
     let mut cancelled_commit_recovery = if !previous_members_only && config.members_only {
         let request = if let Some(affiliations) = managed_enforcement_affiliations.as_ref() {
             PendingMembersOnlyEnforcementRequest::Managed {

@@ -18,12 +18,10 @@ use xmpp_parsers::iq::Iq;
 use super::attachment::HostGrantAttachmentGate;
 use super::enrolled::{EnrolledScopes, Enrollment};
 use super::model::ScopeKey;
-use super::policy::HostGrantAction;
 use super::principal::{
-    named_evidence, NoSeats, PrincipalEvidence, PrincipalPolicy, PrincipalWitness, SeatEvidence,
+    named_evidence, NoSeats, PrincipalEvidence, SeatEvidence,
     StreamEvidence,
 };
-use super::standing::RoomGrants;
 
 /// The replica's enrolled set and the gate that holds the stream evidence of
 /// the remote occupants it seats.
@@ -99,76 +97,13 @@ fn is_local_space_disco_request(
 
 
 /// What the gate decided for a room.
-#[derive(Clone, Debug)]
-pub enum RoomGate<T> {
+#[derive(Clone, Copy, Debug)]
+pub enum RoomGate {
     /// No enrolled scope manages the room; its existing checks apply.
     Unmanaged,
-    /// An enrolled scope manages the room and this is its decision.
-    Managed(T),
     /// The room may be managed and nothing can be decided for it: fail
     /// closed.
     Unavailable,
-}
-
-/// A managed room's canonical grants together with the replica's
-/// [`PrincipalPolicy`] at the decision (the account domains it serves and
-/// the S2S snapshot it runs, which decide whose grants are honoured).
-#[derive(Clone, Debug)]
-pub struct ManagedRoomGrants {
-    pub grants: RoomGrants,
-    pub principals: PrincipalPolicy,
-}
-
-impl ManagedRoomGrants {
-    /// Whether `subject` may perform `action`, decided without stream
-    /// evidence, for suites. A surface names the evidence it decides with
-    /// ([`Self::allows_as`]), so that a request an S2S stream carried is
-    /// never decided as one no stream did.
-    #[cfg(feature = "test-support")]
-    pub fn allows(&self, subject: &BareJid, action: HostGrantAction) -> bool {
-        self.allows_as(subject, &PrincipalEvidence::NoStream, action)
-    }
-
-    /// Whether `subject`, whose request reached the surface with
-    /// `evidence`, may perform `action`.
-    pub fn allows_as(
-        &self,
-        subject: &BareJid,
-        evidence: &PrincipalEvidence,
-        action: HostGrantAction,
-    ) -> bool {
-        self.grants
-            .allows(subject, evidence, action, &self.principals)
-    }
-
-    /// The standing `subject` is honoured with, decided without stream
-    /// evidence, for suites; a surface names its evidence
-    /// ([`Self::standing_as`]).
-    #[cfg(feature = "test-support")]
-    pub fn standing(&self, subject: &BareJid) -> super::model::RoomAffiliation {
-        self.standing_as(subject, &PrincipalEvidence::NoStream)
-    }
-
-    /// The standing `subject`, whose request reached the surface with
-    /// `evidence`, is honoured with.
-    pub fn standing_as(
-        &self,
-        subject: &BareJid,
-        evidence: &PrincipalEvidence,
-    ) -> super::model::RoomAffiliation {
-        self.grants.standing(subject, evidence, &self.principals)
-    }
-
-    /// The subjects whose grants allow `action`, each decided without
-    /// stream evidence.
-    pub fn admitted(&self, action: HostGrantAction) -> Vec<BareJid> {
-        self.grants.admitted(action, &self.principals)
-    }
-
-    /// What `subject`, reaching the surface with `evidence`, is decided as.
-    pub fn witness(&self, subject: &BareJid, evidence: &PrincipalEvidence) -> PrincipalWitness {
-        self.principals.witness(subject, evidence)
-    }
 }
 
 impl HostGrantGate {
@@ -219,57 +154,11 @@ impl HostGrantGate {
         self.enrolled.room(room)
     }
 
-    /// The canonical grants of the room at `room`.
-    pub async fn room(&self, room: &BareJid) -> RoomGate<ManagedRoomGrants> {
+    /// What the gate decides for the room at `room`. No scope is enrolled,
+    /// so no room is managed.
+    pub async fn room(&self, room: &BareJid) -> RoomGate {
         let _ = room;
         RoomGate::Unmanaged
-    }
-
-    /// Whether `subject` may perform `action` in the room at `room`,
-    /// decided without stream evidence, for suites; a surface names its
-    /// evidence ([`Self::allows_as`]).
-    #[cfg(feature = "test-support")]
-    pub async fn allows(
-        &self,
-        room: &BareJid,
-        subject: &BareJid,
-        action: HostGrantAction,
-    ) -> RoomGate<bool> {
-        self.allows_as(room, subject, &PrincipalEvidence::NoStream, action)
-            .await
-    }
-
-    /// Whether `subject`, whose request reached the surface with
-    /// `evidence`, may perform `action` in the room at `room`.
-    pub async fn allows_as(
-        &self,
-        room: &BareJid,
-        subject: &BareJid,
-        evidence: &PrincipalEvidence,
-        action: HostGrantAction,
-    ) -> RoomGate<bool> {
-        match self.room(room).await {
-            RoomGate::Unmanaged => RoomGate::Unmanaged,
-            RoomGate::Unavailable => RoomGate::Unavailable,
-            RoomGate::Managed(room) => RoomGate::Managed(room.allows_as(subject, evidence, action)),
-        }
-    }
-
-    /// Whether `subject`, whose request reached the surface with
-    /// `evidence`, may still perform `action` in the room `decided` was read
-    /// for, asked once an await separated that decision from the effect it
-    /// guards. A room that cannot be decided now allows nothing.
-    pub async fn still_allows(
-        &self,
-        decided: &ManagedRoomGrants,
-        subject: &BareJid,
-        evidence: &PrincipalEvidence,
-        action: HostGrantAction,
-    ) -> bool {
-        match self.room(&decided.grants.room).await {
-            RoomGate::Managed(now) => now.allows_as(subject, evidence, action),
-            RoomGate::Unmanaged | RoomGate::Unavailable => false,
-        }
     }
 
     /// Whether the room at `room` is managed by an enrolled scope. `Err`

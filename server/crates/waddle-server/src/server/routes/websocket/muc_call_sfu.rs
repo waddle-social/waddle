@@ -703,16 +703,10 @@ pub(crate) async fn derive_current_voice(
             .deps
             .app_state
             .host_grants
-            .allows_as(
-                room_jid,
-                &full_jid.to_bare(),
-                &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-                HostGrantAction::SendMessage,
-            )
+            .room(room_jid)
             .await
         {
-            RoomGate::Unmanaged | RoomGate::Managed(true) => {}
-            RoomGate::Managed(false) => return VoiceDerivation::NotOccupant,
+            RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 tracing::warn!(
                     kind = "host_grants_unavailable",

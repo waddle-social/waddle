@@ -719,15 +719,6 @@ async fn enrolled_room_view(
     match state.deps.app_state.host_grants.room(room_jid).await {
         RoomGate::Unmanaged => EnrolledRoomView::Unmanaged,
         RoomGate::Unavailable => EnrolledRoomView::Unavailable,
-        RoomGate::Managed(room) => {
-            if requester.is_some_and(|requester| {
-                room.allows_as(&requester.to_bare(), &req.evidence, HostGrantAction::View)
-            }) {
-                EnrolledRoomView::Admitted
-            } else {
-                EnrolledRoomView::Hidden
-            }
-        }
     }
 }
 

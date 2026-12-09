@@ -89,7 +89,7 @@ use crate::db::s2s_spaces::{
 };
 use crate::db::Database;
 use crate::permissions::host_grant::{
-    HostGrantAction, ManagedSpaceGrant, PrincipalEvidence, PrincipalWitness, RoomGate, ScopeKey,
+    PrincipalEvidence, PrincipalWitness, RoomGate,
 };
 use crate::s2s::route::SpacePublication;
 use crate::s2s::route::{LocalSpaces, RemotePrincipal, SpaceOperation, SpaceReply, SpaceRequest};
@@ -427,14 +427,6 @@ fn refuse(iq: &Iq, error: StanzaError) -> Vec<Stanza> {
 }
 
 /// The result answering the request `iq`, from the address it was sent to.
-fn protect_reply(stanza: Stanza, grant: ManagedSpaceGrant) -> SpaceReply {
-    if matches!(&stanza, Stanza::Iq(iq) if matches!(iq.as_ref(), Iq::Result { .. })) {
-        SpaceReply::protected(stanza, Arc::new(grant))
-    } else {
-        SpaceReply::Ordinary(vec![stanza])
-    }
-}
-
 fn result(iq: &Iq, payload: Option<Element>) -> Vec<Stanza> {
     vec![Stanza::Iq(Box::new(Iq::Result {
         from: iq.to().cloned(),
@@ -649,11 +641,10 @@ async fn room_admits(
         .deps
         .app_state
         .host_grants
-        .allows_as(room, account, evidence, HostGrantAction::View)
+        .room(room)
         .await
     {
         RoomGate::Unmanaged => Some(true),
-        RoomGate::Managed(allowed) => Some(allowed),
         RoomGate::Unavailable => None,
     }
 }
@@ -769,44 +760,6 @@ impl Asked<'_> {
         }
     }
 
-    async fn protected_child_visible(
-        &self,
-        id: &str,
-        payload: Option<&Element>,
-        grant: &mut ManagedSpaceGrant,
-    ) -> Option<bool> {
-        let Some(room) = bookmarked_room(self.state, id, payload) else {
-            return Some(false);
-        };
-        match room_open(self.state, &room).await {
-            Some(true) => {}
-            closed_or_unknown => return closed_or_unknown,
-        }
-        match self.state.deps.app_state.host_grants.room(&room).await {
-            RoomGate::Unmanaged => Some(true),
-            RoomGate::Managed(decision)
-                if decision.allows_as(&self.account, &self.evidence, HostGrantAction::View) =>
-            {
-                grant.require_room(decision);
-                Some(true)
-            }
-            RoomGate::Managed(_) => Some(false),
-            RoomGate::Unavailable => None,
-        }
-    }
-
-    async fn child_visibility(
-        &self,
-        id: &str,
-        payload: Option<&Element>,
-        grant: Option<&mut ManagedSpaceGrant>,
-    ) -> Option<bool> {
-        match grant {
-            Some(grant) => self.protected_child_visible(id, payload, grant).await,
-            None => self.child_visible(id, payload).await,
-        }
-    }
-
     // --- service discovery and ping ------------------------------------------
 
     /// XEP-0030 §3: the service's identity and what it is, or a Space
@@ -849,62 +802,6 @@ impl Asked<'_> {
             return self.refuse(forbidden("You are banned from this Space."));
         }
         result(self.iq, Some(self.node_info(node).await))
-    }
-
-    async fn protected_disco_info(&self, principal: &RemotePrincipal) -> Option<SpaceReply> {
-        let Iq::Get { payload, .. } = self.iq else {
-            return None;
-        };
-        let node = DiscoInfoQuery::try_from(payload.clone()).ok()?.node?;
-        let grant = self.protected_read(&node, principal).await?;
-        let stanza = result(self.iq, Some(self.node_info(node).await)).pop()?;
-        Some(SpaceReply::protected(stanza, Arc::new(grant)))
-    }
-
-    async fn protected_read(
-        &self,
-        node: &str,
-        principal: &RemotePrincipal,
-    ) -> Option<ManagedSpaceGrant> {
-        let key = ScopeKey::new(self.service.clone(), node).ok()?;
-        self.state
-            .deps
-            .app_state
-            .host_grants
-            .space_read_remote(&key, principal, self.iq)
-            .await
-    }
-
-    async fn protected_items(&self, principal: &RemotePrincipal) -> Option<SpaceReply> {
-        if self.iq_payload_ns() != Some(NS_PUBSUB) {
-            return None;
-        }
-        let PubSubRequest::Items {
-            node,
-            max_items,
-            item_ids,
-        } = parse_pubsub_iq(self.iq).ok()?
-        else {
-            return None;
-        };
-        let mut grant = self.protected_read(&node, principal).await?;
-        let mut replies = self
-            .item_response(&node, max_items, &item_ids, Some(&mut grant))
-            .await;
-        Some(protect_reply(replies.pop()?, grant))
-    }
-
-    async fn protected_children(&self, principal: &RemotePrincipal) -> Option<SpaceReply> {
-        let Iq::Get { payload, .. } = self.iq else {
-            return None;
-        };
-        let query = DiscoItemsQuery::try_from(payload.clone()).ok()?;
-        let node = query.node?;
-        let mut grant = self.protected_read(&node, principal).await?;
-        let mut replies = self
-            .children_response(node, query.rsm.as_ref(), Some(&mut grant))
-            .await;
-        Some(protect_reply(replies.pop()?, grant))
     }
 
     async fn node_info(&self, node: String) -> Element {
@@ -1013,14 +910,13 @@ impl Asked<'_> {
         if !reads(space.node.config.access_model, space.affiliation) {
             return self.refuse(forbidden("You may not read this Space."));
         }
-        self.children_response(node, rsm, None).await
+        self.children_response(node, rsm).await
     }
 
     async fn children_response(
         &self,
         node: String,
         rsm: Option<&SetQuery>,
-        mut grant: Option<&mut ManagedSpaceGrant>,
     ) -> Vec<Stanza> {
         // One more than the bound is read to tell whether any was left out;
         // the oldest of them is then dropped.
@@ -1051,7 +947,7 @@ impl Asked<'_> {
                 continue;
             }
             match self
-                .child_visibility(&id, item.payload.as_ref(), grant.as_deref_mut())
+                .child_visible(&id, item.payload.as_ref())
                 .await
             {
                 Some(true) => items.push(xmpp_parsers::disco::Item {
@@ -1156,7 +1052,7 @@ impl Asked<'_> {
         if !reads(space.node.config.access_model, space.affiliation) {
             return self.refuse(forbidden("You may not read this Space."));
         }
-        self.item_response(node, max_items, item_ids, None).await
+        self.item_response(node, max_items, item_ids).await
     }
 
     async fn item_response(
@@ -1164,7 +1060,6 @@ impl Asked<'_> {
         node: &str,
         max_items: Option<u32>,
         item_ids: &[String],
-        mut grant: Option<&mut ManagedSpaceGrant>,
     ) -> Vec<Stanza> {
         let most = max_items.map_or(MAX_RETURNED_ITEMS, |asked| asked.min(MAX_RETURNED_ITEMS));
         let Ok(stored) = self
@@ -1182,9 +1077,7 @@ impl Asked<'_> {
                     item.payload.is_some() && space_image(id, item.payload.as_ref())
                 }
                 Some(id) => {
-                    self.child_visibility(id, item.payload.as_ref(), grant.as_deref_mut())
-                        .await
-                        == Some(true)
+                    self.child_visible(id, item.payload.as_ref()).await == Some(true)
                 }
                 None => false,
             };
@@ -1198,81 +1091,6 @@ impl Asked<'_> {
             }
         }
         answer(build_pubsub_items_result(self.iq, node, &items))
-    }
-
-    async fn protected_subscribe(&self, principal: &RemotePrincipal) -> Option<SpaceReply> {
-        if self.iq_payload_ns() != Some(NS_PUBSUB) {
-            return None;
-        }
-        let PubSubRequest::Subscribe { node, jid } = parse_pubsub_iq(self.iq).ok()? else {
-            return None;
-        };
-        if jid.to_bare() != self.account {
-            return None;
-        }
-        let key = ScopeKey::new(self.service.clone(), node.as_str()).ok()?;
-        let grant = self
-            .state
-            .deps
-            .app_state
-            .host_grants
-            .space_subscribe_remote(&key, principal, self.iq)
-            .await?;
-        let PrincipalEvidence::Stream(evidence) = self.evidence else {
-            return None;
-        };
-        let space = match self.storage().get_node(&self.service, &node).await {
-            Ok(Some(space)) => space,
-            Ok(None) => return Some(SpaceReply::Ordinary(self.refuse(no_such_node()))),
-            Err(_) => return Some(SpaceReply::Ordinary(self.refuse(internal()))),
-        };
-        let subscriptions = SpaceSubscriptions::new(database(self.state, &self.service));
-        let recorded = subscriptions
-            .record_protected(
-                &self.service,
-                &node,
-                space.created_at.timestamp_millis(),
-                SubscriptionRequest {
-                    account: &self.account,
-                    evidence,
-                    snapshot: self.snapshot,
-                    now_ms: chrono::Utc::now().timestamp_millis(),
-                },
-                admitted_now(self.state),
-                grant.subscription_grant(),
-            )
-            .await;
-        let recorded = match recorded {
-            Ok(recording) if recording.outcome == SubscriptionRecord::Recorded => recording,
-            Ok(recording) if recording.outcome == SubscriptionRecord::Bounds => {
-                telemetry::subscription_limited();
-                return Some(SpaceReply::Ordinary(self.refuse(busy())));
-            }
-            Ok(_) => return Some(SpaceReply::Ordinary(self.refuse(no_such_node()))),
-            Err(_) => return Some(SpaceReply::Ordinary(self.refuse(internal()))),
-        };
-        self.forget_removed(&recorded.removed).await;
-        #[cfg(feature = "test-support")]
-        subscription_gates::recorded(&node, &self.account).await;
-
-        // The canonical preference is the one subscription for this bare
-        // JID. No subscription identifier or legacy affiliation is needed.
-        let subscription = Element::builder("subscription", NS_PUBSUB)
-            .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
-            .attr(
-                minidom::rxml::xml_ncname!("jid").to_owned(),
-                self.account.as_str(),
-            )
-            .attr(
-                minidom::rxml::xml_ncname!("subscription").to_owned(),
-                "subscribed",
-            )
-            .build();
-        let payload = Element::builder("pubsub", NS_PUBSUB)
-            .append(subscription)
-            .build();
-        let stanza = result(self.iq, Some(payload)).pop()?;
-        Some(SpaceReply::protected(stanza, Arc::new(grant)))
     }
 
     /// XEP-0503, "Joining a space": a subscription to the Space's node, for
@@ -1457,43 +1275,6 @@ impl Asked<'_> {
     /// withdrawn, or the Space was made private); the answer is
     /// then the one a node that does not exist gets, as for every other
     /// request.
-    async fn protected_unsubscribe(&self, principal: &RemotePrincipal) -> Option<SpaceReply> {
-        if self.iq_payload_ns() != Some(NS_PUBSUB) {
-            return None;
-        }
-        let PubSubRequest::Unsubscribe { node, jid, .. } = parse_pubsub_iq(self.iq).ok()? else {
-            return None;
-        };
-        if jid.to_bare() != self.account {
-            return None;
-        }
-        let key = ScopeKey::new(self.service.clone(), node.as_str()).ok()?;
-        let grant = self
-            .state
-            .deps
-            .app_state
-            .host_grants
-            .space_subscribe_remote(&key, principal, self.iq)
-            .await?;
-        let subscriptions = SpaceSubscriptions::new(database(self.state, &self.service));
-        match subscriptions
-            .remove_protected(
-                &self.service,
-                &node,
-                &self.account,
-                grant.subscription_grant(),
-            )
-            .await
-        {
-            Ok(true) => Some(SpaceReply::protected(
-                Stanza::Iq(Box::new(build_pubsub_success(self.iq))),
-                Arc::new(grant),
-            )),
-            Ok(false) => Some(SpaceReply::Ordinary(self.refuse(not_subscribed()))),
-            Err(_) => Some(SpaceReply::Ordinary(self.refuse(internal()))),
-        }
-    }
-
     async fn unsubscribe(&self, node: &str, jid: &Jid, subid: Option<&str>) -> Vec<Stanza> {
         if !matches!(self.iq, Iq::Set { .. }) {
             return self.refuse(bad_request());
@@ -1636,34 +1417,13 @@ impl LocalSpaces for WebSocketLocalSpaces {
             snapshot: request.principal.generation(),
         };
         let answers = match request.operation {
-            SpaceOperation::DiscoInfo => {
-                if let Some(reply) = asked.protected_disco_info(&request.principal).await {
-                    return reply;
-                }
-                asked.disco_info().await
-            }
-            SpaceOperation::DiscoItems => {
-                if let Some(reply) = asked.protected_children(&request.principal).await {
-                    return reply;
-                }
-                asked.disco_items().await
-            }
+            SpaceOperation::DiscoInfo => asked.disco_info().await,
+            SpaceOperation::DiscoItems => asked.disco_items().await,
             SpaceOperation::Ping => match iq {
                 Iq::Get { .. } => result(iq, None),
                 _ => refuse(iq, bad_request()),
             },
-            SpaceOperation::PubSub => {
-                if let Some(reply) = asked.protected_items(&request.principal).await {
-                    return reply;
-                }
-                if let Some(reply) = asked.protected_subscribe(&request.principal).await {
-                    return reply;
-                }
-                if let Some(reply) = asked.protected_unsubscribe(&request.principal).await {
-                    return reply;
-                }
-                asked.pubsub(SpaceOperation::PubSub).await
-            }
+            SpaceOperation::PubSub => asked.pubsub(SpaceOperation::PubSub).await,
             SpaceOperation::Owner => asked.pubsub(SpaceOperation::Owner).await,
         };
         SpaceReply::Ordinary(answers)
@@ -1769,16 +1529,6 @@ pub(crate) fn queue_remote_notification(
     node: &PubSubNode,
     event: &Message,
 ) {
-    queue_space_notification(state, service, node, event, None);
-}
-
-pub(crate) fn queue_space_notification(
-    state: &WebSocketState,
-    service: &BareJid,
-    node: &PubSubNode,
-    event: &Message,
-    bookmark_version: Option<crate::permissions::host_grant::SpaceBookmarkVersion>,
-) {
     if state.deps.app_state.s2s_federation.is_none() {
         return;
     }
@@ -1789,7 +1539,7 @@ pub(crate) fn queue_space_notification(
         node: node.node_name.clone(),
         node_created_at_ms: node.created_at.timestamp_millis(),
         event: event.clone(),
-        bookmark_version: bookmark_version.map(Into::into),
+        bookmark_version: None,
     });
 }
 
@@ -1835,11 +1585,9 @@ pub(crate) async fn notify_remote_subscribers(
     } = publication;
     let created_at_ms = *created_at_ms;
     let db = database(state, service);
-    let grants = &state.deps.app_state.host_grants;
-    let Ok(enrolled) = grants.space_enrolled_at(service, node_name).await else {
-        return 0;
-    };
-    if enrolled != bookmark_version.is_some() {
+    // A bookmark version names a notification of an enrolled Space, which
+    // no scope is.
+    if bookmark_version.is_some() {
         return 0;
     }
     // The node as it is now: the publication is decided after its
@@ -1864,12 +1612,8 @@ pub(crate) async fn notify_remote_subscribers(
         return 0;
     }
     // A configuration change names no item, so no room and no image: it is
-    // told to every subscriber that still reads the Space. It is never
-    // queued for an enrolled scope, whose events PubSub does not deliver.
+    // told to every subscriber that still reads the Space.
     let configuration = is_configuration_event(event);
-    if configuration && enrolled {
-        return 0;
-    }
     let (item_id, item_payload) = if configuration {
         (String::new(), None)
     } else {
@@ -1893,61 +1637,6 @@ pub(crate) async fn notify_remote_subscribers(
         Some(room)
     };
     let mut queued = 0;
-    if enrolled {
-        let Some(version) = bookmark_version
-            .as_ref()
-            .map(crate::permissions::host_grant::SpaceBookmarkVersion::from)
-        else {
-            return 0;
-        };
-        if version.room.as_str() != item_id {
-            return 0;
-        }
-        let Ok(key) = ScopeKey::new(service.clone(), node_name.as_str()) else {
-            return 0;
-        };
-        for subscription in subscriptions {
-            let Some(mut grant) = grants.space_subscription_event(&key, &subscription).await else {
-                telemetry::event_withheld();
-                continue;
-            };
-            if !grant.bind_bookmark_version(&version) {
-                telemetry::event_withheld();
-                continue;
-            }
-            if let Some(room) = &room {
-                let evidence = PrincipalEvidence::Stream(subscription.evidence);
-                match grants.room(room).await {
-                    RoomGate::Unmanaged => {}
-                    RoomGate::Managed(decision)
-                        if decision.allows_as(
-                            &subscription.account,
-                            &evidence,
-                            HostGrantAction::View,
-                        ) =>
-                    {
-                        grant.require_room(decision)
-                    }
-                    RoomGate::Managed(_) | RoomGate::Unavailable => {
-                        telemetry::event_withheld();
-                        continue;
-                    }
-                }
-            }
-            let subscriber = Jid::from(subscription.account);
-            if route.protected_space_event(
-                service,
-                &subscriber,
-                Stanza::Message(for_remote_subscriber(event, &subscriber)),
-                Arc::new(grant),
-            ) {
-                queued += 1;
-            } else {
-                telemetry::event_withheld();
-            }
-        }
-        return queued;
-    }
     // The service's own record, read for this publication just before the
     // first hand-over: a subscription removed, or an account banned, since
     // the remote subscription was recorded receives nothing.

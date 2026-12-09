@@ -638,16 +638,6 @@ pub fn host_remote_push_services(
     crate::server::routes::websocket::s2s_push::host_remote_push(state, router);
 }
 
-/// Start the production remote deletion worker on an S2S test router.
-#[cfg(feature = "test-support")]
-pub fn spawn_remote_space_deletion_worker(
-    state: &Arc<WebSocketState>,
-    router: crate::s2s::route::S2sRouter,
-    stop: tokio_util::sync::CancellationToken,
-) {
-    crate::server::space_deletion_delivery::spawn_remote_for_test(state, router, stop);
-}
-
 /// [`host_rooms_for_remote_occupants`] for a replica whose requests for
 /// rooms another replica holds are carried by `carrier`, in place of the
 /// cluster's room claims and relay.
@@ -1889,16 +1879,6 @@ pub async fn broadcast_room_system_message(
     let deps = crate::server::routes::websocket::interpret_loop::build_interpret_deps(state, None);
     crate::server::routes::interpret::broadcast_room_system_message(&deps, room, Box::new(message))
         .await
-}
-
-/// Sweep one managed room now, as the revocation fence's sweep does when
-/// this replica installs a new generation of the room's scope: occupants the
-/// grants no longer admit are removed and affiliations the room actor
-/// mirrors above the recorded ones are lowered. `true` when the room is in
-/// line with its grants or this state holds no actor for it.
-#[cfg(feature = "test-support")]
-pub async fn sweep_host_grant_room(state: &WebSocketState, room: &jid::BareJid) -> bool {
-    crate::server::host_grant_revocation::sweep_room_for_test(state, room).await
 }
 
 /// Hold the configuration lock of `room` in this process until the permit

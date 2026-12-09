@@ -554,21 +554,10 @@ async fn host_grant_call_participation(
         .deps
         .app_state
         .host_grants
-        .allows_as(
-            room_jid,
-            &full_jid.to_bare(),
-            &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-            HostGrantAction::SendMessage,
-        )
+        .room(room_jid)
         .await
     {
-        RoomGate::Unmanaged | RoomGate::Managed(true) => Ok(()),
-        RoomGate::Managed(false) => Err(HostGrantCallDenial {
-            reason: SfuDenialReason::MembershipDenied,
-            error: Box::new(forbidden_iq_error(
-                "not an occupant of the requested room — join the MUC first",
-            )),
-        }),
+        RoomGate::Unmanaged => Ok(()),
         RoomGate::Unavailable => Err(HostGrantCallDenial {
             reason: SfuDenialReason::InternalError,
             error: Box::new(internal_server_error_iq_error(

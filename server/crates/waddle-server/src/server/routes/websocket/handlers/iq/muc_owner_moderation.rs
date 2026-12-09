@@ -1708,11 +1708,6 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             }
         }
 
-        crate::permissions::host_grant::reach_checkpoint(
-            crate::permissions::host_grant::DecisionCheckpoint::OwnerConfigAuthorized,
-            &room_jid,
-        )
-        .await;
         let mut batch = match super::muc_owner_config::apply_muc_owner_config_as(
             state,
             &room_jid,
@@ -1867,12 +1862,7 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     .deps
                     .app_state
                     .host_grants
-                    .allows_as(
-                        &room_jid,
-                        &sender_jid.to_bare(),
-                        evidence,
-                        HostGrantAction::Moderate,
-                    )
+                    .room(&room_jid)
                     .await
                 {
                     // The role a room no scope manages holds for a remote
@@ -1886,7 +1876,6 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                             evidence,
                         )
                         .is_some_and(|witness| witness.privilege_honoured()),
-                    RoomGate::Managed(allowed) => allowed,
                     RoomGate::Unavailable => {
                         return vec![build_iq_error_xml_typed(
                             id,

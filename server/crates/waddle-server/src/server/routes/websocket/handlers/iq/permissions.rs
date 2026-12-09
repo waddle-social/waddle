@@ -566,13 +566,12 @@ pub(super) async fn room_action_authorized(
         .deps
         .app_state
         .host_grants
-        .allows_as(room_jid, &sender_jid.to_bare(), evidence, action)
+        .room(room_jid)
         .await
     {
         RoomGate::Unmanaged => {
             muc_owner_authorized(state, room_jid, sender_jid, session, evidence).await
         }
-        RoomGate::Managed(allowed) => Ok(allowed),
         RoomGate::Unavailable => Err(XmppError::internal(
             "the host-grant authority is unavailable",
         )),

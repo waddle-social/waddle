@@ -13,65 +13,6 @@ use jid::FullJid;
 use xmpp_parsers::disco::{DiscoInfoQuery, DiscoInfoResult};
 use xmpp_parsers::iq::Iq;
 
-/// Build a discovery reply on the canonical local Space grant path.
-pub(in crate::server::routes::websocket::handlers::iq) async fn local_protected_space_info(
-    iq: &Iq,
-    state: &WebSocketState,
-    requester: Option<&FullJid>,
-    session: Option<&super::Session>,
-) -> Option<ResponseFrame> {
-    let tenant = state.requester_tenant(requester, iq.to())?;
-    let service = tenant.services().spaces.as_str();
-    if iq.to()?.as_str() != service {
-        return None;
-    }
-    let Iq::Get { payload, .. } = iq else {
-        return None;
-    };
-    let node = DiscoInfoQuery::try_from(payload.clone()).ok()?.node?;
-    let gate = &state.deps.app_state.host_grants;
-    let service = spaces_service_bare_jid(service).ok()?;
-    if gate.space_enrolled_at(&service, &node).await != Ok(true) {
-        return None;
-    }
-    let requester = requester?;
-    if session?.user_jid != requester.to_bare().as_str() {
-        return None;
-    }
-    let key = ScopeKey::new(service.clone(), &node).ok()?;
-    let grant = gate.space_reply_local(&key, requester, iq).await?;
-    let title =
-        crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(state, &service)
-            .get_by_node(&service, &SpaceNode::from(node.as_str()))
-            .await
-            .ok()
-            .flatten()
-            .map_or_else(|| node.clone(), |metadata| metadata.name);
-    let mut info = xmpp_parsers::minidom::Element::from(DiscoInfoResult {
-        node: Some(node),
-        identities: vec![xmpp_parsers::disco::Identity {
-            category: "pubsub".to_owned(),
-            type_: "leaf".to_owned(),
-            lang: None,
-            name: Some(title.clone()),
-        }],
-        features: vec![xmpp_parsers::disco::Feature::new(
-            "http://jabber.org/protocol/disco#info",
-        )],
-        extensions: Vec::new(),
-    });
-    info.append_child(waddle_xmpp::xep::build_spaces_metadata_form_for_remote(
-        &title,
-    ));
-    let response = Iq::Result {
-        from: Some(service.into()),
-        to: Some(requester.clone().into()),
-        id: iq.id().to_owned(),
-        payload: Some(info),
-    };
-    ResponseFrame::protected_space_frame(super::iq_to_xml(response), grant).ok()
-}
-
 /// Guard an ordinary result against enrollment while its socket is waiting.
 pub(in crate::server::routes::websocket::handlers::iq) fn guard_unmanaged_space_info(
     iq: &Iq,
