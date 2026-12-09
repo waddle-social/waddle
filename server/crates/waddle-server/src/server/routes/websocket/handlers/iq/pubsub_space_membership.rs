@@ -19,10 +19,12 @@ use crate::permissions::host_grant::{
 use super::errors::{
     feature_not_implemented_iq_error, resource_constraint_iq_error, service_unavailable_iq_error,
 };
+use super::space_labels::SpaceLabelChange;
 use super::{
     build_pubsub_error, build_pubsub_success, iq_to_xml, PubSubError, Session, WebSocketState,
 };
 use crate::server::routes::websocket::frame::ResponseFrame;
+use crate::space_identity::{space_jid_for_node, SpaceNode};
 
 const RECONCILE_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -32,9 +34,8 @@ pub(super) async fn read_space_owner_state(
     requester: Option<&jid::FullJid>,
     session: Option<&Session>,
 ) -> Option<ResponseFrame> {
-    use waddle_xmpp::pubsub::{
-        build_pubsub_affiliations_result, build_pubsub_configure_form_result,
-    };
+    use waddle_xmpp::pubsub::build_pubsub_affiliations_result;
+    use waddle_xmpp_core::pubsub::{build_pubsub_space_configure_form_result, SpaceLabels};
 
     let Iq::Get { payload, to, .. } = iq else {
         return None;
@@ -90,7 +91,33 @@ pub(super) async fn read_space_owner_state(
             Ok(None) => return error(PubSubError::NodeNotFound),
             Err(_) => return error(PubSubError::InternalServerError),
         };
-        (grant, build_pubsub_configure_form_result(iq, node, &config))
+        // The form carries the Space's name and description as
+        // `pubsub#title` and `pubsub#description` (XEP-0060 §16.4.4).
+        let Ok((title, description)) = crate::admin::spaces::read_space_labels(
+            crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
+                state,
+                key.service(),
+            )
+            .as_ref(),
+            key.service(),
+            &SpaceNode::from(node),
+        )
+        .await
+        else {
+            return error(PubSubError::InternalServerError);
+        };
+        (
+            grant,
+            build_pubsub_space_configure_form_result(
+                iq,
+                node,
+                &config,
+                SpaceLabels {
+                    title: &title,
+                    description: description.as_deref(),
+                },
+            ),
+        )
     } else {
         let Some((grant, listing)) = gate
             .local_space_affiliations_reply(&key, requester, iq)
@@ -218,33 +245,68 @@ pub(super) async fn configure_enrolled_space(
         Ok(None) => return None,
         Err(error) => return ordinary(*error),
     };
-    let current = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+    let record = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
         state,
         owner.key.service(),
     )
     .get_node(owner.key.service(), node)
     .await
     {
-        Ok(Some(record)) => record.config,
+        Ok(Some(record)) => record,
         Ok(None) => return failure(PubSubError::NodeNotFound),
         Err(_) => return failure(PubSubError::InternalServerError),
     };
-    let deliver_payloads = match configuration_payload_setting(payload, configure, &current) {
-        Some(PayloadSetting::Change(value)) => value,
-        Some(PayloadSetting::Cancel | PayloadSetting::Unchanged) => {
-            return ordinary(build_pubsub_success(iq))
+    // Everything that can refuse the submission is resolved before anything
+    // is stored (XEP-0060 §8.2.5), so a refusal leaves the Space as it was.
+    let (Some(setting), Some(labels)) = (
+        configuration_payload_setting(payload, configure, &record.config),
+        SpaceLabelChange::from_configure(payload),
+    ) else {
+        use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
+        return ordinary(error(
+            iq,
+            StanzaError::new(
+                ErrorType::Modify,
+                DefinedCondition::NotAcceptable,
+                "en",
+                "The form contains an unsupported Space setting or an invalid value.",
+            ),
+        ));
+    };
+    // The name and description (`pubsub#title`, `pubsub#description`) are
+    // the Space's metadata, not part of its grants: the proven owner writes
+    // them without a host-grant operation, and before one, so a failure
+    // here changes nothing.
+    if !labels.is_empty() {
+        let space_node = SpaceNode::from(node);
+        let Some(space_jid) = space_jid_for_node(owner.key.service(), &space_node) else {
+            return failure(PubSubError::InternalServerError);
+        };
+        if crate::admin::spaces::write_space_labels(
+            crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
+                state,
+                owner.key.service(),
+            )
+            .as_ref(),
+            &space_jid,
+            &space_node,
+            record.created_at.timestamp(),
+            crate::admin::spaces::SpaceLabelWrite {
+                name: labels.title,
+                description: labels.description,
+                icon_url: None,
+            },
+        )
+        .await
+        .is_err()
+        {
+            return failure(PubSubError::InternalServerError);
         }
-        None => {
-            use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
-            return ordinary(error(
-                iq,
-                StanzaError::new(
-                    ErrorType::Modify,
-                    DefinedCondition::NotAcceptable,
-                    "en",
-                    "The form contains an unsupported Space setting or an invalid value.",
-                ),
-            ));
+    }
+    let deliver_payloads = match setting {
+        PayloadSetting::Change(value) => value,
+        PayloadSetting::Cancel | PayloadSetting::Unchanged => {
+            return ordinary(build_pubsub_success(iq))
         }
     };
     let command = ConfigureSpace {
@@ -364,8 +426,9 @@ enum PayloadSetting {
 ///
 /// The form is parsed once into the typed XEP-0004 model. Fields the service
 /// does not understand are ignored (XEP-0004 §3.1), as are field `type` and
-/// `label` attributes. A Space lets its owner change only
-/// `pubsub#deliver_payloads`; every other node option Waddle knows must be
+/// `label` attributes. Of the node options, a Space lets its owner change
+/// only `pubsub#deliver_payloads` (its name and description are read by
+/// `SpaceLabelChange`); every other node option Waddle knows must be
 /// re-submitted at its current value, because a changed value cannot be
 /// processed. Omitted fields keep their current value (XEP-0004 §3.5), so a
 /// submission without `pubsub#deliver_payloads` changes nothing.
