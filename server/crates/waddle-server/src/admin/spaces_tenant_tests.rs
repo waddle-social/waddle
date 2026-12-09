@@ -315,3 +315,57 @@ async fn a_tenant_with_its_own_services_is_administered_in_its_own_database() {
         .await
         .contains(&"Renamed".to_owned()));
 }
+
+/// A tenant's Space that names a room of another tenant's MUC service does
+/// not change that room's relations when it is deleted: the other tenant's
+/// channel keeps its parent grant on its own Space of the same node.
+#[tokio::test]
+async fn deleting_a_space_leaves_another_tenants_room_it_names_alone() {
+    let state = two_tenants().await;
+    let (default, tenant) = scopes(&state);
+    assert_ne!(default.muc_domain, tenant.muc_domain);
+    seed_projects(&state, &default, "Default Projects").await;
+    seed_projects(&state, &tenant, "Tenant Projects").await;
+    let general =
+        waddle_xmpp::managed_room_jid("general", default.muc_domain.as_str()).expect("room JID");
+    super::write_channel_parent_tuple(&state, &general, "general", NODE)
+        .await
+        .unwrap_or_else(|_| panic!("the default tenant's Space is general's parent"));
+    let item = waddle_xmpp::xep::build_channel_item(
+        &waddle_xmpp::ChannelInfo {
+            id: "general".to_owned(),
+            name: "general".to_owned(),
+            channel_type: "text".to_owned(),
+        },
+        default.muc_domain.as_str(),
+    )
+    .expect("bookmark");
+    state
+        .pubsub_storage
+        .publish_item(&tenant.spaces_jid, NODE, &item, None, false)
+        .await
+        .expect("the tenant's Space names the default tenant's room");
+
+    run_delete(
+        &state,
+        &tenant,
+        &SpacesDeleteArgs {
+            space_jid: space_jid_on(&tenant),
+            space_node: None,
+            confirm: "yes".to_owned(),
+        },
+        "rawkode.chat",
+    )
+    .await
+    .unwrap_or_else(|error| match *error {
+        CommandResult::Error(error) => panic!("spaces:delete: {error:?}"),
+        _ => panic!("spaces:delete did not complete"),
+    });
+
+    assert!(
+        super::space_is_channel_parent(&state, &general, "general", NODE)
+            .await
+            .unwrap_or_else(|_| panic!("parent lookup"))
+    );
+    assert_eq!(name_on(&state, &tenant).await, None);
+}
