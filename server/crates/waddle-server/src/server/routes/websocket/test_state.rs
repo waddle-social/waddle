@@ -526,7 +526,6 @@ where
             muji_session_rooms: Default::default(),
             co_hosted: Default::default(),
         tenants: Default::default(),
-        local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
             deps: WebSocketDeps {
                 app_state: Arc::clone(&app_state),
                 auth_state,
@@ -661,9 +660,6 @@ where
                 inference_stream_tasks: tokio_util::task::TaskTracker::new(),
             },
         });
-    // As `http.rs` does: the revocation fence drives the sweep of the rooms
-    // this state hosts. The sweep holds the state's parts, not the state.
-    crate::server::host_grant_revocation::install(&state);
     // The co-hosted room host holds the state weakly, so it is attached only
     // where a test hosts co-hosted tenants (`websocket_state_with_tenants`);
     // here it would stop tests from taking the state exclusively to adjust it.

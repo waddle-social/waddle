@@ -594,23 +594,6 @@ async fn rollback_config_or_arm_reservation(
     }
 }
 
-/// Whether the grants of a managed room let `initiator`, whose request
-/// reached the room with `evidence`, configure it, with a decision that is
-/// still current.
-fn owner_config_admitted(
-    grants: &crate::permissions::host_grant::ManagedRoomGrants,
-    initiator: Option<&FullJid>,
-    evidence: &crate::permissions::host_grant::PrincipalEvidence,
-) -> bool {
-    initiator.is_some_and(|initiator| {
-        grants.allows_as(
-            &initiator.to_bare(),
-            evidence,
-            crate::permissions::host_grant::HostGrantAction::Manage,
-        )
-    })
-}
-
 /// Whether `next` changes a setting a declared room's configuration fixes:
 /// its name, description, kind (forum or moderated) or membership mode.
 fn declared_settings_changed(
@@ -628,10 +611,6 @@ fn declared_settings_changed(
 /// Why an owner's configuration change was not applied.
 #[derive(Debug)]
 pub(super) enum OwnerConfigError {
-    /// The room is one an enrolled host-grant scope manages, and its grants,
-    /// read again under the room's configuration lock, no longer let the
-    /// initiator configure it.
-    Forbidden,
     /// The room's configuration lock was not free within
     /// [`ROOM_CONFIG_LOCK_WAIT`].
     Busy,
@@ -656,7 +635,6 @@ pub(super) const BLANK_ROOM_SECRET_REFUSAL: &str = "A password-protected room ne
 impl std::fmt::Display for OwnerConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Forbidden => f.write_str("the initiator may no longer configure the room"),
             Self::Busy => f.write_str("the room's configuration lock is held"),
             Self::DeclaredRoom => f.write_str(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
             Self::BlankRoomSecret => f.write_str(BLANK_ROOM_SECRET_REFUSAL),
@@ -853,32 +831,13 @@ async fn apply_muc_owner_config_form(
     {
         return Err(OwnerConfigError::DeclaredRoom);
     }
-    // A room an enrolled host-grant scope manages stays members-only (its
-    // binding's access model) and its owners are its canonical grants, so
-    // configuring it writes no owner relationship. Its grants are read
-    // under the configuration lock and decide the initiator again.
-    let host_grant_decision = {
-        use crate::permissions::host_grant::RoomGate;
-        match state.deps.app_state.host_grants.room(room_jid).await {
-            RoomGate::Unmanaged => None,
-            RoomGate::Managed(grants) => {
-                if !owner_config_admitted(&grants, initiator, evidence) {
-                    return Err(OwnerConfigError::Forbidden);
-                }
-                Some(grants)
-            }
-            RoomGate::Unavailable => {
-                return Err("the host-grant authority is unavailable".to_string().into());
-            }
-        }
-    };
-    let host_grant_managed = host_grant_decision.is_some();
-    if host_grant_managed {
-        config.members_only = true;
-    }
-    if let (Some(channel_id), Some(session), false) =
-        (channel_id.as_deref(), session, host_grant_managed)
     {
+        use crate::permissions::host_grant::RoomGate;
+        if let RoomGate::Unavailable = state.deps.app_state.host_grants.room(room_jid).await {
+            return Err("the host-grant authority is unavailable".to_string().into());
+        }
+    }
+    if let (Some(channel_id), Some(session)) = (channel_id.as_deref(), session) {
         write_channel_tuple_if_absent(
             state,
             room_jid,
@@ -921,15 +880,6 @@ async fn apply_muc_owner_config_form(
         waddle_xmpp::muc::room_actor::ConfigEffectPlan::DirectAudience
     };
     let mut config_reservation = None;
-    // The last check before the room actor is asked, with nothing awaited
-    // between them: a decision overtaken while this request read and
-    // prepared applies nothing.
-    if host_grant_decision
-        .as_ref()
-        .is_some_and(|grants| !owner_config_admitted(grants, initiator, evidence))
-    {
-        return Err(OwnerConfigError::Forbidden);
-    }
     let mut cancelled_commit_recovery = if !previous_members_only && config.members_only {
         let request = if let Some(affiliations) = managed_enforcement_affiliations.as_ref() {
             PendingMembersOnlyEnforcementRequest::Managed {

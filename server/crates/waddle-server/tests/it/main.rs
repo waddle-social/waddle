@@ -61,7 +61,6 @@ pub mod graceful_shutdown_ws;
 pub mod group_dm_ws;
 pub mod host_grant_authority;
 pub mod host_grant_remote_principals;
-pub mod host_grant_restore;
 pub mod host_query_mam_source_room_boundary;
 pub mod identity_audit_cli;
 pub mod identity_only_tenant_services;

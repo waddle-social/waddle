@@ -439,11 +439,6 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
     // unattested means the latched case.
     if lineage_attested {
         promote_to_serving_and_spawn_janitors(&websocket_state);
-        super::space_deletion_delivery::spawn(
-            Arc::clone(&websocket_state),
-            s2s_router,
-            shutdown_stop_token.clone(),
-        );
     }
     spawn_graceful_shutdown_drain(
         Arc::clone(&websocket_state),
@@ -1945,7 +1940,6 @@ async fn create_websocket_state(
         muji_session_rooms: Default::default(),
         co_hosted: Default::default(),
         tenants: Default::default(),
-        local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
         deps: WebSocketDeps {
             app_state: state.clone(),
             auth_state: auth_state.clone(),
@@ -2052,9 +2046,6 @@ async fn create_websocket_state(
     // it when it is installed.
     let _ = websocket_state.served_ingress();
     room_effect_arm_supervisor.attach_drain_state(&websocket_state);
-    // The revocation fence drives this replica's sweep of the rooms it
-    // hosts: a seated occupant the grants no longer admit is removed.
-    crate::server::host_grant_revocation::install(&websocket_state);
     crate::admin::channels::register(
         &websocket_state.deps.protocol.command_registry,
         Arc::clone(&state),

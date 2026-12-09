@@ -730,15 +730,6 @@ async fn run_list(
     // The Space of an enrolled host-grant scope is left out: no grant of the
     // scope is a Space's, so no caller holds canonical standing on it, and
     // its counts would come from PubSub state the scope does not consult.
-    if state
-        .host_grants
-        .enrolled()
-        .settled_snapshot()
-        .await
-        .is_none()
-    {
-        return Err(internal_err("the host-grant authority is unavailable"));
-    }
     // Keyed by this tenant's Spaces service: another tenant's Space of the
     // same name is not this one's, and a Space whose enrollment cannot be
     // told is left out as well.

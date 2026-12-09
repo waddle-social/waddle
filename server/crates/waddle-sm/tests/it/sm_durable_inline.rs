@@ -128,7 +128,7 @@ fn resume_is_planned_before_bind_and_bind_is_its_fallback() {
         fallback: Some(&bind),
     };
     assert_eq!(decide_bind2(plan, None), Err(InlineOutcomeUnknown));
-    let unknown = InlineResumeOutcome::Unknown(DurableSmError::BoundsUnproven);
+    let unknown = InlineResumeOutcome::Unknown(DurableSmError::ClaimRequired);
     assert_eq!(
         decide_bind2(plan, Some(&unknown)),
         Err(InlineOutcomeUnknown)

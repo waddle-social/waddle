@@ -72,8 +72,8 @@ enum Admission<'a> {
     /// A room's own result: durable authority is checked later, in
     /// `apply_durable`, after the room and sequence locks.
     RoomResult,
-    /// A remote occupant of a local room: the host-grant gate decides.
-    RemoteRoom(&'a RemoteOccupantPrincipal),
+    /// A remote occupant of a local room.
+    RemoteRoom,
     /// A remote sender's direct message to a local account.
     RemoteDirect {
         principal: &'a RemoteOccupantPrincipal,
@@ -139,7 +139,7 @@ fn plan_admission(
             && submission.sender.to_bare() == principal.account
             && matches!(&submission.target, NormalizedTarget::Bare(_)) =>
         {
-            Ok(Admission::RemoteRoom(principal))
+            Ok(Admission::RemoteRoom)
         }
         (
             IngressPrincipal::Remote(principal),
@@ -207,26 +207,6 @@ fn session_admitted(
             Err(IngressUowError::PrincipalAssertionFailed)
         }
     }
-}
-
-/// The D1 decision at the effect boundary: a domain the snapshot this
-/// replica runs does not admit commits nothing, whatever admitted its stream
-/// or its seat earlier. A managed room decides the rest from its grants; any
-/// other room keeps its own checks.
-fn host_gate_admits(
-    attachment: Option<crate::permissions::host_grant::HostGrantAttachment>,
-    principal: &RemoteOccupantPrincipal,
-) -> Result<(), IngressUowError> {
-    if let Some(attachment) = attachment {
-        let witness = attachment.principals().witness(
-            &principal.account,
-            &PrincipalEvidence::Stream(principal.evidence),
-        );
-        if !witness.grants_honoured() {
-            return Err(IngressUowError::PrincipalAssertionFailed);
-        }
-    }
-    Ok(())
 }
 
 /// The acceptance of a remote sender's direct message to a local account
@@ -310,9 +290,8 @@ pub(crate) fn assert_admission_in_write(
             Ok(())
         }
         Admission::RoomResult => Ok(()),
-        Admission::RemoteRoom(principal) => {
-            host_gate_admits(write.host_grant_attachment(), principal)
-        }
+        // No scope is enrolled, so a room's own checks decide the rest.
+        Admission::RemoteRoom => Ok(()),
         Admission::RemoteDirect {
             principal,
             admission,

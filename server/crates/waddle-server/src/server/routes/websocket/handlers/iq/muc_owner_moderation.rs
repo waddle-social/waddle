@@ -1327,21 +1327,12 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             )]
             .into();
         };
-        // A room an enrolled host-grant scope manages is configured by the
-        // canonical grants' `manage` and destroyed by their `delete`, which
-        // no room affiliation confers: such a room ends only when its scope
-        // is retired. The room actor's affiliations decide nothing there.
         let authorized = room_action_authorized(
             state,
             &room_jid,
             sender_jid,
             authenticated_session,
             evidence,
-            if has_destroy {
-                crate::permissions::host_grant::HostGrantAction::Delete
-            } else {
-                crate::permissions::host_grant::HostGrantAction::Manage
-            },
         )
         .await;
         match authorized {
@@ -1708,11 +1699,6 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             }
         }
 
-        crate::permissions::host_grant::reach_checkpoint(
-            crate::permissions::host_grant::DecisionCheckpoint::OwnerConfigAuthorized,
-            &room_jid,
-        )
-        .await;
         let mut batch = match super::muc_owner_config::apply_muc_owner_config_as(
             state,
             &room_jid,
@@ -1724,15 +1710,6 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         .await
         {
             Ok(batch) => batch,
-            Err(super::muc_owner_config::OwnerConfigError::Forbidden) => {
-                return vec![build_iq_error_xml_typed(
-                    id,
-                    response_from,
-                    response_to,
-                    forbidden_iq_error("Operation not permitted."),
-                )]
-                .into();
-            }
             Err(super::muc_owner_config::OwnerConfigError::DeclaredRoom) => {
                 return vec![build_iq_error_xml_typed(
                     id,
@@ -1862,19 +1839,8 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         // still name a revoked moderator.
         let moderates =
             {
-                use crate::permissions::host_grant::{HostGrantAction, RoomGate};
-                match state
-                    .deps
-                    .app_state
-                    .host_grants
-                    .allows_as(
-                        &room_jid,
-                        &sender_jid.to_bare(),
-                        evidence,
-                        HostGrantAction::Moderate,
-                    )
-                    .await
-                {
+                use crate::permissions::host_grant::RoomGate;
+                match state.deps.app_state.host_grants.room(&room_jid).await {
                     // The role a room no scope manages holds for a remote
                     // principal counts only as the effect boundary honours
                     // room moderation for its stream (ADR-0020 D8).
@@ -1886,7 +1852,6 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                             evidence,
                         )
                         .is_some_and(|witness| witness.privilege_honoured()),
-                    RoomGate::Managed(allowed) => allowed,
                     RoomGate::Unavailable => {
                         return vec![build_iq_error_xml_typed(
                             id,

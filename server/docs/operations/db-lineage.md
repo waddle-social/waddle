@@ -93,9 +93,7 @@ GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO <app role>;
 Never grant it to a restricted runtime role. The physical attestor requires
 that the restricted runtime cannot run `pg_control_system()`, and the
 restricted runtime reads the system identifier from the attested identity
-instead, the host-grant position included; see the
-[host-grant restore runbook](../../../docs/operations/authz-host-grant-restore.md)
-(`position_unreadable`).
+instead.
 
 Note: a `permission denied` on other objects (for example missing `SELECT`
 on `_lineage`) is reported as a plain verification failure, not

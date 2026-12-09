@@ -298,31 +298,6 @@ pub async fn begin_unattested_raw_writer_at(
     Ok(EnteredTransaction { transaction: tx })
 }
 
-/// Why a guarded store writer could not begin. Nothing was written.
-#[derive(Debug, thiserror::Error)]
-pub enum GuardedStoreWriterError {
-    /// The driver's own failure, kept so the store classifies lock and
-    /// statement timeouts the way it does for its other statements.
-    #[error(transparent)]
-    Database(DatabaseError),
-    #[error("the transaction's lock and statement bounds could not be installed")]
-    BoundsUnproven,
-    /// The live epoch is one this binary does not implement, or the
-    /// connection or schema is not the attested one.
-    #[error("the transaction could not prove the live protocol epoch")]
-    EpochUnproven(#[source] IngressSubstrateError),
-}
-
-impl From<IngressEntryError> for GuardedStoreWriterError {
-    fn from(error: IngressEntryError) -> Self {
-        match error {
-            IngressEntryError::Database(error) => Self::Database(error),
-            IngressEntryError::BoundsUnproven => Self::BoundsUnproven,
-            other => Self::EpochUnproven(other.into_substrate_error()),
-        }
-    }
-}
-
 async fn enter_ingress_transaction<'a>(
     site: TxSite,
     db: &'a Database,
@@ -349,33 +324,6 @@ async fn enter_ingress_transaction<'a>(
         transaction: EnteredTransaction { transaction },
         protocol_epoch,
     })
-}
-
-/// Begin a store writer with the store's own lock and statement bounds.
-#[track_caller]
-pub fn begin_guarded_store_writer(
-    db: &Database,
-    lock_timeout: Duration,
-    statement_timeout: Duration,
-) -> impl Future<Output = Result<EnteredTransaction<'_>, GuardedStoreWriterError>> + '_ {
-    begin_guarded_store_writer_at(TxSite::caller(), db, lock_timeout, statement_timeout)
-}
-
-/// [`begin_guarded_store_writer`] for a call site captured by a wrapper.
-pub async fn begin_guarded_store_writer_at(
-    site: TxSite,
-    db: &Database,
-    lock_timeout: Duration,
-    statement_timeout: Duration,
-) -> Result<EnteredTransaction<'_>, GuardedStoreWriterError> {
-    let mut entered = begin_unattested_raw_writer_at(site, db).await?;
-    if !set_local_transaction_timeouts(&mut entered.transaction, lock_timeout, statement_timeout)
-        .await
-        .map_err(GuardedStoreWriterError::Database)?
-    {
-        return Err(GuardedStoreWriterError::BoundsUnproven);
-    }
-    Ok(entered)
 }
 
 /// Bound transaction acquisition, including pool checkout and SQLite's

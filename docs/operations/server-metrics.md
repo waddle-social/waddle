@@ -114,7 +114,7 @@ Never add a tenant attribute to these instruments.
 
 `#[track_caller]` does not work on an `async fn`, so the begin entry points
 (`TenantDb::begin`, `Database::begin*`, the `typed_entry` begin functions,
-`IngressUnitOfWork::begin*`, `IngressSubstrate::begin`, the host-grant,
+`IngressUnitOfWork::begin*`, `IngressSubstrate::begin`, the
 account-binding and durable-SM `begin_write` helpers, `ConnectionGuard`
 `execute`/`query`/`execute_batch`) are ordinary functions that capture the
 caller and return a future. A wrapper that is still an `async fn` reports its
@@ -124,8 +124,7 @@ in `auth/session_endings.rs` and `notification_outbox/legacy_ancestry`,
 `begin_queue_acceptance` and `begin_prune_transaction` in
 `notification_outbox`, `begin_for_account` in `db/s2s_accounts.rs`,
 `begin_for_subscription` in `permissions/s2s_spaces.rs`,
-`begin_exclusive_relation` in `permissions/tuple/store.rs`, `begin_fence` and
-`begin_read`/`begin_interactive_read` in `permissions/host_grant`, `begin` in
+`begin_exclusive_relation` in `permissions/tuple/store.rs`, `begin` in
 `sm/pending_delivery/database/recovery_order.rs`,
 `account_bindings::begin_authorized`, and the `TenantDb::checkpoint` and
 `ensure_schema_version` jobs. Converting one is a local change: make it a
@@ -375,12 +374,6 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.extension.observation.publication.delay` | histogram | `ms` | — | `waddle_extension_observation_publication_delay_milliseconds_bucket / _sum / _count` | Time from committed room source to durable room result publication. |
 | `waddle.extension.observation.published` | counter | `1` | — | `waddle_extension_observation_published_total` | Saved room extension results admitted to the durable room broadcast path. |
 | `waddle.extension.observation.queue.delay` | histogram | `ms` | — | `waddle_extension_observation_queue_delay_milliseconds_bucket / _sum / _count` | Time from committed room source to its first extension invocation. |
-| `waddle.host_grant.enrolled_set.age` | gauge | `s` | — | `waddle_host_grant_enrolled_set_age_seconds` | Time since the load that installed this replica's host-grant enrolled set started, recorded on every refresh tick that completes; a rate-limited warning is logged once it exceeds 30 s. Readiness does not depend on it. |
-| `waddle.host_grant.enrolled_set.load_started` | gauge | `s` | — | `waddle_host_grant_enrolled_set_load_started_seconds` | Unix time at which the load that installed this replica's host-grant enrolled set started, recorded by each successful load. Alert per replica on `time()` minus it above 30 s, or on the series being absent; under the default cumulative temporality it keeps being exported while refreshes fail or hang. Enrollment relies on a new scope only once every serving replica reports a value later than the enrollment commit. |
-| `waddle.host_grant.fence.clock_skew` | gauge | `ms` | — | `waddle_host_grant_fence_clock_skew_milliseconds` | Difference between this replica's wall clock and PostgreSQL's `clock_timestamp()`, estimated from the middle of the round trip at the replica's last host-grant revocation fence registration or renewal. The fence's leases end on PostgreSQL's clock, so its hosts are kept in sync by NTP with an offset well under 1 s; a rate-limited warning is logged when the difference exceeds 500 ms by more than half the round trip. Alert per replica on a value above 500 ms that persists. |
-| `waddle.host_grant.fence.lease_lapsed` | counter | `1` | — | `waddle_host_grant_fence_lease_lapsed_total` | Times this replica's host-grant revocation fence lease ran out before it was renewed. Rooms of enrolled scopes are refused on the replica until it registers again; alert on a rate above zero that persists. |
-| `waddle.host_grant.fence.occupants_removed` | counter | `{session}` | — | `waddle_host_grant_fence_occupants_removed_total` | Occupant sessions the host-grant revocation sweep removed from managed rooms because the room's grants no longer admit their account. |
-| `waddle.host_grant.increases_dropped` | counter | `{increase}` | — | `waddle_host_grant_increases_dropped_total` | Recorded host-grant increases a reconciliation pass dropped before activation because the S2S snapshot of its replica no longer admits their remote initiator's home or no longer lists it as a trusted home. Each drop is an operation of the scope; a value above zero after a change of the trusted-home list or the admission policy is expected. |
 | `waddle.ingress.gc.orphan_sweep_failed` | counter | `{sweep}` | — | `waddle_ingress_gc_orphan_sweep_failed_total` | Orphan append-proof sweeps that failed without failing their maintenance pass. |
 | `waddle.janitor.sweeps` | counter | `{sweep}` | `janitor`, `outcome` | `waddle_janitor_sweeps_total` | Periodic janitor sweep ticks by janitor and outcome. |
 | `waddle.messages.delivered` | counter | `{message}` | `kind` | `waddle_messages_delivered_total` | Message stanzas with a body queued to a local recipient's connection, by kind (dm \| muc \| muc_pm). |

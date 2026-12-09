@@ -429,13 +429,8 @@ pub async fn start_with_config(
     // recipient set from the permission tuples, so offline channel
     // members keep receiving inbox rows / notification candidates
     // across deploys and actor respawns.
-    // Rooms that enrolled host-grant scopes manage hydrate from their
-    // canonical grants instead, and their actors keep a members-only
-    // configuration. The gate is the one the server state holds, so the
-    // attachment verified at startup reaches both.
     let tenant_membership_source = Arc::new(
-        durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone())
-            .with_host_grants(host_grants.clone()),
+        durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone()),
     );
     let durable_membership_source: Arc<dyn waddle_xmpp::muc::affiliation::DurableMembershipSource> =
         tenant_membership_source.clone();

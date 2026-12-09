@@ -104,17 +104,14 @@ definition waddle_grant_projection {
 }
 ```
 
-It holds the projection markers of the host-grant authority
-(`server/docs/planning/host-grant-authority-2047.md`): at most one
-relationship per enrolled scope lifecycle,
-`waddle_grant_projection:<lifecycle>#marker@waddle_grant_projection:<stamp>`.
-No permission refers to it. A deployment without an enrolled scope holds no
-relationship in it, and every check answers as under version 1.
+It was defined for the projection markers of the host-grant authority
+(`server/docs/planning/host-grant-authority-2047.md`), whose store was removed
+(#3594): nothing writes a marker now. No permission refers to it, and every
+check answers as under version 1.
 
 The codec guard treats the definition like any other: a store that holds
 projection markers and no codec marker is refused. Do not write or delete a
-projection marker by hand; the host-grant authority reads it to decide what a
-scope's projection holds.
+projection marker by hand.
 
 ## Startup
 
