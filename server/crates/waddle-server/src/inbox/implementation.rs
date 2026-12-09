@@ -13,6 +13,7 @@ use super::MessageKey;
 use super::Row;
 use super::Rows;
 use super::StanzaId;
+#[cfg(any(test, feature = "test-support"))]
 use super::Transaction;
 use super::Value;
 use super::{decode_row, encode_call_thread_columns, encode_kind, SELECT_COLS};

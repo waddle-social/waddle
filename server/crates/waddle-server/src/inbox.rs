@@ -3,6 +3,7 @@
 use crate::db::DatabaseError;
 use crate::db::Row;
 use crate::db::Rows;
+#[cfg(any(test, feature = "test-support"))]
 use crate::db::Transaction;
 use crate::db::Value;
 use std::path::Path;
