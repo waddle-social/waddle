@@ -55,6 +55,8 @@ function makeHarness(options: {
   activePeerJid?: string | null;
   channels?: ChannelSummary[];
   ambiguousRoomIds?: string[];
+  focused?: boolean;
+  threadOnScreen?: string;
 } = {}) {
   const ui = useChatShellState();
   ui.sidebarMode.value = options.sidebarMode ?? "channels";
@@ -64,6 +66,7 @@ function makeHarness(options: {
   const showDmNotification = mock(() => {});
   const selectChannelByRoomJid = mock(async () => {});
   const openDm = mock(async () => {});
+  const navigateTo = mock((_match: unknown) => {});
 
   const notifications = {
     showMentionNotification,
@@ -104,7 +107,9 @@ function makeHarness(options: {
       notifications,
       notifySettings,
       messageSound,
-      isWindowFocused: ref(true),
+      isWindowFocused: ref(options.focused ?? true),
+      isThreadOnScreen: (threadId) => threadId === options.threadOnScreen,
+      navigateTo,
       isSelfDoNotDisturb: () => options.doNotDisturb ?? false,
       pendingNotificationActivities,
       selectChannelByRoomJid,
@@ -122,6 +127,7 @@ function makeHarness(options: {
     showDmNotification,
     selectChannelByRoomJid,
     openDm,
+    navigateTo,
   };
 }
 
@@ -183,6 +189,40 @@ describe("useNotificationOrchestration channel activity", () => {
     opts.onNavigate?.(roomJid);
     expect(h.selectChannelByRoomJid).toHaveBeenCalledWith(roomJid);
     h.scope.stop();
+  });
+
+  test("a thread reply's banner opens the thread, not just the room", async () => {
+    const h = makeHarness();
+    h.pendingNotificationActivities.value = [activityEvent({ threadId: "root-1" })];
+    await nextTick();
+
+    const opts = h.showChannelMessageNotification.mock.calls[0]?.[0] as unknown as {
+      threadId?: string;
+      onNavigate?: (roomJid: string, threadId?: string) => void;
+    };
+    expect(opts.threadId).toBe("root-1");
+    opts.onNavigate?.("general@muc.example.test", opts.threadId);
+    expect(h.navigateTo).toHaveBeenCalledWith({
+      id: "channel",
+      params: { channelId: "general@muc.example.test" },
+      search: { thread: ["root-1"], pinned: false },
+    });
+    expect(h.selectChannelByRoomJid).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+
+  test("a thread reply with its thread panel open and the tab focused does not alert", async () => {
+    const focused = makeHarness({ threadOnScreen: "root-1" });
+    focused.pendingNotificationActivities.value = [activityEvent({ threadId: "root-1" })];
+    await nextTick();
+    expect(focused.showChannelMessageNotification).not.toHaveBeenCalled();
+    focused.scope.stop();
+
+    const away = makeHarness({ threadOnScreen: "root-1", focused: false });
+    away.pendingNotificationActivities.value = [activityEvent({ threadId: "root-1" })];
+    await nextTick();
+    expect(away.showChannelMessageNotification).toHaveBeenCalledTimes(1);
+    away.scope.stop();
   });
 
   test("colliding bindings do not supply a notification label", async () => {
@@ -285,6 +325,32 @@ describe("useNotificationOrchestration DM activity", () => {
     h.orchestration.notifyDmActivity(dmMessage());
 
     expect(h.showDmNotification).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+
+  test("shows the banner for the open DM while the tab is not focused", () => {
+    const h = makeHarness({ sidebarMode: "dms", activePeerJid: "bob@example.test", focused: false });
+    h.ui.activePage.value = "chat";
+    h.orchestration.notifyDmActivity(dmMessage());
+
+    expect(h.showDmNotification).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+
+  test("a DM thread reply's banner opens the thread", () => {
+    const h = makeHarness();
+    h.orchestration.notifyDmActivity(dmMessage({ threadId: "root-9" }));
+    const opts = h.showDmNotification.mock.calls[0]?.[0] as unknown as {
+      threadId?: string;
+      onNavigate?: (peerJid: string, threadId?: string) => void;
+    };
+    opts.onNavigate?.("bob@example.test", opts.threadId);
+    expect(h.navigateTo).toHaveBeenCalledWith({
+      id: "dm",
+      params: { peerJid: "bob@example.test" },
+      search: { thread: ["root-9"], pinned: false },
+    });
+    expect(h.openDm).not.toHaveBeenCalled();
     h.scope.stop();
   });
 

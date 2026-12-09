@@ -21,6 +21,7 @@ import { applyPinEvent } from "@/stores/pinned-messages";
 import { hydrateSinglePinnedBody } from "@/services/pinned-message-bodies";
 import { trustedLinkPreviewMediaOrigin } from "@/lib/xmpp/link-preview";
 import { roomMessageFromArchived } from "@/lib/xmpp/wasm-message-codecs";
+import { roomActivityEventFromMessage } from "@/lib/xmpp/client-mam";
 import {
   type TimelineMessage,
 } from "@/lib/chat-ui";
@@ -227,17 +228,7 @@ export function useChannelMessages(
           !msg.replacesId &&
           !msg.retractsId
         ) {
-          recordRoomActivity({
-            roomJid: msg.roomJid,
-            nick: msg.nick,
-            ...(msg.authorRealJid ? { authorRealJid: msg.authorRealJid } : {}),
-            ...(msg.senderDisplayName ? { senderName: msg.senderDisplayName } : {}),
-            body: msg.body,
-            ...(msg.stanzaId ? { stanzaId: msg.stanzaId } : {}),
-            ...(msg.mentions ? { mentions: msg.mentions } : {}),
-            ...(msg.broadcastMention ? { broadcastMention: msg.broadcastMention } : {}),
-            ...(msg.createdAtSource === "archive" ? { fromArchive: true } : {}),
-          });
+          recordRoomActivity(roomActivityEventFromMessage(msg));
         }
         // The selected room keeps its timeline whole behind a view: messages,
         // corrections and retractions still merge there.
@@ -269,18 +260,13 @@ export function useChannelMessages(
         const isMentioned =
           !!msg.broadcastMention ||
           msg.mentions?.some(isSessionMention);
-        if (!isOwnRoomOccupant(msg.roomJid, msg.nick, session.value?.jid, msg.authorRealJid) && isTabHidden()) {
-          const activity: RoomActivityEvent = {
-            roomJid: msg.roomJid,
-            nick: msg.nick,
-            ...(msg.authorRealJid ? { authorRealJid: msg.authorRealJid } : {}),
-            ...(msg.senderDisplayName ? { senderName: msg.senderDisplayName } : {}),
-            body: msg.body,
-          };
-          if (msg.stanzaId) activity.stanzaId = msg.stanzaId;
-          if (msg.mentions) activity.mentions = msg.mentions;
-          if (msg.broadcastMention) activity.broadcastMention = msg.broadcastMention;
-          if (msg.createdAtSource === "archive") activity.fromArchive = true;
+        const isOwn = isOwnRoomOccupant(msg.roomJid, msg.nick, session.value?.jid, msg.authorRealJid);
+        // The feed hides thread replies, so a mention in one is missed
+        // even with the channel on screen and the tab focused: it alerts
+        // and records like a hidden-tab arrival.
+        const isHiddenThreadMention = !!isMentioned && !isFeedVisibleRoomMessage(msg);
+        if (!isOwn && (isTabHidden() || isHiddenThreadMention)) {
+          const activity = roomActivityEventFromMessage(msg);
           // Same policy as `recordRoomActivity`: archive decodes (MAM
           // catch-up re-emissions) never notify, but a genuinely-missed
           // mention still records — idempotent by stanza-id.
@@ -788,12 +774,14 @@ export function useChannelMessages(
 
   function recordRoomActivity(event: RoomActivityEvent) {
     const roomJid = barePeerJid(event.roomJid);
-    activeChannels.value = new Set([...activeChannels.value, roomJid]);
-    // MAM catch-up re-emissions never notify: a replayed banner for a
-    // message the user may already have seen is spam, and the push
-    // pipeline covers the disconnected window.
-    if (!event.fromArchive && !isOwnActivity(event) && isTabHidden()) {
-      enqueueNotificationActivity(event);
+    // Our own message (sent from another device) and MAM catch-up
+    // re-emissions are not new activity: neither marks the room active
+    // nor notifies. A replayed banner for a message the user may already
+    // have seen is spam, and the push pipeline covers the disconnected
+    // window; the server inbox is the authority for offline unread.
+    if (!event.fromArchive && !isOwnActivity(event)) {
+      activeChannels.value = new Set([...activeChannels.value, roomJid]);
+      if (isTabHidden()) enqueueNotificationActivity(event);
     }
     // Mentions DO record from catch-up — the server inbox tracks unread
     // only, not mentions, so a mention missed while disconnected has no

@@ -48,7 +48,24 @@ function hasNotificationApi(): boolean {
   return typeof window !== "undefined" && "Notification" in window;
 }
 
-interface MentionNotificationOptions {
+/** What a banner is about; the service worker stores the same shape on its own banners. */
+export interface NotificationReadContext {
+  /** Bare JID of the account the banner belongs to, lowercased. */
+  to?: string;
+  /** Room bare JID, DM peer bare JID, or full occupant JID of a MUC private chat. */
+  conversation: string;
+  /** XEP-0201 thread the message was sent in; absent for the main feed. */
+  thread?: string;
+}
+
+interface ForegroundBannerOptions {
+  /** The signed-in account; scopes the banner tag as the service worker does. */
+  accountJid?: string | null;
+  /** XEP-0201 thread of a thread reply. */
+  threadId?: string;
+}
+
+interface MentionNotificationOptions extends ForegroundBannerOptions {
   senderNick: string;
   channelName: string;
   body: string;
@@ -59,25 +76,25 @@ interface MentionNotificationOptions {
    * `waddle:item-shown` so a Web Push for the same id (arriving a few
    * tens of ms later) is suppressed instead of double-firing. */
   stanzaId?: string;
-  onNavigate?: (roomJid: string) => void;
+  onNavigate?: (roomJid: string, threadId?: string) => void;
 }
 
-interface ChannelMessageNotificationOptions {
+interface ChannelMessageNotificationOptions extends ForegroundBannerOptions {
   senderNick: string;
   channelName: string;
   body: string;
   roomJid: string;
   stanzaId?: string;
-  onNavigate?: (roomJid: string) => void;
+  onNavigate?: (roomJid: string, threadId?: string) => void;
 }
 
-interface DmNotificationOptions {
+interface DmNotificationOptions extends ForegroundBannerOptions {
   senderUsername: string;
   peerJid: string;
   body: string;
   /** XEP-0359 stanza id; see `MentionNotificationOptions.stanzaId`. */
   stanzaId?: string;
-  onNavigate?: (peerJid: string) => void;
+  onNavigate?: (peerJid: string, threadId?: string) => void;
 }
 
 export function shouldShowChannelForegroundNotification(opts: {
@@ -114,18 +131,110 @@ function postItemShownToServiceWorker(itemId: string | undefined): void {
   }
 }
 
+/// Banners the page itself showed and has not closed yet, so a read can
+/// close them: `getNotifications()` lists only the service worker's.
+const liveForegroundBanners = new Map<Notification, NotificationReadContext>();
+
+function bannerContext(conversation: string, opts: ForegroundBannerOptions): NotificationReadContext {
+  return {
+    ...(opts.accountJid ? { to: barePart(opts.accountJid).toLowerCase() } : {}),
+    conversation,
+    ...(opts.threadId ? { thread: opts.threadId } : {}),
+  };
+}
+
+/// One banner per conversation and account, in the exact shape the
+/// service worker tags its push banners (`sw-template.js`), so the browser
+/// replaces one with the other instead of stacking both when the
+/// stanza-id dedup misses.
+function bannerTag(context: NotificationReadContext): string {
+  return context.to ? `${context.to} ${context.conversation}` : context.conversation;
+}
+
+/** Shows a page banner that closes on click or when its conversation is read. */
+function showForegroundBanner(
+  title: string,
+  body: string,
+  context: NotificationReadContext,
+  onClick: () => void,
+): void {
+  const notification = new Notification(title, { body, tag: bannerTag(context), icon: notificationIconUrl() });
+  liveForegroundBanners.set(notification, context);
+  const close = () => {
+    liveForegroundBanners.delete(notification);
+    notification.close();
+  };
+  notification.onclose = () => liveForegroundBanners.delete(notification);
+  notification.onclick = () => {
+    window.focus();
+    onClick();
+    close();
+  };
+  // No timer: it shares the push banner's tag, so closing it early would
+  // also drop a still-unread push banner. Reading the conversation closes it.
+}
+
+/**
+ * Closes every banner still on screen (the page's own and the service
+ * worker's push banners) whose conversation or thread `isRead` accepts.
+ * Call it when read state changes, here or from another device.
+ */
+export async function closeNotificationsForReadConversations(
+  isRead: (context: NotificationReadContext) => boolean,
+): Promise<void> {
+  for (const [notification, context] of [...liveForegroundBanners]) {
+    if (!isRead(context)) continue;
+    liveForegroundBanners.delete(notification);
+    notification.close();
+  }
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    for (const notification of await registration?.getNotifications() ?? []) {
+      const context = (notification.data as { context?: Partial<NotificationReadContext> } | null)?.context;
+      if (typeof context?.conversation !== "string" || !context.conversation) continue;
+      const read = isRead({
+        ...(typeof context.to === "string" && context.to ? { to: context.to.toLowerCase() } : {}),
+        conversation: context.conversation,
+        ...(typeof context.thread === "string" && context.thread ? { thread: context.thread } : {}),
+      });
+      if (read) notification.close();
+    }
+  } catch {
+    // best-effort: a missing or busy service worker leaves its banners up
+  }
+}
+
+/// Service worker → page: a clicked push banner asks the page to route
+/// in-app instead of reloading it (`openConversation` in `sw-template.js`).
+/// `open` returns false to decline (another account's URL); the worker
+/// then falls back to a full navigation.
+const SW_NAVIGATE_MESSAGE_TYPE = "waddle:navigate";
+export function listenForNotificationNavigation(open: (url: URL) => boolean): () => void {
+  const serviceWorker = typeof navigator === "undefined" ? undefined : navigator.serviceWorker;
+  if (!serviceWorker || typeof window === "undefined") return () => {};
+  const onMessage = (event: MessageEvent) => {
+    const data = event.data as { type?: string; url?: unknown } | undefined;
+    if (data?.type !== SW_NAVIGATE_MESSAGE_TYPE) return;
+    let ok = false;
+    try {
+      const url = new URL(String(data.url), window.location.origin);
+      ok = url.origin === window.location.origin && open(url);
+    } catch {
+      ok = false;
+    }
+    event.ports[0]?.postMessage({ ok });
+  };
+  serviceWorker.addEventListener("message", onMessage);
+  return () => serviceWorker.removeEventListener("message", onMessage);
+}
+
 /**
  * `accountKey` names the account these notifications belong to. Push
- * bookkeeping (node, device id, VAPID kid) and notification tags are scoped
- * by it, so two accounts never share a registration or replace each other's
- * banners even when a room or peer JID is identical on both servers.
+ * bookkeeping (node, device id, VAPID kid) is scoped by it, so two accounts
+ * never share a registration even when a JID is identical on both servers.
  */
 export function usePushNotifications(accountKey: () => string | null = () => null) {
   const pushScope = (userJid: string): string => accountKey() ?? barePart(userJid);
-  const notificationTag = (conversation: string): string => {
-    const scope = accountKey();
-    return scope ? `${scope}:${conversation}` : conversation;
-  };
   const permissionState = ref<NotificationPermission>(
     hasNotificationApi() ? Notification.permission : "denied",
   );
@@ -189,27 +298,11 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
       : `@${opts.senderNick} in #${opts.channelName}`;
     const body = notificationBody(opts.body, opts.senderNick);
 
-    const notification = new Notification(title, {
-      body,
-      // Per-room tag intentionally lets the browser replace an older
-      // visible banner for the same channel while every stanza id still
-      // posts to the service worker for Web Push dedup below.
-      tag: notificationTag(opts.roomJid),
-      icon: notificationIconUrl(),
-    });
-
-    notification.onclick = () => {
-      window.focus();
-      opts.onNavigate?.(opts.roomJid);
-      notification.close();
-    };
-
-    // Foreground→SW dedup signal: post BEFORE the setTimeout-close so
-    // the SW Map records the id even if the user dismisses the banner
-    // before the SW push arrives.
+    // One banner per room: a newer one replaces the older, while every
+    // stanza id still posts to the service worker for Web Push dedup.
+    showForegroundBanner(title, body, bannerContext(opts.roomJid, opts), () =>
+      opts.onNavigate?.(opts.roomJid, opts.threadId));
     postItemShownToServiceWorker(opts.stanzaId);
-
-    setTimeout(() => notification.close(), 5000);
   }
 
   function showChannelMessageNotification(opts: ChannelMessageNotificationOptions) {
@@ -217,40 +310,26 @@ export function usePushNotifications(accountKey: () => string | null = () => nul
     if (permissionState.value !== "granted" || !notificationsEnabled.value) return;
 
     const body = notificationBody(opts.body, opts.senderNick);
-    const notification = new Notification(`@${opts.senderNick} in #${opts.channelName}`, {
+    showForegroundBanner(
+      `@${opts.senderNick} in #${opts.channelName}`,
       body,
-      // Match mention notifications: one visible banner per room, with
-      // per-message Web Push dedup still handled by stanza id below.
-      tag: notificationTag(opts.roomJid),
-      icon: notificationIconUrl(),
-    });
-
-    notification.onclick = () => {
-      window.focus();
-      opts.onNavigate?.(opts.roomJid);
-      notification.close();
-    };
-
+      bannerContext(opts.roomJid, opts),
+      () => opts.onNavigate?.(opts.roomJid, opts.threadId),
+    );
     postItemShownToServiceWorker(opts.stanzaId);
-    setTimeout(() => notification.close(), 5000);
   }
 
   function showDmNotification(opts: DmNotificationOptions) {
     if (!hasNotificationApi()) return;
     if (permissionState.value !== "granted" || !notificationsEnabled.value) return;
     const body = notificationBody(opts.body, opts.senderUsername);
-    const notification = new Notification(`Message from @${opts.senderUsername}`, {
+    showForegroundBanner(
+      `Message from @${opts.senderUsername}`,
       body,
-      tag: notificationTag(opts.peerJid),
-      icon: notificationIconUrl(),
-    });
-    notification.onclick = () => {
-      window.focus();
-      opts.onNavigate?.(opts.peerJid);
-      notification.close();
-    };
+      bannerContext(opts.peerJid, opts),
+      () => opts.onNavigate?.(opts.peerJid, opts.threadId),
+    );
     postItemShownToServiceWorker(opts.stanzaId);
-    setTimeout(() => notification.close(), 5000);
   }
 
   // -- Service worker + Web Push --

@@ -203,6 +203,19 @@ describe("useDirectMessageConversations", () => {
     expect(composable.totalUnreadCount.value).toBe(0);
   });
 
+  test("a local read does not swallow a newer message when the client clock runs ahead", async () => {
+    const lastUpdated = epochSeconds("2026-01-02T12:00:00Z");
+    const row: InboxEntry = { partner: "bob@example.com", kind: "direct", lastStanzaId: "sid-1", lastUpdated, unread: 1 };
+    const { composable } = makeComposable({ client: makeClient([row]) });
+    await composable.hydrateFromInbox();
+    // Real "now" (the test machine's clock) is far ahead of these server stamps.
+    composable.markRead("bob@example.com");
+    expect(composable.totalUnreadCount.value).toBe(0);
+
+    composable.onInboxPush({ ...row, lastStanzaId: "sid-2", lastUpdated: lastUpdated + 5, unread: 1 });
+    expect(composable.totalUnreadCount.value).toBe(1);
+  });
+
   test("hydrateFromInbox preserves newer live DM activity", async () => {
     const client = makeClient([
       {

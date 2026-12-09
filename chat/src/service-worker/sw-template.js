@@ -187,12 +187,26 @@ self.addEventListener("push", (event) => {
   };
   const unreadCount = parsed.unread;
   const itemId = parsed.item;
+  // The conversation was read on another device: nothing to show, its
+  // banners go away and the badge follows the account's new total.
+  if (parsed.class === READ_CLASS) {
+    event.waitUntil(
+      Promise.all([
+        updateAppBadge(unreadCount),
+        postUnreadCountToClients(unreadCount),
+        closeReadNotifications(parsed),
+      ]),
+    );
+    return;
+  }
   const route = routeFromContext(context) ?? "/";
   // XEP-0357 §4 forbids the Push Service from receiving message
   // content, so the envelope never carries title/body. The SW always
   // renders the count-derived default title with an empty body.
   const isMissedCall = context.class === MISSED_CALL_CLASS;
-  const title = isMissedCall ? "Missed call" : defaultTitle(unreadCount);
+  const title = isMissedCall
+    ? "Missed call"
+    : context.class === "call" ? "Incoming call" : defaultTitle(unreadCount);
   const body = "";
   // A missed call keeps its own banner beside the conversation's
   // message banner instead of replacing it.
@@ -216,15 +230,73 @@ self.addEventListener("push", (event) => {
     Promise.all([
       updateAppBadge(unreadCount),
       postUnreadCountToClients(unreadCount),
-      self.registration.showNotification(title, {
-        body,
-        tag,
-        icon: NOTIFICATION_ICON_URL,
-        data: { url: route, context },
-      }),
+      // A focused, visible chat window is already showing the message or
+      // its in-app unread marks: no OS banner on top of it.
+      isChatWindowFocused(context.to).then((focused) =>
+        focused
+          ? undefined
+          : self.registration.showNotification(title, {
+            body,
+            tag,
+            icon: NOTIFICATION_ICON_URL,
+            data: { url: route, context },
+          })),
     ]),
   );
 });
+
+/// Closes this worker's banners for a read conversation of one account.
+/// A thread closes only that thread's banners. Without one, a room's own
+/// row was read: its thread banners stay, as thread unread is separate. A
+/// DM has no thread rows, so its read closes its thread banners too.
+const READ_CLASS = "read";
+
+async function closeReadNotifications({ to, conversation, thread }) {
+  if (!conversation) return;
+  try {
+    for (const notification of await self.registration.getNotifications()) {
+      const shown = notification.data?.context;
+      if (!shown || shown.conversation !== conversation) continue;
+      if ((shown.to ?? "").toLowerCase() !== (to ?? "").toLowerCase()) continue;
+      if (thread ? shown.thread !== thread : shown.thread && !DM_CLASS_VALUES.has(shown.class)) continue;
+      notification.close();
+    }
+  } catch {
+    // best-effort: the banners stay until clicked
+  }
+}
+
+/// True when a focused, visible chat window shows the account the push
+/// was sent to. Only a positive match counts: a bare-path tab may show
+/// another account. Never on Safari, which revokes a subscription whose
+/// pushes show no notification, focused window or not.
+async function isChatWindowFocused(to) {
+  try {
+    const [windowClients, account, subscription] = await Promise.all([
+      clients.matchAll({ type: "window", includeUncontrolled: true }),
+      withAccountPrefix(to, ""),
+      self.registration.pushManager?.getSubscription?.(),
+    ]);
+    if (!account || isApplePushEndpoint(subscription?.endpoint)) return false;
+    return windowClients.some((client) => {
+      if (client.focused !== true || client.visibilityState !== "visible") return false;
+      const url = new URL(client.url);
+      if (url.origin !== self.location.origin) return false;
+      const shown = /^\/a\/[0-9a-f]{16}(?=\/|$)/.exec(url.pathname)?.[0];
+      return shown === account;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function isApplePushEndpoint(endpoint) {
+  try {
+    return typeof endpoint === "string" && new URL(endpoint).hostname.endsWith(".push.apple.com");
+  } catch {
+    return false;
+  }
+}
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
@@ -237,13 +309,61 @@ self.addEventListener("notificationclick", (event) => {
   // arbitrary origin.
   const safeUrl = sameOriginUrl(event.notification.data?.url) ?? "/";
   event.waitUntil(
-    withAccountPrefix(event.notification.data?.context?.to, safeUrl).then((url) =>
-      clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
-        const client = chooseWindowClient(windowClients, url);
-        return client ? client.focus().then(() => client.navigate(url)) : clients.openWindow(url);
-      })),
+    withAccountPrefix(event.notification.data?.context?.to, safeUrl).then((url) => openConversation(url)),
   );
 });
+
+/// Opens `url` in a chat tab this worker controls, asking the page to
+/// route in-app first: `WindowClient.navigate` reloads the page, which
+/// drops the XMPP session, a running call and any unsent draft. A tab
+/// the worker does not control can be neither messaged reliably nor
+/// navigated (`navigate` rejects), so the conversation opens in a new
+/// window instead; the click allows only one focus or open.
+async function openConversation(url) {
+  const [windowClients, controlled] = await Promise.all([
+    clients.matchAll({ type: "window", includeUncontrolled: true }),
+    clients.matchAll({ type: "window" }),
+  ]);
+  const client = chooseWindowClient(
+    windowClients.filter((candidate) => controlled.some((own) => own.id === candidate.id)),
+    url,
+  );
+  if (!client) return clients.openWindow(url);
+  await client.focus();
+  if (await requestInAppNavigation(client, url)) return;
+  try {
+    await client.navigate(url);
+  } catch {
+    // The tab stays focused on what it showed.
+  }
+}
+
+/// Asks the page to route to `url` without a reload. The page answers on
+/// the message port (`chat/src/shell/notifications.ts`); no answer within
+/// the timeout (an older page, or one still loading) means "not handled".
+const NAVIGATE_MESSAGE_TYPE = "waddle:navigate";
+const NAVIGATE_ACK_TIMEOUT_MS = 1000;
+
+function requestInAppNavigation(client, url) {
+  if (typeof client.postMessage !== "function" || typeof MessageChannel === "undefined") {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const finish = (handled) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(handled);
+    };
+    const timer = setTimeout(() => finish(false), NAVIGATE_ACK_TIMEOUT_MS);
+    channel.port1.onmessage = (event) => finish(event.data?.ok === true);
+    try {
+      client.postMessage({ type: NAVIGATE_MESSAGE_TYPE, url }, [channel.port2]);
+    } catch {
+      finish(false);
+    }
+  });
+}
 
 /// The chat names the account a page shows as `/a/<accountKey>/…`. A push
 /// says which account it was sent to (`to`, that account's bare JID), so
@@ -340,10 +460,11 @@ function defaultTitle(unreadCount) {
 /// `crates/waddle-xmpp/src/push/envelope.rs::PushEnvelope`:
 ///
 ///   * `v`            — schema version (must equal 1)
-///   * `class`        — granular NotificationClass (`"dm"`, `"personal_mention"`, …)
+///   * `class`        — granular NotificationClass (`"dm"`, `"personal_mention"`, …),
+///                      or `"read"`: the conversation was read elsewhere
 ///   * `conversation` — DM peer bare JID or MUC room bare JID
 ///   * `thread`       — XEP-0201 thread id (optional)
-///   * `item`         — originating stanza id (used for in-band dedup)
+///   * `item`         — originating stanza id (used for in-band dedup; none on `"read"`)
 ///   * `unread`       — XEP-0357 message-count snapshot (optional)
 ///   * `to`           — bare JID of the account the push was sent to
 ///
@@ -390,14 +511,14 @@ function parseV1Envelope(data) {
 /// `NotificationClass::as_db_value` in
 /// `crates/waddle-server/src/notification_outbox.rs`, which every
 /// publish carries:
-///   * `dm`, `dm_mention`, `missed_call`                     → DM
+///   * `dm`, `dm_mention`, `call`, `missed_call`             → DM
 ///   * `personal_mention`, `channel_mention`,
 ///     `active_channel_mention`, `notify_all`                → MUC
 ///
 /// An unknown or absent class has no routable target: a JID's domain
 /// does not say whether it is a MUC service.
 const MISSED_CALL_CLASS = "missed_call";
-const DM_CLASS_VALUES = new Set(["dm", "dm_mention", MISSED_CALL_CLASS]);
+const DM_CLASS_VALUES = new Set(["dm", "dm_mention", "call", MISSED_CALL_CLASS]);
 const MUC_CLASS_VALUES = new Set([
   "personal_mention",
   "channel_mention",

@@ -14,7 +14,9 @@ export interface ChannelActivityNotificationDeps {
       roomJid: string;
       isBroadcast: boolean;
       stanzaId?: string;
-      onNavigate?: (roomJid: string) => void;
+      accountJid?: string | null;
+      threadId?: string;
+      onNavigate?: (roomJid: string, threadId?: string) => void;
     }) => void;
     showChannelMessageNotification: (opts: {
       senderNick: string;
@@ -22,7 +24,9 @@ export interface ChannelActivityNotificationDeps {
       body: string;
       roomJid: string;
       stanzaId?: string;
-      onNavigate?: (roomJid: string) => void;
+      accountJid?: string | null;
+      threadId?: string;
+      onNavigate?: (roomJid: string, threadId?: string) => void;
     }) => void;
   };
   messageSound?: {
@@ -36,7 +40,7 @@ export interface ChannelActivityNotificationDeps {
   resolveChannelNameFromJid: (roomJid: string) => string | null;
   /** The room's XEP-0492 §3 group kind, which picks its default mode. */
   resolveChannelKindFromJid: (roomJid: string) => ConversationKind;
-  onNavigate: (roomJid: string) => void;
+  onNavigate: (roomJid: string, threadId?: string) => void;
 }
 
 export interface DmActivityNotificationDeps {
@@ -47,7 +51,9 @@ export interface DmActivityNotificationDeps {
       peerJid: string;
       body: string;
       stanzaId?: string;
-      onNavigate?: (peerJid: string) => void;
+      accountJid?: string | null;
+      threadId?: string;
+      onNavigate?: (peerJid: string, threadId?: string) => void;
     }) => void;
   };
   messageSound?: {
@@ -59,7 +65,7 @@ export interface DmActivityNotificationDeps {
   isTabFocused?: () => boolean;
   sessionJid: string | null | undefined;
   activePeerJid: string | null | undefined;
-  onNavigate: (peerJid: string) => void;
+  onNavigate: (peerJid: string, threadId?: string) => void;
 }
 
 /** The sender of a room message by display name: the stamp, else the occupant's known name, else the nick. */
@@ -91,6 +97,10 @@ export function showForegroundNotificationForChannelActivity(
   }
 
   const senderNick = roomActivitySenderLabel(event);
+  const banner = {
+    accountJid: deps.sessionJid,
+    ...(event.threadId ? { threadId: event.threadId } : {}),
+  };
   if (isMention) {
     deps.notifications.showMentionNotification({
       senderNick,
@@ -99,6 +109,7 @@ export function showForegroundNotificationForChannelActivity(
       roomJid: event.roomJid,
       isBroadcast,
       stanzaId: event.stanzaId,
+      ...banner,
       onNavigate: deps.onNavigate,
     });
     return;
@@ -110,6 +121,7 @@ export function showForegroundNotificationForChannelActivity(
     body: event.body,
     roomJid: event.roomJid,
     stanzaId: event.stanzaId,
+      ...banner,
     onNavigate: deps.onNavigate,
   });
 }
@@ -128,7 +140,8 @@ export function showForegroundNotificationForDmActivity(
   deps: DmActivityNotificationDeps,
 ): void {
   const isSelf = barePeerJid(message.fromJid) === barePeerJid(deps.sessionJid ?? "");
-  const isViewingThisDm = deps.activePeerJid === message.peerJid;
+  // An open conversation in a tab nobody is looking at is not being read.
+  const isViewingThisDm = deps.activePeerJid === message.peerJid && deps.isTabFocused?.() !== false;
   if (isSelf || isViewingThisDm) return;
 
   const mode = deps.notifySettings.getMode(message.peerJid, "direct-chat");
@@ -151,6 +164,9 @@ export function showForegroundNotificationForDmActivity(
     peerJid: message.peerJid,
     body: message.body,
     stanzaId: message.stanzaId,
+    accountJid: deps.sessionJid,
+    // A thread's root message carries its own id as the thread id.
+    ...(message.threadId && message.threadId !== message.id ? { threadId: message.threadId } : {}),
     onNavigate: deps.onNavigate,
   });
 }
