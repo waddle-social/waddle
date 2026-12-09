@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29946299,
+    "build": 29946326,
     "version": "0.1.0",
-    "length": 56445412,
-    "edSignature": "2mf+rDSSsimiWbrMcRLQVn0CIYwDimc2nWu6uBYaG6dEXhcdTMe7XH32ocInsf9ChuN4HSizgUep3jEMsQijDQ==",
+    "length": 56771532,
+    "edSignature": "ZySaZIGIF9pATr5dTMo6ouRcJ3ShP3JR3QMBVtIVyiS1hkaf7FlVFjOYF98HNQKQaZOqhWrC2fAULhUc05yKBA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946299-b1e89b1/waddle-macos.dmg",
-    "notes": "feat(server): let spaces link rooms on other servers (#3584)",
-    "publishedAt": "2026-12-09T01:11:38.534Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946326-45ce908/waddle-macos.dmg",
+    "notes": "feat(server): count space links in spaces:list (#3587)",
+    "publishedAt": "2026-12-09T01:41:17.255Z"
   }
 }
