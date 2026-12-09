@@ -125,3 +125,48 @@ fn an_unknown_calls_field_makes_the_manifest_unparseable() {
     let error = parsed.expect_err("unknown field").to_string();
     assert!(error.contains("maxRooms"), "{error}");
 }
+
+#[test]
+fn each_tenant_resolves_its_own_audit_retention() {
+    let resolver = TenantHostResolver::multi_tenant(
+        default_tenant(),
+        &[
+            manifest("short.example", Some(json!({"auditRetentionDays": 90}))),
+            manifest("plain.example", Some(json!({"enabled": false}))),
+            manifest("bare.example", None),
+        ],
+    )
+    .expect("resolver");
+    let days = |tenant: &str| {
+        resolver.active_audit_retention_days(&TenantId::parse(tenant).expect("tenant id"))
+    };
+
+    assert_eq!(days("short.example"), Some(Some(90)));
+    assert_eq!(days("plain.example"), Some(None));
+    assert_eq!(days("bare.example"), Some(None));
+    assert_eq!(days("waddle.social"), Some(None), "the default tenant");
+    assert_eq!(days("unknown.example"), None);
+}
+
+#[test]
+fn an_audit_retention_of_no_days_disables_its_tenant() {
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+        default_tenant(),
+        &[manifest(
+            "bad.example",
+            Some(json!({"auditRetentionDays": 0})),
+        )],
+    );
+
+    assert!(matches!(
+        rejected.as_slice(),
+        [rejection] if matches!(
+            rejection.error,
+            TenantRoutingError::InvalidCalls {
+                source: InvalidTenantCalls::AuditRetentionDays,
+                ..
+            }
+        )
+    ));
+    assert_eq!(resolved_calls(&resolver, "bad.example"), None);
+}

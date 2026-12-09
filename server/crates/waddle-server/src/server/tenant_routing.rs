@@ -930,6 +930,27 @@ impl TenantHostResolver {
         self.snapshot().ok()?.spec_of(tenant_id).cloned()
     }
 
+    /// The days the active tenant `tenant_id`'s manifest keeps its audit
+    /// trail (`calls.auditRetentionDays`): `Some(None)` when it sets none,
+    /// and `None` when no active tenant has that identity or the routing
+    /// table cannot be read. Both answers come from one routing table, so a
+    /// reload cannot make a tenant that sets its own days look like one
+    /// that sets none.
+    pub fn active_audit_retention_days(&self, tenant_id: &TenantId) -> Option<Option<u32>> {
+        let is_default = *tenant_id == self.fallback.tenant_id;
+        if !self.multi_tenant {
+            return is_default.then_some(None);
+        }
+        let table = self.snapshot().ok()?;
+        (is_default || table.tenant(tenant_id).is_some()).then(|| {
+            table
+                .spec_of(tenant_id)?
+                .calls
+                .as_ref()?
+                .audit_retention_days
+        })
+    }
+
     /// The key of `tenant`, the state it owns is kept under.
     pub(crate) fn tenant_key(&self, tenant: &ResolvedTenant) -> TenantKey {
         TenantKey::new(tenant, tenant.tenant_id == self.fallback.tenant_id)

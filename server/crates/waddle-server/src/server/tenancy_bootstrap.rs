@@ -104,6 +104,11 @@ pub struct TenantCallsSpec {
     /// 3600. The SFU's own `LIVEKIT_TOKEN_TTL_SECONDS` still bounds it.
     #[serde(default)]
     pub token_ttl_seconds: Option<u32>,
+    /// Days this tenant's audit trail is kept (at least 1). Without it the
+    /// deployment's default applies; the deployment's minimum bounds it
+    /// ([`crate::server::audit_retention`]).
+    #[serde(default)]
+    pub audit_retention_days: Option<u32>,
     /// A LiveKit SFU of this tenant's own. Without it the tenant's calls
     /// run on the deployment's shared SFU (`LIVEKIT_*`).
     #[serde(default)]

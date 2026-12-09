@@ -1159,6 +1159,7 @@ async fn create_websocket_state(
         pubsub_database_storage,
         s2s_router,
     } = storage;
+    state.install_audit_retention(crate::server::audit_retention::AuditRetention::from_env()?)?;
     // Create connection registry for WebSocket message routing
     let connection_registry = Arc::new(ConnectionRegistry::new());
 
