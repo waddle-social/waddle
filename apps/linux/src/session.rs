@@ -1284,7 +1284,9 @@ fn record_markup(conversation: &str, ids: &[Option<&str>], markup: &Markup<'_>) 
         Some(replaced) => markup::record(conversation, &[replaced], &body, &spans, true),
         None => {
             let ids: Vec<&str> = ids.iter().flatten().copied().collect();
-            markup::record(conversation, &ids, &body, &spans, false);
+            // A reply is kept even when plain, so its pin reads without
+            // the fallback quote.
+            markup::record(conversation, &ids, &body, &spans, markup.fallback.is_some());
         }
     }
 }
@@ -1694,6 +1696,23 @@ pub(crate) mod tests {
                 id: "s0".into(),
                 sender: Some("bob".into())
             })
+        );
+    }
+
+    #[test]
+    fn plain_replies_are_recorded_without_their_fallback() {
+        let mut message = wire(
+            "pinned-reply@muc.waddle.social/ann",
+            "groupchat",
+            "> bob wrote:\n> hi\nhello",
+        );
+        message.reply_to_id = Some("s0".into());
+        message.reply_fallback_start = Some(0);
+        message.reply_fallback_end = Some(18);
+        arrival(message, &me()).expect("arrival");
+        assert_eq!(
+            markup::recorded("pinned-reply@muc.waddle.social", "o1"),
+            Some(("hello".to_string(), Vec::new()))
         );
     }
 

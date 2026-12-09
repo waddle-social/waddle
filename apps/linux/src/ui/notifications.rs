@@ -15,7 +15,8 @@ use super::WaddleWindow;
 use crate::accounts::{notification_id, AccountKey};
 use crate::auth::store::StoredAccount;
 use crate::notify::{self, NotifyMode};
-use crate::session::Conversation;
+use crate::session::{Conversation, Session};
+use waddle_client_session::IncomingMessage;
 
 impl WaddleWindow {
     /// The header menu's `win.notify-mode` radio action.
@@ -172,7 +173,7 @@ impl WaddleWindow {
             title.push_str(&format!(" · {}", account.session.jid));
         }
         let notification = gio::Notification::new(&title);
-        notification.set_body(Some(&crate::message_text::preview(sender, body)));
+        notification.set_body(Some(body));
         let target = notification_target(&account_key, &key);
         notification.set_default_action_and_target_value("app.open-conversation", Some(&target));
         notification.add_button_with_target_value("Reply", "app.reply-conversation", Some(&target));
@@ -290,4 +291,24 @@ pub(super) fn notification_target(account: &AccountKey, conversation: &str) -> g
 pub fn read_notification_target(target: &glib::Variant) -> Option<(AccountKey, String)> {
     let (account, conversation) = target.get::<(String, String)>()?;
     Some((AccountKey::parse(&account)?, conversation))
+}
+
+/// A message's notification text: plain, with the mentions the timeline
+/// draws (recorded under the message's ids) named as `session` knows them.
+pub(super) fn notification_text(
+    session: Option<&Session>,
+    conversation: &str,
+    message: &IncomingMessage,
+    body: &str,
+) -> String {
+    let ids = [
+        message.stanza_id.as_deref(),
+        message.origin_id.as_deref(),
+        message.message_id.as_deref(),
+        message.reference_id.as_deref(),
+    ];
+    let spans = crate::markup::lookup(conversation, &ids, body);
+    crate::message_text::preview(&message.sender, body, &spans, &|jid| {
+        session?.display_name(jid.as_str())
+    })
 }

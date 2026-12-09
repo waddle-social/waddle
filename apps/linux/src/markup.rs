@@ -667,6 +667,17 @@ pub fn lookup(conversation: &str, ids: &[Option<&str>], body: &str) -> Vec<Span>
         .unwrap_or_default()
 }
 
+/// The body and spans last recorded for a message, whatever text it is
+/// shown with elsewhere (a quote's snippet, a pin's server preview).
+pub fn recorded(conversation: &str, id: &str) -> Option<(String, Vec<Span>)> {
+    INDEX
+        .lock()
+        .ok()?
+        .entries
+        .get(&key(conversation, id))
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

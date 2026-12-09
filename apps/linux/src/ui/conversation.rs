@@ -367,6 +367,15 @@ impl WaddleWindow {
                     .filter(|body| !body.is_empty())
                     .or_else(|| {
                         (!message.attachments.is_empty()).then(|| "Sent a file".to_string())
+                    })
+                    .map(|body| {
+                        let session = imp.session.borrow().clone();
+                        super::notifications::notification_text(
+                            session.as_ref(),
+                            &destination.jid,
+                            &message,
+                            &body,
+                        )
                     });
                 (message.sender.clone(), body)
             })
@@ -1397,7 +1406,17 @@ fn bind_row(window: &glib::WeakRef<WaddleWindow>, widget: &gtk::Widget, row: &Ro
             } else {
                 match reply.snippet.as_deref() {
                     Some(snippet) if super::media::is_media_only(snippet) => "Photo".to_string(),
-                    Some(snippet) => crate::message_text::preview(who, snippet),
+                    // Mentions by display name, as the quoted row draws them.
+                    Some(snippet) => match window.upgrade() {
+                        Some(window) => {
+                            let conversation = window
+                                .current_conversation()
+                                .map(|conversation| conversation.jid)
+                                .unwrap_or_default();
+                            window.recorded_preview(&conversation, &reply.target_id, who, snippet)
+                        }
+                        None => crate::message_text::preview(who, snippet, &[], &|_| None),
+                    },
                     None => "Original message not loaded".to_string(),
                 }
             };
