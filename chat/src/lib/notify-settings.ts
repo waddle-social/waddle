@@ -54,13 +54,7 @@ export type ConversationKind = "direct-chat" | "private-group" | "public-group";
 
 /** XEP-0492 §3 last paragraph: "always" for direct chats and private
  * group chats, "on-mention" for public group chats.
- *
- * The chat layer currently lacks a public/private discriminator on
- * `ChannelSummary` (every MUC arrives without a `members_only` flag);
- * callers pass `"private-group"` for all groups until the public/
- * private slice lands. Documenting this conservative default here
- * keeps the rule auditable when the discriminator arrives.
- */
+ * Use [[roomConversationKind]] for a room's group kind. */
 export function resolveDefaultNotifyMode(kind: ConversationKind): NotifyMode {
   switch (kind) {
     case "direct-chat":
@@ -69,6 +63,13 @@ export function resolveDefaultNotifyMode(kind: ConversationKind): NotifyMode {
     case "public-group":
       return "on-mention";
   }
+}
+
+/** A room's group kind from its disco#info features (XEP-0045
+ * `muc_membersonly`): members-only rooms are private, open rooms public,
+ * matching the server's default (all messages / mentions only). */
+export function roomConversationKind(features: readonly string[] | undefined): ConversationKind {
+  return features?.includes("muc_membersonly") ? "private-group" : "public-group";
 }
 
 /** Resolve the effective notification mode for a conversation given
@@ -144,10 +145,11 @@ export interface NotifySettingsStore {
   /** Leave (`left: true`) or rejoin a room for every client of the
    * account by publishing the user's XEP-0402 bookmark: left is
    * `autojoin` off and notifications off; rejoining turns `autojoin` on
-   * with the group default mode. Updates the cached entry on success. */
+   * with the default mode for the room's `kind`. Updates the cached
+   * entry on success. */
   setMembership(
     client: BrowserXmppClient,
-    opts: { roomJid: string; left: boolean; name?: string },
+    opts: { roomJid: string; left: boolean; kind: ConversationKind; name?: string },
   ): Promise<SetModeResult>;
   /** Replace the cache wholesale — used by tests to set up fixtures
    * without going through the WASM client. */
@@ -341,14 +343,14 @@ export function createNotifySettingsStore(): NotifySettingsStore {
 
   async function setMembership(
     client: BrowserXmppClient,
-    opts: { roomJid: string; left: boolean; name?: string },
+    opts: { roomJid: string; left: boolean; kind: ConversationKind; name?: string },
   ): Promise<SetModeResult> {
     const myGen = generation;
     const outcome = await client.setRoomMembership({
       roomJid: opts.roomJid,
       membership: opts.left
         ? { kind: "left" }
-        : { kind: "joined", notifyMode: resolveDefaultNotifyMode("private-group") },
+        : { kind: "joined", notifyMode: resolveDefaultNotifyMode(opts.kind) },
       name: opts.name,
     });
     if (outcome.kind !== "ok") return outcome.kind;

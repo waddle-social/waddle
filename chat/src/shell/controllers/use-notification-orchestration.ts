@@ -4,7 +4,7 @@ import type { createBrowserMessageTonePlayer } from "@/shell/audio-alerts";
 import type { useDirectMessageConversations } from "@/dms/conversations";
 import type { useWaddleDirectory } from "@/waddles/directory";
 import type { ChatShellState } from "@/shell/state";
-import type { NotifySettingsStore } from "@/lib/notify-settings";
+import { roomConversationKind, type ConversationKind, type NotifySettingsStore } from "@/lib/notify-settings";
 import type { BrowserXmppClient, LiveDmMessage, RoomActivityEvent } from "@/lib/xmpp-client";
 import type { WaddleSession } from "@/lib/server-auth";
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
@@ -59,6 +59,13 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
     return waddles.channels.value.find((channel) => channel.id === channelId)?.name ?? null;
   }
 
+  /** An unknown room keeps the conservative private-group default. */
+  function resolveChannelKindFromJid(roomJid: string): ConversationKind {
+    const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+    const channel = waddles.channels.value.find((candidate) => candidate.id === channelId);
+    return channel ? roomConversationKind(channel.features) : "private-group";
+  }
+
   watch(() => pendingNotificationActivities.value, (events) => {
     if (events.length === 0) return;
 
@@ -72,6 +79,7 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
       isTabFocused: () => isWindowFocused.value,
       sessionJid: session.value?.jid,
       resolveChannelNameFromJid,
+      resolveChannelKindFromJid,
       onNavigate: (roomJid) => {
         const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
         if (channelId && xmppClient.value?.isRoomIdAmbiguous?.(channelId)) return;

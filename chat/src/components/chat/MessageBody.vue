@@ -258,7 +258,7 @@ const renderOptions = computed(() => ({
   // Received mentions render from their XEP-0372 reference ranges,
   // labelled with the mentioned account's current display name.
   mentionLabel: displayNameFor,
-  ...(props.message.broadcastMention ? { broadcastMention: props.message.broadcastMention } : {}),
+  ...(props.message.broadcastSpans ? { broadcastSpans: props.message.broadcastSpans } : {}),
 }));
 const styledHtml = computed(() =>
   isMeAction.value

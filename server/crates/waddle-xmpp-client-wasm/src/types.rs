@@ -17,6 +17,18 @@ pub struct WaddleMarkupSpan {
     pub uri: Option<String>,
 }
 
+/// Body range of an XEP-0513 `#channel` mention (`@everyone` / `@here`),
+/// in Unicode character offsets.
+#[derive(Debug, Serialize)]
+pub struct WaddleBroadcastSpan {
+    /// `everyone`, or `here` for an `active='true'` mention.
+    pub kind: &'static str,
+    /// Inclusive Unicode character offset of the `@`.
+    pub begin: u32,
+    /// Exclusive Unicode character offset where the token ends.
+    pub end: u32,
+}
+
 /// Stable message identifier paired with the XMPP entity that assigned it.
 #[derive(Debug, Serialize)]
 pub struct WaddleStanzaId {
@@ -189,6 +201,8 @@ pub struct WaddleMessage {
     pub markup_spans: Vec<WaddleMarkupSpan>,
     /// Broadcast mention token detected in the body, when present.
     pub broadcast_mention: Option<String>,
+    /// Body ranges of every broadcast mention, in wire order.
+    pub broadcast_spans: Vec<WaddleBroadcastSpan>,
     /// Mention target URIs extracted from the message references.
     pub mention_uris: Vec<String>,
     /// Typed body references, including explicit mention targets.
@@ -577,6 +591,8 @@ pub struct WaddleArchivedMessage {
     pub markup_spans: Vec<WaddleMarkupSpan>,
     /// Broadcast mention token detected in the body, when present.
     pub broadcast_mention: Option<String>,
+    /// Body ranges of every broadcast mention, in wire order.
+    pub broadcast_spans: Vec<WaddleBroadcastSpan>,
     /// Mention target URIs extracted from the message references.
     pub mention_uris: Vec<String>,
     /// Typed body references, including explicit mention targets.

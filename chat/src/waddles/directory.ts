@@ -26,7 +26,7 @@ import { mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
-import type { NotifySettingsStore } from "@/lib/notify-settings";
+import { roomConversationKind, type NotifySettingsStore } from "@/lib/notify-settings";
 
 interface LoadSpaceOptions {
   loadStructure?: boolean;
@@ -933,7 +933,7 @@ export function useWaddleDirectory(
     isSubmitting.value = true;
     clearActionError();
     try {
-      const published = await store.setMembership(client, { roomJid: channel.jid, left: true, name: channel.name });
+      const published = await store.setMembership(client, { roomJid: channel.jid, left: true, kind: roomConversationKind(channel.features), name: channel.name });
       if (generation !== clientGeneration) return false;
       if (published !== "ok") {
         actionError.value = "Couldn't leave the room. Try again.";
@@ -964,7 +964,7 @@ export function useWaddleDirectory(
     const client = xmppClient.value;
     if (!channel?.jid || !client) return false;
     clearActionError();
-    const published = await store.setMembership(client, { roomJid: channel.jid, left: false, name: channel.name });
+    const published = await store.setMembership(client, { roomJid: channel.jid, left: false, kind: roomConversationKind(channel.features), name: channel.name });
     if (generation !== clientGeneration) return false;
     if (published !== "ok") {
       actionError.value = "Couldn't join the room. Try again.";
