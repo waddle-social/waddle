@@ -413,7 +413,6 @@ export function useChatAppController() {
     activeThreadTargetRequestId,
     activeRightPanel,
     activeExtensionRouteKey,
-    roomJidForChannelId: roomSync.roomJidForChannelId,
     selectChannel: roomSync.selectChannel,
     openDm: dmSync.handleOpenDm,
     exitReactionMode,

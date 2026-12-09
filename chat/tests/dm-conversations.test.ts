@@ -171,6 +171,38 @@ describe("useDirectMessageConversations", () => {
     expect(client.subscribeToPeerPresence).not.toHaveBeenCalled();
   });
 
+  test("a read on another device clears the DM row (same lastUpdated, unread 0)", async () => {
+    const row: InboxEntry = {
+      partner: "bob@example.com",
+      kind: "direct",
+      lastStanzaId: "sid-1",
+      lastUpdated: epochSeconds("2026-01-02T12:00:00Z"),
+      unread: 2,
+      preview: "hi",
+    };
+    const { composable } = makeComposable({ client: makeClient([row]) });
+    await composable.hydrateFromInbox();
+    expect(composable.totalUnreadCount.value).toBe(2);
+
+    composable.onInboxPush({ ...row, unread: 0 });
+    expect(composable.totalUnreadCount.value).toBe(0);
+  });
+
+  test("a read on another device clears a live-received DM row (ms vs s timestamps)", () => {
+    const { composable } = makeComposable();
+    composable.receiveIncomingDm(makeDmMessage({ createdAt: "2026-01-02T12:00:00.500Z" }));
+    expect(composable.totalUnreadCount.value).toBe(1);
+
+    composable.onInboxPush({
+      partner: "bob@example.com",
+      kind: "direct",
+      lastStanzaId: "sid-1",
+      lastUpdated: epochSeconds("2026-01-02T12:00:00Z"),
+      unread: 0,
+    });
+    expect(composable.totalUnreadCount.value).toBe(0);
+  });
+
   test("hydrateFromInbox preserves newer live DM activity", async () => {
     const client = makeClient([
       {

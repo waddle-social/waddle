@@ -277,7 +277,10 @@ export function useDirectMessageConversations(
       ...(lastMessageAt ? { lastMessageAt } : {}),
       unreadCount: localReadAt >= entry.lastUpdated
         ? 0
-        : existingTimestamp >= serverTimestamp
+        // Same second (server rows are whole seconds, live messages carry ms):
+        // the server row is newer state for the same last message (e.g. read on
+        // another device), so it wins.
+        : Math.floor(existingTimestamp / 1000) > Math.floor(serverTimestamp / 1000)
           ? Math.max(existing?.unreadCount ?? 0, entry.unread)
           : entry.unread,
       presenceShow: presenceByJid.value[bare] ?? existing?.presenceShow ?? "offline",
