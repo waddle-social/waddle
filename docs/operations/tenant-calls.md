@@ -98,6 +98,10 @@ in range stops the server at startup. A manifest cannot switch a default off;
 to exempt one tenant, give it a higher limit of its own. Every replica must
 run with the same values.
 
+Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
+key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
+sets `calls.sfu`, below.
+
 ## Audit retention
 
 Each tenant's audit trail (call records and moderation records, in the
@@ -118,15 +122,12 @@ disables the tenant, as for any other value out of range.
 An hourly pass deletes the records older than the tenant's retention, a
 bounded number per pass. A shorter retention, from a manifest reload or a
 restart with new variables, applies to the existing records at the next pass.
+A tenant that a reload removed keeps its whole trail until it is purged.
 Only tenants with their own database are swept. Every replica must run with
 the same values.
 
 The `WaddleTenant` CRD does not carry `auditRetentionDays` yet (#3334); until
 it does, a tenant on a cluster keeps the deployment default.
-
-Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
-key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
-sets `calls.sfu`, below.
 
 ## Upgrade to durable call bindings (tenant schema v6)
 

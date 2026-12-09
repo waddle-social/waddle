@@ -137,12 +137,14 @@ fn each_tenant_resolves_its_own_audit_retention() {
         ],
     )
     .expect("resolver");
-    let days =
-        |tenant: &str| resolver.audit_retention_days(&TenantId::parse(tenant).expect("tenant id"));
+    let days = |tenant: &str| {
+        resolver.active_audit_retention_days(&TenantId::parse(tenant).expect("tenant id"))
+    };
 
-    assert_eq!(days("short.example"), Some(90));
-    assert_eq!(days("plain.example"), None);
-    assert_eq!(days("bare.example"), None);
+    assert_eq!(days("short.example"), Some(Some(90)));
+    assert_eq!(days("plain.example"), Some(None));
+    assert_eq!(days("bare.example"), Some(None));
+    assert_eq!(days("waddle.social"), Some(None), "the default tenant");
     assert_eq!(days("unknown.example"), None);
 }
 

@@ -142,16 +142,6 @@ async fn sweep(
         let Some(services) = runtime.own_services() else {
             continue;
         };
-        // A reload takes a tenant out of the routing table before its
-        // services are evicted. Its manifest setting is then unknown, and
-        // the default could be shorter: leave its trail alone.
-        if app.tenant_resolver.active_tenant(&tenant_id).is_none() {
-            continue;
-        }
-        // Read at every pass: a manifest reload that shortens the retention
-        // applies to the existing records at the next one.
-        let cutoff =
-            retention.cutoff_ms(now_ms, app.tenant_resolver.audit_retention_days(&tenant_id));
         let mut total = 0;
         for _ in 0..BATCHES_PER_TENANT_PER_TICK {
             // An eviction can remove the services before reconciling the
@@ -170,6 +160,16 @@ async fn sweep(
             {
                 break;
             }
+            // Read before every batch, so a manifest reload applies to the
+            // existing records at once. A reload takes a tenant out of the
+            // routing table before its services are evicted; its own days
+            // are then unknown and the default could be shorter, so its
+            // trail is left alone.
+            let Some(tenant_days) = app.tenant_resolver.active_audit_retention_days(&tenant_id)
+            else {
+                break;
+            };
+            let cutoff = retention.cutoff_ms(now_ms, tenant_days);
             remaining_batches -= 1;
             let batch = services
                 .audit_trail
@@ -216,6 +216,7 @@ mod tests {
         AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailStore, CallAuditEvent, SfuId,
     };
     use crate::db::Database;
+    use crate::server::routes::websocket::WebSocketState;
     use crate::server::tenancy_bootstrap::TenantManifestSpec;
     use crate::server::tenant_services::TenantServices;
     use crate::test_support::websocket_state_with_tenants;
@@ -410,13 +411,11 @@ mod tests {
         assert_eq!(count(&a_db).await, 3, "shutdown forbids further batches");
     }
 
-    #[tokio::test]
-    async fn sweep_keeps_each_tenant_its_own_days_and_no_tenant_less_than_the_minimum() {
-        let tenants = [
-            ("tenant-default.test", None),
-            ("tenant-short.test", Some(90)),
-            ("tenant-under.test", Some(1)),
-        ];
+    /// A state serving `tenants`, each on a database of its own, with the
+    /// days its manifest keeps its audit trail.
+    async fn state_with_own_databases(
+        tenants: &[(&str, Option<u32>)],
+    ) -> (Arc<WebSocketState>, Vec<TenantManifestSpec>, Vec<Database>) {
         let manifests: Vec<_> = tenants
             .iter()
             .map(|(tenant, days)| manifest_keeping(tenant, *days))
@@ -440,6 +439,53 @@ mod tests {
             databases.push(database);
         }
         app.reconcile_tenant_runtimes();
+        (state, manifests, databases)
+    }
+
+    #[tokio::test]
+    async fn sweep_uses_the_retention_the_deployment_installed() {
+        let (state, _, databases) = state_with_own_databases(&[
+            ("tenant-plain.test", None),
+            ("tenant-under.test", Some(40)),
+        ])
+        .await;
+        state
+            .deps
+            .app_state
+            .install_audit_retention(AuditRetention {
+                default_days: 60,
+                minimum_days: 50,
+            })
+            .expect("install");
+        let now = 1_000 * DAY_MS;
+        for database in &databases {
+            for days in [50, 60] {
+                seed(database, 1, now - days * DAY_MS).await;
+            }
+        }
+
+        sweep(
+            &state,
+            now,
+            &CancellationToken::new(),
+            &mut None,
+            BATCHES_PER_TICK,
+        )
+        .await;
+
+        assert_eq!(count(&databases[0]).await, 3, "the default keeps 60 days");
+        assert_eq!(count(&databases[1]).await, 1, "the minimum keeps 50 days");
+    }
+
+    #[tokio::test]
+    async fn sweep_keeps_each_tenant_its_own_days_and_no_tenant_less_than_the_minimum() {
+        let (state, manifests, databases) = state_with_own_databases(&[
+            ("tenant-default.test", None),
+            ("tenant-short.test", Some(90)),
+            ("tenant-under.test", Some(1)),
+        ])
+        .await;
+        let app = &state.deps.app_state;
         let now = 1_000 * DAY_MS;
         // In every trail: one record just past each of 30, 90 and 365 days
         // old, and one exactly that old.
@@ -463,6 +509,18 @@ mod tests {
             "a setting under the minimum keeps the minimum's 30 days"
         );
 
+        // A reload that shortens a tenant's retention applies to its
+        // existing records at the next pass.
+        let mut shortened = manifests.clone();
+        shortened[0] = manifest_keeping("tenant-default.test", Some(90));
+        app.tenant_resolver.replace_table(
+            app.tenant_resolver
+                .build_table(&shortened)
+                .expect("routing table"),
+        );
+        sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
+        assert_eq!(count(default).await, 3);
+
         // A tenant a reload took out of the routing table, whose services
         // are not evicted yet, keeps its whole trail.
         seed(default, 0, now - 400 * DAY_MS).await;
@@ -472,6 +530,6 @@ mod tests {
             .expect("routing table");
         app.tenant_resolver.replace_table(remaining);
         sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
-        assert_eq!(count(default).await, 6);
+        assert_eq!(count(default).await, 4);
     }
 }
