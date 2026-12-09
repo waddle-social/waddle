@@ -73,21 +73,23 @@ pub fn styled_markup(
         return message_markup(sender, body);
     }
     match me_action(body) {
-        Some(action) => {
-            let prefix = ME_PREFIX.chars().count();
-            let shifted = markup::without_fallback(
-                spans.to_vec(),
-                body.chars().count(),
-                Some((0, u32::try_from(prefix).unwrap_or(0))),
-            );
-            format!(
-                "<i>* {} {}</i>",
-                markup_escape_text(sender),
-                render(action, &shifted, name_of)
-            )
-        }
+        Some(action) => format!(
+            "<i>* {} {}</i>",
+            markup_escape_text(sender),
+            render(action, &action_spans(body, spans), name_of)
+        ),
         None => render(body, spans, name_of),
     }
+}
+
+/// An action body's spans, moved onto the action after the `/me ` prefix.
+fn action_spans(body: &str, spans: &[Span]) -> Vec<Span> {
+    let prefix = ME_PREFIX.chars().count();
+    markup::without_fallback(
+        spans.to_vec(),
+        body.chars().count(),
+        Some((0, u32::try_from(prefix).unwrap_or(0))),
+    )
 }
 
 const BOLD: u8 = 1;
@@ -243,12 +245,56 @@ fn flush(out: &mut String, run: &mut String, (flags, link): (u8, Option<&str>)) 
 }
 
 /// A body as plain text for a quote, notification or list: an action reads
-/// "* sender action" rather than showing the `/me` command.
-pub fn preview(sender: &str, body: &str) -> String {
+/// "* sender action" rather than showing the `/me` command, and a mention
+/// reads as in [`styled_markup`]. Other spans are not drawn.
+pub fn preview(
+    sender: &str,
+    body: &str,
+    spans: &[Span],
+    name_of: &dyn Fn(&BareJid) -> Option<String>,
+) -> String {
     match me_action(body) {
-        Some(action) => format!("* {sender} {action}"),
-        None => body.to_string(),
+        Some(action) => format!(
+            "* {sender} {}",
+            plain(action, &action_spans(body, spans), name_of)
+        ),
+        None => plain(body, spans, name_of),
     }
+}
+
+/// `body` with each mention of a person drawn as its label.
+fn plain(body: &str, spans: &[Span], name_of: &dyn Fn(&BareJid) -> Option<String>) -> String {
+    let mentions: Vec<(usize, usize, BareJid)> = spans
+        .iter()
+        .filter(|span| span.style == Style::Mention)
+        .filter_map(|span| {
+            let jid = span.uri.as_deref().and_then(bare_jid_of_xmpp_uri)?;
+            Some((span.start, span.end, jid))
+        })
+        .collect();
+    let mut out = String::with_capacity(body.len());
+    for (at, character) in body.chars().enumerate() {
+        match mentions
+            .iter()
+            .find(|(start, end, _)| (*start..*end).contains(&at))
+        {
+            Some((start, _, jid)) if *start == at => out.push_str(&mention_label(jid, name_of)),
+            Some(_) => {}
+            None => out.push(character),
+        }
+    }
+    out
+}
+
+/// A preview on one line, cut to `limit` characters.
+pub fn one_line(text: &str, limit: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= limit {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(limit).collect();
+    cut.push('\u{2026}');
+    cut
 }
 
 #[cfg(test)]
@@ -381,7 +427,43 @@ mod tests {
 
     #[test]
     fn previews_drop_the_command() {
-        assert_eq!(preview("Ann", "/me waves"), "* Ann waves");
-        assert_eq!(preview("Ann", "hi /me"), "hi /me");
+        assert_eq!(preview("Ann", "/me waves", &[], &nobody), "* Ann waves");
+        assert_eq!(preview("Ann", "hi /me", &[], &nobody), "hi /me");
+    }
+
+    #[test]
+    fn previews_name_mentions_without_markup() {
+        let ann = |start, end| Span {
+            uri: Some("xmpp:ann@x.test".into()),
+            ..span(Style::Mention, start, end)
+        };
+        let named = |jid: &BareJid| (jid.as_str() == "ann@x.test").then(|| "Ann <Lee>".to_string());
+        let spans = [ann(3, 7), span(Style::Bold, 0, 2)];
+        assert_eq!(preview("Bo", "hi @ann!", &spans, &named), "hi @Ann <Lee>!");
+        assert_eq!(
+            preview("Bo", "hi @ann!", &spans, &nobody),
+            "hi @ann!",
+            "the localpart when no name is known"
+        );
+        assert_eq!(
+            preview("Bo", "/me pokes @a", &[ann(10, 12)], &named),
+            "* Bo pokes @Ann <Lee>"
+        );
+        assert_eq!(
+            preview(
+                "Bo",
+                "@here @x",
+                &[span(Style::Mention, 0, 5), ann(6, 20)],
+                &named
+            ),
+            "@here @Ann <Lee>",
+            "broadcasts as written, ranges clamped to the body"
+        );
+    }
+
+    #[test]
+    fn one_line_flattens_and_cuts() {
+        assert_eq!(one_line("a\n  b", 10), "a b");
+        assert_eq!(one_line("abcdef", 3), "abc\u{2026}");
     }
 }
