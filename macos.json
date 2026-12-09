@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29946326,
+    "build": 29946399,
     "version": "0.1.0",
-    "length": 56771532,
-    "edSignature": "ZySaZIGIF9pATr5dTMo6ouRcJ3ShP3JR3QMBVtIVyiS1hkaf7FlVFjOYF98HNQKQaZOqhWrC2fAULhUc05yKBA==",
+    "length": 56771636,
+    "edSignature": "Cr9KOtESGKHQs7QZEXY9y0GaUN3LF/fVVU12Urug10hkYCHnjkD5pB0levBUwVPn7jZFt1NLDx7rN8MpoYa6Ag==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946326-45ce908/waddle-macos.dmg",
-    "notes": "feat(server): count space links in spaces:list (#3587)",
-    "publishedAt": "2026-12-09T01:41:17.255Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946399-3ddc673/waddle-macos.dmg",
+    "notes": "refactor(server): run call binding, audit trail and teardown outbox writes as writer commands (#3590)",
+    "publishedAt": "2026-12-09T02:47:36.597Z"
   }
 }
