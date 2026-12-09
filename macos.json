@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29946750,
+    "build": 29947540,
     "version": "0.1.0",
-    "length": 56771559,
-    "edSignature": "Hhro303M2O0kgt1O5aC89GN43toXsrub4HNOfi/fHtXDpzfstMxti/zlvuFncETEkoYkjyoM9rq6njRUUJmCBA==",
+    "length": 56778766,
+    "edSignature": "ZaI4h+ZGofOzahriCOTZ1BRPvHP+1XQtNAPNgCJR+0Q8oUxiEsfdVh93IjruZbzB4MxpZ4O9W6WuvFsmbVUmBQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29946750-0b0d16c/waddle-macos.dmg",
-    "notes": "refactor(chat): streamline ux flows across the web ui (#3588)",
-    "publishedAt": "2026-12-09T08:41:16.592Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29947540-44575ab/waddle-macos.dmg",
+    "notes": "fix(mentions): encode mention uris and fix mentions on every client (#3606)",
+    "publishedAt": "2026-12-09T21:51:34.830Z"
   }
 }
