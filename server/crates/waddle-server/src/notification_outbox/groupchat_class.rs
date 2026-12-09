@@ -257,18 +257,6 @@ pub(crate) fn current_room_channel_mention(
     mention
         .uri
         .as_deref()
-        .is_none_or(|uri| xmpp_uri_bare_jid(uri).is_some_and(|target| target == room.clone()))
+        .is_none_or(|uri| waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri).is_some_and(|target| target == room.clone()))
 }
 
-pub(crate) fn xmpp_uri_bare_jid(uri: &str) -> Option<BareJid> {
-    // RFC 5122 / RFC 3986: query is introduced by `?`, fragment by
-    // `#`. `;` separates key/value pairs WITHIN the query — it does
-    // not delimit the start of the query. Stripping on `?` and `#`
-    // is sufficient for extracting the JID prefix (Copilot review
-    // on PR #738).
-    let jid_part = uri.strip_prefix("xmpp:")?.split(['?', '#']).next()?.trim();
-    if jid_part.is_empty() {
-        return None;
-    }
-    jid_part.parse::<Jid>().ok().map(|jid| jid.to_bare())
-}

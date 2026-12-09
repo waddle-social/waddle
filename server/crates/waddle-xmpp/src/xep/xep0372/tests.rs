@@ -100,6 +100,21 @@ fn xep0372_bare_jid_strips_resource_query_and_fragment_components() {
     assert_eq!(unparseable.bare_jid(), None);
 }
 
+/// RFC 5122: a `#` or `?` in a localpart is percent-encoded, so it is not
+/// read as the fragment or query (#1373).
+#[test]
+fn xep0372_bare_jid_decodes_an_encoded_localpart() {
+    use jid::BareJid;
+    let encoded = Reference::mention("xmpp:issue%2342@example.com");
+    assert_eq!(
+        encoded.bare_jid(),
+        Some("issue#42@example.com".parse::<BareJid>().expect("issue bare"))
+    );
+    let mut msg = Message::new(None::<jid::Jid>);
+    add_reference(&mut msg, &encoded);
+    assert!(msg.mentions_jid("issue#42@example.com"));
+}
+
 #[test]
 fn test_extract_no_references() {
     let msg = Message::new(None::<jid::Jid>);
