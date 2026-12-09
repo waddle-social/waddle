@@ -44,28 +44,15 @@ async function dialog(extra: { channels?: unknown[] } = {}) {
   return { ...bindings, controller };
 }
 
-describe("QuickSwitcherDialog servers view", () => {
+describe("QuickSwitcherDialog servers", () => {
   const channels = [
     { id: "c1", name: "general", spaceId: "s1", jid: "general@muc.example.com" },
     { id: "c2", name: "elsewhere", jid: "elsewhere@muc.other.test", remoteHost: "muc.other.test" },
   ];
 
-  test("searches every server's rooms when the view is all together", async () => {
+  test("searches every server's rooms", async () => {
     const h = await dialog({ channels });
     expect(h.results.value.map((entry) => entry.id)).toEqual(expect.arrayContaining(["channel:c1", "channel:c2"]));
-  });
-
-  test("searches only the shown server's rooms in the one-server view", async () => {
-    const { useServersView } = await import("../src/preferences/servers-view");
-    useServersView().setServersView("isolated");
-    try {
-      const h = await dialog({ channels });
-      const ids = h.results.value.map((entry) => entry.id);
-      expect(ids).toContain("channel:c1");
-      expect(ids).not.toContain("channel:c2");
-    } finally {
-      useServersView().setServersView("together");
-    }
   });
 });
 

@@ -9,7 +9,6 @@ import { useTheme, type ThemeMode } from "@/preferences/theme";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import ChatStateSwitcher from "@/components/chat/ChatStateSwitcher.vue";
 import ConsistentColorSwitcher from "@/components/chat/ConsistentColorSwitcher.vue";
-import ServersViewSwitcher from "@/components/chat/ServersViewSwitcher.vue";
 import ReadReceiptSwitcher from "@/components/chat/ReadReceiptSwitcher.vue";
 import ScrollDirectionSwitcher from "@/components/chat/ScrollDirectionSwitcher.vue";
 import VCardEditor from "@/components/chat/VCardEditor.vue";
@@ -633,11 +632,6 @@ async function clearTuneStatus() {
         <ReadReceiptSwitcher />
         <ChatStateSwitcher />
         <ConsistentColorSwitcher />
-      </section>
-
-      <section id="navigation" :class="sc.card" aria-labelledby="navigation-title">
-        <h2 id="navigation-title" :class="sc.heading">Navigation</h2>
-        <ServersViewSwitcher />
       </section>
 
       <section id="about" :class="sc.card" aria-labelledby="about-title">

@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { brandLogoUrl, brandName } from "@/lib/brand";
 import { dmPeerLabel } from "@/lib/display-names";
 import { generatedTile } from "@/lib/generated-tile";
 import { useStore } from "@nanostores/vue";
 import { $mucCallParticipants, normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
-import { computed, ref, useId, watch } from "vue";
-import { resolveActiveServer, serverDomainsOf } from "@/lib/servers-view-preference";
-import { useServersView } from "@/preferences/servers-view";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { HOME, resolveRailTile, serverDomainsOf } from "@/lib/server-rail";
+import { useRailTile } from "@/preferences/server-rail";
+import { sessionAccountKey } from "@/accounts/session-scope";
+import { serverDomainForHost } from "@/lib/xmpp/remote-address";
+import ServerRail, { type RailServer } from "@/components/community/ServerRail.vue";
 import {
   CalendarDays,
   ChevronRight,
-  Compass,
+  Link,
   House,
   Inbox,
   Plus,
@@ -33,9 +35,11 @@ import { buildHref, type RouteMatch } from "@/router";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 
 /**
- * The shell sidebar (Sidebar board): community, ⌘K jump, your views,
- * what is live (`#live` slot), rooms, direct messages, the huddle you are
- * in (`#dock` slot) and your account. Ink in both themes: it renders
+ * The shell sidebar (Sidebar board) with the server rail on its left. The
+ * rail's Home tile lists your views and direct messages from every server;
+ * a server's tile lists that server's spaces and rooms. Both carry the ⌘K
+ * jump, what is live (`#live` slot), the huddle you are in (`#dock` slot)
+ * and your account. Ink in both themes: it renders
  * `data-theme="night"` (except as the phone home screen). Every action is an existing controller
  * call; the sidebar holds no state of its own.
  */
@@ -92,7 +96,8 @@ const adminView: (typeof baseViews)[number] = {
   go: () => openAdmin(),
 };
 /** Admin is offered only to accounts that own a server or administer a tenant. */
-const views = computed(() => (canAdmin.value ? [...baseViews, adminView] : baseViews));
+const allViews = computed(() => (canAdmin.value ? [...baseViews, adminView] : baseViews));
+
 
 const activeView = computed<ViewId | null>(() => {
   if (ui.activeCommunitySurface.value === "events") return "calendar";
@@ -107,9 +112,6 @@ const activeView = computed<ViewId | null>(() => {
   }
 });
 
-/** The header names the account's home server (the tenant), not a space. */
-const communityName = computed(() => selfDomain.value || brandName());
-
 const inConversation = computed(() => ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null);
 
 const roomActivity = computed(() => {
@@ -119,7 +121,7 @@ const roomActivity = computed(() => {
 
 const callParticipants = useStore($mucCallParticipants);
 
-function roomRow(channel: ChannelSummary) {
+function roomRow(channel: ChannelSummary, origin: string | null) {
   const who = callParticipants.value[normalizeMucCallRoomJid(channel.jid)] ?? [];
   const activity = roomActivity.value[channel.id] ?? { unread: 0, mentions: 0 };
   return {
@@ -132,6 +134,8 @@ function roomRow(channel: ChannelSummary) {
     unread: activity.unread,
     mentions: activity.mentions,
     current: inConversation.value && ui.sidebarMode.value === "channels" && waddles.activeChannelId.value === channel.id,
+    /** A room on another server that a space here links: its host. */
+    host: !origin && channel.remoteHost ? serverDomainForHost(channel.remoteHost) : null,
   };
 }
 
@@ -141,10 +145,10 @@ function roomRow(channel: ChannelSummary) {
  * hover, and printed only when its name collides with another entry's.
  */
 const entries = computed(() =>
-  buildSidebarEntries(waddles.sortedSpaces.value, waddles.sortedChannels.value, remoteCommunities.sidebarSpaces.value).map((entry) => {
+  buildSidebarEntries(waddles.sortedSpaces.value, waddles.sortedChannels.value, remoteCommunities.sidebarSpaces.value, waddles.remoteRoomSuggestions.value).map((entry) => {
     const hint = { title: entry.origin ? `Hosted on ${entry.origin}` : undefined, spokenOrigin: entry.origin ? `, on ${entry.origin}` : "" };
-    if (entry.kind === "room") return { ...entry, ...hint, room: roomRow(entry.channel) };
-    const rooms = entry.channels.map(roomRow);
+    if (entry.kind === "room") return { ...entry, ...hint, room: roomRow(entry.channel, entry.origin) };
+    const rooms = entry.channels.map((channel) => roomRow(channel, entry.origin));
     const open = !ui.collapsedSpaceGroupIds.value.has(entry.id);
     return {
       ...entry,
@@ -172,28 +176,120 @@ const serverGroups = computed(() => {
   return [...byDomain.values()].sort((a, b) => Number(b.own) - Number(a.own) || a.domain.localeCompare(b.domain));
 });
 
-const { view: serversView, activeServer, setActiveServer } = useServersView();
-const isolated = computed(() => serversView.value === "isolated");
-const switcherOpen = ref(false);
+function roomsOf(group: (typeof serverGroups.value)[number]) {
+  return group.entries.flatMap((entry) => (entry.kind === "room" ? [entry.room] : entry.rooms));
+}
 
-/** In the isolated view, the one server whose spaces and rooms are listed. */
-const shownServer = computed(() =>
-  resolveActiveServer(
-    activeServer.value,
-    serverDomainsOf(entries.value.map((entry) => entry.origin), selfDomain.value),
-    selfDomain.value,
-  ),
+// The controller belongs to one account, so the sidebar does too.
+const { tile: storedTile, setRailTile, rememberRoom, lastRoomOn } = useRailTile(
+  connectionStore.session ? sessionAccountKey(connectionStore.session) : selfDomain.value,
 );
-const visibleServerGroups = computed(() =>
-  isolated.value ? serverGroups.value.filter((group) => group.domain === shownServer.value) : serverGroups.value,
+/** The own server stays on the rail while it can host rooms or lists some. */
+const domains = computed(() =>
+  serverDomainsOf(entries.value.map((entry) => entry.origin), selfDomain.value).filter((domain) =>
+    domain !== selfDomain.value || waddles.homeHostsRooms.value || serverGroups.value.some((group) => group.domain === domain)),
 );
-/** Servers with a room needing attention, other than the one shown. */
-const elsewhere = computed(() => {
-  if (!isolated.value) return 0;
-  return serverGroups.value
-    .filter((group) => group.domain !== shownServer.value)
-    .reduce((sum, group) => sum + group.entries.reduce((n, entry) => n + (entry.kind === "room" ? entry.room.unread : entry.rooms.reduce((m, row) => m + row.unread, 0)), 0), 0);
+/** The open rail tile: Home or a server's domain. */
+const openTile = computed(() => resolveRailTile(storedTile.value, domains.value));
+const atHome = computed(() => openTile.value === HOME);
+/** Home lists every view; a server keeps Inbox, so unread elsewhere stays in sight. */
+const views = computed(() => (atHome.value ? allViews.value : allViews.value.filter((view) => view.id === "inbox")));
+const shownGroup = computed(() => serverGroups.value.find((group) => group.domain === openTile.value) ?? null);
+
+const railServers = computed<RailServer[]>(() =>
+  domains.value.map((domain) => {
+    const group = serverGroups.value.find((candidate) => candidate.domain === domain);
+    const rooms = group ? roomsOf(group) : [];
+    const name = serverName(domain);
+    const tile = generatedTile(name ?? domain);
+    return {
+      domain,
+      label: name ?? domain,
+      caption: domain === selfDomain.value ? "your server" : name ? domain : "another server",
+      initial: tile.initial,
+      tint: tile.tint,
+      unread: rooms.reduce((sum, row) => sum + row.unread, 0),
+      mentions: rooms.reduce((sum, row) => sum + row.mentions, 0),
+      live: rooms.some((row) => row.live),
+    };
+  }),
+);
+
+const homeUnread = computed(() =>
+  groupDmConversations.value.reduce((sum, group) => sum + (group.unreadCount ?? 0), 0)
+  + dmConversations.conversations.value.reduce((sum, conversation) => sum + conversation.unreadCount, 0),
+);
+
+/** The server each listed room sits under. */
+const serverOfRoom = computed(() => {
+  const map = new Map<string, string>();
+  for (const group of serverGroups.value) for (const row of roomsOf(group)) map.set(row.channel.id, group.domain);
+  return map;
 });
+
+// The sidebar sits inline from Panda's `md` (768px); below it is the phone home screen.
+const wide = ref(false);
+let wideQuery: MediaQueryList | null = null;
+const syncWide = () => { wide.value = wideQuery?.matches ?? false; };
+onMounted(() => {
+  wideQuery = window.matchMedia("(min-width: 768px)");
+  syncWide();
+  wideQuery.addEventListener("change", syncWide);
+});
+onBeforeUnmount(() => wideQuery?.removeEventListener("change", syncWide));
+
+/** Where the open page belongs on the rail; null while that is not known. */
+const here = computed<string | null>(() => {
+  if (inConversation.value) {
+    if (ui.sidebarMode.value === "dms") return HOME;
+    const id = waddles.activeChannelId.value;
+    if (!id) return null;
+    if (groupDmConversations.value.some((group) => group.id === id)) return HOME;
+    return serverOfRoom.value.get(id) ?? null;
+  }
+  // On phones the Home page is this list, and coming back to it from a
+  // room should show that room's server, so there it leaves the rail be.
+  if (activeView.value === "home") return wide.value ? HOME : null;
+  return activeView.value ? HOME : null;
+});
+
+// The rail follows the page: a room opened from search, a link or a
+// notification shows its server; a direct message or a view shows Home.
+watch(here, (tile) => {
+  if (tile) setRailTile(tile);
+}, { immediate: true });
+watch(() => [here.value, waddles.activeChannelId.value] as const, ([tile, id]) => {
+  if (tile && tile !== HOME && id) rememberRoom(tile, id);
+}, { immediate: true });
+
+/** Said politely when a tile changes the list without changing the page. */
+const announcement = ref("");
+
+/**
+ * Opening a tile shows its list. With the sidebar inline it also opens the
+ * server's last room (or its first), the way the page follows the rail; on
+ * phones the list is what you came for, so the page stays.
+ */
+function selectTile(tile: string) {
+  setRailTile(tile);
+  announcement.value = `Showing ${tileName(tile)}`;
+  // In the drawer, as on phones, the list is what the tap is for.
+  if (here.value === tile || !wide.value || ui.showMobileNav.value) return;
+  if (tile === HOME) {
+    openHome();
+    return;
+  }
+  const group = serverGroups.value.find((candidate) => candidate.domain === tile);
+  const rooms = group ? roomsOf(group) : [];
+  const remembered = lastRoomOn(tile);
+  const room = rooms.find((row) => row.channel.id === remembered) ?? rooms[0];
+  if (room) selectChannel(room.channel.id);
+  else openRooms();
+}
+
+function tileName(tile: string): string {
+  return tile === HOME ? "views and direct messages" : `${serverName(tile) ?? tile} spaces and rooms`;
+}
 
 /** Servers named by their disco#info: the name leads and the domain sits beneath; unnamed ones show the domain alone. */
 function serverName(domain: string): string | null {
@@ -209,11 +305,6 @@ watch(
   },
   { immediate: true },
 );
-
-function chooseServer(domain: string) {
-  setActiveServer(domain);
-  switcherOpen.value = false;
-}
 
 function toggleSpace(id: string) {
   const next = new Set(ui.collapsedSpaceGroupIds.value);
@@ -265,11 +356,13 @@ function go(action: () => void) {
   action();
 }
 
+const shellClass = css({ display: "flex", width: "100%", height: "100%", minHeight: 0, bg: "bg.rail", color: "fg" });
 const rootClass = css({
   "--ring-bg": "{colors.bg.rail}",
   display: "flex",
   flexDirection: "column",
-  width: "100%",
+  flex: 1,
+  minWidth: 0,
   height: "100%",
   minHeight: 0,
   bg: "bg.rail",
@@ -278,35 +371,10 @@ const rootClass = css({
   overflow: "hidden",
 });
 const topClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.3} {spacing.2.5} {spacing.2} {spacing.3}", flex: "none" });
-const communityClass = css({
-  flex: 1,
-  minWidth: 0,
-  display: "flex",
-  alignItems: "center",
-  gap: "2.5",
-  height: "44px",
-  padding: "0 {spacing.2} 0 {spacing.0.5}",
-  border: 0,
-  borderRadius: "control",
-  bg: "transparent",
-  color: "fg",
-  textAlign: "left",
-  cursor: "pointer",
-  _hover: { bg: "state.hover" },
-  "& > svg": { width: "16px", height: "16px", flex: "none", color: "fg.muted" },
-});
-const markClass = css({
-  display: "inline-flex",
-  flex: "none",
-  width: "36px",
-  height: "36px",
-  borderRadius: "control",
-  bg: "belly",
-  alignItems: "center",
-  justifyContent: "center",
-  "& img": { width: "26px", height: "26px" },
-});
-const communityNameClass = css({ flex: 1, minWidth: 0, font: "800 17px/1.2 {fonts.display}", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
+const headClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "2.5", minHeight: "44px", paddingInlineStart: "1" });
+const headTextClass = css({ minWidth: 0, display: "flex", flexDirection: "column", "& h1, & h2": { margin: 0, font: "800 17px/1.2 {fonts.display}", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }, "& small": { font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } });
+
+const linkedClass = css({ display: "inline-flex", alignItems: "center", gap: "1", flex: "0 1 auto", minWidth: 0, maxWidth: "40%", font: "400 11px/1 {fonts.mono}", color: "fg.soft", "& svg": { width: "12px", height: "12px", flex: "none" }, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
 const jumpWrapClass = css({ padding: "0 {spacing.2.5} {spacing.1.5}", flex: "none" });
 const jumpClass = css({
   width: "100%",
@@ -327,13 +395,11 @@ const jumpClass = css({
   "& kbd": { font: "600 12px/1 {fonts.mono}", padding: "{spacing.1} {spacing.1.5}", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted", _coarse: { display: "none" } },
 });
 const scrollClass = css({ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 {spacing.2} {spacing.2}", display: "flex", flexDirection: "column", gap: "0.5" });
-const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" } }));
+const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" }, "& .wd-room__name": { minWidth: "6ch" } }));
 const viewRowClass = cx(rowClass, css({ color: "fg" }));
 // Spaces and rooms: a space is a disclosure button; its rooms sit indented under it.
-// Server, then space, then channel. The server is the strongest title; a space is a category title over its channels.
-const serverClass = css({ display: "flex", flexDirection: "column", gap: "0.5", marginTop: "3", _first: { marginTop: "1" } });
 // The tile a server or Space shows until it has an image of its own.
-const tileClass = css({
+const tileStyles = css.raw({
   display: "inline-grid",
   placeItems: "center",
   flex: "none",
@@ -344,25 +410,14 @@ const tileClass = css({
   color: "var(--tile)",
   bg: "color-mix(in srgb, var(--tile) 20%, transparent)",
   "&[data-tint=action]": { "--tile": "{colors.action.text}" },
-  "&[data-tint=gold]": { "--tile": "{colors.gold}" },
+  "&[data-tint=gold]": { "--tile": "{colors.gold.text}" },
   "&[data-tint=live]": { "--tile": "{colors.live.text}" },
-  "&[data-tint=success]": { "--tile": "{colors.success}" },
+  "&[data-tint=success]": { "--tile": "{colors.success.text}" },
 });
+const tileClass = css(tileStyles);
 const bannerClass = css({ display: "block", width: "100%", aspectRatio: "16 / 5", objectFit: "cover", borderRadius: "8px", marginBottom: "1" });
+const headTileClass = css(tileStyles, { width: "32px", height: "32px", borderRadius: "control", fontSize: "15px" });
 const tileImageClass = css({ objectFit: "cover", bg: "transparent" });
-const serverTileClass = css({ width: "22px", height: "22px", borderRadius: "7px", fontSize: "12px" });
-// A compact title over its Spaces: tile, name and domain on one line, a hairline beneath. No card.
-const serverHeadClass = css({
-  display: "flex",
-  alignItems: "baseline",
-  gap: "2",
-  padding: "{spacing.1} {spacing.1.5} {spacing.1.5}",
-  borderBottom: "1px solid {colors.border}",
-  minWidth: 0,
-  "& > span": { alignSelf: "center" },
-  "& strong": { font: "800 15px/1.2 {fonts.display}", letterSpacing: "-0.01em", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "0 1 auto" },
-  "& small": { font: "400 11px/1.2 {fonts.mono}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "1 1 0", minWidth: 0 },
-});
 const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "1" }));
 const spaceToggleClass = cx(room(), css({
   flex: 1,
@@ -408,35 +463,12 @@ const whoAvatarClass = css({
   color: "var(--tile)",
   bg: "color-mix(in srgb, var(--tile) 35%, {colors.bg.rail})",
   "&[data-tint=action]": { "--tile": "{colors.action.text}" },
-  "&[data-tint=gold]": { "--tile": "{colors.gold}" },
+  "&[data-tint=gold]": { "--tile": "{colors.gold.text}" },
   "&[data-tint=live]": { "--tile": "{colors.live.text}" },
-  "&[data-tint=success]": { "--tile": "{colors.success}" },
+  "&[data-tint=success]": { "--tile": "{colors.success.text}" },
   _first: { marginInlineStart: 0 },
 });
 const liveClass = css({ flex: "none", font: "600 11px/1 {fonts.mono}", color: "live.text", textTransform: "lowercase" });
-const switcherClass = css({
-  display: "flex",
-  flexDirection: "column",
-  margin: "{spacing.1} {spacing.2.5}",
-  border: "1px solid {colors.border.soft}",
-  borderRadius: "10px",
-  overflow: "hidden",
-});
-const switcherItemClass = css({
-  display: "flex",
-  alignItems: "center",
-  gap: "2",
-  padding: "{spacing.2} {spacing.3}",
-  border: 0,
-  bg: "transparent",
-  color: "fg",
-  font: "600 14px/1.3 {fonts.body}",
-  textAlign: "start",
-  cursor: "pointer",
-  "&[aria-current='true']": { bg: "bg.rail" },
-  "& small": { marginInlineStart: "auto", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" },
-});
-const elsewhereClass = css({ margin: "{spacing.1} {spacing.3}", font: "400 12px/1.3 {fonts.mono}", color: "fg.muted" });
 const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "12", fontSize: "sm", color: "fg.muted" });
 const emptySpaceActionClass = css({ padding: 0, border: 0, bg: "transparent", color: "fg", font: "inherit", textDecoration: "underline", cursor: "pointer" });
 // Group DMs sit among avatar rows: same 28px tile as a `sm` avatar.
@@ -446,7 +478,7 @@ const sectionClass = css({
   alignItems: "center",
   gap: "1",
   padding: "{spacing.4} {spacing.2} {spacing.1} {spacing.3}",
-  "& h2": { margin: 0, flex: 1, font: "700 13px/1.3 {fonts.body}", color: "fg.muted" },
+  "& h3": { margin: 0, flex: 1, font: "700 13px/1.3 {fonts.body}", color: "fg.muted" },
   "& .wd-iconbtn": { width: "32px", height: "32px", "& svg": { width: "18px", height: "18px" } },
 });
 const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "1.45", color: "fg.muted" });
@@ -455,47 +487,29 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
 </script>
 
 <template>
-  <nav :class="rootClass" :aria-label="communityName" :data-theme="followTheme ? undefined : 'night'">
+  <div :class="shellClass" :data-theme="followTheme ? undefined : 'night'">
+  <ServerRail
+    :servers="railServers"
+    :current="openTile"
+    :home-unread="homeUnread"
+    :browsing="ui.activePage.value === 'rooms'"
+    @select="selectTile"
+    @browse="go(openRooms)"
+  />
+  <nav :class="rootClass" :aria-label="atHome ? 'Views and direct messages' : `${serverName(openTile) ?? openTile} spaces and rooms`">
+    <p :class="srOnlyClass" role="status">{{ announcement }}</p>
     <div :class="topClass">
-      <button
-        type="button"
-        :class="communityClass"
-        :aria-label="`${communityName}, go to Home`"
-        @click="go(openHome)"
-      >
-        <span :class="markClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
-        <span :class="communityNameClass">{{ isolated ? shownServer : communityName }}</span>
-      </button>
-      <button
-        v-if="isolated && serverGroups.length > 1"
-        type="button"
-        :class="iconbtn()"
-        aria-label="Switch server"
-        aria-haspopup="true"
-        :aria-expanded="switcherOpen"
-        @click="switcherOpen = !switcherOpen"
-      >
-        <ChevronRight aria-hidden="true" />
-      </button>
+      <div :class="headClass">
+        <span v-if="!atHome" :class="headTileClass" :data-tint="generatedTile(serverName(openTile) ?? openTile).tint" aria-hidden="true">{{ generatedTile(serverName(openTile) ?? openTile).initial }}</span>
+        <span :class="headTextClass">
+          <component :is="followTheme ? 'h1' : 'h2'">{{ atHome ? "Home" : (serverName(openTile) ?? openTile) }}</component>
+          <small>{{ atHome ? "every server" : openTile === selfDomain ? (serverName(openTile) ? `${openTile} · your server` : "your server") : (serverName(openTile) ? openTile : "another server") }}</small>
+        </span>
+      </div>
       <button type="button" :class="iconbtn()" aria-label="New message" @click="ui.showNewDm.value = true">
         <SquarePen aria-hidden="true" />
       </button>
     </div>
-    <div v-if="isolated && switcherOpen" :class="switcherClass" role="menu" aria-label="Servers">
-      <button
-        v-for="server in serverGroups"
-        :key="server.domain"
-        type="button"
-        role="menuitemradio"
-        :aria-checked="server.domain === shownServer"
-        :aria-current="server.domain === shownServer ? 'true' : undefined"
-        :class="switcherItemClass"
-        @click="chooseServer(server.domain)"
-      >
-        {{ server.domain }}<small>{{ server.own ? "your server" : "remote" }}</small>
-      </button>
-    </div>
-    <p v-if="elsewhere > 0" :class="elsewhereClass">{{ elsewhere }} unread on other servers</p>
     <div :class="jumpWrapClass">
       <button
         type="button"
@@ -525,26 +539,10 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
 
       <slot name="live" />
 
-      <div :class="sectionClass">
-        <h2>Spaces and rooms</h2>
-        <a
-          :href="buildHref({ id: 'rooms' } as RouteMatch)"
-          :class="iconbtn()"
-          aria-label="Browse all rooms"
-          :aria-current="ui.activePage.value === 'rooms' ? 'page' : undefined"
-          @click="follow($event, openRooms)"
-        >
-          <Compass aria-hidden="true" />
-        </a>
-      </div>
-      <p v-if="entries.length === 0" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "No rooms yet. Join a room on another server to see it here." }}</p>
-      <section v-for="server in visibleServerGroups" :key="server.domain" :class="serverClass" :aria-label="server.domain">
-      <div :class="serverHeadClass">
-        <span :class="cx(tileClass, serverTileClass)" :data-tint="generatedTile(serverName(server.domain) ?? server.domain).tint" aria-hidden="true">{{ generatedTile(serverName(server.domain) ?? server.domain).initial }}</span>
-        <strong>{{ serverName(server.domain) ?? server.domain }}</strong>
-        <small>{{ serverName(server.domain) ? server.domain : server.own ? "your server" : "remote" }}</small>
-      </div>
-      <template v-for="entry in server.entries" :key="entry.id">
+      <template v-if="!atHome">
+      <div :class="sectionClass"><h3>Spaces and rooms</h3></div>
+      <p v-if="!shownGroup" :class="emptyClass">{{ waddles.homeHostsRooms.value ? "No rooms yet. Browse to create the first one." : "Nothing joined on this server yet." }}</p>
+      <template v-for="entry in shownGroup?.entries ?? []" :key="entry.id">
         <div v-if="entry.kind === 'space'" :class="spaceRowClass">
           <button
             type="button"
@@ -597,7 +595,8 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <span :class="whoClass" aria-hidden="true">
               <span v-for="person in row.who" :key="person.nick" :class="whoAvatarClass" :data-tint="person.tile.tint">{{ person.tile.initial }}</span>
             </span>
-            <span class="wd-room__name">{{ row.channel.name }}<span v-if="row.forum" :class="srOnlyClass">, forum</span></span>
+            <span class="wd-room__name">{{ row.channel.name }}<span v-if="row.forum" :class="srOnlyClass">, forum</span><span v-if="row.host" :class="srOnlyClass">, hosted on {{ row.host }}</span></span>
+            <span v-if="row.host" :class="linkedClass" :title="`Hosted on ${row.host}`" aria-hidden="true"><Link /><span>{{ row.host }}</span></span>
             <span v-if="row.live" :class="liveClass">live</span>
             <template v-if="row.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ row.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(row.mentions) }}</span></template>
             <template v-else-if="row.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ row.unread }}</span><span :class="srOnlyClass">, {{ `${row.unread} unread` }}</span></template>
@@ -617,9 +616,10 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           <template v-else-if="entry.room.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.room.unread }}</span><span :class="srOnlyClass">, {{ `${entry.room.unread} unread` }}</span></template>
         </a>
       </template>
-      </section>
+      </template>
 
-      <div :class="sectionClass"><h2>Direct messages</h2></div>
+      <template v-if="atHome">
+      <div :class="sectionClass"><h3>Direct messages</h3></div>
       <p v-if="dms.length === 0 && groupDms.length === 0" :class="emptyClass">No conversations yet.</p>
       <button
         v-for="entry in groupDms"
@@ -652,6 +652,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         <span class="wd-room__name">{{ dmPeerLabel(entry.conversation) }}</span>
         <template v-if="entry.conversation.unreadCount > 0"><span :class="badge()" aria-hidden="true">{{ entry.conversation.unreadCount }}</span><span :class="srOnlyClass">, {{ `${entry.conversation.unreadCount} unread` }}</span></template>
       </button>
+      </template>
     </div>
 
     <div :class="dockClass"><slot name="dock" /></div>
@@ -673,4 +674,5 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
       />
     </div>
   </nav>
+  </div>
 </template>
