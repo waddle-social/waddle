@@ -251,6 +251,17 @@ fn active_binding(
         .is_some())
 }
 
+/// How long an admitted participant who has not joined keeps a seat: the
+/// grace the SFU registry gives a registered participant to appear.
+const PENDING_SEAT_MS: i64 = waddle_sfu::RECONCILE_GRACE_SECONDS * 1000;
+
+const SEATS_TAKEN_SQL: &str =
+    "SELECT identity FROM call_audit_participants WHERE binding_id=? AND departed=0 \
+     UNION SELECT admission.identity FROM call_audit_admissions AS admission \
+     WHERE admission.binding_id=? AND admission.admission_revision > ? AND NOT EXISTS (\
+     SELECT 1 FROM call_audit_participants AS seen WHERE seen.binding_id=admission.binding_id \
+     AND seen.identity=admission.identity AND seen.accepted_at_ms >= admission.admission_revision)";
+
 const ADMISSION_INSERT_SQL: &str = "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES (?, ?, ?, ?, ?) \
      ON CONFLICT(binding_id, identity, generation) DO UPDATE SET admission_revision=excluded.admission_revision \
      WHERE subject_json=excluded.subject_json AND admission_revision <= excluded.admission_revision";
@@ -676,6 +687,40 @@ impl AuditTrailStore {
             return Err(AuditTrailError::InvalidRecord);
         }
         Ok(())
+    }
+
+    /// How many participants hold a seat in the call, not counting
+    /// `admitting`: those the SFU reported joined and not departed, and those
+    /// admitted within [`PENDING_SEAT_MS`] of the binding's latest admission
+    /// who have not been seen to join or leave since. This is the count every
+    /// replica shares. It is bounded, not exact: a join the SFU has not yet
+    /// reported after the pending window is missed, which is why the room
+    /// also carries the limit as its cap on the SFU.
+    pub(crate) fn seats_taken(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        admitting: &[Identity],
+    ) -> Result<usize, AuditTrailError> {
+        let id = binding.id.to_string();
+        let mut rows = tx.query(
+            SEATS_TAKEN_SQL,
+            crate::db_params![
+                id.as_str(),
+                id.as_str(),
+                binding.last_admitted_at_ms.saturating_sub(PENDING_SEAT_MS)
+            ],
+        )?;
+        let admitting: std::collections::HashSet<&str> = admitting
+            .iter()
+            .map(|identity| identity.as_jid().as_str())
+            .collect();
+        let mut taken = 0;
+        while let Some(row) = rows.next_row() {
+            if !admitting.contains(row.get::<String>(0)?.as_str()) {
+                taken += 1;
+            }
+        }
+        Ok(taken)
     }
 
     /// Accept a new provider participant only on the authorized exact binding

@@ -1,11 +1,42 @@
 //! Per-tenant calls policy: what a tenant manifest's `calls` block allows.
 //!
-//! The policy is checked at every LiveKit join-token mint, against the SFU's
-//! live registry, so nothing here counts rooms or participants itself. See
-//! `docs/operations/tenant-calls.md`.
+//! Nothing here counts rooms or participants: the limits are enforced by the
+//! owning tenant's call binding store, with the deployment's defaults
+//! ([`calls_quota_defaults_from_env`]) for a limit the manifest leaves out.
+//! See `docs/operations/tenant-calls.md`.
 
 use chrono::Duration;
-use waddle_sfu::{TenantCallsPolicy, MAX_TOKEN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS};
+use waddle_sfu::{
+    CallsQuotaDefaults, TenantCallsPolicy, MAX_TOKEN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS,
+};
+
+const DEFAULT_MAX_CONCURRENT_ROOMS_ENV: &str = "WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_ROOMS";
+const DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV: &str =
+    "WADDLE_CALLS_DEFAULT_MAX_PARTICIPANTS_PER_ROOM";
+
+/// The deployment's calls quota for tenants that set none, from the
+/// environment. An unset variable leaves that limit off; a value a manifest
+/// could not carry fails startup.
+pub(crate) fn calls_quota_defaults_from_env() -> anyhow::Result<CallsQuotaDefaults> {
+    calls_quota_defaults(|name| std::env::var(name))
+}
+
+fn calls_quota_defaults(
+    var: impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> anyhow::Result<CallsQuotaDefaults> {
+    let limit = |name: &str, least: u32| match var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(value) => match value.parse::<u32>() {
+            Ok(limit) if limit >= least => Ok(Some(limit)),
+            _ => anyhow::bail!("{name} must be a whole number of at least {least}"),
+        },
+        Err(_) => anyhow::bail!("{name} must be a whole number of at least {least}"),
+    };
+    Ok(CallsQuotaDefaults {
+        max_concurrent_rooms: limit(DEFAULT_MAX_CONCURRENT_ROOMS_ENV, 1)?,
+        max_participants_per_room: limit(DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV, 2)?,
+    })
+}
 
 use crate::server::tenancy_bootstrap::TenantCallsSpec;
 
@@ -115,6 +146,43 @@ mod tests {
         }
         for seconds in [30, 3600] {
             assert!(refused(serde_json::json!({"tokenTtlSeconds": seconds})).is_ok());
+        }
+    }
+
+    #[test]
+    fn deployment_defaults_are_off_when_unset_and_refuse_what_a_manifest_could_not_carry() {
+        let from = |rooms: Option<&str>, participants: Option<&str>| {
+            calls_quota_defaults(|name| {
+                match name {
+                    DEFAULT_MAX_CONCURRENT_ROOMS_ENV => rooms,
+                    _ => participants,
+                }
+                .map(str::to_owned)
+                .ok_or(std::env::VarError::NotPresent)
+            })
+        };
+        assert_eq!(
+            from(None, None).expect("unset"),
+            CallsQuotaDefaults::default()
+        );
+        assert_eq!(
+            from(Some("10"), Some("2")).expect("set"),
+            CallsQuotaDefaults {
+                max_concurrent_rooms: Some(10),
+                max_participants_per_room: Some(2),
+            }
+        );
+        for (rooms, participants) in [
+            (Some("0"), None),
+            (Some("many"), None),
+            (Some(""), None),
+            (None, Some("1")),
+            (None, Some("-3")),
+        ] {
+            assert!(
+                from(rooms, participants).is_err(),
+                "{rooms:?} {participants:?}"
+            );
         }
     }
 

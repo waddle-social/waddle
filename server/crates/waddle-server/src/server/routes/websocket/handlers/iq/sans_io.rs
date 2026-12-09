@@ -14,8 +14,8 @@ use crate::server::routes::interpret::DeliveryExecutionContext;
 use crate::server::routes::interpret::Deps;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_sfu::{
-    CallBindingId, CallId, Identity, MediaCapabilities, ParticipantRegistrationExpectation,
-    SfuService,
+    CallBindingId, CallId, CallsDenial, Identity, MediaCapabilities,
+    ParticipantRegistrationExpectation, SfuService,
 };
 use waddle_xmpp::protocol::handlers::jingle::{MujiPublicationCompletion, PreparedJingle};
 use waddle_xmpp::protocol::traits::BindingDispatchOutcome;
@@ -293,6 +293,17 @@ async fn publish_prepared_binding(
     let binding = match admission {
         Ok(binding) => binding,
         Err(error) => {
+            // The binding store counted the tenant's calls in the transaction
+            // that would have started this one.
+            if let Some(limit) = error.room_limit() {
+                return Ok(BoundPublication {
+                    events: prepared.reject_policy(CallsDenial::RoomLimit { limit }),
+                    registration: None,
+                    capabilities: ctx.media_capabilities,
+                    muji_completion: None,
+                    muji_binding: None,
+                });
+            }
             warn!(%error, "durable call admission refused");
             return Err(fail_prepared(
                 prepared,
@@ -460,7 +471,10 @@ async fn publish_prepared_binding(
             binding_id,
             &admission_identities,
             &subjects,
-            move |sfu| {
+            move |sfu, seats| {
+                if let Err(denial) = seats {
+                    return Some(Err(prepared.reject_policy(denial)));
+                }
                 permit.start_if_current(move || {
                     let ctx = ProtocolStanzaContext {
                         domain: &domain,
@@ -471,13 +485,20 @@ async fn publish_prepared_binding(
                         calls: &calls,
                         tenant,
                     };
-                    prepared.resume(&ctx, binding_id, sfu)
+                    Ok(prepared.resume(&ctx, binding_id, sfu))
                 })
             },
         )
         .await;
     match published {
-        Ok(Some(publication)) => {
+        Ok(Some(Err(refusal))) => Ok(BoundPublication {
+            events: refusal,
+            registration: None,
+            capabilities: ctx.media_capabilities,
+            muji_completion: None,
+            muji_binding: None,
+        }),
+        Ok(Some(Ok(publication))) => {
             if let Some(completion) = publication.direct_completion {
                 completion.complete();
             }

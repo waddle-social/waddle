@@ -13,7 +13,7 @@ use std::time::Duration;
 use jid::DomainPart;
 use tokio::sync::Mutex;
 use waddle_sfu::{
-    BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite, Identity,
+    BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite, CallsDenial, Identity,
     LiveKitTeardownExecutor, MediaCapabilities, ObservedCallSids, RoomSid, SfuError, SfuRouter,
     TeardownExecution, TeardownTargetLite, TenantSfu, MAX_TOKEN_TTL_SECONDS,
     RECONCILE_GRACE_SECONDS,
@@ -33,6 +33,14 @@ use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxError, CallTeardownOutboxStore,
 };
 use crate::db::{write_settled, Database, DatabaseError, Settle, WriteTransaction};
+
+/// Who a token-bearing publication admits, and the most participants the
+/// owning tenant allows in the room afterwards.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TokenAdmissions<'a> {
+    pub subjects: &'a [AuthorizedParticipant],
+    pub participant_limit: Option<u32>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum CallBindingAuthorityError {
@@ -394,12 +402,15 @@ impl CallBindingAuthority {
     /// Call only after signaling authorization. The binding commits before
     /// returning a token route, and re-admission to an incumbent is not a
     /// second call start. Missing provider evidence rolls back the reservation.
+    /// A fresh start beyond `room_limit`, the tenant's most calls in progress,
+    /// is refused with [`CallBindingError::RoomLimit`].
     pub async fn bind_authorized_with_actor(
         &self,
         call_id: &CallId,
         now_ms: i64,
         identities: &[Identity],
         starter: &AuditActor,
+        room_limit: Option<u32>,
     ) -> Result<CallBinding, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
@@ -408,7 +419,13 @@ impl CallBindingAuthority {
         let (call, identities, starter) = (call_id.clone(), identities.to_vec(), starter.clone());
         let bound = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
             let new_binding = !CallBindingStore::has_active_binding_in(tx, &call)?;
-            let binding = CallBindingStore::bind_for_participants(tx, &call, now_ms, &identities)?;
+            let binding = CallBindingStore::bind_for_participants(
+                tx,
+                &call,
+                now_ms,
+                &identities,
+                room_limit,
+            )?;
             if !available.contains(&binding.provider_id) {
                 return Ok(Settle::Rollback(None));
             }
@@ -563,8 +580,15 @@ impl CallBindingAuthority {
         identities: &[Identity],
         apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
-        self.publish_inner(call_id, id, now_ms, identities, &[], apply)
-            .await
+        self.publish_inner(
+            call_id,
+            id,
+            now_ms,
+            identities,
+            TokenAdmissions::default(),
+            |_| apply(),
+        )
+        .await
     }
 
     /// Persist the typed evidence for each issued media credential with the
@@ -579,12 +603,50 @@ impl CallBindingAuthority {
         subjects: &[AuthorizedParticipant],
         apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
+        self.publish_within_participant_limit(
+            call_id,
+            id,
+            now_ms,
+            identities,
+            TokenAdmissions {
+                subjects,
+                participant_limit: None,
+            },
+            |_| apply(),
+        )
+        .await
+    }
+
+    /// [`Self::publish_for_participants_with_subjects`] for a room call whose
+    /// owning tenant limits its participants. When the participants would
+    /// not fit, nothing is admitted and `apply` is handed the denial so it
+    /// can answer the request; its output is returned either way.
+    ///
+    /// A 1:1 call is not counted: it has two parties by construction, and an
+    /// invite re-sent to another of the callee's devices leaves the first
+    /// device's admission behind.
+    pub async fn publish_within_participant_limit<T: Send + 'static>(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
+        identities: &[Identity],
+        mut admissions: TokenAdmissions<'_>,
+        apply: impl FnOnce(Result<(), CallsDenial>) -> Option<T> + Send + 'static,
+    ) -> Result<Option<T>, CallBindingAuthorityError> {
+        let subjects = admissions.subjects;
         let fenced: HashSet<_> = identities.iter().collect();
         let attributed: HashSet<_> = subjects.iter().map(|subject| &subject.identity).collect();
         if fenced != attributed || attributed.len() != subjects.len() {
             return Err(AuditTrailError::InvalidRecord.into());
         }
-        self.publish_inner(call_id, id, now_ms, identities, subjects, apply)
+        if !matches!(
+            CallRoomOwner::parse(call_id.as_str()),
+            Some(CallRoomOwner::MucRoom(_))
+        ) {
+            admissions.participant_limit = None;
+        }
+        self.publish_inner(call_id, id, now_ms, identities, admissions, apply)
             .await
     }
 
@@ -599,9 +661,13 @@ impl CallBindingAuthority {
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
-        subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce() -> Option<T> + Send + 'static,
+        admissions: TokenAdmissions<'_>,
+        apply: impl FnOnce(Result<(), CallsDenial>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
+        let TokenAdmissions {
+            subjects,
+            participant_limit,
+        } = admissions;
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
@@ -623,13 +689,24 @@ impl CallBindingAuthority {
             {
                 return Ok(Settle::Rollback(None));
             }
+            // The seats are counted in the command that takes them, so
+            // joins racing on any replica cannot both take the last one.
+            if let Some(limit) = participant_limit {
+                let seats = AuditTrailStore::seats_taken(tx, &binding, &identities)?
+                    .saturating_add(identities.len());
+                if seats > limit as usize {
+                    return Ok(Settle::Rollback(apply(Err(
+                        CallsDenial::ParticipantLimit { limit },
+                    ))));
+                }
+            }
             // Validate and persist admission evidence before mutating the
             // synchronous registry. If publication is refused, the command
             // rolls back both admission and binding revision.
             for subject in &subjects {
                 AuditTrailStore::admit_participant(tx, &binding, subject)?;
             }
-            Ok(match apply() {
+            Ok(match apply(Ok(())) {
                 Some(output) => Settle::Commit(Some(output)),
                 None => Settle::Rollback(None),
             })

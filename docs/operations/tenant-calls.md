@@ -2,11 +2,10 @@
 
 A tenant's manifest `calls` block says whether the tenant may use audio and
 video calls, how much of the SFU it may hold, and how long the join tokens it
-is minted live. It is enforced where the server mints a LiveKit join token (a
-1:1 Jingle `session-initiate` / `session-accept`, or an XEP-0272 Muji
-`session-initiate`), from the SFU's live registry. There is no separate
-counter, so a restart or a manifest reload applies the limits to the calls
-already in progress.
+is minted live. The two limits are the tenant's calls quota. They are counted
+in the owning tenant's database, which every server replica shares, so they
+hold for the whole deployment and apply to the calls already in progress
+after a restart or a manifest reload.
 
 ```json
 {
@@ -23,11 +22,12 @@ already in progress.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | `false` refuses new call bindings; existing bound calls may join while their provider drains. |
-| `maxConcurrentRooms` | none | Most rooms of the tenant with a participant at once. At least 1. |
-| `maxParticipantsPerRoom` | none | Most participants registered in one room. At least 2: a call has two parties. |
+| `maxConcurrentRooms` | the deployment default | Most calls of the tenant in progress at once. At least 1. |
+| `maxParticipantsPerRoom` | the deployment default | Most participants in one room call. At least 2: a call has two parties. |
 | `tokenTtlSeconds` | the SFU's lifetime | Join-token lifetime, 30 to 3600 seconds. |
 
-A manifest that omits `calls` has calls on with no limit of its own. An
+A manifest that omits `calls` has calls on with no limit of its own, so the
+deployment defaults below apply to it. An
 unknown field under `calls` makes the manifest unparseable, and a value out of
 range disables that tenant (reason `invalid_calls` on
 `xmpp.tenancy.manifest.rejected`, with the field named in the warning log);
@@ -55,8 +55,47 @@ no participant is registered. Call-setup metrics count it as
   the manifest says; a room name of another tenant is refused with `forbidden`.
 - `tokenTtlSeconds` shortens the token. It never extends it: the shorter of the
   tenant's value and the SFU's own `LIVEKIT_TOKEN_TTL_SECONDS` applies.
-- Limits are checked against the registry at the moment of the request, so
-  requests in flight at the same instant can overshoot a limit by a few.
+
+## How the quota is enforced
+
+- **Room limit, exact.** A call counts from the moment it starts until it
+  ends. The count is taken in the same database transaction that records the
+  new call, so calls started at the same instant, on any replica, cannot
+  exceed the limit. A call that was started and never joined keeps counting
+  until the server gives it up as abandoned (about an hour).
+- **Participant limit, bounded.** For a room call the server counts the
+  participants the SFU has reported as joined, plus those given a join token
+  in the last two minutes who have not joined yet. The count is taken in the
+  transaction that issues the token. Someone who joins on an older, still
+  valid token is not in that count, so each join token also carries the limit
+  as the room's `maxParticipants` and the SFU refuses a join into a full
+  room. Recorders do not take a seat.
+- A 1:1 call has two parties and is not counted against the participant
+  limit. Its join tokens still carry the cap.
+- Rooms are never created ahead of time on the SFU: LiveKit creates a room
+  when its first participant joins and applies the cap from that
+  participant's token. This relies on LiveKit's documented behavior for the
+  `roomConfig` token claim; it has not been tested against a running SFU.
+  Whether a later join changes the cap of a room that is already open is
+  also untested, so after changing `maxParticipantsPerRoom` assume open rooms
+  keep their cap until they end.
+- A dedicated SFU that ignores the claim leaves only the server's count.
+
+## Deployment defaults
+
+A tenant whose manifest leaves a limit out gets the deployment's default for
+that limit. Set the defaults in the server's environment (in the Helm chart,
+under `config.extraEnv`):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_ROOMS` | none | `maxConcurrentRooms` for a tenant that sets none. At least 1. |
+| `WADDLE_CALLS_DEFAULT_MAX_PARTICIPANTS_PER_ROOM` | none | `maxParticipantsPerRoom` for a tenant that sets none. At least 2. |
+
+An unset variable leaves that limit off. A value that is not a whole number
+in range stops the server at startup. A manifest cannot switch a default off;
+to exempt one tenant, give it a higher limit of its own. Every replica must
+run with the same values.
 
 Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
 key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
@@ -511,7 +550,7 @@ delivery or request no tenant owns are all `unknown`.
 | `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
 | `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
 | `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Deliveries that fail verification, and `unknown_tenant`, are `tenant="unknown"`. |
-| `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant. |
+| `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant, as this replica sees them. |
 | `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
 | `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
 
@@ -520,8 +559,9 @@ attributing each call to a tenant by the rule the room limit uses. Every served
 tenant is published on every sample, zeros included, so an idle tenant reads 0
 rather than no data. They exist only where an SFU is configured, and each
 replica reports its own registry, so sum across pods for a deployment total.
-Compare `waddle.call.rooms.active` with `maxConcurrentRooms` to see how close a
-tenant is to its limit.
+Compare `waddle.call.rooms.active` with `maxConcurrentRooms` to see roughly how
+close a tenant is to its limit; the limit itself is counted in the tenant's
+database, not from this gauge.
 
 Startup zero-registers only the `tenant="unknown"` series of the setup and
 webhook counters: the served set is published after startup and changes with

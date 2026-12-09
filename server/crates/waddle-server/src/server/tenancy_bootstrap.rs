@@ -85,15 +85,16 @@ pub struct TenantManifestSpec {
 }
 
 /// The `calls` block of a tenant manifest (`WaddleTenant.spec.calls`).
-/// Limits are enforced where join tokens are minted, against the tenant's own
-/// rooms (`docs/operations/tenant-calls.md`).
+/// The limits are the tenant's calls quota, counted in its own database; one
+/// it leaves out takes the deployment's default
+/// (`docs/operations/tenant-calls.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantCallsSpec {
     /// Calls on for this tenant. `false` refuses every call join.
     #[serde(default = "calls_enabled_by_default")]
     pub enabled: bool,
-    /// Most rooms of this tenant with a participant at once (at least 1).
+    /// Most calls of this tenant in progress at once (at least 1).
     #[serde(default)]
     pub max_concurrent_rooms: Option<u32>,
     /// Most participants in one room (at least 2: a call needs two).
