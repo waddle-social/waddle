@@ -1057,20 +1057,6 @@ fn parse_attendee(elem: &Element) -> Option<Attendee> {
     })
 }
 
-/// Bare-JID localpart of an `xmpp:` URI, lower-cased. Returns `None`
-/// for non-XMPP URIs or malformed values. Used by the chat to map
-/// attendee URIs back to JIDs and by the server to authorise RSVP
-/// publishes (an attendee URI must match the publisher's bare JID).
-#[must_use]
-pub fn xmpp_uri_to_bare_jid(uri: &str) -> Option<String> {
-    let rest = uri.strip_prefix("xmpp:")?;
-    let stripped = rest.split(['?', '/']).next().unwrap_or(rest);
-    if !stripped.contains('@') {
-        return None;
-    }
-    Some(stripped.to_ascii_lowercase())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1531,30 +1517,6 @@ mod tests {
         assert_eq!(item.overrides[0].summary, "Override");
     }
 
-    #[test]
-    fn xmpp_uri_to_bare_jid_handles_common_cases() {
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com").as_deref(),
-            Some("alice@example.com")
-        );
-        // Lowercases — JIDs are case-insensitive at the bare-JID layer.
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:Alice@Example.COM").as_deref(),
-            Some("alice@example.com")
-        );
-        // Strips resource and query.
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com/Resource").as_deref(),
-            Some("alice@example.com")
-        );
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com?message").as_deref(),
-            Some("alice@example.com")
-        );
-        // Rejects non-xmpp URIs and malformed values.
-        assert_eq!(xmpp_uri_to_bare_jid("mailto:alice@example.com"), None);
-        assert_eq!(xmpp_uri_to_bare_jid("xmpp:not-a-jid"), None);
-    }
     #[test]
     fn planning_workspace_round_trips_in_waddle_namespace() {
         let mut event = VEvent::new("london", "London maintainers");

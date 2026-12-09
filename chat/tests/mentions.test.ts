@@ -10,6 +10,7 @@ import {
   mentionUriJid,
   mergeMentionMembers,
   withDirectoryMentionJids,
+  xmppUri,
   type MentionCandidate,
 } from "../src/lib/mentions";
 import { displayNameDirectory } from "../src/lib/display-names";
@@ -17,6 +18,12 @@ import { displayNameDirectory } from "../src/lib/display-names";
 afterEach(() => displayNameDirectory.clear());
 
 describe("mention helpers", () => {
+  test("xmppUri encodes the localpart so mentionUriJid reads it back", () => {
+    expect(xmppUri("issue#42@waddle.test")).toBe("xmpp:issue%2342@waddle.test");
+    expect(mentionUriJid(xmppUri("issue#42@waddle.test"))).toBe("issue#42@waddle.test");
+    expect(xmppUri("alice@waddle.test")).toBe("xmpp:alice@waddle.test");
+  });
+
   test("reads a mention URI's bare JID: cut at a raw ? or #, then decode", () => {
     expect(mentionUriJid("xmpp:Alice@Example.com/web")).toBe("alice@example.com");
     expect(mentionUriJid("XMPP:alice@example.com?message;body=hi")).toBe("alice@example.com");
