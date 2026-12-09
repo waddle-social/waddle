@@ -19,6 +19,7 @@ interface WorkspaceDialogsDeps {
   members: ReturnType<typeof useWaddleMembers>;
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
   notifySettings: Pick<NotifySettingsStore, "setMembership">;
+  openRooms: () => void;
 }
 
 /**
@@ -26,7 +27,7 @@ interface WorkspaceDialogsDeps {
  * room and Space flows, and member-removal confirmation.
  */
 export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
-  const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey, notifySettings } = deps;
+  const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey, notifySettings, openRooms } = deps;
 
   function openCreateChannelDialog(spaceId: string | null = null) {
     ui.createChannelContextSpaceId.value = spaceId;
@@ -84,9 +85,12 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     const name = waddles.currentChannel.value?.name;
     if (!(await waddles.leaveChannel(notifySettings))) return;
     toast({ title: `You left ${name ?? "the room"}`, description: "Join it again from Browse rooms." });
+    messaging.clearMessages();
     if (waddles.activeChannelId.value) {
-      messaging.clearMessages();
       await messaging.loadMessages(waddles.currentChannel.value?.spaceId ?? "", waddles.activeChannelId.value);
+    } else {
+      // That was the last room the user was in.
+      openRooms();
     }
   }
 

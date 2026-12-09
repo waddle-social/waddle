@@ -2090,6 +2090,24 @@ export class BrowserXmppClient {
   }
 
   /**
+   * Rooms the user's bookmark says they left, possibly on another device:
+   * leave any this session is in or joining, and stop joining the rest
+   * again (retained rooms rejoin on every connect otherwise).
+   */
+  private leaveRoomsLeftElsewhere(rooms: readonly DiscoveredChannel[]): void {
+    for (const room of rooms) {
+      if (!room.hasLeft || !room.jid) continue;
+      const key = this.roomJoinKey(room.jid);
+      if (!key) continue;
+      if (this.joinedMucs.has(key) || this.roomJoinWaiters.has(key)) {
+        void this.leaveRoom(key).catch(() => undefined);
+      } else if (this.retainedJoinedRoomJids.has(key) || this.autoJoinRoomJids.some((jid) => this.roomJoinKey(jid) === key)) {
+        this.stopRejoining(key);
+      }
+    }
+  }
+
+  /**
    * The home server stopped federating: leave every room on another server
    * this session is in or joining, and stop joining those it retained. The
    * user's bookmarks are untouched; they list the rooms as unavailable
@@ -3545,6 +3563,7 @@ export class BrowserXmppClient {
       }
     }
     if (topology.federation === false) this.leaveRemoteRooms();
+    this.leaveRoomsLeftElsewhere(topology.rooms);
     this.releaseParkedRetainedRooms(placementAuthoritative);
     this.lastUnplacedRooms = topology.unplacedRooms ?? 0;
     this.settlePlacementRetry(xmpp, placementAuthoritative);

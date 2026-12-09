@@ -163,6 +163,17 @@ export function useRoomSync(deps: RoomSyncDeps) {
     } = {},
   ) {
     xmppClient.value?.assertRoomIdAvailable?.(channelId);
+    // Showing a room joins it. A room the user left (an old link, Back, a
+    // notification) opens Browse rooms, where Join brings it back.
+    if (waddles.channels.value.some((channel) => channel.id === channelId && channel.hasLeft)) {
+      cancelPendingRoute();
+      clearPendingChannelRoomJidSelection();
+      ui.activePage.value = "rooms";
+      ui.activeCommunitySurface.value = null;
+      activeExtensionRouteKey.value = null;
+      updateUrl();
+      return;
+    }
     // Clicking the room that is already open keeps it as it is, like Slack
     // and Discord: no history reload, no scroll reset. Route-driven and
     // automatic loads still run, so history retries keep working.

@@ -551,6 +551,7 @@ export function useChatAppController() {
     members,
     activeExtensionRouteKey,
     notifySettings,
+    openRooms: pageNavigation.openRooms,
   });
 
   const routeSync = useRouteSync({

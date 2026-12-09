@@ -345,6 +345,7 @@ function bookmarkNotifiesNever(conference: Element): boolean {
     for (const notify of elementChildren(extensions, "notify", NS_NOTIFICATION_SETTINGS)) {
       const fallback = Array.from(notify.children).find((setting) =>
         setting.namespaceURI === NS_NOTIFICATION_SETTINGS
+        && ["always", "on-mention", "never"].includes(setting.localName)
         && setting.getAttribute("identity-category") === null
         && setting.getAttribute("identity-type") === null);
       if (fallback) return fallback.localName === "never";

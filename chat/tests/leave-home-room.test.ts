@@ -120,5 +120,8 @@ describe("leaving a home room", () => {
     const rooms = read("../src/components/community/pages/RoomsPage.vue");
     expect(rooms).toContain("waddles.leftChannels.value");
     expect(rooms).toContain('@click="rejoinRoom(channel)"');
+    // An old link or notification to a left room opens Browse rooms instead of joining it.
+    const roomSync = read("../src/shell/controllers/use-room-sync.ts");
+    expect(roomSync).toMatch(/channel\.hasLeft\)\) \{[\s\S]{0,200}ui\.activePage\.value = "rooms"/);
   });
 });
