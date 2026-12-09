@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 use waddle_broker_core::identity::TenantId;
 
 use crate::server::routes::websocket::WebSocketState;
+use crate::server::tenant_calls::whole_number_var;
 
 const DEFAULT_DAYS_ENV: &str = "WADDLE_AUDIT_RETENTION_DEFAULT_DAYS";
 const MINIMUM_DAYS_ENV: &str = "WADDLE_AUDIT_RETENTION_MIN_DAYS";
@@ -43,21 +44,14 @@ impl Default for AuditRetention {
 
 impl AuditRetention {
     /// The deployment's retention from the environment. An unset variable
-    /// keeps its built-in value; a value that is not a whole number of days
-    /// of at least 1, or a default below the minimum, fails startup.
+    /// keeps its built-in value; a value that is not a whole number of at
+    /// least 1, or a default below the minimum, fails startup.
     pub(crate) fn from_env() -> anyhow::Result<Self> {
         Self::from_vars(|name| std::env::var(name))
     }
 
     fn from_vars(var: impl Fn(&str) -> Result<String, std::env::VarError>) -> anyhow::Result<Self> {
-        let days = |name: &str, unset: u32| match var(name) {
-            Err(std::env::VarError::NotPresent) => Ok(unset),
-            Ok(value) => match value.parse::<u32>() {
-                Ok(days) if days >= 1 => Ok(days),
-                _ => anyhow::bail!("{name} must be a whole number of days of at least 1"),
-            },
-            Err(_) => anyhow::bail!("{name} must be a whole number of days of at least 1"),
-        };
+        let days = |name, unset| whole_number_var(&var, name, 1).map(|set| set.unwrap_or(unset));
         let retention = Self {
             default_days: days(DEFAULT_DAYS_ENV, DEFAULT_RETENTION_DAYS)?,
             minimum_days: days(MINIMUM_DAYS_ENV, MINIMUM_RETENTION_DAYS)?,
@@ -73,7 +67,7 @@ impl AuditRetention {
 
     /// The days a tenant's trail is kept: `tenant_days` (its manifest's
     /// setting) or the default, raised to the minimum.
-    pub fn days_for(self, tenant_days: Option<u32>) -> u32 {
+    fn days_for(self, tenant_days: Option<u32>) -> u32 {
         tenant_days
             .unwrap_or(self.default_days)
             .max(self.minimum_days)
@@ -148,6 +142,12 @@ async fn sweep(
         let Some(services) = runtime.own_services() else {
             continue;
         };
+        // A reload takes a tenant out of the routing table before its
+        // services are evicted. Its manifest setting is then unknown, and
+        // the default could be shorter: leave its trail alone.
+        if app.tenant_resolver.active_tenant(&tenant_id).is_none() {
+            continue;
+        }
         // Read at every pass: a manifest reload that shortens the retention
         // applies to the existing records at the next one.
         let cutoff =
@@ -462,5 +462,16 @@ mod tests {
             1,
             "a setting under the minimum keeps the minimum's 30 days"
         );
+
+        // A tenant a reload took out of the routing table, whose services
+        // are not evicted yet, keeps its whole trail.
+        seed(default, 0, now - 400 * DAY_MS).await;
+        let remaining = app
+            .tenant_resolver
+            .build_table(&manifests[1..])
+            .expect("routing table");
+        app.tenant_resolver.replace_table(remaining);
+        sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
+        assert_eq!(count(default).await, 6);
     }
 }

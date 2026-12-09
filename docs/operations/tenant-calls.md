@@ -110,7 +110,7 @@ deployment's minimum:
 | `WADDLE_AUDIT_RETENTION_DEFAULT_DAYS` | 365 | Days kept by a tenant that sets none. |
 | `WADDLE_AUDIT_RETENTION_MIN_DAYS` | 30 | The least any tenant keeps. |
 
-A value that is not a whole number of days of at least 1, or a default below
+A value that is not a whole number of at least 1, or a default below
 the minimum, stops the server at startup. A manifest value below the minimum
 is accepted and the minimum is kept instead. `auditRetentionDays` of 0
 disables the tenant, as for any other value out of range.

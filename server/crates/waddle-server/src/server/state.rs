@@ -176,7 +176,7 @@ pub struct AppState {
 impl AppState {
     /// The deployment's audit retention; the built-in one until startup has
     /// read the environment.
-    pub fn audit_retention(&self) -> crate::server::audit_retention::AuditRetention {
+    pub(crate) fn audit_retention(&self) -> crate::server::audit_retention::AuditRetention {
         self.audit_retention.get().copied().unwrap_or_default()
     }
 

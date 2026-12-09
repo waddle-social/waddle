@@ -26,18 +26,31 @@ pub(crate) fn calls_quota_defaults_from_env() -> anyhow::Result<CallsQuotaDefaul
 fn calls_quota_defaults(
     var: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> anyhow::Result<CallsQuotaDefaults> {
-    let limit = |name: &str, least: u32| match var(name) {
+    Ok(CallsQuotaDefaults {
+        max_concurrent_rooms: whole_number_var(&var, DEFAULT_MAX_CONCURRENT_ROOMS_ENV, 1)?,
+        max_participants_per_room: whole_number_var(
+            &var,
+            DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV,
+            2,
+        )?,
+    })
+}
+
+/// The whole number of at least `least` that the variable `name` holds, or
+/// `None` when it is unset.
+pub(crate) fn whole_number_var(
+    var: &impl Fn(&str) -> Result<String, std::env::VarError>,
+    name: &str,
+    least: u32,
+) -> anyhow::Result<Option<u32>> {
+    match var(name) {
         Err(std::env::VarError::NotPresent) => Ok(None),
         Ok(value) => match value.parse::<u32>() {
-            Ok(limit) if limit >= least => Ok(Some(limit)),
+            Ok(number) if number >= least => Ok(Some(number)),
             _ => anyhow::bail!("{name} must be a whole number of at least {least}"),
         },
         Err(_) => anyhow::bail!("{name} must be a whole number of at least {least}"),
-    };
-    Ok(CallsQuotaDefaults {
-        max_concurrent_rooms: limit(DEFAULT_MAX_CONCURRENT_ROOMS_ENV, 1)?,
-        max_participants_per_room: limit(DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV, 2)?,
-    })
+    }
 }
 
 /// Why a manifest's `calls` block is refused. The tenant is disabled, as for
