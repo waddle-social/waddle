@@ -10,6 +10,8 @@ use waddle_sfu::{
     CallsQuotaDefaults, TenantCallsPolicy, MAX_TOKEN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 
+use crate::server::tenancy_bootstrap::TenantCallsSpec;
+
 const DEFAULT_MAX_CONCURRENT_ROOMS_ENV: &str = "WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_ROOMS";
 const DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV: &str =
     "WADDLE_CALLS_DEFAULT_MAX_PARTICIPANTS_PER_ROOM";
@@ -37,8 +39,6 @@ fn calls_quota_defaults(
         max_participants_per_room: limit(DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV, 2)?,
     })
 }
-
-use crate::server::tenancy_bootstrap::TenantCallsSpec;
 
 /// Why a manifest's `calls` block is refused. The tenant is disabled, as for
 /// any other invalid manifest value.

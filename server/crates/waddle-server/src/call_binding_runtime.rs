@@ -1073,9 +1073,9 @@ impl CallBindingManager {
                 },
                 {
                     let (router, call_id) = (Arc::clone(&self.router), call_id.clone());
-                    move |seats| {
+                    move |admitted| {
                         router
-                            .with_binding_service(&call_id, binding_id, |sfu| apply(sfu, seats))
+                            .with_binding_service(&call_id, binding_id, |sfu| apply(sfu, admitted))
                             .flatten()
                     }
                 },

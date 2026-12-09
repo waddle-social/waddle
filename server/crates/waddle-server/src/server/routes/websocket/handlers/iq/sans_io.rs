@@ -32,6 +32,23 @@ struct BoundPublication {
     muji_binding: Option<(CallId, CallBindingId)>,
 }
 
+impl BoundPublication {
+    /// The answer to a request the owning tenant's calls policy refused:
+    /// nothing was registered and no token was issued.
+    fn refused(
+        events: Vec<waddle_xmpp::protocol::OutboundEvent>,
+        capabilities: Option<MediaCapabilities>,
+    ) -> Self {
+        Self {
+            events,
+            registration: None,
+            capabilities,
+            muji_completion: None,
+            muji_binding: None,
+        }
+    }
+}
+
 fn fail_prepared(
     prepared: PreparedJingle,
     reason: CallSetupFailureReason,
@@ -183,13 +200,10 @@ async fn publish_prepared_binding(
         ..ctx
     };
     if let Err(denial) = prepared.admit(&ctx, existing.is_some()) {
-        return Ok(BoundPublication {
-            events: prepared.reject_policy(denial),
-            registration: None,
-            capabilities: ctx.media_capabilities,
-            muji_completion: None,
-            muji_binding: None,
-        });
+        return Ok(BoundPublication::refused(
+            prepared.reject_policy(denial),
+            ctx.media_capabilities,
+        ));
     }
     // Capture the real authenticated starter (not a peer whose token is
     // minted during direct signaling), and all subjects who can redeem a
@@ -296,13 +310,10 @@ async fn publish_prepared_binding(
             // The binding store counted the tenant's calls in the transaction
             // that would have started this one.
             if let Some(limit) = error.room_limit() {
-                return Ok(BoundPublication {
-                    events: prepared.reject_policy(CallsDenial::RoomLimit { limit }),
-                    registration: None,
-                    capabilities: ctx.media_capabilities,
-                    muji_completion: None,
-                    muji_binding: None,
-                });
+                return Ok(BoundPublication::refused(
+                    prepared.reject_policy(CallsDenial::RoomLimit { limit }),
+                    ctx.media_capabilities,
+                ));
             }
             warn!(%error, "durable call admission refused");
             return Err(fail_prepared(
@@ -362,13 +373,10 @@ async fn publish_prepared_binding(
             ..ctx
         };
         if let Err(denial) = prepared.admit(&policy_ctx, true) {
-            return Ok(BoundPublication {
-                events: prepared.reject_policy(denial),
-                registration: None,
-                capabilities: ctx.media_capabilities,
-                muji_completion: None,
-                muji_binding: None,
-            });
+            return Ok(BoundPublication::refused(
+                prepared.reject_policy(denial),
+                ctx.media_capabilities,
+            ));
         }
         // The router captures the exact durable incarnation in this
         // expectation before any asynchronous provider observations.
@@ -445,13 +453,10 @@ async fn publish_prepared_binding(
         ..ctx
     };
     if let Err(denial) = prepared.admit(&ctx, true) {
-        return Ok(BoundPublication {
-            events: prepared.reject_policy(denial),
-            registration: None,
-            capabilities: ctx.media_capabilities,
-            muji_completion: None,
-            muji_binding: None,
-        });
+        return Ok(BoundPublication::refused(
+            prepared.reject_policy(denial),
+            ctx.media_capabilities,
+        ));
     }
     // Hold the owning tenant's write fence through synchronous publication
     // and commit before any returned token-bearing event is interpreted.
@@ -471,8 +476,8 @@ async fn publish_prepared_binding(
             binding_id,
             &admission_identities,
             &subjects,
-            move |sfu, seats| {
-                if let Err(denial) = seats {
+            move |sfu, admitted| {
+                if let Err(denial) = admitted {
                     return Some(Err(prepared.reject_policy(denial)));
                 }
                 permit.start_if_current(move || {
@@ -491,13 +496,7 @@ async fn publish_prepared_binding(
         )
         .await;
     match published {
-        Ok(Some(Err(refusal))) => Ok(BoundPublication {
-            events: refusal,
-            registration: None,
-            capabilities: ctx.media_capabilities,
-            muji_completion: None,
-            muji_binding: None,
-        }),
+        Ok(Some(Err(refusal))) => Ok(BoundPublication::refused(refusal, ctx.media_capabilities)),
         Ok(Some(Ok(publication))) => {
             if let Some(completion) = publication.direct_completion {
                 completion.complete();
