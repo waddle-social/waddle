@@ -590,6 +590,49 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
     );
 }
 
+#[tokio::test]
+async fn second_tenant_terminal_teardown_is_stored_only_in_its_database() {
+    let default_db = Database::in_memory("teardown-default")
+        .await
+        .expect("default DB");
+    let owner_db = Database::in_memory("teardown-owner")
+        .await
+        .expect("owner DB");
+    let owner_manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+        "tenantId": "owner.example",
+        "admins": [],
+        "hostnames": ["owner.example"],
+        "calls": {"enabled": true}
+    }))
+    .expect("owner manifest");
+    let (descriptor, provider, _) = provider();
+    let (_state, default_db, manager) = websocket_state_with_durable_calls_across_tenants(
+        descriptor,
+        provider,
+        &manifest(true),
+        None,
+        default_db,
+        Duration::from_secs(60),
+        &[(owner_manifest, owner_db.clone())],
+    )
+    .await;
+    let call = CallId::try_new("meeting@muc.owner.example").expect("call");
+    let binding = manager.admit(&call, true).await.expect("admit");
+    assert!(manager
+        .end_confirmed(&binding, BindingEndReason::Completed)
+        .await
+        .expect("end"));
+    for (db, expected) in [(&owner_db, 1), (&default_db, 0)] {
+        let connection = db.guard().await.expect("database");
+        let mut rows = connection
+            .query("SELECT COUNT(*) FROM call_teardown_outbox", ())
+            .await
+            .expect("outbox count");
+        let row = rows.next().await.expect("query result").expect("count row");
+        assert_eq!(row.get::<i64>(0).expect("count"), expected);
+    }
+}
+
 /// Visitor signaling between distinct account domains is currently gated by
 /// the Jingle handler's single-domain check. Test the real owning-tenant
 /// authority seam independently, with separately served owner and home DBs.
