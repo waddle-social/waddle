@@ -175,13 +175,11 @@ pub(crate) async fn enqueue_for_call(
     intent: CallTeardownIntent,
 ) -> Result<(), super::CallTeardownOutboxError> {
     if let Some(manager) = state.deps.app_state.call_binding_manager() {
-        let store = manager
-            .binding_outbox(&intent.call_id)
-            .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
+        let (store, supervisor) = manager
+            .binding_teardown_producer(&intent.call_id)
+            .map_err(|_| super::CallTeardownOutboxError::OwningTenantUnavailable)?;
         if let Err(error) = store.enqueue(intent.clone()).await {
-            if let Ok(supervisor) = manager.binding_persistence(&intent.call_id) {
-                supervisor.retry_batch(vec![intent]);
-            }
+            supervisor.retry_batch(vec![intent]);
             return Err(error);
         }
     } else if let Err(error) = state
@@ -213,13 +211,11 @@ pub(crate) async fn enqueue_batch_for_call(
         return Err(super::CallTeardownOutboxError::OwningTenantUnavailable);
     }
     if let Some(manager) = state.deps.app_state.call_binding_manager() {
-        let store = manager
-            .binding_outbox(&first.call_id)
-            .ok_or(super::CallTeardownOutboxError::OwningTenantUnavailable)?;
+        let (store, supervisor) = manager
+            .binding_teardown_producer(&first.call_id)
+            .map_err(|_| super::CallTeardownOutboxError::OwningTenantUnavailable)?;
         if let Err(error) = store.enqueue_batch(&intents).await {
-            if let Ok(supervisor) = manager.binding_persistence(&first.call_id) {
-                supervisor.retry_batch(intents);
-            }
+            supervisor.retry_batch(intents);
             return Err(error);
         }
     } else if let Err(error) = state

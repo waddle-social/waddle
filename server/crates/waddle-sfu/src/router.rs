@@ -1022,6 +1022,7 @@ impl SfuReconciler for SfuRouter {
                 total.rooms_adopted += pass.rooms_adopted;
                 total.rooms_swept += pass.rooms_swept;
                 total.occupancy_failures += pass.occupancy_failures;
+                total.foreign_rooms_dropped += pass.foreign_rooms_dropped;
             }
             total
         })

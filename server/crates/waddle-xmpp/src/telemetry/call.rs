@@ -503,6 +503,16 @@ pub fn add_reconcile_rooms_swept(count: u64) {
     );
 }
 
+/// Count dedicated-provider room reports outside the provider's tenant.
+pub fn add_reconcile_foreign_rooms_dropped(count: u64) {
+    crate::counter_add!(
+        "waddle.call.reconcile.foreign_rooms_dropped",
+        "1",
+        "LiveKit room reports dropped outside the dedicated SFU tenant.",
+        count,
+    );
+}
+
 /// Add failed per-room occupancy probes.
 ///
 /// This is alert-worthy operational evidence, but unlike the #1436

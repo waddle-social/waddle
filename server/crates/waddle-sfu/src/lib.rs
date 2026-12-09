@@ -57,7 +57,7 @@ pub use livekit::{
     RECONCILE_GRACE_SECONDS,
 };
 pub use tenant_calls::{
-    call_belongs_to_tenant, CallRoomOwner, CallsDenial, TenantCallsPolicy,
+    call_belongs_to_tenant, CallRoomOwner, CallTenantScope, CallsDenial, TenantCallsPolicy,
     MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 pub use token::{JoinToken, Jti, Jwt, VideoGrant};

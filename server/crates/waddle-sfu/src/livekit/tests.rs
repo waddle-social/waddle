@@ -3283,6 +3283,29 @@ async fn reconcile_streak_resets_on_reregistration() {
 }
 
 #[tokio::test]
+async fn dedicated_reconcile_adopts_rooms_owned_by_its_configured_muc_service() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let call = CallId::try_new("meeting@conference.example.org").expect("call");
+    let alice = fixture_identity("alice");
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: Some(RoomSid::try_new("RM_meeting").expect("room SID")),
+        num_participants: Some(1),
+    }]);
+    admin.set_live(&call, vec![alice.clone()]);
+    let summary = sfu.reconcile_active_calls(ChronoDuration::zero()).await;
+    assert_eq!(summary.rooms_adopted, 1);
+    assert_eq!(summary.foreign_rooms_dropped, 0);
+    assert!(sfu.has_call_participant(&call, &alice));
+}
+
+#[tokio::test]
 async fn reconcile_discovers_listed_livekit_rooms_and_sweeps_disconnected_after_grace() {
     let admin = Arc::new(RecordingAdmin::default());
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);

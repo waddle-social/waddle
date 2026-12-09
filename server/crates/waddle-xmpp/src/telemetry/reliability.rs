@@ -436,6 +436,7 @@ reliability_counters! {
 /// counters whose alert asks `> N`; a no-data-is-fine "did this ever
 /// tick" alert must keep its absent series.
 pub fn register_reliability_counters() {
+    super::call::add_reconcile_foreign_rooms_dropped(0);
     register_table_counters();
     super::authority::register_authority_counters();
     super::account_coordinator::register_counters();

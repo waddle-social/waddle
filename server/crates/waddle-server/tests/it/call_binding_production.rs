@@ -591,7 +591,11 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
 }
 
 #[tokio::test]
-async fn second_tenant_terminal_teardown_is_stored_only_in_its_database() {
+async fn second_tenant_teardown_is_stored_only_in_its_database() {
+    use waddle_server::call_teardown_outbox::{CallTeardownIntent, TeardownTarget};
+    use waddle_server::test_support::enqueue_call_teardown;
+    use waddle_sfu::UnboundOccupantPolicy;
+
     let default_db = Database::in_memory("teardown-default")
         .await
         .expect("default DB");
@@ -606,7 +610,7 @@ async fn second_tenant_terminal_teardown_is_stored_only_in_its_database() {
     }))
     .expect("owner manifest");
     let (descriptor, provider, _) = provider();
-    let (_state, default_db, manager) = websocket_state_with_durable_calls_across_tenants(
+    let (state, default_db, manager) = websocket_state_with_durable_calls_across_tenants(
         descriptor,
         provider,
         &manifest(true),
@@ -618,10 +622,21 @@ async fn second_tenant_terminal_teardown_is_stored_only_in_its_database() {
     .await;
     let call = CallId::try_new("meeting@muc.owner.example").expect("call");
     let binding = manager.admit(&call, true).await.expect("admit");
-    assert!(manager
-        .end_confirmed(&binding, BindingEndReason::Completed)
-        .await
-        .expect("end"));
+    enqueue_call_teardown(
+        &state,
+        CallTeardownIntent {
+            call_id: call,
+            binding_id: Some(binding.id),
+            target: TeardownTarget::Room,
+            generation: None,
+            occupant: None,
+            unbound_occupant: UnboundOccupantPolicy::Keep,
+            room_sid: None,
+            session: None,
+        },
+    )
+    .await
+    .expect("producer persisted");
     for (db, expected) in [(&owner_db, 1), (&default_db, 0)] {
         let connection = db.guard().await.expect("database");
         let mut rows = connection
@@ -630,6 +645,52 @@ async fn second_tenant_terminal_teardown_is_stored_only_in_its_database() {
             .expect("outbox count");
         let row = rows.next().await.expect("query result").expect("count row");
         assert_eq!(row.get::<i64>(0).expect("count"), expected);
+    }
+}
+
+/// Both tenants use the same provider, but the authorized room names and
+/// durable bindings remain distinct for direct and group calls.
+#[tokio::test]
+async fn shared_provider_mints_independent_room_scoped_tokens_for_each_tenant() {
+    use waddle_sfu::SfuService;
+    let default_db = Database::in_memory("token-default")
+        .await
+        .expect("default DB");
+    let other_db = Database::in_memory("token-other").await.expect("other DB");
+    let other: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+        "tenantId": "other.example",
+        "admins": [],
+        "hostnames": ["other.example"],
+        "calls": {"enabled": true}
+    }))
+    .expect("other manifest");
+    let (descriptor, provider, _) = provider();
+    let (_state, _, manager) = websocket_state_with_durable_calls_across_tenants(
+        descriptor,
+        provider,
+        &manifest(true),
+        None,
+        default_db,
+        Duration::from_secs(60),
+        &[(other, other_db)],
+    )
+    .await;
+    for (room, user, is_muc) in [
+        ("meeting@muc.example.com", "alice@example.com/web", true),
+        ("meeting@muc.other.example", "bob@other.example/web", true),
+        ("alice@example.com::direct", "alice@example.com/web", false),
+        ("bob@other.example::direct", "bob@other.example/web", false),
+    ] {
+        let call = CallId::try_new(room).expect("call");
+        let identity = Identity::from_jid(user.parse().expect("identity"));
+        let binding = manager.admit(&call, is_muc).await.expect("admit");
+        let token = manager
+            .router()
+            .issue_join_token(&call, &identity, MediaCapabilities::direct_call_peer())
+            .expect("room-scoped token");
+        assert_eq!(token.room, call);
+        assert_eq!(token.identity, identity);
+        assert_eq!(manager.router().call_binding_id(&call), Some(binding.id));
     }
 }
 

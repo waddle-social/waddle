@@ -31,7 +31,8 @@ use tokio::sync::{Notify, Semaphore};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::admin::{
-    admin_base_url_from_ws, AdminCallObserver, ListedRoomName, LiveKitAdmin, ReqwestLiveKitAdmin,
+    admin_base_url_from_ws, AdminCallObserver, ListedRoom, ListedRoomName, LiveKitAdmin,
+    ReqwestLiveKitAdmin,
 };
 use crate::call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
@@ -42,6 +43,7 @@ use crate::call::{
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
 use crate::service::SessionPublication;
+use crate::tenant_calls::{CallRoomOwner, CallTenantScope};
 use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
 use crate::turn::{mint_turn_credential, TurnCredential, TurnHost};
 use crate::SfuService;
@@ -1591,6 +1593,7 @@ impl LiveKitTeardownExecutor {
 }
 
 pub struct LiveKitSfu {
+    tenant_scope: Option<CallTenantScope>,
     /// A rotation never changes the immutable media endpoint.
     ws_url: WebsocketUrl,
     credentials: SfuCredentialSlot,
@@ -2059,6 +2062,7 @@ impl LiveKitSfu {
     pub fn with_admin(config: SfuConfig, admin: Arc<dyn LiveKitAdmin>) -> Self {
         let runtime = Handle::try_current().ok();
         Self {
+            tenant_scope: None,
             ws_url: config.ws_url.clone(),
             credentials: Arc::new(RwLock::new(Arc::new(SfuCredentialSnapshot {
                 config,
@@ -2118,6 +2122,69 @@ impl LiveKitSfu {
         Ok(PreparedSfuRotation {
             credentials: Arc::clone(&self.credentials),
             next: Arc::new(SfuCredentialSnapshot { config, admin }),
+        })
+    }
+
+    /// A dedicated provider's room ownership is fixed for its lifetime,
+    /// including while its credentials rotate or its calls drain.
+    pub fn with_tenant_scope(mut self, tenant_scope: Option<CallTenantScope>) -> Self {
+        self.tenant_scope = tenant_scope;
+        self
+    }
+
+    fn owns_call(&self, call_id: &CallId) -> bool {
+        self.tenant_scope
+            .as_ref()
+            .is_none_or(|scope| scope.owns_call(call_id))
+    }
+
+    /// Filter the provider's untrusted listing before returning any room
+    /// for reconciliation, including the SID revalidation listing.
+    async fn list_owned_rooms(&self) -> Result<(Vec<ListedRoom>, u64), SfuError> {
+        let mut rooms = self.admin().list_rooms().await?;
+        let mut dropped = 0;
+        if let Some(scope) = &self.tenant_scope {
+            rooms.retain(|room| {
+                let owned = room.name.as_waddle().is_some_and(|id| scope.owns_call(id));
+                dropped += u64::from(!owned);
+                owned
+            });
+        }
+        Ok((rooms, dropped))
+    }
+
+    fn mint_participant_token(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        capabilities: MediaCapabilities,
+        ttl_cap: Option<ChronoDuration>,
+        occupant_session: Option<OccupancySessionGeneration>,
+        binding_id: Option<CallBindingId>,
+    ) -> Result<JoinToken, SfuError> {
+        // Durable calls must have a room-derived owner. Dedicated keys must
+        // never authorize another owner's room, even during provider drain.
+        let owner = CallRoomOwner::parse(call_id.as_str());
+        if (binding_id.is_some() && owner.is_none())
+            || self
+                .tenant_scope
+                .as_ref()
+                .is_some_and(|scope| owner.as_ref().is_none_or(|owner| !scope.owns(owner)))
+        {
+            return Err(SfuError::BindingUnavailable);
+        }
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
+        mint_join_token(MintInputs {
+            api_key: &config.api_key,
+            api_secret: &config.api_secret,
+            ws_url: &config.ws_url,
+            call_id,
+            identity,
+            capabilities,
+            ttl: config.effective_token_ttl(ttl_cap),
+            occupant_session,
+            binding_id,
         })
     }
 
@@ -3583,12 +3650,14 @@ impl LiveKitSfu {
             .collect();
         // Do not invoke provider routing filters while holding a registry
         // shard guard. A filtered pass must also omit local-only entries.
-        rooms.retain(|call_id, _| includes(call_id));
+        rooms.retain(|call_id, _| self.owns_call(call_id) && includes(call_id));
+        let mut foreign_rooms_dropped = 0;
 
         let mut listing_authoritative = true;
         let listing_started_at = Utc::now();
-        match self.admin().list_rooms().await {
-            Ok(listed) => {
+        match self.list_owned_rooms().await {
+            Ok((listed, dropped)) => {
+                foreign_rooms_dropped += dropped;
                 for room in listed {
                     let ListedRoomName::Waddle(call_id) = room.name else {
                         tracing::debug!("SFU reconcile: ignoring non-Waddle LiveKit room name");
@@ -3732,11 +3801,14 @@ impl LiveKitSfu {
                 // path only runs for registry-vacant (restart) rooms. On
                 // listing failure adopt sid-less; later observations
                 // teach the current sid under the usual gates.
-                let adoption_room_sid = match self.admin().list_rooms().await {
-                    Ok(rooms) => rooms
-                        .into_iter()
-                        .find(|room| room.name.as_waddle() == Some(&call_id))
-                        .and_then(|room| room.sid),
+                let adoption_room_sid = match self.list_owned_rooms().await {
+                    Ok((rooms, dropped)) => {
+                        foreign_rooms_dropped += dropped;
+                        rooms
+                            .into_iter()
+                            .find(|room| room.name.as_waddle() == Some(&call_id))
+                            .and_then(|room| room.sid)
+                    }
                     Err(error) => {
                         tracing::warn!(
                             call_id = %call_id,
@@ -3867,6 +3939,7 @@ impl LiveKitSfu {
             rooms_adopted,
             rooms_swept: swept_rooms.len() as u64,
             occupancy_failures,
+            foreign_rooms_dropped,
         };
         // The startup fence (missing-entry arm of the teardown guard)
         // may only open after an AUTHORITATIVE pass: the listing
@@ -4004,19 +4077,14 @@ impl SfuService for LiveKitSfu {
         capabilities: MediaCapabilities,
         ttl_cap: Option<ChronoDuration>,
     ) -> Result<JoinToken, SfuError> {
-        let credentials = credential_snapshot(&self.credentials);
-        let config = &credentials.config;
-        let token = mint_join_token(MintInputs {
-            api_key: &config.api_key,
-            api_secret: &config.api_secret,
-            ws_url: &config.ws_url,
+        let token = self.mint_participant_token(
             call_id,
             identity,
             capabilities,
-            ttl: config.effective_token_ttl(ttl_cap),
-            occupant_session: None,
-            binding_id: self.binding_id(call_id),
-        })?;
+            ttl_cap,
+            None,
+            self.binding_id(call_id),
+        )?;
         // Track the (jti, exp) pair against `(call, identity)` so a
         // subsequent unregister revokes every JWT this participant
         // ever held for the call. Bound active history; revoke FIFO evictions
@@ -4115,19 +4183,14 @@ impl SfuService for LiveKitSfu {
             expected,
         } = publication;
         // JWT construction is side-effect free; publish it only after CAS.
-        let credentials = credential_snapshot(&self.credentials);
-        let config = &credentials.config;
-        let token = mint_join_token(MintInputs {
-            api_key: &config.api_key,
-            api_secret: &config.api_secret,
-            ws_url: &config.ws_url,
+        let token = self.mint_participant_token(
             call_id,
             identity,
             capabilities,
-            ttl: config.effective_token_ttl(ttl_cap),
-            occupant_session: Some(occupant),
-            binding_id: expected.call_binding_id,
-        })?;
+            ttl_cap,
+            Some(occupant),
+            expected.call_binding_id,
+        )?;
         let registered = self.register_participant_with_binding(
             call_id,
             identity,

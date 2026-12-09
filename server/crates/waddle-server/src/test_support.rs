@@ -452,6 +452,15 @@ pub fn call_fixture_room_registry(
     state.room_registry_of(room)
 }
 
+/// Persist a teardown through the production owning-tenant producer.
+#[cfg(feature = "test-support")]
+pub async fn enqueue_call_teardown(
+    state: &WebSocketState,
+    intent: crate::call_teardown_outbox::CallTeardownIntent,
+) -> Result<(), crate::call_teardown_outbox::CallTeardownOutboxError> {
+    crate::call_teardown_outbox::enqueue_for_call(state, intent).await
+}
+
 /// Drain bound teardown work at an explicit time so ownership deferral
 /// tests can advance to the next due claim without a wall-clock sleep.
 #[cfg(feature = "test-support")]

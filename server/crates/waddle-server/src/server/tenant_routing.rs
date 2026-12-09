@@ -725,9 +725,10 @@ impl TenantHostResolver {
     pub(crate) fn build_retained_sfu(
         &self,
         config: waddle_sfu::SfuConfig,
+        scope: Option<waddle_sfu::CallTenantScope>,
         previous: Option<&Arc<DedicatedSfu>>,
     ) -> Result<Arc<DedicatedSfu>, crate::server::tenant_sfu::InvalidTenantSfu> {
-        build_dedicated_sfu(&self.sfu_environment, config, previous)
+        build_dedicated_sfu(&self.sfu_environment, config, scope, previous)
     }
 
     /// Activate a staged rotation on a retained service only while the
@@ -756,7 +757,14 @@ impl TenantHostResolver {
         previous: Option<&Arc<DedicatedSfu>>,
     ) -> Result<Arc<DedicatedSfu>, crate::server::tenant_sfu::InvalidTenantSfu> {
         let config = sfu_config_from_spec(&self.sfu_environment, tenant_id, spec)?;
-        self.build_retained_sfu(config, previous)
+        let tenant = self.active_tenant(tenant_id).ok_or_else(|| {
+            crate::server::tenant_sfu::InvalidTenantSfu::Build("owning tenant unavailable".into())
+        })?;
+        let scope = waddle_sfu::CallTenantScope::new(
+            tenant.xmpp_domain,
+            (!tenant.identity_only).then_some(tenant.muc_domain),
+        );
+        build_dedicated_sfu(&self.sfu_environment, config, Some(scope), previous)
     }
 
     /// The dedicated SFU of `tenant_id`, if its manifest has `calls.sfu`.
@@ -1269,12 +1277,22 @@ impl TenantHostResolver {
                 source,
             }
         })?;
-        let sfu = self.dedicated_sfu_of(&tenant_id, spec).map_err(|source| {
-            TenantRoutingError::InvalidCalls {
+        let sfu = self
+            .dedicated_sfu_of(
+                &tenant_id,
+                spec,
+                waddle_sfu::CallTenantScope::new(
+                    xmpp_domain.clone(),
+                    (!declared_rooms
+                        .as_ref()
+                        .is_some_and(|rooms| rooms.is_empty()))
+                    .then(|| muc_domain.clone()),
+                ),
+            )
+            .map_err(|source| TenantRoutingError::InvalidCalls {
                 tenant_id: spec.tenant_id.clone(),
                 source: source.into(),
-            }
-        })?;
+            })?;
 
         let mut hosts: Vec<(String, ResolvedTenant)> = Vec::new();
         for raw_host in raw_hosts {
@@ -1329,6 +1347,7 @@ impl TenantHostResolver {
         &self,
         tenant_id: &TenantId,
         spec: &TenantManifestSpec,
+        scope: waddle_sfu::CallTenantScope,
     ) -> Result<Option<Arc<DedicatedSfu>>, crate::server::tenant_sfu::InvalidTenantSfu> {
         let Some(sfu_spec) = spec.calls.as_ref().and_then(|calls| calls.sfu.as_ref()) else {
             return Ok(None);
@@ -1336,7 +1355,7 @@ impl TenantHostResolver {
         let config = sfu_config_from_spec(&self.sfu_environment, tenant_id, sfu_spec)?;
         let serving = self.snapshot().ok();
         let previous = serving.as_ref().and_then(|table| table.sfus.get(tenant_id));
-        build_dedicated_sfu(&self.sfu_environment, config, previous).map(Some)
+        build_dedicated_sfu(&self.sfu_environment, config, Some(scope), previous).map(Some)
     }
 }
 
@@ -1702,7 +1721,12 @@ impl TenantHostResolver {
             if &config.ws_url != serving.sfu.service.ws_url() || serving.runs(&config) {
                 continue;
             }
-            match build_dedicated_sfu(&self.sfu_environment, config, Some(serving)) {
+            match build_dedicated_sfu(
+                &self.sfu_environment,
+                config,
+                serving.tenant_scope.clone(),
+                Some(serving),
+            ) {
                 Ok(rotated) => {
                     next.sfus.insert(tenant_id.clone(), rotated);
                     changed = true;
