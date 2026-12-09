@@ -51,7 +51,7 @@ const affiliations: EditableAffiliation[] = ["member", "admin", "owner", "outcas
 function affiliationLabel(affiliation: EditableAffiliation): string {
   return affiliation === "outcast" ? "Banned" : affiliation;
 }
-const addSection = css({ display: "flex", flexDirection: "column", gap: "2", px: "6", pt: "3", pb: "3", borderBottom: "1px solid {colors.border.soft}" });
+const addSection = css({ display: "flex", flexDirection: "column", gap: "3", px: "6", pt: "4", pb: "4", borderBottom: "1px solid {colors.border.soft}" });
 const search = cx(input(), css({
   display: "flex",
   alignItems: "center",
@@ -65,13 +65,13 @@ const search = cx(input(), css({
 }));
 const affiliationSeg = cx(seg(), css({ alignSelf: "flex-start", maxWidth: "100%", overflowX: "auto", "& > *": { textTransform: "capitalize" } }));
 const results = css({ display: "flex", flexDirection: "column", gap: "0.5", mx: "-2" });
-const addHint = css({ flex: "none", font: "600 13px/1 {fonts.body}", color: "action.text", textTransform: "capitalize" });
+const addHint = css({ flex: "none", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", color: "action.text", textTransform: "capitalize" });
 const list = css({ display: "flex", flexDirection: "column", minHeight: 0, maxHeight: "24rem", overflowY: "auto", px: "6", pt: "2", pb: "5" });
 const row = css({ display: "flex", alignItems: "center", gap: "2.5", minHeight: "52px", py: "2", borderBottom: "1px solid {colors.border.soft}", _last: { borderBottom: 0 } });
 const capitalize = css({ textTransform: "capitalize" });
-const affiliationSelect = cx(input(), css({ height: "36px", minHeight: "36px", px: "2.5", font: "600 13px/1 {fonts.body}", textTransform: "capitalize", _coarse: { height: "44px", minHeight: "44px" } }));
-const stale = css({ py: "1.5", font: "400 13px/1.4 {fonts.body}", color: "warning.text" });
-const note = css({ py: "6", justifyContent: "center", textAlign: "center", font: "400 13px/1.4 {fonts.body}", color: "fg.muted" });
+const affiliationSelect = cx(input(), css({ height: "target.min", minHeight: "target.min", px: "2.5", font: "600 {fontSizes.xs}/1 {fonts.body}", textTransform: "capitalize", _coarse: { height: "target", minHeight: "target" } }));
+const stale = css({ py: "1.5", textStyle: "caption", color: "warning.text" });
+const note = css({ py: "6", justifyContent: "center", textAlign: "center", textStyle: "caption", color: "fg.muted" });
 </script>
 
 <template>

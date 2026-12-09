@@ -780,7 +780,7 @@ const accordionBarClass = css({
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
-    width: "44px",
+    width: "target",
     minHeight: 0,
     flex: "none",
     pt: "5",
@@ -805,7 +805,7 @@ const accordionLabelClass = css({
 const contextColumnClass = css({ flex: 1, display: "flex", flexDirection: "column", gap: "3", padding: "4", minHeight: 0 });
 const contextCard = cardClasses("quiet");
 // ProfileCard board, empty state: centred in the panel.
-const noOnePickedClass = cx(empty(), css({ flex: 1, justifyContent: "center", "& h2": { margin: 0, font: "700 24px/1.25 {fonts.display}" } }));
+const noOnePickedClass = cx(empty(), css({ flex: 1, justifyContent: "center", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}" } }));
 const seeEventsClass = cx(btn({ size: "sm" }), css({ alignSelf: "flex-start" }));
 
 /** Answer a password-protected room's `not-authorized` with the entered password, then load the room. */

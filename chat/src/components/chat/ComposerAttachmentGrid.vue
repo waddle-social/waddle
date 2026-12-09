@@ -24,10 +24,10 @@ const name = css({ fontWeight: 700, color: "fg", overflow: "hidden", textOverflo
 const muted = css({ color: "fg.muted" });
 const audioBox = css({ display: "flex", flexDirection: "column", gap: "2", width: "100%", maxWidth: "288px", p: "3" });
 const audioTitle = css({ display: "flex", alignItems: "center", gap: "2", p: 0 });
-const audio = css({ width: "100%", height: "36px" });
-const glyph = css({ width: "18px", height: "18px", flex: "none", color: "action.text" });
+const audio = css({ width: "100%", height: "target.min" });
+const glyph = css({ width: "20px", height: "20px", flex: "none", color: "action.text" });
 const fileRow = css({ display: "flex", alignItems: "center", gap: "3", width: "100%", maxWidth: "288px", p: "3" });
-const fileText = css({ minWidth: 0, flex: 1, fontSize: "sm" });
+const fileText = css({ minWidth: 0, flex: 1, textStyle: "caption" });
 const removeBtn = css({
   position: "absolute",
   top: "1",
@@ -35,8 +35,8 @@ const removeBtn = css({
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  width: "24px",
-  height: "24px",
+  width: "{spacing.6}",
+  height: "{spacing.6}",
   borderRadius: "pill",
   border: "1px solid {colors.border}",
   bg: "surface",

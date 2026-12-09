@@ -324,7 +324,7 @@ const ctlClass = cx(huddleCtl(), css({
   "& svg": { width: "20px", height: "20px", flex: "none" },
   _expanded: { bg: "action.subtle", color: "action.text" },
   _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
-  _narrow: { width: "52px", height: "52px", px: 0, "& svg": { width: "22px", height: "22px" } },
+  _narrow: { width: "52px", height: "52px", px: 0 },
 }));
 // Labels drop to screen-reader text when the bar runs out of room.
 const ctlLabelClass = css({ _narrow: { srOnly: true }, "@container (max-width: 900px)": { srOnly: true } });
@@ -333,8 +333,8 @@ const srOnly = css({ srOnly: true });
 const segClass = css({ display: "inline-flex", padding: "1", gap: "0.5", borderRadius: "pill", bg: "surface.2" });
 const segItemClass = css({
   display: "inline-flex",
-  width: "38px",
-  height: "38px",
+  width: "target.min",
+  height: "target.min",
   alignItems: "center",
   justifyContent: "center",
   border: 0,
@@ -342,11 +342,11 @@ const segItemClass = css({
   bg: "transparent",
   color: "fg.muted",
   cursor: "pointer",
-  "& svg": { width: "18px", height: "18px" },
+  "& svg": { width: "20px", height: "20px" },
   _hover: { color: "fg" },
   _checked: { bg: "surface", color: "fg", boxShadow: "0 0 0 1px {colors.border}" },
   _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
-  _narrow: { width: "46px", height: "46px" },
+  _narrow: { width: "target", height: "target" },
 });
 // Dividers mark nothing once the bar wraps (400px huddle column, phones).
 const dividerClass = css({ width: "1px", height: "24px", bg: "border.soft", mx: "1", _narrow: { display: "none" }, "@container (max-width: 480px)": { display: "none" } });
@@ -354,19 +354,19 @@ const countClass = css({
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  minWidth: "18px",
-  height: "18px",
-  px: "1",
+  minWidth: "20px",
+  height: "20px",
+  px: "1.5",
   borderRadius: "pill",
   bg: "color-mix(in srgb, {colors.fg} 14%, transparent)",
-  font: "700 11px/1 {fonts.body}",
+  textStyle: "badge",
   fontVariantNumeric: "tabular-nums",
   _narrow: { position: "absolute", top: "-2px", right: "-2px" },
 });
 const unreadClass = cx(countClass, css({ bg: "gold", color: "gold.fg" }));
 const hangupClass = cx(btn({ variant: "danger" }), css({
-  height: "44px",
-  minHeight: "44px",
+  height: "target",
+  minHeight: "target",
   borderRadius: "pill",
   px: "4",
   _narrow: { width: "68px", height: "52px", px: 0, justifyContent: "center" },
@@ -374,7 +374,7 @@ const hangupClass = cx(btn({ variant: "danger" }), css({
 const popWrapClass = css({ position: "relative", display: "inline-flex" });
 const reactionMenuClass = cx(menuClasses.content, css({
   position: "absolute",
-  bottom: "calc(100% + 8px)",
+  bottom: "calc(100% + {spacing.2})",
   left: "50%",
   minWidth: 0,
   display: "grid",
@@ -391,15 +391,15 @@ const reactionItemClass = css({
   width: "40px",
   height: "40px",
   border: 0,
-  borderRadius: "10px",
+  borderRadius: "sm",
   bg: "transparent",
-  fontSize: "22px",
+  fontSize: "2xl",
   lineHeight: 1,
   cursor: "pointer",
   _hover: { bg: "state.hover" },
   _focusVisible: { bg: "state.hover", outline: "2px solid {colors.focus}" },
 });
-const moreMenuClass = cx(menuClasses.content, css({ position: "absolute", bottom: "calc(100% + 8px)", right: 0, zIndex: 10 }));
+const moreMenuClass = cx(menuClasses.content, css({ position: "absolute", bottom: "calc(100% + {spacing.2})", right: 0, zIndex: 10 }));
 const moreItemClass = cx(menuClasses.item, css({
   _hover: { bg: "state.hover" },
   _focusVisible: { bg: "state.hover" },

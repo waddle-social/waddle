@@ -170,31 +170,31 @@ function groupHeading(index: number): string | null {
 }
 
 const srOnly = css({ srOnly: true });
-const searchRow = css({ display: "flex", alignItems: "center", gap: "2.5", py: "4", px: "4", borderBottom: "1px solid {colors.border.soft}", "& > svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" } });
-const inputClass = css({ flex: 1, minWidth: 0, border: 0, bg: "transparent", color: "fg", font: "18px/1.4 {fonts.body}", outline: "none", _placeholder: { color: "fg.soft" }, _coarse: { fontSize: "base" } });
-const kbd = css({ font: "600 12px/1 {fonts.mono}", py: "1", px: "2", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted" });
+const searchRow = css({ display: "flex", alignItems: "center", gap: "3", py: "4", px: "4", borderBottom: "1px solid {colors.border.soft}", "& > svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" } });
+const inputClass = css({ flex: 1, minWidth: 0, border: 0, bg: "transparent", color: "fg", font: "400 {fontSizes.lg}/{lineHeights.lg} {fonts.body}", outline: "none", _placeholder: { color: "fg.soft" }, _coarse: { fontSize: "base" } });
+const kbd = css({ font: "600 {fontSizes.2xs}/1 {fonts.mono}", py: "1", px: "2", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted" });
 const list = css({ minHeight: 0, flex: 1, overflowY: "auto", margin: 0, listStyle: "none", pt: "1.5", px: "2", pb: "2.5" });
-const groupLabel = css({ margin: 0, pt: "2.5", px: "3", pb: "1", font: "700 13px/1.3 {fonts.body}", color: "fg.muted" });
+const groupLabel = css({ margin: 0, pt: "2", px: "3", pb: "1", textStyle: "eyebrow" });
 const optionClass = css({
   display: "flex",
   alignItems: "center",
   gap: "3",
-  minHeight: "44px",
+  minHeight: "target",
   px: "3",
   borderRadius: "control",
-  fontSize: "md",
+  textStyle: "sidebar",
   color: "fg",
   cursor: "pointer",
   "&[aria-selected=true]": { bg: "action.subtle" },
 });
-const iconClass = css({ display: "inline-flex", width: "28px", height: "28px", flex: "none", alignItems: "center", justifyContent: "center", color: "fg.muted", "& svg": { width: "18px", height: "18px" } });
+const iconClass = css({ display: "inline-flex", width: "28px", height: "28px", flex: "none", alignItems: "center", justifyContent: "center", color: "fg.muted", "& svg": { width: "20px", height: "20px" } });
 const textClass = css({ minWidth: 0, flex: 1, display: "flex", flexDirection: "column" });
 const titleClass = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const hintClass = css({ fontSize: "xs", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const hintClass = css({ textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const unreadBadge = badge({ variant: "quiet" });
 const mentionBadge = badge();
-const empty = css({ margin: 0, py: "6", px: "4", textAlign: "center", fontSize: "sm", color: "fg.muted" });
-const footer = cx(css({ display: "flex", gap: "4", py: "2.5", px: "4", borderTop: "1px solid {colors.border.soft}", fontSize: "xs", color: "fg.muted" }), css({ _coarse: { display: "none" } }));
+const empty = css({ margin: 0, py: "6", px: "4", textAlign: "center", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
+const footer = cx(css({ display: "flex", gap: "4", py: "2.5", px: "4", borderTop: "1px solid {colors.border.soft}", textStyle: "caption", color: "fg.muted" }), css({ _coarse: { display: "none" } }));
 
 function badgeLabel(entry: QuickSwitcherEntry): string {
   const unread = entry.unread > 0 ? `${entry.unread} unread` : "";

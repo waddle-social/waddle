@@ -103,7 +103,7 @@ const emit = defineEmits<{
 const rootClass = css({
   position: "relative",
   overflow: "hidden",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "surface",
   boxShadow: "0 0 0 1px {colors.border.soft}",
   width: "100%",
@@ -137,13 +137,13 @@ const discHiddenClass = css({ opacity: 0 });
 const imageClass = css({ width: "100%", height: "100%", borderRadius: "pill", objectFit: "cover" });
 const videoClass = css({ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", objectPosition: "center", bg: "transparent" });
 const mirroredClass = css({ transform: "scaleX(-1)" });
-const plateClass = cx(plate(), css({ position: "absolute", left: "8px", bottom: "8px", pointerEvents: "none", "& svg": { width: "14px", height: "14px", flex: "none" } }));
+const plateClass = cx(plate(), css({ position: "absolute", left: "2", bottom: "2", pointerEvents: "none", "& svg": { width: "14px", height: "14px", flex: "none" } }));
 const nameClass = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const mutedClass = css({ display: "inline-flex", color: "danger.text" });
 const handClass = css({
   position: "absolute",
-  top: "8px",
-  left: "8px",
+  top: "2",
+  left: "2",
   display: "inline-flex",
   width: "28px",
   height: "28px",

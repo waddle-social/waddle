@@ -48,7 +48,7 @@ const contentClass = css({
   borderRadius: "sm",
   bg: "fg",
   color: "bg",
-  font: "600 12px/1.35 {fonts.body}",
+  font: "600 {fontSizes.2xs}/{lineHeights.2xs} {fonts.body}",
   boxShadow: "elev.2",
   animation: "wd-fade {durations.fast} {easings.out} backwards",
 });

@@ -144,7 +144,7 @@ const hintClass = css({
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   paddingInline: "{spacing.2} {spacing.0.5}",
-  font: "600 13px/1 {fonts.body}",
+  font: "600 {fontSizes.xs}/1 {fonts.body}",
   color: "live.text",
   _narrow: { display: "none" },
 });

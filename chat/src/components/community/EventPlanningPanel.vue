@@ -75,20 +75,20 @@ const primaryClass = btn({ variant: "primary", size: "sm" });
 const buttonClass = btn({ size: "sm" });
 const inputClass = input();
 const ui = {
-  root: css({ display: "flex", flexDirection: "column", gap: "4", padding: "5", border: "1px solid {colors.border.soft}", borderRadius: "16px", bg: "surface", minWidth: 0 }),
-  row: css({ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "2.5" }),
+  root: css({ display: "flex", flexDirection: "column", gap: "4", padding: "5", border: "1px solid {colors.border.soft}", borderRadius: "panel", bg: "surface", minWidth: 0 }),
+  row: css({ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "2" }),
   between: css({ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "3" }),
-  title: css({ font: "700 24px/1.25 {fonts.display}", margin: 0 }),
+  title: css({ font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", margin: 0 }),
   subtitle: css({ color: "fg.muted", fontSize: "sm", whiteSpace: "pre-wrap" }),
   grid: css({ display: "grid", gap: "3", gridTemplateColumns: "1fr", md: { gridTemplateColumns: "repeat(2,minmax(0,1fr))" } }),
-  field: css({ display: "flex", flexDirection: "column", gap: "1.5", fontSize: "sm", minWidth: 0 }),
-  card: css({ display: "flex", flexDirection: "column", gap: "2.5", padding: "4", border: "1px solid {colors.border.soft}", borderRadius: "12px", minWidth: 0, overflowWrap: "anywhere" }),
-  form: css({ display: "flex", flexDirection: "column", gap: "3", padding: "4", bg: "bg", border: "1px solid {colors.border.soft}", borderRadius: "12px" }),
+  field: css({ display: "flex", flexDirection: "column", gap: "1.5", textStyle: "label", color: "fg.muted", minWidth: 0 }),
+  card: css({ display: "flex", flexDirection: "column", gap: "3", padding: "4", border: "1px solid {colors.border.soft}", borderRadius: "control", minWidth: 0, overflowWrap: "anywhere" }),
+  form: css({ display: "flex", flexDirection: "column", gap: "3", padding: "4", bg: "bg", border: "1px solid {colors.border.soft}", borderRadius: "control" }),
   tabs: css({ display: "flex", gap: "2", overflowX: "auto", paddingBlock: "1" }),
-  selected: css({ borderColor: "accent", bg: "bg.rail" }),
-  error: css({ color: "danger", fontSize: "sm" }),
+  selected: css({ borderColor: "action", bg: "bg.rail" }),
+  error: css({ color: "danger.text", fontSize: "sm" }),
   list: css({ display: "flex", flexDirection: "column", gap: "3" }),
-  photo: css({ width: "100%", maxHeight: "240px", objectFit: "contain", borderRadius: "8px" }),
+  photo: css({ width: "100%", maxHeight: "240px", objectFit: "contain", borderRadius: "sm" }),
   full: css({ width: "100%", minHeight: "80px", resize: "vertical" }),
 };
 

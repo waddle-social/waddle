@@ -26,12 +26,12 @@ const emit = defineEmits<{
   close: [];
 }>();
 
-const form = css({ gridColumn: 2, width: "100%", alignSelf: "stretch", display: "flex", minWidth: 0, alignItems: "flex-start", gap: "1.5", mt: "1" });
-const stack = css({ display: "flex", minWidth: 0, flex: 1, flexDirection: "column", gap: "1.5" });
-const previewCard = css({ display: "flex", minWidth: 0, alignItems: "center", gap: "2", px: "2", py: "1.5", borderRadius: "sm", border: "1px solid {colors.border}", bg: "surface.2" });
+const form = css({ gridColumn: 2, width: "100%", alignSelf: "stretch", display: "flex", minWidth: 0, alignItems: "flex-start", gap: "2", mt: "1" });
+const stack = css({ display: "flex", minWidth: 0, flex: 1, flexDirection: "column", gap: "2" });
+const previewCard = css({ display: "flex", minWidth: 0, alignItems: "center", gap: "2", px: "3", py: "1.5", borderRadius: "control", border: "1px solid {colors.border.soft}", bg: "surface" });
 const spinner = css({ width: "16px", height: "16px", flex: "none", color: "action.text" });
 const previewText = css({ minWidth: 0, flex: 1, "& > div": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
-const previewTitle = css({ fontWeight: 700, fontSize: "sm", color: "fg" });
+const previewTitle = css({ textStyle: "caption", fontWeight: 700, color: "fg" });
 const previewDesc = css({ textStyle: "caption", color: "fg.muted" });
 const hint = css({ textStyle: "caption", color: "fg.muted" });
 const hintAction = css({ border: 0, bg: "transparent", p: 0, font: "inherit", fontWeight: 700, color: "action.text", cursor: "pointer", _hover: { textDecoration: "underline" } });

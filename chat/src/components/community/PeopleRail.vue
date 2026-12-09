@@ -9,7 +9,8 @@ import { useInCallOverlays } from "@/presence/in-call-overlay-store";
 import { barePeerJid } from "@/lib/xmpp/jid";
 import { filterPeople, usePeopleRail } from "@/shell/controllers/use-people-rail";
 import type { ChatAppController } from "@/shell/chat-app-controller";
-import { css } from "styled-system/css";
+import { css, cx } from "styled-system/css";
+import { input } from "styled-system/recipes";
 import PeopleRailGroup from "@/components/community/PeopleRailGroup.vue";
 
 const props = defineProps<{
@@ -74,19 +75,7 @@ const roomTitle = computed(() => activeRoomChannel.value ? "In this room" : "");
 
 const rootClass = css({ display: "flex", flexDirection: "column", minHeight: 0, gap: "1" });
 const searchClass = css({ padding: "0 {spacing.0.5} {spacing.1}" });
-const inputClass = css({
-  width: "100%",
-  height: "40px",
-  boxSizing: "border-box",
-  px: "3",
-  borderRadius: "control",
-  border: "1px solid {colors.border.strong}",
-  bg: "surface",
-  color: "fg",
-  textStyle: "input",
-  _placeholder: { color: "fg.soft" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
-});
+const inputClass = cx(input(), css({ width: "100%" }));
 const scrollClass = css({ display: "flex", flexDirection: "column", gap: "2", minHeight: 0, overflowY: "auto" });
 const srOnly = css({ srOnly: true });
 

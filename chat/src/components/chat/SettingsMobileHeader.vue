@@ -18,14 +18,16 @@ const barClass = css({
   display: "flex",
   alignItems: "center",
   gap: "1.5",
-  padding: "2",
+  minHeight: "mobileHeader",
+  boxSizing: "border-box",
+  padding: "{spacing.1.5} {spacing.2}",
   borderBottom: "1px solid {colors.border.soft}",
   bg: "bg.rail",
   color: "fg",
   md: { display: "none" },
 });
-const buttonClass = cx(iconbtn(), css({ width: "44px", height: "44px" }));
-const titleClass = css({ flex: 1, minWidth: 0, margin: 0, font: "700 18px/1.3 {fonts.display}" });
+const buttonClass = cx(iconbtn(), css({ width: "target", height: "target" }));
+const titleClass = css({ flex: 1, minWidth: 0, margin: 0, font: "700 {fontSizes.lg}/{lineHeights.lg} {fonts.display}" });
 </script>
 
 <template>

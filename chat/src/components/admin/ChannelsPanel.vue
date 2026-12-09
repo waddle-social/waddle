@@ -205,7 +205,7 @@ onMounted(() => {
 
 const panelClass = css({ display: "flex", flexDirection: "column", gap: "4" });
 const newClass = btn({ variant: "primary" });
-const filtersClass = css({ display: "flex", gap: "2", maxWidth: "640px", _narrow: { flexDirection: "column" } });
+const filtersClass = css({ display: "flex", gap: "2", _narrow: { flexDirection: "column" } });
 const spaceSelectClass = cx(a.input, css({ md: { width: "220px", flex: "none" } }));
 
 /** The space filter as a select value: the space node, or "" for all. */
@@ -242,7 +242,7 @@ const dialogSpaces = computed(() =>
       <input
         id="channels-prefix"
         v-model="prefix"
-        :class="a.input"
+        :class="a.search"
         type="search"
         autocomplete="off"
         placeholder="Search channels"

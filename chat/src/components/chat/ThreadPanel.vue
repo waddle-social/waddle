@@ -356,7 +356,7 @@ const threadReplyCount = computed(() => activeEntry.value?.count ?? 0);
 // under the root, sub-thread links in the action colour, a waddle loader.
 const rootClass = css({ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, bg: "bg.rail", color: "fg", borderLeft: "1px solid {colors.border.soft}" });
 const noneClass = css({ flex: "none" });
-const noticeClass = css({ flex: "none", padding: "{spacing.2} {spacing.4}", bg: "warning.subtle", borderBottom: "1px solid {colors.border.soft}", fontSize: "13px", color: "fg" });
+const noticeClass = css({ flex: "none", padding: "{spacing.2} {spacing.4}", bg: "warning.subtle", borderBottom: "1px solid {colors.border.soft}", fontSize: "xs", color: "fg" });
 const separatorClass = css({ display: "flex", alignItems: "center", gap: "2.5", px: "4", py: "3", fontSize: "xs", fontWeight: 700, color: "fg.muted", "&::before, &::after": { content: '""', flex: 1, height: "1px", bg: "border.soft" } });
 const childClass = css({ position: "relative", py: "1" });
 const subThreadRowClass = css({ display: "flex", padding: "0 {spacing.4} {spacing.2} calc({sizes.msgAvatar} + 28px)" });
@@ -370,18 +370,18 @@ const subThreadClass = css({
   borderRadius: "tag",
   bg: "transparent",
   color: "action.text",
-  fontSize: "13px",
+  fontSize: "xs",
   fontWeight: 600,
   cursor: "pointer",
   _hover: { textDecoration: "underline" },
   _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
-  _coarse: { minHeight: "44px" },
+  _coarse: { minHeight: "target" },
   "& svg": { width: "16px", height: "16px" },
 });
 const loadingScrollClass = css({ flex: "1 1 0%", minHeight: 0, overflowY: "auto", display: "flex", alignItems: "center", justifyContent: "center", padding: "4" });
-const loadingClass = css({ display: "flex", alignItems: "center", gap: "2.5", fontSize: "14px", color: "fg.muted" });
+const loadingClass = css({ display: "flex", alignItems: "center", gap: "2.5", fontSize: "sm", color: "fg.muted" });
 const loaderClass = waddle();
-const emptyRepliesClass = css({ flex: "none", margin: 0, padding: "4", textAlign: "center", fontSize: "14px", color: "fg.muted" });
+const emptyRepliesClass = css({ flex: "none", margin: 0, padding: "4", textAlign: "center", fontSize: "sm", color: "fg.muted" });
 const threadCallAnchorState = useCallAnchorCardState(
   () => activeEntry.value?.root ?? { body: "", author: "" },
   () => props.roomJid,
