@@ -53,6 +53,12 @@ fn insert(v: &'static str) -> impl FnOnce(&mut Tx<'_>) -> Outcome<()> + Send + '
     }
 }
 
+/// Keep the writer thread busy. Only called from write closures, which run
+/// on the tenant's writer thread and never on an async worker.
+fn hold_writer(time: Duration) {
+    std::thread::sleep(time);
+}
+
 fn explode() -> Outcome<()> {
     panic!("member boom")
 }
@@ -146,7 +152,7 @@ async fn replies_wait_for_the_batch_commit() {
     let flag = Arc::clone(&last_done);
     let slow = queue(&db, move |tx| {
         tx.execute("INSERT INTO t (v) VALUES ('slow')", tenant_params![])?;
-        std::thread::sleep(Duration::from_millis(300));
+        hold_writer(Duration::from_millis(300));
         flag.store(true, Ordering::Release);
         Ok::<_, TenantDbError>(())
     })
@@ -342,7 +348,7 @@ async fn the_time_budget_stops_a_batch_early() {
     for name in ["a", "b", "c", "d"] {
         handles.push(
             queue(&db, move |tx| {
-                std::thread::sleep(Duration::from_millis(80));
+                hold_writer(Duration::from_millis(80));
                 tx.execute("INSERT INTO t (v) VALUES (?1)", tenant_params![name])?;
                 Ok::<_, TenantDbError>(())
             })

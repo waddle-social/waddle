@@ -82,6 +82,12 @@ async fn open(dir: &TempDir, opts: TenantDbOptions) -> TenantDb {
     db
 }
 
+/// Keep the writer thread busy. Only called from write closures, which run
+/// on the tenant's writer thread and never on an async worker.
+fn hold_writer(time: Duration) {
+    std::thread::sleep(time);
+}
+
 #[tokio::test]
 async fn committed_transaction_reports_hold_statements_and_gap() {
     install();
@@ -214,7 +220,7 @@ async fn batched_members_report_per_member_and_one_batch() {
         slow_db
             .transaction(|tx| {
                 tx.execute("INSERT INTO t (v) VALUES ('slow')", tenant_params![])?;
-                std::thread::sleep(Duration::from_millis(120));
+                hold_writer(Duration::from_millis(120));
                 Ok::<_, waddle_tenancy::TenantDbError>(())
             })
             .await
