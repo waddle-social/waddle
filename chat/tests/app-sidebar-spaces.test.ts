@@ -4,7 +4,7 @@ import type { ChannelSummary, SpaceSummary } from "../src/lib/chat-types";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
 
 /** The parts of the controller AppSidebar reads, for an account that owns one space but not another. */
-function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}, options: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean } = {}) {
+function controller(collapsed: string[] = [], serverNames: Record<string, string | null> = {}, options: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean; unjoined?: boolean; federation?: boolean } = {}) {
   const spaces: SpaceSummary[] = [
     { id: "mine", name: "Mine", role: "owner" },
     { id: "theirs", name: "Theirs", role: "member" },
@@ -32,7 +32,11 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       sortedChannels: ref(channels),
       activeChannelId: ref("general"),
       homeHostsRooms: ref(!options.noHomeRooms),
-      remoteRoomSuggestions: ref(options.linked ? [{ spaceId: "mine", roomJid: "lab@rooms.kelp.dev" }] : []),
+      federationAvailable: ref(options.federation ?? true),
+      remoteRoomSuggestions: ref([
+        ...(options.linked ? [{ spaceId: "mine", roomJid: "lab@rooms.kelp.dev" }] : []),
+        ...(options.unjoined ? [{ spaceId: "mine", roomJid: "zoo@rooms.kelp.dev", name: "Zoo" }, { spaceId: "theirs", roomJid: "pub@rooms.kelp.dev", name: "Pub" }] : []),
+      ]),
       canManageChannelsIn: (id: string) => spaces.find((space) => space.id === id)?.role === "owner",
     },
     messaging: { mentionedChannelCounts: ref({ "lobby@muc.home.test": 2 }) },
@@ -55,7 +59,7 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
   };
 }
 
-const render = (collapsed?: string[], serverNames?: Record<string, string | null>, options?: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean }) =>
+const render = (collapsed?: string[], serverNames?: Record<string, string | null>, options?: { dms?: boolean; linked?: boolean; noHomeRooms?: boolean; down?: boolean; unjoined?: boolean; federation?: boolean }) =>
   renderVueComponent(
     "../src/components/community/AppSidebar.vue",
     { controller: controller(collapsed, serverNames, options) },
@@ -136,6 +140,28 @@ describe("AppSidebar spaces and rooms", () => {
     const html = await render();
     expect(html).toContain('aria-label="Create a room in Mine"');
     expect(html).not.toContain('aria-label="Create a room in Theirs"');
+  });
+
+  test("a Space lists a room elsewhere you haven't joined as a lookup, not a room", async () => {
+    const html = await render([], {}, { unjoined: true });
+    expect(html).toMatch(/<button type="button"[^>]*>[\s\S]*?Zoo<span[^>]*>, hosted on kelp\.dev, not joined</);
+    expect(html).not.toContain('href="/r/zoo');
+    // Its admins may take it out; members of a Space they don't run may not.
+    expect(html).toContain('aria-label="Remove Zoo from Mine"');
+    expect(html).toContain("Pub");
+    expect(html).not.toContain('aria-label="Remove Pub from Theirs"');
+  });
+
+  test("a Space's admins add rooms from other servers only while the server federates", async () => {
+    expect(await render()).toContain('aria-label="Add a room from another server to Mine"');
+    expect(await render()).not.toContain('aria-label="Add a room from another server to Theirs"');
+    const off = await render([], {}, { unjoined: true, linked: true, federation: false });
+    expect(off).not.toContain("Add a room from another server");
+    expect(off).not.toContain('aria-label="Remove');
+  });
+
+  test("a joined linked room can be taken out of its Space by its admins", async () => {
+    expect(await render([], {}, { linked: true })).toContain('aria-label="Remove federation-lab from Mine"');
   });
 
   test("a collapsed space rolls up its rooms' counts", async () => {
