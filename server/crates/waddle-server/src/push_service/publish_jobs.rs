@@ -4,9 +4,9 @@
 
 use crate::db::DatabaseError;
 use crate::db::Row;
-use crate::db::Transaction;
+use crate::db::Settle;
+use crate::db::Value;
 use crate::db::WriteTransaction;
-use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::ALIAS_RETENTION;
 use crate::ingress_uow::DbRetryClass;
 use crate::ingress_uow::EffectDescendantRepository;
@@ -19,10 +19,13 @@ use waddle_xmpp::pubsub::PubSubItem;
 use waddle_xmpp::XmppError;
 
 use super::devices::validate_len;
-use super::nodes::get_node_tx;
+use super::nodes::get_node_in_write;
 use super::pubsub_backing::validate_xep0357_notification;
-use super::registration::ensure_active_registration_tx;
-use super::store::{lock_node_tx, lock_owner_tx, DatabasePushServiceStore};
+use super::registration::ensure_active_registration_in_write;
+use super::store::{
+    database_error, lock_node_in_write, lock_owner_in_write, write_committed, write_settled,
+    write_staged, DatabasePushServiceStore, PushServicePubSubBoundary,
+};
 use super::types::{
     CanonicalNotificationTerminalProof, PushAcceptanceScope, PushBackingState, PushDeliveryAttempt,
     PushNodeStatus, PushPublishJob, PushPublishJobEnqueue, PushQueueAcceptanceError,
@@ -63,12 +66,12 @@ pub(super) const PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS: i64 = 24;
 /// requeue. 1 hour comfortably covers any sane rate-limit window.
 pub(super) const PUBLISH_JOB_MAX_RETRY_AFTER_MS: i64 = 60 * 60 * 1_000;
 
-pub(super) async fn allocate_publication_order_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn allocate_publication_order_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
 ) -> Result<i64, XmppError> {
-    tx.execute("INSERT INTO push_publication_orders (node, next_order) VALUES (?, 0) ON CONFLICT DO NOTHING", crate::db_params![node]).await.map_err(|error| XmppError::internal(error.to_string()))?;
-    let changed = tx.execute("UPDATE push_publication_orders SET next_order = next_order + 1 WHERE node = ? AND next_order < ?", crate::db_params![node, i64::MAX]).await.map_err(|error| XmppError::internal(error.to_string()))?;
+    tx.execute("INSERT INTO push_publication_orders (node, next_order) VALUES (?, 0) ON CONFLICT DO NOTHING", crate::db_params![node]).map_err(|error| XmppError::internal(error.to_string()))?;
+    let changed = tx.execute("UPDATE push_publication_orders SET next_order = next_order + 1 WHERE node = ? AND next_order < ?", crate::db_params![node, i64::MAX]).map_err(|error| XmppError::internal(error.to_string()))?;
     if changed == 0 {
         return Err(XmppError::internal("publication order exhausted"));
     }
@@ -77,12 +80,9 @@ pub(super) async fn allocate_publication_order_tx(
             "SELECT next_order FROM push_publication_orders WHERE node = ?",
             crate::db_params![node],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let row = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
+        .next_row()
         .ok_or_else(|| XmppError::internal("publication order missing"))?;
     let order: i64 = row
         .get(0)
@@ -93,8 +93,8 @@ pub(super) async fn allocate_publication_order_tx(
     Ok(order)
 }
 
-pub(super) async fn wake_queued_publish_jobs_for_node_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn wake_queued_publish_jobs_for_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
     now_ms: i64,
 ) -> Result<(), XmppError> {
@@ -114,13 +114,12 @@ pub(super) async fn wake_queued_publish_jobs_for_node_tx(
             PUBLISH_JOB_ERROR_NO_ACTIVE_DEVICES,
         ],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
 
-pub(super) async fn claim_publish_job_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn claim_publish_job_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
     now_ms: i64,
 ) -> Result<Option<PushPublishJob>, XmppError> {
@@ -129,10 +128,10 @@ pub(super) async fn claim_publish_job_tx(
     let exhausted = tx.execute(
         "UPDATE push_publish_jobs SET status = ?, next_retry_at_ms = NULL, claimed_at_ms = NULL, claim_token = NULL, last_error = 'automatic push retry budget exhausted', updated_at_ms = ? WHERE job_id = ? AND status = ? AND attempt_count >= ?",
         crate::db_params![PUBLISH_JOB_STATUS_FAILED, now_ms, job_id, PUBLISH_JOB_STATUS_QUEUED, PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS],
-    ).await.map_err(|error| XmppError::internal(error.to_string()))?;
+    ).map_err(|error| XmppError::internal(error.to_string()))?;
     if exhausted > 0 {
-        if let Some(job) = get_publish_job_tx(tx, job_id).await? {
-            settle_terminal_notification_ancestry_tx(tx, &job).await?;
+        if let Some(job) = get_publish_job_in_write(tx, job_id)? {
+            settle_terminal_notification_ancestry_in_write(tx, &job)?;
         }
         return Ok(None);
     }
@@ -163,45 +162,35 @@ pub(super) async fn claim_publish_job_tx(
                 now_ms,
             ],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     if changed == 0 {
         return Ok(None);
     }
-    get_publish_job_tx(tx, job_id).await
+    get_publish_job_in_write(tx, job_id)
 }
 
-pub(super) async fn get_publish_job_tx(
-    tx: &mut Transaction<'_>,
+const GET_PUBLISH_JOB_SQL: &str = r#"
+    SELECT job_id, owner_bare_jid, node, item_id, push_service_jid, status, claim_token, ancestry_job_id, acceptance_scope, publication_order, backing_state, uncertain_send
+    FROM push_publish_jobs
+    WHERE job_id = ?
+    "#;
+
+pub(super) fn get_publish_job_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
 ) -> Result<Option<PushPublishJob>, XmppError> {
-    let mut rows = tx
-        .query(
-            r#"
-            SELECT job_id, owner_bare_jid, node, item_id, push_service_jid, status, claim_token, ancestry_job_id, acceptance_scope, publication_order, backing_state, uncertain_send
-            FROM push_publish_jobs
-            WHERE job_id = ?
-            "#,
-            crate::db_params![job_id],
-        )
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(decode_publish_job(&row)?))
+    tx.query_one(GET_PUBLISH_JOB_SQL, crate::db_params![job_id])
+        .map_err(database_error)?
+        .map(|row| decode_publish_job(&row))
+        .transpose()
 }
 
 /// Read the persisted XEP-0357 `<notification>` payload XML for a
 /// publish-job. The worker uses this between tx1 (claim+load) and tx2
 /// (record attempts) so the actual Web Push dispatch happens outside any
 /// DB transaction.
-pub(super) async fn get_publish_job_payload_xml_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn get_publish_job_payload_xml_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
 ) -> Result<Option<String>, XmppError> {
     let mut rows = tx
@@ -209,13 +198,8 @@ pub(super) async fn get_publish_job_payload_xml_tx(
             "SELECT payload_xml FROM push_publish_jobs WHERE job_id = ?",
             crate::db_params![job_id],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     let payload_xml: String = row
@@ -230,8 +214,8 @@ pub(super) async fn get_publish_job_payload_xml_tx(
 /// job filters its fan-out against this set so one transiently
 /// failing sibling does not turn into duplicate OS notifications on
 /// every device that already received the item (#1123).
-pub(super) async fn delivered_device_ids_for_acceptance_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn delivered_device_ids_for_acceptance_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     publish_job_id: &str,
 ) -> Result<HashSet<String>, XmppError> {
     let mut rows = tx
@@ -248,14 +232,9 @@ pub(super) async fn delivered_device_ids_for_acceptance_tx(
                 super::fcm_dispatch::ATTEMPT_STATUS_FCM_DELIVERED,
             ],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let mut delivered = HashSet::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         let device_id: String = row
             .get(0)
             .map_err(|error| XmppError::internal(error.to_string()))?;
@@ -267,8 +246,8 @@ pub(super) async fn delivered_device_ids_for_acceptance_tx(
 /// Read the row's current `claim_token` so phase 3 can verify the
 /// claim is still ours before persisting any side effects. Returns
 /// `None` when the row was recovered (token cleared) or deleted.
-pub(super) async fn read_publish_job_claim_token_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn read_publish_job_claim_token_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
 ) -> Result<Option<String>, XmppError> {
     // The finalizer already holds canonical/owner/node locks. Retain this
@@ -276,13 +255,8 @@ pub(super) async fn read_publish_job_claim_token_tx(
     let sql = "SELECT claim_token FROM push_publish_jobs WHERE job_id = ?";
     let mut rows = tx
         .query(sql, crate::db_params![job_id])
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     let token: Option<String> = row
@@ -293,8 +267,8 @@ pub(super) async fn read_publish_job_claim_token_tx(
 
 /// Read the persisted `attempt_count` for a job. Used by phase 3 to
 /// enforce [`PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS`] (XEP-0357 §6.1).
-pub(super) async fn read_publish_job_attempt_count_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn read_publish_job_attempt_count_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
 ) -> Result<Option<i64>, XmppError> {
     let mut rows = tx
@@ -302,13 +276,8 @@ pub(super) async fn read_publish_job_attempt_count_tx(
             "SELECT attempt_count FROM push_publish_jobs WHERE job_id = ?",
             crate::db_params![job_id],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     row.get(0)
@@ -325,8 +294,8 @@ pub(super) struct KnownPublishJobFailure {
 
 /// A known failure of this attempt cannot resolve an earlier unknown send.
 /// Decide from the durable row atomically and retain the captured claim fence.
-pub(super) async fn record_known_publish_job_failure_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn record_known_publish_job_failure_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job: &PushPublishJob,
     error: &str,
     now_ms: i64,
@@ -360,13 +329,8 @@ pub(super) async fn record_known_publish_job_failure_tx(
                 job.claim_token()
             ],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     let status: String = row
@@ -381,7 +345,7 @@ pub(super) async fn record_known_publish_job_failure_tx(
         != 0;
     drop(rows);
     if status == PUBLISH_JOB_STATUS_FAILED {
-        settle_terminal_notification_ancestry_tx(tx, job).await?;
+        settle_terminal_notification_ancestry_in_write(tx, job)?;
     }
     Ok(Some(KnownPublishJobFailure {
         disposition: if status == PUBLISH_JOB_STATUS_QUEUED {
@@ -396,34 +360,26 @@ pub(super) async fn record_known_publish_job_failure_tx(
     }))
 }
 
-pub(super) async fn has_notification_lineage_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn has_notification_lineage_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<bool, XmppError> {
     Ok({
-        let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'", ()).await
+        let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'", ())
                 .map_err(|error| XmppError::internal(error.to_string()))?;
-        rows.next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-            .is_some()
+        rows.next_row().is_some()
     })
 }
 
 /// Push schema initialization precedes the outbox's runtime upgrade at boot.
 /// Resolve the actual table, not a same-named table in another PostgreSQL schema.
-pub(super) async fn has_notification_outbox_frozen_schema_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn has_notification_outbox_frozen_schema_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<bool, XmppError> {
     let sql = "SELECT COUNT(*) FROM pragma_table_info('notification_outbox') WHERE name IN ('approved_payload_xml', 'approved_publish_options_xml')";
     let mut rows = tx
         .query(sql, ())
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(false);
     };
     let columns: i64 = row
@@ -432,18 +388,16 @@ pub(super) async fn has_notification_outbox_frozen_schema_tx(
     Ok(columns == 2)
 }
 
-pub(super) async fn lock_notification_ancestry_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn lock_notification_ancestry_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job: &PushPublishJob,
 ) -> Result<(), XmppError> {
-    lock_notification_ancestry_typed_tx(tx, job)
-        .await
-        .map_err(|error| match error {
-            NotificationAncestryLockError::Contended => {
-                XmppError::internal("notification ancestry unavailable")
-            }
-            NotificationAncestryLockError::Failed(error) => error,
-        })
+    lock_notification_ancestry_typed_in_write(tx, job).map_err(|error| match error {
+        NotificationAncestryLockError::Contended => {
+            XmppError::internal("notification ancestry unavailable")
+        }
+        NotificationAncestryLockError::Failed(error) => error,
+    })
 }
 
 pub(super) enum NotificationAncestryLockError {
@@ -467,44 +421,40 @@ impl From<DatabaseError> for NotificationAncestryLockError {
     }
 }
 
-pub(super) async fn lock_notification_ancestry_typed_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn lock_notification_ancestry_typed_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job: &PushPublishJob,
 ) -> Result<(), NotificationAncestryLockError> {
     if let Some(id) = job.ancestry_job_id() {
-        EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
-        if has_notification_lineage_tx(tx)
-            .await
-            .map_err(NotificationAncestryLockError::Failed)?
-        {
+        EffectDescendantRepository::lock_all_nowait_in_write(tx, id)?;
+        if has_notification_lineage_in_write(tx).map_err(NotificationAncestryLockError::Failed)? {
             let sql = "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id";
-            let mut rows = tx.query(sql, crate::db_params![id.to_string()]).await?;
-            while rows.next().await?.is_some() {}
-            EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
+            let mut rows = tx.query(sql, crate::db_params![id.to_string()])?;
+            while rows.next_row().is_some() {}
+            EffectDescendantRepository::lock_all_nowait_in_write(tx, id)?;
         }
     }
     Ok(())
 }
 
-pub(super) async fn settle_notification_ancestry_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn settle_notification_ancestry_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job: &PushPublishJob,
 ) -> Result<(), XmppError> {
     if let Some(id) = job.ancestry_job_id() {
-        EffectDescendantRepository::settle_all_raw(tx, id, chrono::Utc::now())
-            .await
+        EffectDescendantRepository::settle_all_raw_in_write(tx, id, chrono::Utc::now())
             .map_err(|_| XmppError::internal("notification ancestry settlement unavailable"))?;
-        if has_notification_lineage_tx(tx).await? {
+        if has_notification_lineage_in_write(tx)? {
             tx.execute("UPDATE notification_outbox_lineage SET settled_at_ms = ? WHERE job_id = ? AND settled_at_ms IS NULL",
-                crate::db_params![crate::time::now_ms(), id.to_string()]).await
+                crate::db_params![crate::time::now_ms(), id.to_string()])
                 .map_err(|error| XmppError::internal(error.to_string()))?;
         }
     }
     Ok(())
 }
 
-pub(super) async fn settle_terminal_notification_ancestry_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn settle_terminal_notification_ancestry_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     job: &PushPublishJob,
 ) -> Result<(), XmppError> {
     let mut rows = tx
@@ -512,13 +462,8 @@ pub(super) async fn settle_terminal_notification_ancestry_tx(
             "SELECT status, uncertain_send FROM push_publish_jobs WHERE job_id = ?",
             crate::db_params![job.job_id()],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(());
     };
     let status: String = row
@@ -531,13 +476,13 @@ pub(super) async fn settle_terminal_notification_ancestry_tx(
     if status == PUBLISH_JOB_STATUS_PUBLISHED
         || (status == PUBLISH_JOB_STATUS_FAILED && uncertain == 0)
     {
-        settle_notification_ancestry_tx(tx, job).await?;
+        settle_notification_ancestry_in_write(tx, job)?;
     }
     Ok(())
 }
 
-pub(super) async fn prune_delivery_attempts_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn prune_delivery_attempts_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
     limit: i64,
 ) -> Result<(), XmppError> {
@@ -584,13 +529,12 @@ pub(super) async fn prune_delivery_attempts_tx(
             PUBLISH_JOB_STATUS_IN_PROGRESS,
         ],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
 
-pub(super) async fn prune_publish_jobs_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn prune_publish_jobs_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
     limit: i64,
 ) -> Result<(), XmppError> {
@@ -599,12 +543,9 @@ pub(super) async fn prune_publish_jobs_tx(
             "SELECT COUNT(*) FROM push_publish_jobs WHERE node = ?",
             crate::db_params![node],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let row = count
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
+        .next_row()
         .ok_or_else(|| XmppError::internal("publish job count missing"))?;
     let total: i64 = row
         .get(0)
@@ -617,11 +558,8 @@ pub(super) async fn prune_publish_jobs_tx(
         return Ok(());
     }
     let has_foundation = {
-        let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        rows.next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-            .is_some()
+        let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'", ()).map_err(|error| XmppError::internal(error.to_string()))?;
+        rows.next_row().is_some()
     };
     let ancestry_guard = if has_foundation {
         {
@@ -667,7 +605,6 @@ pub(super) async fn prune_publish_jobs_tx(
             excess
         ],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
@@ -683,35 +620,6 @@ const MARK_UPSTREAM_COMPLETED_SQL: &str =
 /// Transfer completed upstream ownership while that exact owner row still exists.
 /// Canonical locks and the upstream child lock are held by the caller; take the
 /// provider row NOWAIT so reversed scheduler ordering cannot wait in a cycle.
-pub(crate) async fn acknowledge_completed_outbox_tx(
-    tx: &mut Transaction<'_>,
-    job_id: &str,
-) -> Result<(), IngressUowError> {
-    let has_provider = {
-        let mut rows = tx.query(HAS_PROVIDER_QUEUE_SQL, ()).await?;
-        rows.next().await?.is_some()
-    };
-    if !has_provider {
-        return Ok(());
-    }
-    let mut rows = tx
-        .query(COMPLETED_OWNER_SQL, crate::db_params![job_id])
-        .await
-        .map_err(crate::ingress_uow::canonical_nowait_error)?;
-    let mut accepted = Vec::new();
-    while let Some(row) = rows.next().await? {
-        accepted.push(row.get::<String>(0)?);
-    }
-    drop(rows);
-    for id in accepted {
-        tx.execute(MARK_UPSTREAM_COMPLETED_SQL, crate::db_params![id])
-            .await?;
-    }
-    Ok(())
-}
-
-/// [`acknowledge_completed_outbox_tx`] inside a synchronous write closure: the
-/// same statements in the same order.
 pub(crate) fn acknowledge_completed_outbox_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     job_id: &str,
@@ -732,18 +640,15 @@ pub(crate) fn acknowledge_completed_outbox_in_write(
     Ok(())
 }
 
-pub(super) async fn pending_notification_custody_sql(
-    tx: &mut Transaction<'_>,
+pub(super) fn pending_notification_custody_sql(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<String, XmppError> {
     let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'), EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')";
     let mut rows = tx
         .query(sql, ())
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let row = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
+        .next_row()
         .ok_or_else(|| XmppError::internal("push ancestry schema probe missing"))?;
     let lineage: bool = row
         .get(0)
@@ -767,31 +672,27 @@ pub(super) async fn pending_notification_custody_sql(
     })
 }
 
-pub(super) async fn cancel_retryable_publish_jobs_for_node_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn cancel_retryable_publish_jobs_for_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     node: &str,
 ) -> Result<u64, XmppError> {
-    cancel_retryable_publish_jobs_tx(tx, owner_bare_jid, node, None).await
+    cancel_retryable_publish_jobs_in_write(tx, owner_bare_jid, node, None)
 }
 
-pub(super) async fn registration_publish_job_nodes_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn registration_publish_job_nodes_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     service: &BareJid,
     node: Option<&str>,
 ) -> Result<Vec<String>, XmppError> {
-    let eligible = retireable_publish_jobs_sql(tx).await?;
+    let eligible = retireable_publish_jobs_sql(tx)?;
     let mut rows = tx.query(
         &format!("SELECT DISTINCT node FROM push_publish_jobs WHERE owner_bare_jid = ? AND push_service_jid = ? AND (? = 0 OR node = ?) AND {eligible} ORDER BY node"),
         crate::db_params![owner_bare_jid.to_string(), service.to_string(), i64::from(node.is_some()), node.unwrap_or_default()],
-    ).await.map_err(|error| XmppError::internal(error.to_string()))?;
+    ).map_err(|error| XmppError::internal(error.to_string()))?;
     let mut nodes = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         nodes.push(
             row.get(0)
                 .map_err(|error| XmppError::internal(error.to_string()))?,
@@ -800,27 +701,27 @@ pub(super) async fn registration_publish_job_nodes_tx(
     Ok(nodes)
 }
 
-pub(super) async fn cancel_registration_publish_jobs_tx(
-    tx: &mut EnteredTransaction<'_>,
+pub(super) fn cancel_registration_publish_jobs_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     service: &BareJid,
     node: &str,
 ) -> Result<u64, XmppError> {
-    cancel_retryable_publish_jobs_tx(tx, owner_bare_jid, node, Some(service)).await
+    cancel_retryable_publish_jobs_in_write(tx, owner_bare_jid, node, Some(service))
 }
 
-async fn retireable_publish_jobs_sql(tx: &mut Transaction<'_>) -> Result<String, XmppError> {
-    let pending = pending_notification_custody_sql(tx).await?;
+fn retireable_publish_jobs_sql(tx: &mut WriteTransaction<'_, '_>) -> Result<String, XmppError> {
+    let pending = pending_notification_custody_sql(tx)?;
     Ok(format!("(status IN ('queued', 'in-progress') OR (status = 'failed' AND terminal_disposition IS NULL AND (uncertain_send = 1 OR ({pending}))))"))
 }
 
-async fn cancel_retryable_publish_jobs_tx(
-    tx: &mut EnteredTransaction<'_>,
+fn cancel_retryable_publish_jobs_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     node: &str,
     service: Option<&BareJid>,
 ) -> Result<u64, XmppError> {
-    let eligible = retireable_publish_jobs_sql(tx).await?;
+    let eligible = retireable_publish_jobs_sql(tx)?;
     // Registration revocation only authorizes this exact service. NULL legacy
     // rows remain available to the broader explicit node-retirement operation.
     let scope = "owner_bare_jid = ? AND node = ? AND (? = 0 OR push_service_jid = ?)";
@@ -828,32 +729,27 @@ async fn cancel_retryable_publish_jobs_tx(
     let mut rows = tx.query(
         &format!("SELECT job_id, owner_bare_jid, node, item_id, push_service_jid, status, claim_token, ancestry_job_id, acceptance_scope, publication_order, backing_state, uncertain_send FROM push_publish_jobs WHERE {scope} AND {eligible} ORDER BY job_id"),
         crate::db_params![owner_bare_jid.to_string(), node, i64::from(service.is_some()), &service_value],
-    ).await.map_err(|error| XmppError::internal(error.to_string()))?;
+    ).map_err(|error| XmppError::internal(error.to_string()))?;
     let mut jobs = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         jobs.push(decode_publish_job(&row)?);
     }
     drop(rows);
     let mut retired = 0;
-    let has_outbox = has_notification_outbox_frozen_schema_tx(tx).await?;
+    let has_outbox = has_notification_outbox_frozen_schema_in_write(tx)?;
     for job in jobs {
         // Explicit retirement stays atomic. A contended canonical parent rolls
         // back the request so credentials and registration cannot be half retired.
-        lock_notification_ancestry_tx(tx, &job).await?;
+        lock_notification_ancestry_in_write(tx, &job)?;
         let changed = tx.execute(&format!("UPDATE push_publish_jobs SET status = ?, terminal_disposition = ?, last_error = ?, next_retry_at_ms = NULL, claimed_at_ms = NULL, claim_token = NULL, updated_at_ms = ? WHERE job_id = ? AND {scope} AND {eligible}"),
             crate::db_params![PUBLISH_JOB_STATUS_FAILED, REGISTRATION_REVOKED_DISPOSITION, "notification registration revoked", crate::time::now_ms(), job.job_id(), owner_bare_jid.to_string(), node, i64::from(service.is_some()), &service_value],
-        ).await.map_err(|error| XmppError::internal(error.to_string()))?;
+        ).map_err(|error| XmppError::internal(error.to_string()))?;
         if changed > 0 {
             retired += changed;
-            settle_notification_ancestry_tx(tx, &job).await?;
+            settle_notification_ancestry_in_write(tx, &job)?;
             if has_outbox {
                 if let Some(id) = job.ancestry_job_id() {
-                    acknowledge_completed_outbox_tx(tx, &id.to_string())
-                        .await
+                    acknowledge_completed_outbox_in_write(tx, &id.to_string())
                         .map_err(|error| XmppError::internal(error.to_string()))?;
                 }
             }
@@ -1007,27 +903,15 @@ impl DatabasePushServiceStore {
         &self,
         id: &str,
     ) -> Result<Option<PushPublishJob>, XmppError> {
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        let job = get_publish_job_tx(&mut tx, id).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        Ok(job)
+        let mut rows = self
+            .query(GET_PUBLISH_JOB_SQL, crate::db_params![id])
+            .await?;
+        rows.next_row()
+            .map(|row| decode_publish_job(&row))
+            .transpose()
     }
     pub(crate) async fn adopt_notification_ancestry(&self) -> Result<(), XmppError> {
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        adopt_notification_ancestry_tx(&mut tx).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))
+        write_committed(&self.db, adopt_notification_ancestry_in_write).await
     }
     #[cfg(test)]
     pub(super) async fn enqueue_notification_publish_job_from_user_server(
@@ -1154,34 +1038,6 @@ impl DatabasePushServiceStore {
         .await
     }
 
-    /// XEP-0357 §6: a configured user-server registration cannot deliver to a
-    /// missing or inactive node. Admission holds the owner lifecycle lock, so
-    /// this cleanup precedes any subsequent node reactivation or re-enable.
-    /// Standalone stores have no authority over host registration state.
-    async fn disable_gone_node_registration_tx(
-        &self,
-        tx: &mut Transaction<'_>,
-        owner: &BareJid,
-        service: Option<&BareJid>,
-        node: &str,
-    ) -> Result<(), XmppError> {
-        if let Some(boundary) = &self.pubsub_boundary {
-            let own_service = boundary.service_for_owner(owner);
-            if let Some(own_service) = own_service.filter(|own| service == Some(own)) {
-                crate::push_registrations::disable_registration_tx(
-                    tx,
-                    owner,
-                    &own_service,
-                    node,
-                    "XEP-0357 §6: push node missing or inactive",
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            }
-        }
-        Ok(())
-    }
-
     async fn enqueue_notification_publish_job(
         &self,
         node: &str,
@@ -1202,231 +1058,26 @@ impl DatabasePushServiceStore {
                 ));
             }
         }
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
+        let request = EnqueueRequest {
+            node: node.to_owned(),
+            item: item.clone(),
+            publisher: publisher.clone(),
+            push_service_jid: push_service_jid.cloned(),
+            publish_options: publish_options.cloned(),
+            canonical_delivery_id,
+        };
+        let boundary = self.pubsub_boundary.clone();
         let now_ms = crate::time::now_ms();
-        lock_owner_tx(&mut tx, publisher, now_ms).await?;
-        let Some(push_node) = get_node_tx(&mut tx, node).await? else {
-            self.disable_gone_node_registration_tx(&mut tx, publisher, push_service_jid, node)
-                .await?;
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Err(XmppError::item_not_found(Some("Push node not found".to_string())).into());
-        };
-        if push_node.status != PushNodeStatus::Active {
-            if push_node.owner_bare_jid == *publisher {
-                self.disable_gone_node_registration_tx(&mut tx, publisher, push_service_jid, node)
-                    .await?;
-            }
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Err(XmppError::item_not_found(Some("Push node not active".to_string())).into());
-        }
-        if push_node.owner_bare_jid != *publisher {
-            return Err(XmppError::forbidden(Some(
-                "Only the node owner may publish Push Service notifications".to_string(),
-            ))
-            .into());
-        }
-        // Node disable/reactivation and pruning hold this owner's lock, so an
-        // authorized active node remains valid until we take its device fence.
-        // Validate first: the node-lock row has a foreign key to push_nodes.
-        lock_node_tx(&mut tx, node, now_ms).await?;
-        if let Some(push_service_jid) = push_service_jid {
-            ensure_active_registration_tx(&mut tx, publisher, push_service_jid.as_str(), node)
-                .await?;
-        }
-        validate_xep0357_notification(item)?;
-        if let Some(item_id) = item.id.as_deref() {
-            validate_len("XEP-0060 item id", item_id, MAX_PUBSUB_ITEM_ID_LEN)?;
-        }
-
-        let item_id = item
-            .id
-            .clone()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let payload_xml = item
-            .payload
-            .as_ref()
-            .map(String::from)
-            .ok_or_else(|| XmppError::internal("validated XEP-0357 item missing payload"))?;
-        let publish_options_xml = publish_options.map(String::from);
-        if let Some(delivery) = canonical_delivery_id {
-            let mut rows = tx.query("SELECT job_id, owner_bare_jid, node, push_service_jid, item_id, payload_xml, publish_options_xml FROM push_publish_jobs WHERE ancestry_job_id = ?", crate::db_params![delivery.to_string()]).await.map_err(|error| XmppError::internal(error.to_string()))?;
-            if let Some(row) = rows
-                .next()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?
-            {
-                let existing_id: String = row
-                    .get(0)
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                let owner: String = row
-                    .get(1)
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                let existing_node: String = row
-                    .get(2)
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                let service = row
-                    .get::<Option<String>>(3)
-                    .map_err(|error| XmppError::internal(error.to_string()))?
-                    .map(|raw| raw.parse::<BareJid>())
-                    .transpose()
-                    .map_err(|_| XmppError::internal("invalid stored push service JID"))?;
-                let existing_item: String = row
-                    .get(4)
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                let payload: String = row
-                    .get(5)
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                let options: Option<String> = row
-                    .get(6)
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                if owner != publisher.to_string()
-                    || existing_node != node
-                    || service.as_ref() != push_service_jid
-                    || existing_item != item_id
-                    || payload != payload_xml
-                    || options != publish_options_xml
-                {
-                    return Err(XmppError::conflict(Some(
-                        "canonical delivery already accepted with a different target or payload"
-                            .to_string(),
-                    ))
-                    .into());
-                }
-                let job_id = uuid::Uuid::parse_str(&existing_id)
-                    .map_err(|_| XmppError::internal("invalid canonical acceptance identity"))?;
-                tx.commit().await.map_err(|error| {
-                    PushQueueAcceptanceError::Unknown(XmppError::internal(error.to_string()))
-                })?;
-                return Ok(PushPublishJobEnqueue {
-                    job_id,
-                    item_id,
-                    queued: false,
-                });
-            }
-        }
-        // Bound pending custody and the settlement tail without evicting
-        // accepted work or its same-key replay evidence.
-        prune_publish_jobs_tx(&mut tx, node, MAX_PUBLISH_JOBS_PER_NODE.saturating_sub(1)).await?;
-        let mut quota = tx
-            .query(
-                "SELECT COUNT(*) FROM push_publish_jobs WHERE node = ? AND (ancestry_job_id IS NULL OR ancestry_job_id != ?)",
-                crate::db_params![node, canonical_delivery_id.map(|id| id.to_string()).unwrap_or_default()],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        if let Some(row) = quota
-            .next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-        {
-            if row
-                .get::<i64>(0)
-                .map_err(|error| XmppError::internal(error.to_string()))?
-                >= MAX_PUBLISH_JOBS_PER_NODE
-            {
-                use waddle_xmpp::telemetry::attributes::{
-                    PushDisposition, PushFailureClass, PushRetryReason,
-                };
-                waddle_xmpp::telemetry::reliability::increment_push_disposition(
-                    PushRetryReason::Capacity,
-                    PushFailureClass::PreSend,
-                    PushDisposition::Backpressure,
-                );
-                tracing::warn!(
-                    push_stage = "admission_refused",
-                    retry_reason = PushRetryReason::Capacity.as_str(),
-                    failure_class = PushFailureClass::PreSend.as_str(),
-                    disposition = PushDisposition::Backpressure.as_str(),
-                    "push provider capacity pressure"
-                );
-                return Err(XmppError::Stanza {
-                    condition: waddle_xmpp::StanzaErrorCondition::ResourceConstraint,
-                    error_type: waddle_xmpp::StanzaErrorType::Wait,
-                    text: Some("durable notification queue is full".to_string()),
-                }
-                .into());
-            }
-        }
-        let ancestry_job_id = canonical_delivery_id;
-        let acceptance_scope = if ancestry_job_id.is_some() {
-            "canonical"
-        } else {
-            "wire"
-        };
-        let mut job_id = uuid::Uuid::new_v4();
-        let publication_order = allocate_publication_order_tx(&mut tx, node).await?;
-        let changed = tx.execute(r#"
-            INSERT INTO push_publish_jobs (
-                job_id, owner_bare_jid, push_service_jid, node, item_id, payload_xml,
-                publish_options_xml, ancestry_job_id, acceptance_scope, publication_order, status, attempt_count,
-                last_error, next_retry_at_ms, claimed_at_ms, created_at_ms, updated_at_ms, published_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, NULL)
-            ON CONFLICT(ancestry_job_id) WHERE ancestry_job_id IS NOT NULL DO NOTHING
-        "#, crate::db_params![job_id.to_string(), publisher.to_string(), push_service_jid.map(ToString::to_string), node, item_id.clone(), payload_xml.clone(), publish_options_xml.clone(), ancestry_job_id.map(|id| id.to_string()), acceptance_scope, publication_order, PUBLISH_JOB_STATUS_QUEUED, now_ms, now_ms]).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        if changed == 0 {
-            let mut rows = tx.query("SELECT job_id, owner_bare_jid, node, push_service_jid, payload_xml, publish_options_xml FROM push_publish_jobs WHERE ancestry_job_id = ?",
-                crate::db_params![ancestry_job_id.map(|id| id.to_string())]).await.map_err(|error| XmppError::internal(error.to_string()))?;
-            let Some(row) = rows
-                .next()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?
-            else {
-                return Err(XmppError::internal("canonical acceptance disappeared").into());
-            };
-            let stored_job: String = row
-                .get(0)
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let stored_owner: String = row
-                .get(1)
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let stored_node: String = row
-                .get(2)
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let stored_service = row
-                .get::<Option<String>>(3)
-                .map_err(|error| XmppError::internal(error.to_string()))?
-                .map(|raw| raw.parse::<BareJid>())
-                .transpose()
-                .map_err(|_| XmppError::internal("invalid stored push service JID"))?;
-            let stored_payload: String = row
-                .get(4)
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let stored_options: Option<String> = row
-                .get(5)
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            if stored_owner != publisher.to_string()
-                || stored_node != node
-                || stored_service.as_ref() != push_service_jid
-                || stored_payload != payload_xml
-                || stored_options != publish_options_xml
-            {
-                return Err(XmppError::conflict(Some(
-                    "canonical delivery already accepted with a different target or payload"
-                        .to_string(),
-                ))
-                .into());
-            }
-            job_id = uuid::Uuid::parse_str(&stored_job)
-                .map_err(|_| XmppError::internal("invalid canonical scheduler acceptance"))?;
-        }
-        prune_publish_jobs_tx(&mut tx, node, MAX_PUBLISH_JOBS_PER_NODE).await?;
-        tx.commit().await.map_err(|error| {
-            PushQueueAcceptanceError::Unknown(XmppError::internal(error.to_string()))
-        })?;
-
-        Ok(PushPublishJobEnqueue {
-            job_id,
-            item_id,
-            queued: changed > 0,
-        })
+        // A failure to begin proves nothing was accepted; a commit that
+        // fails may have accepted the job.
+        write_staged(
+            &self.db,
+            |error| PushQueueAcceptanceError::KnownNotAccepted(database_error(error)),
+            |error| PushQueueAcceptanceError::Unknown(database_error(error)),
+            move |tx| enqueue_in_write(tx, boundary.as_ref(), &request, now_ms),
+        )
+        .await?
+        .map_err(PushQueueAcceptanceError::from)
     }
 
     pub(super) async fn recover_stale_publish_job_claims(&self) -> Result<(), XmppError> {
@@ -1533,120 +1184,36 @@ impl DatabasePushServiceStore {
               AND (? = 1 OR status = 'in-progress' OR uncertain_send = 1 OR attempt_count < ?)
         "#
         );
-        let repaired = self
-            .execute(
-                &repair_sql,
-                crate::db_params![
-                    PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
-                    error,
-                    PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
-                    now_ms,
-                    job_id,
-                    PUBLISH_JOB_STATUS_QUEUED,
-                    PUBLISH_JOB_STATUS_IN_PROGRESS,
-                    0_i64,
-                    PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS - 1
-                ],
-            )
-            .await?;
+        let repair_params = |force: i64| {
+            crate::db_params![
+                PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
+                error,
+                PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
+                now_ms,
+                job_id,
+                PUBLISH_JOB_STATUS_QUEUED,
+                PUBLISH_JOB_STATUS_IN_PROGRESS,
+                force,
+                PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS - 1
+            ]
+        };
+        let repaired = self.execute(&repair_sql, repair_params(0_i64)).await?;
         if repaired > 0 {
             return Ok(());
         }
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        let Some(lock_target) = get_publish_job_tx(&mut tx, job_id).await? else {
-            return Ok(());
-        };
-        match lock_notification_ancestry_typed_tx(&mut tx, &lock_target).await {
-            Ok(()) => {}
-            Err(NotificationAncestryLockError::Contended) => {
-                // Release every partial lock before scheduling another retry.
-                // A contended parent cannot discharge custody. The atomic repair
-                // still stops scheduling at the budget and retains its evidence.
-                tx.rollback()
-                    .await
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-                self.execute(
-                    &repair_sql,
-                    crate::db_params![
-                        PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
-                        error,
-                        PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
-                        now_ms,
-                        job_id,
-                        PUBLISH_JOB_STATUS_QUEUED,
-                        PUBLISH_JOB_STATUS_IN_PROGRESS,
-                        1_i64,
-                        PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS - 1
-                    ],
-                )
-                .await?;
-                return Ok(());
-            }
-            Err(NotificationAncestryLockError::Failed(error)) => return Err(error),
+        let (job_id_owned, error_owned) = (job_id.to_owned(), error.to_owned());
+        let (sql, forced_params) = (repair_sql.clone(), repair_params(1_i64));
+        let parent_contended = write_settled(&self.db, move |tx| {
+            settle_failed_job_in_write(tx, &job_id_owned, &error_owned, now_ms, &sql, forced_params)
+        })
+        .await?;
+        if parent_contended {
+            // The partial locks are released: a contended parent cannot
+            // discharge custody. The atomic repair still stops scheduling at
+            // the budget and retains its evidence.
+            self.execute(&repair_sql, repair_params(1_i64)).await?;
         }
-        lock_owner_tx(&mut tx, lock_target.owner_bare_jid(), now_ms).await?;
-        lock_node_tx(&mut tx, lock_target.node(), now_ms).await?;
-        let Some(job) = get_publish_job_tx(&mut tx, job_id).await? else {
-            return Ok(());
-        };
-        let capped = job.status() == PUBLISH_JOB_STATUS_QUEUED
-            && !job.uncertain_send
-            && read_publish_job_attempt_count_tx(&mut tx, job_id)
-                .await?
-                .unwrap_or(0)
-                >= PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS - 1;
-        if capped {
-            let changed = tx.execute(
-                r#"
-                UPDATE push_publish_jobs
-                SET status = ?,
-                    attempt_count = attempt_count + 1,
-                    last_error = ?,
-                    next_retry_at_ms = NULL,
-                    claimed_at_ms = NULL,
-                    claim_token = NULL,
-                    updated_at_ms = ?
-                WHERE job_id = ? AND status = ? AND uncertain_send = 0
-                "#,
-                crate::db_params![
-                    PUBLISH_JOB_STATUS_FAILED,
-                    format!("pre-dispatch retry cap exceeded ({PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS}); last: {error}"),
-                    now_ms,
-                    job_id,
-                    PUBLISH_JOB_STATUS_QUEUED,
-                ],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-            if changed > 0 {
-                settle_terminal_notification_ancestry_tx(&mut tx, &job).await?;
-                prune_delivery_attempts_tx(&mut tx, job.node(), MAX_DELIVERY_ATTEMPTS_PER_NODE)
-                    .await?;
-                prune_publish_jobs_tx(&mut tx, job.node(), MAX_PUBLISH_JOBS_PER_NODE).await?;
-            }
-        } else {
-            tx.execute(
-                &repair_sql,
-                crate::db_params![
-                    PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
-                    error,
-                    PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
-                    now_ms,
-                    job_id,
-                    PUBLISH_JOB_STATUS_QUEUED,
-                    PUBLISH_JOB_STATUS_IN_PROGRESS,
-                    1_i64,
-                    PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS - 1
-                ],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))
+        Ok(())
     }
 
     pub async fn queued_publish_jobs(&self) -> Result<Vec<PushPublishJob>, XmppError> {
@@ -1699,19 +1266,356 @@ impl DatabasePushServiceStore {
     }
 }
 
-pub(super) async fn adopt_notification_ancestry_tx(
-    tx: &mut Transaction<'_>,
+/// The by-id repair that discharges a job at the pre-dispatch retry cap, which
+/// needs the canonical ancestry. `true` when a contended parent rolled the
+/// transaction back and only the atomic repair may run.
+fn settle_failed_job_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job_id: &str,
+    error: &str,
+    now_ms: i64,
+    repair_sql: &str,
+    forced_repair_params: Vec<Value>,
+) -> Result<Settle<bool>, XmppError> {
+    let Some(lock_target) = get_publish_job_in_write(tx, job_id)? else {
+        return Ok(Settle::Rollback(false));
+    };
+    match lock_notification_ancestry_typed_in_write(tx, &lock_target) {
+        Ok(()) => {}
+        Err(NotificationAncestryLockError::Contended) => return Ok(Settle::Rollback(true)),
+        Err(NotificationAncestryLockError::Failed(error)) => return Err(error),
+    }
+    lock_owner_in_write(tx, lock_target.owner_bare_jid(), now_ms)?;
+    lock_node_in_write(tx, lock_target.node(), now_ms)?;
+    let Some(job) = get_publish_job_in_write(tx, job_id)? else {
+        return Ok(Settle::Rollback(false));
+    };
+    let capped = job.status() == PUBLISH_JOB_STATUS_QUEUED
+        && !job.uncertain_send
+        && read_publish_job_attempt_count_in_write(tx, job_id)?.unwrap_or(0)
+            >= PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS - 1;
+    if !capped {
+        tx.execute(repair_sql, forced_repair_params)
+            .map_err(database_error)?;
+        return Ok(Settle::Commit(false));
+    }
+    let changed = tx
+        .execute(
+            r#"
+            UPDATE push_publish_jobs
+            SET status = ?,
+                attempt_count = attempt_count + 1,
+                last_error = ?,
+                next_retry_at_ms = NULL,
+                claimed_at_ms = NULL,
+                claim_token = NULL,
+                updated_at_ms = ?
+            WHERE job_id = ? AND status = ? AND uncertain_send = 0
+            "#,
+            crate::db_params![
+                PUBLISH_JOB_STATUS_FAILED,
+                format!("pre-dispatch retry cap exceeded ({PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS}); last: {error}"),
+                now_ms,
+                job_id,
+                PUBLISH_JOB_STATUS_QUEUED,
+            ],
+        )
+        .map_err(database_error)?;
+    if changed > 0 {
+        settle_terminal_notification_ancestry_in_write(tx, &job)?;
+        prune_delivery_attempts_in_write(tx, job.node(), MAX_DELIVERY_ATTEMPTS_PER_NODE)?;
+        prune_publish_jobs_in_write(tx, job.node(), MAX_PUBLISH_JOBS_PER_NODE)?;
+    }
+    Ok(Settle::Commit(false))
+}
+
+struct EnqueueRequest {
+    node: String,
+    item: PubSubItem,
+    publisher: BareJid,
+    push_service_jid: Option<BareJid>,
+    publish_options: Option<Element>,
+    canonical_delivery_id: Option<uuid::Uuid>,
+}
+
+/// A refusal commits the node's registration cleanup it caused; any other
+/// failure rolls the transaction back.
+fn enqueue_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    boundary: Option<&PushServicePubSubBoundary>,
+    request: &EnqueueRequest,
+    now_ms: i64,
+) -> Result<Settle<Result<PushPublishJobEnqueue, XmppError>>, PushQueueAcceptanceError> {
+    let EnqueueRequest {
+        node,
+        item,
+        publisher,
+        push_service_jid,
+        publish_options,
+        canonical_delivery_id,
+    } = request;
+    let node = node.as_str();
+    lock_owner_in_write(tx, publisher, now_ms)?;
+    let Some(push_node) = get_node_in_write(tx, node)? else {
+        disable_gone_node_registration_in_write(
+            tx,
+            boundary,
+            publisher,
+            push_service_jid.as_ref(),
+            node,
+        )?;
+        return Ok(Settle::Commit(Err(XmppError::item_not_found(Some(
+            "Push node not found".to_string(),
+        )))));
+    };
+    if push_node.status != PushNodeStatus::Active {
+        if push_node.owner_bare_jid == *publisher {
+            disable_gone_node_registration_in_write(
+                tx,
+                boundary,
+                publisher,
+                push_service_jid.as_ref(),
+                node,
+            )?;
+        }
+        return Ok(Settle::Commit(Err(XmppError::item_not_found(Some(
+            "Push node not active".to_string(),
+        )))));
+    }
+    if push_node.owner_bare_jid != *publisher {
+        return Err(XmppError::forbidden(Some(
+            "Only the node owner may publish Push Service notifications".to_string(),
+        ))
+        .into());
+    }
+    // Node disable/reactivation and pruning hold this owner's lock, so an
+    // authorized active node remains valid until we take its device fence.
+    // Validate first: the node-lock row has a foreign key to push_nodes.
+    lock_node_in_write(tx, node, now_ms)?;
+    if let Some(push_service_jid) = push_service_jid {
+        ensure_active_registration_in_write(tx, publisher, push_service_jid.as_str(), node)?;
+    }
+    validate_xep0357_notification(item)?;
+    if let Some(item_id) = item.id.as_deref() {
+        validate_len("XEP-0060 item id", item_id, MAX_PUBSUB_ITEM_ID_LEN)?;
+    }
+
+    let item_id = item
+        .id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let payload_xml = item
+        .payload
+        .as_ref()
+        .map(String::from)
+        .ok_or_else(|| XmppError::internal("validated XEP-0357 item missing payload"))?;
+    let accepted = AcceptedTarget {
+        publisher,
+        node,
+        service: push_service_jid.as_ref(),
+        payload_xml: &payload_xml,
+        publish_options_xml: publish_options.as_ref().map(String::from),
+    };
+    if let Some(delivery) = canonical_delivery_id {
+        if let Some(existing) =
+            replayed_canonical_acceptance_in_write(tx, *delivery, &item_id, &accepted)?
+        {
+            return Ok(Settle::Commit(Ok(PushPublishJobEnqueue {
+                job_id: existing,
+                item_id,
+                queued: false,
+            })));
+        }
+    }
+    // Bound pending custody and the settlement tail without evicting
+    // accepted work or its same-key replay evidence.
+    prune_publish_jobs_in_write(tx, node, MAX_PUBLISH_JOBS_PER_NODE.saturating_sub(1))?;
+    refuse_full_queue_in_write(tx, node, *canonical_delivery_id)?;
+    let mut job_id = uuid::Uuid::new_v4();
+    let publication_order = allocate_publication_order_in_write(tx, node)?;
+    let acceptance_scope = if canonical_delivery_id.is_some() {
+        "canonical"
+    } else {
+        "wire"
+    };
+    let changed = tx.execute(r#"
+        INSERT INTO push_publish_jobs (
+            job_id, owner_bare_jid, push_service_jid, node, item_id, payload_xml,
+            publish_options_xml, ancestry_job_id, acceptance_scope, publication_order, status, attempt_count,
+            last_error, next_retry_at_ms, claimed_at_ms, created_at_ms, updated_at_ms, published_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, NULL)
+        ON CONFLICT(ancestry_job_id) WHERE ancestry_job_id IS NOT NULL DO NOTHING
+    "#, crate::db_params![job_id.to_string(), publisher.to_string(), push_service_jid.as_ref().map(ToString::to_string), node, item_id.clone(), payload_xml.clone(), accepted.publish_options_xml.clone(), canonical_delivery_id.map(|id| id.to_string()), acceptance_scope, publication_order, PUBLISH_JOB_STATUS_QUEUED, now_ms, now_ms]).map_err(database_error)?;
+    if changed == 0 {
+        job_id = lost_canonical_race_in_write(tx, *canonical_delivery_id, &accepted)?;
+    }
+    prune_publish_jobs_in_write(tx, node, MAX_PUBLISH_JOBS_PER_NODE)?;
+    Ok(Settle::Commit(Ok(PushPublishJobEnqueue {
+        job_id,
+        item_id,
+        queued: changed > 0,
+    })))
+}
+
+/// The queued target and payload of one admission, to compare with a stored
+/// acceptance of the same canonical delivery.
+struct AcceptedTarget<'a> {
+    publisher: &'a BareJid,
+    node: &'a str,
+    service: Option<&'a BareJid>,
+    payload_xml: &'a str,
+    publish_options_xml: Option<String>,
+}
+
+fn canonical_delivery_conflict() -> XmppError {
+    XmppError::conflict(Some(
+        "canonical delivery already accepted with a different target or payload".to_string(),
+    ))
+}
+
+/// The scheduler acceptance already recorded for this canonical delivery,
+/// when its target and payload are the ones being admitted.
+fn replayed_canonical_acceptance_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    delivery: uuid::Uuid,
+    item_id: &str,
+    accepted: &AcceptedTarget<'_>,
+) -> Result<Option<uuid::Uuid>, XmppError> {
+    let Some(row) = tx.query_one("SELECT job_id, owner_bare_jid, node, push_service_jid, item_id, payload_xml, publish_options_xml FROM push_publish_jobs WHERE ancestry_job_id = ?", crate::db_params![delivery.to_string()]).map_err(database_error)? else {
+        return Ok(None);
+    };
+    let existing_id: String = row.get(0).map_err(database_error)?;
+    let owner: String = row.get(1).map_err(database_error)?;
+    let existing_node: String = row.get(2).map_err(database_error)?;
+    let service = decode_stored_service(&row, 3)?;
+    let existing_item: String = row.get(4).map_err(database_error)?;
+    let payload: String = row.get(5).map_err(database_error)?;
+    let options: Option<String> = row.get(6).map_err(database_error)?;
+    if owner != accepted.publisher.to_string()
+        || existing_node != accepted.node
+        || service.as_ref() != accepted.service
+        || existing_item != item_id
+        || payload != accepted.payload_xml
+        || options != accepted.publish_options_xml
+    {
+        return Err(canonical_delivery_conflict());
+    }
+    uuid::Uuid::parse_str(&existing_id)
+        .map(Some)
+        .map_err(|_| XmppError::internal("invalid canonical acceptance identity"))
+}
+
+fn decode_stored_service(row: &Row, index: usize) -> Result<Option<BareJid>, XmppError> {
+    row.get::<Option<String>>(index)
+        .map_err(database_error)?
+        .map(|raw| raw.parse::<BareJid>())
+        .transpose()
+        .map_err(|_| XmppError::internal("invalid stored push service JID"))
+}
+
+/// Refuse admission once the node's pending custody fills its queue.
+fn refuse_full_queue_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    node: &str,
+    canonical_delivery_id: Option<uuid::Uuid>,
+) -> Result<(), XmppError> {
+    let Some(row) = tx.query_one(
+        "SELECT COUNT(*) FROM push_publish_jobs WHERE node = ? AND (ancestry_job_id IS NULL OR ancestry_job_id != ?)",
+        crate::db_params![node, canonical_delivery_id.map(|id| id.to_string()).unwrap_or_default()],
+    ).map_err(database_error)? else {
+        return Ok(());
+    };
+    if row.get::<i64>(0).map_err(database_error)? < MAX_PUBLISH_JOBS_PER_NODE {
+        return Ok(());
+    }
+    use waddle_xmpp::telemetry::attributes::{PushDisposition, PushFailureClass, PushRetryReason};
+    waddle_xmpp::telemetry::reliability::increment_push_disposition(
+        PushRetryReason::Capacity,
+        PushFailureClass::PreSend,
+        PushDisposition::Backpressure,
+    );
+    tracing::warn!(
+        push_stage = "admission_refused",
+        retry_reason = PushRetryReason::Capacity.as_str(),
+        failure_class = PushFailureClass::PreSend.as_str(),
+        disposition = PushDisposition::Backpressure.as_str(),
+        "push provider capacity pressure"
+    );
+    Err(XmppError::Stanza {
+        condition: waddle_xmpp::StanzaErrorCondition::ResourceConstraint,
+        error_type: waddle_xmpp::StanzaErrorType::Wait,
+        text: Some("durable notification queue is full".to_string()),
+    })
+}
+
+/// The job that won an insert race for this canonical delivery, when it
+/// accepted the same target and payload.
+fn lost_canonical_race_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    delivery: Option<uuid::Uuid>,
+    accepted: &AcceptedTarget<'_>,
+) -> Result<uuid::Uuid, XmppError> {
+    let Some(row) = tx.query_one("SELECT job_id, owner_bare_jid, node, push_service_jid, payload_xml, publish_options_xml FROM push_publish_jobs WHERE ancestry_job_id = ?",
+        crate::db_params![delivery.map(|id| id.to_string())]).map_err(database_error)? else {
+        return Err(XmppError::internal("canonical acceptance disappeared"));
+    };
+    let stored_job: String = row.get(0).map_err(database_error)?;
+    let stored_owner: String = row.get(1).map_err(database_error)?;
+    let stored_node: String = row.get(2).map_err(database_error)?;
+    let stored_service = decode_stored_service(&row, 3)?;
+    let stored_payload: String = row.get(4).map_err(database_error)?;
+    let stored_options: Option<String> = row.get(5).map_err(database_error)?;
+    if stored_owner != accepted.publisher.to_string()
+        || stored_node != accepted.node
+        || stored_service.as_ref() != accepted.service
+        || stored_payload != accepted.payload_xml
+        || stored_options != accepted.publish_options_xml
+    {
+        return Err(canonical_delivery_conflict());
+    }
+    uuid::Uuid::parse_str(&stored_job)
+        .map_err(|_| XmppError::internal("invalid canonical scheduler acceptance"))
+}
+
+/// XEP-0357 §6: a configured user-server registration cannot deliver to a
+/// missing or inactive node. Admission holds the owner lifecycle lock, so
+/// this cleanup precedes any subsequent node reactivation or re-enable.
+/// Standalone stores have no authority over host registration state.
+fn disable_gone_node_registration_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    boundary: Option<&PushServicePubSubBoundary>,
+    owner: &BareJid,
+    service: Option<&BareJid>,
+    node: &str,
+) -> Result<(), XmppError> {
+    if let Some(boundary) = boundary {
+        let own_service = boundary.service_for_owner(owner);
+        if let Some(own_service) = own_service.filter(|own| service == Some(own)) {
+            crate::push_registrations::disable_registration_in_write(
+                tx,
+                owner,
+                &own_service,
+                node,
+                "XEP-0357 §6: push node missing or inactive",
+            )
+            .map_err(|error| XmppError::internal(error.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn adopt_notification_ancestry_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<(), XmppError> {
     // Legacy constructors run this after Push Service schema migration. The
     // owner-only path calls the same transaction operation explicitly after
     // notification outbox preparation. Missing frozen columns defer only
     // cross-store adoption, never trusted bindings.
-    if has_notification_lineage_tx(tx).await?
-        && has_notification_outbox_frozen_schema_tx(tx).await?
+    if has_notification_lineage_in_write(tx)? && has_notification_outbox_frozen_schema_in_write(tx)?
     {
-        tx.execute("UPDATE push_publish_jobs SET ancestry_job_id = (SELECT job_id FROM notification_outbox WHERE notification_outbox.job_id = push_publish_jobs.item_id AND notification_outbox.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND notification_outbox.node = push_publish_jobs.node AND notification_outbox.push_service_jid = push_publish_jobs.push_service_jid AND (notification_outbox.approved_payload_xml IS NULL OR (notification_outbox.approved_payload_xml = push_publish_jobs.payload_xml AND (notification_outbox.approved_publish_options_xml = push_publish_jobs.publish_options_xml OR (notification_outbox.approved_publish_options_xml IS NULL AND push_publish_jobs.publish_options_xml IS NULL))))) WHERE ancestry_job_id IS NULL AND acceptance_scope = 'legacy' AND EXISTS (SELECT 1 FROM notification_outbox WHERE notification_outbox.job_id = push_publish_jobs.item_id AND notification_outbox.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND notification_outbox.node = push_publish_jobs.node AND notification_outbox.push_service_jid = push_publish_jobs.push_service_jid)", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
+        tx.execute("UPDATE push_publish_jobs SET ancestry_job_id = (SELECT job_id FROM notification_outbox WHERE notification_outbox.job_id = push_publish_jobs.item_id AND notification_outbox.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND notification_outbox.node = push_publish_jobs.node AND notification_outbox.push_service_jid = push_publish_jobs.push_service_jid AND (notification_outbox.approved_payload_xml IS NULL OR (notification_outbox.approved_payload_xml = push_publish_jobs.payload_xml AND (notification_outbox.approved_publish_options_xml = push_publish_jobs.publish_options_xml OR (notification_outbox.approved_publish_options_xml IS NULL AND push_publish_jobs.publish_options_xml IS NULL))))) WHERE ancestry_job_id IS NULL AND acceptance_scope = 'legacy' AND EXISTS (SELECT 1 FROM notification_outbox WHERE notification_outbox.job_id = push_publish_jobs.item_id AND notification_outbox.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND notification_outbox.node = push_publish_jobs.node AND notification_outbox.push_service_jid = push_publish_jobs.push_service_jid)", ()).map_err(|error| XmppError::internal(error.to_string()))?;
     }
-    tx.execute("UPDATE push_publish_jobs SET acceptance_scope = 'canonical' WHERE ancestry_job_id IS NOT NULL AND acceptance_scope = 'legacy'", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
+    tx.execute("UPDATE push_publish_jobs SET acceptance_scope = 'canonical' WHERE ancestry_job_id IS NOT NULL AND acceptance_scope = 'legacy'", ()).map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
 
@@ -1942,22 +1846,21 @@ mod tests {
             .to_string();
 
         let now_ms = crate::time::now_ms();
-        let mut first_tx =
-            EnteredTransaction::from_fixture_transaction(store.db.begin().await.expect("first tx"));
-        assert!(claim_publish_job_tx(&mut first_tx, &job_id, now_ms)
-            .await
-            .expect("first claim")
-            .is_some());
-        first_tx.commit().await.expect("first commit");
+        let first_id = job_id.clone();
+        assert!(write_committed(&store.db, move |tx| {
+            claim_publish_job_in_write(tx, &first_id, now_ms)
+        })
+        .await
+        .expect("first claim")
+        .is_some());
 
-        let mut second_tx = EnteredTransaction::from_fixture_transaction(
-            store.db.begin().await.expect("second tx"),
-        );
-        assert!(claim_publish_job_tx(&mut second_tx, &job_id, now_ms + 1)
-            .await
-            .expect("second claim")
-            .is_none());
-        second_tx.commit().await.expect("second commit");
+        let second_id = job_id.clone();
+        assert!(write_committed(&store.db, move |tx| {
+            claim_publish_job_in_write(tx, &second_id, now_ms + 1)
+        })
+        .await
+        .expect("second claim")
+        .is_none());
 
         assert_eq!(
             scalar_i64(
@@ -1987,11 +1890,12 @@ mod tests {
                 .expect("enqueue");
         }
 
-        let mut tx = store.db.begin().await.expect("tx");
-        prune_publish_jobs_tx(&mut tx, node.node(), 2)
-            .await
-            .expect("prune jobs");
-        tx.commit().await.expect("commit");
+        let node_name = node.node().to_owned();
+        write_committed(&store.db, move |tx| {
+            prune_publish_jobs_in_write(tx, &node_name, 2)
+        })
+        .await
+        .expect("prune jobs");
         let queued = store.queued_publish_jobs().await.expect("queued jobs");
         let item_ids = queued
             .iter()
@@ -2049,12 +1953,12 @@ mod tests {
                 .expect("attempt row");
         }
 
-        let db = store.database();
-        let mut tx = db.begin().await.expect("transaction");
-        prune_delivery_attempts_tx(&mut tx, node.node(), 3)
-            .await
-            .expect("prune attempts");
-        tx.commit().await.expect("commit prune");
+        let node_name = node.node().to_owned();
+        write_committed(&store.db, move |tx| {
+            prune_delivery_attempts_in_write(tx, &node_name, 3)
+        })
+        .await
+        .expect("prune attempts");
 
         let attempts = store
             .delivery_attempts_for_node(node.node())
@@ -2136,12 +2040,12 @@ mod tests {
                 .expect("attempt row");
         }
 
-        let db = store.database();
-        let mut tx = db.begin().await.expect("transaction");
-        prune_delivery_attempts_tx(&mut tx, node.node(), 2)
-            .await
-            .expect("prune attempts");
-        tx.commit().await.expect("commit prune");
+        let node_name = node.node().to_owned();
+        write_committed(&store.db, move |tx| {
+            prune_delivery_attempts_in_write(tx, &node_name, 2)
+        })
+        .await
+        .expect("prune attempts");
 
         let attempts = store
             .delivery_attempts_for_node(node.node())

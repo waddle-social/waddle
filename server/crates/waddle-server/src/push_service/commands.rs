@@ -341,7 +341,7 @@ async fn handle_register_device(
     let app_id = request.app_id().to_string();
     let device_id = generate_device_id();
     let (_push_node, device) = match push_service
-        .register_device_for_owner(&owner, &app_id, |node| {
+        .register_device_for_owner(&owner, &app_id, move |node| {
             build_registration(&request, &device_id, node)
         })
         .await

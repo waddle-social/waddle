@@ -7,7 +7,7 @@
 
 use crate::db::Row;
 use crate::db::Rows;
-use crate::db::Transaction;
+use crate::db::WriteTransaction;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -15,7 +15,7 @@ use minidom::Element;
 use waddle_xmpp::push::{PushError, PushSubscription, PushSubscriptionStore};
 use waddle_xmpp::xep::NS_DATA_FORMS;
 
-use crate::db::{Database, DatabaseError, IntoParams, Value};
+use crate::db::{Database, IntoParams, Value};
 
 pub(crate) const STATUS_ENABLED: &str = "enabled";
 pub(crate) const STATUS_DISABLED: &str = "disabled";
@@ -258,15 +258,14 @@ fn register_subscription_params(sub: &PushSubscription) -> Result<Vec<Value>, Pu
     ])
 }
 
-pub(crate) async fn register_subscription_tx(
-    tx: &mut Transaction<'_>,
+pub(crate) fn register_subscription_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     sub: &PushSubscription,
 ) -> Result<(), PushError> {
     tx.execute(
         REGISTER_SUBSCRIPTION_SQL,
         register_subscription_params(sub)?,
     )
-    .await
     .map_err(|error| PushError::StorageError(error.to_string()))?;
     Ok(())
 }
@@ -281,8 +280,8 @@ pub(crate) async fn register_subscription_tx(
 /// `get_for_user` (the outbound target resolver's source) stops
 /// returning the row and no further candidates enqueue. Returns the
 /// number of rows transitioned (0 = already disabled or unknown).
-pub(crate) async fn disable_registration_tx(
-    tx: &mut Transaction<'_>,
+pub(crate) fn disable_registration_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &jid::BareJid,
     service_jid: &jid::BareJid,
     node: &str,
@@ -307,46 +306,40 @@ pub(crate) async fn disable_registration_tx(
             STATUS_ENABLED,
         ],
     )
-    .await
     .map_err(|error| PushError::StorageError(error.to_string()))
 }
 
 /// Explicit node retirement also stops user-server candidate generation. Keep
 /// this in the caller's transaction with credential erasure and custody release.
 /// Standalone push-service stores need not have a user-server registration table.
-pub(crate) async fn disable_node_registrations_tx(
-    tx: &mut Transaction<'_>,
+pub(crate) fn disable_node_registrations_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &jid::BareJid,
     service: &jid::BareJid,
     node: Option<&str>,
 ) -> Result<u64, PushError> {
-    if !registration_table_exists_tx(tx).await? {
+    if !registration_table_exists_in_write(tx)? {
         return Ok(0);
     }
     tx.execute(
         "UPDATE push_registrations SET status = ?, next_retry_at_ms = NULL, last_error = 'push node explicitly retired', updated_at_ms = ? WHERE owner_bare_jid = ? AND push_service_jid = ? AND (node = ? OR ? = 0) AND status <> ?",
         crate::db_params![STATUS_DISABLED, crate::time::now_ms(), owner.to_string(), service.to_string(), node, i64::from(node.is_some()), STATUS_DISABLED],
-    ).await.map_err(|error| PushError::StorageError(error.to_string()))
+    ).map_err(|error| PushError::StorageError(error.to_string()))
 }
 
-pub(crate) async fn registration_table_exists_tx(
-    tx: &mut Transaction<'_>,
+pub(crate) fn registration_table_exists_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<bool, PushError> {
     let probe = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_registrations'";
     let mut rows = tx
         .query(probe, ())
-        .await
         .map_err(|error| PushError::StorageError(error.to_string()))?;
-    let exists = rows
-        .next()
-        .await
-        .map_err(|error| PushError::StorageError(error.to_string()))?
-        .is_some();
+    let exists = rows.next_row().is_some();
     Ok(exists)
 }
 
-pub(crate) async fn registered_nodes_for_disable_tx(
-    tx: &mut Transaction<'_>,
+pub(crate) fn registered_nodes_for_disable_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &jid::BareJid,
     service_jid: &str,
     node: Option<&str>,
@@ -361,7 +354,6 @@ pub(crate) async fn registered_nodes_for_disable_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string(), service_jid, node],
         )
-        .await
     } else {
         tx.query(
             r#"
@@ -372,16 +364,11 @@ pub(crate) async fn registered_nodes_for_disable_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string(), service_jid],
         )
-        .await
     }
     .map_err(|error| PushError::StorageError(error.to_string()))?;
 
     let mut nodes = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| PushError::StorageError(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         nodes.push(
             row.get(0)
                 .map_err(|error| PushError::StorageError(error.to_string()))?,
@@ -390,8 +377,8 @@ pub(crate) async fn registered_nodes_for_disable_tx(
     Ok(nodes)
 }
 
-pub(crate) async fn remove_subscription_tx(
-    tx: &mut Transaction<'_>,
+pub(crate) fn remove_subscription_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &jid::BareJid,
     service_jid: &str,
     node: Option<&str>,
@@ -404,7 +391,6 @@ pub(crate) async fn remove_subscription_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string(), service_jid, node],
         )
-        .await
     } else {
         tx.execute(
             r#"
@@ -413,29 +399,19 @@ pub(crate) async fn remove_subscription_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string(), service_jid],
         )
-        .await
     }
     .map_err(|error| PushError::StorageError(error.to_string()))?;
     Ok(removed)
 }
 
-/// A registration writer-command failure.
-struct RegisterWriteError(PushError);
-
-impl From<DatabaseError> for RegisterWriteError {
-    fn from(error: DatabaseError) -> Self {
-        Self(PushError::StorageError(error.to_string()))
-    }
-}
-
 async fn register_subscription(db: &Database, sub: &PushSubscription) -> Result<(), PushError> {
-    let params = register_subscription_params(sub)?;
-    db.write(move |tx| {
-        tx.execute(REGISTER_SUBSCRIPTION_SQL, params)?;
-        Ok(())
-    })
+    let sub = sub.clone();
+    waddle_db::settled::write_committed(
+        db,
+        |error| PushError::StorageError(error.to_string()),
+        move |tx| register_subscription_in_write(tx, &sub),
+    )
     .await
-    .map_err(|RegisterWriteError(error)| error)
 }
 
 pub(crate) fn publish_options_contains_provider_credentials(form: &Element) -> bool {
