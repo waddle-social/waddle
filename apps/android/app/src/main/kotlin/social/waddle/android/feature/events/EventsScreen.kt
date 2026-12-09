@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +59,11 @@ fun CommunityCalendarScreen(onBack: () -> Unit, onOpenWorkspace: (String) -> Uni
     var creating by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val selected = state.events.firstOrNull { it.id == selectedId }
+    val memberRooms by graph.sessionManager.roomMembersStore.rooms.collectAsStateWithLifecycle()
+    val selectedRoom = selected?.workspaceRoom
+    LaunchedEffect(selectedRoom) {
+        selectedRoom?.let { graph.sessionManager.refreshRoomMembers(it) }
+    }
     val closeEditor = {
         model.cancelPending()
         editing = false
@@ -129,10 +135,13 @@ fun CommunityCalendarScreen(onBack: () -> Unit, onOpenWorkspace: (String) -> Uni
                             Text(stringResource(R.string.events_workspaces))
                         }
                     }
-                    if (mayChangeEvent(selected.organizer, selfJid, state.isCommunityOwner)) {
+                    val mayChange = mayChangeEvent(selected.organizer, selfJid, state.isCommunityOwner)
+                    if (mayChange) {
                         Button(onClick = { editing = true }, enabled = !state.busy) {
                             Text(stringResource(R.string.events_edit))
                         }
+                    }
+                    if (mayChange || administersEventRoom(memberRooms[selectedRoom]?.members, selfJid)) {
                         TextButton(onClick = { confirmDelete = true }, enabled = !state.busy) {
                             Text(stringResource(R.string.events_delete))
                         }

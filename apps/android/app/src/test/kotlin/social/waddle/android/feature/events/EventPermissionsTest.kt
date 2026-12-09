@@ -3,6 +3,8 @@ package social.waddle.android.feature.events
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.waddle.client.ffi.WaddleMucAffiliation
+import social.waddle.client.ffi.WaddleRoomMemberEntry
 
 /** Who is offered Edit and Delete on an event (#2932). */
 class EventPermissionsTest {
@@ -34,5 +36,23 @@ class EventPermissionsTest {
 
     @Test fun `an event without an organiser is for owners only`() {
         assertFalse(mayChangeEvent(null, "bob@example.com/phone", isCommunityOwner = false))
+    }
+
+    private fun member(jid: String, affiliation: WaddleMucAffiliation) =
+        WaddleRoomMemberEntry(jid = jid, affiliation = affiliation, nick = null, reason = null)
+
+    @Test fun `an owner or admin of the event's room may delete it (#3612)`() {
+        val members = listOf(
+            member("carol@example.com", WaddleMucAffiliation.OWNER),
+            member("dave@example.com", WaddleMucAffiliation.ADMIN),
+        )
+        assertTrue(administersEventRoom(members, "carol@example.com/phone"))
+        assertTrue(administersEventRoom(members, "Dave@Example.com/tablet"))
+    }
+
+    @Test fun `a member of the event's room may not`() {
+        val members = listOf(member("erin@example.com", WaddleMucAffiliation.MEMBER))
+        assertFalse(administersEventRoom(members, "erin@example.com"))
+        assertFalse(administersEventRoom(null, "erin@example.com"))
     }
 }
