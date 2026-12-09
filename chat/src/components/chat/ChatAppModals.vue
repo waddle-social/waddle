@@ -32,6 +32,7 @@ const {
   handleUpdateChannel,
   handleDeleteChannel,
   confirmDeleteChannel,
+  confirmLeaveChannel,
   handleUpdateWaddle,
   handleDeleteWaddle,
   confirmDeleteWaddle,
@@ -194,6 +195,16 @@ const groupDmSeed = computed(() => {
       destructive
       :loading="waddles.isSubmitting.value"
       @confirm="confirmDeleteChannel"
+    />
+
+    <ConfirmDialog
+      v-model:open="ui.confirmLeaveChannel.value"
+      title="Leave room?"
+      :message="`${waddles.currentChannel.value?.name ?? 'This room'} leaves your sidebar on every device and stops notifying you. You can join it again from Browse rooms.`"
+      confirm-label="Leave room"
+      destructive
+      :loading="waddles.isSubmitting.value"
+      @confirm="confirmLeaveChannel"
     />
 
     <ConfirmDialog

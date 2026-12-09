@@ -566,6 +566,12 @@ export interface DiscoveredChannel {
    * membership convention.
    */
   autojoin?: boolean;
+  /**
+   * The user left this room on the home server: their own XEP-0402
+   * bookmark has `autojoin` off and notifications off. Browse rooms
+   * lists it; the sidebar does not.
+   */
+  hasLeft?: boolean;
   /** #422: room's current pin permission, hydrated from the
    * `urn:waddle:room-metadata` extended-disco form so non-owners
    * can render the Pin action correctly under the `anyone`

@@ -43,6 +43,7 @@ const {
   selectChannel,
   openCreateChannelDialog,
   remoteCommunities,
+  rejoinChannel,
 } = props.controller;
 
 const callParticipantAvatarJid = useCallParticipantAvatarJid();
@@ -167,6 +168,25 @@ function enterRoom(tile: RoomTile) {
   void selectChannel(tile.channel.id, tile.channel.jid ? { roomJid: tile.channel.jid } : undefined);
 }
 
+/** Join a room the user left again, then open it. */
+const rejoining = ref<string | null>(null);
+async function rejoinRoom(channel: ChannelSummary) {
+  rejoining.value = channel.id;
+  try {
+    if (!(await rejoinChannel(channel.id))) return;
+  } finally {
+    rejoining.value = null;
+  }
+  ui.activeCommunitySurface.value = null;
+  void selectChannel(channel.id, channel.jid ? { roomJid: channel.jid } : undefined);
+}
+
+const shownLeftChannels = computed(() => {
+  const needle = filter.value.trim().toLowerCase();
+  const left = waddles.leftChannels.value;
+  return needle ? left.filter((channel) => channel.name.toLowerCase().includes(needle)) : left;
+});
+
 function joinHuddle(tile: RoomTile) {
   if (!tile.roomJid) return;
   props.joinChannelCall?.(tile.channel.id, tile.roomJid, tile.media ?? { audio: true, video: false });
@@ -180,6 +200,7 @@ const newRoomSmBtn = btn({ variant: "primary", size: "sm" });
 const joinBtn = btn({ variant: "live", size: "sm" });
 const filterInput = cx(input(), css({ width: "100%", maxWidth: "480px" }));
 const srOnly = css({ srOnly: true });
+const rejoinBtn = btn({ size: "sm" });
 const forgetBtn = cx(btn({ size: "sm" }), css({ color: "danger.text" }));
 const mentionBadge = badge();
 const unreadBadge = badge({ variant: "quiet" });
@@ -252,7 +273,7 @@ const section = css({ display: "flex", flexDirection: "column", gap: "3" });
         <section aria-label="Rooms" :class="section">
           <PageStatus v-if="waddles.isLoadingStructure.value && tiles.length === 0" state="loading" label="Finding your rooms." />
           <PageStatus
-            v-else-if="tiles.length === 0"
+            v-else-if="tiles.length === 0 && waddles.leftChannels.value.length === 0"
             state="empty"
             :image="spot"
             title="No rooms yet"
@@ -267,8 +288,8 @@ const section = css({ display: "flex", flexDirection: "column", gap: "3" });
           <template v-else>
           <label :class="srOnly" for="rooms-filter">Filter rooms</label>
           <input id="rooms-filter" v-model="filter" :class="filterInput" type="search" autocomplete="off" placeholder="Filter rooms" />
-          <p v-if="shownTiles.length === 0" :class="loadingClass" role="status">No rooms match “{{ filter.trim() }}”</p>
-          <ul v-else :class="list">
+          <p v-if="shownTiles.length === 0 && shownLeftChannels.length === 0 && filter.trim()" :class="loadingClass" role="status">No rooms match “{{ filter.trim() }}”</p>
+          <ul v-else-if="shownTiles.length > 0" :class="list">
             <li v-for="tile in shownTiles" :key="tile.channel.id" :class="row" :data-live="tile.live ? '' : undefined">
               <MessagesSquare v-if="isForumChannel(tile.channel)" :class="rowIcon" aria-hidden="true" />
               <Hash v-else :class="rowIcon" aria-hidden="true" />
@@ -300,6 +321,29 @@ const section = css({ display: "flex", flexDirection: "column", gap: "3" });
             </li>
           </ul>
           </template>
+        </section>
+
+        <!-- Home rooms the user left: out of the sidebar, joined again here. -->
+        <section v-if="shownLeftChannels.length > 0" :class="section" aria-label="Rooms you left">
+          <h2 :class="page.sectionTitle">Rooms you left</h2>
+          <ul :class="list">
+            <li v-for="channel in shownLeftChannels" :key="channel.id" :class="row">
+              <MessagesSquare v-if="isForumChannel(channel)" :class="rowIcon" aria-hidden="true" />
+              <Hash v-else :class="rowIcon" aria-hidden="true" />
+              <div :class="rowText">
+                <span :class="rowName">{{ channel.name }}</span>
+              </div>
+              <button
+                type="button"
+                :class="rejoinBtn"
+                :disabled="rejoining === channel.id"
+                :aria-label="`Join ${channel.name}`"
+                @click="rejoinRoom(channel)"
+              >
+                Join
+              </button>
+            </li>
+          </ul>
         </section>
 
         <!-- Rooms on other servers the user bookmarked, while this server

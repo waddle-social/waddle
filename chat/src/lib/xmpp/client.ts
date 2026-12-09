@@ -83,6 +83,7 @@ import {
   PubsubManager,
   type DmBookmarkItem,
   type SetDmNotificationModeResult,
+  type RoomMembership,
   type SetRoomNotificationModeOutcome,
   type UserBookmarkItem,
 } from "./client-pubsub";
@@ -3252,6 +3253,12 @@ export class BrowserXmppClient {
     name?: string;
     richPayloadOptIn?: boolean;
   }): Promise<SetRoomNotificationModeOutcome> { return this.pubsub.setRoomNotificationMode(opts); }
+
+  async setRoomMembership(opts: {
+    roomJid: string;
+    membership: RoomMembership;
+    name?: string;
+  }): Promise<SetRoomNotificationModeOutcome> { return this.pubsub.setRoomMembership(opts); }
 
   async fetchDmBookmarks(): Promise<DmBookmarkItem[]> { return this.pubsub.fetchDmBookmarks(); }
 

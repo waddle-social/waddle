@@ -5,6 +5,7 @@ import type { useWaddleMembers } from "@/waddles/members";
 import type { ChatShellState } from "@/shell/state";
 import type { connectionStore as ConnectionStore } from "@/lib/connection-store";
 import type { MemberSummary } from "@/lib/chat-types";
+import type { NotifySettingsStore } from "@/lib/notify-settings";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 import { jidDomainOrEmpty } from "@/lib/xmpp/jid";
 import { memberIdentityLabel } from "@/waddles/remote-community-presentation";
@@ -17,6 +18,7 @@ interface WorkspaceDialogsDeps {
   messaging: ReturnType<typeof useChannelMessages>;
   members: ReturnType<typeof useWaddleMembers>;
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
+  notifySettings: Pick<NotifySettingsStore, "setMembership">;
 }
 
 /**
@@ -24,7 +26,7 @@ interface WorkspaceDialogsDeps {
  * room and Space flows, and member-removal confirmation.
  */
 export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
-  const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey } = deps;
+  const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey, notifySettings } = deps;
 
   function openCreateChannelDialog(spaceId: string | null = null) {
     ui.createChannelContextSpaceId.value = spaceId;
@@ -71,6 +73,26 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
       messaging.clearMessages();
       await messaging.loadMessages(waddles.currentChannel.value?.spaceId ?? "", waddles.activeChannelId.value);
     }
+  }
+
+  function handleLeaveChannel() {
+    ui.confirmLeaveChannel.value = true;
+  }
+
+  async function confirmLeaveChannel() {
+    ui.confirmLeaveChannel.value = false;
+    const name = waddles.currentChannel.value?.name;
+    if (!(await waddles.leaveChannel(notifySettings))) return;
+    toast({ title: `You left ${name ?? "the room"}`, description: "Join it again from Browse rooms." });
+    if (waddles.activeChannelId.value) {
+      messaging.clearMessages();
+      await messaging.loadMessages(waddles.currentChannel.value?.spaceId ?? "", waddles.activeChannelId.value);
+    }
+  }
+
+  /** Join a room the user left again; the caller opens it. */
+  function rejoinChannel(channelId: string): Promise<boolean> {
+    return waddles.rejoinChannel(channelId, notifySettings);
   }
 
   /** Open the Space settings dialog for the Space `spaceId`. */
@@ -129,6 +151,9 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     handleUpdateChannel,
     handleDeleteChannel,
     confirmDeleteChannel,
+    handleLeaveChannel,
+    confirmLeaveChannel,
+    rejoinChannel,
     openSpaceSettings,
     handleUpdateWaddle,
     handleDeleteWaddle,

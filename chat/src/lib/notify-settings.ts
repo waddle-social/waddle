@@ -141,6 +141,14 @@ export interface NotifySettingsStore {
     client: BrowserXmppClient,
     opts: { roomJid: string; optIn: boolean; kind: ConversationKind; name?: string },
   ): Promise<SetModeResult>;
+  /** Leave (`left: true`) or rejoin a room for every client of the
+   * account by publishing the user's XEP-0402 bookmark: left is
+   * `autojoin` off and notifications off; rejoining turns `autojoin` on
+   * with the group default mode. Updates the cached entry on success. */
+  setMembership(
+    client: BrowserXmppClient,
+    opts: { roomJid: string; left: boolean; name?: string },
+  ): Promise<SetModeResult>;
   /** Replace the cache wholesale — used by tests to set up fixtures
    * without going through the WASM client. */
   replaceAll(items: UserBookmarkItem[]): void;
@@ -331,6 +339,23 @@ export function createNotifySettingsStore(): NotifySettingsStore {
     return "error";
   }
 
+  async function setMembership(
+    client: BrowserXmppClient,
+    opts: { roomJid: string; left: boolean; name?: string },
+  ): Promise<SetModeResult> {
+    const myGen = generation;
+    const outcome = await client.setRoomMembership({
+      roomJid: opts.roomJid,
+      membership: opts.left
+        ? { kind: "left" }
+        : { kind: "joined", notifyMode: resolveDefaultNotifyMode("private-group") },
+      name: opts.name,
+    });
+    if (outcome.kind !== "ok") return outcome.kind;
+    if (myGen === generation) bookmarks.value = { ...bookmarks.value, [outcome.item.jid]: outcome.item };
+    return "ok";
+  }
+
   async function publishDm(
     client: BrowserXmppClient,
     opts: { roomJid: string; mode: NotifyMode; richPayloadOptIn: boolean },
@@ -430,6 +455,7 @@ export function createNotifySettingsStore(): NotifySettingsStore {
     hydrate,
     setMode,
     setRichPayloadOptIn,
+    setMembership,
     getMode,
     getRichPayloadOptIn,
     replaceAll,
