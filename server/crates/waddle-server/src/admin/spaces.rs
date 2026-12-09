@@ -1372,6 +1372,17 @@ impl<'a> SpaceService<'a> {
             || domain == self.muc_domain
             || domain == self.spaces_jid.domain().as_str()
     }
+
+    /// The room a Space item `id` names, when it is a room of this tenant's
+    /// MUC service: only such a room's channel relations, link and catalog
+    /// row belong with this Space. An item naming a room anywhere else, on
+    /// another server or another tenant's MUC service, is an entry of the
+    /// node and nothing more; its relations live in another store, or none.
+    fn own_room(&self, id: &str) -> Option<BareJid> {
+        id.parse::<BareJid>()
+            .ok()
+            .filter(|room| room.domain().as_str() == self.muc_domain)
+    }
 }
 
 /// What a Space's deletion does with the rooms it holds.
@@ -1502,11 +1513,12 @@ pub(crate) async fn unlink_space_rooms(
             .get_items(service.spaces_jid, node, None, &[])
             .await
             .map_err(|e| internal_err(format!("pubsub get_items failed: {e}")))?;
-        // The Space's avatar and banner items name no room.
+        // The Space's avatar and banner items name no room, and an item
+        // naming a room elsewhere holds nothing to unlink here.
         let rooms: BTreeSet<BareJid> = items
             .iter()
             .filter(|stored| SpaceImage::from_item_id(&stored.id).is_none())
-            .filter_map(|stored| stored.id.parse::<BareJid>().ok())
+            .filter_map(|stored| service.own_room(&stored.id))
             .collect();
         for room_jid in &rooms {
             super::refuse_host_grant_room(state, room_jid).await?;
@@ -1638,11 +1650,13 @@ async fn cascade_delete(
         .await
         .map_err(|e| internal_err(format!("pubsub get_items failed: {e}")))?;
     for stored in &items {
-        // The Space's avatar and banner items name no room.
+        // The Space's avatar and banner items name no room. An item naming
+        // a room elsewhere is retracted with the others below, and nothing
+        // else: its relations are not this tenant's to change.
         if SpaceImage::from_item_id(&stored.id).is_some() {
             continue;
         }
-        if let Ok(room_jid) = stored.id.parse::<BareJid>() {
+        if let Some(room_jid) = service.own_room(&stored.id) {
             targets.insert(room_jid);
         }
     }
