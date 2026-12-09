@@ -9,7 +9,7 @@ use uuid::Uuid;
 use waddle_xmpp::ingress::{DeliveryKey, IngressEffectKey, MessageKey, ProtocolEpoch};
 
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::{Database, Transaction, WriteTransaction};
+use crate::db::{Transaction, WriteTransaction};
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::{
     acquire_epoch_lock_first, acquire_epoch_lock_first_in_write, supported_protocol_epoch,
@@ -22,16 +22,6 @@ pub struct EffectDescendantRepository;
 pub enum EffectDeliveryBinding {
     Bound(DeliveryKey),
     AwaitingDurableOwner,
-}
-
-/// Begin a raw scheduler writer. Stores that schedule ingress descendants may
-/// run standalone, so the handle needs no ingress foundation.
-#[track_caller]
-pub(crate) fn begin_raw_ingress_writer(
-    db: &Database,
-) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, IngressUowError>> + '_ {
-    let site = waddle_db::TxSite::caller();
-    async move { Ok(crate::ingress_substrate::begin_unattested_raw_writer_at(site, db).await?) }
 }
 
 impl EffectDescendantRepository {
@@ -255,12 +245,13 @@ impl EffectDescendantRepository {
 }
 
 /// The descendant repository as scheduler stores use it, on their own
-/// unqualified statements. Each method requires an [`EnteredTransaction`],
-/// which [`begin_raw_ingress_writer`] returns and an ingress unit-of-work
-/// transaction lends, so a descendant lock or write cannot be issued on a
-/// transaction that was opened directly on a database handle.
+/// unqualified statements. Each awaited method requires an
+/// [`EnteredTransaction`], which an ingress unit-of-work transaction lends, so
+/// a descendant lock or write cannot be issued on a transaction that was
+/// opened directly on a database handle.
 impl EffectDescendantRepository {
     /// Take Foundation locks before scheduler/config/source row locks.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn lock_raw(
         writer: &mut EnteredTransaction<'_>,
         message_key: MessageKey,
@@ -268,15 +259,8 @@ impl EffectDescendantRepository {
         Self::lock_on(writer, message_key).await
     }
 
-    /// Lock every ancestor without waiting; a held parent aborts the caller.
-    pub(crate) async fn lock_all_nowait_raw(
-        writer: &mut EnteredTransaction<'_>,
-        descendant: Uuid,
-    ) -> Result<(), IngressUowError> {
-        Self::lock_all_nowait_on(writer, descendant).await
-    }
-
     /// Bind scheduling custody to one recorded canonical effect and its target.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn attach_raw(
         writer: &mut EnteredTransaction<'_>,
         message_key: MessageKey,
@@ -298,6 +282,7 @@ impl EffectDescendantRepository {
     }
 
     /// Explicit durable scheduler/provider settlement, not transport ACK.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn settle_all_raw(
         writer: &mut EnteredTransaction<'_>,
         descendant: Uuid,

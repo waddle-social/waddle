@@ -9,7 +9,9 @@ use super::{
     NotificationCandidateInsertOutcome, NotificationClass, NotificationOutboxError,
     NotificationOutboxStore, StanzaId, SuppressedReason, MISSED_CALL_WINDOW_SECONDS,
 };
-use crate::db::{Row, Transaction, WriteTransaction};
+#[cfg(any(test, feature = "test-support"))]
+use crate::db::Transaction;
+use crate::db::{Row, WriteTransaction};
 #[cfg(any(test, feature = "test-support"))]
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
@@ -338,6 +340,7 @@ impl NotificationOutboxStore {
 
     /// Caller holds its canonical parent first; retain the candidate lock through
     /// ancestry mutation so another parent cannot quarantine between check/write.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn lock_unquarantined_candidate(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,

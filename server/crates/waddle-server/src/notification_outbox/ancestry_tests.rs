@@ -14,7 +14,7 @@ use crate::notification_outbox::publisher_persistence::{
 };
 use crate::notification_outbox::test_support::{candidate, target_named};
 use crate::notification_outbox::{
-    retire_registration_outbox_tx, NotificationOutboxPruneOutcome, PushServiceNodeName,
+    retire_registration_outbox_in_write, NotificationOutboxPruneOutcome, PushServiceNodeName,
 };
 use crate::notification_outbox::{DrainScope, RichSummary};
 use minidom::Element;
@@ -733,19 +733,19 @@ async fn explicit_retirement_only_rewrites_failed_jobs_with_outstanding_custody(
     fixture.execute("UPDATE notification_outbox SET status = 'failed', last_error = 'original-known-refusal', updated_at_ms = 37", ()).await;
     // A known refusal with unresolved canonical/lineage custody is still a
     // live obligation even though its scheduler row already says failed.
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin_immediate().await.expect("retirement"),
+    let (recipient, service, node) = (
+        notification.recipient_bare_jid.clone(),
+        target.push_service_jid.clone(),
+        target.node.clone(),
     );
-    let retired = retire_registration_outbox_tx(
-        &mut tx,
-        &notification.recipient_bare_jid,
-        Some(&target.push_service_jid),
-        Some(target.node.as_str()),
-    )
-    .await
-    .expect("retire outstanding known failure");
+    let retired = fixture
+        .db
+        .write(move |tx| {
+            retire_registration_outbox_in_write(tx, &recipient, Some(&service), Some(node.as_str()))
+        })
+        .await
+        .expect("retire outstanding known failure");
     assert_eq!(retired, 1);
-    tx.commit().await.expect("commit");
     assert_eq!(
         fixture
             .count("notification_outbox WHERE last_error = 'registration-revoked'")
@@ -767,23 +767,16 @@ async fn explicit_retirement_only_rewrites_failed_jobs_with_outstanding_custody(
     // Once custody is settled, preserve the historic diagnosis and tail for
     // every later endpoint retirement, including non-revocation diagnoses.
     fixture.execute("UPDATE notification_outbox SET last_error = 'historical-known-refusal', updated_at_ms = 41", ()).await;
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("repeat retirement"),
+    let (recipient, service) = (
+        notification.recipient_bare_jid.clone(),
+        target.push_service_jid.clone(),
     );
-    let retired = retire_registration_outbox_tx(
-        &mut tx,
-        &notification.recipient_bare_jid,
-        Some(&target.push_service_jid),
-        None,
-    )
-    .await
-    .expect("preserve settled history");
+    let retired = fixture
+        .db
+        .write(move |tx| retire_registration_outbox_in_write(tx, &recipient, Some(&service), None))
+        .await
+        .expect("preserve settled history");
     assert_eq!(retired, 0, "settled history is not a new retirement");
-    tx.commit().await.expect("commit");
     assert_eq!(fixture.count("notification_outbox WHERE last_error = 'historical-known-refusal' AND updated_at_ms = 41").await, 1);
     fixture.close().await;
 }

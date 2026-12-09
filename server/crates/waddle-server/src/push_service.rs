@@ -37,9 +37,7 @@ pub use apns_config::{ApnsConfig, ApnsConfigError, ApnsConfigVar, ApnsSignerLoad
 pub use fcm_config::{FcmConfig, FcmConfigError, FcmConfigVar, FcmTokenSourceLoadError};
 pub use observability::{PushLocalRegistrationObservation, PushProviderQueueObservation};
 pub use operator_inventory::{PushOperatorInventory, PushOperatorNode, PushOperatorNodeStatus};
-pub(crate) use publish_jobs::{
-    acknowledge_completed_outbox_in_write, acknowledge_completed_outbox_tx,
-};
+pub(crate) use publish_jobs::acknowledge_completed_outbox_in_write;
 pub use pubsub_backing::ensure_xep0060_push_node;
 pub(crate) use secrets::PushSecretCipher;
 pub use store::DatabasePushServiceStore;

@@ -3,7 +3,7 @@
 
 use super::display_names::PushDisplayNameLookupBudget;
 #[cfg(test)]
-use super::publisher_persistence::retire_registration_outbox_tx;
+use super::publisher_persistence::retire_registration_outbox_in_write;
 use super::publisher_persistence::{current_unread_count_for_job, PublisherTransition};
 use super::{
     xep0191_blocks_notification_job, BlockingStorage, DrainBatch, DrainScope, Element, Error,
