@@ -1,7 +1,7 @@
 pub mod account_session_endings;
 mod acme;
 mod admin_listener;
-pub(crate) mod audit_retention;
+pub mod audit_retention;
 mod call_tenant_gauge;
 pub(crate) mod caps_resolution;
 mod config;

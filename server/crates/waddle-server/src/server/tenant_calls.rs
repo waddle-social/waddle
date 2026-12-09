@@ -50,6 +50,8 @@ pub enum InvalidTenantCalls {
     MaxParticipantsPerRoom,
     #[error("calls.tokenTtlSeconds must be {MIN_TENANT_TOKEN_TTL_SECONDS}..={MAX_TOKEN_TTL_SECONDS} seconds")]
     TokenTtlSeconds,
+    #[error("calls.auditRetentionDays must be at least 1")]
+    AuditRetentionDays,
     #[error(transparent)]
     Sfu(#[from] crate::server::tenant_sfu::InvalidTenantSfu),
 }
@@ -67,6 +69,9 @@ pub fn calls_policy_from_spec(
     }
     if spec.max_participants_per_room.is_some_and(|max| max < 2) {
         return Err(InvalidTenantCalls::MaxParticipantsPerRoom);
+    }
+    if spec.audit_retention_days == Some(0) {
+        return Err(InvalidTenantCalls::AuditRetentionDays);
     }
     let token_ttl = spec
         .token_ttl_seconds

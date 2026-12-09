@@ -930,6 +930,17 @@ impl TenantHostResolver {
         self.snapshot().ok()?.spec_of(tenant_id).cloned()
     }
 
+    /// The days the active tenant `tenant_id`'s manifest keeps its audit
+    /// trail (`calls.auditRetentionDays`), or `None` when it sets none.
+    pub fn audit_retention_days(&self, tenant_id: &TenantId) -> Option<u32> {
+        self.snapshot()
+            .ok()?
+            .spec_of(tenant_id)?
+            .calls
+            .as_ref()?
+            .audit_retention_days
+    }
+
     /// The key of `tenant`, the state it owns is kept under.
     pub(crate) fn tenant_key(&self, tenant: &ResolvedTenant) -> TenantKey {
         TenantKey::new(tenant, tenant.tenant_id == self.fallback.tenant_id)

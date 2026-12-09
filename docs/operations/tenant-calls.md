@@ -25,6 +25,7 @@ after a restart or a manifest reload.
 | `maxConcurrentRooms` | the deployment default | Most calls of the tenant in progress at once. At least 1. |
 | `maxParticipantsPerRoom` | the deployment default | Most participants in one room call. At least 2: a call has two parties. |
 | `tokenTtlSeconds` | the SFU's lifetime | Join-token lifetime, 30 to 3600 seconds. |
+| `auditRetentionDays` | the deployment default | Days the tenant's audit trail is kept. At least 1; see [Audit retention](#audit-retention). |
 
 A manifest that omits `calls` has calls on with no limit of its own, so the
 deployment defaults below apply to it. An
@@ -96,6 +97,32 @@ An unset variable leaves that limit off. A value that is not a whole number
 in range stops the server at startup. A manifest cannot switch a default off;
 to exempt one tenant, give it a higher limit of its own. Every replica must
 run with the same values.
+
+## Audit retention
+
+Each tenant's audit trail (call records and moderation records, in the
+tenant's own database) is kept for `calls.auditRetentionDays`. A tenant that
+sets none gets the deployment's default, and no tenant keeps less than the
+deployment's minimum:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WADDLE_AUDIT_RETENTION_DEFAULT_DAYS` | 365 | Days kept by a tenant that sets none. |
+| `WADDLE_AUDIT_RETENTION_MIN_DAYS` | 30 | The least any tenant keeps. |
+
+A value that is not a whole number of days of at least 1, or a default below
+the minimum, stops the server at startup. A manifest value below the minimum
+is accepted and the minimum is kept instead. `auditRetentionDays` of 0
+disables the tenant, as for any other value out of range.
+
+An hourly pass deletes the records older than the tenant's retention, a
+bounded number per pass. A shorter retention, from a manifest reload or a
+restart with new variables, applies to the existing records at the next pass.
+Only tenants with their own database are swept. Every replica must run with
+the same values.
+
+The `WaddleTenant` CRD does not carry `auditRetentionDays` yet (#3334); until
+it does, a tenant on a cluster keeps the deployment default.
 
 Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
 key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
