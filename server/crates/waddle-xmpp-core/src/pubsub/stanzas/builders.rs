@@ -360,32 +360,45 @@ pub fn build_pubsub_owner_subscriptions_result(
 /// as a `<x type='form'/>` data form (XEP-0060 §6.4).
 #[must_use]
 pub fn build_pubsub_configure_form_result(original_iq: &Iq, node: &str, config: &NodeConfig) -> Iq {
-    configure_form_result(original_iq, node, config, false)
+    configure_form_result(original_iq, node, config, None)
+}
+
+/// The name and description of a Space: the `pubsub#title` and
+/// `pubsub#description` of its node configuration (XEP-0060 §16.4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpaceLabels<'a> {
+    /// The Space's name (`pubsub#title`).
+    pub title: &'a str,
+    /// The Space's description (`pubsub#description`), if it has one.
+    pub description: Option<&'a str>,
 }
 
 /// As [`build_pubsub_configure_form_result`] for a Space whose service sends
 /// the XEP-0503 `pubsub#notify_sub` and `pubsub#notify_config`
-/// notifications: both options are reported as on.
+/// notifications: both options are reported as on, and the form carries the
+/// Space's `labels`.
 #[must_use]
 pub fn build_pubsub_space_configure_form_result(
     original_iq: &Iq,
     node: &str,
     config: &NodeConfig,
+    labels: SpaceLabels<'_>,
 ) -> Iq {
-    configure_form_result(original_iq, node, config, true)
+    configure_form_result(original_iq, node, config, Some(labels))
 }
 
 /// Build the XEP-0060 §8.2.4 configuration change notification: an empty
 /// `<configuration/>` for a notification-only node, the configuration as a
-/// `result` data form for a node that delivers payloads. `space` reports the
-/// XEP-0503 notification options as on.
+/// `result` data form for a node that delivers payloads. `space` is the name
+/// and description of a Space, whose form also reports the XEP-0503
+/// notification options as on.
 #[must_use]
 pub fn build_pubsub_configuration_event(
     from: &Jid,
     to: &Jid,
     node: &str,
     config: &NodeConfig,
-    space: bool,
+    space: Option<SpaceLabels<'_>>,
 ) -> Message {
     let mut configuration = Element::builder("configuration", NS_PUBSUB_EVENT)
         .attr(minidom::rxml::xml_ncname!("node").to_owned(), node);
@@ -437,7 +450,12 @@ pub fn build_pubsub_subscription_event(
     message
 }
 
-fn configure_form_result(original_iq: &Iq, node: &str, config: &NodeConfig, space: bool) -> Iq {
+fn configure_form_result(
+    original_iq: &Iq,
+    node: &str,
+    config: &NodeConfig,
+    space: Option<SpaceLabels<'_>>,
+) -> Iq {
     let form = node_config_form(config, "form", space);
     let configure = Element::builder("configure", NS_PUBSUB_OWNER)
         .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
@@ -455,8 +473,25 @@ fn configure_form_result(original_iq: &Iq, node: &str, config: &NodeConfig, spac
 }
 
 /// The XEP-0060 §16.4.4 node configuration as a data form of `form_type`
-/// (`form` or `result`).
-fn node_config_form(config: &NodeConfig, form_type: &str, space: bool) -> Element {
+/// (`form` or `result`). `space` is given for a Space node only.
+fn node_config_form(
+    config: &NodeConfig,
+    form_type: &str,
+    space: Option<SpaceLabels<'_>>,
+) -> Element {
+    /// A `text-single` field; one without a value when `value` is `None`.
+    fn text_field(var: &str, value: Option<&str>) -> Element {
+        Element::builder("field", "jabber:x:data")
+            .attr(minidom::rxml::xml_ncname!("var").to_owned(), var)
+            .attr(minidom::rxml::xml_ncname!("type").to_owned(), "text-single")
+            .append_all(value.map(|value| {
+                Element::builder("value", "jabber:x:data")
+                    .append(value)
+                    .build()
+            }))
+            .build()
+    }
+
     fn field(var: &str, value: &str) -> Element {
         Element::builder("field", "jabber:x:data")
             .attr(minidom::rxml::xml_ncname!("var").to_owned(), var)
@@ -566,9 +601,12 @@ fn node_config_form(config: &NodeConfig, form_type: &str, space: bool) -> Elemen
             &config.send_last_published_item.to_string(),
         ));
     // XEP-0503: a Space service notifies owners of subscription changes and
-    // subscribers of configuration changes.
-    if space {
+    // subscribers of configuration changes; its name and description are
+    // the `pubsub#title` and `pubsub#description` its owner configures.
+    if let Some(labels) = space {
         form = form
+            .append(text_field("pubsub#title", Some(labels.title)))
+            .append(text_field("pubsub#description", labels.description))
             .append(field("pubsub#notify_sub", "1"))
             .append(field("pubsub#notify_config", "1"));
     }

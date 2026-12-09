@@ -1332,6 +1332,20 @@ pub(crate) async fn write_space_labels(
     Ok((metadata, changed))
 }
 
+/// The name and description of the Space `node` on the Spaces service
+/// `service`: those of its metadata row, or the name a Space without one
+/// goes by.
+pub(crate) async fn read_space_labels(
+    store: &dyn crate::spaces_metadata::SpacesMetadataStore,
+    service: &BareJid,
+    node: &SpaceNode,
+) -> Result<(String, Option<String>), SpacesMetadataError> {
+    Ok(store.get_by_node(service, node).await?.map_or_else(
+        || (default_space_name(node), None),
+        |row| (row.name, row.description),
+    ))
+}
+
 /// `spaces:delete`: the Space is deleted and the rooms it holds are
 /// destroyed ([`SpaceRooms::Destroy`]). It is the one deletion that
 /// destroys rooms; one asked through PubSub only takes them out of the

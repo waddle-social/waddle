@@ -322,9 +322,20 @@ async fn space_subscribers_are_told_when_the_space_is_renamed() {
     let notice = event(&mut alice, "configuration")
         .await
         .expect("subscriber is notified of the rename");
+    let configuration = payload(&notice, "configuration");
+    assert_eq!(configuration.attr("node"), Some("general"));
+    // A Space delivers payloads, so the notification carries the
+    // configuration (XEP-0060 §8.2.4), the new name and description in it.
+    let form = configuration
+        .get_child("x", NS_DATA)
+        .expect("full-payload configuration event carries the form");
     assert_eq!(
-        payload(&notice, "configuration").attr("node"),
-        Some("general")
+        field_value(form, "pubsub#title").as_deref(),
+        Some("Town square")
+    );
+    assert_eq!(
+        field_value(form, "pubsub#description").as_deref(),
+        Some("Everyone")
     );
 
     let again = iq(&mut admin, "set", "cfg-rename-again", &rename).await;

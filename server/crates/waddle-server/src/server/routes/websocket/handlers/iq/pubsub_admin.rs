@@ -169,11 +169,33 @@ pub(super) async fn handle_pubsub_admin_request(
                 spaces_service_bare_jid(spaces_domain),
                 Ok(spaces_jid) if target_jid == &spaces_jid
             );
+            // A Space's form carries its name and description as
+            // `pubsub#title` and `pubsub#description` (XEP-0060 §16.4.4).
             let response = if is_spaces_service {
+                let (title, description) = match crate::admin::spaces::read_space_labels(
+                    crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
+                        state, target_jid,
+                    )
+                    .as_ref(),
+                    target_jid,
+                    &SpaceNode::from(node.as_str()),
+                )
+                .await
+                {
+                    Ok(labels) => labels,
+                    Err(error) => {
+                        warn!(node = %node, error = %error, "Failed to load a Space's name and description");
+                        return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                    }
+                };
                 waddle_xmpp_core::pubsub::build_pubsub_space_configure_form_result(
                     iq,
                     &node,
                     &node_meta.config,
+                    waddle_xmpp_core::pubsub::SpaceLabels {
+                        title: &title,
+                        description: description.as_deref(),
+                    },
                 )
             } else {
                 build_pubsub_configure_form_result(iq, &node, &node_meta.config)
@@ -612,67 +634,65 @@ pub(super) async fn handle_pubsub_admin_request(
             } else {
                 config
             };
+            // The name and description are written first: everything that
+            // can refuse them is resolved before anything is stored, so a
+            // failure here leaves the Space as it was.
+            let relabelled = if labels.is_empty() {
+                false
+            } else {
+                let space_node = SpaceNode::from(node.as_str());
+                let Some(space_jid) = space_jid_for_node(target_jid, &space_node) else {
+                    return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                };
+                match crate::admin::spaces::write_space_labels(
+                    crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
+                        state, target_jid,
+                    )
+                    .as_ref(),
+                    &space_jid,
+                    &space_node,
+                    node_created_at,
+                    crate::admin::spaces::SpaceLabelWrite {
+                        name: labels.title,
+                        description: labels.description,
+                        icon_url: None,
+                    },
+                )
+                .await
+                {
+                    Ok((_, changed)) => changed,
+                    Err(error) => {
+                        warn!(node = %node, error = %error, "Failed to store a Space's name and description");
+                        return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                    }
+                }
+            };
+            let storage = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, target_jid,
+            );
             // Record the owner's explicit choice BEFORE writing it, so a
             // concurrent legacy-avatar repair (a conditional write that
             // skips marked nodes) can never land after it.
-            if let Err(error) =
-                crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, target_jid)
-                    .mark_owner_configured(target_jid, &node)
+            let stored = match storage.mark_owner_configured(target_jid, &node).await {
+                Err(error) => {
+                    warn!(node = %node, error = %error, "Failed to record owner-configured PubSub node");
+                    Err(PubSubError::InternalServerError)
+                }
+                Ok(_) => storage
+                    .update_node_config(target_jid, &node, &config)
                     .await
-            {
-                warn!(node = %node, error = %error, "Failed to record owner-configured PubSub node");
-                return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                    .map(|_| ())
+                    .map_err(|_| PubSubError::NodeNotFound),
+            };
+            // XEP-0503 `pubsub#notify_config`: a Space's subscribers are
+            // told of whatever change was stored, a new name and description
+            // included when the rest of the configuration then failed.
+            if is_spaces_service && (relabelled || (stored.is_ok() && config != previous_config)) {
+                pubsub_fanout::fan_out_configuration(state, target_jid, &node).await;
             }
-            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                state, target_jid,
-            )
-            .update_node_config(target_jid, &node, &config)
-            .await
-            {
-                Ok(_) => {
-                    let relabelled = if labels.is_empty() {
-                        false
-                    } else {
-                        let space_node = SpaceNode::from(node.as_str());
-                        let Some(space_jid) = space_jid_for_node(target_jid, &space_node) else {
-                            return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
-                        };
-                        match crate::admin::spaces::write_space_labels(
-                            crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
-                                state, target_jid,
-                            )
-                            .as_ref(),
-                            &space_jid,
-                            &space_node,
-                            node_created_at,
-                            crate::admin::spaces::SpaceLabelWrite {
-                                name: labels.title,
-                                description: labels.description,
-                                icon_url: None,
-                            },
-                        )
-                        .await
-                        {
-                            Ok((_, changed)) => changed,
-                            Err(error) => {
-                                warn!(node = %node, error = %error, "Failed to store a Space's name and description");
-                                return vec![build_pubsub_error(
-                                    iq,
-                                    PubSubError::InternalServerError,
-                                )];
-                            }
-                        }
-                    };
-                    // XEP-0503 `pubsub#notify_config`: a Space's subscribers
-                    // are told of a change of the stored configuration.
-                    if is_spaces_service && (config != previous_config || relabelled) {
-                        pubsub_fanout::fan_out_configuration(state, target_jid, &node).await;
-                    }
-                    vec![build_pubsub_success(iq)]
-                }
-                Err(_) => {
-                    vec![build_pubsub_error(iq, PubSubError::NodeNotFound)]
-                }
+            match stored {
+                Ok(()) => vec![build_pubsub_success(iq)],
+                Err(error) => vec![build_pubsub_error(iq, error)],
             }
         }
 

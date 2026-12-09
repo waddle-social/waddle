@@ -991,7 +991,11 @@ fn configuration_event_is_empty_for_notification_only_nodes() {
     let to: jid::Jid = "alice@example.test/phone".parse().expect("recipient");
     let mut config = crate::pubsub::NodeConfig::spaces_public();
     config.deliver_payloads = false;
-    let message = build_pubsub_configuration_event(&service, &to, "general", &config, true);
+    let labels = Some(crate::pubsub::SpaceLabels {
+        title: "Town square",
+        description: None,
+    });
+    let message = build_pubsub_configuration_event(&service, &to, "general", &config, labels);
     let event = message.payloads.first().expect("event");
     let configuration = event
         .get_child("configuration", crate::pubsub::NS_PUBSUB_EVENT)
@@ -1000,7 +1004,7 @@ fn configuration_event_is_empty_for_notification_only_nodes() {
     assert!(configuration.children().next().is_none());
 
     config.deliver_payloads = true;
-    let message = build_pubsub_configuration_event(&service, &to, "general", &config, true);
+    let message = build_pubsub_configuration_event(&service, &to, "general", &config, labels);
     let form = message.payloads[0]
         .get_child("configuration", crate::pubsub::NS_PUBSUB_EVENT)
         .and_then(|c| c.get_child("x", "jabber:x:data"))
@@ -1014,4 +1018,27 @@ fn configuration_event_is_empty_for_notification_only_nodes() {
         xdata_field_value(form, "pubsub#notify_sub").as_deref(),
         Some("1")
     );
+    // XEP-0060 §16.4.4: a Space's name and description are text-single
+    // fields of its configuration; an unset description has no value.
+    assert_eq!(
+        xdata_field_value(form, "pubsub#title").as_deref(),
+        Some("Town square")
+    );
+    let description = form
+        .children()
+        .find(|field| field.attr("var") == Some("pubsub#description"))
+        .expect("description field");
+    assert_eq!(description.attr("type"), Some("text-single"));
+    assert!(description.children().next().is_none());
+
+    // A node that is no Space has neither field.
+    let message = build_pubsub_configuration_event(&service, &to, "general", &config, None);
+    let form = message.payloads[0]
+        .get_child("configuration", crate::pubsub::NS_PUBSUB_EVENT)
+        .and_then(|c| c.get_child("x", "jabber:x:data"))
+        .expect("form");
+    assert!(form.children().all(|field| !matches!(
+        field.attr("var"),
+        Some("pubsub#title" | "pubsub#description")
+    )));
 }

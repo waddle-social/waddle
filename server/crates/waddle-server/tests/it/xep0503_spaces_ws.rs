@@ -1950,6 +1950,68 @@ async fn a_space_owner_renames_and_describes_the_space() {
     let _ = admin.close().await;
 }
 
+/// XEP-0060 §8.2.1 "Success": the configuration form a Space's owner is
+/// given carries the `pubsub#title` and `pubsub#description` it accepts
+/// (§16.4.4), with their stored values.
+#[tokio::test]
+async fn a_space_owner_reads_the_name_and_description_in_the_configuration_form() {
+    let _serial = TEST_SERIAL.lock().await;
+    let server = TestServer::start();
+    let mut admin = admin_client(&server, "xep0503-form-labels").await;
+    create_space_node(&mut admin, "formed").await;
+
+    let form = iq_get_to(
+        &mut admin,
+        "form-0",
+        "spaces.localhost",
+        configure_form_get("formed"),
+    )
+    .await;
+    assert_eq!(
+        config_field(&form, "pubsub#title").as_deref(),
+        Some("formed")
+    );
+    assert_eq!(config_field(&form, "pubsub#description"), None);
+    for var in ["pubsub#title", "pubsub#description"] {
+        assert!(
+            form.contains(&format!(r#"var="{var}""#)) || form.contains(&format!("var='{var}'")),
+            "the form offers {var}: {form}"
+        );
+    }
+
+    let renamed = iq_set_to(
+        &mut admin,
+        "form-rename",
+        "spaces.localhost",
+        configure_submit(
+            "formed",
+            &[
+                NODE_CONFIG,
+                ("pubsub#title", "Town square"),
+                ("pubsub#description", "Everyone"),
+            ],
+        ),
+    )
+    .await;
+    assert!(is_result(&renamed), "{renamed}");
+    let form = iq_get_to(
+        &mut admin,
+        "form-1",
+        "spaces.localhost",
+        configure_form_get("formed"),
+    )
+    .await;
+    assert_eq!(
+        config_field(&form, "pubsub#title").as_deref(),
+        Some("Town square")
+    );
+    assert_eq!(
+        config_field(&form, "pubsub#description").as_deref(),
+        Some("Everyone")
+    );
+    let _ = admin.close().await;
+}
+
 /// XEP-0060 §8.2.5: a name or description the service cannot store refuses
 /// the submission with `not-acceptable`, and nothing of it is applied.
 #[tokio::test]

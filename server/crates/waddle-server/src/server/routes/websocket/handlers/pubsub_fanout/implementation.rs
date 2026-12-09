@@ -233,7 +233,38 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
             if !space_node {
                 return;
             }
-            build_pubsub_configuration_event(&from, &from, node, &node_cfg, true)
+            // The form tells the Space's name and description as stored.
+            let (title, description) = match crate::admin::spaces::read_space_labels(
+                crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
+                    state, owner,
+                )
+                .as_ref(),
+                owner,
+                &crate::space_identity::SpaceNode::from(node),
+            )
+            .await
+            {
+                Ok(labels) => labels,
+                Err(error) => {
+                    warn!(
+                        owner = %owner,
+                        node,
+                        error = %error,
+                        "Fan-out skipped: Space name and description fetch failed"
+                    );
+                    return;
+                }
+            };
+            build_pubsub_configuration_event(
+                &from,
+                &from,
+                node,
+                &node_cfg,
+                Some(waddle_xmpp_core::pubsub::SpaceLabels {
+                    title: &title,
+                    description: description.as_deref(),
+                }),
+            )
         }
         Notification::Purge => {
             // §8.5.2: purge notifications follow the node's item-deletion
