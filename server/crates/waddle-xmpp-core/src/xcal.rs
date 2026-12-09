@@ -807,6 +807,26 @@ pub fn stamp_event_organizer(vcalendar: &Element, organizer: &BareJid) -> Elemen
     stamped
 }
 
+/// Whether every `<vevent/>` of `vcalendar` is the event stored at
+/// `item_id`: each `<uid/>` it carries is `item_id`. A `<vevent/>` without
+/// one is read as `item_id` already. Clients store a new event under its
+/// own uid, and a series' changed and cancelled dates inside the same item,
+/// so the account that owns the item id owns the event: a member cannot
+/// publish another item that shows as, or changes a date of, someone
+/// else's event.
+#[must_use]
+pub fn vevents_belong_to_item(vcalendar: &Element, item_id: &str) -> bool {
+    vcalendar
+        .children()
+        .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
+        .flat_map(|vevent| {
+            vevent
+                .children()
+                .filter(|child| child.name() == "uid" && child.ns() == NS_XCAL)
+        })
+        .all(|uid| uid.text() == item_id)
+}
+
 fn xcal_text(parent: &Element, name: &str) -> Option<String> {
     parent
         .children()
@@ -1629,5 +1649,35 @@ mod tests {
         );
         let event = parse_vcalendar_event("club", &stamped).expect("still an event");
         assert_eq!(event.summary, "Club");
+    }
+
+    #[test]
+    fn an_item_holds_only_the_event_its_id_names() {
+        let calendar = |vevents: &str| -> Element {
+            format!("<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'>{vevents}</vcalendar>")
+                .parse()
+                .expect("xml")
+        };
+        let series = calendar(
+            "<vevent><uid>club</uid><summary>Club</summary></vevent>\
+             <vevent><uid>club</uid><recurrence-id>2026-12-10</recurrence-id></vevent>",
+        );
+        assert!(vevents_belong_to_item(&series, "club"));
+        assert!(vevents_belong_to_item(
+            &calendar("<vevent><summary>No uid</summary></vevent>"),
+            "club"
+        ));
+        assert!(!vevents_belong_to_item(&series, "mine"));
+        assert!(!vevents_belong_to_item(
+            &calendar(
+                "<vevent><uid>mine</uid></vevent>\
+                 <vevent><uid>club</uid><recurrence-id>2026-12-10</recurrence-id></vevent>"
+            ),
+            "mine"
+        ));
+        assert!(!vevents_belong_to_item(
+            &calendar("<vevent><uid>mine</uid><uid>club</uid></vevent>"),
+            "mine"
+        ));
     }
 }

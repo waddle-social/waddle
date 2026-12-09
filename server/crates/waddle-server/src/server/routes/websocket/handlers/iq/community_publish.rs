@@ -121,12 +121,16 @@ async fn handle_community_non_bookmark_publish(
     // A storage/permission backend failure is an internal error, not an
     // authorization denial.
     if node == waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS {
-        let writer =
+        // The service assigns the item id when the publisher omits it
+        // (XEP-0060 §7.1.2.1), so the event's uid can be checked against it.
+        item.id
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        let organiser =
             match authorize_event_publish(state, session, &community_jid, node, &item).await {
-                Ok(writer) => writer,
+                Ok(organiser) => organiser,
                 Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
             };
-        return publish_event(iq, state, &community_jid, node, item, writer).await;
+        return publish_event(iq, state, &community_jid, node, item, organiser).await;
     }
     let publisher = match community_member_publisher(state, session, &community_jid, node).await {
         Ok(Some(entity)) => entity,
@@ -192,36 +196,34 @@ async fn handle_community_non_bookmark_publish(
     .await
 }
 
-/// Who is writing a calendar event item, once allowed to.
-enum EventWriter {
-    /// A member creating an event or changing one they organise. The store
-    /// refuses the write if the item exists and is someone else's.
-    Organiser(BareJid),
-    /// A community owner. `organiser` is who the event stays with: the
-    /// account that created it, the owner for a new one, and no one for an
-    /// item stored without a publisher (an event from before organisers
-    /// were recorded, or a reply item).
-    Owner { organiser: Option<BareJid> },
-}
-
-/// Decide whether the sender may publish the calendar item `item` (#2932).
+/// Decide whether the sender may publish the calendar item `item` (#2932),
+/// and who organises it: `None` only for an item stored without a publisher
+/// (an event from before organisers were recorded, or a reply item), which
+/// only an owner writes.
 ///
 /// Any member the node's publish model admits (`can_publish`, so not an
-/// outcast) creates an event and becomes its organiser. Changing an
-/// existing event is for its organiser, checked by the store in the same
-/// transaction as the write, and for community owners
-/// (`spaces_node_mutation_allowed`). Only an owner writes an item whose id
-/// has the shape of a reply (`<uid>-rsvp-<localpart>`) outside the reply
-/// carve-out, so a member cannot store an event that reads as someone's
-/// reply.
+/// outcast) creates an event and becomes its organiser. A member's item holds
+/// only the event its id names ([`vevents_belong_to_item`]), so owning the
+/// item id is owning the event, its changed dates and its cancelled ones.
+/// Changing an existing event is for its organiser and for community owners
+/// (`spaces_node_mutation_allowed`); an owner's change keeps the organiser.
+/// Either way the store checks the organiser in the same transaction as the
+/// write. Only an owner writes an item whose id has the shape of a reply
+/// (`<uid>-rsvp-<localpart>`) outside the reply carve-out, so a member cannot
+/// store an event that reads as someone's reply.
+///
+/// [`vevents_belong_to_item`]: waddle_xmpp_core::xcal::vevents_belong_to_item
 async fn authorize_event_publish(
     state: &WebSocketState,
     session: Option<&Session>,
     community_jid: &BareJid,
     node: &str,
     item: &PubSubItem,
-) -> Result<EventWriter, PubSubError> {
-    let is_reply_id = item.id.as_deref().is_some_and(is_rsvp_item_id);
+) -> Result<Option<BareJid>, PubSubError> {
+    let Some(item_id) = item.id.as_deref() else {
+        return Err(PubSubError::BadRequest);
+    };
+    let is_reply_id = is_rsvp_item_id(item_id);
     let is_owner = spaces_node_mutation_allowed(
         state,
         session.map(ResolvedPrincipal::from_authenticated_session),
@@ -233,30 +235,30 @@ async fn authorize_event_publish(
         PubSubError::InternalServerError
     })?;
     if is_owner {
-        let Some(owner) = session.and_then(|session| session_bare_jid(session).ok()) else {
-            return Ok(EventWriter::Owner { organiser: None });
-        };
-        let existing = match item.id.as_ref() {
-            Some(item_id) => crate::server::routes::websocket::handlers::tenant_stores::pubsub(
-                state,
-                community_jid,
-            )
-            .get_items(community_jid, node, None, std::slice::from_ref(item_id))
-            .await
-            .map_err(|error| {
-                warn!(node, error = %error, "Failed to read the event an owner is changing");
+        let owner = session.ok_or(PubSubError::Forbidden).and_then(|session| {
+            session_bare_jid(session).map_err(|_| {
+                warn!(
+                    node,
+                    "Invalid session JID for a community owner event publish"
+                );
                 PubSubError::InternalServerError
-            })?
-            .into_iter()
-            .next(),
-            None => None,
-        };
-        let organiser = match existing {
+            })
+        })?;
+        let existing =
+            crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid)
+                .get_items(community_jid, node, None, &[item_id.to_owned()])
+                .await
+                .map_err(|error| {
+                    warn!(node, error = %error, "Failed to read the event an owner is changing");
+                    PubSubError::InternalServerError
+                })?
+                .into_iter()
+                .next();
+        return Ok(match existing {
             Some(existing) => existing.publisher,
             None if is_reply_id => None,
             None => Some(owner),
-        };
-        return Ok(EventWriter::Owner { organiser });
+        });
     }
     let member = community_member_publisher(state, session, community_jid, node)
         .await
@@ -273,44 +275,47 @@ async fn authorize_event_publish(
         Some(payload) if !waddle_xmpp_core::xcal::is_vcalendar_element(payload) => {
             Err(PubSubError::InvalidPayload)
         }
-        Some(_) => Ok(EventWriter::Organiser(member)),
+        Some(payload) if !waddle_xmpp_core::xcal::vevents_belong_to_item(payload, item_id) => {
+            Err(PubSubError::Forbidden)
+        }
+        Some(_) => Ok(Some(member)),
     }
 }
 
-/// Store a calendar event item for `writer` with its organiser written by
-/// the service, and notify subscribers.
+/// Store a calendar event item in the name of `organiser`, written into it
+/// by the service, and notify subscribers.
+///
+/// With an organiser the store writes only if the item is new or still
+/// theirs, in the same transaction as the write: an owner's change made
+/// while the event was cancelled and created again by someone else is
+/// refused, not written over the new event. An item without an organiser
+/// is written as it stands, by an owner.
 async fn publish_event(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
     community_jid: &BareJid,
     node: &str,
     mut item: PubSubItem,
-    writer: EventWriter,
+    organiser: Option<BareJid>,
 ) -> Vec<String> {
-    let organiser = match &writer {
-        EventWriter::Organiser(member) => Some(member),
-        EventWriter::Owner { organiser } => organiser.as_ref(),
-    };
-    if let Some(organiser) = organiser {
-        item.payload = item.payload.map(|payload| {
-            if waddle_xmpp_core::xcal::is_vcalendar_element(&payload) {
-                waddle_xmpp_core::xcal::stamp_event_organizer(&payload, organiser)
-            } else {
-                payload
-            }
-        });
-    }
     let store =
         crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid);
-    let publish_result = match &writer {
-        EventWriter::Organiser(member) => {
+    let publish_result = match &organiser {
+        Some(organiser) => {
+            item.payload = item.payload.map(|payload| {
+                if waddle_xmpp_core::xcal::is_vcalendar_element(&payload) {
+                    waddle_xmpp_core::xcal::stamp_event_organizer(&payload, organiser)
+                } else {
+                    payload
+                }
+            });
             store
-                .publish_item_if_missing_or_publisher(community_jid, node, &item, member, false)
+                .publish_item_if_missing_or_publisher(community_jid, node, &item, organiser, false)
                 .await
         }
-        EventWriter::Owner { organiser } => {
+        None => {
             store
-                .publish_item(community_jid, node, &item, organiser.as_ref(), false)
+                .publish_item(community_jid, node, &item, None, false)
                 .await
         }
     };

@@ -65,10 +65,58 @@ async fn publish(
     summary: &str,
     organizer: Option<&str>,
 ) -> String {
-    let iq_id = format!("pub-{}", uuid::Uuid::new_v4());
     let organizer = organizer
         .map(|uri| format!("<organizer>{uri}</organizer>"))
         .unwrap_or_default();
+    publish_vevents(
+        client,
+        item_id,
+        &format!(
+            r#"<vevent>
+                 <uid>{item_id}</uid>
+                 <dtstamp>2026-06-01T12:00:00Z</dtstamp>
+                 <dtstart><date-time>2026-06-05T19:00:00Z</date-time></dtstart>
+                 <summary>{summary}</summary>
+                 {organizer}
+               </vevent>"#
+        ),
+    )
+    .await
+}
+
+/// A weekly series stored at `item_id`, whose date of 2026-06-12 is
+/// moved when `moved` names its new summary.
+fn weekly_series(uid: &str, moved: Option<&str>) -> String {
+    let master = format!(
+        r#"<vevent>
+             <uid>{uid}</uid>
+             <dtstamp>2026-06-01T12:00:00Z</dtstamp>
+             <dtstart><date-time>2026-06-05T19:00:00Z</date-time></dtstart>
+             <rrule><recur><freq>WEEKLY</freq></recur></rrule>
+             <summary>Weekly club</summary>
+           </vevent>"#
+    );
+    let moved = moved
+        .map(|summary| one_date(uid, summary))
+        .unwrap_or_default();
+    format!("{master}{moved}")
+}
+
+/// A change to the 2026-06-12 date of the series `uid`.
+fn one_date(uid: &str, summary: &str) -> String {
+    format!(
+        r#"<vevent>
+             <uid>{uid}</uid>
+             <recurrence-id><date-time>2026-06-12T19:00:00Z</date-time></recurrence-id>
+             <dtstart><date-time>2026-06-12T20:00:00Z</date-time></dtstart>
+             <summary>{summary}</summary>
+           </vevent>"#
+    )
+}
+
+/// Publishes the `<vevent/>`s `vevents` as the item `item_id`.
+async fn publish_vevents(client: &mut WsXmppClient, item_id: &str, vevents: &str) -> String {
+    let iq_id = format!("pub-{}", uuid::Uuid::new_v4());
     client
         .send(&format!(
             r#"<iq type="set" id="{iq_id}" to="{COMMUNITY_JID}">
@@ -77,13 +125,7 @@ async fn publish(
                   <item id="{item_id}">
                     <vcalendar xmlns="{NS_XCAL}">
                       <version>2.0</version>
-                      <vevent>
-                        <uid>{item_id}</uid>
-                        <dtstamp>2026-06-01T12:00:00Z</dtstamp>
-                        <dtstart><date-time>2026-06-05T19:00:00Z</date-time></dtstart>
-                        <summary>{summary}</summary>
-                        {organizer}
-                      </vevent>
+                      {vevents}
                     </vcalendar>
                   </item>
                 </publish>
@@ -287,4 +329,89 @@ async fn a_member_cannot_create_an_item_named_like_a_reply() {
     assert!(forbidden(&forged), "{forged}");
     let own = publish(&mut people.bob, &format!("{id}-rsvp-bob"), "Yes", None).await;
     assert!(forbidden(&own), "{own}");
+}
+
+#[tokio::test]
+async fn a_member_cannot_publish_another_item_as_someone_elses_event() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let bobs = event_id();
+    assert!(accepted(
+        &publish(&mut people.bob, &bobs, "Bob's", None).await
+    ));
+
+    // A new item carrying Bob's uid would show in place of his event, and
+    // Carol, its organiser, would be offered Edit and Cancel on it.
+    let shadow = event_id();
+    let answer = publish_vevents(
+        &mut people.carol,
+        &shadow,
+        &format!("<vevent><uid>{bobs}</uid><summary>Carol's now</summary></vevent>"),
+    )
+    .await;
+    assert!(forbidden(&answer), "{answer}");
+    assert!(stored(&mut people.carol, &shadow).await.is_none());
+}
+
+#[tokio::test]
+async fn a_member_cannot_change_one_date_of_someone_elses_series() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let bobs = event_id();
+    assert!(accepted(
+        &publish_vevents(&mut people.bob, &bobs, &weekly_series(&bobs, None)).await
+    ));
+
+    // Only that date, as an item of her own.
+    let shadow = event_id();
+    let answer = publish_vevents(&mut people.carol, &shadow, &one_date(&bobs, "Cancelled")).await;
+    assert!(forbidden(&answer), "{answer}");
+    // Or next to an event of her own.
+    let carols = event_id();
+    let mixed = format!(
+        "{}{}",
+        weekly_series(&carols, None),
+        one_date(&bobs, "Cancelled")
+    );
+    let answer = publish_vevents(&mut people.carol, &carols, &mixed).await;
+    assert!(forbidden(&answer), "{answer}");
+    assert!(stored(&mut people.carol, &carols).await.is_none());
+
+    let event = stored(&mut people.carol, &bobs).await.expect("still there");
+    assert!(!event.contains("Cancelled"), "{event}");
+}
+
+#[tokio::test]
+async fn the_organiser_and_an_owner_change_one_date_of_a_series() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    assert!(accepted(
+        &publish_vevents(&mut people.bob, &id, &weekly_series(&id, None)).await
+    ));
+
+    let answer = publish_vevents(
+        &mut people.bob,
+        &id,
+        &weekly_series(&id, Some("An hour later")),
+    )
+    .await;
+    assert!(accepted(&answer), "the organiser moves one date: {answer}");
+
+    let answer = publish_vevents(
+        &mut people.admin,
+        &id,
+        &weekly_series(&id, Some("Two hours later")),
+    )
+    .await;
+    assert!(accepted(&answer), "an owner moves one date: {answer}");
+    let event = stored(&mut people.bob, &id).await.expect("stored event");
+    assert!(event.contains("Two hours later"), "{event}");
+    assert_eq!(
+        event
+            .matches("<organizer>xmpp:bob@localhost</organizer>")
+            .count(),
+        2,
+        "the organiser is kept on the series and its changed date: {event}"
+    );
 }
