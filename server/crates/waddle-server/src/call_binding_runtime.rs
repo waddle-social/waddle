@@ -18,7 +18,10 @@ use jid::DomainPart;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
-use waddle_sfu::{CallId, CallRoomOwner, Identity, RoomSid, SfuRouter, TenantSfu, WebsocketUrl};
+use waddle_sfu::{
+    CallId, CallRoomOwner, CallsDenial, CallsQuotaDefaults, Identity, RoomSid, SfuRouter,
+    TenantCallsPolicy, TenantSfu, WebsocketUrl,
+};
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0166;
 use waddle_xmpp_core::Stanza;
@@ -34,7 +37,7 @@ use crate::call_binding::{
     ProviderDescriptor, ProviderKind, ProviderState,
 };
 use crate::call_binding_authority::{
-    CallBindingAuthority, CallBindingAuthorityError, RecheckedProviderAction,
+    CallBindingAuthority, CallBindingAuthorityError, RecheckedProviderAction, TokenAdmissions,
 };
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxStore, CallTeardownPersistenceSupervisor,
@@ -82,6 +85,19 @@ pub enum CallBindingManagerError {
     UnknownParticipantTenant,
     #[error("call binding runtime has been shut down")]
     Stopped,
+}
+
+impl CallBindingManagerError {
+    /// The tenant's room limit, when it is why a new call was refused.
+    pub(crate) fn room_limit(&self) -> Option<u32> {
+        match self {
+            Self::Authority(CallBindingAuthorityError::Store(CallBindingError::RoomLimit {
+                limit,
+            }))
+            | Self::Store(CallBindingError::RoomLimit { limit }) => Some(*limit),
+            _ => None,
+        }
+    }
 }
 
 /// Deployment-controlled historical shared SFU credentials. The configuration
@@ -216,12 +232,33 @@ pub async fn install_call_binding_manager_for_test(
     shared: Option<(ProviderDescriptor, Arc<TenantSfu>)>,
     drain_max: Duration,
 ) -> anyhow::Result<Arc<CallBindingManager>> {
+    install_call_binding_manager_with_quota_defaults_for_test(
+        state,
+        router,
+        shared,
+        drain_max,
+        CallsQuotaDefaults::default(),
+    )
+    .await
+}
+
+/// [`install_call_binding_manager_for_test`] for a deployment that sets a
+/// default calls quota.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn install_call_binding_manager_with_quota_defaults_for_test(
+    state: &Arc<AppState>,
+    router: Arc<SfuRouter>,
+    shared: Option<(ProviderDescriptor, Arc<TenantSfu>)>,
+    drain_max: Duration,
+    quota_defaults: CallsQuotaDefaults,
+) -> anyhow::Result<Arc<CallBindingManager>> {
     let manager = Arc::new(CallBindingManager::new(
         state,
         router,
         shared,
         RetainedSharedSfus::empty(),
         drain_max,
+        quota_defaults,
     )?);
     state.install_call_binding_manager(Arc::clone(&manager))?;
     manager.refresh().await?;
@@ -370,6 +407,7 @@ pub struct CallBindingManager {
     current_shared: Option<(ProviderDescriptor, Arc<TenantSfu>)>,
     retained_shared: Arc<RetainedSharedSfus>,
     drain_max_ms: i64,
+    quota_defaults: CallsQuotaDefaults,
     entries: DashMap<TenantId, Arc<TenantBindingEntry>>,
 }
 
@@ -380,6 +418,7 @@ impl CallBindingManager {
         current_shared: Option<(ProviderDescriptor, Arc<TenantSfu>)>,
         retained_shared: RetainedSharedSfus,
         drain_max: Duration,
+        quota_defaults: CallsQuotaDefaults,
     ) -> anyhow::Result<Self> {
         let drain_max_ms = i64::try_from(drain_max.as_millis())?;
         router.require_durable_binding();
@@ -390,6 +429,7 @@ impl CallBindingManager {
             current_shared,
             retained_shared: Arc::new(retained_shared),
             drain_max_ms,
+            quota_defaults,
             entries: DashMap::new(),
         })
     }
@@ -404,13 +444,20 @@ impl CallBindingManager {
     pub fn current_owner_policy(
         &self,
         call_id: &CallId,
-    ) -> Result<(DomainPart, waddle_sfu::TenantCallsPolicy), CallBindingManagerError> {
+    ) -> Result<(DomainPart, TenantCallsPolicy), CallBindingManagerError> {
         let state = self.state()?;
         let table = state.tenant_resolver.snapshot()?;
         let tenant = self
             .active_owner(&state, &table, call_id)
             .ok_or(CallBindingManagerError::UnknownOwner)?;
-        Ok((tenant.xmpp_domain, tenant.calls))
+        let calls = self.calls_policy(&tenant);
+        Ok((tenant.xmpp_domain, calls))
+    }
+
+    /// The calls policy enforced for `tenant`: its manifest's, with the
+    /// deployment's default for each limit the manifest leaves out.
+    fn calls_policy(&self, tenant: &ResolvedTenant) -> TenantCallsPolicy {
+        tenant.calls.or_defaults(self.quota_defaults)
     }
 
     fn state(&self) -> Result<Arc<AppState>, CallBindingManagerError> {
@@ -918,12 +965,13 @@ impl CallBindingManager {
                 return Err(CallBindingManagerError::ConfigurationChanged);
             }
         }
+        let room_limit = self.calls_policy(&tenant).max_concurrent_rooms;
         let admit = || async {
             let now = crate::time::now_ms();
             if allow_new {
                 entry
                     .authority
-                    .bind_authorized_with_actor(call_id, now, identities, starter)
+                    .bind_authorized_with_actor(call_id, now, identities, starter, room_limit)
                     .await
                     .map(Some)
             } else {
@@ -999,10 +1047,14 @@ impl CallBindingManager {
         binding_id: BindingId,
         identities: &[Identity],
         subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> Option<T> + Send + 'static,
+        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>, Result<(), CallsDenial>) -> Option<T>
+            + Send
+            + 'static,
     ) -> Result<Option<T>, CallBindingManagerError> {
         let state = self.state()?;
         let (tenant_id, entry) = self.entry_for_existing(&state, call_id)?;
+        let (_, policy) = self.current_owner_policy(call_id)?;
+        let participant_limit = policy.max_participants_per_room;
         if subjects.iter().any(|admission| {
             !Self::audit_subject_is_current(&state.tenant_resolver, &tenant_id, &admission.subject)
         }) {
@@ -1010,17 +1062,20 @@ impl CallBindingManager {
         }
         Ok(entry
             .authority
-            .publish_for_participants_with_subjects(
+            .publish_within_participant_limit(
                 call_id,
                 binding_id,
                 crate::time::now_ms(),
                 identities,
-                subjects,
+                TokenAdmissions {
+                    subjects,
+                    participant_limit,
+                },
                 {
                     let (router, call_id) = (Arc::clone(&self.router), call_id.clone());
-                    move || {
+                    move |admitted| {
                         router
-                            .with_binding_service(&call_id, binding_id, apply)
+                            .with_binding_service(&call_id, binding_id, |sfu| apply(sfu, admitted))
                             .flatten()
                     }
                 },

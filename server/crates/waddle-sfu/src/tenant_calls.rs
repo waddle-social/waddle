@@ -2,10 +2,13 @@
 //! media it may hold at once, how long its join tokens live, and which rooms
 //! its tokens may name.
 //!
-//! The policy is enforced where join tokens are minted, from the SFU's live
-//! registry: there is no counter of its own to drift. A tenant's rooms are the
-//! calls whose room name belongs to its XMPP domain, so one tenant at its
-//! limit never affects another.
+//! [`TenantCallsPolicy::authorize`] checks the policy against one process's
+//! SFU registry before a join token is minted. That is an early refusal, not
+//! the quota: the limits are enforced across the deployment by the owning
+//! tenant's call binding store, and the participant limit is also the cap of
+//! the room on the SFU ([`MintGrant::max_participants`]). A tenant's rooms
+//! are the calls whose room name belongs to its XMPP domain, so one tenant at
+//! its limit never affects another.
 
 use chrono::Duration;
 use jid::{BareJid, DomainPart};
@@ -39,11 +42,23 @@ impl TenantCallsPolicy {
         token_ttl: None,
     };
 
+    /// This policy with each limit it leaves out taken from `defaults`.
+    #[must_use]
+    pub fn or_defaults(self, defaults: CallsQuotaDefaults) -> Self {
+        Self {
+            max_concurrent_rooms: self.max_concurrent_rooms.or(defaults.max_concurrent_rooms),
+            max_participants_per_room: self
+                .max_participants_per_room
+                .or(defaults.max_participants_per_room),
+            ..self
+        }
+    }
+
     /// Whether `identity` may be minted a token for `call_id` on the tenant
     /// whose XMPP domain is `tenant_domain`. Checks run in the order of the
-    /// variants of [`CallsDenial`]. The count is read from `sfu` at the moment
-    /// of the call, so concurrent requests can overshoot a limit by the number
-    /// of requests in flight.
+    /// variants of [`CallsDenial`]. The counts are read from `sfu`, which
+    /// knows one process's calls: passing here does not take a room or a
+    /// seat. The call binding store does that, across replicas.
     pub fn authorize(
         &self,
         sfu: &dyn SfuService,
@@ -79,6 +94,7 @@ impl TenantCallsPolicy {
             call_id: call_id.clone(),
             identity: identity.clone(),
             ttl_cap: self.token_ttl,
+            max_participants: self.max_participants_per_room,
         })
     }
 }
@@ -93,6 +109,7 @@ pub struct MintGrant {
     call_id: CallId,
     identity: Identity,
     ttl_cap: Option<Duration>,
+    max_participants: Option<u32>,
 }
 
 impl MintGrant {
@@ -109,6 +126,12 @@ impl MintGrant {
         self.ttl_cap
     }
 
+    /// The tenant's participant limit when the grant was made: the cap the
+    /// SFU puts on the room.
+    pub fn max_participants(&self) -> Option<u32> {
+        self.max_participants
+    }
+
     /// A grant no policy checked, for tests that exercise the SFU directly.
     #[cfg(any(test, feature = "test-support"))]
     pub fn unchecked(call_id: &CallId, identity: &Identity) -> Self {
@@ -116,6 +139,7 @@ impl MintGrant {
             call_id: call_id.clone(),
             identity: identity.clone(),
             ttl_cap: None,
+            max_participants: None,
         }
     }
 
@@ -127,6 +151,14 @@ impl MintGrant {
             ..Self::unchecked(call_id, identity)
         }
     }
+}
+
+/// The calls quota of a tenant whose manifest sets none: one value for the
+/// whole deployment. `None` leaves that limit off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallsQuotaDefaults {
+    pub max_concurrent_rooms: Option<u32>,
+    pub max_participants_per_room: Option<u32>,
 }
 
 impl Default for TenantCallsPolicy {
@@ -233,6 +265,36 @@ mod tests {
 
     fn call(name: &str) -> CallId {
         CallId::try_new(name).expect("call id")
+    }
+
+    #[test]
+    fn a_deployment_default_fills_only_the_limits_a_tenant_leaves_out() {
+        let defaults = CallsQuotaDefaults {
+            max_concurrent_rooms: Some(10),
+            max_participants_per_room: Some(25),
+        };
+        assert_eq!(
+            TenantCallsPolicy::UNRESTRICTED.or_defaults(defaults),
+            TenantCallsPolicy {
+                max_concurrent_rooms: Some(10),
+                max_participants_per_room: Some(25),
+                ..TenantCallsPolicy::UNRESTRICTED
+            }
+        );
+        let own = TenantCallsPolicy {
+            enabled: false,
+            max_concurrent_rooms: Some(3),
+            max_participants_per_room: None,
+            token_ttl: Some(Duration::seconds(60)),
+        };
+        assert_eq!(
+            own.or_defaults(defaults),
+            TenantCallsPolicy {
+                max_participants_per_room: Some(25),
+                ..own
+            }
+        );
+        assert_eq!(own.or_defaults(CallsQuotaDefaults::default()), own);
     }
 
     #[test]

@@ -17,14 +17,16 @@ use waddle_server::audit_trail::{
 use waddle_server::call_binding::{
     BindingEndReason, CallBinding, CallBindingError, ProviderDescriptor,
 };
-use waddle_server::call_binding_authority::{CallBindingAuthority, CallBindingAuthorityError};
+use waddle_server::call_binding_authority::{
+    CallBindingAuthority, CallBindingAuthorityError, TokenAdmissions,
+};
 use waddle_server::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownLastError, CallTeardownOutboxStore, CallTeardownStatus,
 };
 use waddle_server::db::Database;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, CallTeardownIntentLite, DedicatedSfus,
-    Identity, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
+    ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, CallTeardownIntentLite, CallsDenial,
+    DedicatedSfus, Identity, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
     MediaCapabilities, ObservedCallSids, ParticipantRemovalCause, ParticipantSid, RoomOccupancy,
     RoomSid, SfuConfig, SfuError, SfuRouter, SfuService, TeardownExecution, TeardownTargetLite,
     TenantSfu, TurnHost, TurnSharedSecret, UnboundOccupantPolicy, WebsocketUrl,
@@ -314,6 +316,7 @@ impl FixtureBind for CallBindingAuthority {
             now_ms,
             identities,
             &AuditActor::Service(AuditService::SignalingCleanup),
+            None,
         )
         .await
     }
@@ -385,12 +388,12 @@ async fn a_bound_call_records_its_starter_and_exact_end_once_in_the_owners_trail
     let starter = visitor_starter();
     let identity = Identity::from_jid("bob@visitor.test/device".parse().expect("jid"));
     let binding = authority
-        .bind_authorized_with_actor(&room, 11, std::slice::from_ref(&identity), &starter)
+        .bind_authorized_with_actor(&room, 11, std::slice::from_ref(&identity), &starter, None)
         .await
         .expect("start");
     assert_eq!(
         authority
-            .bind_authorized_with_actor(&room, 12, &[identity], &starter)
+            .bind_authorized_with_actor(&room, 12, &[identity], &starter, None)
             .await
             .expect("same incumbent")
             .id,
@@ -458,7 +461,7 @@ async fn audit_append_failure_rolls_back_binding_admission_and_terminal_cas() {
         )
         .await.expect("failure trigger");
     assert!(authority
-        .bind_authorized_with_actor(&room, 11, std::slice::from_ref(&identity), &starter)
+        .bind_authorized_with_actor(&room, 11, std::slice::from_ref(&identity), &starter, None)
         .await
         .is_err());
     assert!(authority
@@ -474,7 +477,7 @@ async fn audit_append_failure_rolls_back_binding_admission_and_terminal_cas() {
         .await
         .expect("restore audit");
     let binding = authority
-        .bind_authorized_with_actor(&room, 12, &[identity], &starter)
+        .bind_authorized_with_actor(&room, 12, &[identity], &starter, None)
         .await
         .expect("successful retry");
 
@@ -562,6 +565,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
             11,
             std::slice::from_ref(&admission.identity),
             &starter,
+            None,
         )
         .await
         .expect("start");
@@ -691,6 +695,7 @@ async fn accepted_leave_only_proves_the_room_and_cross_replica_join_fences_termi
             11,
             std::slice::from_ref(&admission.identity),
             &AuditActor::Participant(admission.subject.clone()),
+            None,
         )
         .await
         .expect("start");
@@ -816,6 +821,7 @@ async fn missing_audit_sid_does_not_gate_bound_removal_or_add_provider_reads() {
             11,
             std::slice::from_ref(&admission.identity),
             &AuditActor::Participant(admission.subject.clone()),
+            None,
         )
         .await
         .expect("start");
@@ -922,6 +928,7 @@ async fn optional_audit_finish_failure_does_not_quarantine_confirmed_provider_op
             11,
             std::slice::from_ref(&admission.identity),
             &AuditActor::Participant(admission.subject.clone()),
+            None,
         )
         .await
         .expect("start");
@@ -1047,6 +1054,7 @@ async fn confirmed_displacement_records_removed_and_a_replayed_departure_cannot_
             11,
             std::slice::from_ref(&admission.identity),
             &starter,
+            None,
         )
         .await
         .expect("bind");
@@ -1169,6 +1177,7 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
             11,
             std::slice::from_ref(&admission.identity),
             &AuditActor::Participant(admission.subject.clone()),
+            None,
         )
         .await
         .expect("bind");
@@ -2924,4 +2933,391 @@ async fn detached_maintenance_checks_attachment_before_querying_closed_database(
         authority.reconcile_media_bindings(50).await,
         Err(CallBindingAuthorityError::Detached)
     ));
+}
+
+/// ADR-0023 decision 8: replicas share only the tenant's database, so the
+/// room limit is counted where the binding is written.
+#[tokio::test]
+async fn simultaneous_starts_on_two_replicas_cannot_exceed_the_room_limit() {
+    let db = Database::in_memory("binding-room-limit").await.expect("db");
+    let mut replicas = Vec::new();
+    for _ in 0..2 {
+        let (descriptor, handle) = provider("wss://provider.example.test/");
+        let router = Arc::new(SfuRouter::new((*handle).clone(), Arc::new(NoDedicated)));
+        let replica = authority(db.clone(), router);
+        replica
+            .select_current(Some((&descriptor, handle)), 10, 50)
+            .await
+            .expect("select");
+        replicas.push(replica);
+    }
+    let starter = AuditActor::Service(AuditService::SignalingCleanup);
+    let start = |replica: usize, room: &str, now_ms: i64| {
+        let (replica, room, starter) = (&replicas[replica], call(room), &starter);
+        async move {
+            replica
+                .bind_authorized_with_actor(&room, now_ms, &[], starter, Some(2))
+                .await
+        }
+    };
+
+    let starts = futures::future::join_all(
+        (0..6).map(|n| start(n % 2, &format!("room-{n}@muc.example.test"), 11)),
+    )
+    .await;
+    let (started, refused): (Vec<_>, Vec<_>) = starts.into_iter().partition(Result::is_ok);
+    assert_eq!(started.len(), 2);
+    assert_eq!(refused.len(), 4);
+    for refusal in refused {
+        assert!(matches!(
+            refusal,
+            Err(CallBindingAuthorityError::Store(
+                CallBindingError::RoomLimit { limit: 2 }
+            ))
+        ));
+    }
+
+    // A call already in progress is not a new room, on either replica.
+    let incumbent = started[0].as_ref().expect("started").clone();
+    for replica in 0..2 {
+        let again = start(replica, incumbent.call_id.as_str(), 12)
+            .await
+            .expect("incumbent");
+        assert_eq!(again.id, incumbent.id);
+    }
+
+    // An ended call frees its slot for the other replica.
+    assert!(replicas[0]
+        .end_confirmed(&incumbent, 20, BindingEndReason::Completed)
+        .await
+        .expect("end"));
+    start(1, "successor@muc.example.test", 21)
+        .await
+        .expect("freed slot");
+    assert!(start(0, "one-too-many@muc.example.test", 22).await.is_err());
+}
+
+fn member(account: &str, room: Option<&str>) -> AuthorizedParticipant {
+    AuthorizedParticipant {
+        identity: Identity::from_jid(format!("{account}/device").parse().expect("jid")),
+        generation: None,
+        subject: CallParticipant::Member(AccountSubject {
+            account: account.parse().expect("account"),
+            tenant: TenantId::parse("example.test").expect("tenant"),
+            room_occupant: room.map(|room| RoomOccupant {
+                room: room.parse().expect("room"),
+                occupant_id: OccupantId::new(format!("{account}-occupant")),
+            }),
+        }),
+    }
+}
+
+/// Ask `replica` for a seat and report what the publication was told.
+async fn take_seat(
+    replica: &CallBindingAuthority,
+    binding: &CallBinding,
+    now_ms: i64,
+    admissions: &[AuthorizedParticipant],
+    participant_limit: Option<u32>,
+) -> Result<(), CallsDenial> {
+    let identities: Vec<Identity> = admissions
+        .iter()
+        .map(|admission| admission.identity.clone())
+        .collect();
+    replica
+        .publish_within_participant_limit(
+            &binding.call_id,
+            binding.id,
+            now_ms,
+            &identities,
+            TokenAdmissions {
+                subjects: admissions,
+                participant_limit,
+            },
+            Some,
+        )
+        .await
+        .expect("publish")
+        .expect("current binding")
+}
+
+/// ADR-0023 decision 8: the participant limit is counted from the owning
+/// tenant's database, which is what the replicas share.
+#[tokio::test]
+async fn a_rooms_seats_are_counted_across_replicas_and_freed_by_leaving_or_never_joining() {
+    let db = Database::in_memory("binding-seats").await.expect("db");
+    let room_name = "room@muc.example.test";
+    let room = call(room_name);
+    let (descriptor, service) = provider("wss://provider.example.test/");
+    let replica_for = || {
+        authority(
+            db.clone(),
+            Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        )
+    };
+    let (owner, replica) = (replica_for(), replica_for());
+    owner
+        .select_current(Some((&descriptor, Arc::clone(&service))), 10, 50)
+        .await
+        .expect("select");
+    let binding = owner.bind_authorized(&room, 11).await.expect("start");
+    replica
+        .recover(|_| Some(Arc::clone(&service)))
+        .await
+        .expect("replica recover");
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"]
+        .map(|name| member(&format!("{name}@example.test"), Some(room_name)));
+    let full = Err(CallsDenial::ParticipantLimit { limit: 2 });
+    let seat = |replica, now_ms, who: &AuthorizedParticipant| {
+        let who = who.clone();
+        let binding = &binding;
+        async move { take_seat(replica, binding, now_ms, &[who], Some(2)).await }
+    };
+
+    assert_eq!(seat(&owner, 12, &alice).await, Ok(()));
+    assert_eq!(seat(&replica, 13, &bob).await, Ok(()));
+    assert_eq!(seat(&owner, 14, &carol).await, full);
+    assert_eq!(seat(&replica, 14, &carol).await, full);
+    // A participant who already holds a seat may be minted again.
+    assert_eq!(seat(&replica, 15, &alice).await, Ok(()));
+
+    // Bob joins and leaves: his seat is free on the other replica.
+    let bob_media = ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(RoomSid::try_new("room-sid").expect("room SID")),
+        participant_sid: Some(ParticipantSid::try_new("bob-sid").expect("participant SID")),
+        media_generation: None,
+        observed_event_at: None,
+    };
+    assert_eq!(
+        replica
+            .observe_participant_joined(&room, binding.id, &bob.identity, &bob_media, 16)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(seat(&owner, 17, &carol).await, full);
+    assert_eq!(
+        replica
+            .observe_participant_left(
+                &room,
+                binding.id,
+                &bob.identity,
+                &bob_media,
+                18,
+                ParticipantLeaveReason::Left,
+            )
+            .await
+            .expect("leave"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(seat(&owner, 19, &carol).await, Ok(()));
+    assert_eq!(seat(&replica, 20, &dave).await, full);
+
+    // Alice never joined: two minutes after her last token her seat lapses.
+    // Carol's later admission still holds hers.
+    assert_eq!(seat(&replica, 120_014, &dave).await, full);
+    assert_eq!(seat(&replica, 120_016, &dave).await, Ok(()));
+    assert_eq!(seat(&owner, 120_017, &alice).await, full);
+
+    // No limit, no count.
+    assert_eq!(
+        take_seat(&owner, &binding, 120_018, &[alice], None).await,
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn a_one_to_one_call_is_not_seat_counted_when_the_invite_moves_to_another_device() {
+    let db = Database::in_memory("binding-direct-seats")
+        .await
+        .expect("db");
+    let room = call("alice@example.test::direct-session");
+    let (descriptor, service) = provider("wss://provider.example.test/");
+    let authority = authority(
+        db,
+        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+    );
+    authority
+        .select_current(Some((&descriptor, service)), 10, 50)
+        .await
+        .expect("select");
+    let binding = authority.bind_authorized(&room, 11).await.expect("start");
+    let alice = member("alice@example.test", None);
+    let bob = member("bob@example.test", None);
+    let mut bob_tablet = bob.clone();
+    bob_tablet.identity = Identity::from_jid("bob@example.test/tablet".parse().expect("jid"));
+
+    assert_eq!(
+        take_seat(&authority, &binding, 12, &[alice.clone(), bob], Some(2)).await,
+        Ok(())
+    );
+    assert_eq!(
+        take_seat(&authority, &binding, 13, &[alice, bob_tablet], Some(2)).await,
+        Ok(())
+    );
+}
+
+/// A room at limit 2 with bob's admission holding one seat, for the seat a
+/// test gives alice. Returns what the test needs to ask for the last seat.
+async fn room_with_one_seat_left(
+    name: &str,
+) -> (CallBindingAuthority, CallBinding, AuthorizedParticipant) {
+    let db = Database::in_memory(name).await.expect("db");
+    let room_name = "room@muc.example.test";
+    let (descriptor, service) = provider("wss://provider.example.test/");
+    let authority = authority(
+        db,
+        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+    );
+    authority
+        .select_current(Some((&descriptor, service)), 10, 50)
+        .await
+        .expect("select");
+    let binding = authority
+        .bind_authorized(&call(room_name), 11)
+        .await
+        .expect("start");
+    let bob = member("bob@example.test", Some(room_name));
+    assert_eq!(
+        take_seat(&authority, &binding, 12, &[bob], Some(2)).await,
+        Ok(())
+    );
+    (
+        authority,
+        binding,
+        member("carol@example.test", Some(room_name)),
+    )
+}
+
+fn media(binding: &CallBinding, participant_sid: &str) -> ObservedCallSids {
+    ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(RoomSid::try_new("room-sid").expect("room SID")),
+        participant_sid: Some(ParticipantSid::try_new(participant_sid).expect("participant SID")),
+        media_generation: None,
+        observed_event_at: None,
+    }
+}
+
+/// A departure of the session a participant had before rejoining says
+/// nothing about the token they hold now.
+#[tokio::test]
+async fn a_late_departure_of_an_earlier_session_does_not_free_the_rejoining_participants_seat() {
+    let (authority, binding, carol) = room_with_one_seat_left("binding-seat-generation").await;
+    let room = binding.call_id.clone();
+    let mut alice = member("alice@example.test", Some("room@muc.example.test"));
+    alice.generation = Some(waddle_xmpp_core::OccupancySessionGeneration::mint());
+    let mut first_session = media(&binding, "alice-first-sid");
+    first_session.media_generation = alice.generation;
+    assert_eq!(
+        take_seat(&authority, &binding, 13, &[alice.clone()], Some(2)).await,
+        Ok(())
+    );
+    assert_eq!(
+        authority
+            .observe_participant_joined(&room, binding.id, &alice.identity, &first_session, 14)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+
+    // Alice rejoins the room and is given a token for her new session; the
+    // old session's departure arrives afterwards.
+    alice.generation = Some(waddle_xmpp_core::OccupancySessionGeneration::mint());
+    assert_eq!(
+        take_seat(&authority, &binding, 15, &[alice.clone()], Some(2)).await,
+        Ok(())
+    );
+    assert_eq!(
+        authority
+            .observe_participant_left(
+                &room,
+                binding.id,
+                &alice.identity,
+                &first_session,
+                16,
+                ParticipantLeaveReason::Left,
+            )
+            .await
+            .expect("earlier session leaves"),
+        ParticipantObservation::HistoricalDeparture
+    );
+
+    assert_eq!(
+        take_seat(&authority, &binding, 17, &[carol], Some(2)).await,
+        Err(CallsDenial::ParticipantLimit { limit: 2 })
+    );
+}
+
+/// A join receipt the server could not order is not an accepted join: it
+/// holds a seat for the pending window, not for the rest of the call.
+#[tokio::test]
+async fn an_unresolved_join_receipt_holds_a_seat_only_for_the_pending_window() {
+    let (authority, binding, carol) = room_with_one_seat_left("binding-seat-receipt").await;
+    let room = binding.call_id.clone();
+    let alice = member("alice@example.test", Some("room@muc.example.test"));
+    assert_eq!(
+        take_seat(
+            &authority,
+            &binding,
+            13,
+            std::slice::from_ref(&alice),
+            Some(2)
+        )
+        .await,
+        Ok(())
+    );
+    let (first, second) = (
+        media(&binding, "alice-first-sid"),
+        media(&binding, "alice-second-sid"),
+    );
+    assert_eq!(
+        authority
+            .observe_participant_joined(&room, binding.id, &alice.identity, &first, 14)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+    assert_eq!(
+        authority
+            .observe_participant_joined(&room, binding.id, &alice.identity, &second, 15)
+            .await
+            .expect("unordered second join"),
+        ParticipantObservation::Ambiguous
+    );
+    authority
+        .observe_participant_left(
+            &room,
+            binding.id,
+            &alice.identity,
+            &first,
+            16,
+            ParticipantLeaveReason::Left,
+        )
+        .await
+        .expect("first session leaves");
+
+    let full = Err(CallsDenial::ParticipantLimit { limit: 2 });
+    // Bob renews his token so that his seat outlasts the receipt.
+    let bob = member("bob@example.test", Some("room@muc.example.test"));
+    assert_eq!(
+        take_seat(&authority, &binding, 60_000, &[bob], Some(2)).await,
+        Ok(())
+    );
+    assert_eq!(
+        take_seat(
+            &authority,
+            &binding,
+            120_014,
+            std::slice::from_ref(&carol),
+            Some(2)
+        )
+        .await,
+        full
+    );
+    assert_eq!(
+        take_seat(&authority, &binding, 120_016, &[carol], Some(2)).await,
+        Ok(())
+    );
 }

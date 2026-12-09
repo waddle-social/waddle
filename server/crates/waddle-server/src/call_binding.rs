@@ -216,6 +216,8 @@ pub enum CallBindingError {
     TerminationInProgress,
     #[error("the previous call's terminal room cleanup is still pending")]
     TerminalCleanupPending,
+    #[error("the tenant already has {limit} calls in progress")]
+    RoomLimit { limit: u32 },
 }
 
 /// Tenant-local durable store. Select this handle through the call's owning
@@ -349,14 +351,20 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<CallBinding, CallBindingError> {
-        Self::bind_for_participants(tx, call_id, now_ms, &[])
+        Self::bind_for_participants(tx, call_id, now_ms, &[], None)
     }
 
+    /// `room_limit` is the most calls the owning tenant may have in progress
+    /// (its calls quota). It is counted here, in the transaction that writes
+    /// the binding, because the tenant's database is the only state every
+    /// replica shares: simultaneous starts cannot exceed it. An incumbent is
+    /// not a new call and is never refused by it.
     pub(crate) fn bind_for_participants(
         tx: &mut WriteTransaction<'_, '_>,
         call_id: &CallId,
         now_ms: i64,
         identities: &[Identity],
+        room_limit: Option<u32>,
     ) -> Result<CallBinding, CallBindingError> {
         if let Some(existing) =
             Self::admit_existing_for_participants(tx, call_id, now_ms, identities)?
@@ -379,6 +387,19 @@ impl CallBindingStore {
             (),
         )?)?
         .ok_or(CallBindingError::NoAcceptingProvider)?;
+        if let Some(limit) = room_limit {
+            let mut active = tx.query(
+                "SELECT COUNT(*) FROM call_sfu_bindings WHERE ended_at_ms IS NULL",
+                (),
+            )?;
+            let in_progress = match active.next_row() {
+                Some(row) => row.get::<i64>(0)?,
+                None => return Err(CallBindingError::InvalidRecord),
+            };
+            if in_progress >= i64::from(limit) {
+                return Err(CallBindingError::RoomLimit { limit });
+            }
+        }
         let id = BindingId::from_uuid(Uuid::new_v4());
         tx.execute(
             "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES (?, ?, ?, ?, ?)",

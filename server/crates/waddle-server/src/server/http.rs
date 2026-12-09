@@ -1391,6 +1391,7 @@ async fn create_websocket_state(
                 current_shared,
                 retained,
                 crate::call_binding_runtime::drain_max_from_env()?,
+                crate::server::tenant_calls::calls_quota_defaults_from_env()?,
             )?);
             // Manager construction enables strict mode before any route or
             // handler is exposed. Initial durable writes/recovery follow

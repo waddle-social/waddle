@@ -2196,6 +2196,7 @@ impl LiveKitSfu {
             ttl: config.effective_token_ttl(grant.ttl_cap()),
             occupant_session,
             binding_id,
+            max_participants: grant.max_participants(),
         })
     }
 

@@ -184,6 +184,19 @@ struct Claims {
     video: VideoGrant,
     #[serde(skip_serializing_if = "Option::is_none")]
     attributes: Option<ParticipantAttributes>,
+    #[serde(rename = "roomConfig", skip_serializing_if = "Option::is_none")]
+    room_config: Option<RoomConfiguration>,
+}
+
+/// LiveKit `roomConfig` claim: the room configuration LiveKit applies when a
+/// join with this token creates the room. Waddle never creates a room by
+/// RPC, so this is the only place a room gets its cap.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+struct RoomConfiguration {
+    /// LiveKit refuses a join once the room has this many participants.
+    /// Egress and agent participants do not count.
+    #[serde(rename = "maxParticipants")]
+    max_participants: u32,
 }
 
 /// Inputs to [`mint_join_token`] kept as one struct to keep the
@@ -198,6 +211,8 @@ pub(crate) struct MintInputs<'a> {
     pub ttl: Duration,
     pub occupant_session: Option<OccupancySessionGeneration>,
     pub binding_id: Option<CallBindingId>,
+    /// The owning tenant's participant limit, set as the room's cap.
+    pub max_participants: Option<u32>,
 }
 
 pub(crate) fn mint_join_token(inputs: MintInputs<'_>) -> Result<JoinToken, SfuError> {
@@ -223,6 +238,9 @@ pub(crate) fn mint_join_token(inputs: MintInputs<'_>) -> Result<JoinToken, SfuEr
                 binding_id: inputs.binding_id,
             },
         ),
+        room_config: inputs
+            .max_participants
+            .map(|max_participants| RoomConfiguration { max_participants }),
     };
 
     let key = EncodingKey::from_secret(inputs.api_secret.as_bytes());
@@ -267,6 +285,7 @@ mod tests {
             ttl: Duration::seconds(3600),
             occupant_session: None,
             binding_id: None,
+            max_participants: None,
         }
     }
 
@@ -281,6 +300,39 @@ mod tests {
         video: VideoGrant,
         #[serde(default)]
         attributes: Option<ParticipantAttributes>,
+    }
+
+    fn wire_claims(token: &JoinToken, secret: &ApiSecret) -> serde_json::Value {
+        decode::<serde_json::Value>(
+            token.jwt.as_str(),
+            &DecodingKey::from_secret(secret.as_bytes()),
+            &Validation::new(jsonwebtoken::Algorithm::HS256),
+        )
+        .expect("decode")
+        .claims
+    }
+
+    #[test]
+    fn a_participant_limit_is_the_rooms_cap_and_no_limit_sets_none() {
+        let api_key = ApiKey::new("APIxxxxxxxx");
+        let secret = ApiSecret::from_text("super-secret-secret-32-bytes-min")
+            .expect("test secret meets min length");
+        let ws_url = WebsocketUrl::try_new("wss://livekit.waddle.social".parse().expect("URL"))
+            .expect("websocket URL");
+        let call_id = CallId::try_new("general@muc.waddle.social").expect("call");
+        let identity = fixture_identity();
+
+        let mut capped = fixture_inputs(&api_key, &secret, &ws_url, &call_id, &identity);
+        capped.max_participants = Some(25);
+        let capped = wire_claims(&mint_join_token(capped).expect("mint"), &secret);
+        assert_eq!(
+            capped["roomConfig"],
+            serde_json::json!({"maxParticipants": 25})
+        );
+
+        let uncapped = fixture_inputs(&api_key, &secret, &ws_url, &call_id, &identity);
+        let uncapped = wire_claims(&mint_join_token(uncapped).expect("mint"), &secret);
+        assert!(uncapped.get("roomConfig").is_none());
     }
 
     #[test]
@@ -539,6 +591,7 @@ mod tests {
             ttl: Duration::seconds(60),
             occupant_session: None,
             binding_id: None,
+            max_participants: None,
         })
         .expect("mint should succeed");
 
