@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { displayNameFor } from "@/lib/display-names";
-import { computed } from "vue";
+import { computed, watch } from "vue";
 import CreateChannelDialog from "@/components/modals/CreateChannelDialog.vue";
 import WaddleSettingsDialog from "@/components/modals/WaddleSettingsDialog.vue";
 import EditChannelDialog from "@/components/modals/EditChannelDialog.vue";
@@ -39,6 +39,19 @@ const {
   confirmRemoveMember,
 } = props.controller;
 
+/** The Space the remote dialog was opened to link a room into, if any. */
+const linkTarget = computed(() => {
+  const id = ui.linkTargetSpaceId.value;
+  return id ? (waddles.sortedSpaces.value.find((space) => space.id === id) ?? null) : null;
+});
+async function linkRoom(roomJid: string, name: string): Promise<string | null> {
+  const target = linkTarget.value;
+  return target ? waddles.setSpaceLink(target.id, roomJid, name) : "That Space is gone.";
+}
+watch(ui.showRemoteCommunities, (open) => {
+  if (!open) ui.linkTargetSpaceId.value = null;
+});
+
 /** "Add people" from a 1:1 DM: that person is already in the new group. */
 const groupDmSeed = computed(() => {
   const jid = ui.groupDmSeedPeerJid.value;
@@ -57,6 +70,8 @@ const groupDmSeed = computed(() => {
       :remote="remoteCommunities"
       :suggestions="waddles.remoteRoomSuggestions.value"
       :home-spaces="waddles.sortedSpaces.value"
+      :link-target="linkTarget"
+      :link-room="linkRoom"
     />
     <NewDmDialog
       v-model:open="ui.showNewDm.value"

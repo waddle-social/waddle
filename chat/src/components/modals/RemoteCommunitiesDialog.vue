@@ -31,6 +31,10 @@ const props = defineProps<{
   suggestions?: readonly RemoteRoomSuggestion[];
   /** The home Spaces, to name the Space a suggestion comes from. */
   homeSpaces?: readonly { id: string; name: string }[];
+  /** The home Space the dialog was opened to link a room into. */
+  linkTarget?: { id: string; name: string } | null;
+  /** Link a room into `linkTarget`; resolves to why it failed, or null. */
+  linkRoom?: (roomJid: string, name: string) => Promise<string | null>;
 }>();
 
 const address = ref("");
@@ -154,6 +158,29 @@ function joinFoundRoom() {
   if (room) void props.remote.joinAndOpenRoom(room.roomJid, room.name);
 }
 
+/** The link of the room just looked up into `linkTarget`, while and after it is made. */
+const linking = ref<{ roomJid: string; spaceId: string; state: "working" | "failed"; message?: string } | null>(null);
+const foundRoomLinked = computed(() => {
+  const room = foundRoom.value;
+  const target = props.linkTarget;
+  return !!room && !!target && (props.suggestions ?? []).some((s) => s.spaceId === target.id && s.roomJid === room.roomJid);
+});
+const foundRoomLinking = computed(() => {
+  const current = linking.value;
+  return current && current.roomJid === foundRoom.value?.roomJid && current.spaceId === props.linkTarget?.id ? current : null;
+});
+
+async function linkFoundRoom() {
+  const room = foundRoom.value;
+  const target = props.linkTarget;
+  if (!room || !target || !props.linkRoom) return;
+  const attempt = { roomJid: room.roomJid, spaceId: target.id };
+  linking.value = { ...attempt, state: "working" };
+  const failure = await props.linkRoom(room.roomJid, room.name ?? room.roomJid.split("@")[0]!);
+  if (linking.value?.roomJid !== attempt.roomJid || linking.value.spaceId !== attempt.spaceId) return;
+  linking.value = failure ? { ...attempt, state: "failed", message: failure } : null;
+}
+
 function followFoundSpace() {
   const space = foundSpace.value?.description;
   if (space) void props.remote.followSpace(space.serviceJid, space.node, space.title);
@@ -208,6 +235,10 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
       <p :class="r.intro">
         Join a room or follow a Space hosted on another server. That server decides who may join;
         following a Space gives no access to its rooms, and each room is joined on its own.
+      </p>
+      <p v-if="props.linkTarget" :class="r.caption">
+        Look up a room to add it to {{ props.linkTarget.name }}. Members see it there and join it themselves;
+        its server decides who gets in.
       </p>
 
       <RemoteServersSection :remote="props.remote" />
@@ -278,6 +309,16 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
               {{ foundRoom.parent.serviceJid }}. Joining the room does not follow that Space.
             </p>
             <div :class="r.end">
+              <span v-if="props.linkTarget && foundRoomLinked" :class="r.note">In {{ props.linkTarget.name }}</span>
+              <button
+                v-else-if="props.linkTarget && props.linkRoom"
+                :class="r.button"
+                type="button"
+                :disabled="foundRoomLinking?.state === 'working'"
+                @click="linkFoundRoom"
+              >
+                Add to {{ props.linkTarget.name }}
+              </button>
               <button
                 :class="r.primaryButton"
                 type="button"
@@ -287,6 +328,9 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                 {{ knownRoom(foundRoom.roomJid)?.joined ? "Open" : "Join" }}
               </button>
             </div>
+            <p v-if="foundRoomLinking?.state === 'failed'" :class="r.notice" data-tone="danger" role="alert">
+              {{ foundRoomLinking.message }}
+            </p>
             <div
               v-if="foundRoomStatus"
               :class="r.notice"

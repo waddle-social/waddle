@@ -30,6 +30,8 @@ export function useChatShellState() {
   const showMembers = ref(false);
   /** Look up, join and follow communities hosted on other servers. */
   const showRemoteCommunities = ref(false);
+  /** The home Space a room found in that dialog can be linked into, when opened for one. */
+  const linkTargetSpaceId = ref<string | null>(null);
   /** #414: pinned-messages right-rail panel toggle. Synced with `?pinned=1`. */
   const showPinnedPanel = ref(false);
   const confirmDeleteWaddle = ref(false);
@@ -65,6 +67,7 @@ export function useChatShellState() {
     showWaddleSettings,
     showMembers,
     showRemoteCommunities,
+    linkTargetSpaceId,
     showPinnedPanel,
     confirmDeleteWaddle,
     showNewDm,

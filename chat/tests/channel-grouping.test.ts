@@ -197,6 +197,24 @@ describe("buildSidebarEntries", () => {
     expect(summary(entries)).toEqual([{ id: "space:eng", origin: null, ambiguous: false, rooms: [] }]);
   });
 
+  test("a Space lists the links you haven't joined apart from its rooms, named by the Space", () => {
+    const [space] = buildSidebarEntries(
+      [{ id: "eng", name: "Engineering" }, { id: "ops", name: "Ops" }],
+      [remote("lab", "federation-lab", "rooms.kelp.dev")],
+      [],
+      [
+        { spaceId: "eng", roomJid: "lab@rooms.kelp.dev", name: "Lab" },
+        { spaceId: "eng", roomJid: "zoo@rooms.kelp.dev", name: "  " },
+        { spaceId: "eng", roomJid: "bar@chat.example.org", name: "Bar" },
+        { spaceId: "gone", roomJid: "x@rooms.kelp.dev", name: "X" },
+      ],
+    );
+    expect(space?.kind === "space" && space.links).toEqual([
+      { roomJid: "bar@chat.example.org", name: "Bar", host: "chat.example.org" },
+      { roomJid: "zoo@rooms.kelp.dev", name: "zoo@rooms.kelp.dev", host: "kelp.dev" },
+    ]);
+  });
+
   test("a remote Space with no joined room is left out", () => {
     expect(buildSidebarEntries([], [], [{ key: "s", name: "Eng", node: "eng", roomJids: ["a@muc.example.org"] }])).toEqual([]);
   });

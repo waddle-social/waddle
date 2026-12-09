@@ -15,7 +15,10 @@ import {
   createMucInSpace,
   createSpaceWithMuc,
   moveMucToSpace,
+  publishSpaceLink,
+  retractSpaceLink,
 } from "@/lib/xmpp/protocol-helpers";
+import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
 import { mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
@@ -822,6 +825,26 @@ export function useWaddleDirectory(
     }
   }
 
+  /**
+   * Link the room `roomJid` on another server into the Space `spaceId`, or
+   * (with `name` null) take it out. Returns why it failed, or null.
+   */
+  async function setSpaceLink(spaceId: string, roomJid: string, name: string | null): Promise<string | null> {
+    const generation = clientGeneration;
+    const agent = xmppClient.value?.agent;
+    const sess = session.value;
+    if (!agent || !sess) return "You're not connected right now.";
+    const spacesService = spacesServiceJid.value ?? spacesServiceDomain(sess.jid);
+    try {
+      if (name === null) await retractSpaceLink(agent, spacesService, spaceId, roomJid);
+      else await publishSpaceLink(agent, spacesService, spaceId, roomJid, name);
+      if (generation === clientGeneration) await loadStructure();
+      return null;
+    } catch (error) {
+      return spaceLinkError(error);
+    }
+  }
+
   function clearData() {
     clientGeneration++;
     selectionRequestId++;
@@ -907,7 +930,24 @@ export function useWaddleDirectory(
     updateChannel,
     deleteChannel,
     moveChannelToSpace,
+    setSpaceLink,
     clearData,
     resetForms,
   };
+}
+
+/** What a refused link means to whoever tried it. */
+function spaceLinkError(error: unknown): string {
+  switch (stanzaErrorContext(error).condition) {
+    case "not-acceptable":
+      return "This server can't link that room. Only rooms on servers it reaches can be linked, and a Space holds up to 100 of them.";
+    case "bad-request":
+      return "That isn't a room address.";
+    case "forbidden":
+      return "Only the Space's admins can change its rooms.";
+    case "item-not-found":
+      return "The Space no longer lists that room.";
+    default:
+      return "The Space couldn't be changed. Try again.";
+  }
 }

@@ -21,6 +21,7 @@ import {
   SquarePen,
   TriangleAlert,
   Users,
+  X,
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { avatar, badge, iconbtn, room } from "styled-system/recipes";
@@ -379,6 +380,29 @@ function go(action: () => void) {
   action();
 }
 
+/** Whether the account may link rooms on other servers into the home Space `spaceId`. */
+function canLinkIn(spaceId: string | null): spaceId is string {
+  return !!spaceId && waddles.federationAvailable.value && waddles.canManageChannelsIn(spaceId);
+}
+
+/** Look up a room a Space links; joining it is the user's own step. */
+function openLink(roomJid: string) {
+  void remoteCommunities.lookUp(roomJid);
+  ui.showRemoteCommunities.value = true;
+}
+
+/** Open the lookup to add a room from another server to the Space `spaceId`. */
+function linkRoomInto(spaceId: string) {
+  remoteCommunities.clearLookup();
+  ui.linkTargetSpaceId.value = spaceId;
+  ui.showRemoteCommunities.value = true;
+}
+
+async function unlink(spaceId: string, roomJid: string) {
+  const failure = await waddles.setSpaceLink(spaceId, roomJid, null);
+  if (failure) ui.actionError.value = failure;
+}
+
 const shellClass = css({ display: "flex", width: "100%", height: "100%", minHeight: 0, bg: "bg.rail", color: "fg" });
 const rootClass = css({
   "--ring-bg": "{colors.bg.rail}",
@@ -470,7 +494,22 @@ const addRoomClass = css({
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
-const spaceRoomsClass = css({ display: "flex", flexDirection: "column", gap: "0.5", "& > a": { paddingInlineStart: "6" } });
+// A linked room's row leaves the second column to its remove button.
+const spaceRoomsClass = css({
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) auto",
+  rowGap: "0.5",
+  "& > *": { gridColumn: "1 / -1" },
+  "& > a, & > button:not(.wd-unlink)": { paddingInlineStart: "6" },
+  "& > :has(+ .wd-unlink)": { gridColumn: "1" },
+  // Shown with its row's hover or focus where there is a pointer; always shown on touch.
+  "@media (hover: hover)": {
+    "& > .wd-unlink": { opacity: 0 },
+    "& > :hover + .wd-unlink, & > :focus-visible + .wd-unlink, & > .wd-unlink:hover, & > .wd-unlink:focus-visible": { opacity: 1 },
+  },
+});
+const unlinkClass = cx("wd-unlink", css({ gridColumn: "2 !important", alignSelf: "center", width: "28px", height: "28px", "& svg": { width: "14px", height: "14px" } }));
+const unjoinedClass = css({ color: "fg.soft", "& .wd-room__name": { fontStyle: "italic" } });
 const srOnlyClass = css({ srOnly: true });
 // Who is in the room, in place of a # glyph: overlapping initials, or an empty slot of the same width.
 const whoClass = css({ display: "inline-flex", flex: "none", alignItems: "center" });
@@ -601,7 +640,7 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <span v-else-if="!entry.id.startsWith('channels:')" :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
             <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
             <span :class="spaceRuleClass" aria-hidden="true" />
-            <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length }}</span>
+            <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length + entry.links.length }}</span>
             <template v-if="entry.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.mentions) }}</span></template>
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>
           </button>
@@ -614,10 +653,20 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
           >
             <Plus aria-hidden="true" />
           </button>
+          <button
+            v-if="!entry.origin && canLinkIn(entry.spaceId)"
+            type="button"
+            :class="cx(iconbtn(), addRoomClass)"
+            :aria-label="`Add a room from another server to ${entry.name}`"
+            :title="`Add a room from another server to ${entry.name}`"
+            @click="go(() => linkRoomInto(entry.spaceId!))"
+          >
+            <Link aria-hidden="true" />
+          </button>
         </div>
         <div v-if="entry.kind === 'space'" v-show="entry.open" :id="panelId(entry.id)" :class="spaceRoomsClass">
           <img v-if="entry.bannerUrl" :class="bannerClass" :src="entry.bannerUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
-          <p v-if="entry.rooms.length === 0" :class="emptySpaceClass">
+          <p v-if="entry.rooms.length === 0 && entry.links.length === 0" :class="emptySpaceClass">
             No rooms yet.
             <button
               v-if="!entry.origin && entry.spaceId && waddles.canManageChannelsIn(entry.spaceId)"
@@ -626,9 +675,8 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
               @click="go(() => openCreateChannelDialog(entry.spaceId))"
             >Create one</button>
           </p>
+          <template v-for="row in entry.rooms" :key="row.channel.id">
           <a
-            v-for="row in entry.rooms"
-            :key="row.channel.id"
             :href="row.href"
             :class="rowClass"
             :aria-current="row.current ? 'page' : undefined"
@@ -644,6 +692,35 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <template v-if="row.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ row.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(row.mentions) }}</span></template>
             <template v-else-if="row.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ row.unread }}</span><span :class="srOnlyClass">, {{ `${row.unread} unread` }}</span></template>
           </a>
+          <button
+            v-if="row.host && canLinkIn(entry.spaceId)"
+            type="button"
+            :class="cx(iconbtn(), unlinkClass)"
+            :aria-label="`Remove ${row.channel.name} from ${entry.name}`"
+            :title="`Remove from ${entry.name}`"
+            @click="unlink(entry.spaceId!, row.channel.jid)"
+          >
+            <X aria-hidden="true" />
+          </button>
+          </template>
+          <!-- Rooms on other servers the Space links and you haven't joined: looked up, never joined on the Space's word. -->
+          <template v-for="link in entry.links" :key="link.roomJid">
+          <button type="button" :class="cx(rowClass, unjoinedClass)" @click="go(() => openLink(link.roomJid))">
+            <span :class="whoClass" aria-hidden="true" />
+            <span class="wd-room__name">{{ link.name }}<span :class="srOnlyClass">, hosted on {{ link.host }}, not joined</span></span>
+            <span :class="linkedClass" :title="`Hosted on ${link.host}`" aria-hidden="true"><Link /><span>{{ link.host }}</span></span>
+          </button>
+          <button
+            v-if="canLinkIn(entry.spaceId)"
+            type="button"
+            :class="cx(iconbtn(), unlinkClass)"
+            :aria-label="`Remove ${link.name} from ${entry.name}`"
+            :title="`Remove from ${entry.name}`"
+            @click="unlink(entry.spaceId!, link.roomJid)"
+          >
+            <X aria-hidden="true" />
+          </button>
+          </template>
         </div>
         <a
           v-if="entry.kind === 'room'"
