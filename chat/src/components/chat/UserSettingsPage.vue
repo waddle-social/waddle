@@ -150,10 +150,11 @@ const themeOptions: ReadonlyArray<{ value: ThemeMode; label: string }> = [
   { value: "daylight", label: "Daylight" },
 ];
 
-type StatusTab = "mood" | "activity";
+type StatusTab = "mood" | "activity" | "tune";
 const statusTabs: ReadonlyArray<{ value: StatusTab; label: string }> = [
   { value: "mood", label: "Mood" },
   { value: "activity", label: "Activity" },
+  { value: "tune", label: "Listening" },
 ];
 const statusTab = ref<StatusTab>("mood");
 
@@ -178,8 +179,12 @@ const activityDraft = reactive<ActivityStatusDraft>({
   text: "",
 });
 
+/** XEP-0118 user tune: what is playing, by artist and title. */
+const tuneDraft = reactive({ artist: "", title: "" });
+
 const moodBusy = ref(false);
 const activityBusy = ref(false);
+const tuneBusy = ref(false);
 
 const moodFeedback = ref<StatusFeedback>({
   tone: "muted",
@@ -189,10 +194,14 @@ const activityFeedback = ref<StatusFeedback>({
   tone: "muted",
   message: "Publish a broad activity and add a more specific detail if it helps.",
 });
+const tuneFeedback = ref<StatusFeedback>({
+  tone: "muted",
+  message: "Share what you are listening to right now.",
+});
 const activityErrors = ref<ActivityValidationErrors>({});
 
-// Start from what is already published, so the form shows the current mood
-// and activity instead of looking empty.
+// Start from what is already published, so the form shows the current mood,
+// activity and tune instead of looking empty.
 watch(
   () => props.xmppClient,
   async (client) => {
@@ -206,6 +215,10 @@ watch(
       activityDraft.general = profile.activity.general;
       activityDraft.specific = profile.activity.specific ?? "";
       activityDraft.text = profile.activity.text ?? "";
+    }
+    if (profile?.tune && !tuneDraft.artist && !tuneDraft.title) {
+      tuneDraft.artist = profile.tune.artist ?? "";
+      tuneDraft.title = profile.tune.title ?? "";
     }
   },
   { immediate: true },
@@ -284,6 +297,53 @@ async function clearMoodStatus() {
     };
   } finally {
     moodBusy.value = false;
+  }
+}
+
+async function publishTuneStatus() {
+  const artist = tuneDraft.artist.trim();
+  const title = tuneDraft.title.trim();
+  if (!artist && !title) {
+    tuneFeedback.value = { tone: "error", message: "Add an artist or a title to share." };
+    return;
+  }
+  if (!props.xmppClient) {
+    tuneFeedback.value = { tone: "error", message: "Reconnect before publishing what you are listening to." };
+    return;
+  }
+
+  tuneBusy.value = true;
+  try {
+    await props.xmppClient.publishTune({ ...(artist ? { artist } : {}), ...(title ? { title } : {}) });
+    tuneDraft.artist = artist;
+    tuneDraft.title = title;
+    tuneFeedback.value = {
+      tone: "success",
+      message: `Listening to ${[title, artist].filter(Boolean).join(" — ")}.`,
+    };
+  } catch (error) {
+    tuneFeedback.value = { tone: "error", message: normalizeError(error) };
+  } finally {
+    tuneBusy.value = false;
+  }
+}
+
+async function clearTuneStatus() {
+  if (!props.xmppClient) {
+    tuneFeedback.value = { tone: "error", message: "Reconnect before clearing what you are listening to." };
+    return;
+  }
+
+  tuneBusy.value = true;
+  try {
+    await props.xmppClient.retractTune();
+    tuneDraft.artist = "";
+    tuneDraft.title = "";
+    tuneFeedback.value = { tone: "success", message: "Listening cleared." };
+  } catch (error) {
+    tuneFeedback.value = { tone: "error", message: normalizeError(error) };
+  } finally {
+    tuneBusy.value = false;
   }
 }
 
@@ -375,7 +435,7 @@ async function clearActivityStatus() {
           <h2 id="status-title" :class="sc.heading">Mood &amp; activity</h2>
           <p :class="sc.caption">Shown to your contacts next to your name.</p>
         </div>
-        <div role="group" aria-label="Mood or activity" :class="statusSegClass">
+        <div role="group" aria-label="Mood, activity or listening" :class="statusSegClass">
           <button
             v-for="tab in statusTabs"
             :key="tab.value"
@@ -415,7 +475,7 @@ async function clearActivityStatus() {
           </div>
         </form>
 
-        <form v-else :class="formClass" aria-label="Activity" @submit.prevent="publishActivityStatus">
+        <form v-else-if="statusTab === 'activity'" :class="formClass" aria-label="Activity" @submit.prevent="publishActivityStatus">
           <div :class="sc.grid">
             <label :class="sc.label">
               Activity
@@ -459,6 +519,28 @@ async function clearActivityStatus() {
               Clear
             </button>
             <p :class="feedbackClass(activityFeedback.tone)" aria-live="polite">{{ activityFeedback.message }}</p>
+          </div>
+        </form>
+
+        <form v-else :class="formClass" aria-label="Listening" @submit.prevent="publishTuneStatus">
+          <div :class="sc.grid">
+            <label :class="sc.label">
+              Artist
+              <input v-model="tuneDraft.artist" :class="sc.input" maxlength="160" placeholder="Nina Simone" type="text" />
+            </label>
+            <label :class="sc.label">
+              Title
+              <input v-model="tuneDraft.title" :class="sc.input" maxlength="160" placeholder="Feeling Good" type="text" />
+            </label>
+          </div>
+          <div :class="sc.actions">
+            <button type="submit" :class="sc.primary" :disabled="tuneBusy || !xmppClient">
+              {{ tuneBusy ? "Sharing…" : "Set listening" }}
+            </button>
+            <button type="button" :class="sc.secondary" :disabled="tuneBusy || !xmppClient" @click="clearTuneStatus">
+              Clear
+            </button>
+            <p :class="feedbackClass(tuneFeedback.tone)" aria-live="polite">{{ tuneFeedback.message }}</p>
           </div>
         </form>
 

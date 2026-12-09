@@ -8,12 +8,12 @@ function render(props: Record<string, unknown> = {}): Promise<string> {
 }
 
 describe("UserSettingsPage", () => {
-  test("has a way back, notifications, voice & video and sign out; no Listening form", async () => {
+  test("has a way back, notifications, voice & video and sign out; Listening is a status tab", async () => {
     const html = await render({ notificationPermission: "granted", notificationsEnabled: true });
 
     expect(html).toContain("Back");
     expect(html).toContain("Mood &amp; activity");
-    expect(html).not.toContain("Listening");
+    expect(html).toContain('<button type="button" aria-pressed="false">Listening</button>');
     expect(html).not.toContain("snake_case");
     expect(html).toContain("Desktop notifications are on for this device.");
     expect(html).toContain("Message sounds");

@@ -52,14 +52,18 @@ export function isQuickSwitcherShortcut(event: KeyboardEvent, isApplePlatform: b
 
 /**
  * Alt+Up / Alt+Down step through the sidebar's rooms and direct messages;
- * with Shift, through the ones with unread messages. Not from a plain text
- * field or a select, where Alt+arrows move the caret or open the list.
+ * with Shift, through the ones with unread messages. Not from anything
+ * editable (a text field, the contenteditable composer, an inline edit) or a
+ * select, where Alt+arrows move the caret, extend the selection or open the
+ * list.
  */
 export function roomCycleShortcut(event: KeyboardEvent): { direction: "previous" | "next"; unreadOnly: boolean } | null {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return null;
   if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return null;
-  const tag = (event.target as { tagName?: string } | null)?.tagName;
+  const target = event.target as { tagName?: string; closest?: (selector: string) => unknown } | null;
+  const tag = target?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return null;
+  if (target?.closest?.('[contenteditable="true"], [contenteditable=""]')) return null;
   return { direction: event.key === "ArrowUp" ? "previous" : "next", unreadOnly: event.shiftKey };
 }
 
@@ -145,7 +149,7 @@ export function useChatKeyboard(deps: ChatKeyboardDeps) {
   function handleRoomCycleKeyDown(event: KeyboardEvent) {
     const shortcut = roomCycleShortcut(event);
     if (!shortcut || !appReady() || anyModalOpen(ui) || ui.showQuickSwitcher.value) return;
-    // Consumed even with nowhere to go, so the composer never half-handles it.
+    // Consumed even with nowhere to go, so nothing else half-handles it.
     consumeKeystrokEvent(event);
     if (event.repeat) return;
     const target = pickRoomCycleTarget(
@@ -181,7 +185,7 @@ export function useChatKeyboard(deps: ChatKeyboardDeps) {
     window.addEventListener("keydown", reactionMode.handleLiteralPlusKeyDown, true);
     bindChatKeystrokShortcuts();
     window.addEventListener("keydown", handleQuickSwitcherKeyDown);
-    // Capture: ahead of the composer's and autocomplete's own arrow handling.
+    // Capture: ahead of any focused list's or menu's own arrow handling.
     window.addEventListener("keydown", handleRoomCycleKeyDown, true);
   });
 

@@ -54,6 +54,16 @@ watch(ui.showRemoteCommunities, (open) => {
 watch(ui.showWaddleSettings, (open) => {
   if (!open) waddles.settingsSpaceId.value = null;
 });
+// The Space whose settings are open is gone (deleted elsewhere, or dropped by
+// a reload): close, so Save and Delete have nothing to act on.
+watch(
+  () => ui.showWaddleSettings.value && !!waddles.settingsSpaceId.value && !waddles.settingsSpace.value,
+  (gone) => {
+    if (!gone) return;
+    ui.confirmDeleteWaddle.value = false;
+    ui.showWaddleSettings.value = false;
+  },
+);
 
 /** "Remove server", asked from the sidebar's server menu. */
 function confirmRemoveServer() {

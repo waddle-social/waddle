@@ -133,7 +133,7 @@ export function useWaddleDirectory(
     is_public: true,
   });
 
-  /** The Space the settings dialog is open for; the current Space when unset. */
+  /** The Space the settings dialog is open for; the current Space when unset (preview). */
   const settingsSpaceId = ref<string | null>(null);
 
   const createChannelForm = ref<CreateFormData>(defaultCreateForm());
@@ -244,11 +244,22 @@ export function useWaddleDirectory(
     canManageMembers.value && !currentChannelIsRemote.value,
   );
 
+  /**
+   * The Space whose settings are open: the one `settingsSpaceId` names, or
+   * the selected one when no id was given. A named Space that is gone is
+   * null, never another Space, so Save and Delete cannot retarget.
+   */
   const settingsSpace = computed(() =>
-    (settingsSpaceId.value ? waddles.value.find((w) => w.id === settingsSpaceId.value) : null) ?? currentSpace.value,
+    settingsSpaceId.value
+      ? (waddles.value.find((w) => w.id === settingsSpaceId.value) ?? null)
+      : currentSpace.value,
   );
 
-  watch(settingsSpace, (w) => {
+  // Seeded when the settings target changes — the dialog opening for a Space,
+  // or closing (the id clears), which drops a cancelled edit — not on every
+  // structure reload, which would wipe unsaved typing.
+  watch([settingsSpaceId, () => settingsSpace.value?.id], () => {
+    const w = settingsSpace.value;
     if (w) {
       editWaddleForm.value = {
         name: w.name,
@@ -373,6 +384,7 @@ export function useWaddleDirectory(
         id: space.id,
         ...(space.serviceJid ? { serviceJid: space.serviceJid } : {}),
         name: space.name,
+        ...(space.description ? { description: space.description } : {}),
         role: space.role ?? null,
         ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}),
         ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}),

@@ -61,4 +61,12 @@ describe("roomCycleShortcut", () => {
     expect(roomCycleShortcut(key({ key: "ArrowLeft" }))).toBeNull();
     for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) expect(roomCycleShortcut(key({ tagName }))).toBeNull();
   });
+
+  test("leaves the contenteditable composer and inline edits alone", () => {
+    const inEditable = (editable: boolean) =>
+      ({ tagName: "P", closest: (selector: string) => (editable && selector.includes("contenteditable") ? {} : null) }) as unknown as EventTarget;
+    expect(roomCycleShortcut(key({ target: inEditable(true) }))).toBeNull();
+    expect(roomCycleShortcut(key({ target: inEditable(true), key: "ArrowUp", shiftKey: true }))).toBeNull();
+    expect(roomCycleShortcut(key({ target: inEditable(false) }))).toEqual({ direction: "next", unreadOnly: false });
+  });
 });
