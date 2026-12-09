@@ -83,6 +83,17 @@ export function mentionInsertionLabel(candidate: MentionCandidate, candidates: r
 }
 
 /**
+ * The `xmpp:` URI of a bare JID, its localpart encoded as
+ * `encodeURIComponent` does (waddle-xmpp-core's `xmpp_uri`), so a `?`,
+ * `#` or `%` in it never reads as a query, fragment or escape.
+ */
+export function xmppUri(bareJid: string): string {
+  const at = bareJid.lastIndexOf("@");
+  if (at < 0) return `xmpp:${bareJid}`;
+  return `xmpp:${encodeURIComponent(bareJid.slice(0, at))}${bareJid.slice(at)}`;
+}
+
+/**
  * The lowercased bare JID an XEP-0372 mention URI names, or null. Like
  * waddle-xmpp-core's `bare_jid_of_xmpp_uri`: strip `xmpp:`, cut at the
  * first raw `?` or `#`, then percent-decode (a localpart may hold them,

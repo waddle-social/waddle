@@ -72,7 +72,8 @@ pub(super) fn is_well_formed_rsvp_item(
     }
     let uri = attendees[0].text();
     let uri_trimmed = uri.trim();
-    let attendee_bare = waddle_xmpp_core::xcal::xmpp_uri_to_bare_jid(uri_trimmed);
+    let attendee_bare = waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri_trimmed)
+        .map(|jid| jid.to_string().to_ascii_lowercase());
     let expected_jid = format!(
         "{}@{}",
         localpart.to_ascii_lowercase(),
@@ -116,8 +117,7 @@ fn rsvp_bridge_context(
         .attr("partstat")
         .and_then(waddle_xmpp_core::xcal::PartStat::from_str_value)?;
     let uri = attendee.text();
-    let bare = waddle_xmpp_core::xcal::xmpp_uri_to_bare_jid(uri.trim())?;
-    let author_jid = bare.parse::<BareJid>().ok()?;
+    let author_jid = waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri.trim())?;
     Some((author_jid, master_uid.to_string(), partstat))
 }
 

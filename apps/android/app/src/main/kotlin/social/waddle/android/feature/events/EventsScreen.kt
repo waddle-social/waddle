@@ -34,6 +34,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
+import social.waddle.android.client.bareJidOfMentionUri
+import social.waddle.android.client.mentionUriFor
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.WaddleTopBar
 import social.waddle.android.ui.huddle.HuddleCard
@@ -111,7 +113,7 @@ fun CommunityCalendarScreen(onBack: () -> Unit, onOpenWorkspace: (String) -> Uni
                     Text(eventDateText(selected.start).ifEmpty { stringResource(R.string.events_no_date) })
                     selected.end?.let { Text(eventDateText(it)) }
                     Text(stringResource(R.string.events_attendees), style = MaterialTheme.typography.titleMedium)
-                    selected.attendees.forEach { Text("${it.uri.removePrefix("xmpp:")}: ${it.status}") }
+                    selected.attendees.forEach { Text("${bareJidOfMentionUri(it.uri) ?: it.uri}: ${it.status}") }
                     listOf(
                         R.string.events_going to WaddleEventParticipation.ACCEPTED,
                         R.string.events_interested to WaddleEventParticipation.TENTATIVE,
@@ -121,7 +123,7 @@ fun CommunityCalendarScreen(onBack: () -> Unit, onOpenWorkspace: (String) -> Uni
                             Text(stringResource(label))
                         }
                     }
-                    val isOrganizer = selected.organizer?.removePrefix("xmpp:") == selfJid.substringBefore('/')
+                    val isOrganizer = selected.organizer?.let(::bareJidOfMentionUri) == bareJidOfMentionUri(selfJid)
                     if (selected.workspaceRoom != null || isOrganizer) {
                         Button(onClick = { model.openPlanning(selected, onOpenWorkspace) }, enabled = !state.busy) {
                             Text(stringResource(R.string.events_workspaces))
@@ -198,7 +200,7 @@ private fun EventEditor(
                 id = event?.id.orEmpty(), uid = event?.uid.orEmpty(), summary = name.trim(),
                 description = description.trim().takeIf { it.isNotEmpty() },
                 location = location.trim().takeIf { it.isNotEmpty() },
-                organizer = event?.organizer ?: "xmpp:${selfJid.substringBefore('/')}",
+                organizer = event?.organizer ?: mentionUriFor(selfJid.substringBefore('/')),
                 start = parseEventDate(start),
                 end = parseEventDate(end),
                 attendees = event?.attendees.orEmpty(),
