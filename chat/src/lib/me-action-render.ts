@@ -28,7 +28,7 @@ export function renderMeActionHtml(input: {
   references?: readonly MessageReference[];
   actor: string;
 } & RichRenderOptions): string {
-  const parsed = richMessageToTiptap({ body: input.body, markup: input.markup, references: input.references, mentions: true });
+  const parsed = richMessageToTiptap({ body: input.body, markup: input.markup, references: input.references, broadcastSpans: input.broadcastSpans, mentions: true });
   const action = dropLeadingDocText(parsed, ME_COMMAND_PREFIX_LENGTH);
   return renderRichDocHtml(withActor(action, input.actor), input);
 }

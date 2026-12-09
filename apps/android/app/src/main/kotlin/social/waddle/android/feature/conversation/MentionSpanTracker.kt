@@ -19,10 +19,11 @@ data class MentionInsertion(
  */
 class MentionSpanTracker {
     private data class TrackedMention(
-        /** Char range of the `@display` label, [start] inclusive. */
+        /** Char range of the [label], [start] inclusive. */
         val start: Int,
         val endExclusive: Int,
-        val display: String,
+        /** The text the span covers: `@display` for a popover pick. */
+        val label: String,
         val uri: String,
         val broadcast: Boolean,
     )
@@ -55,6 +56,22 @@ class MentionSpanTracker {
     }
 
     /**
+     * Restart from [newText] with the existing [mentions] (code points over
+     * [newText], e.g. the references of a message being edited); ranges
+     * outside the text are dropped.
+     */
+    fun seed(newText: String, mentions: List<MentionRef>) {
+        text = newText
+        val codePoints = newText.codePointCount(0, newText.length).toUInt()
+        spans = mentions.mapNotNull { mention ->
+            if (mention.end <= mention.begin || mention.end > codePoints) return@mapNotNull null
+            val start = newText.offsetByCodePoints(0, mention.begin.toInt())
+            val end = newText.offsetByCodePoints(0, mention.end.toInt())
+            TrackedMention(start, end, newText.substring(start, end), mention.uri, broadcast = false)
+        }
+    }
+
+    /**
      * Replace the active [token] in [current] with `@display ` and
      * record the label span. Returns `null` when the token no longer
      * fits the text (stale UI state).
@@ -76,7 +93,7 @@ class MentionSpanTracker {
         spans = spans + TrackedMention(
             start = token.start,
             endExclusive = token.start + label.length,
-            display = candidate.display,
+            label = label,
             uri = candidate.uri,
             broadcast = candidate.isBroadcast,
         )
@@ -86,8 +103,8 @@ class MentionSpanTracker {
     /**
      * The XEP-0372 mention refs of the current draft, with begin/end as
      * Unicode CODE POINTS over the TRIMMED body (the exact string the
-     * ViewModel sends). Spans whose label text no longer reads
-     * `@display` are dropped — stale bookkeeping must never mislabel an
+     * ViewModel sends). Spans whose text no longer reads as their
+     * label are dropped — stale bookkeeping must never mislabel an
      * unrelated substring on the wire. Broadcast picks (`@everyone`,
      * `@here`) are not references: the send builder turns the typed token
      * into an XEP-0513 `#channel` mention through the room directory.
@@ -100,7 +117,7 @@ class MentionSpanTracker {
             val start = span.start - leading
             val end = span.endExclusive - leading
             if (start < 0 || end > body.length || start >= end) return@mapNotNull null
-            if (body.substring(start, end) != "@${span.display}") return@mapNotNull null
+            if (body.substring(start, end) != span.label) return@mapNotNull null
             MentionRef(
                 uri = span.uri,
                 begin = body.codePointCount(0, start).toUInt(),

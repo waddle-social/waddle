@@ -1506,12 +1506,18 @@ fn bind_row(window: &glib::WeakRef<WaddleWindow>, widget: &gtk::Widget, row: &Ro
         String::new()
     } else {
         // XEP-0245 actions read "* sender action", in italics.
-        // Bold, code and quotes from XEP-0394 spans (see markup.rs).
+        // Bold, code and quotes from XEP-0394 spans, and mentions by
+        // display name (see markup.rs).
+        let window = window.upgrade();
         let spans = window
-            .upgrade()
-            .map(|window| super::composer_view::spans_of(&window, item))
+            .as_ref()
+            .map(|window| super::composer_view::spans_of(window, item))
             .unwrap_or_default();
-        crate::message_text::styled_markup(&item.sender, &item.body, &spans)
+        let session = window
+            .as_ref()
+            .and_then(|window| window.imp().session.borrow().clone());
+        let name_of = |jid: &jid::BareJid| session.as_ref()?.display_name(jid.as_str());
+        crate::message_text::styled_markup(&item.sender, &item.body, &spans, &name_of)
     };
     let mut note = |text: &str| {
         if !markup.is_empty() {

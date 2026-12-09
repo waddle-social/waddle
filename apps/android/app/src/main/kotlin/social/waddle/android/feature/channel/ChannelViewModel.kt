@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.client.ConnectionState
+import social.waddle.android.client.MentionRef
 import social.waddle.android.client.MessageSendExtras
 import social.waddle.android.client.NotifySettingsResult
 import social.waddle.android.client.SendResult
@@ -64,7 +65,7 @@ class ChannelViewModel(
         sessionManager.displayNames,
         ::mentionCandidatesOf,
     ),
-    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(roomJid, query) },
+    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(roomJid, query, isRoom = true) },
     occupantPresence = sessionManager.presenceStore.occupants
         .map { rooms -> rooms[roomJid].orEmpty() }
         .distinctUntilChanged(),
@@ -194,13 +195,19 @@ internal class ChannelIo(
     override suspend fun toggleReaction(targetId: String, emoji: String): VerbResult =
         sessionManager.toggleReaction(roomJid, isGroupchat = true, targetStanzaId = targetId, emoji = emoji)
 
-    override suspend fun sendCorrection(targetId: String, newBody: String, threadId: String?): VerbResult =
+    override suspend fun sendCorrection(
+        targetId: String,
+        newBody: String,
+        threadId: String?,
+        mentions: List<MentionRef>,
+    ): VerbResult =
         sessionManager.sendCorrection(
             roomJid,
             isGroupchat = true,
             targetId = targetId,
             newBody = newBody,
             threadId = threadId,
+            mentions = mentions,
         )
 
     override suspend fun sendRetraction(targetId: String): VerbResult =

@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  directMentionCandidates,
   messageMentionsBareJid,
   mentionAutocompleteCandidates,
-  mentionAutocompleteNames,
   mentionCandidateLabel,
   mentionCandidateMatches,
   mentionInsertionLabel,
   mentionMatchesBareJid,
-  mentionMatchesUsername,
+  mentionUriJid,
   mergeMentionMembers,
   withDirectoryMentionJids,
   type MentionCandidate,
@@ -17,45 +17,57 @@ import { displayNameDirectory } from "../src/lib/display-names";
 afterEach(() => displayNameDirectory.clear());
 
 describe("mention helpers", () => {
-  test("matches mentions against usernames case-insensitively", () => {
-    expect(mentionMatchesUsername("xmpp:Rawkode@waddle.social", "rawkode")).toBe(true);
-    expect(mentionMatchesUsername("ICEPUMA", "icepuma")).toBe(true);
-    expect(mentionMatchesUsername("randax@waddle.social", "rawkode")).toBe(false);
+  test("reads a mention URI's bare JID: cut at a raw ? or #, then decode", () => {
+    expect(mentionUriJid("xmpp:Alice@Example.com/web")).toBe("alice@example.com");
+    expect(mentionUriJid("XMPP:alice@example.com?message;body=hi")).toBe("alice@example.com");
+    expect(mentionUriJid("xmpp:alice@example.com#top")).toBe("alice@example.com");
+    expect(mentionUriJid("xmpp:issue%2342@example.com")).toBe("issue#42@example.com");
+    expect(mentionUriJid("xmpp:what%3F@example.com")).toBe("what?@example.com");
+    expect(mentionUriJid("xmpp:ren%C3%A9@example.com")).toBe("rené@example.com");
+    expect(mentionUriJid(`xmpp:${encodeURIComponent("100%")}@example.com`)).toBe("100%@example.com");
+    expect(mentionUriJid("xmpp:bad%E0%A4%A@example.com")).toBeNull();
+    expect(mentionUriJid("xmpp:")).toBeNull();
+    expect(mentionUriJid("https://example.com")).toBeNull();
   });
 
   test("matches personal mention references by exact bare JID", () => {
     expect(mentionMatchesBareJid("xmpp:rawkode@waddle.social", "rawkode@waddle.social/desktop")).toBe(true);
-    expect(mentionMatchesBareJid("rawkode@waddle.social?message", "rawkode@waddle.social")).toBe(true);
+    expect(mentionMatchesBareJid("xmpp:rawkode@waddle.social?message", "rawkode@waddle.social")).toBe(true);
+    expect(mentionMatchesBareJid("issue#42@waddle.social", "issue#42@waddle.social")).toBe(true);
+    expect(mentionMatchesBareJid("issue#42@waddle.social", "issue@waddle.social")).toBe(false);
     expect(mentionMatchesBareJid("xmpp:rawkode@other.example", "rawkode@waddle.social")).toBe(false);
     expect(mentionMatchesBareJid("rawkode", "rawkode@waddle.social")).toBe(false);
   });
 
   test("detects rendered message mentions by exact bare JID", () => {
     expect(messageMentionsBareJid(
-      { mentions: ["xmpp:alice@example.com"] },
+      { isSelf: false, mentions: ["alice@example.com"] },
       "alice@example.com/desktop",
     )).toBe(true);
     expect(messageMentionsBareJid(
-      { mentions: ["xmpp:alice@other.example"] },
+      { isSelf: false, mentions: ["alice@other.example"] },
       "alice@example.com/desktop",
     )).toBe(false);
     expect(messageMentionsBareJid(
-      { mentions: ["alice"] },
+      { isSelf: false, mentions: ["alice"] },
       "alice@example.com/desktop",
     )).toBe(false);
     expect(messageMentionsBareJid(
-      { broadcastMention: "everyone" },
+      { isSelf: false, broadcastMention: "everyone" },
       null,
     )).toBe(true);
   });
 
-  test("keeps broadcast mentions ahead of merged member candidates", () => {
-    expect(mentionAutocompleteNames(["alice", "Here", "bob", "everyone"])).toEqual([
-      "everyone",
-      "here",
-      "alice",
-      "bob",
+  test("one's own message never mentions oneself, not even @everyone", () => {
+    expect(messageMentionsBareJid({ isSelf: true, broadcastMention: "everyone" }, "alice@example.com")).toBe(false);
+    expect(messageMentionsBareJid({ isSelf: true, mentions: ["alice@example.com"] }, "alice@example.com")).toBe(false);
+  });
+
+  test("a 1:1 chat offers only its peer; a MUC private message offers nobody", () => {
+    expect(directMentionCandidates("Bob@example.com")).toEqual([
+      { username: "Bob", jid: "bob@example.com", kind: "member" },
     ]);
+    expect(directMentionCandidates("room@conference.example.com/bob")).toEqual([]);
   });
 
   test("merges live presence occupants with bare JIDs into mention members", () => {
@@ -96,19 +108,6 @@ describe("mention helpers", () => {
 
     expect(merged.members.map((member) => member.username)).toEqual(["bob"]);
     expect(merged.authorJidByNick.Helper).toBe("helper@extensions.example.com");
-  });
-
-  test("autocomplete includes merged presence occupants alongside broadcast mentions", () => {
-    const merged = mergeMentionMembers({
-      members: [{ jid: "alice@example.com", username: "alice", affiliation: "owner", joined_at: "" }],
-      roomPresence: { alice: "online", bob: "online" },
-      memberJidsByNick: { Bob: "bob@example.com" },
-    });
-
-    const names = mentionAutocompleteNames(merged.members.map((m) => m.username));
-
-    // Broadcasts lead, then member names in original order
-    expect(names).toEqual(["everyone", "here", "alice", "bob"]);
   });
 
   test("displayed member counts include affiliation members and live occupants", () => {

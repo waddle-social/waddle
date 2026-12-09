@@ -95,9 +95,10 @@ impl WaddleWindow {
                 let directory = composer::mention_query(&text, cursor)
                     .map(|query| self.directory_mentionable(&conversation, &query))
                     .unwrap_or_default();
-                let room = (conversation.kind == Kind::Room).then_some(RoomPeople {
+                let room = Some(RoomPeople {
                     occupants: &occupants,
                     directory: &directory,
+                    in_room: conversation.kind == Kind::Room,
                 });
                 let extensions = imp.extension_commands.borrow();
                 composer::suggestions_with(&text, cursor, room, &extensions)

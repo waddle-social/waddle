@@ -6,6 +6,8 @@
 //! other markup the core exposes.
 
 use gtk::glib::markup_escape_text;
+use jid::BareJid;
+use waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri;
 
 use crate::composer::{me_action, ME_PREFIX};
 use crate::markup::{self, Span, Style};
@@ -56,10 +58,17 @@ pub fn message_markup(sender: &str, body: &str) -> String {
 
 /// A body as Pango markup with its XEP-0394 spans drawn: bold, italic,
 /// strikethrough, monospace code, code blocks and quotes, and Waddle's
-/// link spans. Every piece of text is escaped; only the tags below are
-/// ever emitted. Spans are clamped to the body, and without any this is
-/// [`message_markup`].
-pub fn styled_markup(sender: &str, body: &str, spans: &[Span]) -> String {
+/// link spans, and mentions: a person's reads `@` and the display name
+/// `name_of` gives for their JID (else the localpart), `@everyone` /
+/// `@here` as written. Every piece of text is escaped; only the tags below
+/// are ever emitted. Spans are clamped to the body, and without any this
+/// is [`message_markup`].
+pub fn styled_markup(
+    sender: &str,
+    body: &str,
+    spans: &[Span],
+    name_of: &dyn Fn(&BareJid) -> Option<String>,
+) -> String {
     if spans.is_empty() {
         return message_markup(sender, body);
     }
@@ -74,10 +83,10 @@ pub fn styled_markup(sender: &str, body: &str, spans: &[Span]) -> String {
             format!(
                 "<i>* {} {}</i>",
                 markup_escape_text(sender),
-                render(action, &shifted)
+                render(action, &shifted, name_of)
             )
         }
-        None => render(body, spans),
+        None => render(body, spans, name_of),
     }
 }
 
@@ -87,15 +96,27 @@ const STRIKE: u8 = 4;
 const CODE: u8 = 8;
 const BLOCK: u8 = 16;
 const QUOTE: u8 = 32;
+const MENTION: u8 = 64;
 
 /// A span's link target, only for web addresses.
 fn web_link(uri: Option<&str>) -> Option<&str> {
     uri.filter(|uri| url::Url::parse(uri).is_ok_and(|url| matches!(url.scheme(), "http" | "https")))
 }
 
-fn render(body: &str, spans: &[Span]) -> String {
+/// How a mention of `jid` reads.
+fn mention_label(jid: &BareJid, name_of: &dyn Fn(&BareJid) -> Option<String>) -> String {
+    let name = name_of(jid).unwrap_or_else(|| {
+        jid.node()
+            .map_or_else(|| jid.to_string(), ToString::to_string)
+    });
+    format!("@{name}")
+}
+
+fn render(body: &str, spans: &[Span], name_of: &dyn Fn(&BareJid) -> Option<String>) -> String {
     let chars: Vec<char> = body.chars().collect();
     let mut flags = vec![0u8; chars.len()];
+    // Text drawn in place of a mention's range, at its first character.
+    let mut labels: Vec<Option<String>> = vec![None; chars.len()];
     let mut links: Vec<Option<&str>> = vec![None; chars.len()];
     let mut hidden = vec![false; chars.len()];
     let mut bars = vec![false; chars.len()];
@@ -119,6 +140,15 @@ fn render(body: &str, spans: &[Span]) -> String {
                     }
                 }
                 0
+            }
+            Style::Mention => {
+                if let Some(jid) = span.uri.as_deref().and_then(bare_jid_of_xmpp_uri) {
+                    labels[span.start] = Some(mention_label(&jid, name_of));
+                    for hide in &mut hidden[span.start + 1..end] {
+                        *hide = true;
+                    }
+                }
+                MENTION
             }
         };
         for flag in &mut flags[range.clone()] {
@@ -153,7 +183,10 @@ fn render(body: &str, spans: &[Span]) -> String {
             flush(&mut out, &mut run, current);
             current = key;
         }
-        run.push(character);
+        match &labels[at] {
+            Some(label) => run.push_str(label),
+            None => run.push(character),
+        }
     }
     flush(&mut out, &mut run, current);
     out
@@ -176,6 +209,12 @@ fn flush(out: &mut String, run: &mut String, (flags, link): (u8, Option<&str>)) 
     }
     if flags & BLOCK != 0 {
         wrap("<span background=\"#808080\" bgalpha=\"20%\">", "</span>");
+    }
+    if flags & MENTION != 0 {
+        wrap(
+            "<span weight=\"bold\" background=\"#0f4376\" bgalpha=\"16%\">",
+            "</span>",
+        );
     }
     if flags & BOLD != 0 {
         wrap("<b>", "</b>");
@@ -248,6 +287,10 @@ mod tests {
         assert_eq!(message_markup("Ann", "/ME waves"), "/ME waves");
     }
 
+    fn nobody(_: &BareJid) -> Option<String> {
+        None
+    }
+
     fn span(style: Style, start: usize, end: usize) -> Span {
         Span {
             style,
@@ -261,7 +304,7 @@ mod tests {
     fn spans_draw_as_tags_and_escape_every_character() {
         let spans = [span(Style::Bold, 0, 4), span(Style::Code, 8, 12)];
         assert_eq!(
-            styled_markup("Ann", "<b>x & y <i>z", &spans),
+            styled_markup("Ann", "<b>x & y <i>z", &spans, &nobody),
             "<b>&lt;b&gt;x</b> &amp; y<tt> &lt;i&gt;</tt>z"
         );
     }
@@ -269,13 +312,18 @@ mod tests {
     #[test]
     fn spans_past_the_body_are_clamped_and_empty_ones_ignored() {
         let spans = [span(Style::Italic, 1, 99), span(Style::Bold, 5, 5)];
-        assert_eq!(styled_markup("Ann", "abc", &spans), "a<i>bc</i>");
+        assert_eq!(styled_markup("Ann", "abc", &spans, &nobody), "a<i>bc</i>");
     }
 
     #[test]
     fn quotes_lose_their_markers_and_code_keeps_urls_inert() {
         let spans = [span(Style::Blockquote, 0, 11), span(Style::Code, 12, 32)];
-        let markup = styled_markup("Ann", "> one\n> two\nhttps://waddle.social", &spans);
+        let markup = styled_markup(
+            "Ann",
+            "> one\n> two\nhttps://waddle.social",
+            &spans,
+            &nobody,
+        );
         assert!(markup.starts_with("<span alpha=\"50%\">\u{258e} </span>"));
         assert!(!markup.contains("&gt;"), "{markup}");
         assert!(!markup.contains("<a "), "{markup}");
@@ -290,11 +338,11 @@ mod tests {
             }]
         };
         assert_eq!(
-            styled_markup("Ann", "hi", &link("https://a.example/?q=1&r=2")),
+            styled_markup("Ann", "hi", &link("https://a.example/?q=1&r=2"), &nobody),
             "<a href=\"https://a.example/?q=1&amp;r=2\">hi</a>"
         );
         assert_eq!(
-            styled_markup("Ann", "hi", &link("javascript:alert(1)")),
+            styled_markup("Ann", "hi", &link("javascript:alert(1)"), &nobody),
             "hi"
         );
     }
@@ -303,8 +351,31 @@ mod tests {
     fn actions_keep_their_spans() {
         let spans = [span(Style::Bold, 4, 9)];
         assert_eq!(
-            styled_markup("Ann", "/me waves hi", &spans),
+            styled_markup("Ann", "/me waves hi", &spans, &nobody),
             "<i>* Ann <b>waves</b> hi</i>"
+        );
+    }
+
+    #[test]
+    fn mentions_read_as_display_names_and_broadcasts_as_written() {
+        let ann = Span {
+            uri: Some("xmpp:ann@x.test".into()),
+            ..span(Style::Mention, 3, 7)
+        };
+        let named = |jid: &BareJid| (jid.as_str() == "ann@x.test").then(|| "Ann <Lee>".to_string());
+        let mention = "<span weight=\"bold\" background=\"#0f4376\" bgalpha=\"16%\">";
+        assert_eq!(
+            styled_markup("Bo", "hi @ann!", std::slice::from_ref(&ann), &named),
+            format!("hi {mention}@Ann &lt;Lee&gt;</span>!")
+        );
+        assert_eq!(
+            styled_markup("Bo", "hi @ann!", &[ann], &nobody),
+            format!("hi {mention}@ann</span>!"),
+            "the localpart when no name is known"
+        );
+        assert_eq!(
+            styled_markup("Bo", "@here now", &[span(Style::Mention, 0, 5)], &nobody),
+            format!("{mention}@here</span> now")
         );
     }
 

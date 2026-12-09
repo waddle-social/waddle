@@ -294,6 +294,37 @@ describe("roomMessageFromArchived", () => {
     ]);
   });
 
+  test("carries XEP-0513 broadcast spans past the reply fallback and highlights them", () => {
+    const archived: WasmArchivedMessage = {
+      ...baseArchivedRoom,
+      body: "> quoted\n\nhey @here and @everyone",
+      reply_fallback_start: 0,
+      reply_fallback_end: 10,
+      broadcast_mention: "everyone",
+      broadcast_spans: [
+        { kind: "here", begin: 14, end: 19 },
+        { kind: "everyone", begin: 24, end: 33 },
+      ],
+    };
+
+    const result = roomMessageFromArchived(archived);
+
+    expect(result?.broadcastSpans).toEqual([
+      { kind: "here", begin: 4, end: 9 },
+      { kind: "everyone", begin: 14, end: 23 },
+    ]);
+    expect(renderStyledBody(result?.body ?? "", undefined, undefined, { broadcastSpans: result?.broadcastSpans }))
+      .toBe('<p>hey <span class="rich-mention">@here</span> and <span class="rich-mention">@everyone</span></p>');
+  });
+
+  test("decodes mention URIs to lowercased bare JIDs", () => {
+    const result = roomMessageFromArchived({
+      ...baseArchivedRoom,
+      mention_uris: ["XMPP:Issue%2342@example.com/web", "xmpp:j%C3%BCrgen@example.com?message", "xmpp:%E0%A4%A@x"],
+    });
+    expect(result?.mentions).toEqual(["issue#42@example.com", "jürgen@example.com"]);
+  });
+
   test("leaves references undefined when WASM payload has none", () => {
     const result = roomMessageFromArchived(baseArchivedRoom);
     expect(result?.references).toBeUndefined();

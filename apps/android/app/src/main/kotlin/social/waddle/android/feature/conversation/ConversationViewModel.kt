@@ -409,11 +409,11 @@ open class ConversationViewModel(
         if (text.isEmpty()) return
         val mode = composer.mode.value
         if (mode is ComposerMode.Editing) {
-            // XEP-0308 corrections carry neither mention refs nor markup
-            // (parity with the correction path, which has no extras
-            // seam); the edited text is sent verbatim.
+            // XEP-0308 corrections keep their mention refs (offsets over
+            // `text`, like a normal send) but carry no markup: the
+            // edited text is sent verbatim.
             composer.cancelEdit()
-            viewModelScope.launch { sendCorrection(mode, text) }
+            viewModelScope.launch { sendCorrection(mode, text, mentions) }
             return
         }
         val composed = composeMarkdown(text, mentions)
@@ -468,11 +468,15 @@ open class ConversationViewModel(
         viewModelScope.launch { dispatch(message, lookupPreview = false) }
     }
 
-    private suspend fun sendCorrection(mode: ComposerMode.Editing, text: String) {
+    private suspend fun sendCorrection(mode: ComposerMode.Editing, text: String, mentions: List<MentionRef>) {
         val result = runCatching {
-            io.sendCorrection(mode.targetId, text, mode.threadId)
+            io.sendCorrection(mode.targetId, text, mode.threadId, mentions)
         }.getOrDefault(VerbResult.Rejected)
-        if (result is VerbResult.Ok) typingNotifier.onMessageSent() else composer.restoreFailedEdit(mode, text)
+        if (result is VerbResult.Ok) {
+            typingNotifier.onMessageSent()
+        } else {
+            composer.restoreFailedEdit(mode, text, mentions)
+        }
     }
 
     private suspend fun dispatch(

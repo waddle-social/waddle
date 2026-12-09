@@ -2,7 +2,7 @@ import { roomJidFromJoinUri } from "@/lib/room-links";
 import { extractPlainText } from "./nodes";
 import { MENTION_MARK_TYPE, richMessageToTiptap } from "./parse";
 import { safeUri } from "./urls";
-import type { BlockNode, MarkupSpan, MessageReference, TiptapMark, TiptapNode } from "./types";
+import type { BlockNode, BroadcastSpan, MarkupSpan, MessageReference, TiptapMark, TiptapNode } from "./types";
 
 /**
  * Display-only inline node carrying the XEP-0245 `/me` actor label
@@ -20,11 +20,8 @@ export interface RichRenderOptions {
    * `@<name>`; without a name it keeps the text the sender wrote.
    */
   mentionLabel?: (jid: string) => string | null | undefined;
-  /**
-   * The message carries an XEP-0513 room-wide mention: highlight its
-   * `@everyone` / `@here` token. No other `@word` is ever highlighted.
-   */
-  broadcastMention?: "everyone" | "here";
+  /** XEP-0513 `@everyone` / `@here` ranges, highlighted as mentions. */
+  broadcastSpans?: readonly BroadcastSpan[];
 }
 
 export function renderRichMessageHtml(input: {
@@ -72,10 +69,12 @@ function renderListItem(node: TiptapNode, options: RichRenderOptions): string {
   return `<li>${renderBlocks(node.content ?? [], options)}</li>`;
 }
 
+/** A mention mark's target: a bare JID, else `@everyone` / `@here` (`""`). */
 function mentionMarkOf(node: TiptapNode): { jid: string; begin: unknown } | null {
   const mark = node.marks?.find((candidate) => candidate.type === MENTION_MARK_TYPE);
   const jid = mark?.attrs?.jid;
-  return typeof jid === "string" && jid ? { jid, begin: mark?.attrs?.begin } : null;
+  if (typeof jid === "string" && jid) return { jid, begin: mark?.attrs?.begin };
+  return mark?.attrs?.broadcast ? { jid: "", begin: mark.attrs.begin } : null;
 }
 
 function renderInline(nodes: TiptapNode[], options: RichRenderOptions): string {
@@ -111,6 +110,7 @@ function renderInline(nodes: TiptapNode[], options: RichRenderOptions): string {
 }
 
 function renderMention(jid: string, written: string, options: RichRenderOptions): string {
+  if (!jid) return `<span class="rich-mention">${escapeHtml(written)}</span>`;
   const name = options.mentionLabel?.(jid)?.trim();
   const label = name ? `@${name}` : written;
   return `<span class="rich-mention" data-mention-jid="${escapeHtml(jid)}">${escapeHtml(label)}</span>`;
@@ -118,9 +118,7 @@ function renderMention(jid: string, written: string, options: RichRenderOptions)
 
 function renderText(text: string, marks: TiptapMark[], options: RichRenderOptions): string {
   const roomHref = options.roomHref;
-  let html = marks.some((mark) => mark.type === "code") || !options.broadcastMention
-    ? escapeHtml(text)
-    : escapeHtmlWithBroadcastMentions(text);
+  let html = escapeHtml(text);
   const hasCode = marks.some((mark) => mark.type === "code");
   if (hasCode) html = `<code>${html}</code>`;
   if (marks.some((mark) => mark.type === "bold")) html = `<strong>${html}</strong>`;
@@ -137,21 +135,6 @@ function renderText(text: string, marks: TiptapMark[], options: RichRenderOption
     html = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${html}</a>`;
   }
   return html;
-}
-
-/** Highlight `@everyone` / `@here` tokens (the XEP-0513 broadcast labels). */
-function escapeHtmlWithBroadcastMentions(text: string): string {
-  const pattern = /(?<![\p{L}\p{N}_.+@-])@(?:everyone|here)(?=[\s<.,;:!?'")\]}&]|$)/giu;
-  let out = "";
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    out += escapeHtml(text.slice(cursor, match.index));
-    out += `<span class="rich-mention">${escapeHtml(match[0])}</span>`;
-    cursor = match.index + match[0].length;
-  }
-  out += escapeHtml(text.slice(cursor));
-  return out;
 }
 
 function escapeHtml(text: string): string {

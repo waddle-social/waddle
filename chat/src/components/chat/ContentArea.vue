@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { timelineRowKey } from "@/lib/timeline-row-key";
-import { messageMentionsBareJid } from "@/lib/mentions";
+import { directMentionCandidates, messageMentionsBareJid, type MentionCandidate } from "@/lib/mentions";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from "vue";
 import { useStore } from "@nanostores/vue";
 import { Globe, RefreshCw, Upload, X } from "lucide-vue-next";
@@ -35,7 +35,6 @@ import { dmPeerLabel, personLabel, replyAuthorAddress } from "@/lib/display-name
 import { bareJidKey, barePeerJid } from "@/lib/xmpp/jid";
 import type { ExtensionAnnotationAction, TimelineMessage, MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import type { CallMedia } from "@/lib/calls/types";
-import type { MentionCandidate } from "@/lib/mentions";
 import type { BrowserXmppClient, MessageSearchResult, XmppStatusSnapshot, RoomAuthority, RoomHats, RoomPresence } from "@/lib/xmpp-client";
 import type { MemberLoadState } from "@/waddles/directory";
 import type { DiscoveredExtensionCommand, ExtensionCommandAction, ExtensionCommandResult } from "@/lib/xmpp/extension-commands";
@@ -230,6 +229,10 @@ const orderedFeedMessages = computed(() =>
 // Every person's one presence, which the avatars' dots also read.
 const livePresence = useStore($livePresence);
 const dmPeerTitle = computed(() => props.dmPeer ? dmPeerLabel(props.dmPeer) : "");
+// A DM offers its peer, not the room's people or broadcasts.
+const composerMentionCandidates = computed(() =>
+  props.dmPeer ? directMentionCandidates(props.dmPeer.peerJid) : props.mentionCandidates,
+);
 const channelHeaderMembers = computed<ChannelHeaderMember[]>(() => {
   if (!props.channel) return [];
   const presence = props.roomPresence;
@@ -1105,7 +1108,7 @@ const cls = {
       :disabled="!canShowComposer || roomNoVoice"
       :no-voice="roomNoVoice"
       :draft-scope="conversationScope"
-      :mention-candidates="mentionCandidates"
+      :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"
       :replying-to="replyingTo"
@@ -1329,7 +1332,7 @@ const cls = {
       :disabled="!canShowComposer || roomNoVoice"
       :no-voice="roomNoVoice"
       :draft-scope="conversationScope"
-      :mention-candidates="mentionCandidates"
+      :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"
       :replying-to="replyingTo"
@@ -1403,7 +1406,7 @@ const cls = {
       :is-sending="isSending"
       :disabled="!canShowComposer || roomNoVoice"
       :no-voice="roomNoVoice"
-      :mention-candidates="mentionCandidates"
+      :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
       :upload-progress="uploadProgress"
       :link-preview-lookup="linkPreviewLookup"
