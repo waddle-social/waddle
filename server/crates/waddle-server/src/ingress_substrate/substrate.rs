@@ -1,7 +1,6 @@
 //! Implementation behind the parent module facade.
 
 use super::authority;
-use super::refresh_retention;
 use super::Arc;
 use super::BareJid;
 use super::DbRetryClass;
@@ -16,8 +15,9 @@ use super::Uuid;
 use super::FAIL_ORPHAN_SWEEP;
 use super::{
     acquire_supported_epoch_lock_first, acquire_supported_epoch_lock_first_in_write,
-    discard_database_error, open_unattested_gc_writer, set_local_transaction_timeouts,
-    IngressEntryError, IngressSubstrateError,
+    discard_database_error, enter_ingress_write_transaction, receipts_complete_in_write,
+    refresh_retention_in_write, set_local_transaction_timeouts, IngressEntryError,
+    IngressSubstrateError,
 };
 use super::{
     resolve_alias, AliasResolution, CanonicalSourceBinding, DeliveryKey, IngressOrdinal,
@@ -218,6 +218,12 @@ pub enum AliasGcError {
     Substrate(#[from] IngressSubstrateError),
 }
 
+impl From<DatabaseError> for AliasGcError {
+    fn from(error: DatabaseError) -> Self {
+        gc_error_from_database(error)
+    }
+}
+
 /// Alias GC failure with all successfully committed progress retained.
 #[derive(Debug, Error)]
 #[error("ingress alias GC failed after deleting {deleted_messages} messages and {deleted_orphan_proofs} orphan proofs: {error}")]
@@ -246,6 +252,7 @@ impl PostgresIngressSubstrate {
     /// Begin a substrate writer; SQLite takes its write reservation. The
     /// result is the handle the write methods require, so they cannot run on
     /// a transaction opened any other way.
+    #[cfg(test)]
     #[track_caller]
     pub fn begin(
         &self,
@@ -1310,51 +1317,43 @@ pub(in crate::ingress_substrate) struct BatchOutcome {
 /// Upper bound on messages examined per GC scan.
 pub(in crate::ingress_substrate) const GC_BATCH_LIMIT: usize = 256;
 
-async fn gc_message_expired(
-    tx: &mut EnteredTransaction<'_>,
+fn gc_message_expired_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
     message_key: MessageKey,
     cutoff: &str,
 ) -> Result<bool, DatabaseError> {
     let sql = "SELECT retention_eligible_at IS NOT NULL AND retention_eligible_at <= ? FROM ingress_messages WHERE message_key = ? AND terminal_at IS NOT NULL";
-    let mut rows = tx
-        .query(
-            sql,
-            crate::db_params![cutoff, message_key.to_storage().to_string()],
-        )
-        .await?;
-    match rows.next().await? {
+    match tx.query_one(
+        sql,
+        crate::db_params![cutoff, message_key.to_storage().to_string()],
+    )? {
         Some(row) => row.get(0),
         None => Ok(false),
     }
 }
 
-async fn delete_gc_message(
-    tx: &mut EnteredTransaction<'_>,
+fn delete_gc_message_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
     message_key: MessageKey,
 ) -> Result<u64, DatabaseError> {
     tx.execute(
         DELETE_ALIASES_SQLITE,
         crate::db_params![message_key.to_storage().to_string()],
-    )
-    .await?;
+    )?;
     tx.execute(
         GC_DELETE_DELIVERIES_SQLITE,
         crate::db_params![message_key.to_storage().to_string()],
-    )
-    .await?;
-    let sql = gc_retained_child_sql(tx, GC_DELETE_MESSAGE_SQLITE).await?;
-    let deleted = tx
-        .execute(
-            &sql,
-            crate::db_params![message_key.to_storage().to_string()],
-        )
-        .await?;
+    )?;
+    let sql = gc_retained_child_sql_in_write(tx, GC_DELETE_MESSAGE_SQLITE)?;
+    let deleted = tx.execute(
+        &sql,
+        crate::db_params![message_key.to_storage().to_string()],
+    )?;
     if deleted == 1 {
         tx.execute(
             GC_DELETE_INGRESS_APPENDS_SQLITE,
             crate::db_params![message_key.to_storage().to_string()],
-        )
-        .await?;
+        )?;
     }
     Ok(deleted)
 }
@@ -1709,21 +1708,18 @@ enum RejectionPair {
     Retained,
 }
 
-async fn rejection_pair(
-    tx: &mut EnteredTransaction<'_>,
+fn rejection_pair_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
     message_key: MessageKey,
 ) -> Result<RejectionPair, AliasGcError> {
     let sql = "SELECT child.child_message_key, m.owner_decision, EXISTS (SELECT 1 FROM ingress_owner_rejections parent WHERE parent.child_message_key = m.message_key) FROM ingress_messages m LEFT JOIN ingress_owner_rejections child ON child.source_message_key = m.message_key WHERE m.message_key = ?";
-    let mut rows = tx
-        .query(sql, crate::db_params![message_key.to_storage().to_string()])
-        .await
-        .map_err(gc_error_from_database)?;
-    let Some(row) = rows.next().await.map_err(gc_error_from_database)? else {
+    let Some(row) = tx.query_one(sql, crate::db_params![message_key.to_storage().to_string()])?
+    else {
         return Ok(RejectionPair::Retained);
     };
-    let child: Option<String> = row.get(0).map_err(gc_error_from_database)?;
-    let decision: Option<i32> = row.get(1).map_err(gc_error_from_database)?;
-    let is_child: bool = row.get(2).map_err(gc_error_from_database)?;
+    let child: Option<String> = row.get(0)?;
+    let decision: Option<i32> = row.get(1)?;
+    let is_child: bool = row.get(2)?;
     if is_child {
         return Ok(RejectionPair::Retained);
     }
@@ -1739,15 +1735,14 @@ async fn rejection_pair(
     }
 }
 
-async fn owner_result_retains_source(
-    tx: &mut EnteredTransaction<'_>,
+fn owner_result_retains_source_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
     message_key: MessageKey,
 ) -> Result<bool, DatabaseError> {
     let sql = "SELECT 1 FROM ingress_messages m WHERE m.message_key = ? AND (EXISTS (SELECT 1 FROM ingress_owner_rejections owner_child WHERE owner_child.source_message_key = m.message_key) OR m.owner_decision = 2 OR (m.source_binding_version IS NOT NULL AND (m.owner_decision IS NULL OR m.owner_decision = 0) AND EXISTS (SELECT 1 FROM ingress_effect_intents owner_intent WHERE owner_intent.message_key = m.message_key AND owner_intent.kind = 12)))";
-    let mut rows = tx
-        .query(sql, crate::db_params![message_key.to_storage().to_string()])
-        .await?;
-    Ok(rows.next().await?.is_some())
+    Ok(tx
+        .query_one(sql, crate::db_params![message_key.to_storage().to_string()])?
+        .is_some())
 }
 
 /// Why a candidate was not collected in this pass.
@@ -1771,23 +1766,18 @@ pub(in crate::ingress_substrate) enum CandidateLock {
 /// write — is skipped rather than waited on: the child write keeps the
 /// message alive anyway, and a skipped candidate stays eligible for the next
 /// run.  Only the epoch row is ever waited on, bounded by `lock_timeout`.
-pub(in crate::ingress_substrate) async fn lock_eligible_terminal_message(
-    tx: &mut EnteredTransaction<'_>,
+pub(in crate::ingress_substrate) fn lock_eligible_terminal_message_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
     message_key: MessageKey,
     cutoff: &str,
 ) -> Result<CandidateLock, AliasGcError> {
-    let mut rows = tx
-        .query(
-            GC_LOCK_CANDIDATE_SQLITE,
-            crate::db_params![cutoff, message_key.to_storage().to_string()],
-        )
-        .await
-        .map_err(gc_error_from_database)?;
-    let locked = rows.next().await.map_err(gc_error_from_database)?;
-    drop(rows);
+    let locked = tx.query_one(
+        GC_LOCK_CANDIDATE_SQLITE,
+        crate::db_params![cutoff, message_key.to_storage().to_string()],
+    )?;
     match locked {
         Some(row) => {
-            let expired: bool = row.get(0).map_err(gc_error_from_database)?;
+            let expired: bool = row.get(0)?;
             Ok(if expired {
                 CandidateLock::Eligible
             } else {
@@ -1795,16 +1785,14 @@ pub(in crate::ingress_substrate) async fn lock_eligible_terminal_message(
             })
         }
         None => {
-            // No row under SKIP LOCKED means either "held elsewhere" or
-            // "gone / not eligible"; tell them apart without locking.
-            let mut rows = tx
-                .query(
+            // No row means either "held elsewhere" or "gone / not eligible";
+            // tell them apart without locking.
+            let still_eligible = tx
+                .query_one(
                     GC_CHECK_CANDIDATE_SQLITE,
                     crate::db_params![message_key.to_storage().to_string(), cutoff],
-                )
-                .await
-                .map_err(gc_error_from_database)?;
-            let still_eligible = rows.next().await.map_err(gc_error_from_database)?.is_some();
+                )?
+                .is_some();
             Ok(CandidateLock::Skipped(if still_eligible {
                 SkipReason::LockedElsewhere
             } else {
@@ -1823,13 +1811,6 @@ pub(in crate::ingress_substrate) fn gc_failure(
         deleted_messages,
         error,
     }
-}
-
-pub(in crate::ingress_substrate) fn gc_database_failure(
-    deleted_messages: usize,
-    error: DatabaseError,
-) -> AliasGcFailure {
-    gc_failure(deleted_messages, gc_error_from_database(error))
 }
 
 pub(in crate::ingress_substrate) fn gc_error_from_database(error: DatabaseError) -> AliasGcError {
@@ -2039,28 +2020,47 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
     }
     // Serialize windows sharing a traversal so a slower pass cannot rewind it.
     let mut cursor = budget.progress.orphan_cursor.lock().await;
-    // READ COMMITTED and the epoch share lock with its proof are held
-    // through commit, so the orphan scan starts from a snapshot taken after
-    // the epoch lock and activation cannot change the live epoch between the
-    // canonical-parent scan and deletion of its orphan proof. This
-    // transaction only deletes `sm_ingress_appends`, which V1009 does not
-    // guard, but it reads guarded canonical state. A physically attested
-    // pool begins through the typed ingress entry, which also attests the
-    // connection.
-    let mut tx = {
-        let unproven = open_unattested_gc_writer(db, budget.lock_timeout, budget.statement_timeout)
-            .await
-            .map_err(gc_entry_error)?;
-        if Instant::now() >= budget.deadline {
-            return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
-        }
-        unproven.prove_epoch().await.map_err(gc_entry_error)?
-    };
-    if Instant::now() >= budget.deadline {
-        return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
+    let after = cursor.clone();
+    let deadline = budget.deadline;
+    // One window is one short writer command: it scans the canonical parents
+    // and deletes the orphan proofs it found under the epoch lock taken first.
+    // It only deletes `sm_ingress_appends`, which V1009 does not guard, but it
+    // reads guarded canonical state.
+    let window = db
+        .write(move |tx| orphan_window_in_write(tx, after.as_ref(), deadline))
+        .await?;
+    // Cursor advancement and the caller's accounting immediately follow the
+    // commit without an intervening suspension point.
+    if let Some(next) = window.cursor {
+        *cursor = next;
     }
-    install_gc_timeouts(&mut tx, budget, budget.scan_timeout).await?;
-    let mut rows = if let Some(after) = cursor.as_ref() {
+    Ok(window.step)
+}
+
+/// What one orphan window did, and where the traversal continues.
+struct OrphanWindow {
+    step: OrphanSweepStep,
+    /// `Some` replaces the shared traversal cursor; `None` leaves it as is.
+    cursor: Option<Option<SmIngressAppendKey>>,
+}
+
+fn orphan_window_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    after: Option<&SmIngressAppendKey>,
+    deadline: Instant,
+) -> Result<OrphanWindow, AliasGcError> {
+    let expired = |deleted| OrphanWindow {
+        step: OrphanSweepStep::BudgetExpired { deleted },
+        cursor: None,
+    };
+    if Instant::now() >= deadline {
+        return Ok(expired(0));
+    }
+    enter_ingress_write_transaction(tx).map_err(gc_entry_error)?;
+    if Instant::now() >= deadline {
+        return Ok(expired(0));
+    }
+    let mut rows = if let Some(after) = after {
         tx.query(
             GC_ORPHAN_WINDOW_AFTER_SQLITE,
             crate::db_params![
@@ -2070,22 +2070,19 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
                 after.resource.to_string(),
                 GC_BATCH_LIMIT as i64,
             ],
-        )
-        .await
+        )?
     } else {
         tx.query(
             GC_ORPHAN_WINDOW_SQLITE,
             crate::db_params![GC_BATCH_LIMIT as i64],
-        )
-        .await
-    }
-    .map_err(gc_error_from_database)?;
+        )?
+    };
     let mut window = Vec::new();
-    while let Some(row) = rows.next().await.map_err(gc_error_from_database)? {
-        let message_key: String = row.get(0).map_err(gc_error_from_database)?;
-        let kind: i64 = row.get(1).map_err(gc_error_from_database)?;
-        let hash: Vec<u8> = row.get(2).map_err(gc_error_from_database)?;
-        let resource: String = row.get(3).map_err(gc_error_from_database)?;
+    while let Some(row) = rows.next_row() {
+        let message_key: String = row.get(0)?;
+        let kind: i64 = row.get(1)?;
+        let hash: Vec<u8> = row.get(2)?;
+        let resource: String = row.get(3)?;
         let key = SmIngressAppendKey {
             message_key: message_key
                 .parse::<Uuid>()
@@ -2101,15 +2098,13 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
                 .parse()
                 .map_err(|_| IngressSubstrateError::InvalidStoredEnvelope)?,
         };
-        let orphan: bool = row.get(4).map_err(gc_error_from_database)?;
+        let orphan: bool = row.get(4)?;
         window.push((key, orphan));
     }
-    drop(rows);
-    install_gc_timeouts(&mut tx, budget, budget.statement_timeout).await?;
     let mut deleted = 0;
     let mut finished_window = true;
     for (key, orphan) in &window {
-        if Instant::now() >= budget.deadline {
+        if Instant::now() >= deadline {
             // Keep committed deletions useful even when the cooperative budget
             // cannot drain a whole window. Retry the remaining window next pass.
             finished_window = false;
@@ -2118,18 +2113,15 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
         if !orphan {
             continue;
         }
-        let affected = tx
-            .execute(
-                GC_DELETE_ORPHAN_PROOFS_SQLITE,
-                crate::db_params![
-                    key.message_key.to_storage().to_string(),
-                    i64::from(key.kind.to_storage()),
-                    key.semantic_identity_hash.to_vec(),
-                    key.resource.to_string(),
-                ],
-            )
-            .await
-            .map_err(gc_error_from_database)?;
+        let affected = tx.execute(
+            GC_DELETE_ORPHAN_PROOFS_SQLITE,
+            crate::db_params![
+                key.message_key.to_storage().to_string(),
+                i64::from(key.kind.to_storage()),
+                key.semantic_identity_hash.to_vec(),
+                key.resource.to_string(),
+            ],
+        )?;
         deleted += usize::try_from(affected).map_err(|_| {
             AliasGcError::Substrate(IngressSubstrateError::Database {
                 retry_class: DbRetryClass::NotRetryable,
@@ -2137,18 +2129,31 @@ pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
             })
         })?;
     }
-    tx.commit().await.map_err(gc_error_from_database)?;
-    // Cursor advancement and the caller's accounting immediately follow commit
-    // without an intervening suspension point.
     if !finished_window {
-        return Ok(OrphanSweepStep::BudgetExpired { deleted });
+        return Ok(expired(deleted));
     }
     if window.len() == GC_BATCH_LIMIT {
-        *cursor = window.last().map(|(key, _)| key.clone());
-        return Ok(OrphanSweepStep::Advanced { deleted });
+        return Ok(OrphanWindow {
+            step: OrphanSweepStep::Advanced { deleted },
+            cursor: Some(window.last().map(|(key, _)| key.clone())),
+        });
     }
-    *cursor = None;
-    Ok(OrphanSweepStep::Finished { deleted })
+    Ok(OrphanWindow {
+        step: OrphanSweepStep::Finished { deleted },
+        cursor: Some(None),
+    })
+}
+
+/// How one candidate's writer command ended.
+enum CandidateStep {
+    /// Another writer held the candidate or its mapped child.
+    LockedElsewhere,
+    /// Not collected, and not counted as processed.
+    Untouched,
+    /// Locked and refreshed, but not yet collectable.
+    NotReady,
+    /// The candidate (and its mapped child) were deleted.
+    Deleted(u64),
 }
 
 pub(in crate::ingress_substrate) async fn gc_candidate_batch(
@@ -2170,141 +2175,34 @@ pub(in crate::ingress_substrate) async fn gc_candidate_batch(
                 deadline_reached: true,
             });
         }
-        // GC is an epoch-aware writer; the entry module's unattested begin
-        // installs the proof.
-        let mut tx = open_unattested_gc_writer(db, budget.lock_timeout, budget.statement_timeout)
-            .await
-            .map_err(|error| gc_failure(deleted_messages, gc_entry_error(error)))?
-            .prove_epoch()
-            .await
-            .map_err(|error| gc_failure(deleted_messages, gc_entry_error(error)))?;
-        match lock_eligible_terminal_message(&mut tx, message_key, cutoff)
-            .await
-            .map_err(|error| gc_failure(deleted_messages, error))?
-        {
-            CandidateLock::Eligible => {}
-            CandidateLock::Skipped(reason) => {
-                if reason == SkipReason::LockedElsewhere {
-                    skipped_locked += 1;
-                }
-                tx.commit()
-                    .await
-                    .map_err(|error| gc_database_failure(deleted_messages, error))?;
-                continue;
-            }
-        }
-        // Inspect the immutable mapping only after locking the source. A stale
-        // candidate that has become a child must never be reclaimed alone.
-        let pair = rejection_pair(&mut tx, message_key)
-            .await
-            .map_err(|error| gc_failure(deleted_messages, error))?;
-        let child = match pair {
-            RejectionPair::Retained => {
-                tx.commit()
-                    .await
-                    .map_err(|error| gc_database_failure(deleted_messages, error))?;
-                continue;
-            }
-            RejectionPair::Standalone => None,
-            RejectionPair::Source(child) => {
-                match lock_eligible_terminal_message(&mut tx, child, cutoff)
-                    .await
-                    .map_err(|error| gc_failure(deleted_messages, error))?
-                {
-                    CandidateLock::Eligible => Some(child),
-                    CandidateLock::Skipped(reason) => {
-                        if reason == SkipReason::LockedElsewhere {
-                            skipped_locked += 1;
+        // Each candidate is its own short writer command, so the writer is
+        // never held across the pass.
+        let cutoff = cutoff.to_owned();
+        let step = crate::db::write_settled(db, move |tx| {
+            gc_candidate_in_write(tx, message_key, &cutoff, now)
+        })
+        .await
+        .map_err(|error| gc_failure(deleted_messages, error))?;
+        match step {
+            CandidateStep::LockedElsewhere => skipped_locked += 1,
+            CandidateStep::Untouched => {}
+            CandidateStep::NotReady => processed += 1,
+            CandidateStep::Deleted(count) => {
+                let deleted = usize::try_from(count).map_err(|_| {
+                    gc_failure(
+                        deleted_messages,
+                        IngressSubstrateError::Database {
+                            retry_class: DbRetryClass::NotRetryable,
+                            cause: None,
                         }
-                        tx.commit()
-                            .await
-                            .map_err(|error| gc_database_failure(deleted_messages, error))?;
-                        continue;
-                    }
-                }
+                        .into(),
+                    )
+                })?;
+                budget.progress.record(deleted);
+                deleted_messages += deleted;
+                processed += 1;
             }
-        };
-        // No chain is reclaimed as a pair. Mapping insertion takes the source
-        // lock, so these reads remain stable until the transaction completes.
-        let standalone_blocked = child.is_none()
-            && owner_result_retains_source(&mut tx, message_key)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-        let child_blocked = if let Some(child) = child {
-            owner_result_retains_source(&mut tx, child)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?
-        } else {
-            false
-        };
-        if standalone_blocked || child_blocked {
-            tx.commit()
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            continue;
         }
-        let members = [Some(message_key), child];
-        let mut ready = true;
-        for member in members.into_iter().flatten() {
-            // Recompute custody and both retention clocks while both canonical
-            // locks are held. NULL clocks are adopted for a full new tail.
-            refresh_retention(&mut tx, member, now)
-                .await
-                .map_err(|error| gc_failure(deleted_messages, error.into()))?;
-            let complete =
-                crate::ingress_uow::EffectReceiptRepository::receipts_complete_on_transaction(
-                    &mut tx, member,
-                )
-                .await
-                .map_err(|error| gc_failure(deleted_messages, error.into()))?;
-            let expired = gc_message_expired(&mut tx, member, cutoff)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            ready &= complete && expired;
-        }
-        if !ready {
-            tx.commit()
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            processed += 1;
-            continue;
-        }
-        // The mapping cascades only inside this transaction. Delete the child
-        // first, then its source, or roll back every change to both rows.
-        let mut deleted = 0u64;
-        let mut lost_eligibility = false;
-        for member in [child, Some(message_key)].into_iter().flatten() {
-            let count = delete_gc_message(&mut tx, member)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            if count != 1 {
-                lost_eligibility = true;
-                break;
-            }
-            deleted += count;
-        }
-        if lost_eligibility {
-            tx.rollback()
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            continue;
-        }
-        tx.commit()
-            .await
-            .map_err(|error| gc_database_failure(deleted_messages, error))?;
-        let deleted = usize::try_from(deleted).map_err(|_| {
-            gc_failure(
-                deleted_messages,
-                IngressSubstrateError::Database {
-                    retry_class: DbRetryClass::NotRetryable,
-                    cause: None,
-                }
-                .into(),
-            )
-        })?;
-        budget.progress.record(deleted);
-        deleted_messages += deleted;
-        processed += 1;
     }
 
     Ok(BatchOutcome {
@@ -2313,4 +2211,76 @@ pub(in crate::ingress_substrate) async fn gc_candidate_batch(
         skipped_locked,
         deadline_reached: false,
     })
+}
+
+/// Collect one candidate and its mapped rejection child under the epoch lock
+/// taken first, or leave both untouched. A candidate that lost eligibility
+/// between the lock and the delete rolls every change back.
+fn gc_candidate_in_write(
+    tx: &mut crate::db::WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+    cutoff: &str,
+    now: DateTime<Utc>,
+) -> Result<crate::db::Settle<CandidateStep>, AliasGcError> {
+    use crate::db::Settle;
+    let skipped = |reason: SkipReason| {
+        Ok(Settle::Commit(if reason == SkipReason::LockedElsewhere {
+            CandidateStep::LockedElsewhere
+        } else {
+            CandidateStep::Untouched
+        }))
+    };
+    // GC is an epoch-aware writer: it locks the live epoch first and refuses
+    // one this binary does not implement.
+    enter_ingress_write_transaction(tx).map_err(gc_entry_error)?;
+    match lock_eligible_terminal_message_in_write(tx, message_key, cutoff)? {
+        CandidateLock::Eligible => {}
+        CandidateLock::Skipped(reason) => return skipped(reason),
+    }
+    // Inspect the immutable mapping only after locking the source. A stale
+    // candidate that has become a child must never be reclaimed alone.
+    let child = match rejection_pair_in_write(tx, message_key)? {
+        RejectionPair::Retained => return Ok(Settle::Commit(CandidateStep::Untouched)),
+        RejectionPair::Standalone => None,
+        RejectionPair::Source(child) => {
+            match lock_eligible_terminal_message_in_write(tx, child, cutoff)? {
+                CandidateLock::Eligible => Some(child),
+                CandidateLock::Skipped(reason) => return skipped(reason),
+            }
+        }
+    };
+    // No chain is reclaimed as a pair. Mapping insertion takes the source
+    // lock, so these reads remain stable until the transaction completes.
+    let standalone_blocked =
+        child.is_none() && owner_result_retains_source_in_write(tx, message_key)?;
+    let child_blocked = match child {
+        Some(child) => owner_result_retains_source_in_write(tx, child)?,
+        None => false,
+    };
+    if standalone_blocked || child_blocked {
+        return Ok(Settle::Commit(CandidateStep::Untouched));
+    }
+    let mut ready = true;
+    for member in [Some(message_key), child].into_iter().flatten() {
+        // Recompute custody and both retention clocks while both canonical
+        // locks are held. NULL clocks are adopted for a full new tail.
+        refresh_retention_in_write(tx, member, now)?;
+        let complete = receipts_complete_in_write(tx, member)?;
+        let expired = gc_message_expired_in_write(tx, member, cutoff)?;
+        ready &= complete && expired;
+    }
+    if !ready {
+        return Ok(Settle::Commit(CandidateStep::NotReady));
+    }
+    // The mapping cascades only inside this transaction. Delete the child
+    // first, then its source, or roll back every change to both rows.
+    let mut deleted = 0u64;
+    for member in [child, Some(message_key)].into_iter().flatten() {
+        let count = delete_gc_message_in_write(tx, member)?;
+        if count != 1 {
+            return Ok(Settle::Rollback(CandidateStep::Untouched));
+        }
+        deleted += count;
+    }
+    Ok(Settle::Commit(CandidateStep::Deleted(deleted)))
 }

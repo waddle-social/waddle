@@ -1,5 +1,5 @@
 use super::{DatabaseError, NotificationOutboxError, NotificationOutboxStore, SuppressedReason};
-use crate::db::Transaction;
+use crate::db::WriteTransaction;
 
 impl NotificationOutboxStore {
     pub(super) async fn initialize(&self) -> Result<(), NotificationOutboxError> {
@@ -187,18 +187,7 @@ impl NotificationOutboxStore {
     }
 
     async fn migrate_coalescing_index(&self) -> Result<(), NotificationOutboxError> {
-        let mut tx = self.db.begin_immediate().await?;
-        let result = migrate_coalescing_index_tx(&mut tx).await;
-        match result {
-            Ok(()) => {
-                tx.commit().await?;
-                Ok(())
-            }
-            Err(error) => {
-                tx.rollback().await?;
-                Err(error)
-            }
-        }
+        self.db.write(migrate_coalescing_index_in_write).await
     }
 
     /// Scheduling identities confer neither canonical nor provider authority.
@@ -209,9 +198,10 @@ impl NotificationOutboxStore {
             "UPDATE notification_candidates SET delivery_id = lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2, 3) || '-8' || substr(lower(hex(randomblob(2))), 2, 3) || '-' || lower(hex(randomblob(6))) WHERE rowid IN (SELECT rowid FROM notification_candidates WHERE delivery_id IS NULL AND quarantined_at_ms IS NULL LIMIT 128) AND delivery_id IS NULL AND quarantined_at_ms IS NULL"
         };
         loop {
-            let mut tx = self.db.begin_immediate().await?;
-            let adopted = tx.execute(sql, ()).await?;
-            tx.commit().await?;
+            let adopted = self
+                .db
+                .write(move |tx| Ok::<_, NotificationOutboxError>(tx.execute(sql, ())?))
+                .await?;
             if adopted == 0 {
                 return Ok(());
             }
@@ -239,27 +229,26 @@ impl NotificationOutboxStore {
             return Ok(());
         }
 
-        let mut tx = self.db.begin().await?;
+        let i64_type = i64_type.to_owned();
+        self.db
+            .write(move |tx| {
+                let i64_type = i64_type.as_str();
         for index in NOTIFICATION_CANDIDATES_INDEXES {
-            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())
-                .await?;
+            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
         }
         tx.execute(
             "ALTER TABLE notification_candidates RENAME TO notification_candidates_old_reason_check",
             (),
-        )
-        .await?;
-        tx.execute(&notification_candidates_table_sql(i64_type, false), ())
-            .await?;
+        )?;
+        tx.execute(&notification_candidates_table_sql(i64_type, false), ())?;
         tx.execute(
             &copy_notification_candidates_sql("notification_candidates_old_reason_check"),
             (),
-        )
-        .await?;
-        tx.execute("DROP TABLE notification_candidates_old_reason_check", ())
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        )?;
+        tx.execute("DROP TABLE notification_candidates_old_reason_check", ())?;
+                Ok(())
+            })
+            .await
     }
 
     async fn sqlite_notification_candidates_reason_constraint_is_stale(
@@ -301,27 +290,26 @@ impl NotificationOutboxStore {
             return Ok(());
         }
 
-        let mut tx = self.db.begin().await?;
-        for index in NOTIFICATION_CANDIDATES_INDEXES {
-            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())
-                .await?;
-        }
-        tx.execute(
+        let i64_type = i64_type.to_owned();
+        self.db
+            .write(move |tx| {
+                let i64_type = i64_type.as_str();
+                for index in NOTIFICATION_CANDIDATES_INDEXES {
+                    tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
+                }
+                tx.execute(
             "ALTER TABLE notification_candidates RENAME TO notification_candidates_old_class_check",
             (),
-        )
-        .await?;
-        tx.execute(&notification_candidates_table_sql(i64_type, false), ())
-            .await?;
-        tx.execute(
-            &copy_notification_candidates_sql("notification_candidates_old_class_check"),
-            (),
-        )
-        .await?;
-        tx.execute("DROP TABLE notification_candidates_old_class_check", ())
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        )?;
+                tx.execute(&notification_candidates_table_sql(i64_type, false), ())?;
+                tx.execute(
+                    &copy_notification_candidates_sql("notification_candidates_old_class_check"),
+                    (),
+                )?;
+                tx.execute("DROP TABLE notification_candidates_old_class_check", ())?;
+                Ok(())
+            })
+            .await
     }
 
     async fn sqlite_notification_candidates_class_constraint_is_stale(
@@ -368,18 +356,18 @@ impl NotificationOutboxStore {
             return Ok(());
         }
 
-        let mut tx = self.db.begin().await?;
+        let i64_type = i64_type.to_owned();
+        self.db
+            .write(move |tx| {
+                let i64_type = i64_type.as_str();
         for index in NOTIFICATION_CANDIDATES_INDEXES {
-            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())
-                .await?;
+            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
         }
         tx.execute(
             "ALTER TABLE notification_candidates RENAME TO notification_candidates_old_suppressed_reason_check",
             (),
-        )
-        .await?;
-        tx.execute(&notification_candidates_table_sql(i64_type, false), ())
-            .await?;
+        )?;
+        tx.execute(&notification_candidates_table_sql(i64_type, false), ())?;
         // This rebuild runs AFTER every add_column_if_missing in
         // `initialize` (unlike the legacy reason/class rebuilds), so
         // the copy list must carry the FULL current column set — a
@@ -392,15 +380,14 @@ impl NotificationOutboxStore {
                 "notification_candidates_old_suppressed_reason_check",
             ),
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             "DROP TABLE notification_candidates_old_suppressed_reason_check",
             (),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
+        )?;
+                Ok(())
+            })
+            .await
     }
 
     async fn sqlite_notification_candidates_suppressed_reason_constraint_is_stale(
@@ -440,20 +427,20 @@ impl NotificationOutboxStore {
             return Ok(());
         }
 
-        let mut tx = self.db.begin().await?;
-        for index in NOTIFICATION_OUTBOX_INDEXES {
-            tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())
-                .await?;
-        }
-        tx.execute(
-            "ALTER TABLE notification_outbox RENAME TO notification_outbox_old_class_check",
-            (),
-        )
-        .await?;
-        tx.execute(&notification_outbox_table_sql(i64_type, false), ())
-            .await?;
-        tx.execute(
-            r#"
+        let i64_type = i64_type.to_owned();
+        self.db
+            .write(move |tx| {
+                let i64_type = i64_type.as_str();
+                for index in NOTIFICATION_OUTBOX_INDEXES {
+                    tx.execute(&format!("DROP INDEX IF EXISTS {index}"), ())?;
+                }
+                tx.execute(
+                    "ALTER TABLE notification_outbox RENAME TO notification_outbox_old_class_check",
+                    (),
+                )?;
+                tx.execute(&notification_outbox_table_sql(i64_type, false), ())?;
+                tx.execute(
+                    r#"
             INSERT INTO notification_outbox (
                 job_id,
                 recipient_bare_jid,
@@ -511,13 +498,12 @@ impl NotificationOutboxStore {
                 published_at_ms
             FROM notification_outbox_old_class_check
             "#,
-            (),
-        )
-        .await?;
-        tx.execute("DROP TABLE notification_outbox_old_class_check", ())
-            .await?;
-        tx.commit().await?;
-        Ok(())
+                    (),
+                )?;
+                tx.execute("DROP TABLE notification_outbox_old_class_check", ())?;
+                Ok(())
+            })
+            .await
     }
 
     async fn sqlite_notification_outbox_class_constraint_is_stale(
@@ -628,22 +614,20 @@ pub(super) fn predicate_tokens(sql: &str) -> Vec<String> {
     normalized
 }
 
-async fn migrate_coalescing_index_tx(
-    tx: &mut Transaction<'_>,
+fn migrate_coalescing_index_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<(), NotificationOutboxError> {
     let qualified = |name: &str| quoted_identifier(name);
     let current;
     let mut existing = false;
     let mut legacy = false;
     {
-        let mut rows = tx
-            .query(
-                "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND name IN (?,?)",
-                crate::db_params![COALESCE_INDEX_NAME, LEGACY_COALESCE_INDEX_NAME],
-            )
-            .await?;
+        let mut rows = tx.query(
+            "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND name IN (?,?)",
+            crate::db_params![COALESCE_INDEX_NAME, LEGACY_COALESCE_INDEX_NAME],
+        )?;
         let mut definition = None;
-        while let Some(row) = rows.next().await? {
+        while let Some(row) = rows.next_row() {
             let name: String = row.get(0)?;
             if row.get::<String>(1)? != "notification_outbox" {
                 return Err(DatabaseError::QueryFailed(
@@ -660,13 +644,11 @@ async fn migrate_coalescing_index_tx(
         }
         drop(rows);
         let mut keys = Vec::new();
-        let mut rows = tx
-            .query(
-                "PRAGMA index_xinfo('idx_notification_outbox_queued_coalesce')",
-                (),
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
+        let mut rows = tx.query(
+            "PRAGMA index_xinfo('idx_notification_outbox_queued_coalesce')",
+            (),
+        )?;
+        while let Some(row) = rows.next_row() {
             if row.get::<i64>(5)? == 1 {
                 let collation: Option<String> = row.get(4)?;
                 let name = if collation
@@ -700,15 +682,13 @@ async fn migrate_coalescing_index_tx(
         tx.execute(
             &format!("DROP INDEX {}", qualified(COALESCE_INDEX_NAME)),
             (),
-        )
-        .await?;
+        )?;
     }
     if legacy {
         tx.execute(
             &format!("DROP INDEX {}", qualified(LEGACY_COALESCE_INDEX_NAME)),
             (),
-        )
-        .await?;
+        )?;
     }
     if !current {
         let name = qualified(COALESCE_INDEX_NAME);
@@ -719,8 +699,7 @@ async fn migrate_coalescing_index_tx(
                 COALESCE_COLUMNS.join(", ")
             ),
             (),
-        )
-        .await?;
+        )?;
     }
     Ok(())
 }

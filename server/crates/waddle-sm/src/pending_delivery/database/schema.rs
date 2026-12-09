@@ -167,25 +167,22 @@ async fn delete_legacy_mam_query_frame_rows(
         return Ok(0);
     }
 
-    let mut tx = storage
-        .db
-        .begin()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    let mut deleted = 0;
-    for chunk in row_ids.chunks(LEGACY_MAM_CLEANUP_DELETE_BATCH) {
-        let placeholders = vec!["?"; chunk.len()].join(", ");
-        let sql = format!("DELETE FROM pending_delivery WHERE row_id IN ({placeholders})");
-        let params = chunk.iter().cloned().map(Value::from).collect::<Vec<_>>();
-        deleted += tx
-            .execute(&sql, params)
-            .await
-            .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    Ok(deleted)
+    let row_ids = row_ids.to_vec();
+    waddle_db::settled::write_committed(storage.db, database_error, move |tx| {
+        let mut deleted = 0;
+        for chunk in row_ids.chunks(LEGACY_MAM_CLEANUP_DELETE_BATCH) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("DELETE FROM pending_delivery WHERE row_id IN ({placeholders})");
+            let params = chunk.iter().cloned().map(Value::from).collect::<Vec<_>>();
+            deleted += tx.execute(&sql, params).map_err(database_error)?;
+        }
+        Ok(deleted)
+    })
+    .await
+}
+
+fn database_error(error: waddle_db::DatabaseError) -> PendingStorageError {
+    PendingStorageError::Other(error.to_string())
 }
 
 #[cfg(test)]
@@ -460,50 +457,34 @@ async fn ensure_startup_migration_marker_table(
 async fn initialize_promotion_receipts(
     storage: &OwnerSchemaDb<'_>,
 ) -> Result<(), PendingStorageError> {
-    let mut tx = storage
-        .db
-        .begin_immediate()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    tx.execute(
-        "CREATE TABLE IF NOT EXISTS pending_delivery_sm_promotions (\
-            origin_stream_id TEXT NOT NULL, \
-            sequence BIGINT NOT NULL, \
-            created_at_ms BIGINT NOT NULL DEFAULT 0, \
-            PRIMARY KEY (origin_stream_id, sequence)\
-        )",
-        (),
-    )
-    .await
-    .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    // Existing receipts predate this stamp. Zero means unknown age and only
-    // selects them for source verification; age never authorizes deletion.
-    let alter_sql = "ALTER TABLE pending_delivery_sm_promotions ADD COLUMN created_at_ms BIGINT NOT NULL DEFAULT 0";
-    {
+    waddle_db::settled::write_committed(storage.db, database_error, |tx| {
+        tx.execute(
+            "CREATE TABLE IF NOT EXISTS pending_delivery_sm_promotions (\
+                origin_stream_id TEXT NOT NULL, \
+                sequence BIGINT NOT NULL, \
+                created_at_ms BIGINT NOT NULL DEFAULT 0, \
+                PRIMARY KEY (origin_stream_id, sequence)\
+            )",
+            (),
+        )
+        .map_err(database_error)?;
+        // Existing receipts predate this stamp. Zero means unknown age and only
+        // selects them for source verification; age never authorizes deletion.
+        let alter_sql = "ALTER TABLE pending_delivery_sm_promotions ADD COLUMN created_at_ms BIGINT NOT NULL DEFAULT 0";
         let mut columns = tx
             .query("PRAGMA table_info(pending_delivery_sm_promotions)", ())
-            .await
-            .map_err(|error| PendingStorageError::Other(error.to_string()))?;
+            .map_err(database_error)?;
         let mut has_timestamp = false;
-        while let Some(column) = columns
-            .next()
-            .await
-            .map_err(|error| PendingStorageError::Other(error.to_string()))?
-        {
-            let name: String = column
-                .get(1)
-                .map_err(|error| PendingStorageError::Other(error.to_string()))?;
+        while let Some(column) = columns.next_row() {
+            let name: String = column.get(1).map_err(database_error)?;
             has_timestamp |= name == "created_at_ms";
         }
         if !has_timestamp {
-            tx.execute(alter_sql, ())
-                .await
-                .map_err(|error| PendingStorageError::Other(error.to_string()))?;
+            tx.execute(alter_sql, ()).map_err(database_error)?;
         }
-    }
-    tx.commit()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))
+        Ok(())
+    })
+    .await
 }
 
 /// Release pending rows claimed by SM sessions discarded by the V1014
@@ -519,56 +500,39 @@ async fn initialize_promotion_receipts(
 async fn reset_claims_for_ingress_v1014_once(
     storage: &OwnerSchemaDb<'_>,
 ) -> Result<(), PendingStorageError> {
-    let mut tx = storage
-        .db
-        .begin_immediate()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM pending_delivery_startup_migrations WHERE name = ? LIMIT 1",
-            waddle_db::db_params![V1014_CLAIM_RESET_MARKER],
+    let released = waddle_db::settled::write_committed(storage.db, database_error, |tx| {
+        let already_completed = tx
+            .query_one(
+                "SELECT 1 FROM pending_delivery_startup_migrations WHERE name = ? LIMIT 1",
+                waddle_db::db_params![V1014_CLAIM_RESET_MARKER],
+            )
+            .map_err(database_error)?
+            .is_some();
+        if already_completed {
+            return Ok(0);
+        }
+        let released = tx
+            .execute(
+                "UPDATE pending_delivery SET flushed_in_session = NULL, \
+                                             outbound_sequence = NULL, \
+                                             claimed_at_ms = NULL",
+                (),
+            )
+            .map_err(database_error)?;
+        let marker_sql =
+            "INSERT OR IGNORE INTO pending_delivery_startup_migrations (name, completed_at) \
+                 VALUES (?, ?)";
+        tx.execute(
+            marker_sql,
+            waddle_db::db_params![
+                V1014_CLAIM_RESET_MARKER,
+                chrono::Utc::now().timestamp_millis()
+            ],
         )
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    let already_completed = rows
-        .next()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?
-        .is_some();
-    drop(rows);
-    if already_completed {
-        tx.commit()
-            .await
-            .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-        return Ok(());
-    }
-
-    let released = tx
-        .execute(
-            "UPDATE pending_delivery SET flushed_in_session = NULL, \
-                                         outbound_sequence = NULL, \
-                                         claimed_at_ms = NULL",
-            (),
-        )
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    let marker_sql =
-        "INSERT OR IGNORE INTO pending_delivery_startup_migrations (name, completed_at) \
-             VALUES (?, ?)";
-    tx.execute(
-        marker_sql,
-        waddle_db::db_params![
-            V1014_CLAIM_RESET_MARKER,
-            chrono::Utc::now().timestamp_millis()
-        ],
-    )
-    .await
-    .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-    tx.commit()
-        .await
-        .map_err(|error| PendingStorageError::Other(error.to_string()))?;
+        .map_err(database_error)?;
+        Ok(released)
+    })
+    .await?;
     if released > 0 {
         info!(
             released,

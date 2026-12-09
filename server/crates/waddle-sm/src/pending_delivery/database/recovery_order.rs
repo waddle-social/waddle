@@ -1,7 +1,7 @@
 //! Monotone physical insertion metadata for bounded notification recovery laps.
 
 use super::{PendingRowId, PendingStorageError};
-use waddle_db::{Database, DatabaseError, Transaction};
+use waddle_db::{Database, DatabaseError, WriteTransaction};
 
 const INITIALIZATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 const BACKFILL_BATCH: i64 = 128;
@@ -20,37 +20,34 @@ pub(super) async fn initialize(db: &Database) -> Result<(), PendingStorageError>
         })?
 }
 
-async fn begin(db: &Database) -> Result<Transaction<'_>, PendingStorageError> {
-    db.begin_immediate().await.map_err(other)
-}
-
 fn other(error: DatabaseError) -> PendingStorageError {
     PendingStorageError::Other(error.to_string())
 }
 
 async fn initialize_inner(db: &Database) -> Result<(), PendingStorageError> {
-    let mut tx = begin(db).await?;
-    initialize_sqlite(&mut tx).await?;
-    tx.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_notification_recovery_ordinal ON pending_delivery (notification_recovery_ordinal)", ()).await.map_err(other)?;
-    tx.execute("CREATE INDEX IF NOT EXISTS idx_pending_notification_recovery_due ON pending_delivery (notification_recovery_ordinal) WHERE payload_kind = 'archived' AND flushed_in_session IS NULL AND notification_outboxed_at_ms IS NULL", ()).await.map_err(other)?;
-    tx.commit().await.map_err(other)
+    waddle_db::settled::write_committed(db, other, |tx| {
+        initialize_sqlite(tx)?;
+        tx.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_notification_recovery_ordinal ON pending_delivery (notification_recovery_ordinal)", ()).map_err(other)?;
+        tx.execute("CREATE INDEX IF NOT EXISTS idx_pending_notification_recovery_due ON pending_delivery (notification_recovery_ordinal) WHERE payload_kind = 'archived' AND flushed_in_session IS NULL AND notification_outboxed_at_ms IS NULL", ()).map_err(other)?;
+        Ok(())
+    })
+    .await
 }
 
-async fn initialize_sqlite(tx: &mut Transaction<'_>) -> Result<(), PendingStorageError> {
+fn initialize_sqlite(tx: &mut WriteTransaction<'_, '_>) -> Result<(), PendingStorageError> {
     let has_ordinal = {
         let mut rows = tx
             .query("PRAGMA table_info(pending_delivery)", ())
-            .await
             .map_err(other)?;
         let mut found = false;
-        while let Some(row) = rows.next().await.map_err(other)? {
+        while let Some(row) = rows.next_row() {
             found |= row.get::<String>(1).map_err(other)? == "notification_recovery_ordinal";
         }
         found
     };
     let has_counter = {
-        let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_notification_recovery_counter'", ()).await.map_err(other)?;
-        rows.next().await.map_err(other)?.is_some()
+        let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_notification_recovery_counter'", ()).map_err(other)?;
+        rows.next_row().is_some()
     };
     if has_ordinal && !has_counter {
         return Err(PendingStorageError::Other(
@@ -58,17 +55,15 @@ async fn initialize_sqlite(tx: &mut Transaction<'_>) -> Result<(), PendingStorag
         ));
     }
     if !has_ordinal {
-        tx.execute("ALTER TABLE pending_delivery ADD COLUMN notification_recovery_ordinal INTEGER CHECK (notification_recovery_ordinal IS NULL OR (typeof(notification_recovery_ordinal) = 'integer' AND notification_recovery_ordinal > 0))", ()).await.map_err(other)?;
+        tx.execute("ALTER TABLE pending_delivery ADD COLUMN notification_recovery_ordinal INTEGER CHECK (notification_recovery_ordinal IS NULL OR (typeof(notification_recovery_ordinal) = 'integer' AND notification_recovery_ordinal > 0))", ()).map_err(other)?;
     }
     if !has_counter {
-        tx.execute("CREATE TABLE pending_notification_recovery_counter (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), last_ordinal INTEGER NOT NULL CHECK (typeof(last_ordinal) = 'integer' AND last_ordinal >= 0))", ()).await.map_err(other)?;
-        tx.execute("INSERT INTO pending_notification_recovery_counter (singleton, last_ordinal) VALUES (1, 0)", ()).await.map_err(other)?;
+        tx.execute("CREATE TABLE pending_notification_recovery_counter (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), last_ordinal INTEGER NOT NULL CHECK (typeof(last_ordinal) = 'integer' AND last_ordinal >= 0))", ()).map_err(other)?;
+        tx.execute("INSERT INTO pending_notification_recovery_counter (singleton, last_ordinal) VALUES (1, 0)", ()).map_err(other)?;
     }
     let mut counter = {
-        let mut rows = tx.query("SELECT last_ordinal FROM pending_notification_recovery_counter WHERE singleton = 1", ()).await.map_err(other)?;
-        rows.next()
-            .await
-            .map_err(other)?
+        let mut rows = tx.query("SELECT last_ordinal FROM pending_notification_recovery_counter WHERE singleton = 1", ()).map_err(other)?;
+        rows.next_row()
             .ok_or_else(|| {
                 PendingStorageError::Other("pending recovery counter row missing".to_owned())
             })?
@@ -81,11 +76,8 @@ async fn initialize_sqlite(tx: &mut Transaction<'_>) -> Result<(), PendingStorag
                 "SELECT COALESCE(MAX(notification_recovery_ordinal), 0) FROM pending_delivery",
                 (),
             )
-            .await
             .map_err(other)?;
-        rows.next()
-            .await
-            .map_err(other)?
+        rows.next_row()
             .ok_or_else(|| {
                 PendingStorageError::Other("pending recovery maximum missing".to_owned())
             })?
@@ -97,11 +89,11 @@ async fn initialize_sqlite(tx: &mut Transaction<'_>) -> Result<(), PendingStorag
     loop {
         let ids = {
             let mut rows = match &after {
-                Some(after) => tx.query("SELECT row_id FROM pending_delivery WHERE notification_recovery_ordinal IS NULL AND row_id > ? ORDER BY row_id LIMIT ?", waddle_db::db_params![after.as_str(), BACKFILL_BATCH]).await.map_err(other)?,
-                None => tx.query("SELECT row_id FROM pending_delivery WHERE notification_recovery_ordinal IS NULL ORDER BY row_id LIMIT ?", waddle_db::db_params![BACKFILL_BATCH]).await.map_err(other)?,
+                Some(after) => tx.query("SELECT row_id FROM pending_delivery WHERE notification_recovery_ordinal IS NULL AND row_id > ? ORDER BY row_id LIMIT ?", waddle_db::db_params![after.as_str(), BACKFILL_BATCH]).map_err(other)?,
+                None => tx.query("SELECT row_id FROM pending_delivery WHERE notification_recovery_ordinal IS NULL ORDER BY row_id LIMIT ?", waddle_db::db_params![BACKFILL_BATCH]).map_err(other)?,
             };
             let mut ids = Vec::new();
-            while let Some(row) = rows.next().await.map_err(other)? {
+            while let Some(row) = rows.next_row() {
                 ids.push(PendingRowId::new(row.get::<String>(0).map_err(other)?));
             }
             ids
@@ -113,7 +105,7 @@ async fn initialize_sqlite(tx: &mut Transaction<'_>) -> Result<(), PendingStorag
             counter = counter.checked_add(1).ok_or_else(|| {
                 PendingStorageError::Other("pending recovery ordinal exhausted".to_owned())
             })?;
-            if tx.execute("UPDATE pending_delivery SET notification_recovery_ordinal = ? WHERE row_id = ? AND notification_recovery_ordinal IS NULL", waddle_db::db_params![counter, id.as_str()]).await.map_err(other)? != 1 {
+            if tx.execute("UPDATE pending_delivery SET notification_recovery_ordinal = ? WHERE row_id = ? AND notification_recovery_ordinal IS NULL", waddle_db::db_params![counter, id.as_str()]).map_err(other)? != 1 {
                 return Err(PendingStorageError::Other("pending recovery backfill lost a physical row".to_owned()));
             }
         }
@@ -123,7 +115,6 @@ async fn initialize_sqlite(tx: &mut Transaction<'_>) -> Result<(), PendingStorag
         "UPDATE pending_notification_recovery_counter SET last_ordinal = ? WHERE singleton = 1",
         waddle_db::db_params![counter],
     )
-    .await
     .map_err(other)?;
     for name in [
         "pending_notification_recovery_allocate",
@@ -131,17 +122,10 @@ async fn initialize_sqlite(tx: &mut Transaction<'_>) -> Result<(), PendingStorag
         "pending_notification_recovery_counter_monotone",
     ] {
         tx.execute(&format!("DROP TRIGGER IF EXISTS {name}"), ())
-            .await
             .map_err(other)?;
     }
-    tx.execute(SQLITE_ALLOCATE_TRIGGER, ())
-        .await
-        .map_err(other)?;
-    tx.execute(SQLITE_IMMUTABLE_TRIGGER, ())
-        .await
-        .map_err(other)?;
-    tx.execute(SQLITE_MONOTONE_TRIGGER, ())
-        .await
-        .map_err(other)?;
+    tx.execute(SQLITE_ALLOCATE_TRIGGER, ()).map_err(other)?;
+    tx.execute(SQLITE_IMMUTABLE_TRIGGER, ()).map_err(other)?;
+    tx.execute(SQLITE_MONOTONE_TRIGGER, ()).map_err(other)?;
     Ok(())
 }

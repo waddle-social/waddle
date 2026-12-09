@@ -17,9 +17,7 @@ pub struct AttestedLineage {
 
 /// Create and validate the lineage bootstrap table without writing its row.
 pub async fn ensure_table(db: &Database) -> Result<(), DatabaseError> {
-    let mut tx = db.begin_immediate().await?;
-    ensure_table_in_transaction(&mut tx).await?;
-    tx.commit().await
+    db.write(|tx| ensure_table_in_write(tx)).await
 }
 
 /// Enroll this durable database boundary, or attest the existing enrollment without modifying it.
@@ -32,32 +30,30 @@ pub async fn enroll(
     config: &LineageConfig,
 ) -> Result<AttestedLineage, DatabaseError> {
     let deployment_uuid = required_deployment_uuid(config)?;
-    let mut tx = db.begin_immediate().await?;
-    ensure_table_in_transaction(&mut tx).await?;
-    ensure_single_row(&mut tx).await?;
-
-    let result = match read_record(&mut tx).await? {
-        Some(_) => verify_in_transaction(&mut tx, config).await?,
-        None => {
-            let lineage_uuid = LineageUuid::new();
-            insert_record(
-                &mut tx,
-                LineageRecord {
-                    format: LINEAGE_FORMAT,
+    let config = config.clone();
+    db.write(move |tx| {
+        ensure_table_in_write(tx)?;
+        ensure_single_row_in_write(tx)?;
+        match read_record_in_write(tx)? {
+            Some(_) => verify_in_write_transaction(tx, &config),
+            None => {
+                let lineage_uuid = LineageUuid::new();
+                insert_record_in_write(
+                    tx,
+                    LineageRecord {
+                        format: LINEAGE_FORMAT,
+                        lineage_uuid,
+                        deployment_uuid,
+                    },
+                )?;
+                Ok(AttestedLineage {
                     lineage_uuid,
                     deployment_uuid,
-                },
-            )
-            .await?;
-            AttestedLineage {
-                lineage_uuid,
-                deployment_uuid,
+                })
             }
         }
-    };
-
-    tx.commit().await?;
-    Ok(result)
+    })
+    .await
 }
 
 /// Outcome of [`adopt_if_matched`] for one durable boundary.
@@ -92,38 +88,39 @@ pub async fn adopt_if_matched(
     expected: &[LineageUuid],
 ) -> Result<AdoptOutcome, DatabaseError> {
     let deployment_uuid = required_deployment_uuid(config)?;
-    let mut tx = db.begin_immediate().await?;
-    ensure_table_in_transaction(&mut tx).await?;
-    ensure_single_row(&mut tx).await?;
+    let expected = expected.to_vec();
+    db.write(move |tx| {
+        ensure_table_in_write(tx)?;
+        ensure_single_row_in_write(tx)?;
+        let matched = read_record_in_write(tx)?
+            .map(|row| row.lineage_uuid)
+            .filter(|current| expected.contains(current));
+        let Some(matched) = matched else {
+            return Ok(AdoptOutcome::NotMatched);
+        };
+        let attested = rotate_lineage_in_write(tx, deployment_uuid)?;
+        Ok(AdoptOutcome::Adopted { matched, attested })
+    })
+    .await
+}
 
-    let record = read_record(&mut tx).await?;
-    let matched = record
-        .as_ref()
-        .map(|row| row.lineage_uuid)
-        .filter(|current| expected.contains(current));
-    let Some(matched) = matched else {
-        tx.commit().await?;
-        return Ok(AdoptOutcome::NotMatched);
-    };
-
+/// Replace the lineage UUID of the enrolled row, keeping its deployment.
+pub(super) fn rotate_lineage_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    deployment_uuid: DeploymentUuid,
+) -> Result<AttestedLineage, DatabaseError> {
     let lineage_uuid = LineageUuid::new();
-    update_record(
-        &mut tx,
+    update_record_in_write(
+        tx,
         LineageRecord {
             format: LINEAGE_FORMAT,
             lineage_uuid,
             deployment_uuid,
         },
-    )
-    .await?;
-    tx.commit().await?;
-
-    Ok(AdoptOutcome::Adopted {
-        matched,
-        attested: AttestedLineage {
-            lineage_uuid,
-            deployment_uuid,
-        },
+    )?;
+    Ok(AttestedLineage {
+        lineage_uuid,
+        deployment_uuid,
     })
 }
 
@@ -140,18 +137,14 @@ pub async fn verify(
     Ok(result)
 }
 
-pub(super) async fn ensure_table_in_transaction(
-    tx: &mut Transaction<'_>,
+pub(super) fn ensure_table_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<(), DatabaseError> {
-    tx.execute(lineage_table_sql(), ()).await?;
-    validate_column_set(tx).await
-}
-
-async fn validate_column_set(tx: &mut Transaction<'_>) -> Result<(), DatabaseError> {
-    let mut rows = tx.query("PRAGMA table_info('_lineage')", ()).await?;
+    tx.execute(lineage_table_sql(), ())?;
+    let mut rows = tx.query("PRAGMA table_info('_lineage')", ())?;
 
     let mut found = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         let name: String = row.get(1)?;
         found.push(name);
     }
@@ -241,6 +234,12 @@ pub(super) async fn ensure_single_row(query: &mut impl LineageQuery) -> Result<(
     check_single_row(rows.next().await?)
 }
 
+pub(super) fn ensure_single_row_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<(), DatabaseError> {
+    check_single_row(tx.query_one(SINGLE_ROW_SQL, ())?)
+}
+
 fn check_single_row(row: Option<Row>) -> Result<(), DatabaseError> {
     let row = row.ok_or_else(|| LineageError::MalformedTable {
         detail: "lineage row count query returned no row".to_string(),
@@ -311,6 +310,12 @@ pub(super) async fn read_record(
     decode_record(rows.next().await?)
 }
 
+pub(super) fn read_record_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<Option<LineageRecord>, DatabaseError> {
+    decode_record(tx.query_one(&read_row_sql("_lineage"), ())?)
+}
+
 fn decode_record(row: Option<Row>) -> Result<Option<LineageRecord>, DatabaseError> {
     match row {
         Some(row) => Ok(Some(record_from_row(&row)?)),
@@ -336,28 +341,26 @@ fn record_from_row(row: &Row) -> Result<LineageRecord, DatabaseError> {
     })
 }
 
-async fn insert_record(
-    tx: &mut Transaction<'_>,
+fn insert_record_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     record: LineageRecord,
 ) -> Result<(), DatabaseError> {
     tx.execute(
         "INSERT INTO _lineage (id, format, lineage_uuid, deployment_uuid) VALUES (1, ?, ?, ?)",
         record_values(&record),
-    )
-    .await?;
+    )?;
     Ok(())
 }
 
-pub(super) async fn update_record(
-    tx: &mut Transaction<'_>,
+pub(super) fn update_record_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     record: LineageRecord,
 ) -> Result<(), DatabaseError> {
     tx.execute(
         "UPDATE _lineage SET format = ?, lineage_uuid = ?, deployment_uuid = ?, \
          stamped_at = CURRENT_TIMESTAMP WHERE id = 1",
         record_values(&record),
-    )
-    .await?;
+    )?;
     Ok(())
 }
 

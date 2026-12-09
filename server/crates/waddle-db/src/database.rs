@@ -316,12 +316,14 @@ impl Database {
     /// location as the writer-hold metric's `site` label. Wrappers that want
     /// their own caller's label do the same and call
     /// [`Database::begin_at`].
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub fn begin(&self) -> impl Future<Output = Result<Transaction<'_>, DatabaseError>> + '_ {
         self.begin_at(TxSite::caller())
     }
 
     /// [`Database::begin`] for a call site captured by a wrapper.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn begin_at(&self, site: TxSite) -> Result<Transaction<'_>, DatabaseError> {
         Transaction::begin(&self.db, TxMode::Write, site).await
     }
@@ -340,6 +342,7 @@ impl Database {
 
     /// Begin a transaction that takes the write lock immediately. Use this
     /// for transactions that write after a read.
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub fn begin_immediate(
         &self,
