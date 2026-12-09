@@ -319,6 +319,7 @@ pub mod xep0501_stories_ws;
 pub mod xep0503_channel_placement;
 pub mod xep0503_s2s_inbound_spaces;
 pub mod xep0503_s2s_outbound_spaces_ws;
+pub mod xep0503_space_links;
 pub mod xep0503_space_notifications;
 pub mod xep0503_spaces_ws;
 pub mod xep0511_s2s_account_link_metadata_ws;

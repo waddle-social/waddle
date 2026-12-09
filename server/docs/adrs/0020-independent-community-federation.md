@@ -627,6 +627,15 @@ version 0.3.0 in its header.
   images until that behavior has its own review.
 - A client without Spaces support reaches every accessible child room by its
   plain MUC JID.
+- A Space may list a room on another server as a *link*: a XEP-0402
+  `<conference/>` item that places nothing, grants nothing in the room, and
+  is published and retracted on the Space's own authority. The server keeps
+  only the room's name, refuses a link to any service this deployment runs,
+  to a domain it does not federate with, from an enrolled Space, or beyond
+  100 links per Space, and withholds links from readers at other servers,
+  whose view of a room is its host's to decide (D10). A member joins a
+  linked room as any room, decided by its host
+  ([design](../../../docs/planning/remote-rooms-in-spaces.md)).
 - When this decision was made, no Prosody or ejabberd XEP-0503 module was
   found, and the implementations found were Movim (client) and Slidge 0.4
   beta (read-only gateway). That survey was unverified.

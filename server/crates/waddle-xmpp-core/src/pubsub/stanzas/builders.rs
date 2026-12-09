@@ -157,7 +157,9 @@ pub fn build_pubsub_error(original_iq: &Iq, error: PubSubError) -> Iq {
         | PubSubError::InvalidPayload
         | PubSubError::PayloadRequired
         | PubSubError::SubscriptionIdRequired => (ErrorType::Modify, DefinedCondition::BadRequest),
-        PubSubError::InvalidSubscriptionId => (ErrorType::Modify, DefinedCondition::NotAcceptable),
+        PubSubError::InvalidSubscriptionId | PubSubError::NotAcceptable => {
+            (ErrorType::Modify, DefinedCondition::NotAcceptable)
+        }
         PubSubError::UnsupportedAccessModel => (ErrorType::Cancel, DefinedCondition::NotAcceptable),
         PubSubError::InstantNodesUnsupported => {
             (ErrorType::Modify, DefinedCondition::NotAcceptable)
