@@ -26,8 +26,14 @@ $B --load closed --shape full  --producers 16                    # saturation th
 $B --tenants 8 --hot-tenant --producers 16 --rate 5              # one saturated tenant, 7 cold
 $B --tenants 50 --rate 5 --shape full                            # many tenants
 $B --group-commit-max 1 ...                                      # no batching
+$B --group-commit-budget-ms 100 ...                              # a larger batch budget
 $B ... --jsonl results.jsonl --label my-config                   # keep a JSON line per run
+TMPDIR=/dev/shm $B ...                                           # Turso temp files on tmpfs (see Caveats)
 ```
+
+The measured results and their interpretation are in the report
+`scaling/phase-a-latency-benchmark.md` (not in this repository); the headline
+numbers are in the pull request that added this crate.
 
 Defaults: 5 s warm-up, 20 s measured, group commit cap 16 and budget 10 ms (the
 `TenantDbOptions` defaults), 1000 seeded SM streams, sessions and users per tenant
@@ -123,6 +129,16 @@ share the writer thread, and the XMPP, actor and WebSocket layers above the writ
   simulates a slower one, because a delay added outside the engine (after the
   commit returns) would not hold the writer thread as a real fsync does and would
   misstate batching.
+* The temporary directory matters. Turso creates and removes a temp directory and
+  file under `TMPDIR` for several statements of every message (about 7 for the full
+  shape, `strace -f -e trace=mkdir` shows them). On an ext4 `/tmp` with many tenant
+  writers this costs more than the statements' CPU and dominates the tail (50
+  tenants at 5 msg/s: pooled p99 of 120 to 420 ms, against 10 to 23 ms with
+  `TMPDIR=/dev/shm`). Say which one you used when quoting a number; `--dir` moves
+  only the data files.
+* Group commit admits queued commands only until the budget (`--group-commit-budget-ms`,
+  default 10) is used up, so a message that takes 4.6 ms gives a mean batch of about
+  3 at saturation, however many producers wait.
 * Build profile: the server ships `opt-level = "z"` with fat LTO. The `release`
   profile of this crate repeats that; `--profile perf` is opt-level 3. Say which
   you used when quoting a number.
