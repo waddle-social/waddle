@@ -14,7 +14,6 @@ pub mod mam;
 pub mod mention_markup;
 pub mod occupancy_session;
 pub mod parser_utils;
-pub mod xmpp_uri;
 pub mod presence;
 pub mod pubsub;
 pub mod roster;
@@ -36,6 +35,7 @@ pub mod xep0392;
 pub mod xep0470;
 pub mod xep0472;
 pub mod xep0501;
+pub mod xmpp_uri;
 
 pub use carbons::{
     build_carbons_result, build_received_carbon, build_sent_carbon, is_carbons_disable,

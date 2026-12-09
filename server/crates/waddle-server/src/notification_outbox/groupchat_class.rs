@@ -254,9 +254,8 @@ pub(crate) fn current_room_channel_mention(
     if !mention.is_channel() || mention.noping {
         return false;
     }
-    mention
-        .uri
-        .as_deref()
-        .is_none_or(|uri| waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri).is_some_and(|target| target == room.clone()))
+    mention.uri.as_deref().is_none_or(|uri| {
+        waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri)
+            .is_some_and(|target| target == room.clone())
+    })
 }
-

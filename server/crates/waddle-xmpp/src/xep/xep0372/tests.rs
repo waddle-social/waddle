@@ -108,7 +108,11 @@ fn xep0372_bare_jid_decodes_an_encoded_localpart() {
     let encoded = Reference::mention("xmpp:issue%2342@example.com");
     assert_eq!(
         encoded.bare_jid(),
-        Some("issue#42@example.com".parse::<BareJid>().expect("issue bare"))
+        Some(
+            "issue#42@example.com"
+                .parse::<BareJid>()
+                .expect("issue bare")
+        )
     );
     let mut msg = Message::new(None::<jid::Jid>);
     add_reference(&mut msg, &encoded);
