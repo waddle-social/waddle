@@ -34,6 +34,7 @@ const NS_PUBSUB = "http://jabber.org/protocol/pubsub";
 const NS_PUBSUB_METADATA = "http://jabber.org/protocol/pubsub#meta-data";
 const NS_BOOKMARKS_1 = "urn:xmpp:bookmarks:1";
 const NS_WADDLE_GROUP_DM = "urn:waddle:group-dm:0";
+const NS_NOTIFICATION_SETTINGS = "urn:xmpp:notification-settings:1";
 const NS_MUC_ROOMINFO = "http://jabber.org/protocol/muc#roominfo";
 const DISCO_INFO_NS = "http://jabber.org/protocol/disco#info";
 const DISCO_ITEMS_NS = "http://jabber.org/protocol/disco#items";
@@ -331,7 +332,27 @@ type PubsubBookmarkItem = {
   name?: string;
   /** XEP-0402 `autojoin`; omitted attribute means false for bookmarks. */
   autojoin?: boolean;
+  /** The XEP-0492 fallback notification setting is `never`. */
+  notifyNever?: boolean;
 };
+
+/**
+ * Whether a bookmark's XEP-0492 fallback setting (the first one without
+ * identity attributes, across every `<notify/>`) is `never`.
+ */
+function bookmarkNotifiesNever(conference: Element): boolean {
+  for (const extensions of elementChildren(conference, "extensions", NS_BOOKMARKS_1)) {
+    for (const notify of elementChildren(extensions, "notify", NS_NOTIFICATION_SETTINGS)) {
+      const fallback = Array.from(notify.children).find((setting) =>
+        setting.namespaceURI === NS_NOTIFICATION_SETTINGS
+        && ["always", "on-mention", "never"].includes(setting.localName)
+        && setting.getAttribute("identity-category") === null
+        && setting.getAttribute("identity-type") === null);
+      if (fallback) return fallback.localName === "never";
+    }
+  }
+  return false;
+}
 
 async function sendPubsubItems(xmpp: HybridClient, to: string, node: string): Promise<PubsubBookmarkItem[]> {
   return (await sendSpaceItems(xmpp, to, node, "")).bookmarks;
@@ -378,6 +399,7 @@ async function sendSpaceItems(
         jid: roomJid,
         name: conference.getAttribute("name") ?? undefined,
         autojoin: parseBooleanValue(conference.getAttribute("autojoin")) ?? false,
+        notifyNever: bookmarkNotifiesNever(conference),
       };
     });
   return { bookmarks, images: homeDomain ? parseSpaceImages(items, homeDomain) : {} };
@@ -624,7 +646,10 @@ export async function discoverTopology(
   const spaceBookmarkedRoomJids = new Set<string>();
   const userBookmarkedRoomJids = new Set<string>();
   const spaceItems: Array<{ spaceId: string; roomJid: string; autojoin: boolean; name?: string }> = [];
-  const userBookmarkItems: Array<{ roomJid: string; autojoin: boolean; name?: string }> = [];
+  const userBookmarkItems: Array<{ roomJid: string; autojoin: boolean; name?: string; left: boolean }> = [];
+  // Home rooms the user left: their own bookmark has `autojoin` off and
+  // notifications off, as `set_room_membership` publishes on every client.
+  const leftRoomJids = new Set<string>();
   const remoteRoomSuggestions: RemoteRoomSuggestion[] = [];
   const unavailableRemoteRooms: UnavailableRemoteRoom[] = [];
   const spaces: DiscoveredSpace[] = [];
@@ -722,6 +747,7 @@ export async function discoverTopology(
         roomJid: barePeerJid(bookmark.jid),
         autojoin: bookmark.autojoin ?? false,
         name: bookmark.name,
+        left: !bookmark.autojoin && !!bookmark.notifyNever,
       });
     }
   } else {
@@ -796,6 +822,7 @@ export async function discoverTopology(
       }
       continue;
     }
+    if (bookmark.left) leftRoomJids.add(roomJid);
     const existing = bookmarkedRooms.get(roomJid);
     bookmarkedRooms.set(roomJid, {
       ...existing,
@@ -893,6 +920,7 @@ export async function discoverTopology(
       ...roomWithoutSpace,
       position,
       isBookmarked: !!bookmark,
+      ...(leftRoomJids.has(roomJid) ? { hasLeft: true } : {}),
       ...(bookmark?.spaceId
         ? { spaceId: bookmark.spaceId, standalone: false, autojoin: bookmark.autojoin }
         : parentSpaceId

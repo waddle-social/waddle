@@ -185,6 +185,7 @@ const {
   handleAddPeopleToDm,
   openCreateChannelDialog,
   openChannelEdit,
+  handleLeaveChannel,
   sendActiveMessage,
   sendThreadMessage,
   sendCallChatMessage,
@@ -1000,7 +1001,7 @@ async function joinActiveRoomWithPassword(password: string) {
               :is-sending="activeIsSending"
               :can-manage-channels="waddles.canOpenRoomSettings.value"
               :can-add-people-to-room="waddles.canManageCurrentMembers.value"
-              :can-leave-room="false"
+              :can-leave-room="waddles.canLeaveCurrentChannel.value"
               :member-count="displayedMemberCount"
               :member-state="displayedMemberState"
               :typing-users="activeTypingUsers"
@@ -1033,6 +1034,7 @@ async function joinActiveRoomWithPassword(password: string) {
               @discard-message="discardActiveMessage"
               @dismiss-error="ui.clearActionError()"
               @add-people-to-room="addPeopleToRoom"
+              @leave-room="handleLeaveChannel"
               @moderate-message="moderateActiveMessage"
               @react-message="reactActiveMessage"
               @pin-message="pinActiveMessage"

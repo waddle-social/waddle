@@ -550,6 +550,8 @@ export function useChatAppController() {
     messaging,
     members,
     activeExtensionRouteKey,
+    notifySettings,
+    openRooms: pageNavigation.openRooms,
   });
 
   const routeSync = useRouteSync({
@@ -710,6 +712,9 @@ export function useChatAppController() {
     handleUpdateChannel: workspaceDialogs.handleUpdateChannel,
     handleDeleteChannel: workspaceDialogs.handleDeleteChannel,
     confirmDeleteChannel: workspaceDialogs.confirmDeleteChannel,
+    handleLeaveChannel: workspaceDialogs.handleLeaveChannel,
+    confirmLeaveChannel: workspaceDialogs.confirmLeaveChannel,
+    rejoinChannel: workspaceDialogs.rejoinChannel,
     handleUpdateWaddle: workspaceDialogs.handleUpdateWaddle,
     handleDeleteWaddle: workspaceDialogs.handleDeleteWaddle,
     confirmDeleteWaddle: workspaceDialogs.confirmDeleteWaddle,

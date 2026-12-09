@@ -26,6 +26,7 @@ import { mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
+import type { NotifySettingsStore } from "@/lib/notify-settings";
 
 interface LoadSpaceOptions {
   loadStructure?: boolean;
@@ -178,15 +179,34 @@ export function useWaddleDirectory(
     ),
   );
 
+  const byPosition = (a: ChannelSummary, b: ChannelSummary) =>
+    (a.position ?? 0) - (b.position ?? 0) ||
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+
+  /** The rooms the user is in: everything that lists rooms but Browse rooms. */
   const sortedChannels = computed(() =>
-    [...channels.value]
-      .filter((channel) => !channel.isGroupDm)
-      .sort(
-      (a, b) =>
-        (a.position ?? 0) - (b.position ?? 0) ||
-        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-    ),
+    channels.value.filter((channel) => !channel.isGroupDm && !channel.hasLeft).sort(byPosition),
   );
+
+  /** A room on the home server the user is in; rooms elsewhere are left from the remote dialog. */
+  const canLeaveCurrentChannel = computed(() => {
+    const channel = currentChannel.value;
+    return !!channel?.jid && !channel.remoteHost && !channel.isGroupDm;
+  });
+
+  /** Home rooms the user left, which Browse rooms offers to join again. */
+  const leftChannels = computed(() =>
+    channels.value.filter((channel) => !channel.isGroupDm && channel.hasLeft).sort(byPosition),
+  );
+
+  function markChannelLeft(channelId: string, left: boolean) {
+    channels.value = channels.value.map((channel) =>
+      channel.id !== channelId
+        ? channel
+        : left
+          ? { ...channel, hasLeft: true }
+          : (({ hasLeft: _left, ...rest }) => rest)(channel));
+  }
 
   const sortedMembers = computed(() => {
     const order = { owner: 0, admin: 1, member: 2, outcast: 3, none: 4 } as const;
@@ -438,6 +458,7 @@ export function useWaddleDirectory(
         // affiliation.
         ...(c.pinPermission ? { pinPermission: c.pinPermission } : {}),
         ...(c.remoteHost ? { remoteHost: c.remoteHost } : {}),
+        ...(c.hasLeft ? { hasLeft: true } : {}),
       }));
 
       const channelList = allRooms.filter((channel) => !channel.isGroupDm);
@@ -467,12 +488,15 @@ export function useWaddleDirectory(
         return null;
       }
 
+      // A room the user left is opened only by joining it again.
+      const openable = allRooms.filter((c) => !c.hasLeft);
       const nextChannelId =
-        preferredChannelId && allRooms.some((c) => c.id === preferredChannelId)
+        preferredChannelId && openable.some((c) => c.id === preferredChannelId)
           ? preferredChannelId
-          : activeChannelId.value && allRooms.some((c) => c.id === activeChannelId.value)
+          : activeChannelId.value && openable.some((c) => c.id === activeChannelId.value)
             ? activeChannelId.value
-            : channelList.find((c) => c.id === "chat" || c.name.toLowerCase() === "chat")?.id ?? channelList[0]?.id ?? null;
+            : channelList.find((c) => !c.hasLeft && (c.id === "chat" || c.name.toLowerCase() === "chat"))?.id
+              ?? channelList.find((c) => !c.hasLeft)?.id ?? null;
 
       activeChannelId.value = nextChannelId;
       const nextChannel = allRooms.find((channel) => channel.id === nextChannelId);
@@ -895,6 +919,62 @@ export function useWaddleDirectory(
   }
 
   /**
+   * Leave the current room on the home server, as Slack's "Leave channel":
+   * the user's XEP-0402 bookmark records it (autojoin off, notifications
+   * off) for every device, then the occupancy ends (XEP-0045 §7.14). The
+   * room leaves the sidebar and stays in Browse rooms. Another room is
+   * opened in its place. Returns `true` on success.
+   */
+  async function leaveChannel(store: Pick<NotifySettingsStore, "setMembership">): Promise<boolean> {
+    const generation = clientGeneration;
+    const channel = currentChannel.value;
+    const client = xmppClient.value;
+    if (!channel?.jid || channel.remoteHost || channel.isGroupDm || !client) return false;
+    isSubmitting.value = true;
+    clearActionError();
+    try {
+      const published = await store.setMembership(client, { roomJid: channel.jid, left: true, name: channel.name });
+      if (generation !== clientGeneration) return false;
+      if (published !== "ok") {
+        actionError.value = "Couldn't leave the room. Try again.";
+        return false;
+      }
+      // The bookmark already keeps every device out; a room whose
+      // occupancy already ended has nothing more to leave.
+      await client.leaveRoom(channel.jid).catch(() => undefined);
+      if (generation !== clientGeneration) return false;
+      markChannelLeft(channel.id, true);
+      await loadStructure();
+      return generation === clientGeneration;
+    } finally {
+      if (generation === clientGeneration) isSubmitting.value = false;
+    }
+  }
+
+  /**
+   * Join a home room the user left again: the bookmark joins it on every
+   * device from now on. The caller opens the room, which joins it here.
+   */
+  async function rejoinChannel(
+    channelId: string,
+    store: Pick<NotifySettingsStore, "setMembership">,
+  ): Promise<boolean> {
+    const generation = clientGeneration;
+    const channel = channels.value.find((c) => c.id === channelId);
+    const client = xmppClient.value;
+    if (!channel?.jid || !client) return false;
+    clearActionError();
+    const published = await store.setMembership(client, { roomJid: channel.jid, left: false, name: channel.name });
+    if (generation !== clientGeneration) return false;
+    if (published !== "ok") {
+      actionError.value = "Couldn't join the room. Try again.";
+      return false;
+    }
+    markChannelLeft(channelId, false);
+    return true;
+  }
+
+  /**
    * Move a channel to a different XEP-0503 Space. Returns `true` on
    * success.
    *
@@ -1039,6 +1119,10 @@ export function useWaddleDirectory(
     currentRole,
     sortedSpaces,
     sortedChannels,
+    leftChannels,
+    leaveChannel,
+    rejoinChannel,
+    canLeaveCurrentChannel,
     sortedMembers,
     canManageCommunity,
     canManageChannels,

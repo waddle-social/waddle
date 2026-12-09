@@ -1781,6 +1781,33 @@ pub enum WaddleSetRoomNotificationModeOutcome {
     Error,
 }
 
+/// Whether the user is in a room, as `WaddleClient::set_room_membership`
+/// publishes it in their XEP-0402 bookmark.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum WaddleRoomMembership {
+    /// Left: `autojoin` off and notifications off.
+    Left,
+    /// In the room: `autojoin` on, with `notifyMode` as its notification mode.
+    Joined {
+        /// Notification mode the room gets back.
+        #[serde(rename = "notifyMode")]
+        notify_mode: waddle_xmpp_client::xep::xep0492::NotifyMode,
+    },
+}
+
+/// Options bag for `WaddleClient::set_room_membership`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetRoomMembershipOptions {
+    /// Bare JID of the room.
+    pub room_jid: String,
+    /// Whether the user is in the room from now on.
+    pub membership: WaddleRoomMembership,
+    /// `<conference name='…'>` to use when no bookmark exists yet.
+    pub name: Option<String>,
+}
+
 /// Options bag for `WaddleClient::set_room_notification_mode`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

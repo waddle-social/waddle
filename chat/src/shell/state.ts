@@ -39,6 +39,7 @@ export function useChatShellState() {
   const showPinnedPanel = ref(false);
   const confirmDeleteWaddle = ref(false);
   const confirmDeleteChannel = ref(false);
+  const confirmLeaveChannel = ref(false);
   const showNewDm = ref(false);
   /** Cmd+K / Ctrl+K quick switcher. */
   const showQuickSwitcher = ref(false);
@@ -78,6 +79,7 @@ export function useChatShellState() {
     showQuickSwitcher,
     groupDmSeedPeerJid,
     confirmDeleteChannel,
+    confirmLeaveChannel,
     confirmRemoveMember,
     actionError,
     clearActionError,

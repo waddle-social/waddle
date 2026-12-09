@@ -249,6 +249,7 @@ function roomsPageController(options: { federation: boolean; channels?: unknown[
       federationAvailable: ref(options.federation),
       isLoadingStructure: ref(false),
       unavailableRemoteRooms: ref([]),
+      leftChannels: ref([]),
       currentSpace: ref(null),
       sortedSpaces: ref([]),
       activeChannelId: ref(null),
