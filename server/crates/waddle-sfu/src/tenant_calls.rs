@@ -8,7 +8,7 @@
 //! limit never affects another.
 
 use chrono::Duration;
-use jid::BareJid;
+use jid::{BareJid, DomainPart};
 
 use crate::call::{CallId, Identity};
 use crate::service::SfuService;
@@ -131,6 +131,39 @@ impl CallRoomOwner {
     }
 }
 
+/// Immutable ownership boundary of a dedicated SFU, including the actual
+/// configured MUC service (which need not be derived from the account domain).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallTenantScope {
+    account_domain: DomainPart,
+    muc_domain: Option<DomainPart>,
+}
+
+impl CallTenantScope {
+    pub fn new(account_domain: DomainPart, muc_domain: Option<DomainPart>) -> Self {
+        Self {
+            account_domain,
+            muc_domain,
+        }
+    }
+
+    pub fn owns(&self, owner: &CallRoomOwner) -> bool {
+        match owner {
+            CallRoomOwner::MucRoom(room) => self
+                .muc_domain
+                .as_ref()
+                .is_some_and(|domain| domain.as_str() == room.domain().as_str()),
+            CallRoomOwner::Initiator(account) => {
+                self.account_domain.as_str() == account.domain().as_str()
+            }
+        }
+    }
+
+    pub fn owns_call(&self, call_id: &CallId) -> bool {
+        CallRoomOwner::parse(call_id.as_str()).is_some_and(|owner| self.owns(&owner))
+    }
+}
+
 /// Whether `call_id` names a room of the tenant whose XMPP domain is
 /// `tenant_domain`: a MUC room on `muc.<tenant_domain>`, or a 1:1 call
 /// (`<initiator bare JID>::<sid>`) whose initiator is an account of the tenant.
@@ -183,6 +216,21 @@ mod tests {
         for unowned in ["sid-only", "::sid", "muc.a.example", "a.example::sid"] {
             assert_eq!(CallRoomOwner::parse(unowned), None, "{unowned}");
         }
+    }
+
+    #[test]
+    fn configured_call_scope_uses_account_and_muc_service_domains() {
+        let scope = CallTenantScope::new(
+            "example.org".parse().expect("account domain"),
+            Some("conference.example.org".parse().expect("MUC domain")),
+        );
+        assert!(scope.owns_call(&call("meeting@conference.example.org")));
+        assert!(scope.owns_call(&call("alice@example.org::sid")));
+        assert!(!scope.owns_call(&call("meeting@muc.example.org")));
+        let account_only =
+            CallTenantScope::new("example.org".parse().expect("account domain"), None);
+        assert!(account_only.owns_call(&call("alice@example.org::sid")));
+        assert!(!account_only.owns_call(&call("meeting@conference.example.org")));
     }
 
     #[test]

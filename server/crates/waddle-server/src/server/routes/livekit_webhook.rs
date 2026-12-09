@@ -1047,6 +1047,9 @@ async fn reconcile_once(
     waddle_xmpp::telemetry::call::add_reconcile_rooms_adopted(summary.rooms_adopted);
     waddle_xmpp::telemetry::call::add_reconcile_rooms_swept(summary.rooms_swept);
     waddle_xmpp::telemetry::call::add_reconcile_occupancy_failures(summary.occupancy_failures);
+    waddle_xmpp::telemetry::call::add_reconcile_foreign_rooms_dropped(
+        summary.foreign_rooms_dropped,
+    );
     if !summary.swept.is_empty() {
         info!(
             count = summary.swept.len(),
@@ -2163,6 +2166,7 @@ mod tests {
                 rooms_adopted: 2,
                 rooms_swept: 1,
                 occupancy_failures: 4,
+                foreign_rooms_dropped: 5,
             })),
         };
         let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
@@ -2194,6 +2198,10 @@ mod tests {
         assert_eq!(
             metrics.counter_sum("waddle.call.reconcile.occupancy_failures", &[]),
             Some(4)
+        );
+        assert_eq!(
+            metrics.counter_sum("waddle.call.reconcile.foreign_rooms_dropped", &[]),
+            Some(5)
         );
         assert_eq!(
             metrics.metric_unit("waddle.call.reconcile.pass_duration"),

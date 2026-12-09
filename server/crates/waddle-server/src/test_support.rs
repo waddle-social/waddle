@@ -452,6 +452,25 @@ pub fn call_fixture_room_registry(
     state.room_registry_of(room)
 }
 
+/// Persist a teardown through the production owning-tenant producer.
+#[cfg(feature = "test-support")]
+pub async fn enqueue_call_teardown(
+    state: &WebSocketState,
+    intent: crate::call_teardown_outbox::CallTeardownIntent,
+) -> Result<(), crate::call_teardown_outbox::CallTeardownOutboxError> {
+    crate::call_teardown_outbox::enqueue_for_call(state, intent).await
+}
+
+/// Construct the production SFU failure sink against a call-manager fixture.
+#[cfg(feature = "test-support")]
+pub fn call_teardown_failure_sink(state: &WebSocketState) -> waddle_sfu::TeardownFailureSink {
+    crate::call_teardown_outbox::teardown_failure_sink(
+        &state.deps.app_state,
+        state.deps.protocol.call_teardown_persistence.clone(),
+        state.deps.app_state.default_tenant_services().is_some(),
+    )
+}
+
 /// Drain bound teardown work at an explicit time so ownership deferral
 /// tests can advance to the next due claim without a wall-clock sleep.
 #[cfg(feature = "test-support")]

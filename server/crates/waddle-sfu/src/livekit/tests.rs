@@ -3282,6 +3282,142 @@ async fn reconcile_streak_resets_on_reregistration() {
     assert_eq!(sfu.participant_count(&call), 1);
 }
 
+#[test]
+fn participant_token_owner_validation_requires_a_scope_match_and_bound_owner() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let dedicated = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let shared = LiveKitSfu::with_admin(fixture_config(), admin);
+    let binding = Some(crate::CallBindingId::from_uuid(uuid::Uuid::new_v4()));
+    for (name, dedicated_allowed, shared_allowed) in [
+        ("meeting@conference.example.org", true, true),
+        ("meeting@conference.example.net", false, true),
+        ("alice@example.org::direct", true, true),
+        ("opaque-legacy-name", false, false),
+    ] {
+        let call = CallId::try_new(name).expect("call name");
+        assert_eq!(
+            dedicated
+                .validate_participant_token_owner(&call, binding)
+                .is_ok(),
+            dedicated_allowed
+        );
+        assert_eq!(
+            shared
+                .validate_participant_token_owner(&call, binding)
+                .is_ok(),
+            shared_allowed
+        );
+    }
+}
+
+#[tokio::test]
+async fn dedicated_listing_returns_only_owned_room_names_and_counts_others() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let owned = CallId::try_new("meeting@conference.example.org").expect("call");
+    let other = CallId::try_new("meeting@conference.example.net").expect("call");
+    admin.set_rooms(vec![
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Waddle(owned.clone()),
+            sid: None,
+            num_participants: None,
+        },
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Waddle(other),
+            sid: None,
+            num_participants: None,
+        },
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Foreign("non Waddle room".to_owned()),
+            sid: None,
+            num_participants: None,
+        },
+    ]);
+    let (rooms, dropped) = sfu.list_owned_rooms().await.expect("listing");
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0].name.as_waddle(), Some(&owned));
+    assert_eq!(dropped, 2);
+}
+
+#[tokio::test]
+async fn dedicated_reconcile_adopts_rooms_owned_by_its_configured_muc_service() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let call = CallId::try_new("meeting@conference.example.org").expect("call");
+    let alice = fixture_identity("alice");
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: Some(RoomSid::try_new("RM_meeting").expect("room SID")),
+        num_participants: Some(1),
+    }]);
+    admin.set_live(&call, vec![alice.clone()]);
+    let summary = sfu.reconcile_active_calls(ChronoDuration::zero()).await;
+    assert_eq!(summary.rooms_adopted, 1);
+    assert_eq!(summary.foreign_rooms_dropped, 0);
+    assert!(sfu.has_call_participant(&call, &alice));
+}
+
+/// Adoption revalidates room SIDs, but the dropped-inventory counter is
+/// defined per reconciliation pass, not per SID lookup.
+#[tokio::test]
+async fn dedicated_reconcile_counts_inventory_drops_once_during_multiple_adoptions() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let owned = [
+        CallId::try_new("first@conference.example.org").expect("first"),
+        CallId::try_new("second@conference.example.org").expect("second"),
+    ];
+    let unrelated = CallId::try_new("meeting@conference.example.net").expect("room");
+    let alice = fixture_identity("alice");
+    admin.set_rooms(
+        owned
+            .iter()
+            .chain(std::iter::once(&unrelated))
+            .enumerate()
+            .map(|(i, call)| crate::ListedRoom {
+                name: crate::ListedRoomName::Waddle(call.clone()),
+                sid: Some(RoomSid::try_new(format!("RM_inventory_{i}")).expect("room SID")),
+                num_participants: Some(1),
+            })
+            .collect(),
+    );
+    for call in &owned {
+        admin.set_live(call, vec![alice.clone()]);
+    }
+    let summary = sfu.reconcile_active_calls(ChronoDuration::zero()).await;
+    assert_eq!(summary.rooms_examined, 2);
+    assert_eq!(summary.rooms_adopted, 2);
+    assert_eq!(admin.occupancy_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        summary.foreign_rooms_dropped, 1,
+        "count the authoritative inventory only"
+    );
+    for call in &owned {
+        assert!(sfu.has_call_participant(call, &alice));
+    }
+    assert!(!sfu.active_calls().contains(&unrelated));
+}
+
 #[tokio::test]
 async fn reconcile_discovers_listed_livekit_rooms_and_sweeps_disconnected_after_grace() {
     let admin = Arc::new(RecordingAdmin::default());

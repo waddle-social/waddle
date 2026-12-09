@@ -709,6 +709,8 @@ pub struct ReconcilePassSummary {
     pub rooms_adopted: u64,
     pub rooms_swept: u64,
     pub occupancy_failures: u64,
+    /// Entries discarded from a dedicated provider's initial room inventory.
+    pub foreign_rooms_dropped: u64,
 }
 
 /// Periodic reconciliation against the SFU's ground truth.

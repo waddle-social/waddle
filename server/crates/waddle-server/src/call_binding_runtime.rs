@@ -136,7 +136,7 @@ impl RetainedSharedSfus {
                 .iter()
                 .position(|handle| handle.sfu.service.ws_url() == &config.ws_url);
             let previous = index.map(|index| &handles[index]);
-            match resolver.build_retained_sfu(config, previous) {
+            match resolver.build_retained_sfu(config, None, previous) {
                 Ok(handle) => {
                     handle.activate();
                     if let Some(index) = index {
@@ -584,8 +584,11 @@ impl CallBindingManager {
                 if Arc::ptr_eq(&retained.sfu, &configured.sfu) {
                     Arc::clone(configured)
                 } else {
-                    resolver
-                        .build_retained_sfu(configured.accepted_config().clone(), Some(retained))?
+                    resolver.build_retained_sfu(
+                        configured.accepted_config().clone(),
+                        configured.tenant_scope.clone(),
+                        Some(retained),
+                    )?
                 }
             } else {
                 Arc::clone(configured)
@@ -659,6 +662,7 @@ impl CallBindingManager {
                             Some(retained) if !Arc::ptr_eq(&retained.sfu, &configured.sfu) => {
                                 resolver.build_retained_sfu(
                                     configured.accepted_config().clone(),
+                                    configured.tenant_scope.clone(),
                                     Some(retained),
                                 )?
                             }
@@ -1251,6 +1255,23 @@ impl CallBindingManager {
         let state = self.state().ok()?;
         let (_, entry) = self.entry_for_existing(&state, call_id).ok()?;
         Some(Arc::clone(&entry.outbox))
+    }
+
+    /// Capture one owning entry for the initial write and any retry. A
+    /// manifest transition must not re-route a failed write to another store.
+    pub(crate) fn binding_teardown_producer(
+        &self,
+        call_id: &CallId,
+    ) -> Result<
+        (
+            Arc<CallTeardownOutboxStore>,
+            CallTeardownPersistenceSupervisor,
+        ),
+        CallBindingManagerError,
+    > {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        Ok((Arc::clone(&entry.outbox), entry.persistence.clone()))
     }
 
     pub(crate) fn binding_persistence(
