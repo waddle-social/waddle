@@ -20,9 +20,7 @@ use crate::tenant_db::observe::{
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
 use crate::tenant_db::stmt_cache::{self, Checkout, StmtCache, StmtClass, MAX_CACHED};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
-use crate::tenant_db::tx_control::{
-    ends_transaction, rolls_back_to_savepoint, script_ends_transaction,
-};
+use crate::tenant_db::tx_control::{ends_transaction, refused_in_closure, rolls_back_to_savepoint};
 use crate::tenant_db::value::{Row, Value};
 use crate::tenant_schema::{migration_chain, TenantMigration};
 
@@ -91,30 +89,50 @@ pub(crate) struct WorkerShared {
 
 /// Synchronous statement access inside a transaction closure. It runs on the
 /// owner thread, between `BEGIN IMMEDIATE` and `COMMIT`.
+///
+/// The transaction belongs to the writer, not to the closure, and with group
+/// commit other callers' work is in it. A closure therefore cannot end it:
+/// `BEGIN`, `COMMIT`, `END`, `ROLLBACK` (but not `ROLLBACK TO`) and anything
+/// naming the batch's own savepoint are refused before they run. The engine
+/// can still end it (a runtime error outside a constraint rolls back the whole
+/// transaction); after every statement the connection is checked, and once the
+/// transaction is gone every statement fails with
+/// [`TenantDbError::TransactionEnded`] without running, so a closure can never
+/// run a statement in autocommit.
 pub struct Tx<'a> {
     worker: &'a Worker,
     statements: &'a Cell<u64>,
+    ended: bool,
 }
 
 impl<'a> Tx<'a> {
     fn new(worker: &'a Worker, statements: &'a Cell<u64>) -> Self {
-        Self { worker, statements }
+        Self {
+            worker,
+            statements,
+            ended: false,
+        }
     }
 
-    /// The transaction belongs to the writer, not to the closure, and with
-    /// group commit other callers' work is in it: `COMMIT`, `END` and
-    /// `ROLLBACK` (but not `ROLLBACK TO`) are refused before they run.
-    fn refuse_ending(sql: &str, script: bool) -> Result<(), TenantDbError> {
-        let ends = if script {
-            script_ends_transaction(sql)
-        } else {
-            ends_transaction(sql)
-        };
-        if ends {
-            Err(TenantDbError::TransactionEnded)
-        } else {
-            Ok(())
+    /// Refuse the statement before it runs: the transaction already ended, or
+    /// the statement would end or tamper with it.
+    fn admit(&mut self, sql: &str) -> Result<(), TenantDbError> {
+        if self.ended || refused_in_closure(sql) {
+            return Err(TenantDbError::TransactionEnded);
         }
+        self.statements.set(self.statements.get() + 1);
+        Ok(())
+    }
+
+    /// Check, after a statement, that the transaction is still open; if the
+    /// engine ended it, the statement's own result is replaced by
+    /// `TransactionEnded` and the transaction counts as ended.
+    fn settled<T>(&mut self, result: Result<T, TenantDbError>) -> Result<T, TenantDbError> {
+        if matches!(self.worker.conn.is_autocommit(), Ok(true)) {
+            self.ended = true;
+            return Err(TenantDbError::TransactionEnded);
+        }
+        result
     }
 
     /// Execute a statement that returns no rows; returns the rows changed.
@@ -123,9 +141,9 @@ impl<'a> Tx<'a> {
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<u64, TenantDbError> {
-        Self::refuse_ending(sql, false)?;
-        self.statements.set(self.statements.get() + 1);
-        self.worker.raw_execute(sql, &params.into())
+        self.admit(sql)?;
+        let result = self.worker.raw_execute(sql, &params.into());
+        self.settled(result)
     }
 
     /// Run a row-returning statement (`SELECT`, `... RETURNING`).
@@ -134,16 +152,16 @@ impl<'a> Tx<'a> {
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<Vec<Row>, TenantDbError> {
-        Self::refuse_ending(sql, false)?;
-        self.statements.set(self.statements.get() + 1);
-        self.worker.raw_query(sql, &params.into())
+        self.admit(sql)?;
+        let result = self.worker.raw_query(sql, &params.into());
+        self.settled(result)
     }
 
     /// Run several `;`-separated statements without parameters.
     pub fn execute_batch(&mut self, sql: &str) -> Result<(), TenantDbError> {
-        Self::refuse_ending(sql, true)?;
-        self.statements.set(self.statements.get() + 1);
-        self.worker.raw_batch(sql)
+        self.admit(sql)?;
+        let result = self.worker.raw_batch(sql);
+        self.settled(result)
     }
 }
 

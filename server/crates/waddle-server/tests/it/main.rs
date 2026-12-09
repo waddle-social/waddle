@@ -179,6 +179,7 @@ pub mod wasm_fuel_epoch_bounds;
 pub mod wasm_memory_fuel_boundaries;
 pub mod websocket_admission_live;
 pub mod websocket_transport;
+pub mod writer_queue;
 pub mod writer_support;
 pub mod ws_pubsub_service_dispatch;
 pub mod xep0012_0202_ws;

@@ -172,6 +172,25 @@ pub(crate) struct Faults {
     /// The next batch `COMMIT` is not issued: it fails as a refused commit
     /// would, and the transaction is rolled back.
     pub(crate) fail_next_batch_commit: AtomicBool,
+    /// The next execution of this batch-savepoint statement fails (0: none,
+    /// otherwise a [`SavepointStep`] code).
+    pub(crate) fail_next_savepoint_step: AtomicU8,
+    /// The injected savepoint failure also rolls the whole transaction back,
+    /// as an engine abort would.
+    pub(crate) savepoint_fault_ends_tx: AtomicBool,
+}
+
+/// The savepoint statements the writer issues around a batch member, for
+/// fault injection in tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavepointStep {
+    /// `SAVEPOINT` before a member's closure.
+    Open = 1,
+    /// `RELEASE` after a member's closure succeeded.
+    Release = 2,
+    /// `ROLLBACK TO` after a member's closure failed.
+    RollbackTo = 3,
 }
 
 const TIMED_OUT: u8 = 1;

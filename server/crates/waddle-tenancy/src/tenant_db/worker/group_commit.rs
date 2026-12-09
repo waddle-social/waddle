@@ -37,13 +37,29 @@
 //!
 //! # A member that ends the shared transaction
 //!
-//! [`Tx`](super::Tx) refuses `COMMIT`, `END` and `ROLLBACK` before they run,
-//! also inside `execute_batch` scripts. What it cannot see (`INSERT OR
-//! ROLLBACK`, an engine error that aborts the transaction) is caught by
-//! checking after every closure that the transaction is still open: the
-//! offending member fails with `TransactionEnded`, and the members already
-//! held get `CommitOutcomeUnknown`, because whether their work was committed
-//! or rolled back along with it cannot be told.
+//! [`Tx`](super::Tx) refuses `BEGIN`, `COMMIT`, `END` and `ROLLBACK` (not
+//! `ROLLBACK TO`) and any statement naming the batch savepoint before they
+//! run, also inside `execute_batch` scripts and behind comments. So no
+//! closure can commit, and none can hide a commit behind a new `BEGIN`.
+//!
+//! The engine can still end the transaction by itself: a runtime error that
+//! is not a constraint violation (a malformed JSON value, an integer
+//! overflow) rolls back the whole transaction, savepoints included, and
+//! `INSERT OR ROLLBACK` does so on purpose. `Tx` checks after every
+//! statement whether the connection fell back to autocommit; if so that
+//! statement and every later one on the same `Tx` fail with
+//! `TransactionEnded` without running, so a closure never executes a
+//! statement outside the transaction. The batch then finds the transaction
+//! gone after the member. Because nothing in it can have issued `COMMIT`,
+//! the only cause is a rollback: nothing was committed. The offending member
+//! gets its own error, the batch ends, and every member already held gets
+//! `BatchRolledBack`, which is definite and retryable. Closures are `FnOnce`
+//! and are not re-run.
+//!
+//! Where the savepoint itself cannot be trusted (`RELEASE` or `ROLLBACK TO`
+//! fails and cannot be repaired) the writer rolls the whole transaction back
+//! and the held members get `CommitOutcomeUnknown`: that path does not claim
+//! more than it can prove.
 //!
 //! # Schema changes
 //!
@@ -66,6 +82,7 @@ use crate::tenant_db::error::TenantDbError;
 use crate::tenant_db::observe::{report_batch, report_tx, BatchEnd, BatchReport};
 use crate::tenant_db::observe::{TxEnd, TxReport, TxSite};
 use crate::tenant_db::options::TenantDbOptions;
+use crate::tenant_db::tx::SavepointStep;
 
 /// The savepoint every member after the first runs under. Closures that use
 /// savepoints of their own nest inside it.
@@ -297,7 +314,7 @@ impl Worker {
         };
         batch.ran += 1;
         if nested {
-            if let Err(error) = self.raw_execute(SAVEPOINT, &[]) {
+            if let Err(error) = self.savepoint_sql(SavepointStep::Open, SAVEPOINT) {
                 job.reject(error.clone());
                 return self.after_lost_member(report, started, batch, error);
             }
@@ -325,7 +342,7 @@ impl Worker {
         batch: &mut Batch,
     ) -> Flow {
         if nested {
-            if let Err(error) = self.raw_execute(RELEASE, &[]) {
+            if let Err(error) = self.savepoint_sql(SavepointStep::Release, RELEASE) {
                 // The savepoint is in an unknown state: undo the member and
                 // stop adding to the batch.
                 ran.pending.fail(error.clone());
@@ -370,10 +387,28 @@ impl Worker {
         }
     }
 
+    /// Run a statement on the batch savepoint, or the fault injected for it.
+    fn savepoint_sql(&self, step: SavepointStep, sql: &str) -> Result<(), TenantDbError> {
+        let injected = self
+            .faults
+            .fail_next_savepoint_step
+            .compare_exchange(step as u8, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        if injected {
+            if self.faults.savepoint_fault_ends_tx.load(Ordering::Acquire) {
+                let _ = self.raw_execute("ROLLBACK", &[]);
+            }
+            return Err(TenantDbError::Sql(
+                "injected batch savepoint failure".to_owned(),
+            ));
+        }
+        self.raw_execute(sql, &[]).map(|_| ())
+    }
+
     /// Roll back to the member's savepoint and release it.
     fn rollback_to_member(&mut self) -> Result<(), TenantDbError> {
-        self.raw_execute(ROLLBACK_TO, &[])?;
-        self.raw_execute(RELEASE, &[])?;
+        self.savepoint_sql(SavepointStep::RollbackTo, ROLLBACK_TO)?;
+        self.savepoint_sql(SavepointStep::Release, RELEASE)?;
         Ok(())
     }
 
@@ -394,7 +429,7 @@ impl Worker {
             Err(_) => {
                 report.hold = started.elapsed();
                 report_tx(&report);
-                self.abort_batch(batch, cause);
+                self.abort_batch(batch, &cause);
             }
         }
     }
@@ -424,7 +459,7 @@ impl Worker {
         report.hold = started.elapsed();
         report_tx(&report);
         if matches!(self.conn.is_autocommit(), Ok(true)) {
-            self.fail_held(batch, &TenantDbError::CommitOutcomeUnknown, TxEnd::Failed);
+            self.fail_held(batch, &TenantDbError::BatchRolledBack, TxEnd::Failed);
         } else {
             tracing::warn!(error = %cause, "tenant db batch member savepoint failed");
         }
@@ -453,14 +488,22 @@ impl Worker {
         report.end = TxEnd::Failed;
         report.hold = started.elapsed();
         report_tx(&report);
-        self.fail_held(batch, &TenantDbError::CommitOutcomeUnknown, TxEnd::Failed);
+        self.fail_held(batch, &TenantDbError::BatchRolledBack, TxEnd::Failed);
         Flow::Stop
     }
 
-    /// Roll the whole transaction back because it can no longer be trusted;
-    /// every held member receives `cause` (or the poisoning error).
-    fn abort_batch(&mut self, batch: &mut Batch, cause: TenantDbError) {
-        let error = self.ensure_autocommit().err().unwrap_or(cause);
+    /// Roll the whole transaction back because the batch savepoint can no
+    /// longer be trusted. Every held member receives
+    /// [`TenantDbError::CommitOutcomeUnknown`] (or the poisoning error): the
+    /// savepoint state is unknown, so this path does not claim that nothing
+    /// was committed, and never reports the savepoint's own SQL error, which
+    /// would read as a definite failure.
+    fn abort_batch(&mut self, batch: &mut Batch, cause: &TenantDbError) {
+        tracing::warn!(error = %cause, "tenant db batch aborted: savepoint state unknown");
+        let error = self
+            .ensure_autocommit()
+            .err()
+            .unwrap_or(TenantDbError::CommitOutcomeUnknown);
         self.fail_held(batch, &error, TxEnd::Failed);
     }
 
@@ -533,5 +576,21 @@ impl Worker {
             self.retrying("COMMIT")
         };
         committed.map_err(|error| self.ensure_autocommit().err().unwrap_or(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tenant_db::tx_control::BATCH_SAVEPOINT;
+
+    #[test]
+    fn statements_name_the_guarded_savepoint() {
+        assert_eq!(SAVEPOINT, format!("SAVEPOINT {BATCH_SAVEPOINT}"));
+        assert_eq!(
+            ROLLBACK_TO,
+            format!("ROLLBACK TO SAVEPOINT {BATCH_SAVEPOINT}")
+        );
+        assert_eq!(RELEASE, format!("RELEASE SAVEPOINT {BATCH_SAVEPOINT}"));
     }
 }

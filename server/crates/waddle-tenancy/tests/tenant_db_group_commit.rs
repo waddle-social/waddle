@@ -4,12 +4,13 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
-use waddle_tenancy::tenant_db::{Tx, TxMode};
+use waddle_tenancy::tenant_db::{SavepointStep, Tx, TxMode};
 use waddle_tenancy::tenant_params;
 use waddle_tenancy::{TenantDb, TenantDbError, TenantDbOptions};
 
@@ -629,12 +630,9 @@ async fn a_member_the_engine_ends_the_transaction_for_is_reported_to_all() {
     release(g).await;
 
     // The first member's work was swept away with the transaction: it is not
-    // told it succeeded.
+    // told it succeeded, and is told that nothing of it committed.
     assert!(
-        matches!(
-            a.await.expect("join"),
-            Err(TenantDbError::CommitOutcomeUnknown)
-        ),
+        matches!(a.await.expect("join"), Err(TenantDbError::BatchRolledBack)),
         "an acknowledged member lost its work"
     );
     assert!(aborts.await.expect("join").is_err());
@@ -671,11 +669,13 @@ async fn a_caller_that_went_away_is_skipped() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_commands_all_commit_exactly_once() {
+    const COMMANDS: u64 = 64;
+    const CAP: u64 = 8;
     let dir = TempDir::new().expect("tmp");
-    let db = open(&dir, base()).await;
-    let started = Instant::now();
+    let db = open(&dir, base().with_group_commit_max(CAP as usize)).await;
+    let before = db.tx_stats();
     let mut handles = Vec::new();
-    for i in 0..64_i64 {
+    for i in 0..COMMANDS {
         let db = db.clone();
         handles.push(tokio::spawn(async move {
             db.transaction(move |tx| {
@@ -693,11 +693,21 @@ async fn concurrent_commands_all_commit_exactly_once() {
         seen.push(h.await.expect("join").expect("member"));
     }
     seen.sort_unstable();
-    assert_eq!(seen, (0..64).collect::<Vec<_>>());
-    assert_eq!(values(&db).await.len(), 64);
-    let stats = db.tx_stats();
-    assert!(stats.commits <= 64, "{stats:?}");
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(seen, (0..COMMANDS).collect::<Vec<_>>());
+    // Every row exactly once.
+    let mut rows: Vec<u64> = values(&db)
+        .await
+        .iter()
+        .map(|v| v.parse().expect("number"))
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(rows, (0..COMMANDS).collect::<Vec<_>>());
+    let after = db.tx_stats();
+    assert_eq!(after.batch_members - before.batch_members, COMMANDS);
+    let commits = after.commits - before.commits;
+    assert!(commits <= COMMANDS, "{after:?}");
+    assert!(commits >= COMMANDS.div_ceil(CAP), "{after:?}");
+    assert!(after.max_batch <= CAP, "{after:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -718,4 +728,312 @@ async fn a_shutdown_queued_behind_a_batch_is_served_after_its_commit() {
 
     let reopened = open_existing(&dir).await;
     assert_eq!(values(&reopened).await, strs(&["a", "b"]));
+}
+
+/// What a closure's statements did, recorded where the writer's replacement of
+/// its result cannot hide it.
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn record(log: &Log, what: impl Into<String>) {
+    log.lock().expect("log").push(what.into());
+}
+
+fn label<T>(result: &Outcome<T>) -> String {
+    match result {
+        Ok(_) => "ok".to_owned(),
+        Err(TenantDbError::TransactionEnded) => "ended".to_owned(),
+        Err(other) => format!("{other:?}"),
+    }
+}
+
+/// A closure that inserts `v`, runs `failing` (an engine error at step time
+/// that rolls back the whole transaction), swallows the error and then tries to
+/// write more. It reports what each step returned to `log`.
+fn swallows_engine_error(
+    log: Log,
+    failing: fn(&mut Tx<'_>) -> Outcome<()>,
+) -> impl FnOnce(&mut Tx<'_>) -> Outcome<()> + Send + 'static {
+    move |tx| {
+        tx.execute("INSERT INTO t (v) VALUES ('victim')", tenant_params![])?;
+        record(&log, format!("failing: {}", label(&failing(tx))));
+        let write = tx.execute("INSERT INTO t (v) VALUES ('escaped')", tenant_params![]);
+        record(&log, format!("write after: {}", label(&write)));
+        let read = tx.query("SELECT count(*) FROM t", tenant_params![]);
+        record(&log, format!("read after: {}", label(&read)));
+        let script = tx.execute_batch("INSERT INTO t (v) VALUES ('escaped-script')");
+        record(&log, format!("script after: {}", label(&script)));
+        Ok(())
+    }
+}
+
+/// Read statements that fail at step time, not at prepare time, on the stored
+/// row `{x`, and take the engine's full-rollback path (a write that has a
+/// statement journal only undoes itself and is not one of these).
+const FAILING: [fn(&mut Tx<'_>) -> Outcome<()>; 3] = [
+    |tx| {
+        tx.query("SELECT json(v) FROM t WHERE v = '{x'", tenant_params![])
+            .map(drop)
+    },
+    |tx| {
+        tx.execute("SELECT json(v) FROM t WHERE v = '{x'", tenant_params![])
+            .map(drop)
+    },
+    |tx| tx.execute_batch("SELECT json(v) FROM t WHERE v = '{x'"),
+];
+
+async fn open_seeded(dir: &TempDir) -> TenantDb {
+    let db = open(dir, base()).await;
+    db.execute("INSERT INTO t (v) VALUES ('{x')", tenant_params![])
+        .await
+        .expect("seed");
+    db
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_time_engine_error_in_a_later_member_rolls_back_retryably() {
+    for (case, failing) in FAILING.into_iter().enumerate() {
+        let dir = TempDir::new().expect("tmp");
+        let db = open_seeded(&dir).await;
+        let before = db.tx_stats();
+        let log = Log::default();
+
+        let g = gate(&db).await;
+        let held = queue(&db, insert("held")).await;
+        let offender = queue(&db, swallows_engine_error(Arc::clone(&log), failing)).await;
+        let behind = queue(&db, insert("behind")).await;
+        release(g).await;
+
+        let held = held.await.expect("join");
+        assert!(
+            matches!(held, Err(TenantDbError::BatchRolledBack)),
+            "case {case}: {held:?}"
+        );
+        assert!(TenantDbError::BatchRolledBack.is_retryable());
+        // The closure swallowed the statement error; it still fails, and no
+        // statement of it ran outside the transaction.
+        assert!(matches!(
+            offender.await.expect("join"),
+            Err(TenantDbError::TransactionEnded)
+        ));
+        assert_eq!(
+            *log.lock().expect("log"),
+            [
+                "failing: ended",
+                "write after: ended",
+                "read after: ended",
+                "script after: ended"
+            ]
+        );
+        // The writer ended the batch; the member behind ran in the next one.
+        behind.await.expect("join").expect("behind");
+        assert_eq!(values(&db).await, strs(&["{x", "behind"]));
+        let after = db.tx_stats();
+        assert_eq!(after.commits - before.commits, 1, "only `behind` committed");
+        db.transaction(insert("after")).await.expect("healthy");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_time_engine_error_in_a_lone_member_is_reported_and_contained() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_seeded(&dir).await;
+    let log = Log::default();
+    let res = db
+        .transaction(swallows_engine_error(Arc::clone(&log), FAILING[0]))
+        .await;
+    assert!(matches!(res, Err(TenantDbError::TransactionEnded)));
+    assert_eq!(log.lock().expect("log")[1], "write after: ended");
+    assert_eq!(values(&db).await, strs(&["{x"]));
+    db.transaction(insert("after")).await.expect("healthy");
+}
+
+/// Statements a closure must not be able to run in the shared transaction.
+const REFUSED: [&str; 14] = [
+    "/* x */ COMMIT",
+    "-- c\nROLLBACK",
+    "COMMIT /* trailing */",
+    "END",
+    "BEGIN",
+    "begin immediate transaction",
+    "/**/ BEGIN DEFERRED",
+    "INSERT INTO t (v) VALUES ('z'); COMMIT; BEGIN",
+    "RELEASE SAVEPOINT waddle_batch_member",
+    "release \"WADDLE_BATCH_MEMBER\"",
+    "ROLLBACK TO waddle_batch_member",
+    "ROLLBACK TRANSACTION TO SAVEPOINT [waddle_batch_member]",
+    "SAVEPOINT waddle_batch_member",
+    "/*a*/ SAVEPOINT /*b*/ `waddle_batch_member`",
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn comments_and_begin_do_not_bypass_the_transaction_guard() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open(&dir, base()).await;
+    for sql in REFUSED {
+        let before = db.tx_stats();
+        let g = gate(&db).await;
+        let a = queue(&db, insert("a")).await;
+        let offender = queue(&db, move |tx| {
+            tx.execute("INSERT INTO t (v) VALUES ('offender')", tenant_params![])?;
+            tx.execute_batch(sql)?;
+            Ok::<_, TenantDbError>(())
+        })
+        .await;
+        let b = queue(&db, insert("b")).await;
+        release(g).await;
+
+        a.await.expect("join").expect("a");
+        assert!(
+            matches!(
+                offender.await.expect("join"),
+                Err(TenantDbError::TransactionEnded)
+            ),
+            "{sql:?} was not refused"
+        );
+        b.await.expect("join").expect("b");
+        let commits = db.tx_stats().commits - before.commits;
+        assert_eq!(commits, 1, "{sql:?} split the batch");
+        assert_eq!(values(&db).await.len() % 2, 0);
+        db.execute("DELETE FROM t", tenant_params![])
+            .await
+            .expect("reset");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_single_statement_form_of_each_bypass_is_refused_too() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open(&dir, base()).await;
+    for sql in REFUSED.iter().filter(|s| !s.contains(';')) {
+        for run in [0, 1] {
+            let res = db
+                .transaction(move |tx| {
+                    if run == 0 {
+                        tx.execute(sql, tenant_params![]).map(drop)
+                    } else {
+                        tx.query(sql, tenant_params![]).map(drop)
+                    }
+                })
+                .await;
+            assert!(
+                matches!(res, Err(TenantDbError::TransactionEnded)),
+                "{sql:?}: {res:?}"
+            );
+        }
+    }
+    db.transaction(insert("healthy")).await.expect("healthy");
+}
+
+/// What the three members of a fault-injection batch were told.
+struct FaultRun {
+    first: Outcome<()>,
+    second: Outcome<()>,
+    third: Outcome<()>,
+    rows: Vec<String>,
+}
+
+/// Queue `a`, a member that succeeds (or, for a rollback fault, fails on its
+/// own) and `c`; fail `step` for the second member, optionally also rolling
+/// the whole transaction back.
+async fn run_with_savepoint_fault(step: SavepointStep, ends_transaction: bool) -> FaultRun {
+    let dir = TempDir::new().expect("tmp");
+    let db = open(&dir, base()).await;
+    let g = gate(&db).await;
+    let first = queue(&db, insert("a")).await;
+    let second = if step == SavepointStep::RollbackTo {
+        queue(&db, |tx| {
+            tx.execute("INSERT INTO t (v) VALUES ('b')", tenant_params![])?;
+            Err::<(), _>(TenantDbError::Constraint("own failure".to_owned()))
+        })
+        .await
+    } else {
+        queue(&db, insert("b")).await
+    };
+    let third = queue(&db, insert("c")).await;
+    db.inject_savepoint_fault(step, ends_transaction);
+    release(g).await;
+    let run = FaultRun {
+        first: first.await.expect("join"),
+        second: second.await.expect("join"),
+        third: third.await.expect("join"),
+        rows: values(&db).await,
+    };
+    db.transaction(insert("after")).await.expect("healthy");
+    run
+}
+
+fn injected(result: &Outcome<()>) -> bool {
+    matches!(result, Err(TenantDbError::Sql(m)) if m.contains("injected"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_savepoint_open_ends_the_batch_but_not_earlier_members() {
+    let run = run_with_savepoint_fault(SavepointStep::Open, false).await;
+    run.first.expect("a committed");
+    assert!(injected(&run.second), "{:?}", run.second);
+    run.third.expect("c ran in the next batch");
+    assert_eq!(run.rows, strs(&["a", "c"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_savepoint_open_that_loses_the_transaction_rolls_back_retryably() {
+    let run = run_with_savepoint_fault(SavepointStep::Open, true).await;
+    assert!(matches!(run.first, Err(TenantDbError::BatchRolledBack)));
+    assert!(injected(&run.second), "{:?}", run.second);
+    run.third.expect("c ran in the next batch");
+    assert_eq!(run.rows, strs(&["c"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_release_undoes_that_member_only() {
+    let run = run_with_savepoint_fault(SavepointStep::Release, false).await;
+    run.first.expect("a committed");
+    assert!(injected(&run.second), "{:?}", run.second);
+    run.third.expect("c ran in the next batch");
+    assert_eq!(run.rows, strs(&["a", "c"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_that_loses_the_savepoint_leaves_the_outcome_unknown() {
+    let run = run_with_savepoint_fault(SavepointStep::Release, true).await;
+    // The savepoint is gone: the earlier member is told the outcome is
+    // unknown, never the raw "no such savepoint" error.
+    assert!(
+        matches!(run.first, Err(TenantDbError::CommitOutcomeUnknown)),
+        "{:?}",
+        run.first
+    );
+    assert!(injected(&run.second), "{:?}", run.second);
+    run.third.expect("c ran in the next batch");
+    assert_eq!(run.rows, strs(&["c"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_rollback_to_is_retried_and_the_batch_survives() {
+    let run = run_with_savepoint_fault(SavepointStep::RollbackTo, false).await;
+    run.first.expect("a committed");
+    assert!(
+        matches!(&run.second, Err(TenantDbError::Constraint(m)) if m == "own failure"),
+        "{:?}",
+        run.second
+    );
+    run.third.expect("c ran in the next batch");
+    assert_eq!(run.rows, strs(&["a", "c"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rollback_to_that_loses_the_savepoint_leaves_the_outcome_unknown() {
+    let run = run_with_savepoint_fault(SavepointStep::RollbackTo, true).await;
+    assert!(
+        matches!(run.first, Err(TenantDbError::CommitOutcomeUnknown)),
+        "{:?}",
+        run.first
+    );
+    assert!(
+        matches!(&run.second, Err(TenantDbError::Constraint(m)) if m == "own failure"),
+        "{:?}",
+        run.second
+    );
+    run.third.expect("c ran in the next batch");
+    assert_eq!(run.rows, strs(&["c"]));
 }

@@ -37,7 +37,8 @@ pub use options::{
 };
 pub use template::{build_template, provision_from_template};
 pub use tx::{
-    reentrancy_scope, StmtCacheRoleStats, StmtCacheStats, TenantTxHandle, TxMode, TxStats,
+    reentrancy_scope, SavepointStep, StmtCacheRoleStats, StmtCacheStats, TenantTxHandle, TxMode,
+    TxStats,
 };
 pub use value::{Row, Value};
 pub use worker::Tx;

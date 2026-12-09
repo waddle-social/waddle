@@ -339,6 +339,20 @@ impl TenantDb {
             .store(true, Ordering::Release);
     }
 
+    /// Test-only fault injection: the next time the writer issues `step`
+    /// around a group-commit member, it fails. With `ends_transaction` the
+    /// whole transaction is also rolled back first, as an engine abort would.
+    #[doc(hidden)]
+    pub fn inject_savepoint_fault(&self, step: super::SavepointStep, ends_transaction: bool) {
+        let faults = &self.inner.faults;
+        faults
+            .savepoint_fault_ends_tx
+            .store(ends_transaction, Ordering::Release);
+        faults
+            .fail_next_savepoint_step
+            .store(step as u8, Ordering::Release);
+    }
+
     /// Execute a statement that returns no rows; returns rows changed. For
     /// `SELECT` and `... RETURNING` use [`TenantDb::query`] (turso's execute
     /// rejects row-returning statements).
