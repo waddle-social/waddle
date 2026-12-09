@@ -267,6 +267,7 @@ fn parse_spaces_list_extracts_counts_and_cursor() {
             <field var="description"><value>Hack stuff</value></field>
             <field var="icon_url"><value></value></field>
             <field var="channel_count"><value>3</value></field>
+            <field var="link_count"><value>2</value></field>
             <field var="member_count"><value>5</value></field>
         </item>"#;
     let iq = wrap_page_response(NODE_ADMIN_SPACES_LIST, item, "eng@spaces.localhost");
@@ -279,6 +280,7 @@ fn parse_spaces_list_extracts_counts_and_cursor() {
     assert_eq!(entry.description.as_deref(), Some("Hack stuff"));
     assert!(entry.icon_url.is_none());
     assert_eq!(entry.channel_count, 3);
+    assert_eq!(entry.link_count, 2);
     assert_eq!(entry.member_count, 5);
     assert_eq!(result.next_cursor.as_deref(), Some("eng@spaces.localhost"));
 }
