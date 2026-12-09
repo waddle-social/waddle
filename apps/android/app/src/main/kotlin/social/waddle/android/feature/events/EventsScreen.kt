@@ -127,7 +127,7 @@ fun CommunityCalendarScreen(onBack: () -> Unit, onOpenWorkspace: (String) -> Uni
                             Text(stringResource(R.string.events_workspaces))
                         }
                     }
-                    if (isOrganizer) {
+                    if (mayChangeEvent(selected.organizer, selfJid, state.isCommunityOwner)) {
                         Button(onClick = { editing = true }, enabled = !state.busy) {
                             Text(stringResource(R.string.events_edit))
                         }

@@ -19,6 +19,8 @@ data class EventsState(
     val events: List<WaddleEvent> = emptyList(),
     val busy: Boolean = false,
     val failed: Boolean = false,
+    /** The account is a community owner: it may edit and delete any event. */
+    val isCommunityOwner: Boolean = false,
 )
 
 /** Remote acknowledgements drive the calendar; failed writes leave the editor open. */
@@ -45,7 +47,10 @@ class EventsViewModel(
             is Community.At -> resolved.jid
         }
         val events = manager.fetchCommunityEvents(communityJid) ?: return@operation false
-        _state.value = _state.value.copy(events = events.filter { it.summary.isNotBlank() })
+        _state.value = _state.value.copy(
+            events = events.filter { it.summary.isNotBlank() },
+            isCommunityOwner = manager.isCommunityOwner(),
+        )
         true
     }
 
@@ -137,6 +142,14 @@ class EventsViewModel(
 }
 
 /** Keep calendar dates as dates and timed entries as explicit instants. */
+/**
+ * Whether to offer Edit and Delete on an event: to its organiser and to community
+ * owners (#2932). The server decides; `organizer` is the `xmpp:` URI it writes from
+ * the account that created the event.
+ */
+internal fun mayChangeEvent(organizer: String?, selfJid: String, isCommunityOwner: Boolean): Boolean =
+    isCommunityOwner || (organizer != null && organizer.removePrefix("xmpp:") == selfJid.substringBefore('/'))
+
 internal fun parseEventDate(value: String): WaddleCalendarDate? {
     val text = value.trim()
     if (text.isEmpty()) return null
