@@ -2,7 +2,7 @@ import SwiftUI
 import WaddleKit
 
 /// One event: when and where, replies, its linked planning overview, and
-/// the owner's Edit and Cancel actions.
+/// Edit and Cancel for its organiser and for community owners.
 struct EventDetailSheet: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -69,7 +69,7 @@ struct EventDetailSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 EventReplyCard(event: event)
-                if session.events.canManage {
+                if session.events.canChange(event) {
                     ownerActions(event)
                 } else if PlanningSheet.isAvailable, let room = event.workspaceRoom {
                     planningEntry(room)

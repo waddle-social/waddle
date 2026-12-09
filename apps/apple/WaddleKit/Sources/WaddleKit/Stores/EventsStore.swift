@@ -14,8 +14,8 @@ public final class EventsStore {
     public private(set) var loadedAt: Date?
     /// The last refresh could not fetch the events.
     public private(set) var failed = false
-    /// The account may create, edit and cancel events.
-    public private(set) var canManage = false
+    /// The account is a community owner: it may edit and cancel any event.
+    public private(set) var isOwner = false
 
     @ObservationIgnored private let account: BareJID
     @ObservationIgnored private var serial = 0
@@ -55,6 +55,17 @@ public final class EventsStore {
         event(eventID)?.reply(of: account)
     }
 
+    /// Whether to offer New event. Any member may create one (#2932); the
+    /// server refuses an account it does not let publish.
+    public var canCreate: Bool { hasLoaded }
+
+    /// Whether to offer Edit and Cancel on `event`: to its organiser and to
+    /// community owners (#2932). The server decides; the organiser is the
+    /// account it recorded as the event's creator.
+    public func canChange(_ event: CommunityEvent) -> Bool {
+        isOwner || event.organizer == account
+    }
+
     /// Events not given a date yet, by title.
     public var undated: [CommunityEvent] {
         events.filter { $0.start == nil }.sorted { ($0.title, $0.id) < ($1.title, $1.id) }
@@ -88,12 +99,12 @@ public final class EventsStore {
         }
     }
 
-    func finish(failed: Bool, canManage: Bool, at now: Date = Date()) {
+    func finish(failed: Bool, isOwner: Bool, at now: Date = Date()) {
         isLoading = false
         hasLoaded = true
         loadedAt = now
         self.failed = failed
-        self.canManage = canManage
+        self.isOwner = isOwner
     }
 
     /// Ends a refresh that could not ask anything.
@@ -202,6 +213,6 @@ public final class EventsStore {
         isLoading = false
         hasLoaded = false
         failed = false
-        canManage = false
+        isOwner = false
     }
 }
