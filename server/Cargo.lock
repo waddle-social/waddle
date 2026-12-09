@@ -7776,6 +7776,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "turso",
  "waddle-broker-core",
  "x509-parser",
