@@ -77,15 +77,23 @@ impl CallTeardownOutboxStore {
         let producing_node_guard = self
             .producing_node_guard(intents.iter().any(|intent| intent.room_scope().is_none()))
             .await?;
-        let mut transaction = self.db.begin().await?;
-        let mut intent_ids = Vec::with_capacity(intents.len());
-        for intent in intents {
-            let producing_node =
-                Self::encode_producing_node(intent, producing_node_guard.as_ref())?;
-            intent_ids
-                .push(Self::insert_in_tx(&mut transaction, intent, now_ms, producing_node).await?);
-        }
-        transaction.commit().await?;
+        let intents = intents.to_vec();
+        let producing_nodes = intents
+            .iter()
+            .map(|intent| Self::encode_producing_node(intent, producing_node_guard.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let intent_ids = self
+            .db
+            .write(move |tx| {
+                intents
+                    .iter()
+                    .zip(producing_nodes)
+                    .map(|(intent, producing_node)| {
+                        Self::insert_in_tx(tx, intent, now_ms, producing_node)
+                    })
+                    .collect::<Result<Vec<_>, CallTeardownOutboxError>>()
+            })
+            .await?;
         drop(producing_node_guard);
         Ok(intent_ids)
     }
@@ -125,8 +133,8 @@ impl CallTeardownOutboxStore {
     /// Append pure actor cleanup inside the same owning-tenant terminal
     /// transaction. The durable binding and the owed advertisement cleanup
     /// commit together, including forced drains where no webhook arrives.
-    pub(crate) async fn append_terminal_muji_sweep(
-        tx: &mut crate::db::Transaction<'_>,
+    pub(crate) fn append_terminal_muji_sweep(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
         binding: &crate::call_binding::CallBinding,
         now_ms: i64,
     ) -> Result<(), CallTeardownOutboxError> {
@@ -137,17 +145,17 @@ impl CallTeardownOutboxStore {
             "SELECT 1 FROM call_teardown_outbox WHERE call_id=? AND binding_id=? AND action='muji_room_sweep' AND expected_admission_ms=? AND room_sid IS ? AND status IN (?,?) LIMIT 1",
             crate::db_params![binding.call_id.as_str(), binding.id.as_uuid().to_string(), binding.last_admitted_at_ms,
                 intent.room_sid.as_ref().map(RoomSid::as_str), STATUS_QUEUED, STATUS_IN_PROGRESS],
-        ).await?;
-        let already_owed = existing.next().await?.is_some();
+        )?;
+        let already_owed = existing.next_row().is_some();
         drop(existing);
         if !already_owed {
-            Self::insert_in_tx(tx, &intent, now_ms, None).await?;
+            Self::insert_in_tx(tx, &intent, now_ms, None)?;
         }
         Ok(())
     }
 
-    async fn insert_in_tx(
-        tx: &mut crate::db::Transaction<'_>,
+    fn insert_in_tx(
+        tx: &mut crate::db::WriteTransaction<'_, '_>,
         intent: &CallTeardownIntent,
         now_ms: i64,
         producing_node: Option<String>,
@@ -189,8 +197,7 @@ impl CallTeardownOutboxStore {
                     encoded.retirement_cause,
                     encoded.authorization_cause,
                     ],
-                )
-                .await?;
+                )?;
         Ok(intent_id)
     }
 
@@ -393,7 +400,8 @@ impl CallTeardownOutboxStore {
         now_ms: i64,
     ) -> Result<u64, CallTeardownOutboxError> {
         let prune_before_ms = now_ms.saturating_sub(FAILED_RETENTION_MS);
-        let mut tx = self.db.begin_immediate().await?;
+        self.db
+            .write(move |tx| {
         // A terminal (or previously removed) queue row may still own an
         // uncertain provider reservation. Only after its conservative
         // settlement deadline can this bounded janitor release it and its
@@ -406,9 +414,9 @@ impl CallTeardownOutboxStore {
                    AND NOT EXISTS (SELECT 1 FROM call_teardown_outbox j WHERE j.intent_id=b.provider_operation_key AND j.binding_id=b.binding_id AND j.call_id=b.call_id AND j.status IN (?,?)) \
                  ORDER BY b.provider_retry_after_ms,b.binding_id LIMIT ?",
                 crate::db_params![now_ms, STATUS_QUEUED, STATUS_IN_PROGRESS, PRUNE_BATCH_SIZE],
-            ).await?;
+            )?;
             let mut candidates = Vec::new();
-            while let Some(row) = rows.next().await? {
+            while let Some(row) = rows.next_row() {
                 let raw: String = row.get(0)?;
                 let binding_id = uuid::Uuid::parse_str(&raw)
                     .map(CallBindingId::from_uuid)
@@ -418,7 +426,7 @@ impl CallTeardownOutboxStore {
             candidates
         };
         for (binding_id, intent_id) in settled_candidates {
-            Self::settle_exact_operation(&mut tx, binding_id, &intent_id, now_ms).await?;
+            Self::settle_exact_operation(tx, binding_id, &intent_id, now_ms)?;
         }
 
         // Heal old markers even if their queue row was previously pruned.
@@ -430,9 +438,9 @@ impl CallTeardownOutboxStore {
                    AND NOT EXISTS (SELECT 1 FROM call_sfu_bindings b WHERE b.binding_id=p.binding_id AND b.ended_at_ms IS NULL AND b.provider_operation_token IS NOT NULL AND b.provider_operation_key=p.removal_intent_id AND b.provider_operation_identity=p.identity) \
                  ORDER BY p.binding_id LIMIT ?",
                 crate::db_params![PRUNE_BATCH_SIZE],
-            ).await?;
+            )?;
             let mut candidates = Vec::new();
-            while let Some(row) = rows.next().await? {
+            while let Some(row) = rows.next_row() {
                 let raw: String = row.get(0)?;
                 candidates.push(
                     uuid::Uuid::parse_str(&raw)
@@ -443,7 +451,7 @@ impl CallTeardownOutboxStore {
             candidates
         };
         for binding_id in orphan_bindings {
-            AuditTrailStore::clear_unowned_participant_removals(&mut tx, binding_id).await?;
+            AuditTrailStore::clear_unowned_participant_removals(tx, binding_id)?;
         }
 
         let deleted = tx
@@ -461,10 +469,10 @@ impl CallTeardownOutboxStore {
                     prune_before_ms,
                     PRUNE_BATCH_SIZE
                 ],
-            )
-            .await?;
-        tx.commit().await?;
-        Ok(deleted)
+            )?;
+                Ok(deleted)
+            })
+            .await
     }
 
     pub async fn find(

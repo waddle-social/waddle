@@ -11,7 +11,7 @@ use super::{
 };
 use crate::audit_trail::AuditTrailStore;
 use crate::call_binding::CallBindingStore;
-use crate::db::Transaction;
+use crate::db::{write_settled, Settle, WriteTransaction};
 use waddle_sfu::CallBindingId;
 
 // Terminal actor-only sweeps and authorization rechecks can remain deferred until a dormant room
@@ -27,14 +27,14 @@ impl CallTeardownOutboxStore {
     /// Settle only this exact provider operation after its conservative
     /// quarantine. A still-live token and its removal marker remain a
     /// durable obligation, even if the queue job has become terminal.
-    pub(super) async fn settle_exact_operation(
-        tx: &mut Transaction<'_>,
+    pub(super) fn settle_exact_operation(
+        tx: &mut WriteTransaction<'_, '_>,
         binding_id: CallBindingId,
         intent_id: &CallTeardownIntentId,
         now_ms: i64,
     ) -> Result<(), CallTeardownOutboxError> {
-        if CallBindingStore::settle_abandoned_operation(tx, binding_id, intent_id, now_ms).await? {
-            AuditTrailStore::clear_participant_removal(tx, binding_id, intent_id).await?;
+        if CallBindingStore::settle_abandoned_operation(tx, binding_id, intent_id, now_ms)? {
+            AuditTrailStore::clear_participant_removal(tx, binding_id, intent_id)?;
         }
         Ok(())
     }
@@ -42,19 +42,17 @@ impl CallTeardownOutboxStore {
     /// Read binding custody from the exact persisted queue row, not a
     /// possibly stale caller snapshot. Called only after its claim CAS
     /// succeeds in the same write transaction.
-    async fn settle_job_operation(
-        tx: &mut Transaction<'_>,
+    fn settle_job_operation(
+        tx: &mut WriteTransaction<'_, '_>,
         intent_id: &CallTeardownIntentId,
         now_ms: i64,
     ) -> Result<(), CallTeardownOutboxError> {
         let binding_id = {
-            let mut rows = tx
-                .query(
-                    "SELECT binding_id FROM call_teardown_outbox WHERE intent_id=?",
-                    crate::db_params![intent_id.as_str()],
-                )
-                .await?;
-            let Some(row) = rows.next().await? else {
+            let mut rows = tx.query(
+                "SELECT binding_id FROM call_teardown_outbox WHERE intent_id=?",
+                crate::db_params![intent_id.as_str()],
+            )?;
+            let Some(row) = rows.next_row() else {
                 return Ok(());
             };
             row.get::<Option<String>>(0)?
@@ -65,7 +63,7 @@ impl CallTeardownOutboxStore {
         let binding_id = uuid::Uuid::parse_str(&binding_id)
             .map(CallBindingId::from_uuid)
             .map_err(|_| CallTeardownOutboxError::InvalidBindingId(binding_id))?;
-        Self::settle_exact_operation(tx, binding_id, intent_id, now_ms).await
+        Self::settle_exact_operation(tx, binding_id, intent_id, now_ms)
     }
 
     pub async fn claim_due(
@@ -226,27 +224,29 @@ impl CallTeardownOutboxStore {
         job: &CallTeardownJob,
         now_ms: i64,
     ) -> Result<bool, CallTeardownOutboxError> {
-        let mut tx = self.db.begin_immediate().await?;
-        let affected = tx
-            .execute(
-                "UPDATE call_teardown_outbox \
+        let intent_id = job.intent_id.clone();
+        let claim_token = job.claim_token.clone();
+        self.db
+            .write(move |tx| {
+                let affected = tx.execute(
+                    "UPDATE call_teardown_outbox \
                  SET status = ?, last_error = NULL, next_attempt_at_ms = NULL, \
                      claimed_at_ms = NULL, claim_token = NULL, updated_at_ms = ? \
                  WHERE intent_id = ? AND status = ? AND claim_token = ?",
-                crate::db_params![
-                    STATUS_DONE,
-                    now_ms,
-                    job.intent_id.as_str(),
-                    STATUS_IN_PROGRESS,
-                    job.claim_token.as_ref().map(ClaimToken::as_str),
-                ],
-            )
-            .await?;
-        if affected == 1 {
-            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
-        }
-        tx.commit().await?;
-        Ok(affected == 1)
+                    crate::db_params![
+                        STATUS_DONE,
+                        now_ms,
+                        intent_id.as_str(),
+                        STATUS_IN_PROGRESS,
+                        claim_token.as_ref().map(ClaimToken::as_str),
+                    ],
+                )?;
+                if affected == 1 {
+                    Self::settle_job_operation(tx, &intent_id, now_ms)?;
+                }
+                Ok(affected == 1)
+            })
+            .await
     }
 
     /// Releases a claim without counting an execution attempt. The drain uses
@@ -284,28 +284,30 @@ impl CallTeardownOutboxStore {
         abandoned: bool,
     ) -> Result<bool, CallTeardownOutboxError> {
         let next_attempt_at_ms = now_ms.saturating_add(OWNERSHIP_RETRY_DELAY_MS);
-        let mut tx = self.db.begin_immediate().await?;
-        let affected = tx
-            .execute(
-                "UPDATE call_teardown_outbox \
+        let intent_id = job.intent_id.clone();
+        let claim_token = job.claim_token.clone();
+        self.db
+            .write(move |tx| {
+                let affected = tx.execute(
+                    "UPDATE call_teardown_outbox \
                  SET status = ?, next_attempt_at_ms = ?, claimed_at_ms = NULL, \
                      claim_token = NULL, updated_at_ms = ? \
                  WHERE intent_id = ? AND status = ? AND claim_token = ?",
-                crate::db_params![
-                    STATUS_QUEUED,
-                    next_attempt_at_ms,
-                    now_ms,
-                    job.intent_id.as_str(),
-                    STATUS_IN_PROGRESS,
-                    job.claim_token.as_ref().map(ClaimToken::as_str),
-                ],
-            )
-            .await?;
-        if affected == 1 && abandoned {
-            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
-        }
-        tx.commit().await?;
-        Ok(affected == 1)
+                    crate::db_params![
+                        STATUS_QUEUED,
+                        next_attempt_at_ms,
+                        now_ms,
+                        intent_id.as_str(),
+                        STATUS_IN_PROGRESS,
+                        claim_token.as_ref().map(ClaimToken::as_str),
+                    ],
+                )?;
+                if affected == 1 && abandoned {
+                    Self::settle_job_operation(tx, &intent_id, now_ms)?;
+                }
+                Ok(affected == 1)
+            })
+            .await
     }
 
     /// Renew only the exact still-terminal Muji claim. Called inside the
@@ -349,28 +351,30 @@ impl CallTeardownOutboxStore {
         error: CallTeardownLastError,
         now_ms: i64,
     ) -> Result<bool, CallTeardownOutboxError> {
-        let mut tx = self.db.begin_immediate().await?;
-        let affected = tx
-            .execute(
-                "UPDATE call_teardown_outbox \
+        let intent_id = job.intent_id.clone();
+        let claim_token = job.claim_token.clone();
+        self.db
+            .write(move |tx| {
+                let affected = tx.execute(
+                    "UPDATE call_teardown_outbox \
                  SET status = ?, last_error = ?, next_attempt_at_ms = NULL, \
                      claimed_at_ms = NULL, claim_token = NULL, updated_at_ms = ? \
                  WHERE intent_id = ? AND status = ? AND claim_token = ?",
-                crate::db_params![
-                    STATUS_FAILED,
-                    error.as_db_value(),
-                    now_ms,
-                    job.intent_id.as_str(),
-                    STATUS_IN_PROGRESS,
-                    job.claim_token.as_ref().map(ClaimToken::as_str),
-                ],
-            )
-            .await?;
-        if affected == 1 {
-            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
-        }
-        tx.commit().await?;
-        Ok(affected == 1)
+                    crate::db_params![
+                        STATUS_FAILED,
+                        error.as_db_value(),
+                        now_ms,
+                        intent_id.as_str(),
+                        STATUS_IN_PROGRESS,
+                        claim_token.as_ref().map(ClaimToken::as_str),
+                    ],
+                )?;
+                if affected == 1 {
+                    Self::settle_job_operation(tx, &intent_id, now_ms)?;
+                }
+                Ok(affected == 1)
+            })
+            .await
     }
 
     pub async fn retry_or_fail(
@@ -393,9 +397,11 @@ impl CallTeardownOutboxStore {
         let status = if failed { STATUS_FAILED } else { STATUS_QUEUED };
         let next_attempt_at_ms =
             (!failed).then(|| now_ms.saturating_add(super::retry_delay_ms(attempt_count)));
-        let mut tx = self.db.begin_immediate().await?;
-        let affected = tx
-            .execute(
+        let intent_id = job.intent_id.clone();
+        let claim_token = job.claim_token.clone();
+        let error_code = error.as_db_value();
+        write_settled(&self.db, move |tx| {
+            let affected = tx.execute(
                 "UPDATE call_teardown_outbox \
                  SET status = ?, attempt_count = ?, last_error = ?, \
                      next_attempt_at_ms = ?, claimed_at_ms = NULL, claim_token = NULL, \
@@ -404,27 +410,26 @@ impl CallTeardownOutboxStore {
                 crate::db_params![
                     status,
                     attempt_count,
-                    error.as_db_value(),
+                    error_code,
                     next_attempt_at_ms,
                     now_ms,
-                    job.intent_id.as_str(),
+                    intent_id.as_str(),
                     STATUS_IN_PROGRESS,
-                    job.claim_token.as_ref().map(ClaimToken::as_str),
+                    claim_token.as_ref().map(ClaimToken::as_str),
                 ],
-            )
-            .await?;
-        if affected == 0 {
-            tx.rollback().await?;
-            return Ok(CallTeardownRetryOutcome::ClaimLost);
-        }
-        if failed {
-            Self::settle_job_operation(&mut tx, &job.intent_id, now_ms).await?;
-        }
-        tx.commit().await?;
-        if failed {
-            Ok(CallTeardownRetryOutcome::Failed { attempt_count })
-        } else {
-            Ok(CallTeardownRetryOutcome::Requeued { attempt_count })
-        }
+            )?;
+            if affected == 0 {
+                return Ok(Settle::Rollback(CallTeardownRetryOutcome::ClaimLost));
+            }
+            if failed {
+                Self::settle_job_operation(tx, &intent_id, now_ms)?;
+            }
+            Ok(Settle::Commit(if failed {
+                CallTeardownRetryOutcome::Failed { attempt_count }
+            } else {
+                CallTeardownRetryOutcome::Requeued { attempt_count }
+            }))
+        })
+        .await
     }
 }

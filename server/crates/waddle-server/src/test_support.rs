@@ -30,6 +30,44 @@ use crate::ingress_substrate::with_pooled_receipt_commit_ack_lost;
 #[cfg(feature = "test-support")]
 use crate::ingress_uow::{EffectReceiptRepository, IngressUnitOfWork, IngressUowError};
 
+/// Run `command` as one writer transaction that commits.
+#[cfg(feature = "test-support")]
+pub async fn commit_in<T: Send + 'static>(
+    db: &Database,
+    command: impl FnOnce(&mut crate::db::WriteTransaction<'_, '_>) -> T + Send + 'static,
+) -> T {
+    settle_in(db, true, command).await
+}
+
+/// Run `command` as one writer transaction that rolls back.
+#[cfg(feature = "test-support")]
+pub async fn rollback_in<T: Send + 'static>(
+    db: &Database,
+    command: impl FnOnce(&mut crate::db::WriteTransaction<'_, '_>) -> T + Send + 'static,
+) -> T {
+    settle_in(db, false, command).await
+}
+
+/// Run `command` as one writer transaction that commits when `commit` holds
+/// and rolls back otherwise.
+#[cfg(feature = "test-support")]
+pub async fn settle_in<T: Send + 'static>(
+    db: &Database,
+    commit: bool,
+    command: impl FnOnce(&mut crate::db::WriteTransaction<'_, '_>) -> T + Send + 'static,
+) -> T {
+    crate::db::write_settled::<_, crate::db::DatabaseError, _>(db, move |tx| {
+        let value = command(tx);
+        Ok(if commit {
+            crate::db::Settle::Commit(value)
+        } else {
+            crate::db::Settle::Rollback(value)
+        })
+    })
+    .await
+    .expect("writer transaction")
+}
+
 /// Prepare the legacy observation schema before applying registered migrations.
 #[cfg(feature = "test-support")]
 pub async fn initialize_room_observations_for_test(

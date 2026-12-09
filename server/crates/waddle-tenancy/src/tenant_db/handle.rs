@@ -226,12 +226,16 @@ impl TenantDb {
     {
         let (reply, rx) = oneshot::channel();
         let queued = Instant::now();
+        // The job runs on the owner thread, which has no span of its own:
+        // run it in the caller's, so what it records (and any trace id it
+        // reads) belongs to the request that asked for it.
+        let span = tracing::Span::current();
         let job: Job = Box::new(move |worker| {
             if reply.is_closed() {
                 return;
             }
             let started = Instant::now();
-            let value = f(worker);
+            let value = span.in_scope(|| f(worker));
             if let Some(site) = site {
                 report_job(&JobReport {
                     site,
