@@ -35,10 +35,10 @@ const checks = css({
   display: "flex",
   flexDirection: "column",
   gap: "2",
-  "& label": { display: "flex", alignItems: "center", gap: "2.5", font: "400 14px/1.4 {fonts.body}", color: "fg", cursor: "pointer" },
-  "& input": { width: "18px", height: "18px", accentColor: "{colors.action}" },
+  "& label": { display: "flex", alignItems: "center", gap: "2", font: "400 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", color: "fg", cursor: "pointer" },
+  "& input": { width: "16px", height: "16px", accentColor: "{colors.action}" },
 });
-const badge = css({ font: "600 13px/1.3 {fonts.body}", color: "fg" });
+const badge = css({ font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", color: "fg" });
 </script>
 
 <template>

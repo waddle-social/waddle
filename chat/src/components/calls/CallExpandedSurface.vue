@@ -747,11 +747,11 @@ const footerHiddenClass = css({ transform: "translateY(8px)" });
 const errorClass = css({
   margin: "0 {spacing.4} {spacing.2.5}",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "color-mix(in srgb, {colors.danger} 14%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.danger} 40%, transparent)",
   color: "danger.text",
-  fontSize: "13px",
+  fontSize: "xs",
 });
 const mainClass = css({ flex: "1 1 0%", minHeight: 0, display: "flex", gap: "3", overflow: "hidden", "@media (max-width: 760px)": { flexDirection: "column" } });
 const mainImmersiveClass = css({ position: "absolute", inset: 0, zIndex: 0 });
@@ -777,22 +777,22 @@ const pipClass = css({
   gap: "3",
   padding: "4",
   textAlign: "center",
-  borderRadius: "12px",
+  borderRadius: "control",
   border: "1px dashed {colors.border}",
   "& > svg": { width: "40px", height: "40px", color: "fg.muted", strokeWidth: 1.5 },
-  "& b": { font: "700 17px/1.3 {fonts.display}" },
-  "& span": { color: "fg.muted", fontSize: "14px" },
+  "& b": { font: "700 {fontSizes.lg}/{lineHeights.lg} {fonts.display}" },
+  "& span": { color: "fg.muted", fontSize: "sm" },
 });
 const pipButtonClass = btn({ variant: "primary" });
 const dockClass = css({ display: "contents" });
 const dockImmersiveClass = css({
   position: "absolute",
   insetBlock: "72px 80px",
-  insetInlineEnd: "16px",
+  insetInlineEnd: "4",
   zIndex: 2,
   display: "flex",
   maxWidth: "min(384px, calc(100vw - 32px))",
-  "@media (max-width: 760px)": { insetBlock: "auto 80px", insetInline: "12px", maxWidth: "none" },
+  "@media (max-width: 760px)": { insetBlock: "auto 80px", insetInline: "3", maxWidth: "none" },
 });
 const footerClass = css({ display: "flex", alignItems: "center", justifyContent: "center", padding: "{spacing.3} {spacing.4} {spacing.4}", _narrow: { padding: "{spacing.3} {spacing.3} {spacing.5}" } });
 const parkingClass = css({ display: "none" });

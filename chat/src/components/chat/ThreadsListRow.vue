@@ -26,7 +26,7 @@ const emit = defineEmits<{
 
 const unreadCountClass = badge();
 // Phones keep the action as a 44px icon button so the title has room.
-const markReadClass = cx(btn({ size: "sm" }), css({ flex: "none", "& svg": { display: "none" }, mdDown: { width: "44px", height: "44px", px: "0", justifyContent: "center", "& svg": { display: "block" } } }));
+const markReadClass = cx(btn({ size: "sm" }), css({ flex: "none", "& svg": { display: "none" }, mdDown: { width: "target", height: "target", px: "0", justifyContent: "center", "& svg": { display: "block" } } }));
 const markReadLabelClass = css({ mdDown: { srOnly: true } });
 
 // Disc-List board row: avatar, a one-line title (bold while unread), a
@@ -57,9 +57,9 @@ const openClass = css({
 const avatarClass = css({ display: "flex", flex: "none" });
 const textClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5" });
 const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
-const titleClass = css({ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "15px", lineHeight: "1.35" });
+const titleClass = css({ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "md", lineHeight: "md" });
 const titleUnreadClass = cx(titleClass, css({ fontWeight: 700 }));
-const metaClass = css({ fontSize: "13px", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const metaClass = css({ fontSize: "xs", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const callFlagClass = css({
   display: "inline-flex",
   alignItems: "center",

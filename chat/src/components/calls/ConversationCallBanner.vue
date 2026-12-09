@@ -407,7 +407,7 @@ const cardClass = css({
   gap: "3",
   maxWidth: "read",
   padding: "4",
-  borderRadius: "16px",
+  borderRadius: "panel",
   bg: "surface",
   border: "1px solid {colors.border.soft}",
   color: "fg",
@@ -425,20 +425,20 @@ const iconClass = css({
   borderRadius: "pill",
   bg: "live.subtle",
   color: "live.text",
-  "& svg": { width: "18px", height: "18px" },
+  "& svg": { width: "20px", height: "20px" },
   "[data-tone=busy] &, [data-tone=syncing] &": { bg: "surface.2", color: "fg.muted" },
 });
 const iconDotClass = cx(liveDot(), css({ position: "absolute", top: 0, right: 0, width: "10px", height: "10px", boxShadow: "0 0 0 2px {colors.surface}", "[data-tone=busy] &, [data-tone=syncing] &": { display: "none" } }));
 const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", lineHeight: "1.35" });
 const eyebrowClass = css({ textStyle: "eyebrow", color: "live.text", "[data-tone=busy] &, [data-tone=syncing] &": { color: "fg.muted" } });
-const titleClass = css({ margin: 0, font: "700 15px/1.35 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const titleClass = css({ margin: 0, font: "700 {fontSizes.md}/{lineHeights.md} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const bodyClass = css({ margin: 0, textStyle: "caption", color: "fg.muted" });
 const metaClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1.5", marginTop: "1" });
-const avatarsClass = css({ display: "inline-flex", "& > * + *": { marginLeft: "-6px" }, "& > *": { boxShadow: "0 0 0 2px {colors.surface}", borderRadius: "pill" } });
-const moreClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", height: "28px", minWidth: "28px", px: "1.5", borderRadius: "pill", bg: "surface.2", color: "fg.muted", font: "700 12px/1 {fonts.body}" });
+const avatarsClass = css({ display: "inline-flex", "& > * + *": { marginLeft: "-1.5" }, "& > *": { boxShadow: "0 0 0 2px {colors.surface}", borderRadius: "pill" } });
+const moreClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", height: "28px", minWidth: "28px", px: "1.5", borderRadius: "pill", bg: "surface.2", color: "fg.muted", font: "700 {fontSizes.2xs}/1 {fonts.body}" });
 const actionsClass = css({ display: "flex", flexWrap: "wrap", gap: "2", marginLeft: "auto" });
-const primaryClass = cx(btn({ variant: "live", size: "sm" }), css({ _coarse: { height: "44px" } }));
-const secondaryClass = cx(btn({ size: "sm" }), css({ _coarse: { height: "44px" } }));
+const primaryClass = cx(btn({ variant: "live", size: "sm" }), css({ _coarse: { height: "target" } }));
+const secondaryClass = cx(btn({ size: "sm" }), css({ _coarse: { height: "target" } }));
 </script>
 
 <template>

@@ -542,7 +542,7 @@ const rootClass = css({
   flexShrink: 0,
   minHeight: 0,
   margin: "{spacing.2} {spacing.3} 0",
-  borderRadius: "16px",
+  borderRadius: "panel",
   bgColor: "sea.deep",
   boxShadow: "0 0 0 1px {colors.border.soft}",
   color: "fg",
@@ -555,11 +555,11 @@ const draggingClass = css({ transition: "none" });
 const errorClass = css({
   margin: "0 {spacing.4} {spacing.2.5}",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "color-mix(in srgb, {colors.danger} 14%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.danger} 40%, transparent)",
   color: "danger.text",
-  fontSize: "13px",
+  fontSize: "xs",
 });
 const gridClass = css({ position: "relative", flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" });
 const reactionsClass = css({ pointerEvents: "none", position: "absolute", inset: 0, zIndex: 2, overflow: "hidden" });
@@ -584,11 +584,11 @@ const pipClass = css({
   gap: "3",
   padding: "4",
   textAlign: "center",
-  borderRadius: "12px",
+  borderRadius: "control",
   border: "1px dashed {colors.border}",
   "& > svg": { width: "40px", height: "40px", color: "fg.muted", strokeWidth: 1.5 },
-  "& b": { font: "700 17px/1.3 {fonts.display}" },
-  "& span": { color: "fg.muted", fontSize: "14px" },
+  "& b": { font: "700 {fontSizes.lg}/{lineHeights.lg} {fonts.display}" },
+  "& span": { color: "fg.muted", fontSize: "sm" },
 });
 const pipButtonClass = btn({ variant: "primary" });
 const footerClass = css({ padding: "{spacing.3} {spacing.4} {spacing.4}", _narrow: { padding: "{spacing.3} {spacing.3} {spacing.5}" } });

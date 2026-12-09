@@ -80,7 +80,7 @@ const scrollClass = css({
   overflowY: "auto",
   scrollbarWidth: "thin",
 });
-const footClass = css({ flex: "none", display: "flex", justifyContent: "center", py: "3", borderTop: "1px solid {colors.border.soft}" });
+const footClass = css({ flex: "none", display: "flex", justifyContent: "center", alignItems: "center", boxSizing: "border-box", height: "footer", borderTop: "1px solid {colors.border.soft}" });
 const slotClass = css({ position: "relative", display: "flex", justifyContent: "center", width: "100%" });
 // Unread on a tile that is not open: a short bar on the rail's edge.
 const keelClass = css({
@@ -89,20 +89,20 @@ const keelClass = css({
   top: "50%",
   width: "4px",
   height: "8px",
-  borderRadius: "0 4px 4px 0",
+  borderRadius: "0 {radii.xs} {radii.xs} 0",
   bg: "fg",
   transform: "translateY(-50%)",
 });
 const tileStyles = css.raw({
   position: "relative",
   flex: "none",
-  width: "44px",
-  height: "44px",
+  width: "target",
+  height: "target",
   display: "grid",
   placeItems: "center",
   borderRadius: "control",
   border: "2px solid transparent",
-  font: "700 16px/1 {fonts.display}",
+  font: "700 {fontSizes.base}/1 {fonts.display}",
   color: "var(--tile)",
   bg: "color-mix(in srgb, var(--tile) 20%, transparent)",
   cursor: "pointer",
@@ -116,7 +116,7 @@ const tileStyles = css.raw({
 });
 const tileClass = css(tileStyles);
 const homeClass = css(tileStyles, { bg: "belly", boxShadow: "inset 0 0 0 1px {colors.border.soft}", "& img": { width: "30px", height: "30px" } });
-const countClass = css({ position: "absolute", insetInlineEnd: "-7px", insetBlockStart: "-7px", boxShadow: "0 0 0 3px {colors.bg.rail}" });
+const countClass = css({ position: "absolute", insetInlineEnd: "-6px", insetBlockStart: "-6px", boxShadow: "0 0 0 3px {colors.bg.rail}" });
 const liveClass = css({
   position: "absolute",
   insetInlineEnd: "-6px",
@@ -136,14 +136,14 @@ const downClass = css({
   position: "absolute",
   insetInlineEnd: "-6px",
   insetBlockEnd: "-6px",
-  width: "18px",
-  height: "18px",
+  width: "20px",
+  height: "20px",
   display: "grid",
   placeItems: "center",
   borderRadius: "pill",
   bg: "warning",
   color: "bg",
-  font: "800 12px/1 {fonts.body}",
+  font: "800 {fontSizes.2xs}/1 {fonts.body}",
   boxShadow: "0 0 0 3px {colors.bg.rail}",
 });
 const ruleClass = css({ flex: "none", width: "28px", height: "1px", bg: "border.soft" });
@@ -151,7 +151,7 @@ const browseClass = css(tileStyles, {
   border: "1px dashed {colors.border.strong}",
   bg: "transparent",
   color: "fg.muted",
-  "& svg": { width: "22px", height: "22px" },
+  "& svg": { width: "20px", height: "20px" },
   "&[aria-current='page']": { borderStyle: "solid", borderColor: "action", color: "fg" },
 });
 </script>

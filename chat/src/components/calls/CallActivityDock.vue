@@ -325,7 +325,7 @@ const cardClass = css({
   display: "flex",
   alignItems: "center",
   gap: "1",
-  borderRadius: "14px",
+  borderRadius: "panel",
   bg: "live.subtle",
   color: "fg",
   "&[data-active=true]": { boxShadow: "inset 0 0 0 1px {colors.live}" },
@@ -349,9 +349,9 @@ const rowClass = css({
   _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
 });
 const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1.5" });
-const titleClass = css({ display: "flex", alignItems: "center", gap: "1.5", font: "700 14px/1.3 {fonts.body}", "& > span:last-child": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
+const titleClass = css({ display: "flex", alignItems: "center", gap: "1.5", font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", "& > span:last-child": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
 const metaClass = css({ display: "flex", alignItems: "center", gap: "1", minWidth: 0 });
-const stackClass = css({ display: "inline-flex", flex: "none", "& > * + *": { marginLeft: "-6px" }, "& > *": { boxShadow: "0 0 0 2px {colors.bg.rail}", borderRadius: "pill" } });
+const stackClass = css({ display: "inline-flex", flex: "none", "& > * + *": { marginLeft: "-1.5" }, "& > *": { boxShadow: "0 0 0 2px {colors.bg.rail}", borderRadius: "pill" } });
 const captionClass = css({ textStyle: "caption", color: "fg.muted", marginLeft: "1", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const actionClass = cx(btn({ variant: "live", size: "sm" }), css({ pointerEvents: "none" }));
 const hostClass = css({ display: "contents" });

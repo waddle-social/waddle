@@ -106,12 +106,12 @@ const root = css({
   minWidth: 0,
   cursor: "text",
   color: "fg",
-  font: "400 16px/1.5 {fonts.body}",
+  font: "400 {fontSizes.base}/{lineHeights.base} {fonts.body}",
   "& .ProseMirror": {
     outline: "none",
     minWidth: 0,
     width: "100%",
-    minHeight: "24px",
+    minHeight: "{lineHeights.base}",
     maxHeight: "160px",
     overflowY: "auto",
     overflowWrap: "anywhere",
@@ -125,10 +125,10 @@ const root = css({
   },
 });
 // Inside the composer field: the field draws the frame.
-const embeddedClass = css({ flex: 1, minHeight: "40px", px: "2", py: "2" });
-const compactClass = css({ minHeight: "36px", py: "1" });
+const embeddedClass = css({ flex: 1, minHeight: "{spacing.10}", px: "2", py: "2" });
+const compactClass = css({ minHeight: "target.min", py: "1" });
 // Standalone (the inline edit form): its own field.
-const fullClass = css({ flex: 1, minHeight: "40px", py: "1.5" });
+const fullClass = css({ flex: 1, minHeight: "controlH", py: "1.5" });
 const framedClass = css({
   px: "3",
   borderRadius: "control",

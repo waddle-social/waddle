@@ -56,17 +56,17 @@ interface StatusFeedback {
 const pageScrollClass = css({ flex: 1, minWidth: 0, minHeight: 0, overflowY: "auto", bg: "bg", color: "fg" });
 const pageClass = css({
   width: "100%",
-  maxWidth: "760px",
+  maxWidth: "form",
   boxSizing: "border-box",
   display: "flex",
   flexDirection: "column",
-  gap: "3",
+  gap: "4",
   padding: "{spacing.4} {spacing.3} {spacing.12}",
-  md: { gap: "5", padding: "{spacing.8} {spacing.10} {spacing.16}" },
+  md: { gap: "6", padding: "{spacing.8} {spacing.10} {spacing.16}" },
 });
 const titleClass = css({
   position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap",
-  md: { position: "static", width: "auto", height: "auto", overflow: "visible", clip: "auto", margin: 0, font: "700 30px/1.2 {fonts.display}", letterSpacing: "-0.01em" },
+  md: { position: "static", width: "auto", height: "auto", overflow: "visible", clip: "auto", margin: 0, font: "700 {fontSizes.3xl}/{lineHeights.3xl} {fonts.display}", letterSpacing: "-0.01em" },
 });
 const offlineClass = css({
   display: "flex",
@@ -77,10 +77,10 @@ const offlineClass = css({
   borderRadius: "control",
   bg: "color-mix(in srgb, {colors.presence.away} 12%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.presence.away} 40%, transparent)",
-  fontSize: "14px",
+  fontSize: "sm",
   "& img": { width: "36px", height: "36px", flex: "none" },
 });
-const themeGridClass = css({ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "2.5" });
+const themeGridClass = css({ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "3" });
 const themeOptionClass = css({
   display: "flex",
   flexDirection: "column",
@@ -102,14 +102,14 @@ const themeSwatchClass = css({
   borderRadius: "sm",
   bg: "bg",
   border: "1px solid {colors.border}",
-  "& > :first-child": { width: "40%", height: "10px", borderRadius: "5px", bg: "surface.2", border: "1px solid {colors.border.soft}" },
-  "& > :last-child": { width: "30%", height: "10px", borderRadius: "5px", bg: "action", marginLeft: "auto" },
+  "& > :first-child": { width: "40%", height: "10px", borderRadius: "pill", bg: "surface.2", border: "1px solid {colors.border.soft}" },
+  "& > :last-child": { width: "30%", height: "10px", borderRadius: "pill", bg: "action", marginLeft: "auto" },
 });
-const themeLabelClass = css({ display: "flex", alignItems: "center", gap: "2", fontSize: "14px", "& input": { accentColor: "action", margin: 0 } });
+const themeLabelClass = css({ display: "flex", alignItems: "center", gap: "2", fontSize: "sm", "& input": { accentColor: "action", margin: 0 } });
 const segClass = seg();
 const statusSegClass = [segClass, css({ alignSelf: "flex-start" })];
 const rowClass = css({ display: "flex", alignItems: "center", gap: "3", flexWrap: "wrap" });
-const rowCopyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", fontSize: "15px" });
+const rowCopyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", fontSize: "md" });
 const switchClass = toggle();
 const formClass = css({ display: "flex", flexDirection: "column", gap: "4" });
 

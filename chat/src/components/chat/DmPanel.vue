@@ -436,8 +436,8 @@ function threadEntryLabel(entry: MessageThreadEntry): string {
 const cls = {
   root: css({ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, flex: 1, bg: "bg.rail" }),
   head: css({ display: "flex", alignItems: "center", gap: "2", flex: "none", minHeight: "header", px: "4", borderBottom: "1px solid {colors.border.soft}" }),
-  headIcon: css({ width: "18px", height: "18px", color: "fg.soft", flex: "none" }),
-  title: css({ margin: 0, flex: 1, minWidth: 0, font: "700 16px/1.3 {fonts.display}", color: "fg" }),
+  headIcon: css({ width: "20px", height: "20px", color: "fg.soft", flex: "none" }),
+  title: css({ margin: 0, flex: 1, minWidth: 0, font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}", color: "fg" }),
   scroll: css({ flex: 1, minHeight: 0, overflowX: "hidden", overflowY: "auto", p: "2" }),
   srOnly: css({ srOnly: true }),
   empty: css({ display: "flex", flexDirection: "column", alignItems: "center", gap: "2", py: "10", px: "4", textAlign: "center" }),

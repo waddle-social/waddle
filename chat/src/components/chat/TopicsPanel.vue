@@ -21,7 +21,7 @@ import type { CallMedia } from "@/lib/calls/types";
 import type { MemberLoadState } from "@/waddles/directory";
 import Skeleton from "@/components/ui/Skeleton.vue";
 import { css, cx } from "styled-system/css";
-import { badge, iconbtn, liveDot, room, tag } from "styled-system/recipes";
+import { badge, btn, iconbtn, liveDot, room, tag } from "styled-system/recipes";
 
 const props = defineProps<{
   waddle: SpaceSummary | null;
@@ -83,19 +83,19 @@ const headClass = css({
   alignItems: "center",
   gap: "1",
   padding: "{spacing.1} {spacing.1} {spacing.2} {spacing.3}",
-  "& h3": { margin: 0, flex: 1, minWidth: 0, font: "700 13px/1.3 {fonts.body}", color: "fg.muted" },
+  "& h3": { margin: 0, flex: 1, minWidth: 0, font: "700 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", color: "fg.muted" },
 });
 const smIconClass = iconbtn({ size: "sm" });
 const listClass = css({ display: "flex", flexDirection: "column", gap: "0.5", padding: "0 {spacing.1} {spacing.2}" });
 const groupClass = css({ display: "flex", flexDirection: "column", gap: "0.5" });
 const rowClass = cx(room(), css({ flex: 1, cursor: "pointer", border: 0, bg: "transparent", width: "100%", textAlign: "left", font: "inherit", "& .wd-badge, & .wd-tag": { flex: "none" } }));
-const threadRowClass = cx(rowClass, css({ minHeight: "36px", pl: "8", fontSize: "sm", "& svg": { width: "16px", height: "16px" } }));
+const threadRowClass = cx(rowClass, css({ minHeight: "rowH", pl: "8", fontSize: "sm", "& svg": { width: "16px", height: "16px" } }));
 const rowWrapClass = css({ display: "flex", alignItems: "center", gap: "1" });
-const metaClass = css({ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", font: "400 12px/1.35 {fonts.body}", color: "fg.muted" });
+const metaClass = css({ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", font: "400 {fontSizes.2xs}/{lineHeights.2xs} {fonts.body}", color: "fg.muted" });
 // Server name beside a room on another server; capped so the room name keeps most of the row.
 const remoteHostClass = cx(metaClass, css({ minWidth: 0, maxWidth: "45%" }));
 const nameStackClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", "& > :first-child": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "fg", fontWeight: 600 } });
-const countClass = css({ flex: "none", font: "600 12px/1 {fonts.body}", fontVariantNumeric: "tabular-nums", color: "fg.soft" });
+const countClass = css({ flex: "none", font: "600 {fontSizes.2xs}/1 {fonts.body}", fontVariantNumeric: "tabular-nums", color: "fg.soft" });
 const sectionHeadClass = css({
   display: "flex",
   alignItems: "center",
@@ -109,19 +109,19 @@ const sectionToggleClass = css({
   minWidth: 0,
   alignItems: "center",
   gap: "1.5",
-  minHeight: "36px",
+  minHeight: "rowH",
   padding: "{spacing.2.5} {spacing.2} {spacing.1} {spacing.2.5}",
   border: 0,
   bg: "transparent",
   textAlign: "left",
   cursor: "pointer",
-  font: "700 13px/1.3 {fonts.body}",
+  font: "700 {fontSizes.xs}/{lineHeights.xs} {fonts.body}",
   color: "fg.muted",
   _hover: { color: "fg" },
   "& > svg": { width: "16px", height: "16px", flex: "none", transition: "rotate {durations.base} {easings.out}" },
   "&[aria-expanded=false] > svg:first-child": { rotate: "-90deg" },
 });
-const callsHeadClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.2.5} {spacing.2} {spacing.1} {spacing.2.5}", font: "700 13px/1.3 {fonts.body}", color: "fg.muted" });
+const callsHeadClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.2.5} {spacing.2} {spacing.1} {spacing.2.5}", font: "700 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", color: "fg.muted" });
 const sectionLabelClass = css({ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const callChipClass = css({
   display: "inline-flex",
@@ -134,7 +134,7 @@ const callChipClass = css({
   bg: "live.subtle",
   color: "live.text",
   boxShadow: "inset 0 0 0 1px {colors.live}",
-  font: "700 12px/1 {fonts.body}",
+  font: "700 {fontSizes.2xs}/1 {fonts.body}",
   fontVariantNumeric: "tabular-nums",
   "& svg": { width: "14px", height: "14px", color: "currentColor" },
 });
@@ -160,33 +160,19 @@ const createClass = css({
   display: "inline-flex",
   alignItems: "center",
   gap: "1",
-  height: "32px",
+  height: "chipH",
   px: "2.5",
   border: 0,
   borderRadius: "pill",
   bg: "action.subtle",
   color: "action.text",
-  font: "600 13px/1 {fonts.body}",
+  font: "600 {fontSizes.xs}/1 {fonts.body}",
   cursor: "pointer",
   _hover: { bg: "action", color: "action.fg" },
   "& svg": { width: "14px", height: "14px" },
 });
 const emptyClass = css({ display: "flex", flexDirection: "column", alignItems: "center", gap: "3", padding: "{spacing.10} {spacing.4}", textAlign: "center", fontSize: "sm", color: "fg.muted" });
-const newClass = css({
-  display: "inline-flex",
-  alignItems: "center",
-  gap: "1.5",
-  height: "36px",
-  px: "3",
-  borderRadius: "control",
-  border: "1px solid {colors.border}",
-  bg: "surface",
-  color: "fg",
-  font: "600 13px/1 {fonts.body}",
-  cursor: "pointer",
-  _hover: { bg: "state.hover" },
-  "& svg": { width: "16px", height: "16px" },
-});
+const newClass = btn({ size: "sm" });
 const skelGroupClass = css({ display: "flex", flexDirection: "column", gap: "1" });
 const skelHeadClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.2.5} {spacing.2} {spacing.1}" });
 const skelRowClass = css({ display: "flex", alignItems: "center", gap: "2.5", minHeight: "rowH", px: "2.5" });

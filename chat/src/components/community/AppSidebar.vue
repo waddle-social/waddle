@@ -417,29 +417,29 @@ const rootClass = css({
   fontFamily: "body",
   overflow: "hidden",
 });
-const topClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.3} {spacing.2.5} {spacing.2} {spacing.3}", flex: "none" });
-const headClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "2.5", minHeight: "44px", paddingInlineStart: "1" });
-const headTextClass = css({ minWidth: 0, display: "flex", flexDirection: "column", "& h1, & h2": { margin: 0, font: "800 17px/1.2 {fonts.display}", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }, "& small": { font: "400 12px/1.3 {fonts.mono}", color: "fg.muted", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } });
+const topClass = css({ display: "flex", alignItems: "center", gap: "1.5", padding: "{spacing.3} {spacing.2} {spacing.2} {spacing.3}", flex: "none" });
+const headClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "2.5", minHeight: "target", paddingInlineStart: "1" });
+const headTextClass = css({ minWidth: 0, display: "flex", flexDirection: "column", "& h1, & h2": { margin: 0, textStyle: "channel", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }, "& small": { font: "400 {fontSizes.2xs}/{lineHeights.2xs} {fonts.mono}", color: "fg.muted", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } });
 
-const linkedClass = css({ display: "inline-flex", alignItems: "center", gap: "1", flex: "0 1 auto", minWidth: 0, maxWidth: "40%", font: "400 11px/1 {fonts.mono}", color: "fg.soft", "& svg": { width: "12px", height: "12px", flex: "none" }, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
-const jumpWrapClass = css({ padding: "0 {spacing.2.5} {spacing.1.5}", flex: "none" });
+const linkedClass = css({ display: "inline-flex", alignItems: "center", gap: "1", flex: "0 1 auto", minWidth: 0, maxWidth: "40%", font: "400 {fontSizes.2xs}/1 {fonts.mono}", color: "fg.soft", "& svg": { width: "12px", height: "12px", flex: "none" }, "& span": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
+const jumpWrapClass = css({ padding: "0 {spacing.2} {spacing.2}", flex: "none" });
 const jumpClass = css({
   width: "100%",
   display: "flex",
   alignItems: "center",
   gap: "2",
-  height: "40px",
-  padding: "0 {spacing.2.5}",
+  height: "controlH",
+  padding: "0 {spacing.3}",
   borderRadius: "control",
   border: "1px solid {colors.border.strong}",
   bg: "surface",
   color: "fg.soft",
-  font: "400 14px/1 {fonts.body}",
+  font: "400 {fontSizes.sm}/1 {fonts.body}",
   cursor: "pointer",
   _hover: { borderColor: "fg.soft" },
-  "& svg": { width: "18px", height: "18px", flex: "none" },
+  "& svg": { width: "16px", height: "16px", flex: "none" },
   "& span": { flex: 1, textAlign: "left" },
-  "& kbd": { font: "600 12px/1 {fonts.mono}", padding: "{spacing.1} {spacing.1.5}", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted", _coarse: { display: "none" } },
+  "& kbd": { font: "600 {fontSizes.2xs}/1 {fonts.mono}", padding: "{spacing.1} {spacing.1.5}", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted", _coarse: { display: "none" } },
 });
 const scrollClass = css({ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 {spacing.2} {spacing.2}", display: "flex", flexDirection: "column", gap: "0.5" });
 const rowClass = cx(room(), css({ cursor: "pointer", width: "100%", textAlign: "left", "& .wd-badge": { flex: "none" }, "& .wd-room__name": { minWidth: "6ch" } }));
@@ -452,8 +452,8 @@ const tileStyles = css.raw({
   flex: "none",
   width: "20px",
   height: "20px",
-  borderRadius: "6px",
-  font: "800 11px/1 {fonts.display}",
+  borderRadius: "tag",
+  font: "800 {fontSizes.2xs}/1 {fonts.display}",
   color: "var(--tile)",
   bg: "color-mix(in srgb, var(--tile) 20%, transparent)",
   "&[data-tint=action]": { "--tile": "{colors.action.text}" },
@@ -462,24 +462,23 @@ const tileStyles = css.raw({
   "&[data-tint=success]": { "--tile": "{colors.success.text}" },
 });
 const tileClass = css(tileStyles);
-const bannerClass = css({ display: "block", width: "100%", aspectRatio: "16 / 5", objectFit: "cover", borderRadius: "8px", marginBottom: "1" });
-const headTileClass = css(tileStyles, { width: "32px", height: "32px", borderRadius: "control", fontSize: "15px" });
+const bannerClass = css({ display: "block", width: "100%", aspectRatio: "16 / 5", objectFit: "cover", borderRadius: "sm", marginBottom: "1" });
+const headTileClass = css(tileStyles, { width: "32px", height: "32px", borderRadius: "control", fontSize: "md" });
 const tileImageClass = css({ objectFit: "cover", bg: "transparent" });
 const spaceRowClass = cx("group", css({ display: "flex", alignItems: "center", gap: "0.5", marginTop: "1" }));
 const spaceToggleClass = cx(room(), css({
   flex: 1,
   minWidth: 0,
   gap: "2",
-  paddingInlineStart: "1.5",
+  paddingInlineStart: "2",
   color: "fg",
   textAlign: "left",
   cursor: "pointer",
-  "& .wd-room__name": { flex: "none", maxWidth: "70%", font: "700 13px/1.3 {fonts.body}", letterSpacing: "0.01em", color: "fg" },
+  "& .wd-room__name": { flex: "none", maxWidth: "70%", textStyle: "sidebarSection", color: "fg" },
   // A collapsed space holding the open room stands in for it.
   "&[data-contains-current]": { bg: "state.selected" },
 }));
-const spaceRuleClass = css({ flex: 1, height: "1px", bg: "border", minWidth: "2" });
-const spaceCountClass = css({ flex: "none", font: "500 11px/1 {fonts.mono}", color: "fg.muted" });
+const spaceCountClass = css({ flex: "none", marginInlineStart: "auto", font: "500 {fontSizes.2xs}/1 {fonts.mono}", color: "fg.muted" });
 const chevronClass = css({
   width: "16px",
   height: "16px",
@@ -490,7 +489,7 @@ const chevronClass = css({
 const addRoomClass = css({
   width: "32px",
   height: "32px",
-  "& svg": { width: "18px", height: "18px" },
+  "& svg": { width: "16px", height: "16px" },
   // Shown on hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": { opacity: 0, _groupHover: { opacity: 1 }, _groupFocusWithin: { opacity: 1 } },
 });
@@ -500,7 +499,7 @@ const spaceRoomsClass = css({
   gridTemplateColumns: "minmax(0, 1fr) auto",
   rowGap: "0.5",
   "& > *": { gridColumn: "1 / -1" },
-  "& > a, & > button:not(.wd-unlink)": { paddingInlineStart: "6" },
+  "& > a, & > button:not(.wd-unlink)": { paddingInlineStart: "8" },
   "& > :has(+ .wd-unlink)": { gridColumn: "1" },
   // Shown with its row's hover or focus where there is a pointer; always shown on touch.
   "@media (hover: hover)": {
@@ -508,7 +507,7 @@ const spaceRoomsClass = css({
     "& > :hover + .wd-unlink, & > :focus-visible + .wd-unlink, & > .wd-unlink:hover, & > .wd-unlink:focus-visible": { opacity: 1 },
   },
 });
-const unlinkClass = cx("wd-unlink", css({ gridColumn: "2 !important", alignSelf: "center", width: "28px", height: "28px", "& svg": { width: "14px", height: "14px" } }));
+const unlinkClass = cx("wd-unlink", css({ gridColumn: "2 !important", alignSelf: "center", width: "28px", height: "28px", "& svg": { width: "16px", height: "16px" } }));
 const unjoinedClass = css({ color: "fg.soft", "& .wd-room__name": { fontStyle: "italic" } });
 const srOnlyClass = css({ srOnly: true });
 // Who is in the room, in place of a # glyph: overlapping initials, or an empty slot of the same width.
@@ -530,8 +529,8 @@ const whoAvatarClass = css({
   "&[data-tint=success]": { "--tile": "{colors.success.text}" },
   _first: { marginInlineStart: 0 },
 });
-const liveClass = css({ flex: "none", font: "600 11px/1 {fonts.mono}", color: "live.text", textTransform: "lowercase" });
-const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "12", fontSize: "sm", color: "fg.muted" });
+const liveClass = css({ flex: "none", font: "600 {fontSizes.2xs}/1 {fonts.mono}", color: "live.text", textTransform: "lowercase" });
+const emptySpaceClass = css({ display: "flex", alignItems: "center", gap: "2", minHeight: "rowH", paddingInlineStart: "8", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
 const emptySpaceActionClass = css({ padding: 0, border: 0, bg: "transparent", color: "fg", font: "inherit", textDecoration: "underline", cursor: "pointer" });
 // Group DMs sit among avatar rows: same 28px tile as a `sm` avatar.
 const groupAvatarClass = cx(avatar({ size: "sm" }), css({ "& svg": { width: "16px", height: "16px", color: "inherit" } }));
@@ -540,8 +539,8 @@ const sectionClass = css({
   alignItems: "center",
   gap: "1",
   padding: "{spacing.4} {spacing.2} {spacing.1} {spacing.3}",
-  "& h3": { margin: 0, flex: 1, font: "700 13px/1.3 {fonts.body}", color: "fg.muted" },
-  "& .wd-iconbtn": { width: "32px", height: "32px", "& svg": { width: "18px", height: "18px" } },
+  "& h3": { margin: 0, flex: 1, textStyle: "sidebarSection", color: "fg.muted" },
+  "& .wd-iconbtn": { width: "32px", height: "32px", "& svg": { width: "16px", height: "16px" } },
 });
 const downNoteClass = css({
   display: "grid",
@@ -553,14 +552,14 @@ const downNoteClass = css({
   bg: "warning.subtle",
   color: "fg",
   fontSize: "sm",
-  lineHeight: "1.45",
+  lineHeight: "sm",
   "& svg": { width: "16px", height: "16px", marginTop: "2px", color: "warning.text" },
   "& p": { margin: 0 },
-  "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 13px/1.4 {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
+  "& button": { gridColumn: "2", justifySelf: "start", padding: 0, border: 0, bg: "transparent", color: "action.text", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}", cursor: "pointer", textDecoration: "underline", _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" } },
 });
-const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "1.45", color: "fg.muted" });
-const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", padding: "{spacing.2.5} {spacing.2.5} {spacing.3} {spacing.4}", marginTop: "1.5", borderTop: "1px solid {colors.border.soft}", flex: "none" });
-const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", display: "flex", flexDirection: "column", gap: "2", _empty: { display: "none" } });
+const emptyClass = css({ margin: "{spacing.0.5} {spacing.3} {spacing.1.5}", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
+const footClass = css({ display: "flex", alignItems: "center", gap: "2.5", boxSizing: "border-box", height: "footer", padding: "0 {spacing.2} 0 {spacing.4}", marginTop: "2", borderTop: "1px solid {colors.border.soft}", flex: "none" });
+const dockClass = css({ flex: "none", padding: "{spacing.2} {spacing.2} 0", display: "flex", flexDirection: "column", gap: "2", _empty: { display: "none" } });
 </script>
 
 <template>
@@ -639,7 +638,6 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
             <img v-if="entry.avatarUrl" :class="cx(tileClass, tileImageClass)" :src="entry.avatarUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
             <span v-else-if="!entry.id.startsWith('channels:')" :class="tileClass" :data-tint="generatedTile(entry.name).tint" aria-hidden="true">{{ generatedTile(entry.name).initial }}</span>
             <span class="wd-room__name">{{ entry.name }}<span :class="srOnlyClass">{{ entry.spokenOrigin }}{{ entry.containsCurrent ? ", contains the open room" : "" }}</span></span>
-            <span :class="spaceRuleClass" aria-hidden="true" />
             <span :class="spaceCountClass" aria-hidden="true">{{ entry.rooms.length + entry.links.length }}</span>
             <template v-if="entry.mentions > 0"><span :class="badge()" aria-hidden="true">@{{ entry.mentions }}</span><span :class="srOnlyClass">, {{ mentionLabel(entry.mentions) }}</span></template>
             <template v-else-if="entry.unread > 0"><span :class="badge({ variant: 'quiet' })" aria-hidden="true">{{ entry.unread }}</span><span :class="srOnlyClass">, {{ `${entry.unread} unread` }}</span></template>

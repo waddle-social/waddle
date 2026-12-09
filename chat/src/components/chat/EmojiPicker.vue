@@ -203,7 +203,7 @@ const panelPopover = css({
 });
 const panelSheet = css({ width: "100%", maxHeight: "60vh" });
 const body = css({ flex: 1, overflow: "auto", p: "2" });
-const sectionLabel = css({ display: "flex", alignItems: "center", height: "24px", px: "1", textStyle: "eyebrow" });
+const sectionLabel = css({ display: "flex", alignItems: "center", height: "{spacing.6}", px: "1", textStyle: "eyebrow" });
 const gridClass = css({ display: "grid", gap: "1", mb: "2" });
 const gridSheet = css({ gridTemplateColumns: "repeat(7, minmax(0, 1fr))" });
 const gridPopover = css({ gridTemplateColumns: "repeat(8, minmax(0, 1fr))" });
@@ -220,8 +220,8 @@ const cell = css({
   _hover: { bg: "state.hover" },
   _active: { bg: "state.press" },
 });
-const cellSheet = css({ height: "48px", fontSize: "28px" });
-const cellPopover = css({ width: "36px", height: "36px", fontSize: "22px" });
+const cellSheet = css({ height: "{spacing.12}", fontSize: "2xl" });
+const cellPopover = css({ width: "target.min", height: "target.min", fontSize: "xl" });
 </script>
 
 <template>

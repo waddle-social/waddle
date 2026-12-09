@@ -233,9 +233,9 @@ const joinRemoteBtn = btn();
 const forgetBtn = cx(btn({ size: "sm" }), css({ color: "danger.text" }));
 const mentionBadge = badge();
 const unreadBadge = badge({ variant: "quiet" });
-const emptyClass = cx(empty(), css({ pt: "16", "& h2": { margin: 0, font: "700 24px/1.25 {fonts.display}", color: "fg" } }));
-const loadingClass = css({ py: "6", textAlign: "center", font: "400 14px/1.45 {fonts.body}", color: "fg.muted" });
-const list = css({ margin: 0, padding: 0, listStyle: "none", borderRadius: "16px", border: "1px solid {colors.border.soft}", bg: "surface", overflow: "hidden", "--ring-bg": "{colors.surface}" });
+const emptyClass = cx(empty(), css({ pt: "16", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg" } }));
+const loadingClass = css({ py: "6", textAlign: "center", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
+const list = css({ margin: 0, padding: 0, listStyle: "none", borderRadius: "panel", border: "1px solid {colors.border.soft}", bg: "surface", overflow: "hidden", "--ring-bg": "{colors.surface}" });
 const row = css({
   display: "flex",
   alignItems: "center",
@@ -245,9 +245,9 @@ const row = css({
   borderBottom: "1px solid {colors.border.soft}",
   _last: { borderBottom: 0 },
   "&[data-live]": { bg: "live.subtle" },
-  _narrow: { gap: "2.5", px: "3" },
+  _narrow: { px: "3" },
 });
-const rowIcon = css({ width: "18px", height: "18px", flex: "none", color: "fg.muted" });
+const rowIcon = css({ width: "20px", height: "20px", flex: "none", color: "fg.muted" });
 const rowEnter = css({
   display: "flex",
   flexDirection: "column",
@@ -265,11 +265,11 @@ const rowEnter = css({
 });
 /** Name and address column of a row that cannot be entered. */
 const rowText = css({ display: "flex", flexDirection: "column", gap: "0.5", flex: 1, minWidth: 0 });
-const rowName = css({ font: "700 15px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const rowMeta = css({ font: "400 13px/1.35 {fonts.body}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const rowName = css({ textStyle: "author", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const rowMeta = css({ textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const liveMeta = css({ color: "live.text" });
 const rowSide = css({ display: "flex", alignItems: "center", gap: "2", flex: "none" });
-const avatars = css({ display: "flex", "& > * + *": { ml: "-6px" }, _narrow: { display: "none" } });
+const avatars = css({ display: "flex", "& > * + *": { ml: "-1.5" }, _narrow: { display: "none" } });
 const section = css({ display: "flex", flexDirection: "column", gap: "3" });
 const embed = css({
   display: "flex",
@@ -277,7 +277,7 @@ const embed = css({
   maxHeight: "44rem",
   overflow: "hidden",
   border: "1px solid {colors.border.soft}",
-  borderRadius: "16px",
+  borderRadius: "panel",
   bg: "surface",
   "& > *": { width: "100% !important", flex: "1 1 0% !important", borderRight: "0 !important" },
 });

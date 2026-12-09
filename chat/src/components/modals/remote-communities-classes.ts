@@ -1,5 +1,6 @@
 import { css, cx } from "styled-system/css";
 import { btn, input, kicker, tag } from "styled-system/recipes";
+import { noticeClass } from "@/ui/part-classes";
 
 const truncate = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 
@@ -11,35 +12,19 @@ const truncate = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace:
  */
 export const remoteCommunityClasses = {
   title: truncate,
-  intro: css({ margin: 0, font: "400 13px/1.45 {fonts.body}", color: "fg.muted" }),
+  intro: css({ margin: 0, textStyle: "caption", color: "fg.muted" }),
   lookupRow: css({ display: "flex", alignItems: "center", gap: "2" }),
   addressInput: cx(input(), css({ flex: 1, minWidth: 0 })),
   lookupButton: btn({ variant: "primary" }),
 
-  section: css({ display: "flex", flexDirection: "column", gap: "2.5" }),
+  section: css({ display: "flex", flexDirection: "column", gap: "3" }),
   sectionTitle: cx(kicker(), css({ margin: 0 })),
-  caption: css({ margin: 0, font: "400 13px/1.45 {fonts.body}", color: "fg.muted" }),
-  error: css({ margin: 0, font: "400 13px/1.45 {fonts.body}", color: "danger.text" }),
-  working: css({ display: "flex", alignItems: "center", gap: "1.5", margin: 0, font: "400 13px/1.45 {fonts.body}", color: "fg.muted", "& svg": { width: "16px", height: "16px", flex: "none" } }),
+  caption: css({ margin: 0, textStyle: "caption", color: "fg.muted" }),
+  error: css({ margin: 0, textStyle: "caption", color: "danger.text" }),
+  working: css({ display: "flex", alignItems: "center", gap: "1.5", margin: 0, textStyle: "caption", color: "fg.muted", "& svg": { width: "16px", height: "16px", flex: "none" } }),
 
   /** A result or status message; `data-tone` is `danger`, `warning`, `progress` or `neutral`. */
-  notice: css({
-    "--notice-edge": "{colors.border.soft}",
-    "--notice-bg": "{colors.surface.2}",
-    "&[data-tone=danger]": { "--notice-edge": "{colors.danger}", "--notice-bg": "{colors.danger.subtle}" },
-    "&[data-tone=warning]": { "--notice-edge": "{colors.warning}", "--notice-bg": "{colors.warning.subtle}" },
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "flex-start",
-    gap: "1",
-    padding: "{spacing.2.5} {spacing.3}",
-    border: "1px solid var(--notice-edge)",
-    borderRadius: "control",
-    bg: "var(--notice-bg)",
-    color: "fg",
-    font: "400 13px/1.45 {fonts.body}",
-    "& p": { margin: 0 },
-  }),
+  notice: noticeClass,
   noticeTitle: css({ fontWeight: 700 }),
   noticeMeta: css({ color: "fg.muted" }),
 
@@ -56,17 +41,17 @@ export const remoteCommunityClasses = {
   }),
   head: css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0 }),
   text: css({ display: "flex", flexDirection: "column", gap: "0.5", flex: 1, minWidth: 0 }),
-  name: cx(truncate, css({ font: "700 14px/1.3 {fonts.body}", color: "fg" })),
-  meta: cx(truncate, css({ font: "400 13px/1.35 {fonts.body}", color: "fg.muted" })),
-  body: css({ margin: 0, font: "400 14px/1.45 {fonts.body}", color: "fg" }),
-  note: css({ margin: 0, font: "400 13px/1.45 {fonts.body}", color: "fg.muted" }),
+  name: cx(truncate, css({ font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", color: "fg" })),
+  meta: cx(truncate, css({ textStyle: "caption", color: "fg.muted" })),
+  body: css({ margin: 0, font: "400 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", color: "fg" }),
+  note: css({ margin: 0, textStyle: "caption", color: "fg.muted" }),
   /** Stands in for a Space image, which is never fetched. */
-  initial: css({ display: "flex", alignItems: "center", justifyContent: "center", flex: "none", width: "36px", height: "36px", borderRadius: "control", bg: "surface.2", font: "700 14px/1 {fonts.body}", color: "fg.muted" }),
-  initialSm: css({ display: "flex", alignItems: "center", justifyContent: "center", flex: "none", width: "32px", height: "32px", borderRadius: "control", bg: "surface.2", font: "700 14px/1 {fonts.body}", color: "fg.muted" }),
-  globe: css({ width: "18px", height: "18px", flex: "none", color: "fg.muted" }),
+  initial: css({ display: "flex", alignItems: "center", justifyContent: "center", flex: "none", width: "target.min", height: "target.min", borderRadius: "control", bg: "surface.2", font: "700 {fontSizes.sm}/1 {fonts.body}", color: "fg.muted" }),
+  initialSm: css({ display: "flex", alignItems: "center", justifyContent: "center", flex: "none", width: "{spacing.8}", height: "{spacing.8}", borderRadius: "sm", bg: "surface.2", font: "700 {fontSizes.sm}/1 {fonts.body}", color: "fg.muted" }),
+  globe: css({ width: "20px", height: "20px", flex: "none", color: "fg.muted" }),
   flags: css({ display: "flex", flexWrap: "wrap", gap: "1" }),
   tag: tag(),
-  actions: css({ display: "flex", flex: "none", alignItems: "center", gap: "1.5" }),
+  actions: css({ display: "flex", flex: "none", alignItems: "center", gap: "2" }),
   end: css({ display: "flex", justifyContent: "flex-end" }),
 
   /** Rooms inside a card, one row each with its action at the end. */
@@ -82,7 +67,7 @@ export const remoteCommunityClasses = {
     "& > li + li": { borderTop: "1px solid {colors.border.soft}" },
   }),
   row: css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0, padding: "{spacing.2} {spacing.3}" }),
-  rowEmpty: css({ padding: "{spacing.2} {spacing.3}", font: "400 13px/1.45 {fonts.body}", color: "fg.muted" }),
+  rowEmpty: css({ padding: "{spacing.2} {spacing.3}", textStyle: "caption", color: "fg.muted" }),
 
   button: btn({ size: "sm" }),
   primaryButton: btn({ variant: "primary", size: "sm" }),

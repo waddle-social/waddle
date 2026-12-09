@@ -38,6 +38,7 @@ import { isAllowedPlayerEmbedOrigin } from "@/lib/xmpp/player-embed-allowlist";
 import { useExtensionAnnotationActions } from "@/channels/extension-annotation-actions";
 import type { ExtensionCommandResult } from "@/lib/xmpp/extension-commands";
 import { css, cx } from "styled-system/css";
+import { btn } from "styled-system/recipes";
 import ImageLightbox from "@/components/ui/ImageLightbox.vue";
 import { remoteMediaPolicyKey } from "@/lib/remote-media";
 import { isMonoBandMeta } from "./message-system-band";
@@ -288,7 +289,7 @@ watch(
 // --- Presentation (Polar Huddle). Rich text keeps the editor's rules
 // (paragraphs, code, quotes, lists, links) and renders mentions in gold.
 const c = {
-  stack: css({ display: "flex", width: "100%", minWidth: 0, flexDirection: "column", alignItems: "flex-start", gap: "1.5" }),
+  stack: css({ display: "flex", width: "100%", minWidth: 0, flexDirection: "column", alignItems: "flex-start", gap: "2" }),
   rich: css({
     color: "inherit",
     overflowWrap: "anywhere",
@@ -306,7 +307,7 @@ const c = {
     "& pre": {
       fontFamily: "mono",
       fontSize: "sm",
-      lineHeight: 1.5,
+      lineHeight: "sm",
       padding: "{spacing.2.5} {spacing.4}",
       my: "2",
       maxWidth: "100%",
@@ -402,7 +403,7 @@ const c = {
     borderRadius: "sm",
     "& svg": { width: "14px", height: "14px" },
   }),
-  linkTitle: css({ fontSize: "sm", fontWeight: 700, color: "fg", textDecoration: "none", "a&:hover": { textDecoration: "underline" } }),
+  linkTitle: css({ fontSize: "sm", lineHeight: "sm", fontWeight: 700, color: "fg", textDecoration: "none", "a&:hover": { textDecoration: "underline" } }),
   linkDescription: css({ textStyle: "caption", color: "fg.muted", lineClamp: 2 }),
   media: css({
     position: "relative",
@@ -452,21 +453,9 @@ const c = {
     color: "fg.muted",
     "& svg": { width: "12px", height: "12px", color: "action.text" },
   }),
-  smallButton: css({
-    px: "2.5",
-    py: "1",
-    borderRadius: "sm",
-    border: "1px solid {colors.border}",
-    bg: "bg",
-    color: "fg",
-    textStyle: "caption",
-    cursor: "pointer",
-    transition: "background-color {durations.fast} {easings.out}",
-    _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
-  }),
+  smallButton: cx(btn({ size: "sm" }), css({ flex: "none" })),
   column: css({ display: "flex", flexDirection: "column", gap: "2" }),
-  columnTight: css({ display: "flex", flexDirection: "column", gap: "1.5" }),
+  columnTight: css({ display: "flex", flexDirection: "column", gap: "2" }),
   card: css({
     display: "flex",
     flexDirection: "column",
@@ -505,7 +494,7 @@ const c = {
     "& > svg": { width: "16px", height: "16px", flex: "none", color: "fg.muted" },
   }),
   fileInfo: css({ flex: 1, minWidth: 0 }),
-  fileName: css({ fontSize: "sm", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
+  fileName: css({ fontSize: "sm", lineHeight: "sm", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
   fileError: css({ textStyle: "caption", color: "danger.text" }),
   fileChip: css({
     display: "inline-flex",

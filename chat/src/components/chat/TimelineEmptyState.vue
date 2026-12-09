@@ -69,9 +69,9 @@ const iconClass = css({
   borderRadius: "pill",
   bg: "action.subtle",
   color: "action.text",
-  "& svg": { width: "34px", height: "34px" },
+  "& svg": { width: "32px", height: "32px" },
 });
-const titleClass = css({ margin: 0, font: "700 24px/1.2 {fonts.display}", color: "fg", textWrap: "balance" });
+const titleClass = css({ margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", color: "fg", textWrap: "balance" });
 </script>
 
 <template>

@@ -169,7 +169,7 @@ watch(
 const content = cx(menuClasses.content, css({ width: "300px", p: "2.5", gap: "1" }));
 const header = css({ display: "flex", alignItems: "center", gap: "3", px: "1.5", pt: "1.5", pb: "2.5" });
 const headerText = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", lineHeight: 1.3 });
-const headerName = css({ font: "700 15px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const headerName = css({ font: "700 {fontSizes.md}/{lineHeights.md} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const caption = css({ textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const separator = css({ height: "1px", bg: "border.soft", mx: "1", my: "1" });
 const row = cx(menuClasses.item, css({ _hover: { bg: "state.hover" } }));
@@ -183,7 +183,7 @@ const accountRow = cx(row, css({
   "&[data-connection='needs-sign-in'] small": { color: "warning.text" },
 }));
 const accountText = css({ flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const accountSignOut = cx(iconbtn(), css({ flex: "none", width: "32px", height: "32px", color: "danger.text", "& svg": { width: "16px", height: "16px" } }));
+const accountSignOut = cx(iconbtn({ size: "sm" }), css({ color: "danger.text" }));
 const triggerWrap = css({ position: "relative", display: "inline-flex", flex: "none" });
 const triggerDot = css({ position: "absolute", insetInlineEnd: "-4px", insetBlockStart: "-4px", boxShadow: "0 0 0 2px {colors.bg.rail}" });
 const version = css({ px: "3", pt: "1" });
@@ -195,7 +195,7 @@ const footerButton = css({
   display: "flex",
   alignItems: "center",
   gap: "2.5",
-  height: "44px",
+  height: "target",
   pr: "1.5",
   pl: 0,
   border: 0,

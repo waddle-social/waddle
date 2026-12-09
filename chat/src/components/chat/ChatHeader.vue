@@ -248,7 +248,7 @@ const dmPeerPresence = computed<OccupantPresence>(() => {
 });
 
 // App-Room / App-DM header: sigil or avatar, title, one muted caption, quiet icon buttons.
-const rootClass = cx(header(), css({ flex: "none", gap: "2", px: "3", md: { gap: "3", px: "6" } }));
+const rootClass = cx(header(), css({ flex: "none", gap: "2", md: { gap: "3" } }));
 const emptyClass = css({ md: { display: "none" } });
 const titleGroupClass = css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0, flex: 1 });
 const sigilClass = css({ display: "none", flex: "none", color: "fg.soft", "& svg": { width: "20px", height: "20px" }, md: { display: "inline-flex" } });
@@ -261,8 +261,8 @@ const markWrapClass = css({ position: "relative", display: "inline-flex" });
 // Federation marker on a remote room's sigil, as in the sidebar.
 const originMarkClass = css({
   position: "absolute",
-  right: "-4px",
-  bottom: "-4px",
+  right: "-1",
+  bottom: "-1",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -273,7 +273,7 @@ const originMarkClass = css({
   "& svg": { width: "12px", height: "12px", color: "fg.muted" },
 });
 const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0, md: { flexShrink: 0, maxWidth: "60%" } });
-const titleClass = css({ margin: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", truncate: true, md: { fontSize: "18px" } });
+const titleClass = css({ margin: 0, font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}", color: "fg", truncate: true, md: { fontSize: "lg" } });
 const captionClass = css({ textStyle: "caption", color: "fg.muted", truncate: true });
 const callStatusClass = css({
   display: "none",
@@ -294,26 +294,28 @@ const callStatusClass = css({
 const actionsClass = css({ display: "flex", alignItems: "center", gap: "1", flex: "none" });
 const wideOnlyClass = css({ display: "none", alignItems: "center", gap: "1", lg: { display: "flex" } });
 const compactOnlyClass = css({ display: "flex", alignItems: "center", gap: "1", lg: { display: "none" } });
-const navButtonClass = cx(iconbtn(), css({ ml: "-1", md: { display: "none" }, _coarse: { width: "44px", height: "44px" } }));
+const navButtonClass = cx(iconbtn(), css({ ml: "-1", md: { display: "none" }, _coarse: { width: "target", height: "target" } }));
 const connectionChipClass = css({ display: "none", md: { display: "inline-flex" } });
-const stackClass = css({ display: "inline-flex", alignItems: "center", gap: "1", height: "36px", ml: "1" });
+const stackClass = css({ display: "inline-flex", alignItems: "center", gap: "1", ml: "1" });
 const stackDetailsClass = css({
   display: "inline-flex",
   alignItems: "center",
+  justifyContent: "center",
   gap: "1.5",
-  height: "36px",
-  px: "1.5",
+  minWidth: "{spacing.10}",
+  height: "{spacing.10}",
+  px: "2",
   border: 0,
-  borderRadius: "pill",
+  borderRadius: "control",
   bg: "transparent",
   color: "fg.muted",
   cursor: "pointer",
   textStyle: "caption",
   fontWeight: 600,
   _hover: { bg: "state.hover", color: "fg" },
-  "& svg": { width: "16px", height: "16px" },
+  "& svg": { width: "20px", height: "20px" },
 });
-const stackFacesClass = css({ display: "inline-flex", "& > * + *": { ml: "-6px" } });
+const stackFacesClass = css({ display: "inline-flex", "& > * + *": { ml: "-1.5" } });
 const stackFaceClass = css({
   display: "inline-flex",
   padding: 0,

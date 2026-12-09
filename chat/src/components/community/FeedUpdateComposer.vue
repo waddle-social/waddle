@@ -92,7 +92,7 @@ const ui = {
     border: 0,
     bg: "transparent",
     color: "fg",
-    font: "15px/1.5 {fonts.body}",
+    font: "{fontSizes.md}/{lineHeights.md} {fonts.body}",
     padding: "{spacing.1} {spacing.1.5}",
     borderRadius: "sm",
     _placeholder: { color: "fg.soft" },
@@ -105,7 +105,7 @@ const ui = {
 };
 const fieldClass = cx(field(), css({ "& > span:first-child": { textStyle: "label", color: "fg" } }));
 const inputClass = input();
-const textareaClass = cx(input(), css({ height: "auto", minHeight: "4rem", py: "2.5", resize: "vertical", font: "14px/1.5 {fonts.body}" }));
+const textareaClass = cx(input(), css({ height: "auto", minHeight: "4rem", py: "2.5", resize: "vertical", font: "{fontSizes.sm}/{lineHeights.sm} {fonts.body}" }));
 const primaryButtonClass = btn({ variant: "primary" });
 const quietButtonClass = btn();
 const counterClass = { base: css({ textStyle: "caption", color: "fg.muted" }), over: css({ textStyle: "caption", color: "danger.text" }) };

@@ -48,7 +48,7 @@ const cardHeadClass = css({
   borderBottom: "1px solid {colors.border.soft}",
   "& > svg": { width: "16px", height: "16px", flex: "none", color: "fg.soft" },
 });
-const cardTitleClass = css({ margin: 0, flex: 1, minWidth: 0, font: "700 15px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const cardTitleClass = css({ margin: 0, flex: 1, minWidth: 0, font: "700 {fontSizes.md}/{lineHeights.md} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const messagesClass = css({ display: "flex", flexDirection: "column" });
 const previewStatusClass = css({ margin: 0, px: "4", py: "2", color: "fg.muted", fontSize: "sm" });
 const threadClass = css({ borderTop: "1px solid {colors.border.soft}" });
@@ -57,12 +57,12 @@ const threadButtonClass = css({
   alignItems: "center",
   gap: "2",
   width: "100%",
-  minHeight: "40px",
+  minHeight: "controlH",
   padding: "{spacing.2} {spacing.4}",
   border: 0,
   bg: "transparent",
   color: "action.text",
-  fontSize: "13px",
+  fontSize: "xs",
   fontWeight: 600,
   textAlign: "left",
   cursor: "pointer",

@@ -196,7 +196,7 @@ const rootClass = css({
   flexDirection: "column",
   gap: "2",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "14px",
+  borderRadius: "panel",
   border: "1px solid {colors.live}",
   bg: "live.subtle",
   color: "fg",
@@ -210,14 +210,14 @@ const rootClass = css({
 const summaryClass = css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0 });
 const dotClass = cx(liveDot(), css({ "&[data-connecting=true]": { bg: "fg.soft", animation: "none" } }));
 const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", lineHeight: "1.3" });
-const titleClass = css({ font: "700 14px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const titleClass = css({ font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const statusClass = css({ textStyle: "caption", color: "live.text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const returnClass = cx(btn({ size: "sm" }), css({ flex: "none", _disabled: { opacity: 1, cursor: "default", bg: "transparent", borderColor: "transparent", color: "live.text" } }));
 const controlsClass = css({ display: "flex", alignItems: "center", gap: "1.5" });
 const controlClass = cx(iconbtn({ size: "sm" }), css({
   bg: "surface",
   color: "fg",
-  _coarse: { width: "44px", height: "44px" },
+  _coarse: { width: "target", height: "target" },
   "&[data-off=true]": { bg: "color-mix(in srgb, {colors.danger} 18%, transparent)", color: "danger.text" },
   _disabled: { opacity: 0.5, cursor: "not-allowed" },
 }));
@@ -226,7 +226,7 @@ const hangupClass = cx(iconbtn({ size: "sm" }), css({
   bg: "danger",
   color: "danger.fg",
   _hover: { bg: "danger.hover", color: "danger.fg" },
-  _coarse: { width: "44px", height: "44px" },
+  _coarse: { width: "target", height: "target" },
 }));
 </script>
 

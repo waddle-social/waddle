@@ -33,13 +33,13 @@ const rootClass = css({
   gap: "2.5",
   margin: "0 {spacing.4} {spacing.2.5}",
   padding: "{spacing.2} {spacing.2} {spacing.2} {spacing.3}",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "color-mix(in srgb, {colors.danger} 14%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.danger} 40%, transparent)",
   color: "fg",
   _narrow: { mx: "3" },
 });
-const copyClass = css({ minWidth: 0, display: "inline-flex", alignItems: "center", gap: "2.5", font: "600 13px/1.3 {fonts.body}" });
+const copyClass = css({ minWidth: 0, display: "inline-flex", alignItems: "center", gap: "2.5", font: "600 {fontSizes.xs}/{lineHeights.xs} {fonts.body}" });
 const dotClass = css({ width: "8px", height: "8px", flex: "none", borderRadius: "pill", bg: "danger" });
 const thumbClass = css({ width: "clamp(96px, 16vw, 144px)", aspectRatio: "16 / 9", flex: "0 0 auto", "@media (max-height: 620px)": { width: "60px" } });
 const thumbCompactClass = css({ width: "clamp(64px, 12vw, 96px)", aspectRatio: "16 / 9", flex: "0 0 auto", "@media (max-height: 620px)": { width: "60px" } });

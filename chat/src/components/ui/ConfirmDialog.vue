@@ -32,7 +32,7 @@ const emit = defineEmits<{
         <h2>{{ title }}</h2>
       </Dialog.Title>
       <Dialog.CloseTrigger as-child>
-        <button :class="iconbtn({ size: 'sm' })" type="button" aria-label="Close confirmation dialog">
+        <button :class="iconbtn()" type="button" aria-label="Close confirmation dialog">
           <X aria-hidden="true" />
         </button>
       </Dialog.CloseTrigger>
