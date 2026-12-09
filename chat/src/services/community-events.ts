@@ -25,6 +25,24 @@ import {
   groupEventsWithOverrides,
   type CalendarMaster,
 } from "@/lib/xmpp/event-expansion";
+import { barePeerJid } from "@/lib/xmpp/jid";
+
+/**
+ * Whether to offer Edit and Cancel on `event`: to its organiser and to
+ * community owners (#2932). The server decides; this only hides what it
+ * would refuse. `organizer` is an `xmpp:` URI the server writes from the
+ * account that created the event.
+ */
+export function mayChangeEvent(
+  event: Pick<CommunityEvent, "organizer">,
+  selfBareJid: string | null,
+  isCommunityOwner: boolean,
+): boolean {
+  if (isCommunityOwner) return true;
+  if (!selfBareJid || !event.organizer) return false;
+  const organizer = event.organizer.startsWith("xmpp:") ? event.organizer.slice(5) : event.organizer;
+  return barePeerJid(organizer) === barePeerJid(selfBareJid);
+}
 
 export function useCommunityEvents(
   xmppClient: Ref<BrowserXmppClient | null>,
@@ -37,6 +55,8 @@ export function useCommunityEvents(
   const isLoading = ref(false);
   const isPosting = ref(false);
   const error = ref<string | null>(null);
+  /** Whether this account is a community owner, asked at each refresh. */
+  const isCommunityOwner = ref(false);
   const pageSize = options.pageSize ?? 200;
   let fetchRequestId = 0;
 
@@ -78,15 +98,20 @@ export function useCommunityEvents(
     const jid = options.communityJid.value;
     if (!client || !jid) {
       events.value = [];
+      isCommunityOwner.value = false;
       return false;
     }
     const requestId = ++fetchRequestId;
     isLoading.value = true;
     error.value = null;
     try {
-      const fetched = await client.fetchCommunityEvents(jid, pageSize);
+      const [fetched, owner] = await Promise.all([
+        client.fetchCommunityEvents(jid, pageSize),
+        client.isCommunityOwner().catch(() => false),
+      ]);
       if (requestId !== fetchRequestId || client !== xmppClient.value) return false;
       events.value = fetched;
+      isCommunityOwner.value = owner;
       return true;
     } catch (err) {
       if (requestId === fetchRequestId) {
@@ -249,6 +274,7 @@ export function useCommunityEvents(
   function clear() {
     fetchRequestId += 1;
     events.value = [];
+    isCommunityOwner.value = false;
     error.value = null;
     isLoading.value = false;
     isPosting.value = false;
@@ -257,6 +283,7 @@ export function useCommunityEvents(
   return {
     events: sortedEvents,
     calendarItems,
+    isCommunityOwner,
     isLoading,
     isPosting,
     error,

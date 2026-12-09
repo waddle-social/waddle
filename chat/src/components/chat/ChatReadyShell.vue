@@ -881,6 +881,7 @@ async function joinActiveRoomWithPassword(password: string) {
         :is-posting="communityEvents.isPosting.value"
         :error="communityEvents.error.value"
         :can-post="!!connectionStore.session"
+        :is-community-owner="communityEvents.isCommunityOwner.value"
         :self-jid="connectionStore.session?.jid ?? null"
         :community-jid="communityJid"
         :server-base-url="connectionStore.activeServerUrl"

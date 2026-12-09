@@ -121,7 +121,7 @@ describe("public calendar planning association", () => {
   test("creates one private workspace and preserves the calendar master on linking", async () => {
     const api = { ...client(), updateCommunityEvent: mock(async () => ({})) };
     const event = { id: "public-event", uid: "public-event", summary: "London", organizer: `xmpp:${SELF}`, dtstart: { kind: "date-time", ms: Date.parse("2027-02-12T09:00:00Z") }, rrule: { freq: "DAILY", count: 2 }, exdates: [{ kind: "date", date: "2027-02-13" }] };
-    const state = await setupVueComponent("../src/components/community/EventsPane.vue", { client: api, events: [event], isLoading: false, isPosting: false, error: null, canPost: true, selfJid: SELF, communityJid: "community.example.com", serverBaseUrl: "", sessionId: null, findMaster: () => event }, import.meta.url) as unknown as { createPlanning: (event: unknown) => Promise<void> };
+    const state = await setupVueComponent("../src/components/community/EventsPane.vue", { client: api, events: [event], isLoading: false, isPosting: false, error: null, canPost: true, isCommunityOwner: false, selfJid: SELF, communityJid: "community.example.com", serverBaseUrl: "", sessionId: null, findMaster: () => event }, import.meta.url) as unknown as { createPlanning: (event: unknown) => Promise<void> };
     await state.createPlanning(event);
     expect(api.createEventRoom).toHaveBeenCalledWith("London", true);
     expect(api.updateCommunityEvent).toHaveBeenCalledWith("community.example.com", "public-event", expect.objectContaining({ workspaceRoom: ROOM, rrule: event.rrule, exdates: event.exdates, dtstart: event.dtstart }));
