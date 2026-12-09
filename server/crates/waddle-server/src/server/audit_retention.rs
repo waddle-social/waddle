@@ -166,24 +166,23 @@ mod tests {
     }
 
     async fn seed(db: &Database, old_rows: usize, cutoff: i64) {
-        let mut tx = db.begin().await.expect("seed transaction");
-        for occurred_at in std::iter::repeat_n(cutoff - 1, old_rows).chain([cutoff]) {
-            let record = AuditRecord::new_call(
-                occurred_at,
-                CallId::try_new("alice@example.com::retention-test").expect("call"),
-                None,
-                CallAuditEvent::Started {
-                    actor: AuditActor::Service(AuditService::SignalingCleanup),
-                    sfu: SfuId::from_uuid(Uuid::from_u128(42)),
-                    result: AuditResult::Succeeded,
-                },
-            )
-            .expect("record");
-            AuditTrailStore::append(&mut tx, &record)
-                .await
-                .expect("append");
-        }
-        tx.commit().await.expect("seed commit");
+        crate::test_support::commit_in(db, move |tx| {
+            for occurred_at in std::iter::repeat_n(cutoff - 1, old_rows).chain([cutoff]) {
+                let record = AuditRecord::new_call(
+                    occurred_at,
+                    CallId::try_new("alice@example.com::retention-test").expect("call"),
+                    None,
+                    CallAuditEvent::Started {
+                        actor: AuditActor::Service(AuditService::SignalingCleanup),
+                        sfu: SfuId::from_uuid(Uuid::from_u128(42)),
+                        result: AuditResult::Succeeded,
+                    },
+                )
+                .expect("record");
+                AuditTrailStore::append(tx, &record).expect("append");
+            }
+        })
+        .await;
     }
 
     async fn count(db: &Database) -> i64 {

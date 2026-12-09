@@ -14,7 +14,7 @@ use super::{
 };
 use crate::call_binding::{BindingId, CallBinding};
 use crate::call_teardown_outbox::CallTeardownIntentId;
-use crate::db::{Row, Transaction};
+use crate::db::{Row, Transaction, WriteTransaction};
 
 /// Subject and exact identity authorized by signaling, never supplied by the provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,26 +222,71 @@ impl ParticipantSnapshot {
     }
 }
 
+const ACTIVE_BINDING_SQL: &str =
+    "SELECT 1 FROM call_sfu_bindings WHERE binding_id=? AND call_id=? AND provider_id=? \
+     AND ended_at_ms IS NULL AND (?=1 OR termination_requested_at_ms IS NULL)";
+
+fn active_binding_params(binding: &CallBinding, allow_drain: bool) -> Vec<crate::db::Value> {
+    crate::db_params![
+        binding.id.to_string(),
+        binding.call_id.as_str(),
+        binding.provider_id.to_string(),
+        i64::from(allow_drain)
+    ]
+}
+
 /// Verify the durable row rather than relying on a binding snapshot from a
 /// caller that might predate drain, terminalization or a different call.
-async fn active_binding(
-    tx: &mut Transaction<'_>,
+fn active_binding(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     allow_drain: bool,
 ) -> Result<bool, AuditTrailError> {
-    let mut rows = tx
+    Ok(tx
         .query(
-            "SELECT 1 FROM call_sfu_bindings WHERE binding_id=? AND call_id=? AND provider_id=? \
-         AND ended_at_ms IS NULL AND (?=1 OR termination_requested_at_ms IS NULL)",
-            crate::db_params![
-                binding.id.to_string(),
-                binding.call_id.as_str(),
-                binding.provider_id.to_string(),
-                i64::from(allow_drain)
-            ],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
+            ACTIVE_BINDING_SQL,
+            active_binding_params(binding, allow_drain),
+        )?
+        .next_row()
+        .is_some())
+}
+
+const ADMISSION_INSERT_SQL: &str = "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES (?, ?, ?, ?, ?) \
+     ON CONFLICT(binding_id, identity, generation) DO UPDATE SET admission_revision=excluded.admission_revision \
+     WHERE subject_json=excluded.subject_json AND admission_revision <= excluded.admission_revision";
+
+fn admission_identity_matches(admission: &AuthorizedParticipant) -> bool {
+    match &admission.subject {
+        CallParticipant::Member(account) | CallParticipant::Visitor(account) => {
+            admission.identity.as_jid().to_bare() == account.account
+        }
+        CallParticipant::Guest(guest) => admission.identity.as_jid() == &guest.temporary_jid,
+    }
+}
+
+/// Validate the subject against the call's typed room/initiator scope using
+/// the same contract as the eventual append, then bind its row.
+fn admission_params(
+    binding: &CallBinding,
+    admission: &AuthorizedParticipant,
+) -> Result<Vec<crate::db::Value>, AuditTrailError> {
+    AuditRecord::for_binding(
+        binding.last_admitted_at_ms,
+        binding,
+        None,
+        CallAuditEvent::ParticipantJoined {
+            actor: AuditActor::Participant(admission.subject.clone()),
+            subject: admission.subject.clone(),
+            result: AuditResult::Succeeded,
+        },
+    )?;
+    Ok(crate::db_params![
+        binding.id.to_string(),
+        admission.identity.as_jid().as_str(),
+        generation_key(admission.generation),
+        serde_json::to_string(&admission.subject)?,
+        binding.last_admitted_at_ms
+    ])
 }
 
 enum SubjectResolution {
@@ -250,20 +295,18 @@ enum SubjectResolution {
     Untracked,
 }
 
-async fn current_subject(
-    tx: &mut Transaction<'_>,
+fn current_subject(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &Evidence<'_>,
 ) -> Result<SubjectResolution, AuditTrailError> {
-    let mut rows = tx
-        .query(
-            "SELECT generation, subject_json FROM call_audit_admissions \
+    let mut rows = tx.query(
+        "SELECT generation, subject_json FROM call_audit_admissions \
          WHERE binding_id=? AND identity=? ORDER BY admission_revision DESC LIMIT 1",
-            crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
-        )
-        .await?;
-    let Some(row) = rows.next().await? else {
+        crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
+    )?;
+    let Some(row) = rows.next_row() else {
         return Ok(SubjectResolution::Untracked);
     };
     if row.get::<String>(0)? != generation_key(evidence.generation) {
@@ -278,8 +321,8 @@ const PARTICIPANT_SELECT: &str = "SELECT participant.generation, participant.roo
     FROM call_audit_participants AS participant JOIN call_audit_admissions AS admission \
     ON participant.binding_id=admission.binding_id AND participant.identity=admission.identity AND participant.generation=admission.generation";
 
-async fn exact_participant(
-    tx: &mut Transaction<'_>,
+fn exact_participant(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &Evidence<'_>,
@@ -288,28 +331,20 @@ async fn exact_participant(
         &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? AND participant.identity=? AND participant.room_sid=? AND participant.participant_sid=?"),
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str(),
             evidence.room.as_str(), evidence.participant.as_str()],
-    ).await?;
-    rows.next()
-        .await?
-        .as_ref()
-        .map(decode_participant)
-        .transpose()
+    )?;
+    rows.next_row().as_ref().map(decode_participant).transpose()
 }
 
-async fn joined_participant(
-    tx: &mut Transaction<'_>,
+fn joined_participant(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
 ) -> Result<Option<ParticipantState>, AuditTrailError> {
     let mut rows = tx.query(
         &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? AND participant.identity=? AND participant.departed=0 AND participant.pending_join=0"),
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
-    ).await?;
-    rows.next()
-        .await?
-        .as_ref()
-        .map(decode_participant)
-        .transpose()
+    )?;
+    rows.next_row().as_ref().map(decode_participant).transpose()
 }
 
 /// Acceptance of an unseen SID is distinct from receipt ordering which
@@ -320,8 +355,8 @@ enum ObservationOrder {
     Ambiguous,
 }
 
-async fn observation_order(
-    tx: &mut Transaction<'_>,
+fn observation_order(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &Evidence<'_>,
@@ -338,18 +373,16 @@ async fn observation_order(
     // a previous generation cannot reject the first exact observation of
     // the currently authorized generation. Within a generation, compare
     // provider event timestamps only. A snapshot has no provider time.
-    let mut rows = tx
-        .query(
-            "SELECT COUNT(*), COUNT(event_at_ms), MAX(event_at_ms) FROM call_audit_participants \
+    let mut rows = tx.query(
+        "SELECT COUNT(*), COUNT(event_at_ms), MAX(event_at_ms) FROM call_audit_participants \
          WHERE binding_id=? AND identity=? AND generation=? AND pending_join=0",
-            crate::db_params![
-                binding.id.to_string(),
-                identity.as_jid().as_str(),
-                generation_key(evidence.generation)
-            ],
-        )
-        .await?;
-    let row = rows.next().await?.ok_or(AuditTrailError::InvalidRecord)?;
+        crate::db_params![
+            binding.id.to_string(),
+            identity.as_jid().as_str(),
+            generation_key(evidence.generation)
+        ],
+    )?;
+    let row = rows.next_row().ok_or(AuditTrailError::InvalidRecord)?;
     let observations: i64 = row.get(0)?;
     let timestamped: i64 = row.get(1)?;
     let previous: Option<i64> = row.get(2)?;
@@ -369,8 +402,8 @@ async fn observation_order(
     Ok(ObservationOrder::Ambiguous)
 }
 
-async fn insert_observation(
-    tx: &mut Transaction<'_>,
+fn insert_observation(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &Evidence<'_>,
@@ -382,15 +415,15 @@ async fn insert_observation(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation),
             evidence.room.as_str(), evidence.participant.as_str(), evidence.event_at_ms, i64::from(departed), occurred_at_ms],
-    ).await?;
+    )?;
     Ok(())
 }
 
 /// Keep an authenticated receipt whose timestamp cannot yet order a new
 /// SID. Pending evidence neither counts as joined nor changes the accepted
 /// provider watermark, and it is never published to projection as accepted.
-async fn insert_pending_join(
-    tx: &mut Transaction<'_>,
+fn insert_pending_join(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &Evidence<'_>,
@@ -403,12 +436,12 @@ async fn insert_pending_join(
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation),
             evidence.room.as_str(), evidence.participant.as_str(), evidence.event_at_ms, occurred_at_ms,
             serde_json::to_string(actor)?, current_trace_id().map(|id| id.to_string())],
-    ).await?;
+    )?;
     Ok(())
 }
 
-async fn append_pending_join(
-    tx: &mut Transaction<'_>,
+fn append_pending_join(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     state: &ParticipantState,
 ) -> Result<(), AuditTrailError> {
@@ -426,13 +459,13 @@ async fn append_pending_join(
             result: AuditResult::Succeeded,
         },
     )?;
-    AuditTrailStore::append(tx, &record).await
+    AuditTrailStore::append(tx, &record)
 }
 
 /// Definitive provider proof has resolved an ambiguous receipt as joined.
 /// The original receipt's actor, time and trace are retained in its record.
-async fn promote_pending_join(
-    tx: &mut Transaction<'_>,
+fn promote_pending_join(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     state: &ParticipantState,
     accepted_at_ms: i64,
@@ -441,18 +474,18 @@ async fn promote_pending_join(
         "UPDATE call_audit_participants SET pending_join=0, pending_actor_json=NULL, pending_trace_id=NULL, accepted_at_ms=? \
          WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=1",
         crate::db_params![accepted_at_ms, binding.id.to_string(), state.identity.as_jid().as_str(), state.room.as_str(), state.participant.as_str()],
-    ).await?;
+    )?;
     if changed != 1 {
         return Err(AuditTrailError::InvalidRecord);
     }
-    append_pending_join(tx, binding, state).await
+    append_pending_join(tx, binding, state)
 }
 
 /// A matching actual leave establishes that this admitted media session
 /// really occurred, but does not prove ordering against other live SIDs.
 /// Record its join and leave in one transaction and tombstone only this SID.
-async fn settle_pending_departure(
-    tx: &mut Transaction<'_>,
+fn settle_pending_departure(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     state: &ParticipantState,
     clock: EventClock,
@@ -464,11 +497,11 @@ async fn settle_pending_departure(
          WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=1",
         crate::db_params![clock.occurred_at_ms, state.event_at_ms.max(clock.event_at_ms), binding.id.to_string(),
             state.identity.as_jid().as_str(), state.room.as_str(), state.participant.as_str()],
-    ).await?;
+    )?;
     if changed != 1 {
         return Err(AuditTrailError::InvalidRecord);
     }
-    append_pending_join(tx, binding, state).await?;
+    append_pending_join(tx, binding, state)?;
     append_event(
         tx,
         binding,
@@ -480,17 +513,16 @@ async fn settle_pending_departure(
             result: AuditResult::Succeeded,
         },
     )
-    .await
 }
 
-async fn append_event(
-    tx: &mut Transaction<'_>,
+fn append_event(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     occurred_at_ms: i64,
     event: CallAuditEvent,
 ) -> Result<(), AuditTrailError> {
     let record = AuditRecord::for_binding(occurred_at_ms, binding, current_trace_id(), event)?;
-    AuditTrailStore::append(tx, &record).await
+    AuditTrailStore::append(tx, &record)
 }
 
 // A confirmed snapshot or RPC has no provider event timestamp. The local
@@ -503,8 +535,8 @@ struct EventClock {
 /// Durable ownership of this one participant-removal operation. A live
 /// uncertainty claim may briefly outlive a terminal or pruned queue row;
 /// a queued row by itself is not evidence that removal was in flight.
-async fn live_removal_token(
-    tx: &mut Transaction<'_>,
+fn live_removal_token(
+    tx: &mut WriteTransaction<'_, '_>,
     binding_id: BindingId,
     identity: &Identity,
     intent_id: &CallTeardownIntentId,
@@ -513,9 +545,8 @@ async fn live_removal_token(
         "SELECT provider_operation_token FROM call_sfu_bindings WHERE binding_id=? AND ended_at_ms IS NULL \
          AND provider_operation_token IS NOT NULL AND provider_operation_key=? AND provider_operation_identity=?",
         crate::db_params![binding_id.to_string(), intent_id.as_str(), identity.as_jid().as_str()],
-    ).await?;
-    rows.next()
-        .await?
+    )?;
+    rows.next_row()
         .map(|row| {
             row.get::<String>(0)?
                 .parse::<Uuid>()
@@ -526,8 +557,8 @@ async fn live_removal_token(
 
 /// New markers additionally require an eligible persisted owner-outbox job;
 /// a permanently terminal or missing job never begins another removal.
-async fn eligible_removal_job(
-    tx: &mut Transaction<'_>,
+fn eligible_removal_job(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     intent_id: &CallTeardownIntentId,
@@ -538,8 +569,8 @@ async fn eligible_removal_job(
          AND status IN ('queued','in-progress') \
          AND (room_sid IS NULL OR room_sid=?) AND (participant_sid IS NULL OR participant_sid=?) AND (occupant IS NULL OR occupant=?)",
         crate::db_params![intent_id.as_str(), binding.id.to_string(), binding.call_id.as_str(), identity.as_jid().as_str(), evidence.room.as_str(), evidence.participant.as_str(), generation_key(evidence.generation)],
-    ).await?;
-    let Some(row) = rows.next().await? else {
+    )?;
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     let action: String = row.get(0)?;
@@ -562,8 +593,8 @@ async fn eligible_removal_job(
     })
 }
 
-async fn depart(
-    tx: &mut Transaction<'_>,
+fn depart(
+    tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     state: ParticipantState,
@@ -573,7 +604,7 @@ async fn depart(
 ) -> Result<(), AuditTrailError> {
     let removal_reason = match (&state.removal_intent_id, state.removal_operation_token) {
         (Some(intent_id), Some(token))
-            if live_removal_token(tx, binding.id, identity, intent_id).await? == Some(token) =>
+            if live_removal_token(tx, binding.id, identity, intent_id)? == Some(token) =>
         {
             state.removal_reason
         }
@@ -591,8 +622,7 @@ async fn depart(
                 state.room.as_str(),
                 state.participant.as_str()
             ],
-        )
-        .await?;
+        )?;
     if changed != 1 {
         return Err(AuditTrailError::InvalidRecord);
     }
@@ -607,46 +637,44 @@ async fn depart(
             result: AuditResult::Succeeded,
         },
     )
-    .await
 }
 
 impl AuditTrailStore {
     /// Store the authenticated subject in the binding transaction prior to
     /// token publication. A refresh may not change this generation's subject.
-    pub async fn admit_participant(
+    pub(crate) async fn admit_participant_interactive(
         tx: &mut Transaction<'_>,
         binding: &CallBinding,
         admission: &AuthorizedParticipant,
     ) -> Result<(), AuditTrailError> {
-        let identity_matches = match &admission.subject {
-            CallParticipant::Member(account) | CallParticipant::Visitor(account) => {
-                admission.identity.as_jid().to_bare() == account.account
-            }
-            CallParticipant::Guest(guest) => admission.identity.as_jid() == &guest.temporary_jid,
-        };
-        if !identity_matches || !active_binding(tx, binding, false).await? {
+        if !admission_identity_matches(admission)
+            || !tx
+                .query(ACTIVE_BINDING_SQL, active_binding_params(binding, false))
+                .await?
+                .next_row()
+                .is_some()
+        {
             return Err(AuditTrailError::InvalidRecord);
         }
-        // Validate the subject against the call's typed room/initiator scope
-        // using the same contract as the eventual append.
-        AuditRecord::for_binding(
-            binding.last_admitted_at_ms,
-            binding,
-            None,
-            CallAuditEvent::ParticipantJoined {
-                actor: AuditActor::Participant(admission.subject.clone()),
-                subject: admission.subject.clone(),
-                result: AuditResult::Succeeded,
-            },
-        )?;
-        let changed = tx.execute(
-            "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES (?, ?, ?, ?, ?) \
-             ON CONFLICT(binding_id, identity, generation) DO UPDATE SET admission_revision=excluded.admission_revision \
-             WHERE subject_json=excluded.subject_json AND admission_revision <= excluded.admission_revision",
-            crate::db_params![binding.id.to_string(), admission.identity.as_jid().as_str(), generation_key(admission.generation),
-                serde_json::to_string(&admission.subject)?, binding.last_admitted_at_ms],
-        ).await?;
-        if changed != 1 {
+        let params = admission_params(binding, admission)?;
+        if tx.execute(ADMISSION_INSERT_SQL, params).await? != 1 {
+            return Err(AuditTrailError::InvalidRecord);
+        }
+        Ok(())
+    }
+
+    /// [`Self::admit_participant_interactive`] as a step of a writer command.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn admit_participant(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        admission: &AuthorizedParticipant,
+    ) -> Result<(), AuditTrailError> {
+        if !admission_identity_matches(admission) || !active_binding(tx, binding, false)? {
+            return Err(AuditTrailError::InvalidRecord);
+        }
+        let params = admission_params(binding, admission)?;
+        if tx.execute(ADMISSION_INSERT_SQL, params)? != 1 {
             return Err(AuditTrailError::InvalidRecord);
         }
         Ok(())
@@ -654,8 +682,8 @@ impl AuditTrailStore {
 
     /// Accept a new provider participant only on the authorized exact binding
     /// and current admission. A same-SID replay is never a second join.
-    pub async fn observe_participant_join(
-        tx: &mut Transaction<'_>,
+    pub fn observe_participant_join(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         identity: &Identity,
         observed: &ObservedCallSids,
@@ -671,11 +699,10 @@ impl AuditTrailStore {
             actor,
             false,
         )
-        .await
     }
 
-    async fn accept_participant_join(
-        tx: &mut Transaction<'_>,
+    fn accept_participant_join(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         identity: &Identity,
         observed: &ObservedCallSids,
@@ -686,31 +713,30 @@ impl AuditTrailStore {
         let Some(evidence) = Evidence::from_observation(binding, observed) else {
             return Ok(ParticipantObservation::Stale);
         };
-        if !active_binding(tx, binding, false).await? {
+        if !active_binding(tx, binding, false)? {
             return Ok(ParticipantObservation::Stale);
         }
-        let pending =
-            if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
-                if exact.generation != evidence.generation
-                    || exact.departed
-                    || !matches!(
-                        current_subject(tx, binding, identity, &evidence).await?,
-                        SubjectResolution::Current(_)
-                    )
-                {
-                    return Ok(ParticipantObservation::Stale);
-                }
-                if exact.pending.is_none() {
-                    return Ok(ParticipantObservation::Duplicate);
-                }
-                if !definitive_provider_snapshot {
-                    return Ok(ParticipantObservation::Ambiguous);
-                }
-                Some(exact)
-            } else {
-                None
-            };
-        let subject = match current_subject(tx, binding, identity, &evidence).await? {
+        let pending = if let Some(exact) = exact_participant(tx, binding, identity, &evidence)? {
+            if exact.generation != evidence.generation
+                || exact.departed
+                || !matches!(
+                    current_subject(tx, binding, identity, &evidence)?,
+                    SubjectResolution::Current(_)
+                )
+            {
+                return Ok(ParticipantObservation::Stale);
+            }
+            if exact.pending.is_none() {
+                return Ok(ParticipantObservation::Duplicate);
+            }
+            if !definitive_provider_snapshot {
+                return Ok(ParticipantObservation::Ambiguous);
+            }
+            Some(exact)
+        } else {
+            None
+        };
+        let subject = match current_subject(tx, binding, identity, &evidence)? {
             SubjectResolution::Current(subject) => subject,
             SubjectResolution::Superseded => return Ok(ParticipantObservation::Stale),
             SubjectResolution::Untracked => return Ok(ParticipantObservation::MissingAdmission),
@@ -721,18 +747,15 @@ impl AuditTrailStore {
             identity,
             &evidence,
             definitive_provider_snapshot,
-        )
-        .await?
-        {
+        )? {
             ObservationOrder::Newer => {}
             ObservationOrder::Older => return Ok(ParticipantObservation::Stale),
             ObservationOrder::Ambiguous => {
-                insert_pending_join(tx, binding, identity, &evidence, occurred_at_ms, &actor)
-                    .await?;
+                insert_pending_join(tx, binding, identity, &evidence, occurred_at_ms, &actor)?;
                 return Ok(ParticipantObservation::Ambiguous);
             }
         }
-        if let Some(previous) = joined_participant(tx, binding, identity).await? {
+        if let Some(previous) = joined_participant(tx, binding, identity)? {
             let previous_event_at = if previous.generation == evidence.generation {
                 evidence.event_at_ms
             } else {
@@ -749,14 +772,13 @@ impl AuditTrailStore {
                 },
                 actor.clone(),
                 ParticipantLeaveReason::Removed,
-            )
-            .await?;
+            )?;
         }
         if let Some(pending) = pending {
-            promote_pending_join(tx, binding, &pending, occurred_at_ms).await?;
+            promote_pending_join(tx, binding, &pending, occurred_at_ms)?;
             return Ok(ParticipantObservation::Applied);
         }
-        insert_observation(tx, binding, identity, &evidence, false, occurred_at_ms).await?;
+        insert_observation(tx, binding, identity, &evidence, false, occurred_at_ms)?;
         append_event(
             tx,
             binding,
@@ -766,8 +788,7 @@ impl AuditTrailStore {
                 subject,
                 result: AuditResult::Succeeded,
             },
-        )
-        .await?;
+        )?;
         Ok(ParticipantObservation::Applied)
     }
 
@@ -775,8 +796,8 @@ impl AuditTrailStore {
     /// admitted subject even when its XMPP session is already gone. A leave
     /// can prove a participant existed despite a lost join delivery; record
     /// that departure, but do not invent a join timestamp.
-    pub async fn observe_participant_leave(
-        tx: &mut Transaction<'_>,
+    pub fn observe_participant_leave(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         identity: &Identity,
         observed: &ObservedCallSids,
@@ -787,10 +808,10 @@ impl AuditTrailStore {
         let Some(evidence) = Evidence::from_observation(binding, observed) else {
             return Ok(ParticipantObservation::Stale);
         };
-        if !active_binding(tx, binding, true).await? {
+        if !active_binding(tx, binding, true)? {
             return Ok(ParticipantObservation::Stale);
         }
-        if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
+        if let Some(exact) = exact_participant(tx, binding, identity, &evidence)? {
             if exact.generation != evidence.generation {
                 return Ok(ParticipantObservation::Stale);
             }
@@ -799,9 +820,9 @@ impl AuditTrailStore {
                 // owns this identity and signaling still authorizes this
                 // exact generation.
                 return Ok(
-                    if joined_participant(tx, binding, identity).await?.is_some()
+                    if joined_participant(tx, binding, identity)?.is_some()
                         || !matches!(
-                            current_subject(tx, binding, identity, &evidence).await?,
+                            current_subject(tx, binding, identity, &evidence)?,
                             SubjectResolution::Current(_)
                         )
                     {
@@ -819,11 +840,11 @@ impl AuditTrailStore {
                 return Ok(ParticipantObservation::Stale);
             }
             let historical = matches!(
-                current_subject(tx, binding, identity, &evidence).await?,
+                current_subject(tx, binding, identity, &evidence)?,
                 SubjectResolution::Superseded
             );
             if exact.pending.is_some() {
-                let another_joined = joined_participant(tx, binding, identity).await?.is_some();
+                let another_joined = joined_participant(tx, binding, identity)?.is_some();
                 settle_pending_departure(
                     tx,
                     binding,
@@ -834,8 +855,7 @@ impl AuditTrailStore {
                     },
                     actor,
                     reason,
-                )
-                .await?;
+                )?;
                 return Ok(if historical || another_joined {
                     ParticipantObservation::HistoricalDeparture
                 } else {
@@ -853,28 +873,27 @@ impl AuditTrailStore {
                 },
                 actor,
                 reason,
-            )
-            .await?;
+            )?;
             if historical {
                 return Ok(ParticipantObservation::HistoricalDeparture);
             }
         } else {
-            let subject = match current_subject(tx, binding, identity, &evidence).await? {
+            let subject = match current_subject(tx, binding, identity, &evidence)? {
                 SubjectResolution::Current(subject) => subject,
                 SubjectResolution::Superseded => return Ok(ParticipantObservation::Stale),
                 SubjectResolution::Untracked => {
                     return Ok(ParticipantObservation::MissingAdmission)
                 }
             };
-            if joined_participant(tx, binding, identity).await?.is_some() {
+            if joined_participant(tx, binding, identity)?.is_some() {
                 return Ok(ParticipantObservation::Stale);
             }
-            match observation_order(tx, binding, identity, &evidence, false).await? {
+            match observation_order(tx, binding, identity, &evidence, false)? {
                 ObservationOrder::Newer => {}
                 ObservationOrder::Older => return Ok(ParticipantObservation::Stale),
                 ObservationOrder::Ambiguous => return Ok(ParticipantObservation::Ambiguous),
             }
-            insert_observation(tx, binding, identity, &evidence, true, occurred_at_ms).await?;
+            insert_observation(tx, binding, identity, &evidence, true, occurred_at_ms)?;
             append_event(
                 tx,
                 binding,
@@ -885,8 +904,7 @@ impl AuditTrailStore {
                     reason,
                     result: AuditResult::Succeeded,
                 },
-            )
-            .await?;
+            )?;
         }
         Ok(ParticipantObservation::Applied)
     }
@@ -894,16 +912,16 @@ impl AuditTrailStore {
     /// A deferred SID-only provider departure must not clear a newer
     /// signaling/media projection. Resolve its generation from the exact
     /// durable row, not from any currently connected XMPP session.
-    pub async fn departure_projection_current(
-        tx: &mut Transaction<'_>,
+    pub fn departure_projection_current(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         identity: &Identity,
         room_sid: &RoomSid,
         participant_sid: &ParticipantSid,
         signed_generation: Option<OccupancySessionGeneration>,
     ) -> Result<bool, AuditTrailError> {
-        if !active_binding(tx, binding, true).await?
-            || joined_participant(tx, binding, identity).await?.is_some()
+        if !active_binding(tx, binding, true)?
+            || joined_participant(tx, binding, identity)?.is_some()
         {
             return Ok(false);
         }
@@ -913,24 +931,22 @@ impl AuditTrailStore {
             generation: signed_generation,
             event_at_ms: None,
         };
-        let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? else {
+        let Some(exact) = exact_participant(tx, binding, identity, &evidence)? else {
             // An identity with no admission remains a genuinely untracked
             // legacy receipt. Tracked media without an exact tombstone
             // requires current signed generation evidence; a deferred
             // SID-only retry cannot invent it and must leave projection
             // cleanup to definitive provider reconciliation.
-            return Ok(
-                match current_subject(tx, binding, identity, &evidence).await? {
-                    SubjectResolution::Untracked => true,
-                    SubjectResolution::Current(_) => signed_generation.is_some(),
-                    SubjectResolution::Superseded => false,
-                },
-            );
+            return Ok(match current_subject(tx, binding, identity, &evidence)? {
+                SubjectResolution::Untracked => true,
+                SubjectResolution::Current(_) => signed_generation.is_some(),
+                SubjectResolution::Superseded => false,
+            });
         };
         evidence.generation = exact.generation;
         Ok(exact.departed
             && matches!(
-                current_subject(tx, binding, identity, &evidence).await?,
+                current_subject(tx, binding, identity, &evidence)?,
                 SubjectResolution::Current(_)
             ))
     }
@@ -938,8 +954,8 @@ impl AuditTrailStore {
     /// Terminal CAS and residual participant departures commit together.
     /// Remove only the transient observation/admission state, never an
     /// audit record. No future observation can revive an ended binding.
-    pub async fn close_participants(
-        tx: &mut Transaction<'_>,
+    pub fn close_participants(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         occurred_at_ms: i64,
         actor: AuditActor,
@@ -948,8 +964,8 @@ impl AuditTrailStore {
         let mut terminal = tx.query(
             "SELECT 1 FROM call_sfu_bindings WHERE binding_id=? AND call_id=? AND provider_id=? AND ended_at_ms IS NOT NULL",
             crate::db_params![binding.id.to_string(), binding.call_id.as_str(), binding.provider_id.to_string()],
-        ).await?;
-        if terminal.next().await?.is_none() {
+        )?;
+        if terminal.next_row().is_none() {
             return Err(AuditTrailError::InvalidRecord);
         }
         drop(terminal);
@@ -958,9 +974,9 @@ impl AuditTrailStore {
                 ON participant.binding_id=admission.binding_id AND participant.identity=admission.identity AND participant.generation=admission.generation \
                 WHERE participant.binding_id=? AND participant.departed=0 AND participant.pending_join=0",
             crate::db_params![binding.id.to_string()],
-        ).await?;
+        )?;
         let mut subjects = Vec::new();
-        while let Some(row) = rows.next().await? {
+        while let Some(row) = rows.next_row() {
             subjects.push(serde_json::from_str(&row.get::<String>(0)?)?);
         }
         drop(rows);
@@ -978,35 +994,32 @@ impl AuditTrailStore {
                     reason,
                     result: AuditResult::Succeeded,
                 },
-            )
-            .await?;
+            )?;
         }
         tx.execute(
             "DELETE FROM call_audit_participants WHERE binding_id=?",
             crate::db_params![binding.id.to_string()],
-        )
-        .await?;
+        )?;
         tx.execute(
             "DELETE FROM call_audit_admissions WHERE binding_id=?",
             crate::db_params![binding.id.to_string()],
-        )
-        .await?;
+        )?;
         Ok(())
     }
 }
 
 impl AuditTrailStore {
     /// Capture the observation's DB fence before asynchronous provider I/O.
-    pub async fn participant_snapshot(
-        tx: &mut Transaction<'_>,
+    pub fn participant_snapshot(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
     ) -> Result<ParticipantSnapshot, AuditTrailError> {
         let mut participants = Vec::new();
         let mut rows = tx.query(
             &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? ORDER BY participant.identity, participant.room_sid, participant.participant_sid"),
             crate::db_params![binding.id.to_string()],
-        ).await?;
-        while let Some(row) = rows.next().await? {
+        )?;
+        while let Some(row) = rows.next_row() {
             participants.push(decode_participant(&row)?);
         }
         drop(rows);
@@ -1014,8 +1027,8 @@ impl AuditTrailStore {
         let mut rows = tx.query(
             "SELECT identity, generation, subject_json, admission_revision FROM call_audit_admissions WHERE binding_id=? ORDER BY identity, generation",
             crate::db_params![binding.id.to_string()],
-        ).await?;
-        while let Some(row) = rows.next().await? {
+        )?;
+        while let Some(row) = rows.next_row() {
             admissions.push(AdmissionState {
                 identity: decode_identity(row.get::<String>(0)?)?,
                 generation: decode_generation(row.get::<String>(1)?)?,
@@ -1034,8 +1047,8 @@ impl AuditTrailStore {
     /// room SID. An observation arriving while the probe was in flight
     /// invalidates all its decisions. Never treat an ambiguous identity
     /// (missing generation, SID or binding metadata) as confirmed absence.
-    pub async fn reconcile_participants(
-        tx: &mut Transaction<'_>,
+    pub fn reconcile_participants(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         before: &ParticipantSnapshot,
         room_sid: &RoomSid,
@@ -1060,8 +1073,8 @@ impl AuditTrailStore {
                     .is_some_and(|admission| admission.generation == live.media_generation)
         });
         if (!exact_room && !attributed_rotation)
-            || !active_binding(tx, binding, false).await?
-            || &Self::participant_snapshot(tx, binding).await? != before
+            || !active_binding(tx, binding, false)?
+            || &Self::participant_snapshot(tx, binding)? != before
         {
             return Ok(());
         }
@@ -1097,8 +1110,7 @@ impl AuditTrailStore {
                 now_ms,
                 actor.clone(),
                 true,
-            )
-            .await?;
+            )?;
         }
         const ABSENCE_GRACE_MS: i64 = 30_000;
         for old in &before.participants {
@@ -1128,8 +1140,7 @@ impl AuditTrailStore {
                 },
                 actor.clone(),
                 ParticipantLeaveReason::Left,
-            )
-            .await?;
+            )?;
         }
         Ok(())
     }
@@ -1143,8 +1154,8 @@ impl AuditTrailStore {
     /// Caller must hold the exact provider-operation claim, prove intent
     /// generation/SID and provider identity uniqueness against the complete
     /// stable sample, and commit only with the exact removal marker.
-    pub async fn recover_participant_for_removal(
-        tx: &mut Transaction<'_>,
+    pub fn recover_participant_for_removal(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         before: &ParticipantSnapshot,
         identity: &Identity,
@@ -1154,29 +1165,28 @@ impl AuditTrailStore {
         let Some(mut evidence) = Evidence::from_observation(binding, observed) else {
             return Ok(ParticipantObservation::Stale);
         };
-        if !active_binding(tx, binding, false).await?
-            || &Self::participant_snapshot(tx, binding).await? != before
+        if !active_binding(tx, binding, false)?
+            || &Self::participant_snapshot(tx, binding)? != before
         {
             return Ok(ParticipantObservation::Stale);
         }
-        let pending =
-            if let Some(exact) = exact_participant(tx, binding, identity, &evidence).await? {
-                if exact.departed || exact.generation != evidence.generation {
-                    return Ok(ParticipantObservation::Stale);
-                }
-                if exact.pending.is_none() {
-                    return Ok(ParticipantObservation::Duplicate);
-                }
-                Some(exact)
-            } else {
-                None
-            };
+        let pending = if let Some(exact) = exact_participant(tx, binding, identity, &evidence)? {
+            if exact.departed || exact.generation != evidence.generation {
+                return Ok(ParticipantObservation::Stale);
+            }
+            if exact.pending.is_none() {
+                return Ok(ParticipantObservation::Duplicate);
+            }
+            Some(exact)
+        } else {
+            None
+        };
         let Some(admission) = before.admissions.iter().find(|admission| {
             &admission.identity == identity && admission.generation == evidence.generation
         }) else {
             return Ok(ParticipantObservation::MissingAdmission);
         };
-        if let Some(previous) = joined_participant(tx, binding, identity).await? {
+        if let Some(previous) = joined_participant(tx, binding, identity)? {
             depart(
                 tx,
                 binding,
@@ -1188,17 +1198,16 @@ impl AuditTrailStore {
                 },
                 AuditActor::Service(AuditService::SfuReconciliation),
                 ParticipantLeaveReason::Left,
-            )
-            .await?;
+            )?;
         }
         // A stable provider sample proves current media, not a provider
         // event's timestamp. Never manufacture a historical join clock.
         if let Some(pending) = pending {
-            promote_pending_join(tx, binding, &pending, now_ms).await?;
+            promote_pending_join(tx, binding, &pending, now_ms)?;
             return Ok(ParticipantObservation::Applied);
         }
         evidence.event_at_ms = None;
-        insert_observation(tx, binding, identity, &evidence, false, now_ms).await?;
+        insert_observation(tx, binding, identity, &evidence, false, now_ms)?;
         append_event(
             tx,
             binding,
@@ -1208,16 +1217,15 @@ impl AuditTrailStore {
                 subject: admission.subject.clone(),
                 result: AuditResult::Succeeded,
             },
-        )
-        .await?;
+        )?;
         Ok(ParticipantObservation::Applied)
     }
 
     /// A stable exact provider sample may still show media for a participant
     /// whose lifecycle departure was already recorded. Its authorized RPC
     /// cleanup must not create a second join or leave for that tombstone.
-    pub async fn is_departed_exact_participant(
-        tx: &mut Transaction<'_>,
+    pub fn is_departed_exact_participant(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         intent_id: &CallTeardownIntentId,
         identity: &Identity,
@@ -1226,18 +1234,13 @@ impl AuditTrailStore {
         let Some(evidence) = Evidence::from_observation(binding, observed) else {
             return Ok(false);
         };
-        if !active_binding(tx, binding, true).await?
-            || live_removal_token(tx, binding.id, identity, intent_id)
-                .await?
-                .is_none()
-            || eligible_removal_job(tx, binding, identity, intent_id, &evidence)
-                .await?
-                .is_none()
+        if !active_binding(tx, binding, true)?
+            || live_removal_token(tx, binding.id, identity, intent_id)?.is_none()
+            || eligible_removal_job(tx, binding, identity, intent_id, &evidence)?.is_none()
         {
             return Ok(false);
         }
-        Ok(exact_participant(tx, binding, identity, &evidence)
-            .await?
+        Ok(exact_participant(tx, binding, identity, &evidence)?
             .is_some_and(|state| state.departed && state.generation == evidence.generation))
     }
 
@@ -1247,8 +1250,8 @@ impl AuditTrailStore {
     /// complete proof may recover an admitted missing join if it does not
     /// contradict another accepted participant. A false result does not
     /// revoke provider removal authority; the caller owns enforcement.
-    pub async fn prepare_observed_participant_removal(
-        tx: &mut Transaction<'_>,
+    pub fn prepare_observed_participant_removal(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         intent_id: &CallTeardownIntentId,
         identity: &Identity,
@@ -1257,14 +1260,12 @@ impl AuditTrailStore {
     ) -> Result<bool, AuditTrailError> {
         if observed.binding_id != Some(binding.id)
             || observed.participant_sid.is_none()
-            || !active_binding(tx, binding, true).await?
-            || live_removal_token(tx, binding.id, identity, intent_id)
-                .await?
-                .is_none()
+            || !active_binding(tx, binding, true)?
+            || live_removal_token(tx, binding.id, identity, intent_id)?.is_none()
         {
             return Ok(false);
         }
-        let joined = joined_participant(tx, binding, identity).await?;
+        let joined = joined_participant(tx, binding, identity)?;
         let mut proof = observed.clone();
         let complete_room = proof.room_sid.is_some();
         if !complete_room {
@@ -1281,24 +1282,20 @@ impl AuditTrailStore {
         let Some(evidence) = Evidence::from_observation(binding, &proof) else {
             return Ok(false);
         };
-        if eligible_removal_job(tx, binding, identity, intent_id, &evidence)
-            .await?
-            .is_none()
-        {
+        if eligible_removal_job(tx, binding, identity, intent_id, &evidence)?.is_none() {
             return Ok(false);
         }
         if joined.is_some() {
             // A partial or non-stable provider lookup may not displace an
             // independently accepted different SID.
-            return Self::mark_participant_removal(tx, binding, intent_id, identity, &proof).await;
+            return Self::mark_participant_removal(tx, binding, intent_id, identity, &proof);
         }
         if !complete_room {
             return Ok(false);
         }
-        let before = Self::participant_snapshot(tx, binding).await?;
+        let before = Self::participant_snapshot(tx, binding)?;
         let recovered =
-            Self::recover_participant_for_removal(tx, binding, &before, identity, &proof, now_ms)
-                .await?;
+            Self::recover_participant_for_removal(tx, binding, &before, identity, &proof, now_ms)?;
         if !matches!(
             recovered,
             ParticipantObservation::Applied | ParticipantObservation::Duplicate
@@ -1307,7 +1304,7 @@ impl AuditTrailStore {
         }
         // Eligibility and the exact writer claim are unchanged; if marking
         // somehow fails the caller must roll back this optional audit unit.
-        if !Self::mark_participant_removal(tx, binding, intent_id, identity, &proof).await? {
+        if !Self::mark_participant_removal(tx, binding, intent_id, identity, &proof)? {
             return Err(AuditTrailError::InvalidRecord);
         }
         Ok(true)
@@ -1316,8 +1313,8 @@ impl AuditTrailStore {
     /// Mark an authorized removal before issuing the provider RPC under
     /// the binding's identity-scoped operation claim. Never mark an
     /// observation whose supplied exact evidence disagrees with the row.
-    pub async fn mark_participant_removal(
-        tx: &mut Transaction<'_>,
+    pub fn mark_participant_removal(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         intent_id: &CallTeardownIntentId,
         identity: &Identity,
@@ -1326,19 +1323,18 @@ impl AuditTrailStore {
         let Some(evidence) = Evidence::from_observation(binding, observed) else {
             return Ok(false);
         };
-        if !active_binding(tx, binding, true).await? {
+        if !active_binding(tx, binding, true)? {
             return Ok(false);
         }
-        let Some(token) = live_removal_token(tx, binding.id, identity, intent_id).await? else {
+        let Some(token) = live_removal_token(tx, binding.id, identity, intent_id)? else {
             return Ok(false);
         };
-        let Some(reason) =
-            eligible_removal_job(tx, binding, identity, intent_id, &evidence).await?
+        let Some(reason) = eligible_removal_job(tx, binding, identity, intent_id, &evidence)?
         else {
             return Ok(false);
         };
-        Self::clear_unowned_participant_removals(tx, binding.id).await?;
-        let Some(row) = joined_participant(tx, binding, identity).await? else {
+        Self::clear_unowned_participant_removals(tx, binding.id)?;
+        let Some(row) = joined_participant(tx, binding, identity)? else {
             return Ok(false);
         };
         if evidence.room != &row.room
@@ -1350,15 +1346,15 @@ impl AuditTrailStore {
         let changed = tx.execute(
             "UPDATE call_audit_participants SET removal_intent_id=?, removal_reason=?, removal_operation_token=? WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=0 AND (removal_intent_id IS NULL OR (removal_intent_id=? AND removal_operation_token=?))",
             crate::db_params![intent_id.as_str(), removal_reason_code(reason), token.to_string(), binding.id.to_string(), identity.as_jid().as_str(), row.room.as_str(), row.participant.as_str(), intent_id.as_str(), token.to_string()],
-        ).await?;
+        )?;
         Ok(changed == 1)
     }
 
     /// Provider confirmation settles only the participants marked by this
     /// exact authorized operation. A webhook which won the race already
     /// recorded the departure, and is not recorded a second time here.
-    pub async fn finish_participant_removal(
-        tx: &mut Transaction<'_>,
+    pub fn finish_participant_removal(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         intent_id: &CallTeardownIntentId,
         now_ms: i64,
@@ -1367,9 +1363,9 @@ impl AuditTrailStore {
         let mut rows = tx.query(
             &format!("{PARTICIPANT_SELECT} WHERE participant.binding_id=? AND participant.removal_intent_id=? AND participant.departed=0 AND participant.pending_join=0"),
             crate::db_params![binding.id.to_string(), intent_id.as_str()],
-        ).await?;
+        )?;
         let mut removed = Vec::new();
-        while let Some(row) = rows.next().await? {
+        while let Some(row) = rows.next_row() {
             removed.push(decode_participant(&row)?);
         }
         drop(rows);
@@ -1378,7 +1374,7 @@ impl AuditTrailStore {
             let Some(token) = row.removal_operation_token else {
                 return Err(AuditTrailError::InvalidRecord);
             };
-            if live_removal_token(tx, binding.id, &identity, intent_id).await? != Some(token) {
+            if live_removal_token(tx, binding.id, &identity, intent_id)? != Some(token) {
                 continue;
             }
             depart(
@@ -1392,18 +1388,17 @@ impl AuditTrailStore {
                 },
                 actor.clone(),
                 ParticipantLeaveReason::Removed,
-            )
-            .await?;
+            )?;
         }
-        Self::clear_participant_removal(tx, binding.id, intent_id).await?;
+        Self::clear_participant_removal(tx, binding.id, intent_id)?;
         Ok(())
     }
 
     /// A definitive no-op or abandoned settled intent has no authority to
     /// classify a later independent departure as a removal. Never clear
     /// an exact still-live uncertainty claim merely because its job ended.
-    pub async fn clear_participant_removal(
-        tx: &mut Transaction<'_>,
+    pub fn clear_participant_removal(
+        tx: &mut WriteTransaction<'_, '_>,
         binding_id: BindingId,
         intent_id: &CallTeardownIntentId,
     ) -> Result<(), AuditTrailError> {
@@ -1414,14 +1409,14 @@ impl AuditTrailStore {
              AND binding.provider_operation_identity=call_audit_participants.identity \
              AND binding.provider_operation_token=call_audit_participants.removal_operation_token)",
             crate::db_params![binding_id.to_string(), intent_id.as_str()],
-        ).await?;
+        )?;
         Ok(())
     }
 
     /// A forced drain can take over a settled earlier operation. Clear any
     /// older orphaned markers, preserving whatever exact operation is live.
-    pub async fn clear_unowned_participant_removals(
-        tx: &mut Transaction<'_>,
+    pub fn clear_unowned_participant_removals(
+        tx: &mut WriteTransaction<'_, '_>,
         binding_id: BindingId,
     ) -> Result<(), AuditTrailError> {
         tx.execute(
@@ -1431,7 +1426,7 @@ impl AuditTrailStore {
              AND binding.provider_operation_identity=call_audit_participants.identity \
              AND binding.provider_operation_token=call_audit_participants.removal_operation_token)",
             crate::db_params![binding_id.to_string()],
-        ).await?;
+        )?;
         Ok(())
     }
 }

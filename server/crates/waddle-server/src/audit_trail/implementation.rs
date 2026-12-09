@@ -9,7 +9,7 @@ use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner};
 use waddle_xmpp::xep::xep0421::OccupantId;
 
 use crate::call_binding::{BindingId, CallBinding};
-use crate::db::{Database, DatabaseError, Row, Transaction};
+use crate::db::{Database, DatabaseError, Row, WriteTransaction};
 
 /// The active trace, if this action has one.
 pub fn current_trace_id() -> Option<TraceId> {
@@ -419,8 +419,8 @@ impl AuditTrailStore {
         Self { db }
     }
 
-    pub async fn append(
-        tx: &mut Transaction<'_>,
+    pub fn append(
+        tx: &mut WriteTransaction<'_, '_>,
         record: &AuditRecord,
     ) -> Result<(), AuditTrailError> {
         insert_record(
@@ -439,11 +439,10 @@ impl AuditTrailStore {
                 trace_id: record.trace_id,
             },
         )
-        .await
     }
 
-    pub async fn append_moderation<E: ModerationAuditEvent>(
-        tx: &mut Transaction<'_>,
+    pub fn append_moderation<E: ModerationAuditEvent>(
+        tx: &mut WriteTransaction<'_, '_>,
         record: &ModerationAuditRecord<E>,
     ) -> Result<(), AuditTrailError> {
         validate_moderation_scope(
@@ -474,7 +473,6 @@ impl AuditTrailStore {
                 trace_id: record.trace_id.filter(|id| *id != TraceId::INVALID),
             },
         )
-        .await
     }
 
     /// Caller must already be authorized to read the tenant's call trail.
@@ -569,8 +567,8 @@ struct InsertRecord<'a> {
     trace_id: Option<TraceId>,
 }
 
-async fn insert_record(
-    tx: &mut Transaction<'_>,
+fn insert_record(
+    tx: &mut WriteTransaction<'_, '_>,
     record: InsertRecord<'_>,
 ) -> Result<(), AuditTrailError> {
     if record.event_type.trim().is_empty() {
@@ -582,7 +580,7 @@ async fn insert_record(
         crate::db_params![record.record_id.to_string(), record.occurred_at_ms, record.kind.as_str(), record.event_type,
             record.room.map(ToString::to_string), record.space.map(ToString::to_string), record.call_id.map(CallId::as_str), record.payload_json,
             record.correlation_id, record.trace_id.map(|id| id.to_string()), record.binding_id.map(|id| id.to_string())],
-    ).await?;
+    )?;
     Ok(())
 }
 
