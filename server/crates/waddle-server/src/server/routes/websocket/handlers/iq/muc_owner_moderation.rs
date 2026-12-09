@@ -1327,9 +1327,14 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             )]
             .into();
         };
-        let authorized =
-            room_action_authorized(state, &room_jid, sender_jid, authenticated_session, evidence)
-                .await;
+        let authorized = room_action_authorized(
+            state,
+            &room_jid,
+            sender_jid,
+            authenticated_session,
+            evidence,
+        )
+        .await;
         match authorized {
             Ok(true) => {}
             Ok(false) => {
@@ -1835,13 +1840,7 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         let moderates =
             {
                 use crate::permissions::host_grant::RoomGate;
-                match state
-                    .deps
-                    .app_state
-                    .host_grants
-                    .room(&room_jid)
-                    .await
-                {
+                match state.deps.app_state.host_grants.room(&room_jid).await {
                     // The role a room no scope manages holds for a remote
                     // principal counts only as the effect boundary honours
                     // room moderation for its stream (ADR-0020 D8).

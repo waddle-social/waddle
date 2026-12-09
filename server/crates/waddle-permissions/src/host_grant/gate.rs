@@ -18,10 +18,7 @@ use xmpp_parsers::iq::Iq;
 use super::attachment::HostGrantAttachmentGate;
 use super::enrolled::{EnrolledScopes, Enrollment};
 use super::model::ScopeKey;
-use super::principal::{
-    named_evidence, NoSeats, PrincipalEvidence, SeatEvidence,
-    StreamEvidence,
-};
+use super::principal::{named_evidence, NoSeats, PrincipalEvidence, SeatEvidence, StreamEvidence};
 
 /// The replica's enrolled set and the gate that holds the stream evidence of
 /// the remote occupants it seats.
@@ -36,7 +33,6 @@ pub struct HostGrantGate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the host-grant enrolled set is not known")]
 pub struct HostGrantUnavailable;
-
 
 /// An exact legacy Space disco reply whose handoff still depends on the
 /// replica classifying the node as unmanaged.
@@ -94,7 +90,6 @@ fn is_local_space_disco_request(
             .from()
             .is_none_or(|from| from.as_str() == requester.as_str())
 }
-
 
 /// What the gate decided for a room.
 #[derive(Clone, Copy, Debug)]
@@ -191,7 +186,7 @@ impl HostGrantGate {
             return None;
         }
         Some(UnmanagedSpaceReplyGuard {
-            enrolled: self.enrolled.clone(),
+            enrolled: self.enrolled,
             service: service.clone(),
             nodes: vec![node.to_owned()],
             recipient: requester.clone(),
@@ -216,7 +211,7 @@ impl HostGrantGate {
             return None;
         }
         let guard = UnmanagedSpaceReplyGuard {
-            enrolled: self.enrolled.clone(),
+            enrolled: self.enrolled,
             service,
             nodes,
             recipient: requester.clone(),

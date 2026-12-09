@@ -28,8 +28,8 @@ use crate::server::routes::websocket::InFlightLease;
 use crate::server::routes::websocket::LeaveAskFailure;
 use crate::server::routes::websocket::LocalDepartureItem;
 use crate::server::routes::websocket::PendingLocalMucDepartures;
-use std::collections::{BTreeMap, BTreeSet};
 use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use jid::{BareJid, FullJid};

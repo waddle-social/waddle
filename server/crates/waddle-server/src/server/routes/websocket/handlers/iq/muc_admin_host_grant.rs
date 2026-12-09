@@ -18,10 +18,7 @@ fn issuance_policy(
 }
 
 /// What the gate decides for the room an administration request names.
-pub(super) async fn managed_room(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-) -> RoomGate {
+pub(super) async fn managed_room(state: &WebSocketState, room_jid: &BareJid) -> RoomGate {
     state.deps.app_state.host_grants.room(room_jid).await
 }
 

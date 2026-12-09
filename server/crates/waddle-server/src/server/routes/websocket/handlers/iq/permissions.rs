@@ -549,13 +549,7 @@ pub(super) async fn room_action_authorized(
     evidence: &crate::permissions::host_grant::PrincipalEvidence,
 ) -> Result<bool, XmppError> {
     use crate::permissions::host_grant::RoomGate;
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(room_jid)
-        .await
-    {
+    match state.deps.app_state.host_grants.room(room_jid).await {
         RoomGate::Unmanaged => {
             muc_owner_authorized(state, room_jid, sender_jid, session, evidence).await
         }

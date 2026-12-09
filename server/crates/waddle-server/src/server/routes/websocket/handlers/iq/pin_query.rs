@@ -182,13 +182,7 @@ pub(super) async fn handle_pin_query_iq(
     // read: the actor may still seat an occupant whose grant was revoked.
     {
         use crate::permissions::host_grant::RoomGate;
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .room(&room_jid)
-            .await
-        {
+        match state.deps.app_state.host_grants.room(&room_jid).await {
             RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return vec![build_iq_error_xml_typed(

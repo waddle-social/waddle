@@ -27,7 +27,6 @@ use super::{
     CheckResponse, Object, ObjectType, PermissionError, Relation, Subject, SubjectType, Tuple,
 };
 
-
 #[derive(Clone)]
 pub struct SpiceDbPermissionBackend {
     client: Client,

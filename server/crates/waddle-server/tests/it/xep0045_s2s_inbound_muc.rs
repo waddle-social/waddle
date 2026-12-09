@@ -20,33 +20,13 @@
 //! `example.com` runs the production room host, S2S router and connection
 //! manager over a WebSocket state with an in-memory SQLite database;
 //! `home-b.test` is a second connection manager that keeps what it
-//! receives (`s2s_inbound_muc_support`). The rooms of those cases are rooms
-//! no host-grant scope manages.
-//!
-//! The cases named for a managed room run the same wiring over one replica
-//! of the revocation fixture's deployment (`s2s_inbound_muc_support/managed.rs`):
-//! a remote member enters on its canonical grant and a stranger does not,
-//! the service lists the room only to a principal its grants admit to view
-//! it (§6.3), messages pass the room's acceptance both ways, and a revoked member is
-//! removed with status 321, told over S2S and unseated. They need
-//! PostgreSQL only and return early without it; a lane that sets
-//! `WADDLE_TEST_REQUIRE_POSTGRES=1` fails them instead. No SpiceDB or
-//! second process is involved.
+//! receives (`s2s_inbound_muc_support`).
 #![cfg(feature = "test-support")]
 
 // The shared fixtures serve several suites; this one uses a subset.
 #[allow(dead_code)]
-#[path = "host_grant_revocation_support/mod.rs"]
-mod host_grant_revocation_support;
-#[allow(dead_code)]
-#[path = "host_grant_support/mod.rs"]
-mod host_grant_support;
-#[allow(dead_code)]
 #[path = "ingress_support.rs"]
 mod ingress_support;
-#[allow(dead_code)]
-#[path = "s2s_inbound_muc_support/managed.rs"]
-mod managed;
 #[allow(dead_code, unused_imports)]
 #[path = "s2s_inbound_muc_support/mod.rs"]
 mod s2s_inbound_muc_support;

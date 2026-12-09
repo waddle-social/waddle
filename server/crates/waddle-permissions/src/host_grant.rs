@@ -51,9 +51,7 @@ impl SpaceReplyAuthority {
 }
 pub use attachment::HostGrantAttachmentGate;
 pub use gate::{HostGrantGate, HostGrantUnavailable, RoomGate};
-pub use issuance::{
-    IssuancePolicy, IssuanceRefusal, ServedAccountDomains, SubjectHome,
-};
+pub use issuance::{IssuancePolicy, IssuanceRefusal, ServedAccountDomains, SubjectHome};
 pub use marker::{HOST_GRANT_PROJECTION_DEFINITION, HOST_GRANT_PROJECTION_MARKER_RELATION};
 pub use model::{
     AuthorityIncarnation, EnrolledObject, GrantGeneration, GrantOperationId, GrantSubject,

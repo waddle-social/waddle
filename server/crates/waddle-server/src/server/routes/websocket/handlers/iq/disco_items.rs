@@ -331,19 +331,18 @@ pub(super) async fn handle_disco_items_iq(
                     )];
                 }
             };
-            let (items, omission) =
-                match muc_rooms_for_session(state, muc_domain).await {
-                    Ok(listed) => listed,
-                    Err(error) => {
-                        warn!(error = %error, "Failed to list MUC rooms");
-                        return vec![build_iq_error_xml_typed(
-                            id,
-                            None,
-                            None,
-                            internal_server_error_iq_error("Failed to list MUC rooms."),
-                        )];
-                    }
-                };
+            let (items, omission) = match muc_rooms_for_session(state, muc_domain).await {
+                Ok(listed) => listed,
+                Err(error) => {
+                    warn!(error = %error, "Failed to list MUC rooms");
+                    return vec![build_iq_error_xml_typed(
+                        id,
+                        None,
+                        None,
+                        internal_server_error_iq_error("Failed to list MUC rooms."),
+                    )];
+                }
+            };
             // A client takes the listing as the whole of the service's
             // rooms: one that lacks a managed room not decided in time is
             // not answered. A live room whose actor was not read in time

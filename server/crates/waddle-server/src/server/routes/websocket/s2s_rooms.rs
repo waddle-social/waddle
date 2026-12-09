@@ -780,8 +780,7 @@ impl Asked<'_> {
             return self.refuse(no_such_room());
         }
         let requester = self.request.principal.full();
-        let answered =
-            muc_disco_info_for_remote(self.state, iq, requester.as_ref()).await;
+        let answered = muc_disco_info_for_remote(self.state, iq, requester.as_ref()).await;
         let described = match answered {
             Some(Ok(Iq::Result {
                 payload: Some(payload),
@@ -846,12 +845,8 @@ impl Asked<'_> {
                 return self.refuse(no_such_room());
             };
             let deadline = tokio::time::Instant::now() + SERVICE_LISTING_LIMIT;
-            let listed = muc_rooms_for_remote(
-                self.state,
-                tenant.services().muc.as_str(),
-                deadline,
-            )
-            .await;
+            let listed =
+                muc_rooms_for_remote(self.state, tenant.services().muc.as_str(), deadline).await;
             let (rooms, omission) = match listed {
                 Ok(listed) => listed,
                 Err(error) => {
@@ -909,14 +904,7 @@ impl Asked<'_> {
                 text,
             ))
         };
-        match self
-            .state
-            .deps
-            .app_state
-            .host_grants
-            .room(&seat.room)
-            .await
-        {
+        match self.state.deps.app_state.host_grants.room(&seat.room).await {
             RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return undecided("The room's grants could not be read; try again.");

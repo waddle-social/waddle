@@ -490,9 +490,7 @@ where
                 .await;
             let committed_sequence = match custody {
                 LiveCustody::Unmanaged => None,
-                LiveCustody::Exposed { sequence } => {
-                    Some(sequence)
-                }
+                LiveCustody::Exposed { sequence } => Some(sequence),
                 LiveCustody::Retained => {
                     // The authority holds the frame; a resume in progress
                     // writes it after its replay.

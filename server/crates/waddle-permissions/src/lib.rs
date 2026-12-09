@@ -18,10 +18,10 @@ pub mod test_support;
 mod tuple;
 
 pub use actor::{
-    CheckPermission, DeleteTuple, EnsureAuthzCodecIncarnation, EnsureSchema,
-    ExclusiveRelationSwap, ForTenant, ListRelations, ListSubjects, LookupResources,
-    LookupSubjects, Permission, PermissionActor, RecordAuthzSchemaVersion,
-    ReplaceExclusiveRelation, SwapExclusiveRelation, WriteTuple,
+    CheckPermission, DeleteTuple, EnsureAuthzCodecIncarnation, EnsureSchema, ExclusiveRelationSwap,
+    ForTenant, ListRelations, ListSubjects, LookupResources, LookupSubjects, Permission,
+    PermissionActor, RecordAuthzSchemaVersion, ReplaceExclusiveRelation, SwapExclusiveRelation,
+    WriteTuple,
 };
 pub use authz_id::{
     decode_object, decode_subject, decode_tenant_scoped_id, encode_tenant_scoped_id, AuthzIdError,

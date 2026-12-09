@@ -88,9 +88,7 @@ use crate::db::s2s_spaces::{
     SubscriptionRequest,
 };
 use crate::db::Database;
-use crate::permissions::host_grant::{
-    PrincipalEvidence, PrincipalWitness, RoomGate,
-};
+use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness, RoomGate};
 use crate::s2s::route::SpacePublication;
 use crate::s2s::route::{LocalSpaces, SpaceOperation, SpaceReply, SpaceRequest};
 use crate::space_identity::SpaceNode;
@@ -632,13 +630,7 @@ async fn room_open(state: &WebSocketState, room: &BareJid) -> Option<bool> {
 /// principal to view it on that evidence. `None` when that cannot be
 /// decided now; such a room is not told.
 async fn room_admits(state: &WebSocketState, room: &BareJid) -> Option<bool> {
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(room)
-        .await
-    {
+    match state.deps.app_state.host_grants.room(room).await {
         RoomGate::Unmanaged => Some(true),
         RoomGate::Unavailable => None,
     }
@@ -902,11 +894,7 @@ impl Asked<'_> {
         self.children_response(node, rsm).await
     }
 
-    async fn children_response(
-        &self,
-        node: String,
-        rsm: Option<&SetQuery>,
-    ) -> Vec<Stanza> {
+    async fn children_response(&self, node: String, rsm: Option<&SetQuery>) -> Vec<Stanza> {
         // One more than the bound is read to tell whether any was left out;
         // the oldest of them is then dropped.
         let Ok(mut stored) = self
@@ -935,10 +923,7 @@ impl Asked<'_> {
             if item.payload.is_none() {
                 continue;
             }
-            match self
-                .child_visible(&id, item.payload.as_ref())
-                .await
-            {
+            match self.child_visible(&id, item.payload.as_ref()).await {
                 Some(true) => items.push(xmpp_parsers::disco::Item {
                     jid: Jid::from(self.service.clone()),
                     node: None,
@@ -1065,9 +1050,7 @@ impl Asked<'_> {
                 Some(id) if SpaceImage::from_item_id(id).is_some() => {
                     item.payload.is_some() && space_image(id, item.payload.as_ref())
                 }
-                Some(id) => {
-                    self.child_visible(id, item.payload.as_ref()).await == Some(true)
-                }
+                Some(id) => self.child_visible(id, item.payload.as_ref()).await == Some(true),
                 None => false,
             };
             if told {

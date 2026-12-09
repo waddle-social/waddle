@@ -165,13 +165,7 @@ async fn host_grant_call_refusal(
 ) -> Option<xmpp_parsers::stanza_error::StanzaError> {
     use crate::permissions::host_grant::RoomGate;
     use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(room_jid)
-        .await
-    {
+    match state.deps.app_state.host_grants.room(room_jid).await {
         RoomGate::Unmanaged => None,
         RoomGate::Unavailable => Some(StanzaError::new(
             ErrorType::Wait,

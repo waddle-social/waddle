@@ -103,9 +103,7 @@ pub(super) async fn handle_room_vcard_iq(
         )
         .build(),
     };
-    match super::muc_disco_info_for_remote(state, &disco, Some(sender))
-        .await
-    {
+    match super::muc_disco_info_for_remote(state, &disco, Some(sender)).await {
         Some(Ok(_)) => {}
         Some(Err(denial)) => return error(denial),
         None => return error(item_not_found_iq_error("Requested item not found.")),
@@ -138,14 +136,8 @@ pub(super) async fn handle_room_vcard_iq(
     if !is_muc_room_jid(state, room_jid).await {
         return error(item_not_found_iq_error("Requested item not found."));
     }
-    match super::room_action_authorized(
-        state,
-        room_jid,
-        sender,
-        None,
-        &PrincipalEvidence::NoStream,
-    )
-    .await
+    match super::room_action_authorized(state, room_jid, sender, None, &PrincipalEvidence::NoStream)
+        .await
     {
         Ok(true) => {}
         Ok(false) => {

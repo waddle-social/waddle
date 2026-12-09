@@ -23,7 +23,6 @@ use super::ConnectionPhase;
 use super::IqConnState;
 use super::ResolvedPrincipal;
 use super::ResponseBatch;
-use crate::server::routes::websocket::frame::ResponseFrame;
 use super::Session;
 use super::WebSocketState;
 use super::ROSTER_NS;
@@ -44,6 +43,7 @@ use super::{is_last_activity_query, is_search_request};
 use super::{is_push_disable, is_push_enable};
 use super::{StanzaErrorCondition, XmppError};
 use crate::destination::{canonical_address, Destination};
+use crate::server::routes::websocket::frame::ResponseFrame;
 
 pub(in crate::server::routes::websocket::handlers) fn response_batch_from_inline_room_effect_frames(
     frames: crate::room_effect_outbox::drain::InlineRoomEffectDrain,
@@ -438,14 +438,7 @@ pub async fn handle_iq_with_conn_state(
         )
         .await
     } else if is_search_request(&iq) {
-        handle_channel_search_iq(
-            &iq,
-            muc_domain,
-            state,
-            response_from,
-            response_to,
-        )
-        .await
+        handle_channel_search_iq(&iq, muc_domain, state, response_from, response_to).await
     } else if payload_ns == "jabber:iq:search" {
         handle_user_search_iq(&iq, domain, state, response_from, response_to).await
     } else {
@@ -468,12 +461,7 @@ pub async fn handle_iq_with_conn_state(
 
     let disco_items_response = handle_disco_items_iq(handler_ctx, state, phase).await;
     if !disco_items_response.is_empty() {
-        return guard_legacy_replies(
-            &iq,
-            state,
-            phase.bound_jid(),
-            disco_items_response,
-        );
+        return guard_legacy_replies(&iq, state, phase.bound_jid(), disco_items_response);
     }
 
     if payload_ns == "http://jabber.org/protocol/commands" {
@@ -536,12 +524,7 @@ pub async fn handle_iq_with_conn_state(
 
     let pubsub_response = handle_pubsub_iq(handler_ctx, state, phase, authenticated_session).await;
     if !pubsub_response.is_empty() {
-        return guard_legacy_replies(
-            &iq,
-            state,
-            phase.bound_jid(),
-            pubsub_response,
-        );
+        return guard_legacy_replies(&iq, state, phase.bound_jid(), pubsub_response);
     }
 
     // Unknown IQ namespace - log a compact summary and return an error.

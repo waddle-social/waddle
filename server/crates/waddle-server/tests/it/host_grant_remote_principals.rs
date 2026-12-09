@@ -24,8 +24,8 @@ use rustls::time_provider::TimeProvider;
 use tempfile::TempDir;
 use uuid::Uuid;
 use waddle_server::permissions::host_grant::{
-    FederationSnapshot, IssuancePolicy, IssuanceRefusal, PrincipalEvidence,
-    PrincipalPolicy, PrincipalWitness, RemoteRefusal, RoomAffiliation, StreamEvidence,
+    FederationSnapshot, IssuancePolicy, IssuanceRefusal, PrincipalEvidence, PrincipalPolicy,
+    PrincipalWitness, RemoteRefusal, RoomAffiliation, StreamEvidence,
 };
 use waddle_server::s2s::config::S2sConfig;
 use waddle_server::s2s::conn::AuthenticationStrength;

@@ -39,13 +39,7 @@ pub(super) async fn handle_muc_self_ping_iq(
     // leaves and rejoins a room over a database that did not answer.
     {
         use crate::permissions::host_grant::RoomGate;
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .room(&room_jid)
-            .await
-        {
+        match state.deps.app_state.host_grants.room(&room_jid).await {
             RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return vec![build_iq_error_xml_typed(

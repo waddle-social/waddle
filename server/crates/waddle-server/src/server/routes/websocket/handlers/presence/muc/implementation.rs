@@ -1215,10 +1215,10 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             let resolved_affiliation = match resolved_affiliation {
                 Ok(affiliation)
                     if state
-                            .deps
-                            .app_state
-                            .declared_room(room_jid)
-                            .is_some_and(|room| room.owners_post())
+                        .deps
+                        .app_state
+                        .declared_room(room_jid)
+                        .is_some_and(|room| room.owners_post())
                         && !matches!(
                             affiliation,
                             Some(Affiliation::Owner | Affiliation::Admin | Affiliation::Outcast)

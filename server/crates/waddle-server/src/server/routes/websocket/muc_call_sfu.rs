@@ -699,13 +699,7 @@ pub(crate) async fn derive_current_voice(
     // be read are a failed lookup, which changes nothing.
     {
         use crate::permissions::host_grant::RoomGate;
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .room(room_jid)
-            .await
-        {
+        match state.deps.app_state.host_grants.room(room_jid).await {
             RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 tracing::warn!(

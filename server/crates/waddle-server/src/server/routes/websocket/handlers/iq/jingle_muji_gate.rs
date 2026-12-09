@@ -549,13 +549,7 @@ async fn host_grant_call_participation(
     room_jid: &BareJid,
 ) -> Result<(), HostGrantCallDenial> {
     use crate::permissions::host_grant::RoomGate;
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(room_jid)
-        .await
-    {
+    match state.deps.app_state.host_grants.room(room_jid).await {
         RoomGate::Unmanaged => Ok(()),
         RoomGate::Unavailable => Err(HostGrantCallDenial {
             reason: SfuDenialReason::InternalError,

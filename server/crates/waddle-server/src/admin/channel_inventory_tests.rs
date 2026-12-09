@@ -44,8 +44,7 @@ async fn catalog_channel(
 }
 
 async fn list(state: &AppState, args: &ChannelsListArgs) -> ChannelsListResult {
-    let caller: BareJid = "owner@localhost".parse().expect("caller JID");
-    run_list(state, &state.default_tenant_scope(), args, &caller)
+    run_list(state, &state.default_tenant_scope(), args)
         .await
         .unwrap_or_else(|_| panic!("channel inventory"))
 }
