@@ -46,7 +46,8 @@ use crate::host_grant::{
     AuthorityIncarnation, GrantGeneration, ScopeLifecycleId, StreamEvidence,
     HOST_GRANT_POLICY_VERSION,
 };
-use waddle_db::{db_params, Database, DatabaseError, Rows, Transaction, Value};
+use waddle_db::settled::{write_committed, write_settled, Settle};
+use waddle_db::{db_params, Database, DatabaseError, Rows, Transaction, Value, WriteTransaction};
 use waddle_s2s::s2s::conn::AuthenticationStrength;
 use waddle_s2s::s2s::verify::TrustProfileKind;
 
@@ -173,6 +174,11 @@ pub struct SubscriptionRequest<'a> {
     pub now_ms: i64,
 }
 
+/// Whether the remote domain a subscription row names is admitted now. It
+/// runs on the tenant's writer thread inside the recording transaction, so it
+/// must decide from memory alone.
+pub type AdmittedDomains = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// What became of a subscription offered to the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubscriptionRecord {
@@ -241,59 +247,11 @@ struct Offer<'a> {
     now_ms: i64,
 }
 
-/// Take the transaction-scoped advisory lock keyed on `key` on
-/// PostgreSQL. SQLite's immediate transaction already holds the database's
-/// write lock.
-async fn advisory_lock(
-    _db: &Database,
-    _tx: &mut Transaction<'_>,
-    _key: String,
-) -> Result<(), SpaceStoreError> {
-    Ok(())
-}
-
-/// Take the lock under which the subscriptions to the Space `node` of
-/// `service` are counted and removed. A
-/// service is a bare domain, so no `/` of a node name makes two Spaces
-/// share a key.
-async fn lock_space(
-    db: &Database,
-    tx: &mut Transaction<'_>,
-    service: &BareJid,
-    node: &str,
-) -> Result<(), SpaceStoreError> {
-    let key = [
-        "waddle.s2s.space_subscriptions.space:",
-        service.as_str(),
-        "/",
-        node,
-    ]
-    .concat();
-    advisory_lock(db, tx, key).await
-}
-
-/// Begin a transaction that holds the locks under which a subscription of
-/// an account of `domain` to the Space `node` of `service` is counted and
-/// written: SQLite's write lock, taken at once, or on PostgreSQL the
-/// domain's advisory lock and then the Space's. Every transaction that
-/// takes both takes them in that order, and one that takes the Space's
-/// alone never waits for a domain's, so they cannot wait on each other.
-async fn begin_for_subscription<'a>(
-    db: &'a Database,
-    domain: &str,
-    service: &BareJid,
-    node: &str,
-    grant: Option<SpaceSubscriptionGrant>,
-) -> Result<Option<Transaction<'a>>, SpaceStoreError> {
-    let mut tx = db.begin_immediate().await.map_err(storage)?;
-    if grant.is_some() {
-        // Host grants exist only on PostgreSQL; none is ever held here.
-        return Ok(None);
-    }
-    let key = ["waddle.s2s.space_subscriptions.domain:", domain].concat();
-    advisory_lock(db, &mut tx, key).await?;
-    lock_space(db, &mut tx, service, node).await?;
-    Ok(Some(tx))
+/// Whether a subscription under `grant` may be counted and written. Host
+/// grants exist only on PostgreSQL; none is ever held here, so a protected
+/// subscription has no Space to be recorded in.
+fn admits_grant(grant: Option<SpaceSubscriptionGrant>) -> bool {
+    grant.is_none()
 }
 
 /// Hold the exact publication version and current node policy through staging.
@@ -344,8 +302,8 @@ pub(super) async fn hold_bookmark_delivery_version(
     Ok(rows.next().await?.is_some())
 }
 
-async fn protected_subscription_still_allowed(
-    tx: &mut Transaction<'_>,
+fn protected_subscription_still_allowed(
+    tx: &mut WriteTransaction<'_, '_>,
     service: &BareJid,
     node: &str,
     node_created_at_ms: i64,
@@ -373,14 +331,14 @@ async fn protected_subscription_still_allowed(
             waddle_xmpp::xep::xep0503::NS_SPACES, request.account.as_str(), grant.generation.value(),
             request.evidence.strength() == AuthenticationStrength::Pkix
         ],
-    ).await.map_err(storage)?;
-    Ok(rows.next().await.map_err(storage)?.is_some())
+    ).map_err(storage)?;
+    Ok(rows.next_row().is_some())
 }
 
 /// The remote domains of the rows of `s2s_space_subscriptions` that match
 /// `filter`, at most `most` of them, inside `tx`.
-async fn domains_in(
-    tx: &mut Transaction<'_>,
+fn domains_in(
+    tx: &mut WriteTransaction<'_, '_>,
     filter: &str,
     mut params: Vec<Value>,
     most: usize,
@@ -392,9 +350,9 @@ async fn domains_in(
     ]
     .concat();
     params.push(limit(most).into());
-    let mut rows = tx.query(&sql, params).await.map_err(storage)?;
+    let mut rows = tx.query(&sql, params).map_err(storage)?;
     let mut domains = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage)? {
+    while let Some(row) = rows.next_row() {
         domains.push(row.get(0).map_err(storage)?);
     }
     Ok(domains)
@@ -403,12 +361,12 @@ async fn domains_in(
 /// The subscriptions named by the rows a `RETURNING service_jid,
 /// node_name, subscriber_jid` statement gave back. A row whose addresses do
 /// not parse names no subscription the PubSub service could hold.
-async fn removed_from(
+fn removed_from(
     mut rows: Rows,
     removed: &mut Vec<RemovedSubscription>,
 ) -> Result<usize, SpaceStoreError> {
     let mut count = 0;
-    while let Some(row) = rows.next().await.map_err(storage)? {
+    while let Some(row) = rows.next_row() {
         count += 1;
         let service: String = row.get(0).map_err(storage)?;
         let node: String = row.get(1).map_err(storage)?;
@@ -429,8 +387,8 @@ async fn removed_from(
 /// it reaches belongs to the Space whose lock `tx` holds, which no other
 /// transaction but a sweep of the whole store ([`sweep_rows`]) changes, so
 /// waiting for a row another transaction holds closes no cycle of waits.
-async fn delete_rows(
-    tx: &mut Transaction<'_>,
+fn delete_rows(
+    tx: &mut WriteTransaction<'_, '_>,
     filter: &str,
     params: Vec<Value>,
     removed: &mut Vec<RemovedSubscription>,
@@ -441,8 +399,8 @@ async fn delete_rows(
         " RETURNING service_jid, node_name, subscriber_jid",
     ]
     .concat();
-    let rows = tx.query(&sql, params).await.map_err(storage)?;
-    removed_from(rows, removed).await?;
+    let rows = tx.query(&sql, params).map_err(storage)?;
+    removed_from(rows, removed)?;
     Ok(())
 }
 
@@ -456,8 +414,8 @@ async fn delete_rows(
 /// close no cycle of waits with the transactions that hold rows it reaches;
 /// the row is left to that transaction, or to a later sweep. SQLite's
 /// immediate transactions run one at a time.
-async fn sweep_rows(
-    tx: &mut Transaction<'_>,
+fn sweep_rows(
+    tx: &mut WriteTransaction<'_, '_>,
     filter: &str,
     mut params: Vec<Value>,
     order: &str,
@@ -477,8 +435,8 @@ async fn sweep_rows(
     ]
     .concat();
     params.push(limit(most).into());
-    let rows = tx.query(&sql, params).await.map_err(storage)?;
-    removed_from(rows, removed).await
+    let rows = tx.query(&sql, params).map_err(storage)?;
+    removed_from(rows, removed)
 }
 
 /// Remove, inside `tx`, the rows of the Space that `filter` names whose
@@ -486,20 +444,20 @@ async fn sweep_rows(
 /// domains. A domain that is not admitted receives nothing (the
 /// notification path decides admission again for each subscriber), so its
 /// rows only hold places.
-async fn sweep_unadmitted(
-    tx: &mut Transaction<'_>,
+fn sweep_unadmitted(
+    tx: &mut WriteTransaction<'_, '_>,
     filter: &str,
     params: Vec<Value>,
     most: usize,
     admitted: &(dyn Fn(&str) -> bool + Send + Sync),
     removed: &mut Vec<RemovedSubscription>,
 ) -> Result<(), SpaceStoreError> {
-    let domains = domains_in(tx, filter, params.clone(), most).await?;
+    let domains = domains_in(tx, filter, params.clone(), most)?;
     for domain in domains.iter().filter(|domain| !admitted(domain)) {
         let filter = [filter, " AND subscriber_domain = ?"].concat();
         let mut params = params.clone();
         params.push(domain.as_str().into());
-        delete_rows(tx, &filter, params, removed).await?;
+        delete_rows(tx, &filter, params, removed)?;
     }
     Ok(())
 }
@@ -510,8 +468,8 @@ async fn sweep_unadmitted(
 /// [`SWEEP_CURSOR`] on and wrapping round, at most [`MAX_SWEPT_DOMAINS`]
 /// domains and [`MAX_SWEPT_ROWS`] rows in all. The cursor is left at the
 /// last domain whose rows were all read.
-async fn sweep_store(
-    tx: &mut Transaction<'_>,
+fn sweep_store(
+    tx: &mut WriteTransaction<'_, '_>,
     lapsed_before: i64,
     admitted: &(dyn Fn(&str) -> bool + Send + Sync),
     removed: &mut Vec<RemovedSubscription>,
@@ -524,8 +482,7 @@ async fn sweep_store(
         " ORDER BY subscribed_at_ms",
         budget,
         removed,
-    )
-    .await?
+    )?
     .min(budget);
     if budget == 0 {
         return Ok(());
@@ -536,16 +493,14 @@ async fn sweep_store(
         "WHERE subscriber_domain > ?",
         db_params![start.as_str()],
         MAX_SWEPT_DOMAINS,
-    )
-    .await?;
+    )?;
     if domains.len() < MAX_SWEPT_DOMAINS && !start.is_empty() {
         let wrapped = domains_in(
             tx,
             "WHERE subscriber_domain <= ?",
             db_params![start.as_str()],
             MAX_SWEPT_DOMAINS - domains.len(),
-        )
-        .await?;
+        )?;
         domains.extend(wrapped);
     }
     let mut read_through = None;
@@ -558,8 +513,7 @@ async fn sweep_store(
                 "",
                 budget,
                 removed,
-            )
-            .await?;
+            )?;
             if swept >= budget {
                 // The domain may hold more rows: the next sweep starts
                 // with it.
@@ -578,8 +532,8 @@ async fn sweep_store(
 /// How many rows of `s2s_space_subscriptions` match `filter`, counted by
 /// the database up to `most`, inside `tx`: one row is read whatever the
 /// bound, so a bound of thousands costs no more to check than one of tens.
-async fn count_in(
-    tx: &mut Transaction<'_>,
+fn count_in(
+    tx: &mut WriteTransaction<'_, '_>,
     filter: &str,
     mut params: Vec<Value>,
     most: usize,
@@ -591,12 +545,250 @@ async fn count_in(
     ]
     .concat();
     params.push(limit(most).into());
-    let mut rows = tx.query(&sql, params).await.map_err(storage)?;
-    let Some(row) = rows.next().await.map_err(storage)? else {
+    let mut rows = tx.query(&sql, params).map_err(storage)?;
+    let Some(row) = rows.next_row() else {
         return Err(storage("a count returned no row"));
     };
     let count: i64 = row.get(0).map_err(storage)?;
     Ok(usize::try_from(count).unwrap_or(usize::MAX))
+}
+
+/// Whether one more subscription, `offer`, fits every bound, counted
+/// inside `tx`, which holds the writer.
+/// Lapsed rows count against none. The rows a sweep removes are added
+/// to `removed`.
+fn within_bounds(
+    tx: &mut WriteTransaction<'_, '_>,
+    offer: Offer<'_>,
+    admitted: &(dyn Fn(&str) -> bool + Send + Sync),
+    removed: &mut Vec<RemovedSubscription>,
+) -> Result<bool, SpaceStoreError> {
+    let Offer {
+        service,
+        node,
+        account,
+        now_ms,
+    } = offer;
+    let domain = account.domain().as_str();
+    let lapsed_before = now_ms.saturating_sub(SUBSCRIPTION_LIFETIME_MS);
+    // The Space's own rows hold no lapsed one any more (see
+    // `record`); those of domains that are not admitted are removed
+    // only when they would keep an admitted account out.
+    let space = "WHERE service_jid = ? AND node_name = ?";
+    let space_params = || db_params![service.as_str(), node];
+    if count_in(tx, space, space_params(), MAX_REMOTE_SUBSCRIBERS_PER_SPACE)?
+        >= MAX_REMOTE_SUBSCRIBERS_PER_SPACE
+    {
+        sweep_unadmitted(
+            tx,
+            space,
+            space_params(),
+            MAX_REMOTE_SUBSCRIBERS_PER_SPACE,
+            admitted,
+            removed,
+        )?;
+        if count_in(tx, space, space_params(), MAX_REMOTE_SUBSCRIBERS_PER_SPACE)?
+            >= MAX_REMOTE_SUBSCRIBERS_PER_SPACE
+        {
+            return Ok(false);
+        }
+    }
+    let bounds: [(&str, Vec<Value>, usize); 3] = [
+        (
+            "WHERE service_jid = ? AND node_name = ? AND subscriber_domain = ?",
+            db_params![service.as_str(), node, domain],
+            MAX_REMOTE_SUBSCRIBERS_PER_DOMAIN_AND_SPACE,
+        ),
+        (
+            "WHERE account_jid = ? AND subscribed_at_ms >= ?",
+            db_params![account.as_str(), lapsed_before],
+            MAX_SUBSCRIPTIONS_PER_REMOTE_ACCOUNT,
+        ),
+        (
+            "WHERE subscriber_domain = ? AND subscribed_at_ms >= ?",
+            db_params![domain, lapsed_before],
+            MAX_SUBSCRIPTIONS_PER_REMOTE_DOMAIN,
+        ),
+    ];
+    for (filter, params, bound) in bounds {
+        if count_in(tx, filter, params, bound)? >= bound {
+            return Ok(false);
+        }
+    }
+    // The deployment's bound is counted under no lock of its own, so
+    // concurrent subscriptions of different domains to different Spaces
+    // may pass it together: it is approximate where the others are
+    // exact.
+    let live = "WHERE subscribed_at_ms >= ?";
+    if count_in(
+        tx,
+        live,
+        db_params![lapsed_before],
+        MAX_REMOTE_SUBSCRIPTIONS,
+    )? >= MAX_REMOTE_SUBSCRIPTIONS
+    {
+        sweep_store(tx, lapsed_before, admitted, removed)?;
+        if count_in(
+            tx,
+            live,
+            db_params![lapsed_before],
+            MAX_REMOTE_SUBSCRIPTIONS,
+        )? >= MAX_REMOTE_SUBSCRIPTIONS
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// One subscription to record, owned so the recording can run as a writer
+/// command.
+struct Preference {
+    service: BareJid,
+    node: String,
+    node_created_at_ms: i64,
+    account: BareJid,
+    evidence: StreamEvidence,
+    snapshot: Uuid,
+    now_ms: i64,
+    admitted: AdmittedDomains,
+    grant: Option<SpaceSubscriptionGrant>,
+}
+
+/// Count and record `preference` in the writer's transaction, which commits
+/// only a recorded subscription: every refusal rolls back.
+fn record_in(
+    tx: &mut WriteTransaction<'_, '_>,
+    preference: &Preference,
+) -> Result<Settle<Recording>, SpaceStoreError> {
+    let Preference {
+        service,
+        node,
+        node_created_at_ms,
+        account,
+        evidence,
+        snapshot,
+        now_ms,
+        admitted,
+        grant,
+    } = preference;
+    let (node, node_created_at_ms, now_ms) = (node.as_str(), *node_created_at_ms, *now_ms);
+    let refused = |outcome| Ok(Settle::Rollback(Recording::only(outcome)));
+    if !admits_grant(*grant) {
+        return refused(SubscriptionRecord::SpaceGone);
+    }
+    let request = SubscriptionRequest {
+        account,
+        evidence: *evidence,
+        snapshot: *snapshot,
+        now_ms,
+    };
+    let domain = account.domain().as_str();
+    let lapsed_before = now_ms.saturating_sub(SUBSCRIPTION_LIFETIME_MS);
+    // A protected subscription reads its grant again under the Space's
+    // lock. An ordinary one is recorded for the node the caller decided
+    // on: the PubSub node may live in a database of its own, so the
+    // caller reads it again once the row is committed and removes the
+    // row when the node is gone or was created again.
+    if let Some(grant) = *grant {
+        if !protected_subscription_still_allowed(
+            tx,
+            service,
+            node,
+            node_created_at_ms,
+            &request,
+            grant,
+        )? {
+            return refused(SubscriptionRecord::SpaceGone);
+        }
+    }
+    // Rows of an earlier node of the name named a Space that was
+    // deleted, whose PubSub records went with it.
+    tx.execute(
+        "DELETE FROM s2s_space_subscriptions \
+         WHERE service_jid = ? AND node_name = ? AND node_created_at_ms <> ?",
+        db_params![service.as_str(), node, node_created_at_ms],
+    )
+    .map_err(storage)?;
+    let mut removed = Vec::new();
+    delete_rows(
+        tx,
+        "WHERE service_jid = ? AND node_name = ? AND subscribed_at_ms < ?",
+        db_params![service.as_str(), node, lapsed_before],
+        &mut removed,
+    )?;
+    let held = count_in(
+        tx,
+        "WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ?",
+        db_params![service.as_str(), node, account.as_str()],
+        1,
+    )? > 0;
+    if !held
+        && !within_bounds(
+            tx,
+            Offer {
+                service,
+                node,
+                account,
+                now_ms,
+            },
+            admitted.as_ref(),
+            &mut removed,
+        )?
+    {
+        return refused(SubscriptionRecord::Bounds);
+    }
+    let recorded = tx
+        .execute(
+            "INSERT INTO s2s_space_subscriptions \
+             (service_jid, node_name, subscriber_jid, account_jid, subscriber_domain, \
+              node_created_at_ms, strength, trust_profile, snapshot_generation, subscribed_at_ms, \
+              grant_lifecycle_id, grant_authority_incarnation, grant_generation) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (service_jid, node_name, subscriber_jid) DO UPDATE SET \
+             strength = excluded.strength, trust_profile = excluded.trust_profile, \
+             snapshot_generation = excluded.snapshot_generation, \
+             subscribed_at_ms = excluded.subscribed_at_ms, \
+             grant_lifecycle_id = excluded.grant_lifecycle_id, \
+             grant_authority_incarnation = excluded.grant_authority_incarnation, \
+             grant_generation = excluded.grant_generation \
+             WHERE excluded.grant_lifecycle_id IS NOT NULL OR s2s_space_subscriptions.grant_lifecycle_id IS NULL",
+            db_params![
+                service.as_str(),
+                node,
+                account.as_str(),
+                account.as_str(),
+                domain,
+                node_created_at_ms,
+                strength_code(evidence.strength()),
+                evidence.trust_profile().map(trust_profile_code),
+                snapshot.to_string(),
+                now_ms,
+                grant.map(|grant| grant.lifecycle.to_storage()),
+                grant.map(|grant| grant.incarnation.to_storage()),
+                grant.map(|grant| grant.generation.value())
+            ],
+        )
+        .map_err(storage)?;
+    if recorded != 1 {
+        return refused(SubscriptionRecord::SpaceGone);
+    }
+    if let Some(grant) = *grant {
+        if !protected_subscription_still_allowed(
+            tx,
+            service,
+            node,
+            node_created_at_ms,
+            &request,
+            grant,
+        )? {
+            return refused(SubscriptionRecord::SpaceGone);
+        }
+    }
+    Ok(Settle::Commit(Recording {
+        outcome: SubscriptionRecord::Recorded,
+        removed,
+    }))
 }
 
 impl SpaceSubscriptions {
@@ -634,7 +826,7 @@ impl SpaceSubscriptions {
         node: &str,
         node_created_at_ms: i64,
         request: SubscriptionRequest<'_>,
-        admitted: &(dyn Fn(&str) -> bool + Send + Sync),
+        admitted: AdmittedDomains,
     ) -> Result<Recording, SpaceStoreError> {
         self.record_preference(service, node, node_created_at_ms, request, admitted, None)
             .await
@@ -647,7 +839,7 @@ impl SpaceSubscriptions {
         node: &str,
         node_created_at_ms: i64,
         request: SubscriptionRequest<'_>,
-        admitted: &(dyn Fn(&str) -> bool + Send + Sync),
+        admitted: AdmittedDomains,
         grant: SpaceSubscriptionGrant,
     ) -> Result<Recording, SpaceStoreError> {
         self.record_preference(
@@ -667,7 +859,7 @@ impl SpaceSubscriptions {
         node: &str,
         node_created_at_ms: i64,
         request: SubscriptionRequest<'_>,
-        admitted: &(dyn Fn(&str) -> bool + Send + Sync),
+        admitted: AdmittedDomains,
         grant: Option<SpaceSubscriptionGrant>,
     ) -> Result<Recording, SpaceStoreError> {
         let SubscriptionRequest {
@@ -683,233 +875,24 @@ impl SpaceSubscriptions {
         {
             return Ok(Recording::only(SubscriptionRecord::Bounds));
         }
-        let domain = account.domain().as_str();
-        let lapsed_before = now_ms.saturating_sub(SUBSCRIPTION_LIFETIME_MS);
-        let Some(mut tx) = begin_for_subscription(&self.db, domain, service, node, grant).await?
-        else {
-            return Ok(Recording::only(SubscriptionRecord::SpaceGone));
+        let preference = Preference {
+            service: service.clone(),
+            node: node.to_owned(),
+            node_created_at_ms,
+            account: account.clone(),
+            evidence,
+            snapshot,
+            now_ms,
+            admitted,
+            grant,
         };
-        // A protected subscription reads its grant again under the Space's
-        // lock. An ordinary one is recorded for the node the caller decided
-        // on: the PubSub node may live in a database of its own, so the
-        // caller reads it again once the row is committed and removes the
-        // row when the node is gone or was created again.
-        let current = match grant {
-            Some(grant) => {
-                protected_subscription_still_allowed(
-                    &mut tx,
-                    service,
-                    node,
-                    node_created_at_ms,
-                    &request,
-                    grant,
-                )
-                .await?
-            }
-            None => true,
-        };
-        if !current {
-            tx.rollback().await.map_err(storage)?;
-            return Ok(Recording::only(SubscriptionRecord::SpaceGone));
-        }
-        // Rows of an earlier node of the name named a Space that was
-        // deleted, whose PubSub records went with it.
-        tx.execute(
-            "DELETE FROM s2s_space_subscriptions \
-             WHERE service_jid = ? AND node_name = ? AND node_created_at_ms <> ?",
-            db_params![service.as_str(), node, node_created_at_ms],
-        )
-        .await
-        .map_err(storage)?;
-        let mut removed = Vec::new();
-        delete_rows(
-            &mut tx,
-            "WHERE service_jid = ? AND node_name = ? AND subscribed_at_ms < ?",
-            db_params![service.as_str(), node, lapsed_before],
-            &mut removed,
-        )
-        .await?;
-        let held = count_in(
-            &mut tx,
-            "WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ?",
-            db_params![service.as_str(), node, account.as_str()],
-            1,
-        )
-        .await?
-            > 0;
-        if !held
-            && !self
-                .within_bounds(
-                    &mut tx,
-                    Offer {
-                        service,
-                        node,
-                        account,
-                        now_ms,
-                    },
-                    admitted,
-                    &mut removed,
-                )
-                .await?
-        {
-            tx.rollback().await.map_err(storage)?;
-            return Ok(Recording::only(SubscriptionRecord::Bounds));
-        }
-        let recorded = tx
-            .execute(
-                "INSERT INTO s2s_space_subscriptions \
-             (service_jid, node_name, subscriber_jid, account_jid, subscriber_domain, \
-              node_created_at_ms, strength, trust_profile, snapshot_generation, subscribed_at_ms, \
-              grant_lifecycle_id, grant_authority_incarnation, grant_generation) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (service_jid, node_name, subscriber_jid) DO UPDATE SET \
-             strength = excluded.strength, trust_profile = excluded.trust_profile, \
-             snapshot_generation = excluded.snapshot_generation, \
-             subscribed_at_ms = excluded.subscribed_at_ms, \
-             grant_lifecycle_id = excluded.grant_lifecycle_id, \
-             grant_authority_incarnation = excluded.grant_authority_incarnation, \
-             grant_generation = excluded.grant_generation \
-             WHERE excluded.grant_lifecycle_id IS NOT NULL OR s2s_space_subscriptions.grant_lifecycle_id IS NULL",
-                db_params![
-                    service.as_str(),
-                    node,
-                    account.as_str(),
-                    account.as_str(),
-                    domain,
-                    node_created_at_ms,
-                    strength_code(evidence.strength()),
-                    evidence.trust_profile().map(trust_profile_code),
-                    snapshot.to_string(),
-                    now_ms,
-                    grant.map(|grant| grant.lifecycle.to_storage()),
-                    grant.map(|grant| grant.incarnation.to_storage()),
-                    grant.map(|grant| grant.generation.value())
-                ],
-            )
-            .await
-            .map_err(storage)?;
-        if recorded != 1 {
-            tx.rollback().await.map_err(storage)?;
-            return Ok(Recording::only(SubscriptionRecord::SpaceGone));
-        }
-        if let Some(grant) = grant {
-            if !protected_subscription_still_allowed(
-                &mut tx,
-                service,
-                node,
-                node_created_at_ms,
-                &request,
-                grant,
-            )
-            .await?
-            {
-                tx.rollback().await.map_err(storage)?;
-                return Ok(Recording::only(SubscriptionRecord::SpaceGone));
-            }
-        }
-        tx.commit().await.map_err(storage)?;
+        let mut recording =
+            write_settled(&self.db, storage, move |tx| record_in(tx, &preference)).await?;
         // The account's own lapsed row was renewed, not removed.
-        removed.retain(|gone| {
+        recording.removed.retain(|gone| {
             !(gone.account == *account && gone.service == *service && gone.node == node)
         });
-        Ok(Recording {
-            outcome: SubscriptionRecord::Recorded,
-            removed,
-        })
-    }
-
-    /// Whether one more subscription, `offer`, fits every bound, counted
-    /// inside `tx`, which holds the locks of [`begin_for_subscription`].
-    /// Lapsed rows count against none. The rows a sweep removes are added
-    /// to `removed`.
-    async fn within_bounds(
-        &self,
-        tx: &mut Transaction<'_>,
-        offer: Offer<'_>,
-        admitted: &(dyn Fn(&str) -> bool + Send + Sync),
-        removed: &mut Vec<RemovedSubscription>,
-    ) -> Result<bool, SpaceStoreError> {
-        let Offer {
-            service,
-            node,
-            account,
-            now_ms,
-        } = offer;
-        let domain = account.domain().as_str();
-        let lapsed_before = now_ms.saturating_sub(SUBSCRIPTION_LIFETIME_MS);
-        // The Space's own rows hold no lapsed one any more (see
-        // `record`); those of domains that are not admitted are removed
-        // only when they would keep an admitted account out.
-        let space = "WHERE service_jid = ? AND node_name = ?";
-        let space_params = || db_params![service.as_str(), node];
-        if count_in(tx, space, space_params(), MAX_REMOTE_SUBSCRIBERS_PER_SPACE).await?
-            >= MAX_REMOTE_SUBSCRIBERS_PER_SPACE
-        {
-            sweep_unadmitted(
-                tx,
-                space,
-                space_params(),
-                MAX_REMOTE_SUBSCRIBERS_PER_SPACE,
-                admitted,
-                removed,
-            )
-            .await?;
-            if count_in(tx, space, space_params(), MAX_REMOTE_SUBSCRIBERS_PER_SPACE).await?
-                >= MAX_REMOTE_SUBSCRIBERS_PER_SPACE
-            {
-                return Ok(false);
-            }
-        }
-        let bounds: [(&str, Vec<Value>, usize); 3] = [
-            (
-                "WHERE service_jid = ? AND node_name = ? AND subscriber_domain = ?",
-                db_params![service.as_str(), node, domain],
-                MAX_REMOTE_SUBSCRIBERS_PER_DOMAIN_AND_SPACE,
-            ),
-            (
-                "WHERE account_jid = ? AND subscribed_at_ms >= ?",
-                db_params![account.as_str(), lapsed_before],
-                MAX_SUBSCRIPTIONS_PER_REMOTE_ACCOUNT,
-            ),
-            (
-                "WHERE subscriber_domain = ? AND subscribed_at_ms >= ?",
-                db_params![domain, lapsed_before],
-                MAX_SUBSCRIPTIONS_PER_REMOTE_DOMAIN,
-            ),
-        ];
-        for (filter, params, bound) in bounds {
-            if count_in(tx, filter, params, bound).await? >= bound {
-                return Ok(false);
-            }
-        }
-        // The deployment's bound is counted under no lock of its own, so
-        // concurrent subscriptions of different domains to different Spaces
-        // may pass it together: it is approximate where the others are
-        // exact.
-        let live = "WHERE subscribed_at_ms >= ?";
-        if count_in(
-            tx,
-            live,
-            db_params![lapsed_before],
-            MAX_REMOTE_SUBSCRIPTIONS,
-        )
-        .await?
-            >= MAX_REMOTE_SUBSCRIPTIONS
-        {
-            sweep_store(tx, lapsed_before, admitted, removed).await?;
-            if count_in(
-                tx,
-                live,
-                db_params![lapsed_before],
-                MAX_REMOTE_SUBSCRIPTIONS,
-            )
-            .await?
-                >= MAX_REMOTE_SUBSCRIPTIONS
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(recording)
     }
 
     /// Forget the subscription of `account` to `node` of `service`, under
@@ -923,35 +906,35 @@ impl SpaceSubscriptions {
         node: &str,
         account: &BareJid,
     ) -> Result<(), SpaceStoreError> {
-        let mut tx = self.db.begin_immediate().await.map_err(storage)?;
-        lock_space(&self.db, &mut tx, service, node).await?;
-        tx.execute(
-            "DELETE FROM s2s_space_subscriptions \
-             WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ? \
-             AND grant_lifecycle_id IS NULL",
-            db_params![service.as_str(), node, account.as_str()],
-        )
+        let (service, node, account) = (service.clone(), node.to_owned(), account.clone());
+        write_committed(&self.db, storage, move |tx| {
+            tx.execute(
+                "DELETE FROM s2s_space_subscriptions \
+                 WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ? \
+                 AND grant_lifecycle_id IS NULL",
+                db_params![service.as_str(), node, account.as_str()],
+            )
+            .map_err(storage)?;
+            Ok(())
+        })
         .await
-        .map_err(storage)?;
-        tx.commit().await.map_err(storage)?;
-        Ok(())
     }
 
     /// Forget every subscription remote accounts made to `node` at
-    /// `service`, under the Space's lock: the Space is being deleted, and a
-    /// subscription being recorded for it at the same time is either
-    /// forgotten here or refused for the node it re-reads.
+    /// `service`: the Space is being deleted, and a subscription being
+    /// recorded for it at the same time is either forgotten here or refused
+    /// for the node it re-reads.
     pub async fn remove_space(&self, service: &BareJid, node: &str) -> Result<(), SpaceStoreError> {
-        let mut tx = self.db.begin_immediate().await.map_err(storage)?;
-        lock_space(&self.db, &mut tx, service, node).await?;
-        tx.execute(
-            "DELETE FROM s2s_space_subscriptions WHERE service_jid = ? AND node_name = ?",
-            db_params![service.as_str(), node],
-        )
+        let (service, node) = (service.clone(), node.to_owned());
+        write_committed(&self.db, storage, move |tx| {
+            tx.execute(
+                "DELETE FROM s2s_space_subscriptions WHERE service_jid = ? AND node_name = ?",
+                db_params![service.as_str(), node],
+            )
+            .map_err(storage)?;
+            Ok(())
+        })
         .await
-        .map_err(storage)?;
-        tx.commit().await.map_err(storage)?;
-        Ok(())
     }
 
     /// Remove only the protected preference recorded under this grant.
@@ -962,28 +945,25 @@ impl SpaceSubscriptions {
         account: &BareJid,
         grant: SpaceSubscriptionGrant,
     ) -> Result<bool, SpaceStoreError> {
-        let Some(mut tx) = begin_for_subscription(
-            &self.db,
-            account.domain().as_str(),
-            service,
-            node,
-            Some(grant),
-        )
-        .await?
-        else {
-            return Ok(false);
-        };
-        let removed = tx.execute(
-            "DELETE FROM s2s_space_subscriptions \
-             WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ? \
-             AND grant_lifecycle_id = ? AND grant_authority_incarnation = ? AND grant_generation = ?",
-            db_params![
-                service.as_str(), node, account.as_str(), grant.lifecycle.to_storage(),
-                grant.incarnation.to_storage(), grant.generation.value()
-            ],
-        ).await.map_err(storage)?;
-        tx.commit().await.map_err(storage)?;
-        Ok(removed == 1)
+        let (service, node, account) = (service.clone(), node.to_owned(), account.clone());
+        write_settled(&self.db, storage, move |tx| {
+            if !admits_grant(Some(grant)) {
+                return Ok(Settle::Rollback(false));
+            }
+            let removed = tx
+                .execute(
+                    "DELETE FROM s2s_space_subscriptions \
+                     WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ? \
+                     AND grant_lifecycle_id = ? AND grant_authority_incarnation = ? AND grant_generation = ?",
+                    db_params![
+                        service.as_str(), node, account.as_str(), grant.lifecycle.to_storage(),
+                        grant.incarnation.to_storage(), grant.generation.value()
+                    ],
+                )
+                .map_err(storage)?;
+            Ok(Settle::Commit(removed == 1))
+        })
+        .await
     }
 
     /// The subscriptions remote accounts made to the node `node` of
