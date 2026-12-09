@@ -1,5 +1,5 @@
-//! The host-grant model (ADR-0020 D5): grant subjects, issuance policy and
-//! the actions each affiliation holds. These cases need no database.
+//! The host-grant model (ADR-0020 D5): issuance policy and which grants a
+//! principal's witness honours. These cases need no database.
 #![cfg(feature = "test-support")]
 
 // The shared host-grant fixtures serve several suites; this one uses a subset.
@@ -8,43 +8,13 @@
 mod host_grant_support;
 
 use host_grant_support::{bare, issuance_policy, served, OWNER};
-use jid::Jid;
 use waddle_server::permissions::host_grant::{
-    affiliation_allows, grant_allows, honoured_affiliation, GrantSubject, GrantSubjectError,
-    HostGrantAction, IssuancePolicy, IssuanceRefusal, PrincipalEvidence, PrincipalPolicy,
-    PrincipalWitness, RemoteRefusal, RoomAffiliation, ServedAccountDomains, SubjectHome,
+    IssuancePolicy, IssuanceRefusal, PrincipalEvidence, PrincipalPolicy, PrincipalWitness,
+    RemoteRefusal, RoomAffiliation, ServedAccountDomains, SubjectHome,
 };
 use waddle_xmpp::identity::CanonicalDomain;
 
 const CAROL: &str = "carol@example.com";
-
-#[test]
-fn a_grant_subject_is_a_canonical_bare_account_jid() {
-    let full: Jid = "carol@example.com/phone".parse().expect("full JID");
-    assert_eq!(
-        GrantSubject::from_jid(&full),
-        Err(GrantSubjectError::FullJid)
-    );
-    let service: Jid = "muc.example.com".parse().expect("service JID");
-    assert_eq!(
-        GrantSubject::from_jid(&service),
-        Err(GrantSubjectError::ServiceIdentity)
-    );
-    assert_eq!(
-        GrantSubject::new(bare("muc.example.com")),
-        Err(GrantSubjectError::ServiceIdentity)
-    );
-    // The parser keeps a trailing dot; the identity profile's canonical form
-    // has none, and the grant key is the canonical text.
-    assert_eq!(
-        GrantSubject::new(bare("carol@example.com.")),
-        Err(GrantSubjectError::NotCanonical)
-    );
-    let account: Jid = CAROL.parse().expect("account JID");
-    let accepted = GrantSubject::from_jid(&account).expect("canonical bare account JID");
-    assert_eq!(accepted.as_str(), CAROL);
-    assert_eq!(accepted.jid(), &bare(CAROL));
-}
 
 #[test]
 fn issuance_admits_privileged_standing_for_local_and_trusted_accounts_only() {
@@ -70,35 +40,6 @@ fn issuance_admits_privileged_standing_for_local_and_trusted_accounts_only() {
 }
 
 #[test]
-fn outcast_and_unaffiliated_subjects_hold_no_action_in_the_policy() {
-    use HostGrantAction::{
-        Delete, DeleteOwnMessage, EditOwnMessage, Manage, Moderate, Read, SendMessage, View,
-    };
-    for action in HostGrantAction::ALL {
-        assert!(!affiliation_allows(RoomAffiliation::Outcast, action));
-        assert!(!affiliation_allows(RoomAffiliation::None, action));
-        // No explicit affiliation deletes a channel.
-        assert_eq!(
-            affiliation_allows(RoomAffiliation::Owner, action),
-            action != Delete
-        );
-        assert_eq!(
-            affiliation_allows(RoomAffiliation::Admin, action),
-            action != Delete
-        );
-        assert_eq!(
-            affiliation_allows(RoomAffiliation::Member, action),
-            matches!(
-                action,
-                View | Read | SendMessage | EditOwnMessage | DeleteOwnMessage
-            )
-        );
-    }
-    assert!(!affiliation_allows(RoomAffiliation::Member, Moderate));
-    assert!(!affiliation_allows(RoomAffiliation::Member, Manage));
-}
-
-#[test]
 fn with_s2s_off_only_a_served_account_s_grants_are_honoured() {
     // A replica that runs no S2S snapshot admits no remote domain, so a
     // remote account's grant contributes nothing, member-level grants
@@ -108,7 +49,7 @@ fn with_s2s_off_only_a_served_account_s_grants_are_honoured() {
     let local = principals.witness(&bare(OWNER), &PrincipalEvidence::NoStream);
     assert_eq!(local, PrincipalWitness::Served);
     for affiliation in RoomAffiliation::ALL {
-        assert_eq!(honoured_affiliation(affiliation, &local), affiliation);
+        assert_eq!(local.honour(affiliation), affiliation);
         for remote in ["owner@sub.example.com", "owner@trusted.example"] {
             let witness = principals.witness(&bare(remote), &PrincipalEvidence::NoStream);
             assert_eq!(
@@ -121,27 +62,7 @@ fn with_s2s_off_only_a_served_account_s_grants_are_honoured() {
             } else {
                 RoomAffiliation::None
             };
-            assert_eq!(honoured_affiliation(affiliation, &witness), expected);
-            for action in HostGrantAction::ALL {
-                assert!(
-                    !grant_allows(affiliation, affiliation, &witness, action),
-                    "{remote} {affiliation:?} {action:?}"
-                );
-            }
-        }
-        // A recorded ban denies whatever the effective column says.
-        for action in HostGrantAction::ALL {
-            assert_eq!(
-                grant_allows(affiliation, affiliation, &local, action),
-                affiliation != RoomAffiliation::Outcast && affiliation_allows(affiliation, action),
-                "{affiliation:?} {action:?}"
-            );
-            assert!(!grant_allows(
-                RoomAffiliation::Outcast,
-                affiliation,
-                &local,
-                action
-            ));
+            assert_eq!(witness.honour(affiliation), expected);
         }
     }
     let served = ServedAccountDomains::new([

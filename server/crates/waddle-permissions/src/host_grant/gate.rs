@@ -17,7 +17,6 @@ use xmpp_parsers::iq::Iq;
 
 use super::attachment::HostGrantAttachmentGate;
 use super::enrolled::{EnrolledScopes, Enrollment};
-use super::model::ScopeKey;
 use super::principal::{named_evidence, NoSeats, PrincipalEvidence, SeatEvidence, StreamEvidence};
 
 /// The replica's enrolled set and the gate that holds the stream evidence of
@@ -221,14 +220,8 @@ impl HostGrantGate {
         guard.permits_reply(reply, requester).then_some(guard)
     }
 
-    /// Whether the Space `key` belongs to an enrolled scope. `Err` while
-    /// that cannot be told.
-    pub async fn space_enrolled(&self, key: &ScopeKey) -> Result<bool, HostGrantUnavailable> {
-        enrolled(self.enrolled.space(key))
-    }
-
-    /// Like [`Self::space_enrolled`] for a service address and node that have
-    /// not been validated as a [`ScopeKey`].
+    /// Whether the Space at `node` of `service` belongs to an enrolled scope.
+    /// `Err` while that cannot be told.
     pub async fn space_enrolled_at(
         &self,
         service: &BareJid,

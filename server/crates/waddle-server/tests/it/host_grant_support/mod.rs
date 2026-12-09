@@ -2,22 +2,14 @@
 //! the issuance policy of a fixture deployment.
 
 use jid::BareJid;
-use waddle_server::permissions::host_grant::{GrantSubject, IssuancePolicy, ServedAccountDomains};
+use waddle_server::permissions::host_grant::{IssuancePolicy, ServedAccountDomains};
 use waddle_xmpp::identity::CanonicalDomain;
 
 /// The account that owns every fixture room.
 pub const OWNER: &str = "owner@example.com";
-/// The ingress fixture's sender, a member of every fixture room.
-pub const SENDER: &str = "romeo@example.com";
-/// A member of every fixture room, seated as the sender's audience.
-pub const PEER: &str = "alice@example.com";
 
 pub fn bare(jid: &str) -> BareJid {
     jid.parse().expect("bare JID")
-}
-
-pub fn subject(jid: &str) -> GrantSubject {
-    GrantSubject::new(bare(jid)).expect("grant subject")
 }
 
 fn domain(name: &str) -> CanonicalDomain {

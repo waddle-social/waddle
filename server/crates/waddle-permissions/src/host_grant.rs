@@ -22,18 +22,14 @@
 
 mod attachment;
 mod enrolled;
-mod error;
 mod gate;
 mod issuance;
 mod marker;
 mod model;
-mod policy;
 mod principal;
 mod rate_limited;
-mod standing;
 
 pub use enrolled::{EnrolledScopes, Enrollment};
-pub use error::HostGrantError;
 pub use gate::UnmanagedSpaceReplyGuard;
 
 /// Authorization checked when a Space reply reaches the socket.
@@ -54,14 +50,11 @@ pub use gate::{HostGrantGate, HostGrantUnavailable, RoomGate};
 pub use issuance::{IssuancePolicy, IssuanceRefusal, ServedAccountDomains, SubjectHome};
 pub use marker::{HOST_GRANT_PROJECTION_DEFINITION, HOST_GRANT_PROJECTION_MARKER_RELATION};
 pub use model::{
-    AuthorityIncarnation, EnrolledObject, GrantGeneration, GrantOperationId, GrantSubject,
-    GrantSubjectError, RoomAffiliation, ScopeKey, ScopeLifecycleId, SpaceBookmarkVersion,
+    AuthorityIncarnation, GrantGeneration, RoomAffiliation, ScopeLifecycleId,
     SpaceSubscriptionGrant, HOST_GRANT_POLICY_VERSION,
 };
-pub use policy::{affiliation_allows, grant_allows, honoured_affiliation, HostGrantAction};
 pub use principal::{
     named_evidence, FederationSnapshot, NoSeats, PrincipalEvidence, PrincipalPolicy,
     PrincipalWitness, RemoteRefusal, RemoteWitness, SeatEvidence, StreamEvidence,
 };
 pub use rate_limited::RateLimitedWarning;
-pub use standing::RoomGrants;
