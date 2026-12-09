@@ -32,13 +32,15 @@ async fn queued_untagged_old_sid_after_takeover_preserves_unobserved_successor()
     let successor = occupant_generation();
     let publish = |generation, name: &str| {
         sfu.issue_join_token_with_session(
-            &call,
-            &identity,
+            &waddle_sfu::MintGrant::unchecked(&call, &identity),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new(name).expect("session"),
-            generation,
-            sfu.participant_registration_expectation(&call, &identity)
-                .expect("expectation"),
+            waddle_sfu::SessionPublication {
+                session: &SessionBinding::try_new(name).expect("session"),
+                occupant: generation,
+                expected: sfu
+                    .participant_registration_expectation(&call, &identity)
+                    .expect("expectation"),
+            },
         )
         .expect("mint")
         .expect("publish")

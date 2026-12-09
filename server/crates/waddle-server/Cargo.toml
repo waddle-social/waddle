@@ -130,6 +130,7 @@ mimalloc = { version = "0.1", default-features = false }
 waddle-db = { path = "../waddle-db", features = ["test-support"] }
 waddle-s2s = { path = "../waddle-s2s", features = ["test-fixtures"] }
 waddle-sm = { path = "../waddle-sm", features = ["test-support"] }
+waddle-sfu = { path = "../waddle-sfu", features = ["test-support"] }
 waddle-extensions = { path = "../waddle-extensions", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = "0.26"
@@ -160,7 +161,7 @@ waddle-xmpp = { path = "../waddle-xmpp", features = ["test-utils"] }
 waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
 
 [features]
-test-support = ["waddle-xmpp/test-utils", "waddle-s2s/test-support", "waddle-permissions/test-support"]
+test-support = ["waddle-xmpp/test-utils", "waddle-s2s/test-support", "waddle-permissions/test-support", "waddle-sfu/test-support"]
 # Selects mimalloc for examples/alloc_contention.rs (the server binary always uses it).
 bench-mimalloc = []
 

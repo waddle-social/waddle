@@ -155,8 +155,10 @@ fn a_dedicated_tenant_mints_with_its_own_key_and_url_and_others_use_the_shared_s
 
     let a = router
         .issue_join_token(
-            &call("room@muc.a.example"),
-            &identity("alice@a.example/web"),
+            &waddle_sfu::MintGrant::unchecked(
+                &call("room@muc.a.example"),
+                &identity("alice@a.example/web"),
+            ),
             caps,
         )
         .expect("tenant a token");
@@ -170,8 +172,10 @@ fn a_dedicated_tenant_mints_with_its_own_key_and_url_and_others_use_the_shared_s
 
     let b = router
         .issue_join_token(
-            &call("room@muc.b.example"),
-            &identity("bob@b.example/web"),
+            &waddle_sfu::MintGrant::unchecked(
+                &call("room@muc.b.example"),
+                &identity("bob@b.example/web"),
+            ),
             caps,
         )
         .expect("shared tenant token");
@@ -185,8 +189,10 @@ fn a_dedicated_tenant_mints_with_its_own_key_and_url_and_others_use_the_shared_s
     // A 1:1 call routes by its initiator's domain.
     let one_to_one = router
         .issue_join_token(
-            &call("alice@a.example::sid-1"),
-            &identity("alice@a.example/web"),
+            &waddle_sfu::MintGrant::unchecked(
+                &call("alice@a.example::sid-1"),
+                &identity("alice@a.example/web"),
+            ),
             caps,
         )
         .expect("1:1 token");
@@ -218,8 +224,12 @@ fn a_call_is_counted_registered_and_torn_down_on_the_sfu_it_was_minted_on() {
     let bob = identity("bob@b.example/web");
     let caps = MediaCapabilities::direct_call_peer();
 
-    router.issue_join_token(&a_call, &alice, caps).expect("a");
-    router.issue_join_token(&b_call, &bob, caps).expect("b");
+    router
+        .issue_join_token(&waddle_sfu::MintGrant::unchecked(&a_call, &alice), caps)
+        .expect("a");
+    router
+        .issue_join_token(&waddle_sfu::MintGrant::unchecked(&b_call, &bob), caps)
+        .expect("b");
     router.register_call_participant(&a_call, &alice);
     router.register_call_participant(&b_call, &bob);
 
@@ -430,8 +440,10 @@ fn an_invalid_sfu_block_disables_only_its_own_tenant() {
     let router = router(&shared_sfu(), &resolver);
     let token = router
         .issue_join_token(
-            &call("room@muc.a.example"),
-            &identity("alice@a.example/web"),
+            &waddle_sfu::MintGrant::unchecked(
+                &call("room@muc.a.example"),
+                &identity("alice@a.example/web"),
+            ),
             MediaCapabilities::direct_call_peer(),
         )
         .expect("tenant a");
@@ -526,7 +538,10 @@ fn an_unchanged_or_rotated_sfu_block_keeps_its_registry_until_endpoint_replaceme
     let a_call = call("room@muc.a.example");
     let alice = identity("alice@a.example/web");
     router
-        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&a_call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     router.register_call_participant(&a_call, &alice);
 
@@ -560,20 +575,29 @@ fn an_unchanged_or_rotated_sfu_block_keeps_its_registry_until_endpoint_replaceme
     let (_, rejected) = resolver.build_table_isolated(&[rejected_candidate]);
     assert!(!rejected.is_empty());
     let still_original = router
-        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&a_call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("rejected candidate must leave the running credentials untouched");
     assert!(claims(still_original.jwt.as_str(), A_SECRET).is_some());
     let candidate = [manifest("a.example", Some(rotated_block.clone()))];
     let (table, rejected) = resolver.build_table_isolated(&candidate);
     assert!(rejected.is_empty(), "{rejected:?}");
     let token = router
-        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&a_call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("original token before publish");
     assert!(claims(token.jwt.as_str(), A_SECRET).is_some());
     resolver.replace_table(table);
     assert!(router.has_call_participant(&a_call, &alice));
     let token = router
-        .issue_join_token(&a_call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&a_call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     assert_eq!(
         claims(token.jwt.as_str(), rotated).expect("rotated secret")["iss"],
@@ -668,14 +692,20 @@ async fn a_secret_only_rotation_keeps_other_tenants_serving_during_a_secret_outa
     ));
     assert!(router.has_call_participant(&room, &alice));
     let token = router
-        .issue_join_token(&room, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&room, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("rotated token");
     assert!(claims(token.jwt.as_str(), rotated).is_some());
     assert!(claims(token.jwt.as_str(), A_SECRET).is_none());
     assert!(resolver.tenant_for_account_domain("b.example").is_some());
     assert!(router.has_call_participant(&b_room, &bob));
     let token = router
-        .issue_join_token(&b_room, &bob, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&b_room, &bob),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("b still uses its accepted credentials");
     assert!(claims(token.jwt.as_str(), B_SECRET).is_some());
     let still_b = resolver
@@ -700,11 +730,17 @@ async fn a_secret_only_rotation_keeps_other_tenants_serving_during_a_secret_outa
         .expect("b recovered");
     assert!(Arc::ptr_eq(&b_provider, &recovered_b));
     let token = router
-        .issue_join_token(&b_room, &bob, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&b_room, &bob),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("b rotated token");
     assert!(claims(token.jwt.as_str(), B_ROTATED).is_some());
     let token = router
-        .issue_join_token(&room, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&room, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("a unchanged token");
     assert!(claims(token.jwt.as_str(), rotated).is_some());
     assert_eq!(

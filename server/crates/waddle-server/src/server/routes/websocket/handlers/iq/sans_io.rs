@@ -95,7 +95,7 @@ async fn publish_prepared_binding(
     iq: &xmpp_parsers::iq::Iq,
     mut ctx: ProtocolStanzaContext<'_>,
     registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
-    prepared: PreparedJingle,
+    mut prepared: PreparedJingle,
 ) -> Result<BoundPublication, Vec<String>> {
     let Some(manager) = state.deps.app_state.call_binding_manager() else {
         return Err(fail_prepared(
@@ -182,7 +182,7 @@ async fn publish_prepared_binding(
         calls: &owner_policy,
         ..ctx
     };
-    if let Some(denial) = prepared.policy_denial(&ctx, existing.is_some()) {
+    if let Err(denial) = prepared.admit(&ctx, existing.is_some()) {
         return Ok(BoundPublication {
             events: prepared.reject_policy(denial),
             registration: None,
@@ -350,7 +350,7 @@ async fn publish_prepared_binding(
             calls: &current_policy,
             ..ctx
         };
-        if let Some(denial) = prepared.policy_denial(&policy_ctx, true) {
+        if let Err(denial) = prepared.admit(&policy_ctx, true) {
             return Ok(BoundPublication {
                 events: prepared.reject_policy(denial),
                 registration: None,
@@ -433,7 +433,7 @@ async fn publish_prepared_binding(
         calls: &owner_policy,
         ..ctx
     };
-    if let Some(denial) = prepared.policy_denial(&ctx, true) {
+    if let Err(denial) = prepared.admit(&ctx, true) {
         return Ok(BoundPublication {
             events: prepared.reject_policy(denial),
             registration: None,
@@ -1749,8 +1749,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
     use waddle_sfu::{
-        ApiSecret, CallId, Identity, JoinToken, Jti, Jwt, MediaCapabilities, SfuError, SfuService,
-        TurnCredential, TurnHost, WebsocketUrl,
+        ApiSecret, CallId, Identity, JoinToken, Jti, Jwt, MediaCapabilities, MintGrant, SfuError,
+        SfuService, TurnCredential, TurnHost, WebsocketUrl,
     };
     use waddle_xmpp::muc::room_actor::UpsertMujiPresence;
     use waddle_xmpp::protocol::frame::{parse_frame, InboundFrame};
@@ -1781,10 +1781,11 @@ mod tests {
     impl SfuService for RecordingCallSfu {
         fn issue_join_token(
             &self,
-            call_id: &CallId,
-            identity: &Identity,
+            grant: &MintGrant,
             capabilities: MediaCapabilities,
         ) -> Result<JoinToken, SfuError> {
+            let call_id = grant.call_id();
+            let identity = grant.identity();
             self.issued.lock().expect("recording lock").push((
                 call_id.clone(),
                 identity.clone(),

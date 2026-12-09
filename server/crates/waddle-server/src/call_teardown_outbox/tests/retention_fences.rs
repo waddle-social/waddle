@@ -356,7 +356,10 @@ async fn later_local_token_mint_skips_an_older_queued_participant_eject() {
 
     tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
     let _token = sfu
-        .issue_join_token(&call_id, &identity, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&call_id, &identity),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("join token");
 
     let summary = drain_due(&state, 8).await.expect("drain");
@@ -659,8 +662,11 @@ async fn restored_participant_teardown_requires_matching_sid_and_no_later_mint()
             ),
         );
         let token = mint_token.then(|| {
-            sfu.issue_join_token(&call_id, &identity, MediaCapabilities::direct_call_peer())
-                .unwrap()
+            sfu.issue_join_token(
+                &waddle_sfu::MintGrant::unchecked(&call_id, &identity),
+                MediaCapabilities::direct_call_peer(),
+            )
+            .unwrap()
         });
         state
             .deps
@@ -791,8 +797,11 @@ async fn unconfirmed_departure_or_later_token_mint_keeps_restored_registration()
         let identity = Identity::from_jid("alice@example.test/device".parse().expect("jid"));
         sfu.register_call_participant_observed(&call_id, &identity, &ObservedCallSids::none());
         if mint_token {
-            sfu.issue_join_token(&call_id, &identity, MediaCapabilities::direct_call_peer())
-                .expect("later token");
+            sfu.issue_join_token(
+                &waddle_sfu::MintGrant::unchecked(&call_id, &identity),
+                MediaCapabilities::direct_call_peer(),
+            )
+            .expect("later token");
         }
         state
             .deps

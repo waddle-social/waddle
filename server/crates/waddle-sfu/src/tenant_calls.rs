@@ -50,7 +50,7 @@ impl TenantCallsPolicy {
         tenant_domain: &str,
         call_id: &CallId,
         identity: &Identity,
-    ) -> Result<(), CallsDenial> {
+    ) -> Result<MintGrant, CallsDenial> {
         if !self.enabled {
             return Err(CallsDenial::Disabled);
         }
@@ -75,7 +75,57 @@ impl TenantCallsPolicy {
                 return Err(CallsDenial::ParticipantLimit { limit });
             }
         }
-        Ok(())
+        Ok(MintGrant {
+            call_id: call_id.clone(),
+            identity: identity.clone(),
+            ttl_cap: self.token_ttl,
+        })
+    }
+}
+
+/// Proof that a tenant's calls policy admitted `identity` to `call_id`.
+///
+/// [`TenantCallsPolicy::authorize`] is the only way to make one outside
+/// tests, and [`SfuService`] mints a join token only for a grant: no token
+/// names a room the tenant check did not pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintGrant {
+    call_id: CallId,
+    identity: Identity,
+    ttl_cap: Option<Duration>,
+}
+
+impl MintGrant {
+    pub fn call_id(&self) -> &CallId {
+        &self.call_id
+    }
+
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    /// The tenant's join-token lifetime when the grant was made.
+    pub fn ttl_cap(&self) -> Option<Duration> {
+        self.ttl_cap
+    }
+
+    /// A grant no policy checked, for tests that exercise the SFU directly.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unchecked(call_id: &CallId, identity: &Identity) -> Self {
+        Self {
+            call_id: call_id.clone(),
+            identity: identity.clone(),
+            ttl_cap: None,
+        }
+    }
+
+    /// [`Self::unchecked`] with a join-token lifetime cap.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unchecked_with_ttl(call_id: &CallId, identity: &Identity, ttl_cap: Duration) -> Self {
+        Self {
+            ttl_cap: Some(ttl_cap),
+            ..Self::unchecked(call_id, identity)
+        }
     }
 }
 

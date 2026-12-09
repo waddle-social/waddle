@@ -43,7 +43,7 @@ use crate::call::{
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
 use crate::service::SessionPublication;
-use crate::tenant_calls::{CallRoomOwner, CallTenantScope};
+use crate::tenant_calls::{CallRoomOwner, CallTenantScope, MintGrant};
 use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
 use crate::turn::{mint_turn_credential, TurnCredential, TurnHost};
 use crate::SfuService;
@@ -2173,15 +2173,16 @@ impl LiveKitSfu {
         Ok(())
     }
 
+    /// The one place a participant token is signed: only for a call and
+    /// identity the tenant check granted.
     fn mint_participant_token(
         &self,
-        call_id: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         capabilities: MediaCapabilities,
-        ttl_cap: Option<ChronoDuration>,
         occupant_session: Option<OccupancySessionGeneration>,
         binding_id: Option<CallBindingId>,
     ) -> Result<JoinToken, SfuError> {
+        let (call_id, identity) = (grant.call_id(), grant.identity());
         self.validate_participant_token_owner(call_id, binding_id)?;
         let credentials = credential_snapshot(&self.credentials);
         let config = &credentials.config;
@@ -2192,7 +2193,7 @@ impl LiveKitSfu {
             call_id,
             identity,
             capabilities,
-            ttl: config.effective_token_ttl(ttl_cap),
+            ttl: config.effective_token_ttl(grant.ttl_cap()),
             occupant_session,
             binding_id,
         })
@@ -4061,15 +4062,6 @@ impl SfuService for LiveKitSfu {
         self.teardown_reporter.acknowledge_media_retirement(receipt);
     }
 
-    fn issue_join_token(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
-        capabilities: MediaCapabilities,
-    ) -> Result<JoinToken, SfuError> {
-        self.issue_join_token_with_ttl(call_id, identity, capabilities, None)
-    }
-
     fn active_calls(&self) -> Vec<CallId> {
         self.calls
             .iter()
@@ -4078,21 +4070,14 @@ impl SfuService for LiveKitSfu {
             .collect()
     }
 
-    fn issue_join_token_with_ttl(
+    fn issue_join_token(
         &self,
-        call_id: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         capabilities: MediaCapabilities,
-        ttl_cap: Option<ChronoDuration>,
     ) -> Result<JoinToken, SfuError> {
-        let token = self.mint_participant_token(
-            call_id,
-            identity,
-            capabilities,
-            ttl_cap,
-            None,
-            self.binding_id(call_id),
-        )?;
+        let (call_id, identity) = (grant.call_id(), grant.identity());
+        let token =
+            self.mint_participant_token(grant, capabilities, None, self.binding_id(call_id))?;
         // Track the (jti, exp) pair against `(call, identity)` so a
         // subsequent unregister revokes every JWT this participant
         // ever held for the call. Bound active history; revoke FIFO evictions
@@ -4157,34 +4142,11 @@ impl SfuService for LiveKitSfu {
 
     fn issue_join_token_with_session(
         &self,
-        call_id: &CallId,
-        identity: &Identity,
-        capabilities: MediaCapabilities,
-        session: &SessionBinding,
-        occupant: OccupancySessionGeneration,
-        expected: ParticipantRegistrationExpectation,
-    ) -> Result<Option<JoinToken>, SfuError> {
-        self.issue_join_token_with_session_ttl(
-            call_id,
-            identity,
-            capabilities,
-            SessionPublication {
-                session,
-                occupant,
-                expected,
-            },
-            None,
-        )
-    }
-
-    fn issue_join_token_with_session_ttl(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         capabilities: MediaCapabilities,
         publication: SessionPublication<'_>,
-        ttl_cap: Option<ChronoDuration>,
     ) -> Result<Option<JoinToken>, SfuError> {
+        let (call_id, identity) = (grant.call_id(), grant.identity());
         let SessionPublication {
             session,
             occupant,
@@ -4192,10 +4154,8 @@ impl SfuService for LiveKitSfu {
         } = publication;
         // JWT construction is side-effect free; publish it only after CAS.
         let token = self.mint_participant_token(
-            call_id,
-            identity,
+            grant,
             capabilities,
-            ttl_cap,
             Some(occupant),
             expected.call_binding_id,
         )?;

@@ -3389,13 +3389,15 @@ mod tests {
         let sfu = state.deps.protocol.sfu.as_ref().expect("real SFU");
         let publish = |generation, name: &str| {
             sfu.issue_join_token_with_session(
-                &call,
-                &identity,
+                &waddle_sfu::MintGrant::unchecked(&call, &identity),
                 MediaCapabilities::direct_call_peer(),
-                &waddle_sfu::SessionBinding::try_new(name).expect("session"),
-                generation,
-                sfu.participant_registration_expectation(&call, &identity)
-                    .expect("publication expectation"),
+                waddle_sfu::SessionPublication {
+                    session: &waddle_sfu::SessionBinding::try_new(name).expect("session"),
+                    occupant: generation,
+                    expected: sfu
+                        .participant_registration_expectation(&call, &identity)
+                        .expect("publication expectation"),
+                },
             )
             .expect("mint")
             .expect("publish")
@@ -3548,13 +3550,15 @@ mod tests {
         let sfu = state.deps.protocol.sfu.as_ref().expect("real SFU");
         let publish = |generation, name: &str| {
             sfu.issue_join_token_with_session(
-                &call,
-                &identity,
+                &waddle_sfu::MintGrant::unchecked(&call, &identity),
                 MediaCapabilities::direct_call_peer(),
-                &waddle_sfu::SessionBinding::try_new(name).expect("session"),
-                generation,
-                sfu.participant_registration_expectation(&call, &identity)
-                    .expect("publication expectation"),
+                waddle_sfu::SessionPublication {
+                    session: &waddle_sfu::SessionBinding::try_new(name).expect("session"),
+                    occupant: generation,
+                    expected: sfu
+                        .participant_registration_expectation(&call, &identity)
+                        .expect("publication expectation"),
+                },
             )
             .expect("mint")
             .expect("publish")
@@ -3883,8 +3887,7 @@ mod tests {
         let bob_identity = Identity::from_jid(bob.clone());
         let bob_token = sfu
             .issue_join_token(
-                &call_id,
-                &bob_identity,
+                &waddle_sfu::MintGrant::unchecked(&call_id, &bob_identity),
                 MediaCapabilities::direct_call_peer(),
             )
             .expect("bob token");
