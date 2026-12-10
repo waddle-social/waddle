@@ -114,21 +114,31 @@ impl PubSubStorage for DatabasePubSubStorage {
         item_id: &str,
         publisher: &BareJid,
     ) -> Result<bool, XmppError> {
-        // Other node types maintain derived projections during retraction.
-        // Decline them until their conditional deletion has the same atomic
-        // projection contract. Event planning and the community feed and
-        // calendar nodes have no secondary projection.
-        let event_planning = node_name
-            .strip_prefix(waddle_xmpp_core::event_planning::NODE_EVENT_PLANNING)
-            .is_some_and(|suffix| suffix.starts_with(':'));
-        let community = node_name == waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED
-            || node_name == waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS;
-        if !event_planning && !community {
-            return Err(XmppError::feature_not_implemented(None));
-        }
+        conditional_retract_supported(node_name)?;
         self.execute(
                 "DELETE FROM pubsub_items WHERE owner_jid = ? AND node_name = ? AND item_id = ? AND publisher_jid = ?",
                 crate::db_params![owner.to_string(), node_name, item_id, publisher.to_string()],
+            )
+            .await
+            .map(|affected| affected > 0)
+    }
+
+    async fn retract_item_if_unchanged(
+        &self,
+        owner: &BareJid,
+        node_name: &str,
+        read: &waddle_xmpp::pubsub::StoredItem,
+    ) -> Result<bool, XmppError> {
+        conditional_retract_supported(node_name)?;
+        self.execute(
+                "DELETE FROM pubsub_items WHERE owner_jid = ? AND node_name = ? AND item_id = ? AND publisher_jid IS ? AND payload_xml IS ?",
+                crate::db_params![
+                    owner.to_string(),
+                    node_name,
+                    read.id.as_str(),
+                    read.publisher.as_ref().map(BareJid::to_string),
+                    read.payload_xml.clone(),
+                ],
             )
             .await
             .map(|affected| affected > 0)
@@ -625,4 +635,22 @@ pub(in crate::pubsub) fn decode_subscription_offset(
         state: state_raw.parse().unwrap_or(SubscriptionState::Subscribed),
         created_at_ms,
     })
+}
+
+/// Conditional retraction is offered only on nodes without derived
+/// projections: other node types maintain projections during retraction,
+/// and are declined until their conditional deletion has the same atomic
+/// projection contract. Event planning and the community feed and calendar
+/// nodes have none.
+fn conditional_retract_supported(node_name: &str) -> Result<(), XmppError> {
+    let event_planning = node_name
+        .strip_prefix(waddle_xmpp_core::event_planning::NODE_EVENT_PLANNING)
+        .is_some_and(|suffix| suffix.starts_with(':'));
+    let community = node_name == waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED
+        || node_name == waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS;
+    if event_planning || community {
+        Ok(())
+    } else {
+        Err(XmppError::feature_not_implemented(None))
+    }
 }

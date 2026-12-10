@@ -524,8 +524,13 @@ async fn the_organiser_and_an_owner_change_one_date_of_a_series() {
 
 /// Publishes an event at `item_id` whose room is `room`.
 async fn publish_in_room(client: &mut WsXmppClient, item_id: &str, room: &str) -> Iq {
-    let vevent = Element::builder("vevent", NS_XCAL)
-        .append(property("uid", item_id))
+    publish_vevents(client, item_id, [event_in_room(item_id, room)]).await
+}
+
+/// An event `uid` whose room is `room`.
+fn event_in_room(uid: &str, room: &str) -> Element {
+    Element::builder("vevent", NS_XCAL)
+        .append(property("uid", uid))
         .append(property("dtstamp", "2026-06-01T12:00:00Z"))
         .append(date_time("dtstart", "2026-06-05T19:00:00Z"))
         .append(property("summary", "Book club"))
@@ -534,8 +539,7 @@ async fn publish_in_room(client: &mut WsXmppClient, item_id: &str, room: &str) -
                 .attr(attribute("room"), room)
                 .build(),
         )
-        .build();
-    publish_vevents(client, item_id, [vevent]).await
+        .build()
 }
 
 /// A room the server admin creates and unlocks, with `owner` as an owner.
@@ -707,6 +711,70 @@ async fn a_channel_admin_cancels_after_a_restart_before_the_room_reopens() {
     let cancel = retract(&mut people.dave, &id).await;
     assert!(accepted(&cancel), "the channel's admin cancels: {cancel:?}");
     assert!(stored(&mut people.bob, &id).await.is_none());
+}
+
+/// A room admin's cancel is decided on the event as read: its room. The
+/// delete must itself check the event is unchanged, or an organiser's move
+/// of the event to another room in between would still be cancelled by the
+/// old room's admin. The store is the one a deployment runs.
+#[tokio::test]
+async fn a_room_admins_cancel_deletes_only_the_event_it_read() {
+    let storage = DatabasePubSubStorage::open(Some("sqlite::memory:"))
+        .await
+        .expect("PubSub store");
+    let community: BareJid = COMMUNITY_JID.parse().expect("community");
+    let bob: BareJid = "bob@localhost".parse().expect("bob");
+    let id = event_id();
+    let publish = |room: &str| PubSubItem {
+        id: Some(id.clone()),
+        publisher: Some(bob.clone()),
+        payload: Some(vcalendar([event_in_room(&id, room)])),
+    };
+    let read_item = || async {
+        storage
+            .get_items(&community, EVENTS_NODE, None, std::slice::from_ref(&id))
+            .await
+            .expect("items")
+            .into_iter()
+            .next()
+            .expect("the event")
+    };
+    storage
+        .publish_item(
+            &community,
+            EVENTS_NODE,
+            &publish("old@muc.localhost"),
+            Some(&bob),
+            true,
+        )
+        .await
+        .expect("publish");
+    let read = read_item().await;
+    // Bob moves his event to another room before the cancel lands.
+    storage
+        .publish_item(
+            &community,
+            EVENTS_NODE,
+            &publish("new@muc.localhost"),
+            Some(&bob),
+            true,
+        )
+        .await
+        .expect("move");
+
+    assert!(!storage
+        .retract_item_if_unchanged(&community, EVENTS_NODE, &read)
+        .await
+        .expect("a cancel of the event as it was"));
+    assert!(storage
+        .retract_item_if_unchanged(&community, EVENTS_NODE, &read_item().await)
+        .await
+        .expect("a cancel of the event as it is"));
+    assert!(storage
+        .get_items(&community, EVENTS_NODE, None, std::slice::from_ref(&id))
+        .await
+        .expect("items")
+        .is_empty());
 }
 
 #[tokio::test]

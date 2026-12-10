@@ -4,9 +4,10 @@ use super::community_rsvp::is_rsvp_item_id;
 use super::session_jid::session_bare_jid;
 use super::{
     build_pubsub_error, build_pubsub_success, iq_to_xml, spaces_node_mutation_allowed, warn,
-    BareJid, PubSubError, PubSubItem, Session, WebSocketState,
+    BareJid, PubSubError, Session, WebSocketState,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_xmpp::pubsub::StoredItem;
 
 pub(super) async fn handle_community_retract(
     iq: &xmpp_parsers::iq::Iq,
@@ -43,6 +44,11 @@ pub(super) async fn handle_community_retract(
                 .retract_item_if_publisher(&community_jid, node, item_id, publisher)
                 .await
         }
+        RetractGrant::IfUnchanged(read) => {
+            store
+                .retract_item_if_unchanged(&community_jid, node, read)
+                .await
+        }
     };
     match deleted {
         Ok(true) => vec![iq_to_xml(build_pubsub_success(iq))],
@@ -51,7 +57,7 @@ pub(super) async fn handle_community_retract(
             // or now belongs to someone else: say which.
             let error = match grant {
                 RetractGrant::Any => PubSubError::ItemNotFound,
-                RetractGrant::IfPublisher(_) => {
+                RetractGrant::IfPublisher(_) | RetractGrant::IfUnchanged(_) => {
                     match stored_item(state, &community_jid, node, item_id).await {
                         Ok(Some(_)) => PubSubError::Forbidden,
                         Ok(None) => PubSubError::ItemNotFound,
@@ -81,6 +87,11 @@ enum RetractGrant {
     /// the authorization may be cancelled and created again by someone else
     /// before the delete.
     IfPublisher(BareJid),
+    /// Delete only while the item is still exactly as read, checked in the
+    /// same statement as the delete: a grant decided on the event's content
+    /// (its room, #3612). The organiser's move of the event to another room,
+    /// or a new event under the same id, is not deleted.
+    IfUnchanged(StoredItem),
 }
 
 /// Whether the sender may retract the feed item `item_id`: a community owner
@@ -158,11 +169,13 @@ async fn authorize_event_retract(
     }
     // An event stored before organisers were recorded has no publisher, so
     // anyone may have set its room: only a community owner cancels it.
-    let Some(organiser) = stored.publisher.clone() else {
+    if stored.publisher.is_none() {
         return Err(PubSubError::Forbidden);
-    };
-    if !is_rsvp_item_id(item_id) && administers_event_room(state, &stored, &sender).await? {
-        return Ok(RetractGrant::IfPublisher(organiser));
+    }
+    if !is_rsvp_item_id(item_id)
+        && administers_event_room(state, &stored.to_pubsub_item(), &sender).await?
+    {
+        return Ok(RetractGrant::IfUnchanged(stored));
     }
     Err(PubSubError::Forbidden)
 }
@@ -173,15 +186,11 @@ async fn stored_item(
     community_jid: &BareJid,
     node: &str,
     item_id: &str,
-) -> Result<Option<PubSubItem>, PubSubError> {
+) -> Result<Option<StoredItem>, PubSubError> {
     crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid)
         .get_items(community_jid, node, None, &[item_id.to_owned()])
         .await
-        .map(|items| {
-            items
-                .first()
-                .map(waddle_xmpp::pubsub::StoredItem::to_pubsub_item)
-        })
+        .map(|items| items.into_iter().next())
         .map_err(|error| {
             warn!(node, item_id, error = %error, "Failed to read the community item to retract");
             PubSubError::InternalServerError
