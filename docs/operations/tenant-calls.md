@@ -165,8 +165,10 @@ no effect.
 Set them in the server's environment (in the Helm chart, under
 `config.extraEnv`). When the operator runs the server, set the three bounds in
 `WaddleServer.spec.calls`: `maxRecordingRetentionDays`, `minAuditRetentionDays`
-and `maxGuestInvitationLifetimeSeconds`. Do not set their variables in
-`spec.extraEnv`. An unset variable keeps the built-in value.
+and `maxGuestInvitationLifetimeSeconds`. The operator sets their variables
+on the container itself, where no `spec.extraEnv` entry or Secret in
+`extraSecretRefs` can change them; it refuses them in `spec.extraEnv`. An
+unset variable keeps the built-in value.
 
 | Variable | Built-in | Meaning |
 | --- | --- | --- |
