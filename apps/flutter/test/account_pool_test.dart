@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:waddle_flutter/bridge.dart';
+import 'package:waddle_flutter/features/login.dart';
+import 'package:waddle_flutter/main.dart';
 import 'package:waddle_flutter/runtime/account_pool.dart';
 import 'package:waddle_flutter/runtime/conversation_runtime.dart';
 import 'package:waddle_flutter/runtime/name_cache.dart';
@@ -620,4 +622,162 @@ void main() {
       expect(const SizedBox.shrink(), isA<Widget>());
     },
   );
+
+  test(
+    'AccountPool ready command starts pool on fresh launch and recovers from registry read error',
+    () async {
+      AccountPool makePool(RuntimeStorage storage) => AccountPool(
+        rootStorage: storage,
+        createSlot:
+            ({
+              required storage,
+              required initiallyVisible,
+              initialServer,
+              onRawEvent,
+            }) async {
+              final origin =
+                  (initialServer ?? HttpAuthGateway.defaultBaseUri).origin;
+              return AccountPoolSlot(
+                runtime: SessionRuntime(
+                  storage: storage,
+                  auth: _FakeAuth(origin, sessionsById: const {}),
+                  transportFactory: () async => _FakeTransport(),
+                  platformInvoker: (_, _) async => null,
+                ),
+              );
+            },
+      );
+
+      final freshPool = makePool(_MemStorage());
+      final freshBridge = WaddleBridge(
+        commandInvoker: freshPool.invoke,
+        events: freshPool.events,
+      );
+      addTearDown(freshBridge.dispose);
+      addTearDown(freshPool.dispose);
+
+      await freshBridge.invoke('ready');
+      await _pumpMicrotasks();
+      expect(freshBridge.session['state'], 'signedOut');
+      await freshBridge.invoke('login.providers');
+      await _pumpMicrotasks();
+      expect(freshBridge.login['state'], 'providers');
+
+      final flakyPool = makePool(_ThrowOncePoolStorage());
+      final flakyBridge = WaddleBridge(
+        commandInvoker: flakyPool.invoke,
+        events: flakyPool.events,
+      );
+      addTearDown(flakyBridge.dispose);
+      addTearDown(flakyPool.dispose);
+
+      await flakyBridge.invoke('ready');
+      await _pumpMicrotasks();
+      expect(flakyBridge.session['state'], 'error');
+
+      await flakyBridge.invoke('session.retry');
+      await _pumpMicrotasks();
+      expect(flakyBridge.session['state'], 'signedOut');
+
+      final logoutPool = makePool(_ThrowOncePoolStorage());
+      final logoutBridge = WaddleBridge(
+        commandInvoker: logoutPool.invoke,
+        events: logoutPool.events,
+      );
+      addTearDown(logoutBridge.dispose);
+      addTearDown(logoutPool.dispose);
+
+      await logoutBridge.invoke('ready');
+      await _pumpMicrotasks();
+      expect(logoutBridge.session['state'], 'error');
+
+      await logoutBridge.invoke('session.logout');
+      await _pumpMicrotasks();
+      expect(logoutBridge.session['state'], 'signedOut');
+
+      final corruptRoot = _MemStorage()..values['pool:accounts'] = '{not-json';
+      final corruptPool = makePool(corruptRoot);
+      final corruptBridge = WaddleBridge(
+        commandInvoker: corruptPool.invoke,
+        events: corruptPool.events,
+      );
+      addTearDown(corruptBridge.dispose);
+      addTearDown(corruptPool.dispose);
+
+      await corruptBridge.invoke('ready');
+      await _pumpMicrotasks();
+      expect(corruptBridge.session['state'], 'signedOut');
+    },
+  );
+
+  testWidgets(
+    'WaddleApp invokes ready, exits Checking session., recovers from error, and renders LoginScreen',
+    (tester) async {
+      final events = StreamController<Map<String, dynamic>>.broadcast();
+      addTearDown(events.close);
+      final invoked = <String>[];
+      final bridge = WaddleBridge(
+        events: events.stream,
+        commandInvoker: (method, args) async {
+          invoked.add(method);
+          if (method == 'ready') {
+            events.add({
+              'topic': 'session',
+              'data': {
+                'state': 'error',
+                'message': 'Could not read the saved account.',
+              },
+            });
+          } else if (method == 'session.retry') {
+            events.add({
+              'topic': 'session',
+              'data': {'state': 'signedOut'},
+            });
+          } else if (method == 'login.providers') {
+            events.add({
+              'topic': 'login',
+              'data': {
+                'state': 'providers',
+                'providers': [
+                  {'id': 'idp', 'name': 'Example ID'},
+                ],
+              },
+            });
+          }
+          return null;
+        },
+      );
+
+      await tester.pumpWidget(WaddleApp(bridge: bridge));
+      await tester.pumpAndSettle();
+
+      expect(invoked, contains('ready'));
+      expect(find.text('Checking session.'), findsNothing);
+      expect(find.text('Couldn’t restore your session'), findsOneWidget);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+
+      expect(
+        invoked,
+        containsAll(['ready', 'session.retry', 'login.providers']),
+      );
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.text('Sign in with Example ID'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}
+
+class _ThrowOncePoolStorage extends _MemStorage {
+  bool _threw = false;
+
+  @override
+  Future<String?> read(String key) async {
+    if (!_threw && key == 'pool:accounts') {
+      _threw = true;
+      throw StateError('storage unavailable');
+    }
+    return super.read(key);
+  }
 }

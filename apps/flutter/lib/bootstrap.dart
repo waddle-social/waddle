@@ -405,6 +405,8 @@ Future<void> bootWaddle({
       if (initialEvent != null) {
         await notifications.handleOwnerEvent(initialEvent);
       }
+    } else {
+      unawaited(pool.start());
     }
   } catch (_) {
     bridge?.dispose();

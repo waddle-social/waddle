@@ -133,6 +133,7 @@ class AccountPool {
   bool _visible;
   bool _adding = false;
   bool _started = false;
+  Future<void>? _startFuture;
   bool _disposed = false;
   int _generation = 1;
   Future<void> _serial = Future<void>.value();
@@ -174,18 +175,46 @@ class AccountPool {
   }
 
   Future<void> start() {
-    if (_started) return Future<void>.value();
+    if (_disposed) return Future<void>.value();
     _started = true;
-    return _serialized(_startNow);
+    return _startFuture ??= _serialized(_startNow);
   }
 
   Future<void> _startNow() async {
     if (_disposed) return;
-    final raw = await rootStorage.read(_poolRegistryKey);
+    String? raw;
+    try {
+      raw = await rootStorage.read(_poolRegistryKey);
+    } catch (_) {
+      _started = false;
+      _startFuture = null;
+      if (!_disposed) {
+        _events.add({
+          'topic': 'session',
+          'data': {
+            'state': 'error',
+            'message': 'Could not read the saved account. Please try again.',
+          },
+          'generation': _generation,
+        });
+      }
+      return;
+    }
     if (_disposed) return;
 
+    Map<String, dynamic>? data;
     if (raw != null && raw.trim().isNotEmpty) {
-      final data = runtimeMap(jsonDecode(raw));
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          data = runtimeMap(decoded);
+        }
+      } on FormatException {
+        raw = null;
+      }
+    }
+
+    if (data != null) {
       final savedActive = data['activeId'] as String?;
       for (final row in runtimeRows(data['accounts'])) {
         final id = row['id'];
@@ -716,11 +745,32 @@ class AccountPool {
         if (target == null || !_slots.containsKey(target)) return null;
         return _removeSlot(target);
       case 'session.logout':
+        if (activeRuntime == null) {
+          return _serialized(() async {
+            _started = true;
+            try {
+              await rootStorage.write(_poolRegistryKey, null);
+            } catch (_) {}
+            _adding = false;
+            await _openStagingLogin(storageOverride: rootStorage);
+          });
+        }
         if (_adding || _activeId == null) {
           return _staging?.runtime.invoke(method, args);
         }
         return _removeSlot(_activeId!);
+      case 'session.retry':
+        if (activeRuntime == null) {
+          await start();
+          return null;
+        }
+        return _forwardInvoke(method, args);
       case 'ready':
+        if (!_started) {
+          await start();
+        } else if (_startFuture != null) {
+          await _startFuture;
+        }
         _emitAccounts();
         _replayActiveSnapshots();
         final rt = activeRuntime;
