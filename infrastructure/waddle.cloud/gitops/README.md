@@ -87,7 +87,7 @@ path-scoped roles.
 | `waddle-ci` | `github-actions` (OIDC Auth, Viewer) | cuenv in GitHub Actions |
 
 `waddle.cloud` bootstrap copies `INFISICAL_ESO_CLIENT_ID` and
-`INFISICAL_ESO_CLIENT_SECRET` from the bootstrap store into
+`INFISICAL_ESO_CLIENT_SECRET` from `waddle-bootstrap` into
 `external-secrets/infisical-universal-auth`.
 
 `waddle-cloud` layout, environment `prod`. Folders are per upstream provider,
@@ -103,6 +103,16 @@ so a shared value is rotated in one place:
 ├── scaleway/        KMS_AUTH_TOKEN
 ├── openfga/         PRESHARED_KEY
 └── waddle-server/   SESSION_KEY, OCCUPANT_ID_SECRET
+```
+
+`waddle-bootstrap` layout, environment `prod` (`secrets.secretPath: /`;
+cluster-scoped values sit under `/<environment>`):
+
+```
+/                SCW_ACCESS_KEY, SCW_SECRET_KEY, INFISICAL_ESO_CLIENT_ID/SECRET,
+│                TELEPORT_GITHUB_CLIENT_ID/SECRET, NETBIRD_SETUP_KEY
+└── production/  TALOS_SECRETS_YAML, TALOS_CONTROL_PLANE_CONFIG_YAML,
+                 TALOS_WORKER_CONFIG_YAML, TALOSCONFIG_YAML
 ```
 
 Set multi-line values (for example `APNS_KEY_P8`) from a file with the
