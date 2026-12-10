@@ -730,6 +730,7 @@ public final class SessionCoordinator {
     private func sessionReady() async {
         // Every bind needs a fresh fetch to receive subsequent pushes.
         async let blockListBootstrap: Void = loadBlockList()
+        async let ownNameBootstrap: Void = learnOwnName()
         await refreshOwnPresence()
         guard !Task.isCancelled else { return }
         // Start loading the roster in parallel with topology discovery, room
@@ -772,6 +773,7 @@ public final class SessionCoordinator {
         await contactsBootstrap
         await followedBootstrap
         await blockListBootstrap
+        await ownNameBootstrap
         guard !Task.isCancelled else { return }
         // Only a session that got all the way through resets the backoff,
         // so a stream that drops right after binding keeps backing off.
