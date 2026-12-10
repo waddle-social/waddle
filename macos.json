@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29947556,
+    "build": 29948537,
     "version": "0.1.0",
-    "length": 56780792,
-    "edSignature": "hUq3kKg7UuD2aQmje8Cb4W6Wkj6S1nfrUwZyLR+wYPgGgzmJBnFSoBWl5VUlAlkEq6vQjkJbowkXJLzZTdanBg==",
+    "length": 56780978,
+    "edSignature": "R8lI05ZV7gZhIKL1qSnHTC5cuo/0U8pN6BUJJQIpeJnOtu4BPhxZcMI26RQqP/FJKfjgiMmZtvvcsA291qcEBw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29947556-56e4b22/waddle-macos.dmg",
-    "notes": "fix(server): encode calendar attendee and organizer xmpp: uris like mentions (#3610)",
-    "publishedAt": "2026-12-09T22:06:25.225Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29948537-59cfcc1/waddle-macos.dmg",
+    "notes": "feat(server): members create events; the organiser or a community owner edits or cancels (#3607)",
+    "publishedAt": "2026-12-10T14:28:06.856Z"
   }
 }
