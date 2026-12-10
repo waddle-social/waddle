@@ -255,6 +255,48 @@ fn chat_state_only_is_not_stored_or_queued() {
     assert_eq!(routing.inbox, InboxDecision::None);
 }
 
+#[test]
+fn bodyless_file_share_with_chat_state_is_stored_and_queued() {
+    // XEP-0085 §5.1: `<active/>` rides on content messages. A body-less
+    // XEP-0447 share is content and must reach MAM and offline delivery.
+    let mut msg = dm(
+        "bob@elsewhere/x",
+        "alice@example.com",
+        MessageType::Chat,
+        None,
+    );
+    crate::xep::xep0447::set_file_sharing(
+        &mut msg,
+        &crate::xep::xep0447::FileSharing::new(crate::xep::xep0446::FileMetadata::new())
+            .with_url("https://upload.example.com/photo.png"),
+    );
+    msg.payloads
+        .push(build_chat_state_element(ChatState::Active));
+    let routing = classify_dm_intake(&msg, &OnlineResources::empty(), &Blocklist::empty());
+    assert_eq!(routing.archive, ArchiveDecision::Mam);
+    assert_eq!(routing.pending, PendingDecision::Archived);
+}
+
+#[test]
+fn reaction_with_chat_state_is_stored_and_queued() {
+    let mut msg = dm(
+        "bob@elsewhere/x",
+        "alice@example.com",
+        MessageType::Chat,
+        None,
+    );
+    msg.payloads
+        .push(crate::xep::xep0444::build_reactions_element(
+            "stanza-X",
+            &["👍"],
+        ));
+    msg.payloads
+        .push(build_chat_state_element(ChatState::Active));
+    let routing = classify_dm_intake(&msg, &OnlineResources::empty(), &Blocklist::empty());
+    assert_eq!(routing.archive, ArchiveDecision::Mam);
+    assert_eq!(routing.pending, PendingDecision::Archived);
+}
+
 // ── XEP-0334 hint matrix ────────────────────────────────────────
 
 #[test]
