@@ -449,6 +449,24 @@ impl WaddleClient {
         &self.display_names
     }
 
+    /// Rust-only accessor for the live XMPP client handle (not UniFFI-exported).
+    #[doc(hidden)]
+    pub async fn rust_client_handle(&self) -> Option<ClientHandle> {
+        self.clone_handle().await
+    }
+
+    /// Rust-only accessor for the session's learned display-name directory (not UniFFI-exported).
+    #[doc(hidden)]
+    pub fn rust_display_names(&self) -> DisplayNameDirectory {
+        self.display_names.clone()
+    }
+
+    /// Rust-only accessor for the account's bare JID (not UniFFI-exported).
+    #[doc(hidden)]
+    pub fn rust_account_bare_jid(&self) -> Result<BareJid, WaddleError> {
+        self.account_bare_jid()
+    }
+
     /// The account's bare JID, the item id and author this account
     /// publishes under.
     pub(crate) fn account_bare_jid(&self) -> Result<BareJid, WaddleError> {
