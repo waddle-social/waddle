@@ -46,6 +46,7 @@ function makeHarness() {
     if (row) inboxState.value = applyEntry(inboxState.value, { ...row, unread: 0 });
   });
   const selectChannel = mock(async () => {});
+  const selectGroupDm = mock(async (_roomJid: string) => true);
   const openDm = mock(async () => {});
   const exitReactionMode = mock(() => {});
   const updateUrl = mock(() => {});
@@ -88,6 +89,7 @@ function makeHarness() {
       activeRightPanel,
       activeExtensionRouteKey,
       selectChannel,
+      selectGroupDm,
       openDm,
       exitReactionMode,
       updateUrl,
@@ -110,7 +112,9 @@ function makeHarness() {
     dmBackfill,
     markThreadRead,
     inboxState,
+    waddles,
     selectChannel,
+    selectGroupDm,
     openDm,
     exitReactionMode,
     updateUrl,
@@ -259,12 +263,16 @@ describe("useThreadPanels thread read state", () => {
 });
 
 describe("useThreadPanels thread selection", () => {
-  test("onSelectThread reuses the active channel and marks the thread read", async () => {
+  test("onSelectThread brings the active channel back from behind the Inbox and marks the thread read", async () => {
     const h = makeHarness();
     h.inboxState.value = applyEntry(h.inboxState.value, threadRow("t1", 2));
+    h.ui.activePage.value = "unread";
+    // The real selectChannel shows an active room behind a view again.
+    h.selectChannel.mockImplementation(async () => { h.ui.activePage.value = "chat"; });
     await h.panels.onSelectThread("general", "t1");
+    await nextTick();
 
-    expect(h.selectChannel).not.toHaveBeenCalled();
+    expect(h.selectChannel).toHaveBeenCalledWith("general");
     expect(h.markThreadRead).toHaveBeenCalledWith("general@muc.example.com", "t1");
     expect(h.activeThreadStack.value).toEqual(["t1"]);
     h.scope.stop();
@@ -276,6 +284,19 @@ describe("useThreadPanels thread selection", () => {
 
     expect(h.selectChannel).toHaveBeenCalledWith("other");
     expect(h.activeThreadStack.value).toEqual(["t2"]);
+    h.scope.stop();
+  });
+
+  test("onSelectThread opens a group DM thread on the group DM surface", async () => {
+    const h = makeHarness();
+    h.waddles.channels.value = [
+      { id: "gdm1", name: "Group", jid: "gdm1@muc.example.com", isGroupDm: true } as ChannelSummary,
+    ];
+    await h.panels.onSelectThread("gdm1", "t3");
+
+    expect(h.selectGroupDm).toHaveBeenCalledWith("gdm1@muc.example.com");
+    expect(h.selectChannel).not.toHaveBeenCalled();
+    expect(h.activeThreadStack.value).toEqual(["t3"]);
     h.scope.stop();
   });
 

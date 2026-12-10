@@ -261,6 +261,13 @@ export function useRouteSync(deps: RouteSyncDeps) {
     });
   }
 
+  /** An in-app link: push its URL and apply it the way Back/Forward does.
+   * `navigate()` alone only changes the URL. */
+  function openRoute(match: RouteMatch) {
+    navigate(match);
+    onPopState();
+  }
+
   async function applyRouteTarget(
     match: RouteMatch,
     requestId: number,
@@ -473,6 +480,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
     isCurrentRouteRequest,
     cancelPendingRoute,
     updateUrl,
+    openRoute,
     applyRouteTarget,
   };
 }
