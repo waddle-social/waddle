@@ -28,10 +28,15 @@ describe("day divider labels", () => {
     expect(formatTimelineDayDivider(localIso(2026, 3, 25), now)).toBe(expected);
   });
 
-  test("time of day follows the locale's hour cycle", () => {
-    const expected = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" })
-      .format(new Date(2026, 3, 25, 15, 4));
-    expect(formatTimelineTimeOfDay(localIso(2026, 3, 25, 15, 4))).toBe(expected);
+  test("time of day follows the locale's hour cycle, unpadded on a 12-hour clock", () => {
+    const twelveHour = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hourCycle?.startsWith("h1");
+    const morning = formatTimelineTimeOfDay(localIso(2026, 3, 25, 4, 56));
+    if (twelveHour) {
+      expect(morning).toContain("4:56");
+      expect(morning).not.toContain("04:56");
+    } else {
+      expect(morning).toContain("04:56");
+    }
   });
 
   test("compares days by local calendar date", () => {
