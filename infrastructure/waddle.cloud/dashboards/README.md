@@ -44,16 +44,16 @@ may have an empty `panels` array.
 ## Required credentials (operator setup, once)
 
 `dashboardsSync` and `deployAnnotation` resolve their credentials from
-**1Password** through cuenv's OnePassword contributor. Create one item in the
-`waddle-production` vault named **`Grafana-Cloud-Dashboards`** with these
-fields:
+**Infisical** (project `waddle-ci`, environment `prod`, folder
+`/grafana-cloud`) through cuenv's Infisical contributors. CI logs in with
+GitHub Actions OIDC. Set these secrets:
 
-| Field | Meaning |
+| Secret | Meaning |
 |---|---|
-| `url` | Grafana Cloud stack base URL (for example, `https://waddlesocial.grafana.net`) |
-| `service-account-token` | Grafana Cloud service-account token with dashboard write and annotation write access on the stack, plus permission to read/create the `Waddle` folder |
+| `URL` | Grafana Cloud stack base URL (for example, `https://waddlesocial.grafana.net`) |
+| `DASHBOARDS_TOKEN` | Grafana Cloud service-account token with dashboard write and annotation write access on the stack, plus permission to read/create the `Waddle` folder |
 
-The existing `Grafana-Cloud-Alerting` ruler token is intentionally separate:
+The `RULER_TOKEN` in the same folder is intentionally separate:
 its Mimir/Loki ruler scopes cannot publish dashboards or annotations.
 
 ## Adding a dashboard

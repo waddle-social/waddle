@@ -4,7 +4,6 @@ import (
 	"list"
 	"strings"
 	"github.com/cuenv/cuenv/schema"
-	c "github.com/cuenv/cuenv/contrib/contributors"
 	xRust "github.com/cuenv/cuenv/contrib/rust"
 	wc "github.com/waddle-social/waddle/ci/contributors"
 )
@@ -148,7 +147,8 @@ schema.#Project & {
 		wc.#Cachix,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
-		c.#OnePassword,
+		wc.#Infisical,
+		wc.#InfisicalOidc,
 	]
 
 	ci: provider: github: {
