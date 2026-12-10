@@ -7,7 +7,8 @@ use waddle_xmpp::stream_management::persistence::{
 };
 use waddle_xmpp::stream_management::{SmIngressAppendKey, SmIngressReceiptKind};
 
-use waddle_db::{Database, DatabaseError, Row, Transaction};
+use crate::writer::write_committed;
+use waddle_db::{Database, DatabaseError, Row, WriteTransaction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NewDeliveryAuthorization {
@@ -18,8 +19,8 @@ pub(crate) enum NewDeliveryAuthorization {
 /// Serialize new detached allocation with live claims and transitions. The
 /// caller begins IMMEDIATE before reaching this read, avoiding deferred
 /// read-to-write upgrades while competing with a live sender.
-pub(crate) async fn authorize_new_delivery(
-    tx: &mut Transaction<'_>,
+pub(crate) fn authorize_new_delivery_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     key: &SmIngressAppendKey,
 ) -> Result<NewDeliveryAuthorization, SmPersistenceError> {
     let mut rows = tx
@@ -27,9 +28,8 @@ pub(crate) async fn authorize_new_delivery(
             "SELECT 1 FROM ingress_messages WHERE message_key = ?",
             waddle_db::db_params![key.message_key.to_storage().to_string()],
         )
-        .await
         .map_err(storage_error)?;
-    if rows.next().await.map_err(storage_error)?.is_none() {
+    if rows.next_row().is_none() {
         return Err(SmPersistenceError::Other(
             "canonical ingress message missing for detached delivery".into(),
         ));
@@ -55,9 +55,8 @@ pub(crate) async fn authorize_new_delivery(
                 key.resource.to_string(),
             ],
         )
-        .await
         .map_err(storage_error)?;
-    if rows.next().await.map_err(storage_error)?.is_some() {
+    if rows.next_row().is_some() {
         return Ok(NewDeliveryAuthorization::AlreadyResolved);
     }
     drop(rows);
@@ -73,9 +72,8 @@ pub(crate) async fn authorize_new_delivery(
                 key.resource.to_string()
             ],
         )
-        .await
         .map_err(storage_error)?;
-    if rows.next().await.map_err(storage_error)?.is_some() {
+    if rows.next_row().is_some() {
         return Err(SmPersistenceError::IngressDeliveryBlocked);
     }
     Ok(NewDeliveryAuthorization::Proceed)
@@ -93,15 +91,15 @@ pub(crate) fn is_ledger_conflict(error: &DatabaseError) -> bool {
 }
 
 /// Allocate once; a duplicate primary key is handled by the snapshot caller.
-pub(crate) async fn insert(
-    tx: &mut Transaction<'_>,
+pub(crate) fn insert_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     append: &PersistedIngressAppend,
 ) -> Result<(), DatabaseError> {
-    write(tx, append, false).await.map(drop)
+    write(tx, append, false).map(drop)
 }
 
-async fn write(
-    tx: &mut Transaction<'_>,
+fn write(
+    tx: &mut WriteTransaction<'_, '_>,
     append: &PersistedIngressAppend,
     withhold_conflict: bool,
 ) -> Result<u64, DatabaseError> {
@@ -132,17 +130,16 @@ async fn write(
             encode_disposition(append.disposition),
         ],
     )
-    .await
 }
 
 /// A drained sequence is already counted: withhold only the conflicting proof.
-pub(crate) async fn insert_or_withhold(
-    tx: &mut Transaction<'_>,
+pub(crate) fn insert_or_withhold_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     appends: &[PersistedIngressAppend],
 ) -> Result<Vec<SmIngressAppendKey>, DatabaseError> {
     let mut withheld = Vec::new();
     for append in appends {
-        if write(tx, append, true).await? == 0 {
+        if write(tx, append, true)? == 0 {
             withheld.push(append.key.clone());
         }
     }
@@ -242,8 +239,8 @@ pub(crate) async fn complete(
 
 /// The tombstone's matched replay entries and their independent custody must
 /// become suppressed together, including allocations committed after its first scan.
-pub(crate) async fn delete_tombstoned_unacked(
-    tx: &mut Transaction<'_>,
+pub(crate) fn delete_tombstoned_unacked_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
     sequences: &[u32],
 ) -> Result<u64, SmPersistenceError> {
@@ -254,9 +251,8 @@ pub(crate) async fn delete_tombstoned_unacked(
                 "DELETE FROM sm_unacked WHERE stream_id = ? AND sequence = ?",
                 waddle_db::db_params![stream.as_str().to_string(), i64::from(*sequence)],
             )
-            .await
             .map_err(storage_error)?;
-        tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![stream.as_str().to_string(), i64::from(*sequence)]).await.map_err(storage_error)?;
+        tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![stream.as_str().to_string(), i64::from(*sequence)]).map_err(storage_error)?;
     }
     Ok(removed)
 }
@@ -267,26 +263,28 @@ pub(crate) async fn scrub_custody(
     target: &waddle_xmpp::tombstone::TombstoneTarget,
     through: DateTime<Utc>,
 ) -> Result<(), SmPersistenceError> {
-    let mut tx = db.begin_immediate().await.map_err(storage_error)?;
-    let mut rows = tx.query("SELECT accepting_stream_id, sequence, appended_at_ms, custody_payload, original_receipt_at_ms, disposition, message_key, receipt_kind, semantic_identity_hash, resource FROM sm_ingress_appends WHERE disposition = 0 AND original_receipt_at_ms <= ?", waddle_db::db_params![through.timestamp_millis()]).await.map_err(storage_error)?;
-    let mut matches = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage_error)? {
-        let append = decode(&row, &decode_key(&row)?)?;
-        if target.matches_message_element(&append.payload.to_element()) {
-            matches.push(append);
+    let target = target.clone();
+    write_committed(db, storage_error, move |tx| {
+        let mut rows = tx.query("SELECT accepting_stream_id, sequence, appended_at_ms, custody_payload, original_receipt_at_ms, disposition, message_key, receipt_kind, semantic_identity_hash, resource FROM sm_ingress_appends WHERE disposition = 0 AND original_receipt_at_ms <= ?", waddle_db::db_params![through.timestamp_millis()]).map_err(storage_error)?;
+        let mut matches = Vec::new();
+        while let Some(row) = rows.next_row() {
+            let append = decode(&row, &decode_key(&row)?)?;
+            if target.matches_message_element(&append.payload.to_element()) {
+                matches.push(append);
+            }
         }
-    }
-    drop(rows);
-    for append in matches {
-        tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![append.key.message_key.to_storage().to_string(), i64::from(append.key.kind.to_storage()), append.key.semantic_identity_hash.to_vec(), append.key.resource.to_string(), append.accepting_stream.as_str().to_string(), i64::from(append.sequence)]).await.map_err(storage_error)?;
-    }
-    tx.commit().await.map_err(storage_error)
+        for append in matches {
+            tx.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE message_key = ? AND receipt_kind = ? AND semantic_identity_hash = ? AND resource = ? AND accepting_stream_id = ? AND sequence = ? AND disposition = 0", waddle_db::db_params![append.key.message_key.to_storage().to_string(), i64::from(append.key.kind.to_storage()), append.key.semantic_identity_hash.to_vec(), append.key.resource.to_string(), append.accepting_stream.as_str().to_string(), i64::from(append.sequence)]).map_err(storage_error)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The caller has validated the acknowledgement window. Restrict changes to its
 /// forward interval, including the wrap from u32::MAX to zero.
-pub(crate) async fn complete_through(
-    tx: &mut Transaction<'_>,
+pub(crate) fn complete_through_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stream: &SmSessionId,
     from_exclusive: u32,
     h: u32,
@@ -312,7 +310,6 @@ pub(crate) async fn complete_through(
             i64::from(h)
         ],
     )
-    .await
     .map_err(storage_error)?;
     Ok(())
 }
@@ -368,7 +365,7 @@ fn decode(
     })
 }
 
-fn storage_error(error: DatabaseError) -> SmPersistenceError {
+pub(crate) fn storage_error(error: DatabaseError) -> SmPersistenceError {
     SmPersistenceError::Other(error.to_string())
 }
 

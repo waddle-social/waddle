@@ -32,13 +32,13 @@ public struct EventsWeek: Sendable {
         self.timeZone = timeZone
     }
 
-    public static func emptyCopy(for filter: EventFilter, canManage: Bool) -> (title: String, message: String) {
+    public static func emptyCopy(for filter: EventFilter, canCreate: Bool) -> (title: String, message: String) {
         if filter == .goingOrMaybe {
             return ("Nothing you're going to this week.", "Say yes to something, or schedule one yourself.")
         }
         return (
             "Nothing scheduled this week.",
-            canManage ? "Schedule one to get the community together." : "Check back later."
+            canCreate ? "Schedule one to get the community together." : "Check back later."
         )
     }
 

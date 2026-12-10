@@ -36,9 +36,13 @@ const props = withDefaults(
      * agree on the element's `id` instead of the tooltip overwriting it.
      */
     triggerId?: string;
+    /** Keyboard shortcut shown after the label, e.g. "Esc" or "⌘K". */
+    shortcut?: string;
   }>(),
-  { label: "", placement: "top", triggerId: undefined },
+  { label: "", placement: "top", triggerId: undefined, shortcut: undefined },
 );
+
+const kbdClass = css({ marginLeft: "1.5", font: "600 {fontSizes.2xs}/1 {fonts.mono}", opacity: 0.7 });
 
 const contentClass = css({
   zIndex: "tooltip",
@@ -48,7 +52,7 @@ const contentClass = css({
   borderRadius: "sm",
   bg: "fg",
   color: "bg",
-  font: "600 12px/1.35 {fonts.body}",
+  font: "600 {fontSizes.2xs}/{lineHeights.2xs} {fonts.body}",
   boxShadow: "elev.2",
   animation: "wd-fade {durations.fast} {easings.out} backwards",
 });
@@ -74,7 +78,7 @@ const ids = computed(() => (props.triggerId ? { trigger: props.triggerId } : und
     <Teleport to="body">
       <Tooltip.Positioner>
         <Tooltip.Content :class="contentClass">
-          {{ label }}
+          {{ label }}<kbd v-if="shortcut" :class="kbdClass">{{ shortcut }}</kbd>
         </Tooltip.Content>
       </Tooltip.Positioner>
     </Teleport>

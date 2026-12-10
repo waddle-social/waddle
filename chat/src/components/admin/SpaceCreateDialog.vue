@@ -8,11 +8,14 @@ import { btn, iconbtn } from "styled-system/recipes";
 import { adminClasses as a } from "@/components/admin/admin-classes";
 import { dialogParts } from "@/ui/part-classes";
 import AppDialog from "@/components/ui/AppDialog.vue";
+import { formClasses as f } from "@/components/modals/form-classes";
 
 const open = defineModel<boolean>("open", { required: true });
 
 const props = defineProps<{
   isSubmitting?: boolean;
+  /** Why the last create failed. */
+  error?: string;
 }>();
 
 const emit = defineEmits<{
@@ -49,7 +52,7 @@ function onSubmit() {
       <button
         :class="iconbtn({ size: 'sm' })"
         type="button"
-        aria-label="Close create-space dialog"
+        aria-label="Close"
         @click="open = false"
       >
         <X aria-hidden="true" />
@@ -89,6 +92,8 @@ function onSubmit() {
         />
       </label>
     </form>
+
+    <p v-if="error" :class="f.alert" data-tone="danger" role="alert">{{ error }}</p>
 
     <div :class="dialogParts.foot">
       <button type="button" :class="btn()" :disabled="isSubmitting" @click="open = false">

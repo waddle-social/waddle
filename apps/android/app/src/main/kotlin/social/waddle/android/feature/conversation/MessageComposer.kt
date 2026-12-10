@@ -198,6 +198,7 @@ fun MessageComposer(
         if (editing != null) {
             if (lastEditKey == null) stashedDraft = draft.text
             updateDraft(TextFieldValue(editing.originalBody, TextRange(editing.originalBody.length)))
+            mentionTracker.seed(editing.originalBody, editing.mentions)
         } else {
             // Editing ended (live send/cancel), or the composition is
             // fresh with a stale edit key — a process death mid-edit or
@@ -207,15 +208,15 @@ fun MessageComposer(
             // send would post the old body as a brand-new message (the
             // wrong wire shape beats losing an in-progress edit).
             updateDraft(TextFieldValue(stashedDraft, TextRange(stashedDraft.length)))
+            mentionTracker.seed(stashedDraft, emptyList())
             stashedDraft = ""
         }
         lastEditKey = editKey
     }
 
     // Mention autocomplete arms on a collapsed cursor inside an `@token`
-    // (never in edit mode — XEP-0308 corrections drop mention refs, so
-    // offering the popover there would lie about the wire shape).
-    val mentionToken = if (editing == null && mentionCandidates.isNotEmpty() && draft.selection.collapsed) {
+    // (edits too: XEP-0308 corrections carry their mention refs).
+    val mentionToken = if (mentionCandidates.isNotEmpty() && draft.selection.collapsed) {
         activeMentionToken(draft.text, draft.selection.start)
     } else {
         null

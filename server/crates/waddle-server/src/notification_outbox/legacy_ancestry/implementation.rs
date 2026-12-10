@@ -1,8 +1,8 @@
 //! Implementation behind the parent module facade.
 
 use super::quarantine;
-use super::Transaction;
 use super::Uuid;
+use super::WriteTransaction;
 use super::{
     build_waddle_context, decode_candidate, BareJid, Database, Element, Jid, NotificationCandidate,
     NotificationClass, NotificationOutboxError, NotificationOutboxStore, NotificationThreadId, Row,
@@ -11,7 +11,6 @@ use super::{
 use super::{run_with_retry, EffectDescendantRepository, IngressUowError};
 use super::{Digest, Sha256};
 use super::{IngressEffectIntent, MessageKey, NotificationActivityMutation};
-use crate::ingress_substrate::EnteredTransaction;
 
 pub(in crate::notification_outbox::legacy_ancestry) const PAGE: i64 = 64;
 
@@ -21,6 +20,7 @@ pub(in crate::notification_outbox::legacy_ancestry) enum AdoptionPhase {
     Ancestry,
 }
 
+#[derive(Clone)]
 pub(in crate::notification_outbox::legacy_ancestry) struct Recorded {
     pub(in crate::notification_outbox::legacy_ancestry) message: MessageKey,
     pub(in crate::notification_outbox::legacy_ancestry) kind: i32,
@@ -62,12 +62,9 @@ impl NotificationOutboxStore {
         &self,
         phase: AdoptionPhase,
     ) -> Result<(), NotificationOutboxError> {
-        let mut tx = begin_bounded(&self.db).await?;
-        if !has_table(&mut tx, "ingress_effect_descendants").await? {
-            tx.commit().await?;
+        if !has_table(&self.db, "ingress_effect_descendants").await? {
             return Ok(());
         }
-        tx.commit().await?;
         let mut cursor: Option<(MessageKey, i32, Vec<u8>)> = None;
         loop {
             let recorded = load_page(&self.db, cursor.as_ref()).await?;
@@ -157,44 +154,45 @@ impl NotificationOutboxStore {
         let Some((owner, conversation, archive)) = target(&recorded.intent) else {
             return Ok(Vec::new());
         };
-        let mut tx = begin_bounded(&self.db).await?;
-        if !quarantine::lock_scanned_parent(&mut tx, recorded).await? {
-            tx.commit().await?;
-            return Ok(Vec::new());
-        }
-        let conversation = if matches!(
-            &recorded.intent,
-            IngressEffectIntent::GroupchatNotificationRecovery { .. }
-        ) {
-            conversation.clone()
-        } else {
-            let envelope = crate::ingress_substrate::load_envelope(&mut tx, recorded.message)
-                .await?
-                .ok_or(IngressUowError::EffectIntentConflict)?;
-            let message = envelope.message();
-            if message.type_ == xmpp_parsers::message::MessageType::Groupchat {
-                conversation.clone()
-            } else {
-                // Historical offline capture names the recipient as conversation;
-                // DM candidate identity uses the frozen sender's bare JID instead.
-                message
-                    .from
-                    .as_ref()
-                    .ok_or(IngressUowError::EffectIntentConflict)?
-                    .to_bare()
+        let (owner, conversation, archive) =
+            (owner.clone(), conversation.clone(), archive.id.clone());
+        let recorded = recorded.clone();
+        write_bounded(&self.db, move |tx| {
+            if !quarantine::lock_scanned_parent(tx, &recorded)? {
+                return Ok(Vec::new());
             }
-        };
-        let mut rows = tx.query(
-            "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,outboxed_at_ms,suppressed_reason,quarantined_at_ms,created_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND stanza_id = ? ORDER BY class LIMIT 16",
-            crate::db_params![owner.to_string(), conversation.to_string(), archive.id.clone()],
-        ).await?;
-        let mut result = Vec::new();
-        while let Some(row) = rows.next().await? {
-            result.push(row);
-        }
-        drop(rows);
-        tx.commit().await?;
-        Ok(result)
+            let conversation = if matches!(
+                &recorded.intent,
+                IngressEffectIntent::GroupchatNotificationRecovery { .. }
+            ) {
+                conversation
+            } else {
+                let envelope = crate::ingress_substrate::load_envelope_in_write(tx, recorded.message)?
+                    .ok_or(IngressUowError::EffectIntentConflict)?;
+                let message = envelope.message();
+                if message.type_ == xmpp_parsers::message::MessageType::Groupchat {
+                    conversation
+                } else {
+                    // Historical offline capture names the recipient as conversation;
+                    // DM candidate identity uses the frozen sender's bare JID instead.
+                    message
+                        .from
+                        .as_ref()
+                        .ok_or(IngressUowError::EffectIntentConflict)?
+                        .to_bare()
+                }
+            };
+            let mut rows = tx.query(
+                "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,outboxed_at_ms,suppressed_reason,quarantined_at_ms,created_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND stanza_id = ? ORDER BY class LIMIT 16",
+                crate::db_params![owner.to_string(), conversation.to_string(), archive],
+            )?;
+            let mut result = Vec::new();
+            while let Some(row) = rows.next_row() {
+                result.push(row);
+            }
+            Ok(result)
+        })
+        .await
     }
 
     pub(in crate::notification_outbox::legacy_ancestry) async fn attach_legacy_candidate(
@@ -206,58 +204,48 @@ impl NotificationOutboxStore {
             .candidate
             .delivery_id
             .ok_or(IngressUowError::EffectIntentConflict)?;
-        let mut tx = begin_bounded(&self.db).await?;
-        if !quarantine::lock_scanned_parent(&mut tx, recorded).await? {
-            tx.commit().await?;
-            return Ok(CandidateBridge::Unmatched);
-        }
-        if !Self::lock_unquarantined_candidate(&mut tx, &legacy.candidate).await? {
-            tx.commit().await?;
-            return Ok(CandidateBridge::Unmatched);
-        }
-        if !source_matches(&mut tx, recorded, &legacy.candidate).await? {
-            tx.commit().await?;
-            return Ok(CandidateBridge::Unmatched);
-        }
-        let query = {
-            "SELECT settled_at IS NOT NULL FROM ingress_effect_descendants WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND descendant_key = ?"
-        };
-        let mut rows = tx
-            .query(
-                query,
-                crate::db_params![
-                    recorded.message.to_storage().to_string(),
-                    recorded.kind,
-                    recorded.hash.clone(),
-                    id.to_string()
-                ],
-            )
-            .await?;
-        let settled = match rows.next().await? {
-            Some(row) => row.get::<bool>(0)?,
-            None => false,
-        };
-        drop(rows);
-        if settled {
-            tx.commit().await?;
-            return Ok(CandidateBridge::Established);
-        }
-        EffectDescendantRepository::attach_raw(
-            &mut tx,
-            recorded.message,
-            &recorded.intent.semantic_key(),
-            id,
-        )
-        .await?;
-        if legacy.suppressed {
-            EffectDescendantRepository::settle_all_raw(&mut tx, id, chrono::Utc::now()).await?;
-        }
-        tx.commit().await?;
-        Ok(if legacy.suppressed {
-            CandidateBridge::Established
-        } else {
-            CandidateBridge::Pending
+        let recorded = recorded.clone();
+        let candidate = legacy.candidate.clone();
+        let suppressed = legacy.suppressed;
+        write_bounded(&self.db, move |tx| {
+            if !quarantine::lock_scanned_parent(tx, &recorded)?
+                || !Self::lock_unquarantined_candidate_in_write(tx, &candidate)?
+                || !source_matches(tx, &recorded, &candidate)?
+            {
+                return Ok(CandidateBridge::Unmatched);
+            }
+            let settled = tx
+                .query_one(
+                    "SELECT settled_at IS NOT NULL FROM ingress_effect_descendants WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND descendant_key = ?",
+                    crate::db_params![
+                        recorded.message.to_storage().to_string(),
+                        recorded.kind,
+                        recorded.hash.clone(),
+                        id.to_string()
+                    ],
+                )?
+                .map(|row| row.get::<bool>(0))
+                .transpose()?
+                .unwrap_or(false);
+            if settled {
+                return Ok(CandidateBridge::Established);
+            }
+            EffectDescendantRepository::attach_raw_in_write(
+                tx,
+                recorded.message,
+                &recorded.intent.semantic_key(),
+                id,
+            )?;
+            if suppressed {
+                EffectDescendantRepository::settle_all_raw_in_write(tx, id, chrono::Utc::now())?;
+            }
+            Ok(if suppressed {
+                CandidateBridge::Established
+            } else {
+                CandidateBridge::Pending
+            })
         })
+        .await
     }
 
     pub(in crate::notification_outbox::legacy_ancestry) async fn reconcile_existing_jobs(
@@ -271,8 +259,7 @@ impl NotificationOutboxStore {
             .ok_or(IngressUowError::EffectIntentConflict)?;
         let mut cursor = String::new();
         loop {
-            let mut tx = begin_bounded(&self.db).await?;
-            let mut rows = tx.query("SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL AND job_id > ? ORDER BY job_id LIMIT ?", crate::db_params![id.to_string(), &cursor, PAGE]).await?;
+            let mut rows = read(&self.db, "SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL AND job_id > ? ORDER BY job_id LIMIT ?", crate::db_params![id.to_string(), &cursor, PAGE]).await?;
             let mut jobs = Vec::new();
             while let Some(row) = rows.next().await? {
                 let raw: String = row.get(0)?;
@@ -280,8 +267,6 @@ impl NotificationOutboxStore {
                     Uuid::parse_str(&raw).map_err(|_| IngressUowError::EffectIntentConflict)?,
                 );
             }
-            drop(rows);
-            tx.commit().await?;
             if jobs.is_empty() {
                 return Ok(());
             }
@@ -305,55 +290,22 @@ impl NotificationOutboxStore {
         candidate: &NotificationCandidate,
         created_at_ms: i64,
     ) -> Result<(), IngressUowError> {
-        let candidate_id = candidate
-            .delivery_id
-            .ok_or(IngressUowError::EffectIntentConflict)?;
         let mut cursor = String::new();
         let mut found = false;
         let mut ambiguous = false;
         loop {
-            let mut tx = begin_bounded(&self.db).await?;
-            if !quarantine::lock_scanned_parent(&mut tx, recorded).await?
-                || !Self::lock_unquarantined_candidate(&mut tx, candidate).await?
-            {
-                tx.commit().await?;
+            let Some(page) = self
+                .scan_job_page(recorded, candidate, cursor, ambiguous, created_at_ms)
+                .await?
+            else {
                 return Ok(());
-            }
-            let mut rows = tx.query(
-                "SELECT job_id,context_xml,sender_jid,EXISTS(SELECT 1 FROM notification_outbox_lineage l WHERE l.candidate_delivery_id = ? AND l.job_id = notification_outbox.job_id) FROM notification_outbox WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND class = ? AND job_id > ? ORDER BY job_id LIMIT ?",
-                crate::db_params![candidate_id.to_string(),candidate.recipient_bare_jid.to_string(),candidate.conversation_jid.to_string(),candidate.thread_id.as_str(),candidate.class.as_db_value(),&cursor,PAGE],
-            ).await?;
-            let mut jobs = Vec::new();
-            let mut scanned = false;
-            while let Some(row) = rows.next().await? {
-                let raw: String = row.get(0)?;
-                cursor.clone_from(&raw);
-                scanned = true;
-                let recorded_lineage: bool = row.get(3)?;
-                let context: String = row.get(1)?;
-                let sender: Option<String> = row.get(2)?;
-                if recorded_lineage
-                    || legacy_context_matches(candidate, created_at_ms, &context, sender.as_deref())
-                {
-                    match Uuid::parse_str(&raw) {
-                        Ok(job) => jobs.push((job, !recorded_lineage)),
-                        Err(_) => ambiguous = true,
-                    }
-                } else {
-                    // A different latest context can also hide this candidate in
-                    // older coalesced fanout. It proves neither inclusion nor absence.
-                    ambiguous = true;
-                }
-            }
-            drop(rows);
-            if ambiguous {
-                retain_legacy_fanout_gap(&mut tx, recorded).await?;
-            }
-            tx.commit().await?;
-            if !scanned {
+            };
+            cursor = page.cursor;
+            ambiguous = page.ambiguous;
+            if !page.scanned {
                 break;
             }
-            for (job, require_context_match) in jobs {
+            for (job, require_context_match) in page.jobs {
                 let adopted = run_with_retry(5, || {
                     self.adopt_job(
                         recorded,
@@ -372,41 +324,114 @@ impl NotificationOutboxStore {
         // Unknown fanout remains on the candidate even after known children settle.
         // A partial reconstruction cannot discharge missing/coalesced history.
         if found || ambiguous {
-            let id = candidate
-                .delivery_id
-                .ok_or(IngressUowError::EffectIntentConflict)?;
-            run_with_retry(5, || async {
-                let mut tx = begin_bounded(&self.db).await?;
-                if !quarantine::lock_scanned_parent(&mut tx, recorded).await?
-                    || !Self::lock_unquarantined_candidate(&mut tx, candidate).await?
-                {
-                    tx.commit().await?;
-                    return Ok(());
-                }
-                let gap = legacy_fanout_gap_key(recorded);
-                if ambiguous {
-                    // Persist the observation: later pruning cannot turn an
-                    // unknown target into evidence that the fanout was complete.
-                    EffectDescendantRepository::attach_raw(
-                        &mut tx, recorded.message, &recorded.intent.semantic_key(), gap,
-                    ).await?;
-                }
-                let query = {
-                    "SELECT 1 FROM ingress_effect_descendants WHERE message_key = ? AND descendant_key = ? AND settled_at IS NULL"
-                };
-                let mut rows = tx.query(query, crate::db_params![recorded.message.to_storage().to_string(), gap.to_string()]).await?;
-                let gap_pending = rows.next().await?.is_some();
-                drop(rows);
-                if found && !ambiguous && !gap_pending {
-                    EffectDescendantRepository::settle_all_raw(&mut tx, id, chrono::Utc::now()).await?;
-                }
-                tx.commit().await?;
-                Ok(())
+            run_with_retry(5, || {
+                self.settle_candidate_after_fanout(recorded, candidate, found, ambiguous)
             })
             .await
             .map_err(|error| error.last_error)?;
         }
         Ok(())
+    }
+
+    /// One bounded page of outbox jobs for the candidate's conversation, or
+    /// `None` when the candidate or its parent is no longer eligible.
+    async fn scan_job_page(
+        &self,
+        recorded: &Recorded,
+        candidate: &NotificationCandidate,
+        mut cursor: String,
+        mut ambiguous: bool,
+        created_at_ms: i64,
+    ) -> Result<Option<JobPage>, IngressUowError> {
+        let candidate_id = candidate
+            .delivery_id
+            .ok_or(IngressUowError::EffectIntentConflict)?;
+        let (recorded, candidate) = (recorded.clone(), candidate.clone());
+        write_bounded(&self.db, move |tx| {
+            if !quarantine::lock_scanned_parent(tx, &recorded)?
+                || !Self::lock_unquarantined_candidate_in_write(tx, &candidate)?
+            {
+                return Ok(None);
+            }
+            let mut rows = tx.query(
+                "SELECT job_id,context_xml,sender_jid,EXISTS(SELECT 1 FROM notification_outbox_lineage l WHERE l.candidate_delivery_id = ? AND l.job_id = notification_outbox.job_id) FROM notification_outbox WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND class = ? AND job_id > ? ORDER BY job_id LIMIT ?",
+                crate::db_params![candidate_id.to_string(),candidate.recipient_bare_jid.to_string(),candidate.conversation_jid.to_string(),candidate.thread_id.as_str(),candidate.class.as_db_value(),&cursor,PAGE],
+            )?;
+            let mut jobs = Vec::new();
+            let mut scanned = false;
+            while let Some(row) = rows.next_row() {
+                let raw: String = row.get(0)?;
+                cursor.clone_from(&raw);
+                scanned = true;
+                let recorded_lineage: bool = row.get(3)?;
+                let context: String = row.get(1)?;
+                let sender: Option<String> = row.get(2)?;
+                if recorded_lineage
+                    || legacy_context_matches(&candidate, created_at_ms, &context, sender.as_deref())
+                {
+                    match Uuid::parse_str(&raw) {
+                        Ok(job) => jobs.push((job, !recorded_lineage)),
+                        Err(_) => ambiguous = true,
+                    }
+                } else {
+                    // A different latest context can also hide this candidate in
+                    // older coalesced fanout. It proves neither inclusion nor absence.
+                    ambiguous = true;
+                }
+            }
+            if ambiguous {
+                retain_legacy_fanout_gap(tx, &recorded)?;
+            }
+            Ok(Some(JobPage {
+                jobs,
+                scanned,
+                ambiguous,
+                cursor,
+            }))
+        })
+        .await
+    }
+
+    async fn settle_candidate_after_fanout(
+        &self,
+        recorded: &Recorded,
+        candidate: &NotificationCandidate,
+        found: bool,
+        ambiguous: bool,
+    ) -> Result<(), IngressUowError> {
+        let id = candidate
+            .delivery_id
+            .ok_or(IngressUowError::EffectIntentConflict)?;
+        let (recorded, candidate) = (recorded.clone(), candidate.clone());
+        write_bounded(&self.db, move |tx| {
+            if !quarantine::lock_scanned_parent(tx, &recorded)?
+                || !Self::lock_unquarantined_candidate_in_write(tx, &candidate)?
+            {
+                return Ok(());
+            }
+            let gap = legacy_fanout_gap_key(&recorded);
+            if ambiguous {
+                // Persist the observation: later pruning cannot turn an
+                // unknown target into evidence that the fanout was complete.
+                EffectDescendantRepository::attach_raw_in_write(
+                    tx,
+                    recorded.message,
+                    &recorded.intent.semantic_key(),
+                    gap,
+                )?;
+            }
+            let gap_pending = tx
+                .query_one(
+                    "SELECT 1 FROM ingress_effect_descendants WHERE message_key = ? AND descendant_key = ? AND settled_at IS NULL",
+                    crate::db_params![recorded.message.to_storage().to_string(), gap.to_string()],
+                )?
+                .is_some();
+            if found && !ambiguous && !gap_pending {
+                EffectDescendantRepository::settle_all_raw_in_write(tx, id, chrono::Utc::now())?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub(in crate::notification_outbox::legacy_ancestry) async fn adopt_job(
@@ -417,79 +442,77 @@ impl NotificationOutboxStore {
         job: Uuid,
         require_context_match: bool,
     ) -> Result<bool, IngressUowError> {
-        let mut tx = begin_bounded(&self.db).await?;
-        if !quarantine::lock_scanned_parent(&mut tx, recorded).await? {
-            tx.commit().await?;
-            return Ok(false);
-        }
-        if !Self::lock_unquarantined_candidate(&mut tx, candidate).await? {
-            tx.commit().await?;
-            return Ok(false);
-        }
-        let query = {
-            "SELECT status,push_service_jid,node,context_xml,sender_jid FROM notification_outbox WHERE job_id = ?"
-        };
-        let mut rows = tx.query(query, crate::db_params![job.to_string()]).await?;
-        let Some(row) = rows.next().await? else {
-            drop(rows);
-            retain_legacy_fanout_gap(&mut tx, recorded).await?;
-            tx.commit().await?;
-            return Ok(false);
-        };
-        if require_context_match {
-            let context: String = row.get(3)?;
-            let sender: Option<String> = row.get(4)?;
-            if !legacy_context_matches(candidate, created_at_ms, &context, sender.as_deref()) {
-                drop(rows);
-                retain_legacy_fanout_gap(&mut tx, recorded).await?;
-                tx.commit().await?;
-                return Ok(false);
-            }
-        }
-        let status: String = row.get(0)?;
-        let service: String = row.get(1)?;
-        let node: String = row.get(2)?;
-        drop(rows);
-        if !matches!(
-            status.as_str(),
-            STATUS_QUEUED | STATUS_IN_PROGRESS | STATUS_PUBLISHED | STATUS_FAILED
-        ) {
-            return Err(IngressUowError::EffectIntentConflict);
-        }
-        // Only a durable provider completion is proof. A Published outbox
-        // records PubSub acceptance, and a generic Failed row can be a legacy
-        // retry cap after an unknown outcome; neither proves provider success.
-        let provider_done = if has_table(&mut tx, "push_publish_jobs").await? {
-            let mut rows = tx.query(
-                "SELECT 1 FROM push_publish_jobs WHERE item_id = ? AND owner_bare_jid = ? AND node = ? AND push_service_jid = ? AND status = 'published' AND acceptance_scope IN ('legacy', 'canonical') LIMIT 1",
-                crate::db_params![job.to_string(),candidate.recipient_bare_jid.to_string(),node,service],
-            ).await?;
-            rows.next().await?.is_some()
-        } else {
-            false
-        };
-        EffectDescendantRepository::attach_raw(
-            &mut tx,
-            recorded.message,
-            &recorded.intent.semantic_key(),
-            job,
-        )
-        .await?;
         let candidate_id = candidate
             .delivery_id
             .ok_or(IngressUowError::EffectIntentConflict)?;
-        tx.execute("INSERT INTO notification_outbox_lineage(candidate_delivery_id,job_id) VALUES(?,?) ON CONFLICT DO NOTHING",crate::db_params![candidate_id.to_string(),job.to_string()]).await?;
-        if provider_done {
-            // An explicit provider completion discharges the scheduling link.
-            tx.execute("UPDATE notification_outbox_lineage SET settled_at_ms = ? WHERE candidate_delivery_id = ? AND job_id = ? AND settled_at_ms IS NULL",crate::db_params![crate::time::now_ms(),candidate_id.to_string(),job.to_string()]).await?;
-            // Foundation's all-parent helper uses NOWAIT acquisitions and aborts
-            // this whole transaction if a concurrent ancestor cannot be held.
-            EffectDescendantRepository::lock_all_nowait_raw(&mut tx, job).await?;
-            EffectDescendantRepository::settle_all_raw(&mut tx, job, chrono::Utc::now()).await?;
-        }
-        tx.commit().await?;
-        Ok(true)
+        let (recorded, candidate) = (recorded.clone(), candidate.clone());
+        write_bounded(&self.db, move |tx| {
+            if !quarantine::lock_scanned_parent(tx, &recorded)?
+                || !Self::lock_unquarantined_candidate_in_write(tx, &candidate)?
+            {
+                return Ok(false);
+            }
+            let Some(row) = tx.query_one(
+                "SELECT status,push_service_jid,node,context_xml,sender_jid FROM notification_outbox WHERE job_id = ?",
+                crate::db_params![job.to_string()],
+            )?
+            else {
+                retain_legacy_fanout_gap(tx, &recorded)?;
+                return Ok(false);
+            };
+            if require_context_match {
+                let context: String = row.get(3)?;
+                let sender: Option<String> = row.get(4)?;
+                if !legacy_context_matches(&candidate, created_at_ms, &context, sender.as_deref()) {
+                    retain_legacy_fanout_gap(tx, &recorded)?;
+                    return Ok(false);
+                }
+            }
+            let status: String = row.get(0)?;
+            let service: String = row.get(1)?;
+            let node: String = row.get(2)?;
+            if !matches!(
+                status.as_str(),
+                STATUS_QUEUED | STATUS_IN_PROGRESS | STATUS_PUBLISHED | STATUS_FAILED
+            ) {
+                return Err(IngressUowError::EffectIntentConflict);
+            }
+            // Only a durable provider completion is proof. A Published outbox
+            // records PubSub acceptance, and a generic Failed row can be a legacy
+            // retry cap after an unknown outcome; neither proves provider success.
+            let provider_done = has_table_in_write(tx, "push_publish_jobs")?
+                && tx
+                    .query_one(
+                        "SELECT 1 FROM push_publish_jobs WHERE item_id = ? AND owner_bare_jid = ? AND node = ? AND push_service_jid = ? AND status = 'published' AND acceptance_scope IN ('legacy', 'canonical') LIMIT 1",
+                        crate::db_params![job.to_string(),candidate.recipient_bare_jid.to_string(),node,service],
+                    )?
+                    .is_some();
+            EffectDescendantRepository::attach_raw_in_write(
+                tx,
+                recorded.message,
+                &recorded.intent.semantic_key(),
+                job,
+            )?;
+            tx.execute("INSERT INTO notification_outbox_lineage(candidate_delivery_id,job_id) VALUES(?,?) ON CONFLICT DO NOTHING",crate::db_params![candidate_id.to_string(),job.to_string()])?;
+            if provider_done {
+                // An explicit provider completion discharges the scheduling link.
+                tx.execute("UPDATE notification_outbox_lineage SET settled_at_ms = ? WHERE candidate_delivery_id = ? AND job_id = ? AND settled_at_ms IS NULL",crate::db_params![crate::time::now_ms(),candidate_id.to_string(),job.to_string()])?;
+                // Foundation's all-parent helper uses NOWAIT acquisitions and aborts
+                // this whole transaction if a concurrent ancestor cannot be held.
+                EffectDescendantRepository::lock_all_nowait_in_write(tx, job)?;
+                EffectDescendantRepository::settle_all_raw_in_write(tx, job, chrono::Utc::now())?;
+            }
+            Ok(true)
+        })
+        .await
     }
+}
+
+struct JobPage {
+    jobs: Vec<(Uuid, bool)>,
+    scanned: bool,
+    ambiguous: bool,
+    cursor: String,
 }
 
 pub(in crate::notification_outbox::legacy_ancestry) fn legacy_fanout_gap_key(
@@ -505,17 +528,16 @@ pub(in crate::notification_outbox::legacy_ancestry) fn legacy_fanout_gap_key(
     Uuid::from_bytes(identity)
 }
 
-pub(in crate::notification_outbox::legacy_ancestry) async fn retain_legacy_fanout_gap(
-    tx: &mut EnteredTransaction<'_>,
+pub(in crate::notification_outbox::legacy_ancestry) fn retain_legacy_fanout_gap(
+    tx: &mut WriteTransaction<'_, '_>,
     recorded: &Recorded,
 ) -> Result<(), IngressUowError> {
-    EffectDescendantRepository::attach_raw(
+    EffectDescendantRepository::attach_raw_in_write(
         tx,
         recorded.message,
         &recorded.intent.semantic_key(),
         legacy_fanout_gap_key(recorded),
     )
-    .await
 }
 
 /// Only the latest exact message can be reconstructed from an old context.
@@ -561,8 +583,8 @@ pub(in crate::notification_outbox::legacy_ancestry) fn target(
     }
 }
 
-pub(in crate::notification_outbox::legacy_ancestry) async fn source_matches(
-    tx: &mut EnteredTransaction<'_>,
+pub(in crate::notification_outbox::legacy_ancestry) fn source_matches(
+    tx: &mut WriteTransaction<'_, '_>,
     recorded: &Recorded,
     candidate: &NotificationCandidate,
 ) -> Result<bool, IngressUowError> {
@@ -574,8 +596,7 @@ pub(in crate::notification_outbox::legacy_ancestry) async fn source_matches(
                 .map_or("", |thread| thread.as_str())
                 == candidate.thread_id.as_str());
     }
-    let envelope = crate::ingress_substrate::load_envelope(tx, recorded.message)
-        .await?
+    let envelope = crate::ingress_substrate::load_envelope_in_write(tx, recorded.message)?
         .ok_or(IngressUowError::EffectIntentConflict)?;
     let message = envelope.message();
     if message.from.as_ref() != Some(&candidate.sender_jid) {
@@ -607,34 +628,62 @@ pub(in crate::notification_outbox::legacy_ancestry) async fn source_matches(
     Ok(true)
 }
 
-pub(in crate::notification_outbox::legacy_ancestry) async fn begin_bounded(
+/// Run one adoption step as a writer command, bounded on the wait for the
+/// writer as the interactive transaction was.
+pub(in crate::notification_outbox::legacy_ancestry) async fn write_bounded<T, F>(
     db: &Database,
-) -> Result<EnteredTransaction<'_>, IngressUowError> {
-    let timeout = std::time::Duration::from_millis(100);
-    let mut tx = tokio::time::timeout(timeout, crate::ingress_uow::begin_raw_ingress_writer(db))
-        .await
-        .map_err(|_| IngressUowError::Timeout)??;
-    crate::ingress_uow::bound_raw_transaction(&mut tx).await?;
-    Ok(tx)
+    command: F,
+) -> Result<T, IngressUowError>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, IngressUowError> + Send + 'static,
+{
+    crate::ingress_uow::write_within(
+        db,
+        std::time::Duration::from_millis(100),
+        || IngressUowError::Timeout,
+        command,
+    )
+    .await
 }
 
+async fn read(
+    db: &Database,
+    sql: &str,
+    params: impl crate::db::IntoParams,
+) -> Result<crate::db::Rows, IngressUowError> {
+    Ok(db.guard().await?.query(sql, params).await?)
+}
+
+const HAS_TABLE_SQL: &str = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?";
+
 pub(in crate::notification_outbox::legacy_ancestry) async fn has_table(
-    tx: &mut Transaction<'_>,
+    db: &Database,
     name: &str,
 ) -> Result<bool, IngressUowError> {
-    let query = { "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?" };
-    let mut rows = tx.query(query, crate::db_params![name]).await?;
-    Ok(rows.next().await?.is_some())
+    Ok(read(db, HAS_TABLE_SQL, crate::db_params![name])
+        .await?
+        .next()
+        .await?
+        .is_some())
+}
+
+fn has_table_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    name: &str,
+) -> Result<bool, IngressUowError> {
+    Ok(tx
+        .query_one(HAS_TABLE_SQL, crate::db_params![name])?
+        .is_some())
 }
 
 pub(in crate::notification_outbox::legacy_ancestry) async fn load_page(
     db: &Database,
     cursor: Option<&(MessageKey, i32, Vec<u8>)>,
 ) -> Result<Vec<Recorded>, IngressUowError> {
-    let mut tx = begin_bounded(db).await?;
     let mut rows = match cursor {
-        Some((key,kind,hash)) => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) AND (message_key,kind,semantic_identity_hash) > (?,?,?) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![key.to_storage().to_string(),*kind,hash.clone(),PAGE]).await?,
-        None => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![PAGE]).await?,
+        Some((key,kind,hash)) => read(db, "SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) AND (message_key,kind,semantic_identity_hash) > (?,?,?) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![key.to_storage().to_string(),*kind,hash.clone(),PAGE]).await?,
+        None => read(db, "SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![PAGE]).await?,
     };
     let mut recorded = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -660,7 +709,5 @@ pub(in crate::notification_outbox::legacy_ancestry) async fn load_page(
             intent,
         });
     }
-    drop(rows);
-    tx.commit().await?;
     Ok(recorded)
 }

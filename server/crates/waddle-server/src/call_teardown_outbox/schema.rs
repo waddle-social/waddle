@@ -147,13 +147,12 @@ fn table_sql(table: &'static str, timestamp_type: &str) -> String {
 /// Expand the action set and durable sweep fence atomically. This outbox predates the migration ledger;
 /// like its existing column upgrades, its schema is initialized by the store.
 async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutboxError> {
-    let mut transaction = db.begin_immediate().await?;
-    {
+    db.write(|transaction| {
         let mut rows = transaction.query(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'call_teardown_outbox'",
                 (),
-            ).await?;
-        let Some(row) = rows.next().await? else {
+            )?;
+        let Some(row) = rows.next_row() else {
             return Err(crate::db::DatabaseError::QueryFailed(
                 "call_teardown_outbox table is missing".into(),
             )
@@ -171,16 +170,14 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
                     "SELECT sql FROM sqlite_master WHERE tbl_name = 'call_teardown_outbox' \
                      AND type IN ('index', 'trigger') AND sql IS NOT NULL",
                     (),
-                )
-                .await?;
+                )?;
             let mut dependent_schema = Vec::new();
-            while let Some(row) = rows.next().await? {
+            while let Some(row) = rows.next_row() {
                 dependent_schema.push(row.get::<String>(0)?);
             }
             drop(rows);
             transaction
-                .execute(&table_sql("call_teardown_outbox_retirement", "INTEGER"), ())
-                .await?;
+                .execute(&table_sql("call_teardown_outbox_retirement", "INTEGER"), ())?;
             transaction.execute(
                     "INSERT INTO call_teardown_outbox_retirement (\
                         intent_id, call_id, identity, room_jid, action, generation, occupant, \
@@ -195,21 +192,19 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
                         created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause \
                      FROM call_teardown_outbox",
                     (),
-                ).await?;
+                )?;
             transaction
-                .execute("DROP TABLE call_teardown_outbox", ())
-                .await?;
+                .execute("DROP TABLE call_teardown_outbox", ())?;
             transaction
                 .execute(
                     "ALTER TABLE call_teardown_outbox_retirement RENAME TO call_teardown_outbox",
                     (),
-                )
-                .await?;
+                )?;
             for statement in dependent_schema {
-                transaction.execute(&statement, ()).await?;
+                transaction.execute(&statement, ())?;
             }
         }
-    }
-    transaction.commit().await?;
-    Ok(())
+        Ok(())
+    })
+    .await
 }

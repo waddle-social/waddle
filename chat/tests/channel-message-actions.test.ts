@@ -247,3 +247,14 @@ describe("invokeExtensionAction", () => {
     expect(h.actionError.value).toContain("missing launch metadata");
   });
 });
+
+describe("canModerateMessages", () => {
+  test("moderators, owners and admins may delete other people's messages", async () => {
+    const { canModerateMessages } = await import("../src/components/chat/message-moderation");
+    expect(canModerateMessages({ affiliation: "none", role: "moderator" })).toBe(true);
+    expect(canModerateMessages({ affiliation: "owner", role: "participant" })).toBe(true);
+    expect(canModerateMessages({ affiliation: "admin", role: "participant" })).toBe(true);
+    expect(canModerateMessages({ affiliation: "member", role: "participant" })).toBe(false);
+    expect(canModerateMessages(null)).toBe(false);
+  });
+});

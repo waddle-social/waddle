@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isQuickSwitcherShortcut } from "../src/shell/controllers/use-chat-keyboard";
+import { isQuickSwitcherShortcut, isSearchShortcut } from "../src/shell/controllers/use-chat-keyboard";
 
 function press(key: string, code: string, modifiers: Partial<KeyboardEvent> = {}): KeyboardEvent {
   return { key, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...modifiers } as KeyboardEvent;
@@ -40,5 +40,15 @@ describe("isQuickSwitcherShortcut", () => {
     // Dvorak: "k" sits on the physical V key; the physical K key types "t".
     expect(isQuickSwitcherShortcut(press("k", "KeyV", { ctrlKey: true }), false)).toBe(true);
     expect(isQuickSwitcherShortcut(press("t", "KeyK", { ctrlKey: true }), false)).toBe(false);
+  });
+});
+
+describe("isSearchShortcut", () => {
+  test("Cmd+F on Apple platforms, Ctrl+F elsewhere, and nothing with extra modifiers", () => {
+    expect(isSearchShortcut(press("f", "KeyF", { metaKey: true }), true)).toBe(true);
+    expect(isSearchShortcut(press("f", "KeyF", { ctrlKey: true }), true)).toBe(false);
+    expect(isSearchShortcut(press("f", "KeyF", { ctrlKey: true }), false)).toBe(true);
+    expect(isSearchShortcut(press("f", "KeyF", { ctrlKey: true, shiftKey: true }), false)).toBe(false);
+    expect(isSearchShortcut(press("k", "KeyK", { ctrlKey: true }), false)).toBe(false);
   });
 });

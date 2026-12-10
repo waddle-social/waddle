@@ -1011,6 +1011,7 @@ dependencies = [
  "chrono-tz",
  "jid",
  "minidom 0.18.0",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha1 0.11.0",

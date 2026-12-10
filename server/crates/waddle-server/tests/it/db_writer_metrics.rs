@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::writer_queue::queued;
 use waddle_server::config::LineageConfig;
 use waddle_server::db::{lineage, Database, DatabaseConfig};
 use waddle_server::ingress_uow::{
@@ -487,4 +488,60 @@ async fn statement_cache_activity_is_exported_by_role_and_result() {
             >= 1,
         "the CREATE TABLE is a real schema change"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_commands_report_one_batch_and_one_commit() {
+    let guard = test_support::acquire().await;
+    install_db_writer_observer();
+    let (_directory, db, uow) = durable_uow("batch-metrics").await;
+    let sample = |name: &str| {
+        (
+            guard.histogram_count(name, &[]).unwrap_or(0),
+            guard.histogram_sum(name, &[]).unwrap_or(0.0),
+        )
+    };
+    let commits = || {
+        guard
+            .counter_sum("waddle.db.writer.commits", &[("outcome", "commit")])
+            .unwrap_or(0)
+    };
+    let (count_before, sum_before) = sample("waddle.db.writer.batch_size");
+    let commits_before = commits();
+
+    let gate = db.begin().await.expect("hold the writer");
+    let mut handles = Vec::new();
+    for id in 1..=3_i64 {
+        let uow = uow.clone();
+        handles.push(
+            queued(async move {
+                uow.write_command(COMMAND_WAIT * 5, move |write| {
+                    write.test_transaction_mut().execute(
+                        "INSERT INTO command_rows (id, note) VALUES (?, 'q')",
+                        waddle_server::db_params![id],
+                    )?;
+                    Ok(Settle::Commit(()))
+                })
+                .await
+            })
+            .await,
+        );
+    }
+    gate.rollback().await.expect("release");
+    for handle in handles {
+        handle.await.expect("join").expect("command");
+    }
+
+    for _ in 0..200 {
+        let (count, sum) = sample("waddle.db.writer.batch_size");
+        if count > count_before {
+            assert_eq!(count - count_before, 1, "one batch");
+            assert!((sum - sum_before - 3.0).abs() < f64::EPSILON, "{sum}");
+            assert_eq!(commits() - commits_before, 1, "one COMMIT");
+            assert_eq!(row_count(&db).await, 3);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no batch size sample");
 }

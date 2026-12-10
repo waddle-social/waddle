@@ -28,6 +28,7 @@ import {
   VideoOff,
 } from "lucide-vue-next";
 import type { CallViewMode } from "@/lib/calls/view-mode";
+import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
 
 /**
  * Shared control bar for the in-call surfaces (split + expanded).
@@ -72,7 +73,13 @@ const props = defineProps<{
   raisedHandAvailable?: boolean;
   /** True while this client currently has its hand raised. */
   raisedHandActive?: boolean;
+  /** True for a room huddle, which you leave; a 1:1 call is hung up. */
+  huddle?: boolean;
 }>();
+
+const endLabel = computed(() => callEndVerb(props.huddle === true));
+const noun = computed(() => callNoun(props.huddle === true));
+const returnLabel = computed(() => `Return to ${noun.value}`);
 
 const emit = defineEmits<{
   toggleMic: [];
@@ -102,27 +109,6 @@ const chatButtonLabel = computed(() => {
 });
 
 /**
- * Arrow-key navigation for the two-option Gallery/Speaker radiogroup, per the
- * WAI-ARIA radio-group pattern: an arrow moves selection to the other option
- * (wrapping at both ends) and focus follows the selection (roving tabindex).
- * With two options every arrow flips the mode, so no redundant emit fires.
- */
-function onViewKeydown(event: KeyboardEvent): void {
-  const isArrow =
-    event.key === "ArrowRight" ||
-    event.key === "ArrowDown" ||
-    event.key === "ArrowLeft" ||
-    event.key === "ArrowUp";
-  if (!isArrow) return;
-  event.preventDefault();
-  const next: CallViewMode = props.viewMode === "gallery" ? "speaker" : "gallery";
-  emit("setViewMode", next);
-  const current = event.currentTarget as HTMLElement;
-  const other = current.nextElementSibling ?? current.previousElementSibling;
-  if (other instanceof HTMLElement) other.focus();
-}
-
-/**
  * More ▸ overflow menu (WAI-ARIA menu-button pattern). The trigger
  * carries `aria-haspopup="menu"` + `aria-expanded`; the menu is a
  * `role="menu"` of `menuitem` buttons. Opening focuses the first item;
@@ -143,10 +129,10 @@ const reactionEmojis = ["👍", "❤️", "😂", "🔥", "👏", "🎉"] as con
 function menuItems(): HTMLElement[] {
   const root = moreMenuEl.value;
   if (!root) return [];
-  // Includes the checkbox item (Self-view) alongside the plain action items so
-  // every entry stays in the arrow-key roving-focus order.
+  // Includes the checkbox (Self-view) and radio (stage view) items alongside
+  // the plain action items so every entry stays in the arrow-key order.
   return Array.from(
-    root.querySelectorAll<HTMLElement>('[role="menuitem"],[role="menuitemcheckbox"]'),
+    root.querySelectorAll<HTMLElement>('[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"]'),
   );
 }
 
@@ -277,6 +263,11 @@ function selectSettings(): void {
   closeMore(false);
 }
 
+function selectViewMode(mode: CallViewMode): void {
+  emit("setViewMode", mode);
+  closeMore(true);
+}
+
 function selectSelfView(): void {
   emit("toggleSelfView");
   // Toggling self-view leaves no new surface to receive focus, so return it to
@@ -307,7 +298,8 @@ watch([moreOpen, reactionsOpen], ([moreOpenValue, reactionsOpenValue]) => {
 });
 
 // HuddleStage control bar: round `huddleCtl` buttons (labelled in Expanded,
-// icon-only in Split), a Gallery/Speaker segment and a danger hang-up pill.
+// icon-only in Split) and a danger leave / hang-up pill. Split keeps to the
+// essentials: Chat, the stage view and Picture-in-Picture are Expanded-only.
 // On phones every control is a 52px disc (Mobile-Huddle).
 const rootClass = css({
   containerType: "inline-size",
@@ -323,50 +315,32 @@ const ctlClass = cx(huddleCtl(), css({
   position: "relative",
   "& svg": { width: "20px", height: "20px", flex: "none" },
   _expanded: { bg: "action.subtle", color: "action.text" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
-  _narrow: { width: "52px", height: "52px", px: 0, "& svg": { width: "22px", height: "22px" } },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
+  _narrow: { width: "52px", height: "52px", px: 0 },
 }));
 // Labels drop to screen-reader text when the bar runs out of room.
 const ctlLabelClass = css({ _narrow: { srOnly: true }, "@container (max-width: 900px)": { srOnly: true } });
 const hangupLabelClass = css({ _narrow: { srOnly: true } });
 const srOnly = css({ srOnly: true });
-const segClass = css({ display: "inline-flex", padding: "1", gap: "0.5", borderRadius: "pill", bg: "surface.2" });
-const segItemClass = css({
-  display: "inline-flex",
-  width: "38px",
-  height: "38px",
-  alignItems: "center",
-  justifyContent: "center",
-  border: 0,
-  borderRadius: "pill",
-  bg: "transparent",
-  color: "fg.muted",
-  cursor: "pointer",
-  "& svg": { width: "18px", height: "18px" },
-  _hover: { color: "fg" },
-  _checked: { bg: "surface", color: "fg", boxShadow: "0 0 0 1px {colors.border}" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
-  _narrow: { width: "46px", height: "46px" },
-});
 // Dividers mark nothing once the bar wraps (400px huddle column, phones).
 const dividerClass = css({ width: "1px", height: "24px", bg: "border.soft", mx: "1", _narrow: { display: "none" }, "@container (max-width: 480px)": { display: "none" } });
 const countClass = css({
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  minWidth: "18px",
-  height: "18px",
-  px: "1",
+  minWidth: "20px",
+  height: "20px",
+  px: "1.5",
   borderRadius: "pill",
   bg: "color-mix(in srgb, {colors.fg} 14%, transparent)",
-  font: "700 11px/1 {fonts.body}",
+  textStyle: "badge",
   fontVariantNumeric: "tabular-nums",
   _narrow: { position: "absolute", top: "-2px", right: "-2px" },
 });
 const unreadClass = cx(countClass, css({ bg: "gold", color: "gold.fg" }));
 const hangupClass = cx(btn({ variant: "danger" }), css({
-  height: "44px",
-  minHeight: "44px",
+  height: "target",
+  minHeight: "target",
   borderRadius: "pill",
   px: "4",
   _narrow: { width: "68px", height: "52px", px: 0, justifyContent: "center" },
@@ -374,7 +348,7 @@ const hangupClass = cx(btn({ variant: "danger" }), css({
 const popWrapClass = css({ position: "relative", display: "inline-flex" });
 const reactionMenuClass = cx(menuClasses.content, css({
   position: "absolute",
-  bottom: "calc(100% + 8px)",
+  bottom: "calc(100% + {spacing.2})",
   left: "50%",
   minWidth: 0,
   display: "grid",
@@ -391,15 +365,15 @@ const reactionItemClass = css({
   width: "40px",
   height: "40px",
   border: 0,
-  borderRadius: "10px",
+  borderRadius: "sm",
   bg: "transparent",
-  fontSize: "22px",
+  fontSize: "2xl",
   lineHeight: 1,
   cursor: "pointer",
   _hover: { bg: "state.hover" },
-  _focusVisible: { bg: "state.hover", outline: "2px solid {colors.focus}" },
+  _focusVisible: { bg: "state.hover", outline: "focus" },
 });
-const moreMenuClass = cx(menuClasses.content, css({ position: "absolute", bottom: "calc(100% + 8px)", right: 0, zIndex: 10 }));
+const moreMenuClass = cx(menuClasses.content, css({ position: "absolute", bottom: "calc(100% + {spacing.2})", right: 0, zIndex: 10 }));
 const moreItemClass = cx(menuClasses.item, css({
   _hover: { bg: "state.hover" },
   _focusVisible: { bg: "state.hover" },
@@ -415,7 +389,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="rootClass">
-    <AppTooltip :label="micEnabled ? 'Mute' : 'Unmute'">
+    <AppTooltip :label="micEnabled ? 'Mute' : 'Unmute'" shortcut="M">
       <button
         type="button"
         :class="ctlClass"
@@ -427,18 +401,19 @@ onBeforeUnmount(() => {
         <span :class="isExpanded ? ctlLabelClass : srOnly">{{ micEnabled ? "Mute" : "Unmute" }}</span>
       </button>
     </AppTooltip>
-    <AppTooltip :label="camEnabled ? 'Camera off' : 'Camera on'">
+    <AppTooltip :label="camEnabled ? 'Stop video' : 'Start video'" shortcut="V">
       <button
         type="button"
         :class="ctlClass"
         :aria-pressed="!camEnabled"
+        :data-off="!camEnabled"
         @click="emit('toggleCam')"
       >
         <component :is="camEnabled ? Video : VideoOff" aria-hidden="true" />
-        <span :class="isExpanded ? ctlLabelClass : srOnly">{{ camEnabled ? "Off" : "On" }}</span>
+        <span :class="isExpanded ? ctlLabelClass : srOnly">{{ camEnabled ? "Camera" : "Start video" }}</span>
       </button>
     </AppTooltip>
-    <AppTooltip v-if="screenShareSupported" :label="screenShareEnabled ? 'Stop sharing' : 'Share screen'">
+    <AppTooltip v-if="screenShareSupported" :label="screenShareEnabled ? 'Stop sharing' : 'Share screen'" shortcut="S">
       <button
         type="button"
         :class="ctlClass"
@@ -450,61 +425,27 @@ onBeforeUnmount(() => {
       </button>
     </AppTooltip>
 
-    <!-- Gallery ⟷ Speaker view switcher. Sticky for the call; a pin or an
-         incoming screen share still overrides the chosen layout's large tile.
-         A radiogroup (single-choice) rather than two independent toggles. -->
-    <div :class="segClass" role="radiogroup" aria-label="Stage view">
-      <AppTooltip label="Gallery view">
-        <button
-          type="button"
-          role="radio"
-          :class="segItemClass"
-          aria-label="Gallery view"
-          :aria-checked="viewMode === 'gallery'"
-          :tabindex="viewMode === 'gallery' ? 0 : -1"
-          @click="emit('setViewMode', 'gallery')"
-          @keydown="onViewKeydown"
-        >
-          <LayoutGrid aria-hidden="true" />
-        </button>
-      </AppTooltip>
-      <AppTooltip label="Speaker view">
-        <button
-          type="button"
-          role="radio"
-          :class="segItemClass"
-          aria-label="Speaker view"
-          :aria-checked="viewMode === 'speaker'"
-          :tabindex="viewMode === 'speaker' ? 0 : -1"
-          @click="emit('setViewMode', 'speaker')"
-          @keydown="onViewKeydown"
-        >
-          <SquareUser aria-hidden="true" />
-        </button>
-      </AppTooltip>
-    </div>
-
     <span :class="dividerClass" aria-hidden="true" />
 
     <!-- Three sizes, one step at a time: split ⇄ expanded ⇄ fullscreen. Each
          size offers at most one step down and one step up, and fullscreen
          offers only its exit, so the buttons never stack into another
          "bigger". -->
-    <AppTooltip v-if="!isImmersive" :label="isExpanded ? 'Collapse call' : 'Expand call'">
+    <AppTooltip v-if="!isImmersive" :label="isExpanded ? `Collapse ${noun}` : `Expand ${noun}`">
       <button
         type="button"
         :class="ctlClass"
-        :aria-label="isExpanded ? 'Collapse call to split view' : 'Expand call to fill the chat pane'"
+        :aria-label="isExpanded ? `Collapse ${noun} to split view` : `Expand ${noun} to fill the chat pane`"
         @click="emit('toggleExpanded')"
       >
         <component :is="isExpanded ? Minimize2 : Maximize2" aria-hidden="true" />
       </button>
     </AppTooltip>
-    <AppTooltip v-if="isExpanded" :label="isImmersive ? 'Exit fullscreen' : 'Fullscreen'">
+    <AppTooltip v-if="isExpanded" :label="isImmersive ? 'Exit fullscreen' : 'Fullscreen'" :shortcut="isImmersive ? 'Esc' : 'F'">
       <button
         type="button"
         :class="ctlClass"
-        :aria-label="isImmersive ? 'Exit fullscreen' : 'Show call fullscreen'"
+        :aria-label="isImmersive ? 'Exit fullscreen' : `Show ${noun} fullscreen`"
         @click="emit('toggleFullscreen')"
       >
         <component :is="isImmersive ? Minimize : Fullscreen" aria-hidden="true" />
@@ -545,7 +486,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-    <AppTooltip v-if="raisedHandAvailable" :label="raisedHandActive ? 'Lower hand' : 'Raise hand'">
+    <AppTooltip v-if="raisedHandAvailable" :label="raisedHandActive ? 'Lower hand' : 'Raise hand'" shortcut="R">
       <button
         type="button"
         :class="ctlClass"
@@ -573,7 +514,7 @@ onBeforeUnmount(() => {
         >{{ participantCount }}</span>
       </button>
     </AppTooltip>
-    <AppTooltip :label="chatOpen ? 'Close chat' : 'Open chat'">
+    <AppTooltip v-if="isExpanded" :label="chatOpen ? 'Close chat' : 'Open chat'">
       <button
         type="button"
         :class="ctlClass"
@@ -590,11 +531,11 @@ onBeforeUnmount(() => {
         >{{ chatUnread }}</span>
       </button>
     </AppTooltip>
-    <AppTooltip v-if="pictureInPictureSupported" :label="pictureInPictureActive ? 'Return to call' : 'Picture-in-Picture'">
+    <AppTooltip v-if="isExpanded && pictureInPictureSupported" :label="pictureInPictureActive ? returnLabel : 'Picture-in-Picture'">
       <button
         type="button"
         :class="ctlClass"
-        :aria-label="pictureInPictureActive ? 'Return to call' : 'Open Picture-in-Picture'"
+        :aria-label="pictureInPictureActive ? returnLabel : 'Open Picture-in-Picture'"
         :aria-pressed="pictureInPictureActive"
         @click="emit('togglePictureInPicture')"
       >
@@ -622,6 +563,32 @@ onBeforeUnmount(() => {
         aria-label="More options"
         @keydown="onMoreMenuKeydown"
       >
+        <!-- Gallery / Speaker: sticky for the call; a pin or an incoming
+             screen share still overrides the chosen layout's large tile. -->
+        <template v-if="isExpanded">
+          <button
+            type="button"
+            role="menuitemradio"
+            :aria-checked="viewMode === 'gallery'"
+            :class="moreItemClass"
+            @click="selectViewMode('gallery')"
+          >
+            <LayoutGrid aria-hidden="true" />
+            <span>Gallery view</span>
+            <Check v-if="viewMode === 'gallery'" data-check aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            :aria-checked="viewMode === 'speaker'"
+            :class="moreItemClass"
+            @click="selectViewMode('speaker')"
+          >
+            <SquareUser aria-hidden="true" />
+            <span>Speaker view</span>
+            <Check v-if="viewMode === 'speaker'" data-check aria-hidden="true" />
+          </button>
+        </template>
         <button
           type="button"
           role="menuitemcheckbox"
@@ -640,21 +607,21 @@ onBeforeUnmount(() => {
           @click="selectSettings"
         >
           <Settings aria-hidden="true" />
-          <span>Call settings</span>
+          <span>Voice &amp; video settings</span>
         </button>
       </div>
     </div>
 
     <span :class="dividerClass" aria-hidden="true" />
 
-    <AppTooltip label="Hang up">
+    <AppTooltip :label="endLabel">
       <button
         type="button"
         :class="hangupClass"
         @click="emit('hangup')"
       >
         <PhoneOff aria-hidden="true" />
-        <span :class="hangupLabelClass">Hang up</span>
+        <span :class="hangupLabelClass">{{ endLabel }}</span>
       </button>
     </AppTooltip>
   </div>

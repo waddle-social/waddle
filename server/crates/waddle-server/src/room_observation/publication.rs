@@ -1,7 +1,7 @@
 use super::ObservationRuntimeError;
 use crate::ingress::nested::{NestedContinuation, NestedOutcome};
 use crate::ingress::IngressDecisionClass;
-use crate::ingress_uow::RoomObservationRepository;
+use crate::ingress_uow::{IngressUowError, RoomObservationRepository, Settle};
 use crate::server::routes::interpret::plan_room_result;
 use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
 use crate::server::routes::websocket::WebSocketState;
@@ -13,11 +13,22 @@ pub(super) async fn publish_pending(
     subscription: &RoomObservationSubscription,
 ) -> Result<(), ObservationRuntimeError> {
     let authority = state.ingress_of(&subscription.room);
-    let mut tx = authority.observation_transaction().await?;
-    let publication =
-        RoomObservationRepository::publication(&mut tx, subscription, crate::time::now_ms())
-            .await?;
-    tx.commit().await?;
+    let subscription = subscription.clone();
+    let publication = authority
+        .observation_write(move |write| {
+            RoomObservationRepository::publication_in_write(
+                write.transaction_mut(),
+                &subscription,
+                crate::time::now_ms(),
+            )
+            .map(Settle::Commit)
+            .map_err(IngressUowError::from)
+        })
+        .await
+        .map_err(|error| match error {
+            IngressUowError::RoomObservation(error) => ObservationRuntimeError::Store(error),
+            error => ObservationRuntimeError::Ingress(error),
+        })?;
     let Some(publication) = publication else {
         return Ok(());
     };

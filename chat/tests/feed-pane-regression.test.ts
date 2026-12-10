@@ -24,15 +24,20 @@ function occurrences(haystack: string, needle: string): number {
 }
 
 describe("FeedPane composer regression", () => {
-  test("renders a single feed create surface with all feed content modes", () => {
+  test("renders a single feed create surface with Post and Story only", () => {
     expect(occurrences(feedPaneSource, "<FeedUpdateComposer")).toBe(1);
     expect(feedPaneSource).toContain(':publish-post="publishPost"');
     expect(feedPaneSource).toContain(':publish-story="publishStory"');
     expect(feedPaneSource).toContain(':initial-mode="initialComposerMode"');
     expect(composerSource).toContain('aria-label="Create feed update"');
     expect(composerSource).toContain('role="tablist" aria-label="Feed update type"');
-    for (const mode of ["post", "story", "mood", "activity", "tune", "profile"]) {
+    for (const mode of ["post", "story"]) {
       expect(composerSource).toContain(`id: "${mode}"`);
+    }
+    // Mood, activity, tune and profile live in Settings.
+    for (const mode of ["mood", "activity", "tune", "profile"]) {
+      expect(composerSource).not.toContain(`id: "${mode}"`);
+      expect(feedPaneSource).not.toContain(`:publish-${mode}=`);
     }
   });
 
@@ -60,16 +65,13 @@ describe("FeedPane composer regression", () => {
     expect(composerSource).toContain('const composerMode = ref<ComposerMode>(props.initialMode)');
   });
 
-  test("does not leak story errors or stale profile loads across composer modes", () => {
+  test("does not leak story errors across composer modes", () => {
     expect(composerSource).toContain("storyComposerError.value = null");
     expect(composerSource).toContain('composerMode === \'story\' && storyComposerError');
     expect(composerSource).toContain("function setComposerFeedback(mode: ComposerMode");
     expect(composerSource).toContain("if (composerMode.value !== mode) return");
     expect(composerSource).toContain('setComposerFeedback("story", "success"');
     expect(composerSource).toContain('if (composerMode.value === "story")');
-    expect(composerSource).toContain("let profileLoadRequestId = 0");
-    expect(composerSource).toContain("requestId !== profileLoadRequestId || selfJid !== props.selfJid");
-    expect(composerSource).toContain("Load your saved profile before publishing changes.");
   });
 });
 

@@ -126,15 +126,13 @@ async fn route_to_connection_offline_session_initiate_bounce_carries_no_credenti
     let bob_identity = waddle_sfu::Identity::from_jid(bob.clone());
     let earlier_token = sfu
         .issue_join_token(
-            &call_id,
-            &bob_identity,
+            &waddle_sfu::MintGrant::unchecked(&call_id, &bob_identity),
             MediaCapabilities::direct_call_peer(),
         )
         .expect("mint earlier");
     let token = sfu
         .issue_join_token(
-            &call_id,
-            &bob_identity,
+            &waddle_sfu::MintGrant::unchecked(&call_id, &bob_identity),
             MediaCapabilities::direct_call_peer(),
         )
         .expect("mint");

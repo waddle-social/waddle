@@ -1308,28 +1308,9 @@ struct FrameAuthority {
     transport: Arc<TransportAuthority>,
     mode: FrameMode,
     space_reply: Option<SpaceReplyAuthority>,
-    has_bookmark_payload: bool,
 }
 
 impl WriteAuthority for FrameAuthority {
-    fn prepare(
-        &self,
-    ) -> Option<crate::server::routes::websocket::supervised_io::WritePreparation<'_>> {
-        let Some(SpaceReplyAuthority::Managed(grant)) = self.space_reply.as_ref() else {
-            return None;
-        };
-        if !grant.needs_delivery_hold() {
-            return None;
-        }
-        Some(Box::pin(async move {
-            let guard = grant
-                .hold_delivery(self.has_bookmark_payload)
-                .await
-                .ok_or(())?;
-            Ok(Box::new(guard) as Box<dyn Send + '_>)
-        }))
-    }
-
     fn revoked(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             match self.mode {
@@ -1442,7 +1423,6 @@ impl WebSocketOutboundFrame {
                 transport: Arc::clone(transport),
                 mode,
                 space_reply: None,
-                has_bookmark_payload: false,
             }),
         }
     }
@@ -1542,10 +1522,6 @@ where
             return Err(OutputError::WrongConnection);
         }
         let permitted = match &grant {
-            SpaceReplyAuthority::Managed(grant) => {
-                requester == grant.replay_identity().recipient()
-                    && payload.protected_space_reply() == Some(grant.replay_identity())
-            }
             SpaceReplyAuthority::Unmanaged(guard) => {
                 payload.protected_space_reply().is_none()
                     && guard.permits_reply(&payload.as_ref().to_element(), requester)
@@ -1554,17 +1530,12 @@ where
         if self.authority.phase() != TransportPhase::Open || !permitted {
             return Err(OutputError::InvalidFrame);
         }
-        let has_bookmark_payload = match &grant {
-            SpaceReplyAuthority::Managed(grant) => grant.bookmark_has_payload(&payload),
-            SpaceReplyAuthority::Unmanaged(_) => false,
-        };
         Ok(WebSocketOutboundFrame {
             frame: Message::Text(payload.wire().to_owned().into()),
             authority: Arc::new(FrameAuthority {
                 transport: Arc::clone(&self.authority),
                 mode: FrameMode::Data,
                 space_reply: Some(grant),
-                has_bookmark_payload,
             }),
         })
     }

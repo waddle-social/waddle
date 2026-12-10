@@ -17,7 +17,9 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 use super::error::DurableSmError;
 use super::operations::{self, OperationKind, OperationOutcome};
 use super::record::{self, DurableSessionRecord, RecordedClaim};
-use super::store::DurableSmStore;
+use super::store::{claim_is_held_in_write, DurableSmStore, WriteFailure};
+use crate::writer::Settle;
+use waddle_db::{DatabaseError, WriteTransaction};
 
 /// Identity of one enable attempt, minted before the commit.
 ///
@@ -146,90 +148,10 @@ impl DurableSmStore {
         if *request.principal.bare_jid() != request.full_jid.to_bare() {
             return Err(EnableRejection::ResourceMismatch.into());
         }
-        let claim = self
-            .write_claim(request.claim)
-            .map_err(EnableRejection::from)?;
-        let mut tx = self.begin_write().await.map_err(EnableRejection::from)?;
-        if let Some(claim) = claim {
-            if !self
-                .claim_is_held(&mut tx, operation.session, claim)
-                .await
-                .map_err(EnableRejection::from)?
-            {
-                return Err(EnableRejection::ClaimFenceMissing.into());
-            }
-        }
-        if let Some(existing) = operations::find(&mut tx, operation.id)
+        let claim = self.write_claim(request.claim);
+        let command = OwnedEnable::new(operation, &request);
+        self.write(move |tx| enable_in_write(tx, claim.as_ref(), &command))
             .await
-            .map_err(EnableRejection::from)?
-        {
-            let stored = record::load(&mut tx, operation.session)
-                .await
-                .map_err(EnableRejection::from)?;
-            tx.rollback()
-                .await
-                .map_err(|error| EnableRejection::Store(error.into()))?;
-            if existing.kind != OperationKind::Enable
-                || existing.session != operation.session
-                || existing.generation != first_generation()
-            {
-                return Err(EnableRejection::OperationReused.into());
-            }
-            return match existing.outcome {
-                OperationOutcome::Abandoned => Err(EnableRejection::Abandoned.into()),
-                OperationOutcome::Committed => {
-                    match committed_witness(stored, operation, request.binding) {
-                        Some(witness) => Ok(witness),
-                        None => Err(EnableRejection::OperationReused.into()),
-                    }
-                }
-            };
-        }
-        if record::token_exists(&mut tx, &operation.token.digest())
-            .await
-            .map_err(EnableRejection::from)?
-        {
-            return Err(EnableRejection::ResumeTokenCollision.into());
-        }
-        let generation = first_generation();
-        let stored = DurableSessionRecord {
-            session: operation.session,
-            full_jid: request.full_jid.clone(),
-            state: DurableSmState::Live,
-            generation,
-            binding: request.binding.clone(),
-            principal: request.principal.clone(),
-            claim: claim.map(RecordedClaim::from_fence),
-            inbound_handled: 0,
-            window: OutboundWindow::EMPTY,
-            unacked_bytes: 0,
-            max_resume: request.max_resume,
-            detached_at: None,
-            enable_operation: operation.id,
-            last_operation: operation.id,
-            occupancy_session: Some(request.occupancy_session),
-        };
-        record::insert(&mut tx, &stored, &operation.token.digest(), request.now)
-            .await
-            .map_err(EnableRejection::from)?;
-        operations::record_committed(
-            &mut tx,
-            operation.id,
-            operation.session,
-            OperationKind::Enable,
-            generation,
-            request.now,
-        )
-        .await
-        .map_err(EnableRejection::from)?;
-        match tx.commit().await {
-            Ok(()) => Ok(EnabledCommit {
-                fence: stored.fence(),
-                token: operation.token.clone(),
-                max_resume: request.max_resume,
-            }),
-            Err(cause) => Err(EnableError::Indeterminate(cause.into())),
-        }
     }
 
     /// Settle an enable whose commit outcome is unknown.
@@ -244,20 +166,23 @@ impl DurableSmStore {
         binding: &BindingRef,
         now: DateTime<Utc>,
     ) -> Result<EnableResolution, DurableSmError> {
-        let mut tx = self.begin_write().await?;
-        let row = operations::abandon(
-            &mut tx,
-            operation.id,
-            operation.session,
-            OperationKind::Enable,
-            first_generation(),
-            now,
-        )
-        .await?;
-        let stored = record::load(&mut tx, operation.session).await?;
+        let (id, session) = (operation.id, operation.session);
         // The marker must be durable before its absence of a commit is
         // reported; a failed commit here leaves the outcome unknown.
-        tx.commit().await?;
+        let (row, stored) = self
+            .write::<_, DurableSmError, _>(move |tx| {
+                let row = operations::abandon_in_write(
+                    tx,
+                    id,
+                    session,
+                    OperationKind::Enable,
+                    first_generation(),
+                    now,
+                )?;
+                let stored = record::load_in_write(tx, session)?;
+                Ok(Settle::Commit((row, stored)))
+            })
+            .await?;
         if row.kind != OperationKind::Enable || row.session != operation.session {
             return Err(DurableSmError::CorruptRecord {
                 field: "enable operation",
@@ -280,6 +205,123 @@ impl DurableSmStore {
                 None => EnableResolution::Superseded,
             },
         })
+    }
+}
+
+/// An enable's inputs copied out of their borrows for a writer command.
+struct OwnedEnable {
+    operation: EnableOperation,
+    binding: BindingRef,
+    principal: AuthenticatedPrincipalRef,
+    full_jid: FullJid,
+    max_resume: Duration,
+    occupancy_session: OccupancySessionGeneration,
+    now: DateTime<Utc>,
+}
+
+impl OwnedEnable {
+    fn new(operation: &EnableOperation, request: &EnableRequest<'_>) -> Self {
+        Self {
+            operation: operation.clone(),
+            binding: request.binding.clone(),
+            principal: request.principal.clone(),
+            full_jid: request.full_jid.clone(),
+            max_resume: request.max_resume,
+            occupancy_session: request.occupancy_session,
+            now: request.now,
+        }
+    }
+}
+
+fn enable_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    claim: Option<&SmClaimFence>,
+    enable: &OwnedEnable,
+) -> Result<Settle<EnabledCommit>, EnableError> {
+    let operation = &enable.operation;
+    if let Some(claim) = claim {
+        if !claim_is_held_in_write(tx, operation.session, claim).map_err(EnableRejection::from)? {
+            return Err(EnableRejection::ClaimFenceMissing.into());
+        }
+    }
+    if let Some(existing) =
+        operations::find_in_write(tx, operation.id).map_err(EnableRejection::from)?
+    {
+        let stored = record::load_in_write(tx, operation.session).map_err(EnableRejection::from)?;
+        if existing.kind != OperationKind::Enable
+            || existing.session != operation.session
+            || existing.generation != first_generation()
+        {
+            return Err(EnableRejection::OperationReused.into());
+        }
+        return match existing.outcome {
+            OperationOutcome::Abandoned => Err(EnableRejection::Abandoned.into()),
+            OperationOutcome::Committed => {
+                match committed_witness(stored, operation, &enable.binding) {
+                    Some(witness) => Ok(Settle::Rollback(witness)),
+                    None => Err(EnableRejection::OperationReused.into()),
+                }
+            }
+        };
+    }
+    if record::token_exists_in_write(tx, &operation.token.digest())
+        .map_err(EnableRejection::from)?
+    {
+        return Err(EnableRejection::ResumeTokenCollision.into());
+    }
+    let generation = first_generation();
+    let stored = DurableSessionRecord {
+        session: operation.session,
+        full_jid: enable.full_jid.clone(),
+        state: DurableSmState::Live,
+        generation,
+        binding: enable.binding.clone(),
+        principal: enable.principal.clone(),
+        claim: claim.map(RecordedClaim::from_fence),
+        inbound_handled: 0,
+        window: OutboundWindow::EMPTY,
+        unacked_bytes: 0,
+        max_resume: enable.max_resume,
+        detached_at: None,
+        enable_operation: operation.id,
+        last_operation: operation.id,
+        occupancy_session: Some(enable.occupancy_session),
+    };
+    record::insert_in_write(tx, &stored, &operation.token.digest(), enable.now)
+        .map_err(EnableRejection::from)?;
+    operations::record_committed_in_write(
+        tx,
+        operation.id,
+        operation.session,
+        OperationKind::Enable,
+        generation,
+        enable.now,
+    )
+    .map_err(EnableRejection::from)?;
+    Ok(Settle::Commit(EnabledCommit {
+        fence: stored.fence(),
+        token: operation.token.clone(),
+        max_resume: enable.max_resume,
+    }))
+}
+
+impl WriteFailure for EnableError {
+    fn not_begun(error: DatabaseError) -> Self {
+        EnableRejection::Store(error.into()).into()
+    }
+
+    fn unconfirmed(error: DatabaseError) -> Self {
+        Self::Indeterminate(error.into())
+    }
+}
+
+impl WriteFailure for DurableSmError {
+    fn not_begun(error: DatabaseError) -> Self {
+        Self::Database(error)
+    }
+
+    fn unconfirmed(error: DatabaseError) -> Self {
+        Self::Database(error)
     }
 }
 

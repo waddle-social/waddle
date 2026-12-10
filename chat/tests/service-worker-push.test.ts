@@ -31,19 +31,29 @@ function fakeRegistry(accounts: Array<{ key: string; bareJid: string }>) {
   };
 }
 
-function loadServiceWorker(windowClients: Array<Record<string, unknown>> = [], indexedDB?: unknown) {
+function loadServiceWorker(
+  windowClients: Array<Record<string, unknown>> = [],
+  indexedDB?: unknown,
+  /// Clients the worker controls (default: all), and the banners it has up.
+  extra: { controlled?: Array<Record<string, unknown>>; shown?: Array<Record<string, unknown>>; endpoint?: string } = {},
+) {
   const listeners = new Map<string, Listener[]>();
   const setAppBadge = mock(async (_count?: number) => {});
   const clearAppBadge = mock(async () => {});
   const showNotification = mock(async (_title: string, _options: NotificationOptions) => {});
   const clients = {
-    matchAll: mock(async (_options?: unknown) => windowClients),
+    matchAll: mock(async (options?: { includeUncontrolled?: boolean }) =>
+      options?.includeUncontrolled ? windowClients : extra.controlled ?? windowClients),
     openWindow: mock(async (_url: string) => null),
   };
   const self = {
     location: { origin: "https://chat.example.test" },
     clients: { claim: mock(async () => {}) },
-    registration: { showNotification },
+    registration: {
+      showNotification,
+      getNotifications: async () => extra.shown ?? [],
+      pushManager: { getSubscription: async () => (extra.endpoint ? { endpoint: extra.endpoint } : null) },
+    },
     skipWaiting: mock(async () => {}),
     indexedDB,
     addEventListener: (type: string, listener: Listener) => {
@@ -116,6 +126,14 @@ async function showPush(envelope: Record<string, unknown>) {
 }
 
 describe("service worker push handling", () => {
+  test("a thread reply gets its own banner tag, so it never replaces the room's banner", async () => {
+    const base = { class: "personal_mention", conversation: "general@muc.waddle.social", to: "Alice@waddle.social" };
+    const room = await showPush(base);
+    const thread = await showPush({ ...base, thread: "t1" });
+    expect(room.options.tag).toBe("alice@waddle.social general@muc.waddle.social");
+    expect(thread.options.tag).toBe("alice@waddle.social general@muc.waddle.social#thread:t1");
+  });
+
   test("minimal v=1 payload renders default count title with no body preview, updates badge", async () => {
     // Canonical v=1 envelope from
     // `crates/waddle-xmpp/src/push/envelope.rs::PushEnvelope`. XEP-0357
@@ -761,5 +779,169 @@ describe("service worker push handling", () => {
     // simplification.
     await fire("item-A");
     expect(worker.showNotification).toHaveBeenCalledTimes(2);
+  });
+  describe("focused window", () => {
+    const push = { v: 1, class: "dm", conversation: "carol@waddle.social", item: "i-1", unread: 2, to: "alice@waddle.social" };
+    const accounts = [
+      { key: "aaaaaaaaaaaaaaaa", bareJid: "alice@waddle.social" },
+      { key: "bbbbbbbbbbbbbbbb", bareJid: "bob@waddle.social" },
+    ];
+    async function deliver(client: Record<string, unknown>, endpoint?: string) {
+      const worker = loadServiceWorker([{ postMessage: mock(() => {}), ...client }], fakeRegistry(accounts), { endpoint });
+      const event = makePushEvent({ json: () => push });
+      worker.dispatch("push", event);
+      await event.done();
+      return worker;
+    }
+
+    test("a focused, visible chat window gets no banner but still the badge and the count", async () => {
+      const postMessage = mock((_message: unknown) => {});
+      const worker = await deliver({
+        url: "https://chat.example.test/a/aaaaaaaaaaaaaaaa/r/general",
+        focused: true,
+        visibilityState: "visible",
+        postMessage,
+      });
+      expect(worker.showNotification).not.toHaveBeenCalled();
+      expect(worker.setAppBadge).toHaveBeenCalledWith(2);
+      expect(postMessage).toHaveBeenCalledWith({ type: "waddle:unread-count", unreadCount: 2 });
+    });
+
+    test.each([
+      ["unfocused", { url: "https://chat.example.test/", focused: false, visibilityState: "visible" }],
+      ["hidden", { url: "https://chat.example.test/", focused: true, visibilityState: "hidden" }],
+      ["showing another account", { url: "https://chat.example.test/a/bbbbbbbbbbbbbbbb/", focused: true, visibilityState: "visible" }],
+      ["on a bare path (account unknown)", { url: "https://chat.example.test/r/general", focused: true, visibilityState: "visible" }],
+    ])("a window that is %s still gets the banner", async (_name, client) => {
+      const worker = await deliver(client);
+      expect(worker.showNotification).toHaveBeenCalledTimes(1);
+    });
+
+    test("Safari always gets the banner: it revokes subscriptions whose pushes show nothing", async () => {
+      const worker = await deliver(
+        { url: "https://chat.example.test/a/aaaaaaaaaaaaaaaa/", focused: true, visibilityState: "visible" },
+        "https://web.push.apple.com/abc",
+      );
+      expect(worker.showNotification).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("notification click", () => {
+    const click = () => makeNotificationClickEvent({ url: "/r/general%40muc.example.com?thread=t1" });
+    /// A page that answers the worker's navigate request on its port.
+    const page = (ok: boolean) => ({
+      id: "c1",
+      url: "https://chat.example.test/",
+      focus: mock(async () => {}),
+      navigate: mock(async (_url: string) => null),
+      postMessage: mock((message: { type: string }, ports: MessagePort[]) => {
+        if (message.type === "waddle:navigate") ports[0]?.postMessage({ ok });
+      }),
+    });
+
+    test("routes in-app, without reloading the tab, when the page answers", async () => {
+      const client = page(true);
+      const worker = loadServiceWorker([client]);
+      const event = click();
+      worker.dispatch("notificationclick", event);
+      await event.done();
+
+      expect(client.focus).toHaveBeenCalled();
+      expect(client.postMessage.mock.calls[0]?.[0]).toEqual({
+        type: "waddle:navigate",
+        url: "/r/general%40muc.example.com?thread=t1",
+      });
+      expect(client.navigate).not.toHaveBeenCalled();
+      expect(worker.clients.openWindow).not.toHaveBeenCalled();
+    });
+
+    test("falls back to a navigation when the page declines, and survives its rejection", async () => {
+      const client = page(false);
+      client.navigate = mock(async (_url: string) => { throw new TypeError("not controlled"); });
+      const worker = loadServiceWorker([client]);
+      const event = click();
+      worker.dispatch("notificationclick", event);
+      await event.done();
+
+      expect(client.navigate).toHaveBeenCalledWith("/r/general%40muc.example.com?thread=t1");
+      expect(worker.clients.openWindow).not.toHaveBeenCalled();
+    });
+
+    test("a tab the worker does not control is left alone: the conversation opens in a new window", async () => {
+      const client = page(true);
+      const worker = loadServiceWorker([client], undefined, { controlled: [] });
+      const event = click();
+      worker.dispatch("notificationclick", event);
+      await event.done();
+
+      expect(client.focus).not.toHaveBeenCalled();
+      expect(worker.clients.openWindow).toHaveBeenCalledWith("/r/general%40muc.example.com?thread=t1");
+    });
+  });
+
+  test("v=1 envelope: an incoming call routes to the caller's DM", async () => {
+    const { title, options } = await showPush({ class: "call", conversation: "carol@waddle.social", unread: 1 });
+    expect(title).toBe("Incoming call");
+    expect(options.data.url).toBe("/dm/carol%40waddle.social");
+  });
+
+  describe("class 'read'", () => {
+    const banner = (context: Record<string, unknown>) => ({ data: { url: "/", context }, close: mock(() => {}) });
+    async function read(envelope: Record<string, unknown>, shown: Array<ReturnType<typeof banner>>) {
+      const client = { postMessage: mock((_message: unknown) => {}) };
+      const worker = loadServiceWorker([client], undefined, { shown });
+      const event = makePushEvent({ json: () => ({ v: 1, class: "read", to: "alice@waddle.social", ...envelope }) });
+      worker.dispatch("push", event);
+      await event.done();
+      return { worker, client };
+    }
+
+    test("a room read closes its own banners but not thread ones, shows nothing, updates the badge", async () => {
+      const room = "general@muc.waddle.social";
+      const feed = banner({ to: "Alice@waddle.social", conversation: room, class: "personal_mention" });
+      const thread = banner({ to: "alice@waddle.social", conversation: room, thread: "t1", class: "personal_mention" });
+      const otherRoom = banner({ to: "alice@waddle.social", conversation: "random@muc.waddle.social" });
+      const otherAccount = banner({ to: "bob@waddle.social", conversation: room });
+      const { worker, client } = await read({ conversation: room, unread: 3 }, [feed, thread, otherRoom, otherAccount]);
+
+      expect(feed.close).toHaveBeenCalledTimes(1);
+      expect(thread.close).not.toHaveBeenCalled();
+      expect(otherRoom.close).not.toHaveBeenCalled();
+      expect(otherAccount.close).not.toHaveBeenCalled();
+      expect(worker.showNotification).not.toHaveBeenCalled();
+      expect(worker.setAppBadge).toHaveBeenCalledWith(3);
+      expect(client.postMessage).toHaveBeenCalledWith({ type: "waddle:unread-count", unreadCount: 3 });
+    });
+
+    test("a late read never closes a newer message's banner, nor applies its stale badge", async () => {
+      const room = "general@muc.waddle.social";
+      const older = banner({ to: "alice@waddle.social", conversation: room, seq: 10 });
+      const newer = banner({ to: "alice@waddle.social", conversation: room, seq: 12 });
+      const { worker, client } = await read({ conversation: room, seq: 11, unread: 0 }, [older, newer]);
+      expect(older.close).toHaveBeenCalledTimes(1);
+      expect(newer.close).not.toHaveBeenCalled();
+      expect(worker.clearAppBadge).not.toHaveBeenCalled();
+      expect(client.postMessage).not.toHaveBeenCalled();
+    });
+
+    test("a DM read closes its thread banners too: a DM has one row", async () => {
+      const dmThread = banner({ to: "alice@waddle.social", conversation: "carol@waddle.social", thread: "t1", class: "dm" });
+      await read({ conversation: "carol@waddle.social", unread: 0 }, [dmThread]);
+      expect(dmThread.close).toHaveBeenCalledTimes(1);
+    });
+
+    test("a thread read closes only that thread's banners and clears a zero badge", async () => {
+      const room = "general@muc.waddle.social";
+      const feed = banner({ to: "alice@waddle.social", conversation: room });
+      const thread = banner({ to: "alice@waddle.social", conversation: room, thread: "t1" });
+      const otherThread = banner({ to: "alice@waddle.social", conversation: room, thread: "t2" });
+      const { worker } = await read({ conversation: room, thread: "t1", unread: 0 }, [feed, thread, otherThread]);
+
+      expect(thread.close).toHaveBeenCalledTimes(1);
+      expect(feed.close).not.toHaveBeenCalled();
+      expect(otherThread.close).not.toHaveBeenCalled();
+      expect(worker.showNotification).not.toHaveBeenCalled();
+      expect(worker.clearAppBadge).toHaveBeenCalled();
+    });
   });
 });

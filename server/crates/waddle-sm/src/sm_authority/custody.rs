@@ -10,8 +10,9 @@ use thiserror::Error;
 use waddle_xmpp::auth::AuthenticatedPrincipalRef;
 use waddle_xmpp::ownership::{SessionGeneration, SmSessionKey};
 use waddle_xmpp::stream_management::durable::{
-    check_owner_fence, AckKind, AppendError, DurableSmState, Exposure, FenceError, HandledDecision,
-    HandledError, OutboundWindow, OwnerFence, ReplayRange, SmOperationId, SmOrdinal,
+    check_owner_fence, AckKind, AppendError, DurableSmState, Exposure, ExposureBounds, FenceError,
+    HandledDecision, HandledError, OutboundWindow, OwnerFence, ReplayRange, SmOperationId,
+    SmOrdinal,
 };
 use waddle_xmpp::stream_management::persistence::{
     PersistedUnackedStanza, SmClaimFence, SmReplayPayload,
@@ -22,9 +23,11 @@ use super::error::DurableSmError;
 use super::operations::{self, OperationKind, OperationOutcome};
 use super::record::{self, DurableSessionRecord};
 use super::store::DurableSmStore;
+use super::store::{claim_is_held_in_write, WriteFailure};
 use crate::sm_persistence::durable_rows;
-use waddle_db::typed_entry::EnteredTransaction;
-use waddle_db::Transaction;
+use crate::writer::Settle;
+use std::future::Future;
+use waddle_db::{DatabaseError, Transaction, WriteTransaction};
 
 /// One countable outbound stanza offered for custody.
 #[derive(Debug, Clone)]
@@ -195,101 +198,20 @@ impl DurableSmStore {
         request: AdmissionRequest<'_>,
         frame: &AdmissionFrame,
     ) -> Result<CommittedObligation, AdmissionError> {
-        let session = match request.authority {
-            AdmissionAuthority::Owner { fence, .. } => fence.session,
-            AdmissionAuthority::Detached { session, .. } => session,
-        };
-        let claim = self
-            .write_claim(request.claim)
-            .map_err(AdmissionRejection::from)?;
-        let mut tx = self.begin_write().await.map_err(AdmissionRejection::from)?;
-        if let Some(claim) = claim {
-            if !self
-                .claim_is_held(&mut tx, session, claim)
-                .await
-                .map_err(AdmissionRejection::from)?
-            {
-                return Err(AdmissionRejection::ClaimFenceMissing.into());
-            }
-        }
-        let mut stored = record::load_for_update(&mut tx, session)
-            .await
-            .map_err(AdmissionRejection::from)?
-            .ok_or(AdmissionRejection::UnknownSession)?;
-        let exposure = admission_exposure(&stored, request.authority)?;
-
-        if let Some(existing) = operations::find(&mut tx, frame.operation)
-            .await
-            .map_err(AdmissionRejection::from)?
-        {
-            let committed = match (existing.kind, existing.outcome, existing.ordinal) {
-                (OperationKind::Admission, OperationOutcome::Committed, Some(ordinal))
-                    if existing.session == session =>
-                {
-                    CommittedObligation {
-                        session,
-                        generation: existing.generation,
-                        operation: frame.operation,
-                        ordinal,
-                        exposure: if ordinal <= stored.window.exposure_ceiling() {
-                            Exposure::Exposed
-                        } else {
-                            Exposure::Retained
-                        },
-                    }
-                }
-                _ => return Err(AdmissionRejection::OperationReused.into()),
-            };
-            tx.rollback()
-                .await
-                .map_err(|error| AdmissionRejection::Store(error.into()))?;
-            return Ok(committed);
-        }
-
-        let frame_bytes = frame.payload.to_storage().len() as u64;
-        let (window, ordinal) = stored
-            .window
-            .append(exposure, self.bounds, stored.unacked_bytes, frame_bytes)
-            .map_err(AdmissionRejection::from)?;
-        durable_rows::append_unacked(
-            &mut tx,
-            &PersistedUnackedStanza {
-                provenance: frame.provenance.clone(),
-                ingress_receipts: frame.ingress_receipts.clone(),
-                stream_id: record::stream_id(session),
-                sequence: ordinal.wire(),
-                stanza: frame.payload.clone(),
-                original_receipt_at: frame.original_receipt_at,
-            },
-        )
-        .await
-        .map_err(|error| AdmissionRejection::Store(error.into()))?;
-        stored.window = window;
-        stored.unacked_bytes += frame_bytes;
-        stored.last_operation = frame.operation;
-        record::update(&mut tx, &stored, request.now)
-            .await
-            .map_err(AdmissionRejection::from)?;
-        operations::record_admission(
-            &mut tx,
-            frame.operation,
-            session,
-            stored.generation,
-            ordinal,
-            request.now,
-        )
-        .await
-        .map_err(AdmissionRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| AdmissionError::Indeterminate(error.into()))?;
-        Ok(CommittedObligation {
-            session,
-            generation: stored.generation,
-            operation: frame.operation,
-            ordinal,
-            exposure,
+        let claim = self.write_claim(request.claim);
+        let authority = OwnedAuthority::of(request.authority);
+        let (frame, bounds, now) = (frame.clone(), self.bounds, request.now);
+        self.write(move |tx| {
+            admit_in_write(
+                tx,
+                bounds,
+                claim.as_ref(),
+                &authority.borrowed(),
+                &frame,
+                now,
+            )
         })
+        .await
     }
 
     /// Settle a live `<a h=…/>` from the owner's transport.
@@ -305,27 +227,16 @@ impl DurableSmStore {
         h: u32,
         now: DateTime<Utc>,
     ) -> Result<AckSettlement, OwnerError> {
-        let (mut tx, mut stored) = self.lock_owned(fence, claim).await?;
-        let (window, decision) = stored
-            .window
-            .acknowledge(h, AckKind::Live)
-            .map_err(OwnerRejection::from)?;
-        let HandledDecision::Advanced { through, .. } = decision else {
-            tx.rollback()
-                .await
-                .map_err(|error| OwnerRejection::Store(error.into()))?;
-            return Ok(AckSettlement { decision, window });
-        };
-        release_acknowledged(&mut tx, &mut stored, window, through)
-            .await
-            .map_err(OwnerRejection::from)?;
-        record::update(&mut tx, &stored, now)
-            .await
-            .map_err(OwnerRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| OwnerError::Indeterminate(error.into()))?;
-        Ok(AckSettlement { decision, window })
+        self.write_owned(fence, claim, move |tx, mut stored| {
+            let (window, decision) = stored.window.acknowledge(h, AckKind::Live)?;
+            let HandledDecision::Advanced { through, .. } = decision else {
+                return Ok(Settle::Rollback(AckSettlement { decision, window }));
+            };
+            release_acknowledged_in_write(tx, &mut stored, window, through)?;
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(AckSettlement { decision, window }))
+        })
+        .await
     }
 
     /// Record the owner's handled count of client stanzas. The stored value
@@ -337,20 +248,15 @@ impl DurableSmStore {
         handled: u64,
         now: DateTime<Utc>,
     ) -> Result<(), OwnerError> {
-        let (mut tx, mut stored) = self.lock_owned(fence, claim).await?;
-        if handled <= stored.inbound_handled {
-            tx.rollback()
-                .await
-                .map_err(|error| OwnerRejection::Store(error.into()))?;
-            return Ok(());
-        }
-        stored.inbound_handled = handled;
-        record::update(&mut tx, &stored, now)
-            .await
-            .map_err(OwnerRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| OwnerError::Indeterminate(error.into()))
+        self.write_owned(fence, claim, move |tx, mut stored| {
+            if handled <= stored.inbound_handled {
+                return Ok(Settle::Rollback(()));
+            }
+            stored.inbound_handled = handled;
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(()))
+        })
+        .await
     }
 
     /// Every retained frame of a session in ordinal order: the order a
@@ -359,38 +265,188 @@ impl DurableSmStore {
         &self,
         session: SmSessionKey,
     ) -> Result<Vec<RetainedFrame>, DurableSmError> {
-        let mut tx = self.db.begin().await?;
-        let frames = match record::load(&mut tx, session).await? {
-            Some(stored) => load_frames(&mut tx, session, stored.window.replay()).await?,
+        let mut tx = self.db.begin_read().await?;
+        let frames = match record::load_in_read(&mut tx, session).await? {
+            Some(stored) => load_frames_in_read(&mut tx, session, stored.window.replay()).await?,
             None => Vec::new(),
         };
         tx.rollback().await?;
         Ok(frames)
     }
 
-    /// Begin a write transaction, assert the claim, lock the session and
-    /// compare the owner fence. Returns the open transaction and the record.
-    pub(super) async fn lock_owned(
+    /// Run `body` as one write transaction on the session of `fence`: assert
+    /// the claim, lock the session and compare the owner fence first.
+    #[track_caller]
+    pub(super) fn write_owned<T, F>(
         &self,
         fence: &OwnerFence,
         claim: Option<&SmClaimFence>,
-    ) -> Result<(EnteredTransaction<'_>, DurableSessionRecord), OwnerRejection> {
-        let claim = self.write_claim(claim)?;
-        let mut tx = self.begin_write().await?;
-        if let Some(claim) = claim {
-            if !self.claim_is_held(&mut tx, fence.session, claim).await? {
-                return Err(OwnerRejection::ClaimFenceMissing);
-            }
-        }
-        let stored = record::load_for_update(&mut tx, fence.session)
-            .await?
-            .ok_or(OwnerRejection::UnknownSession)?;
-        check_owner_fence(&stored.fence(), fence)?;
-        if !stored.state.has_owner() {
-            return Err(OwnerRejection::NotOwned(stored.state));
-        }
-        Ok((tx, stored))
+        body: F,
+    ) -> impl Future<Output = Result<T, OwnerError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &mut WriteTransaction<'_, '_>,
+                DurableSessionRecord,
+            ) -> Result<Settle<T>, OwnerRejection>
+            + Send
+            + 'static,
+    {
+        let fence = fence.clone();
+        let claim = self.write_claim(claim);
+        self.write(move |tx| {
+            let stored = lock_owned_in_write(tx, &fence, claim.as_ref())?;
+            Ok(body(tx, stored)?)
+        })
     }
+}
+
+/// Assert the claim, lock the session and compare the owner fence.
+pub(super) fn lock_owned_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    fence: &OwnerFence,
+    claim: Option<&SmClaimFence>,
+) -> Result<DurableSessionRecord, OwnerRejection> {
+    if let Some(claim) = claim {
+        if !claim_is_held_in_write(tx, fence.session, claim)? {
+            return Err(OwnerRejection::ClaimFenceMissing);
+        }
+    }
+    let stored = record::load_for_update_in_write(tx, fence.session)?
+        .ok_or(OwnerRejection::UnknownSession)?;
+    check_owner_fence(&stored.fence(), fence)?;
+    if !stored.state.has_owner() {
+        return Err(OwnerRejection::NotOwned(stored.state));
+    }
+    Ok(stored)
+}
+
+/// An [`AdmissionAuthority`] copied out of its borrows for a writer command.
+enum OwnedAuthority {
+    Owner {
+        fence: OwnerFence,
+        principal: AuthenticatedPrincipalRef,
+    },
+    Detached {
+        session: SmSessionKey,
+        generation: SessionGeneration,
+    },
+}
+
+impl OwnedAuthority {
+    fn of(authority: AdmissionAuthority<'_>) -> Self {
+        match authority {
+            AdmissionAuthority::Owner { fence, principal } => Self::Owner {
+                fence: fence.clone(),
+                principal: principal.clone(),
+            },
+            AdmissionAuthority::Detached {
+                session,
+                generation,
+            } => Self::Detached {
+                session,
+                generation,
+            },
+        }
+    }
+
+    fn borrowed(&self) -> AdmissionAuthority<'_> {
+        match self {
+            Self::Owner { fence, principal } => AdmissionAuthority::Owner { fence, principal },
+            Self::Detached {
+                session,
+                generation,
+            } => AdmissionAuthority::Detached {
+                session: *session,
+                generation: *generation,
+            },
+        }
+    }
+}
+
+fn admit_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    bounds: ExposureBounds,
+    claim: Option<&SmClaimFence>,
+    authority: &AdmissionAuthority<'_>,
+    frame: &AdmissionFrame,
+    now: DateTime<Utc>,
+) -> Result<Settle<CommittedObligation>, AdmissionError> {
+    let session = match authority {
+        AdmissionAuthority::Owner { fence, .. } => fence.session,
+        AdmissionAuthority::Detached { session, .. } => *session,
+    };
+    if let Some(claim) = claim {
+        if !claim_is_held_in_write(tx, session, claim).map_err(AdmissionRejection::from)? {
+            return Err(AdmissionRejection::ClaimFenceMissing.into());
+        }
+    }
+    let mut stored = record::load_for_update_in_write(tx, session)
+        .map_err(AdmissionRejection::from)?
+        .ok_or(AdmissionRejection::UnknownSession)?;
+    let exposure = admission_exposure(&stored, *authority)?;
+
+    if let Some(existing) =
+        operations::find_in_write(tx, frame.operation).map_err(AdmissionRejection::from)?
+    {
+        let committed = match (existing.kind, existing.outcome, existing.ordinal) {
+            (OperationKind::Admission, OperationOutcome::Committed, Some(ordinal))
+                if existing.session == session =>
+            {
+                CommittedObligation {
+                    session,
+                    generation: existing.generation,
+                    operation: frame.operation,
+                    ordinal,
+                    exposure: if ordinal <= stored.window.exposure_ceiling() {
+                        Exposure::Exposed
+                    } else {
+                        Exposure::Retained
+                    },
+                }
+            }
+            _ => return Err(AdmissionRejection::OperationReused.into()),
+        };
+        return Ok(Settle::Rollback(committed));
+    }
+
+    let frame_bytes = frame.payload.to_storage().len() as u64;
+    let (window, ordinal) = stored
+        .window
+        .append(exposure, bounds, stored.unacked_bytes, frame_bytes)
+        .map_err(AdmissionRejection::from)?;
+    durable_rows::append_unacked_in_write(
+        tx,
+        &PersistedUnackedStanza {
+            provenance: frame.provenance.clone(),
+            ingress_receipts: frame.ingress_receipts.clone(),
+            stream_id: record::stream_id(session),
+            sequence: ordinal.wire(),
+            stanza: frame.payload.clone(),
+            original_receipt_at: frame.original_receipt_at,
+        },
+    )
+    .map_err(|error| AdmissionRejection::Store(error.into()))?;
+    stored.window = window;
+    stored.unacked_bytes += frame_bytes;
+    stored.last_operation = frame.operation;
+    record::update_in_write(tx, &stored, now).map_err(AdmissionRejection::from)?;
+    operations::record_admission_in_write(
+        tx,
+        frame.operation,
+        session,
+        stored.generation,
+        ordinal,
+        now,
+    )
+    .map_err(AdmissionRejection::from)?;
+    Ok(Settle::Commit(CommittedObligation {
+        session,
+        generation: stored.generation,
+        operation: frame.operation,
+        ordinal,
+        exposure,
+    }))
 }
 
 fn admission_exposure(
@@ -440,29 +496,50 @@ fn admission_exposure(
 }
 
 /// Delete the frames a handled count released and move the record's window.
-pub(super) async fn release_acknowledged(
-    tx: &mut Transaction<'_>,
+pub(super) fn release_acknowledged_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stored: &mut DurableSessionRecord,
     window: OutboundWindow,
     through: SmOrdinal,
 ) -> Result<(), DurableSmError> {
     let stream = record::stream_id(stored.session);
-    durable_rows::delete_unacked_through(tx, &stream, stored.window.acked().wire(), through.wire())
-        .await?;
-    operations::prune_admissions_through(tx, stored.session, through).await?;
+    durable_rows::delete_unacked_through_in_write(
+        tx,
+        &stream,
+        stored.window.acked().wire(),
+        through.wire(),
+    )?;
+    operations::prune_admissions_through_in_write(tx, stored.session, through)?;
     stored.window = window;
-    stored.unacked_bytes = durable_rows::retained_payload_bytes(tx, &stream).await?;
+    stored.unacked_bytes = durable_rows::retained_payload_bytes_in_write(tx, &stream)?;
     Ok(())
 }
 
 /// Load the frames of `range` in ordinal order, requiring one frame for
 /// every ordinal: a missing or foreign row means the custody is damaged.
-pub(super) async fn load_frames(
+pub(super) fn load_frames_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    session: SmSessionKey,
+    range: ReplayRange,
+) -> Result<Vec<RetainedFrame>, DurableSmError> {
+    let stored = durable_rows::load_unacked_in_write(tx, &record::stream_id(session))?;
+    dense_frames(stored, range)
+}
+
+/// [`load_frames_in_write`] inside a read snapshot.
+pub(super) async fn load_frames_in_read(
     tx: &mut Transaction<'_>,
     session: SmSessionKey,
     range: ReplayRange,
 ) -> Result<Vec<RetainedFrame>, DurableSmError> {
-    let stored = durable_rows::load_unacked(tx, &record::stream_id(session)).await?;
+    let stored = durable_rows::load_unacked_in_read(tx, &record::stream_id(session)).await?;
+    dense_frames(stored, range)
+}
+
+fn dense_frames(
+    stored: Vec<PersistedUnackedStanza>,
+    range: ReplayRange,
+) -> Result<Vec<RetainedFrame>, DurableSmError> {
     let found = stored.len() as u64;
     let mut frames = stored
         .into_iter()
@@ -484,4 +561,24 @@ pub(super) async fn load_frames(
         });
     }
     Ok(frames)
+}
+
+impl WriteFailure for OwnerError {
+    fn not_begun(error: DatabaseError) -> Self {
+        OwnerRejection::Store(error.into()).into()
+    }
+
+    fn unconfirmed(error: DatabaseError) -> Self {
+        Self::Indeterminate(error.into())
+    }
+}
+
+impl WriteFailure for AdmissionError {
+    fn not_begun(error: DatabaseError) -> Self {
+        AdmissionRejection::Store(error.into()).into()
+    }
+
+    fn unconfirmed(error: DatabaseError) -> Self {
+        Self::Indeterminate(error.into())
+    }
 }

@@ -14,7 +14,7 @@ use super::PlanFailure;
 use super::PlanSuppressionPolicy;
 use super::{
     run_with_retry, CanonicalMessageRepository, DbRetryClass, EffectIntentRepository,
-    IngressUnitOfWork, IngressUowError, IngressUowTransaction, ReconcileVerdict,
+    IngressUnitOfWork, IngressUowError, ReconcileVerdict,
 };
 use super::{AliasOutcome, AliasResolution, IngressEffectIntent, MessageKey};
 use super::{AliasOutcomeClass, IngressDecision, IngressDecisionClass};
@@ -1130,28 +1130,8 @@ pub(in crate::ingress::commit) fn decision_class(
 
 /// Live invitation delivery and its offline fallback are mutually exclusive.
 /// Repair a partially persisted pair before rebuilding any delivery effects.
-pub(crate) async fn reconcile_invitation_delivery_receipts(
-    tx: &mut IngressUowTransaction<'_>,
-    key: waddle_xmpp::ingress::MessageKey,
-    recorded: &[IngressEffectIntent],
-    pending: &mut Vec<IngressEffectIntent>,
-) -> Result<(), IngressUowError> {
-    for intent in invitation_pairs_to_repair(recorded, pending) {
-        let receipt = super::super::durable::receipt_key(&intent)?;
-        EffectReceiptRepository::record_receipt(
-            tx,
-            key,
-            receipt.kind,
-            &receipt.semantic_identity_hash,
-        )
-        .await?;
-        pending.retain(|candidate| candidate != &intent);
-    }
-    Ok(())
-}
-
-/// [`reconcile_invitation_delivery_receipts`] inside the commit's write
-/// closure: the same receipts in the same order.
+/// Live invitation delivery and its offline fallback are mutually exclusive.
+/// Repair a partially persisted pair before rebuilding any delivery effects.
 pub(crate) fn reconcile_invitation_delivery_receipts_in_write(
     tx: &mut crate::db::WriteTransaction<'_, '_>,
     key: waddle_xmpp::ingress::MessageKey,

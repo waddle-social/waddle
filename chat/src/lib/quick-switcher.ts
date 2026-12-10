@@ -17,7 +17,8 @@ export type QuickSwitcherPage =
   | "members"
   | "feed"
   | "events"
-  | "settings";
+  | "settings"
+  | "admin";
 
 type QuickSwitcherTarget =
   | { kind: "channel"; channelId: string; roomJid?: string }
@@ -29,7 +30,7 @@ export interface QuickSwitcherEntry {
   /** Unique across kinds. */
   id: string;
   title: string;
-  /** Waddle name for rooms (only with more than one waddle), "Group chat", or the address. */
+  /** Space name for rooms (only with more than one space), "Group chat", or the address. */
   subtitle?: string;
   unread: number;
   mentionsMe: boolean;
@@ -46,27 +47,27 @@ interface QuickSwitcherSources {
   /** Newest first, as the DM store keeps them. */
   conversations: readonly DmConversation[];
   contacts: readonly RosterContact[];
+  /** Offers the Admin page: the account owns a server or administers a tenant. */
+  canAdmin?: boolean;
 }
 
-const PAGE_ENTRIES: readonly QuickSwitcherEntry[] = ([
-  ["home", "Home"],
-  ["rooms", "Rooms"],
-  ["threads", "Discussions"],
-  ["unread", "Unread"],
-  ["members", "Members"],
-  ["feed", "Feed"],
-  ["events", "Events"],
-  ["settings", "Settings"],
-] as const).map(([page, title]): QuickSwitcherEntry => ({
-  id: `page:${page}`,
-  title,
-  unread: 0,
-  mentionsMe: false,
-  target: { kind: "page", page },
-}));
+function pageEntry(page: QuickSwitcherPage, title: string): QuickSwitcherEntry {
+  return { id: `page:${page}`, title, unread: 0, mentionsMe: false, target: { kind: "page", page } };
+}
+
+const PAGE_ENTRIES: readonly QuickSwitcherEntry[] = [
+  pageEntry("home", "Home"),
+  pageEntry("unread", "Inbox"),
+  pageEntry("threads", "Threads"),
+  pageEntry("members", "People"),
+  pageEntry("events", "Calendar"),
+  pageEntry("rooms", "Browse rooms"),
+  pageEntry("feed", "Feed"),
+  pageEntry("settings", "Settings"),
+];
 
 /**
- * Rooms by waddle, then group chats, account DMs (newest first), contacts
+ * Rooms by space, then group chats, account DMs (newest first), contacts
  * without a DM, and pages. MUC private chats are left out: a room nick is not
  * a person we know by JID (#1256), and a nick like `alice@example.com` would
  * otherwise outrank the real account.
@@ -79,6 +80,7 @@ export function buildQuickSwitcherEntries(sources: QuickSwitcherSources): QuickS
     ...accountConversations.map(conversationEntry),
     ...contactEntries(sources.contacts, accountConversations),
     ...PAGE_ENTRIES,
+    ...(sources.canAdmin ? [pageEntry("admin", "Server admin")] : []),
   ];
 }
 

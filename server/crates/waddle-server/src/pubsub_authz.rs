@@ -727,4 +727,34 @@ mod tests {
             "subscription on node-a must not grant publish access to node-b"
         );
     }
+
+    /// The community calendar's event permission (#2932): its open publish
+    /// model admits every member, and an outcast is refused.
+    #[tokio::test]
+    async fn the_community_calendar_lets_a_member_publish_but_not_an_outcast() {
+        let storage: Arc<dyn PubSubStorage> = Arc::new(InMemoryPubSubStorage::new());
+        let community = jid("community.x.com");
+        let node = waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS;
+        let member = jid("bob@x.com");
+        let banned = jid("mallory@x.com");
+        storage
+            .get_or_create_node(&community, node)
+            .await
+            .expect("node");
+        storage
+            .update_node_config(&community, node, &NodeConfig::community_calendar())
+            .await
+            .expect("config");
+        storage
+            .set_affiliation(&community, node, &banned, Affiliation::Outcast)
+            .await
+            .expect("set");
+
+        assert!(can_publish(&storage, &community, node, &member, false)
+            .await
+            .expect("can_publish member"));
+        assert!(!can_publish(&storage, &community, node, &banned, false)
+            .await
+            .expect("can_publish outcast"));
+    }
 }

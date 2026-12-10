@@ -81,6 +81,7 @@ import CallTileGrid from "./CallTileGrid.vue";
 import CallStageHeader from "./CallStageHeader.vue";
 import CallControls from "./CallControls.vue";
 import CallSettingsDialog from "./CallSettingsDialog.vue";
+import { callNoun } from "@/lib/calls/call-noun";
 import CallMediaNotice from "./CallMediaNotice.vue";
 import CallSelfShareNotice from "./CallSelfShareNotice.vue";
 import CallPictureInPicturePanel from "./CallPictureInPicturePanel.vue";
@@ -237,7 +238,7 @@ const subline = computed(() => {
   const others = remoteParticipantCount.value;
   return others === 0
     ? "Waiting for others to join…"
-    : `${others} other${others === 1 ? "" : "s"} in call`;
+    : `${others} other${others === 1 ? "" : "s"} in the huddle`;
 });
 
 const callLabel = computed(() => {
@@ -542,7 +543,7 @@ const rootClass = css({
   flexShrink: 0,
   minHeight: 0,
   margin: "{spacing.2} {spacing.3} 0",
-  borderRadius: "16px",
+  borderRadius: "panel",
   bgColor: "sea.deep",
   boxShadow: "0 0 0 1px {colors.border.soft}",
   color: "fg",
@@ -555,11 +556,11 @@ const draggingClass = css({ transition: "none" });
 const errorClass = css({
   margin: "0 {spacing.4} {spacing.2.5}",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "color-mix(in srgb, {colors.danger} 14%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.danger} 40%, transparent)",
   color: "danger.text",
-  fontSize: "13px",
+  fontSize: "xs",
 });
 const gridClass = css({ position: "relative", flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" });
 const reactionsClass = css({ pointerEvents: "none", position: "absolute", inset: 0, zIndex: 2, overflow: "hidden" });
@@ -584,11 +585,11 @@ const pipClass = css({
   gap: "3",
   padding: "4",
   textAlign: "center",
-  borderRadius: "12px",
+  borderRadius: "control",
   border: "1px dashed {colors.border}",
   "& > svg": { width: "40px", height: "40px", color: "fg.muted", strokeWidth: 1.5 },
-  "& b": { font: "700 17px/1.3 {fonts.display}" },
-  "& span": { color: "fg.muted", fontSize: "14px" },
+  "& b": { font: "700 {fontSizes.lg}/{lineHeights.lg} {fonts.display}" },
+  "& span": { color: "fg.muted", fontSize: "sm" },
 });
 const pipButtonClass = btn({ variant: "primary" });
 const footerClass = css({ padding: "{spacing.3} {spacing.4} {spacing.4}", _narrow: { padding: "{spacing.3} {spacing.3} {spacing.5}" } });
@@ -603,7 +604,7 @@ const parkingClass = css({ display: "none" });
       :style="{ flexBasis: `${percent}%` }"
       data-theme="night"
       role="region"
-      aria-label="Active call"
+      :aria-label="`Active ${callNoun(isMucCall)}`"
       tabindex="-1"
     >
       <CallStageHeader :title="callLabel" :subline="subline" compact />
@@ -626,14 +627,14 @@ const parkingClass = css({ display: "none" });
           :class="pipClass"
         >
           <PictureInPicture2 aria-hidden="true" />
-          <b>The {{ isMucCall ? "huddle" : "call" }} is in Picture-in-Picture</b>
+          <b>The {{ callNoun(isMucCall) }} is in Picture-in-Picture</b>
           <span>Keep chatting while it floats above your other windows.</span>
           <button
             type="button"
             :class="pipButtonClass"
             @click="togglePictureInPicture"
           >
-            Return to call
+            Return to {{ callNoun(isMucCall) }}
           </button>
         </div>
         <CallTileGrid
@@ -676,6 +677,7 @@ const parkingClass = css({ display: "none" });
           :picture-in-picture-supported="pictureInPictureSupported"
           :picture-in-picture-active="pictureInPictureActive"
           :raised-hand-available="isMucCall"
+          :huddle="isMucCall"
           :raised-hand-active="selfHandRaised"
           @toggle-mic="toggleMic"
           @toggle-cam="toggleCam"
@@ -700,6 +702,7 @@ const parkingClass = css({ display: "none" });
             :cam-enabled="camEnabled"
             @toggle-mic="toggleMic"
             @toggle-cam="toggleCam"
+            :huddle="isMucCall"
             @return-to-call="togglePictureInPicture"
             @hangup="onHangup"
           />

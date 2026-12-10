@@ -9,14 +9,17 @@ function makeReadActivityHarness(options: {
   sidebarMode?: "channels" | "dms";
   activePeerJid?: string | null;
   emptyConversation?: boolean;
+  conversationOnScreen?: boolean;
 }) {
   const roomJid = "general@conference.example.com";
   const unread = ref(options.unread);
   const groupJid = "group@conference.example.com";
   const inboxState = ref(createInboxState());
+  const dmUnread = ref(0);
   const latestRemoteMessageId = ref<string | null>(options.latestId);
   const markRead = mock(() => undefined);
   const clearChannelActivity = mock(() => undefined);
+  const mentionedChannelCounts = ref<Record<string, number>>({});
   const markDisplayed = mock(() => undefined);
   const scope = effectScope();
 
@@ -26,6 +29,7 @@ function makeReadActivityHarness(options: {
       session: ref({} as never),
       xmppClient: ref({} as never),
       activePage: ref("chat"),
+      conversationOnScreen: ref(options.conversationOnScreen ?? true),
       sidebarMode: ref(options.sidebarMode ?? "channels"),
       activeChannelId: ref("general"),
       channels: ref([
@@ -41,7 +45,7 @@ function makeReadActivityHarness(options: {
         unreadForRoomJid: (jid: string) => jid === roomJid ? unread.value : 0,
       } as never,
       dmConversations: {
-        totalUnreadCount: ref(0),
+        totalUnreadCount: dmUnread,
         conversations: ref([]),
         activePeerJid: ref(options.activePeerJid ?? null),
         hydrateFromInbox: mock(async () => true),
@@ -51,6 +55,7 @@ function makeReadActivityHarness(options: {
         isPinnedAtEdge: ref(true),
         latestRemoteMessageId,
         clearChannelActivity,
+        mentionedChannelCounts,
       } as never,
       dmMessaging: {
         isPinnedAtEdge: ref(true),
@@ -65,7 +70,10 @@ function makeReadActivityHarness(options: {
     roomJid,
     groupJid,
     inboxState,
+    dmUnread,
     inboxUnreadCount: activity.inboxUnreadCount,
+    computedChannelUnreadMap: activity.computedChannelUnreadMap,
+    mentionedChannelCounts,
     clearChannelActivity,
     markDisplayed,
     markRead,
@@ -74,7 +82,34 @@ function makeReadActivityHarness(options: {
 }
 
 describe("useChatReadActivity", () => {
-  test("counts unread threads in Inbox rooms and excludes group DMs and unknown rooms", () => {
+  test("merges live mention counts into the channel unread map (group DMs included)", () => {
+    const h = makeReadActivityHarness({ unread: 0, latestId: null });
+    try {
+      h.mentionedChannelCounts.value = { [h.groupJid]: 2 };
+      expect(h.computedChannelUnreadMap.value.group?.mentions).toBe(2);
+    } finally {
+      h.stop();
+    }
+  });
+
+  test("a room read elsewhere clears its mention badge, a fresh mention does not", async () => {
+    const h = makeReadActivityHarness({ unread: 0, latestId: null });
+    const row = { kind: "muc" as const, partner: "group@conference.example.com", lastStanzaId: "s", lastUpdated: 1 };
+    try {
+      h.inboxState.value = applyEntries(h.inboxState.value, [{ ...row, unread: 0 }]);
+      await Promise.resolve();
+      h.inboxState.value = applyEntries(h.inboxState.value, [{ ...row, unread: 2 }]);
+      await Promise.resolve();
+      expect(h.clearChannelActivity).not.toHaveBeenCalledWith(row.partner);
+      h.inboxState.value = markReadInState(h.inboxState.value, row.partner);
+      await Promise.resolve();
+      expect(h.clearChannelActivity).toHaveBeenCalledWith(row.partner);
+    } finally {
+      h.stop();
+    }
+  });
+
+  test("counts what the Inbox lists: room threads, group DMs and direct messages, not unknown rooms", () => {
     const h = makeReadActivityHarness({ unread: 0, latestId: null });
     const entry = { kind: "muc" as const, lastStanzaId: "s", lastUpdated: 1 };
     try {
@@ -83,10 +118,25 @@ describe("useChatReadActivity", () => {
         { ...entry, partner: h.groupJid, unread: 4 },
         { ...entry, partner: "general@old.example.com", unread: 3 },
       ]);
-      expect(h.inboxUnreadCount.value).toBe(2);
+      expect(h.inboxUnreadCount.value).toBe(6);
 
       h.inboxState.value = markReadInState(h.inboxState.value, h.roomJid, "t1");
-      expect(h.inboxUnreadCount.value).toBe(0);
+      expect(h.inboxUnreadCount.value).toBe(4);
+
+      h.dmUnread.value = 5;
+      expect(h.inboxUnreadCount.value).toBe(9);
+    } finally {
+      h.stop();
+    }
+  });
+
+  test("a room behind a view (Calendar, Feed) is not marked read or displayed", async () => {
+    const h = makeReadActivityHarness({ unread: 2, latestId: "remote-1", conversationOnScreen: false });
+    try {
+      await Promise.resolve();
+      expect(h.markDisplayed).not.toHaveBeenCalled();
+      expect(h.markRead).not.toHaveBeenCalled();
+      expect(h.clearChannelActivity).not.toHaveBeenCalled();
     } finally {
       h.stop();
     }

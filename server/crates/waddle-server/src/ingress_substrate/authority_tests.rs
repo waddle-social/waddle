@@ -381,7 +381,6 @@ async fn receipts_and_gc() {
         AliasGcBudget {
             deadline: Instant::now() + StdDuration::from_secs(10),
             lock_timeout: StdDuration::from_secs(1),
-            statement_timeout: StdDuration::from_secs(2),
             scan_timeout: StdDuration::from_secs(2),
             progress: AliasGcProgress::default(),
         },
@@ -804,7 +803,6 @@ async fn gc_rechecks_pending_intents_under_canonical_lock() {
     let budget = AliasGcBudget {
         deadline: Instant::now() + StdDuration::from_secs(10),
         lock_timeout: StdDuration::from_secs(1),
-        statement_timeout: StdDuration::from_secs(2),
         scan_timeout: StdDuration::from_secs(2),
         progress: AliasGcProgress::default(),
     };
@@ -850,7 +848,6 @@ fn pair_gc_budget() -> AliasGcBudget {
     AliasGcBudget {
         deadline: Instant::now() + StdDuration::from_secs(60),
         lock_timeout: StdDuration::from_secs(1),
-        statement_timeout: StdDuration::from_secs(3),
         scan_timeout: StdDuration::from_secs(3),
         progress: AliasGcProgress::default(),
     }
@@ -1287,7 +1284,6 @@ async fn gc_retains_bound_undecided_remote_source() {
     let budget = AliasGcBudget {
         deadline: Instant::now() + StdDuration::from_secs(10),
         lock_timeout: StdDuration::from_secs(1),
-        statement_timeout: StdDuration::from_secs(2),
         scan_timeout: StdDuration::from_secs(2),
         progress: AliasGcProgress::default(),
     };
@@ -1383,7 +1379,6 @@ async fn sqlite_pending_owner_sources_do_not_starve_a_full_gc_batch() {
     let budget = AliasGcBudget {
         deadline: Instant::now() + StdDuration::from_secs(10),
         lock_timeout: StdDuration::from_secs(1),
-        statement_timeout: StdDuration::from_secs(2),
         scan_timeout: StdDuration::from_secs(2),
         progress: AliasGcProgress::default(),
     };

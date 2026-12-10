@@ -226,7 +226,6 @@ async fn recovered_pending_candidate_survives_consumption_and_gc(fixture: Ingres
             AliasGcBudget {
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                 lock_timeout: std::time::Duration::from_millis(100),
-                statement_timeout: std::time::Duration::from_secs(2),
                 scan_timeout: std::time::Duration::from_secs(2),
                 progress: Default::default(),
             },
@@ -337,7 +336,6 @@ async fn collect_at(fixture: &IngressFixture, days: i64) -> usize {
         AliasGcBudget {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             lock_timeout: std::time::Duration::from_millis(100),
-            statement_timeout: std::time::Duration::from_secs(2),
             scan_timeout: std::time::Duration::from_secs(2),
             progress: Default::default(),
         },

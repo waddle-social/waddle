@@ -20,13 +20,13 @@ export interface StatusLine {
 export function addressErrorMessage(error: CommunityAddressError): string {
   switch (error) {
     case "empty":
-      return "Enter the address of a room, a Space or a server.";
+      return "Enter the address of a room, a space or a server.";
     case "resource":
       return "Use the room's address without a nickname: room@server, not room@server/name.";
     case "refused-domain":
       return "Other servers are reached by their domain name. IP addresses and single-word names can't be used.";
     default:
-      return "That doesn't look like a room, Space or server address.";
+      return "That doesn't look like a room, space or server address.";
   }
 }
 
@@ -61,7 +61,7 @@ export function departureNote(departure: RoomDeparture | null): string | null {
     case "outage":
       return "The connection to the room's server was lost.";
     case "destroyed":
-      return "The room was closed on its server. Your bookmark is kept until you forget it.";
+      return "The room was closed on its server. Your bookmark is kept until you leave the room.";
     default:
       return null;
   }
@@ -94,4 +94,9 @@ export function memberIdentityLabel(member: { jid: string; username: string }, h
   const domain = bare.slice(bare.lastIndexOf("@") + 1).toLowerCase();
   const home = homeDomain?.trim().toLowerCase();
   return !home || domain === home ? personLabel(bare, member.username) : bare;
+}
+
+/** What "Remove server" does, for its confirmation. */
+export function removeServerMessage(domain: string): string {
+  return `You will unfollow every space on ${domain} and leave its rooms, and their bookmarks are deleted on all your devices. Nothing changes on ${domain} itself; you can add it again later.`;
 }

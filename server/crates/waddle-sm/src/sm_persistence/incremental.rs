@@ -3,31 +3,62 @@
 use super::{
     DatabaseSmPersistence, KeyedSnapshotOutcome, PersistedDetachedAppend, SmPersistenceError,
 };
-use crate::sm_persistence::ingress_append::NewDeliveryAuthorization;
+use crate::sm_persistence::ingress_append::{self, NewDeliveryAuthorization};
+use crate::writer::{write_settled, Settle};
+use waddle_db::WriteTransaction;
+use waddle_xmpp::stream_management::SmIngressAppendKey;
+
+/// How the append ended: committed, or rolled back on an ingress ledger
+/// conflict whose winner the caller reads once the transaction is gone.
+enum Attempt {
+    Outcome(KeyedSnapshotOutcome),
+    LedgerConflict(SmIngressAppendKey),
+}
 
 pub(super) async fn append(
     storage: &DatabaseSmPersistence,
     append: PersistedDetachedAppend,
 ) -> Result<KeyedSnapshotOutcome, SmPersistenceError> {
     append.validate()?;
-    let stream_id = &append.session.stream_id;
-    let lock = storage.lock_for(stream_id);
+    let lock = storage.lock_for(&append.session.stream_id);
     let _guard = lock.lock().await;
-    let mut tx = storage
-        .db
-        .begin_immediate()
-        .await
-        .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
+    let attempt = write_settled(&storage.db, ingress_append::storage_error, move |tx| {
+        append_in_write(tx, append)
+    })
+    .await?;
+    match attempt {
+        Attempt::Outcome(outcome) => Ok(outcome),
+        Attempt::LedgerConflict(key) => {
+            let winner = ingress_append::get(&storage.db, &key)
+                .await?
+                .ok_or_else(|| {
+                    SmPersistenceError::Other(
+                        "ingress append conflict winner missing after rollback".into(),
+                    )
+                })?;
+            Ok(KeyedSnapshotOutcome::ObligationAlreadyAllocated {
+                accepting_stream: winner.accepting_stream,
+            })
+        }
+    }
+}
+
+fn append_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    append: PersistedDetachedAppend,
+) -> Result<Settle<Attempt>, SmPersistenceError> {
+    let stream_id = &append.session.stream_id;
 
     if append.new_delivery {
         let proof = append.ingress_append.as_ref().ok_or_else(|| {
             SmPersistenceError::Other("new delivery requires an ingress append".into())
         })?;
-        if crate::sm_persistence::ingress_append::authorize_new_delivery(&mut tx, &proof.key)
-            .await?
+        if ingress_append::authorize_new_delivery_in_write(tx, &proof.key)?
             == NewDeliveryAuthorization::AlreadyResolved
         {
-            return Ok(KeyedSnapshotOutcome::ObligationAlreadyResolved);
+            return Ok(Settle::Rollback(Attempt::Outcome(
+                KeyedSnapshotOutcome::ObligationAlreadyResolved,
+            )));
         }
     }
 
@@ -44,7 +75,7 @@ pub(super) async fn append(
                 append.session.occupancy_session.to_string(),
                 stream_id.as_str().to_string(),
             ],
-        ).await.map_err(|error| SmPersistenceError::Other(error.to_string()))?;
+        ).map_err(|error| SmPersistenceError::Other(error.to_string()))?;
     if updated != 1 {
         return Err(SmPersistenceError::Other(
             "detached append source is missing".into(),
@@ -54,24 +85,11 @@ pub(super) async fn append(
     // Claim custody before inserting the replay row: a retry of the same
     // allocation must report the ledger winner, even at the same sequence.
     if let Some(proof) = &append.ingress_append {
-        if let Err(error) = crate::sm_persistence::ingress_append::insert(&mut tx, proof).await {
-            let conflict = crate::sm_persistence::ingress_append::is_ledger_conflict(&error);
-            tx.rollback()
-                .await
-                .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-            if !conflict {
+        if let Err(error) = ingress_append::insert_in_write(tx, proof) {
+            if !ingress_append::is_ledger_conflict(&error) {
                 return Err(SmPersistenceError::Other(error.to_string()));
             }
-            let winner = crate::sm_persistence::ingress_append::get(&storage.db, &proof.key)
-                .await?
-                .ok_or_else(|| {
-                    SmPersistenceError::Other(
-                        "ingress append conflict winner missing after rollback".into(),
-                    )
-                })?;
-            return Ok(KeyedSnapshotOutcome::ObligationAlreadyAllocated {
-                accepting_stream: winner.accepting_stream,
-            });
+            return Ok(Settle::Rollback(Attempt::LedgerConflict(proof.key.clone())));
         }
     }
 
@@ -85,19 +103,17 @@ pub(super) async fn append(
                 crate::sm_persistence::codec::encode_ingress_receipts(&append.stanza.ingress_receipts),
                 append.stanza.provenance.encode(),
             ],
-        ).await.map_err(|error| SmPersistenceError::Other(error.to_string()))?;
+        ).map_err(|error| SmPersistenceError::Other(error.to_string()))?;
     // Explicit sequences are wrap-safe and bounded by this buffer push. The
     // newly inserted entry may itself have been immediately evicted.
-    for sequence in append.evicted_sequences {
+    for sequence in &append.evicted_sequences {
         tx.execute(
             "DELETE FROM sm_unacked WHERE stream_id = ? AND sequence = ?",
-            waddle_db::db_params![stream_id.as_str().to_string(), i64::from(sequence)],
+            waddle_db::db_params![stream_id.as_str().to_string(), i64::from(*sequence)],
         )
-        .await
         .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
     }
-    tx.commit()
-        .await
-        .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-    Ok(KeyedSnapshotOutcome::Committed)
+    Ok(Settle::Commit(Attempt::Outcome(
+        KeyedSnapshotOutcome::Committed,
+    )))
 }

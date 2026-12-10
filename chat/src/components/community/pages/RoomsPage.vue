@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { Hash, Menu, MessagesSquare } from "lucide-vue-next";
+import { computed, ref } from "vue";
+import { Hash, MessagesSquare } from "lucide-vue-next";
 import spot from "@waddle/design/assets/spot-empty.svg?url";
 import { css, cx } from "styled-system/css";
-import { badge, btn, empty } from "styled-system/recipes";
+import { badge, btn, input } from "styled-system/recipes";
 import { isForumChannel } from "@/lib/channel-types";
 import { pageClasses as page } from "@/components/community/pages/page-classes";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { useCallParticipantAvatarJid } from "@/lib/avatars/use-call-participant-avatar";
-import TopicsPanel from "@/components/chat/TopicsPanel.vue";
-import DmPanel from "@/components/chat/DmPanel.vue";
 import { buildHomeChannelUnreadMap } from "@/home/dashboard-props";
 import {
   callParticipantCountForChannel,
@@ -18,9 +18,7 @@ import {
 import { normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
 import type { CallMedia } from "@/lib/calls/types";
 import type { ChannelSummary } from "@/lib/chat-types";
-import type { MessageThreadEntry } from "@/channels/threads";
 import { barePeerJid } from "@/lib/xmpp/jid";
-import { isEventUpcomingOrOngoing } from "@/lib/xmpp-client";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 
 const props = defineProps<{
@@ -29,13 +27,7 @@ const props = defineProps<{
   callParticipants?: Record<string, string[]>;
   callMediaByRoom?: Record<string, CallMedia>;
   managedMucDomain?: string | null;
-  selfFullJid?: string | null;
-  dmThreadEntries?: MessageThreadEntry[];
   joinChannelCall?: (channelId: string | null, roomJid: string, media: CallMedia) => void;
-  leaveChannelCall?: (roomJid: string) => void;
-  answerDm?: (peerJid: string, remoteFullJid: string, sid: string, media: CallMedia) => void;
-  reconnectDm?: (peerJid: string, media: CallMedia) => void;
-  endDm?: (peerJid: string, sid?: string) => void;
 }>();
 
 const emit = defineEmits<{
@@ -46,27 +38,12 @@ const {
   ui,
   waddles,
   messaging,
-  dmConversations,
-  channelUnread,
-  stories,
-  communityEvents,
-  displayedMemberCount,
-  displayedMemberState,
   computedChannelUnreadMap,
-  groupDmConversations,
   activeChannelRoomJid,
   selectChannel,
-  selectChannelByRoomJid,
-  selectGroupDm,
-  selectDm,
-  onSelectThread,
-  openThread,
-  openCommunitySurface,
-  openThreads,
-  openUnread,
   openCreateChannelDialog,
-  handleAddPeopleToDm,
   remoteCommunities,
+  rejoinChannel,
 } = props.controller;
 
 const callParticipantAvatarJid = useCallParticipantAvatarJid();
@@ -170,6 +147,13 @@ const tiles = computed<RoomTile[]>(() => {
     );
 });
 
+/** Narrows the list to rooms whose name contains what was typed. */
+const filter = ref("");
+const shownTiles = computed(() => {
+  const needle = filter.value.trim().toLowerCase();
+  return needle ? tiles.value.filter((tile) => tile.channel.name.toLowerCase().includes(needle)) : tiles.value;
+});
+
 const liveCount = computed(() => tiles.value.filter((tile) => tile.live).length);
 
 function tileAvatars(tile: RoomTile): { nick: string; jid: string | null }[] {
@@ -179,63 +163,49 @@ function tileAvatars(tile: RoomTile): { nick: string; jid: string | null }[] {
   }));
 }
 
-function selectChannelFromPage(id: string | null, roomJid?: string) {
-  ui.activeCommunitySurface.value = null;
-  if (id) {
-    void selectChannel(id, roomJid ? { roomJid } : undefined);
-    return;
-  }
-  if (roomJid) void selectChannelByRoomJid(roomJid);
-}
-
 function enterRoom(tile: RoomTile) {
-  selectChannelFromPage(tile.channel.id, tile.channel.jid);
+  ui.activeCommunitySurface.value = null;
+  void selectChannel(tile.channel.id, tile.channel.jid ? { roomJid: tile.channel.jid } : undefined);
 }
 
-function joinChannelCallFromPage(channelId: string | null, roomJid: string, media: CallMedia) {
-  props.joinChannelCall?.(channelId, roomJid, media);
+/** Join a room the user left again, then open it. */
+const rejoining = ref<string | null>(null);
+async function rejoinRoom(channel: ChannelSummary) {
+  rejoining.value = channel.id;
+  try {
+    if (!(await rejoinChannel(channel.id))) return;
+  } finally {
+    rejoining.value = null;
+  }
+  ui.activeCommunitySurface.value = null;
+  void selectChannel(channel.id, channel.jid ? { roomJid: channel.jid } : undefined);
 }
+
+const shownLeftChannels = computed(() => {
+  const needle = filter.value.trim().toLowerCase();
+  const left = waddles.leftChannels.value;
+  return needle ? left.filter((channel) => channel.name.toLowerCase().includes(needle)) : left;
+});
 
 function joinHuddle(tile: RoomTile) {
   if (!tile.roomJid) return;
-  joinChannelCallFromPage(tile.channel.id, tile.roomJid, tile.media ?? { audio: true, video: false });
+  props.joinChannelCall?.(tile.channel.id, tile.roomJid, tile.media ?? { audio: true, video: false });
 }
 
-function leaveChannelCallFromPage(roomJid: string) {
-  props.leaveChannelCall?.(roomJid);
-}
-
-function answerDmFromPage(peerJid: string, remoteFullJid: string, sid: string, media: CallMedia) {
-  props.answerDm?.(peerJid, remoteFullJid, sid, media);
-}
-
-function reconnectDmFromPage(peerJid: string, media: CallMedia) {
-  props.reconnectDm?.(peerJid, media);
-}
-
-function endDmFromPage(peerJid: string, sid?: string) {
-  props.endDm?.(peerJid, sid);
-}
-
-function selectCommunitySurface(surface: "feed" | "events") {
-  openCommunitySurface(surface);
-}
-
-// Rooms-Page board: one bordered list of rooms (live huddles first) with
-// Open, or Join for a live huddle; the legacy room and DM panels follow
-// as embedded cards.
+// Rooms-Page board: one bordered list of rooms (live huddles first); the
+// row opens the room, and a live huddle adds Join.
 const newRoomBtn = btn({ variant: "primary" });
 const desktopOnly = css({ display: "none", md: { display: "inline-flex" } });
 const newRoomSmBtn = btn({ variant: "primary", size: "sm" });
-const openBtn = btn({ size: "sm" });
 const joinBtn = btn({ variant: "live", size: "sm" });
-const joinRemoteBtn = btn();
+const filterInput = cx(input(), css({ width: "100%", maxWidth: "480px" }));
+const srOnly = css({ srOnly: true });
+const rejoinBtn = btn({ size: "sm" });
 const forgetBtn = cx(btn({ size: "sm" }), css({ color: "danger.text" }));
 const mentionBadge = badge();
 const unreadBadge = badge({ variant: "quiet" });
-const emptyClass = cx(empty(), css({ pt: "16", "& h2": { margin: 0, font: "700 24px/1.25 {fonts.display}", color: "fg" } }));
-const loadingClass = css({ py: "6", textAlign: "center", font: "400 14px/1.45 {fonts.body}", color: "fg.muted" });
-const list = css({ margin: 0, padding: 0, listStyle: "none", borderRadius: "16px", border: "1px solid {colors.border.soft}", bg: "surface", overflow: "hidden", "--ring-bg": "{colors.surface}" });
+const loadingClass = css({ py: "6", textAlign: "center", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
+const list = css({ margin: 0, padding: 0, listStyle: "none", borderRadius: "panel", border: "1px solid {colors.border.soft}", bg: "surface", overflow: "hidden", "--ring-bg": "{colors.surface}" });
 const row = css({
   display: "flex",
   alignItems: "center",
@@ -245,9 +215,9 @@ const row = css({
   borderBottom: "1px solid {colors.border.soft}",
   _last: { borderBottom: 0 },
   "&[data-live]": { bg: "live.subtle" },
-  _narrow: { gap: "2.5", px: "3" },
+  _narrow: { px: "3" },
 });
-const rowIcon = css({ width: "18px", height: "18px", flex: "none", color: "fg.muted" });
+const rowIcon = css({ width: "20px", height: "20px", flex: "none", color: "fg.muted" });
 const rowEnter = css({
   display: "flex",
   flexDirection: "column",
@@ -265,36 +235,24 @@ const rowEnter = css({
 });
 /** Name and address column of a row that cannot be entered. */
 const rowText = css({ display: "flex", flexDirection: "column", gap: "0.5", flex: 1, minWidth: 0 });
-const rowName = css({ font: "700 15px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const rowMeta = css({ font: "400 13px/1.35 {fonts.body}", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const rowName = css({ textStyle: "author", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const rowMeta = css({ textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const liveMeta = css({ color: "live.text" });
 const rowSide = css({ display: "flex", alignItems: "center", gap: "2", flex: "none" });
-const avatars = css({ display: "flex", "& > * + *": { ml: "-6px" }, _narrow: { display: "none" } });
+const avatars = css({ display: "flex", "& > * + *": { ml: "-1.5" }, _narrow: { display: "none" } });
 const section = css({ display: "flex", flexDirection: "column", gap: "3" });
-const embed = css({
-  display: "flex",
-  minHeight: "20rem",
-  maxHeight: "44rem",
-  overflow: "hidden",
-  border: "1px solid {colors.border.soft}",
-  borderRadius: "16px",
-  bg: "surface",
-  "& > *": { width: "100% !important", flex: "1 1 0% !important", borderRight: "0 !important" },
-});
 </script>
 
 <template>
   <div :class="page.root">
-    <!-- Phone header: the rail bar with the sidebar button. -->
-    <header :class="page.mobileBar" data-theme="night">
-      <button type="button" :class="page.mobileNav" aria-label="Open navigation" @click="emit('openNav')">
-        <Menu aria-hidden="true" />
-      </button>
-      <b :class="page.mobileTitle">Browse rooms</b>
-      <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomSmBtn" @click="openCreateChannelDialog()">
-        New room
-      </button>
-    </header>
+    <!-- Phone header: back to the home screen, which is the sidebar. -->
+    <MobilePageHeader title="Browse rooms" @back="emit('openNav')">
+      <template #action>
+        <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomSmBtn" @click="openCreateChannelDialog()">
+          New room
+        </button>
+      </template>
+    </MobilePageHeader>
 
     <div :class="page.scroll">
       <div :class="page.content">
@@ -307,36 +265,32 @@ const embed = css({
             <h1 :class="page.h1">Browse rooms</h1>
             <p :class="page.lead">Sorted by what is happening: huddles first, then mentions and unread.</p>
           </div>
-          <!-- Offered only while the home server federates with other servers;
-               shown at every width, since the phone bar has no room for it. -->
-          <button
-            v-if="waddles.federationAvailable.value"
-            type="button"
-            :class="joinRemoteBtn"
-            @click="ui.showRemoteCommunities.value = true"
-          >
-            Join from another server
-          </button>
           <button v-if="waddles.canManageChannels.value && tiles.length > 0" type="button" :class="[newRoomBtn, desktopOnly]" @click="openCreateChannelDialog()">
             New room
           </button>
         </header>
 
         <section aria-label="Rooms" :class="section">
-          <div v-if="waddles.isLoadingStructure.value && tiles.length === 0" :class="loadingClass" role="status">
-            Finding your rooms.
-          </div>
-          <div v-else-if="tiles.length === 0" :class="emptyClass" role="status">
-            <img :src="spot" alt="" />
-            <h2>No rooms yet</h2>
-            <p v-if="waddles.canManageChannels.value">Create the first one to get people talking.</p>
-            <p v-else>They show up here once a server owner creates one.</p>
-            <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomBtn" @click="openCreateChannelDialog()">
-              New room
-            </button>
-          </div>
-          <ul v-else :class="list">
-            <li v-for="tile in tiles" :key="tile.channel.id" :class="row" :data-live="tile.live ? '' : undefined">
+          <PageStatus v-if="waddles.isLoadingStructure.value && tiles.length === 0" state="loading" label="Finding your rooms." />
+          <PageStatus
+            v-else-if="tiles.length === 0 && waddles.leftChannels.value.length === 0"
+            state="empty"
+            :image="spot"
+            title="No rooms yet"
+            :body="waddles.canManageChannels.value ? 'Create the first one to get people talking.' : 'They show up here once a server owner creates one.'"
+          >
+            <template #action>
+              <button v-if="waddles.canManageChannels.value" type="button" :class="newRoomBtn" @click="openCreateChannelDialog()">
+                New room
+              </button>
+            </template>
+          </PageStatus>
+          <template v-else>
+          <label :class="srOnly" for="rooms-filter">Filter rooms</label>
+          <input id="rooms-filter" v-model="filter" :class="filterInput" type="search" autocomplete="off" placeholder="Filter rooms" />
+          <p v-if="shownTiles.length === 0 && shownLeftChannels.length === 0 && filter.trim()" :class="loadingClass" role="status">No rooms match “{{ filter.trim() }}”</p>
+          <ul v-else-if="shownTiles.length > 0" :class="list">
+            <li v-for="tile in shownTiles" :key="tile.channel.id" :class="row" :data-live="tile.live ? '' : undefined">
               <MessagesSquare v-if="isForumChannel(tile.channel)" :class="rowIcon" aria-hidden="true" />
               <Hash v-else :class="rowIcon" aria-hidden="true" />
               <button
@@ -363,16 +317,31 @@ const embed = css({
                 >
                   Join
                 </button>
-                <button
-                  v-else
-                  type="button"
-                  :class="openBtn"
-                  :aria-label="`Enter ${tile.channel.name}`"
-                  @click="enterRoom(tile)"
-                >
-                  Open
-                </button>
               </div>
+            </li>
+          </ul>
+          </template>
+        </section>
+
+        <!-- Home rooms the user left: out of the sidebar, joined again here. -->
+        <section v-if="shownLeftChannels.length > 0" :class="section" aria-label="Rooms you left">
+          <h2 :class="page.sectionTitle">Rooms you left</h2>
+          <ul :class="list">
+            <li v-for="channel in shownLeftChannels" :key="channel.id" :class="row">
+              <MessagesSquare v-if="isForumChannel(channel)" :class="rowIcon" aria-hidden="true" />
+              <Hash v-else :class="rowIcon" aria-hidden="true" />
+              <div :class="rowText">
+                <span :class="rowName">{{ channel.name }}</span>
+              </div>
+              <button
+                type="button"
+                :class="rejoinBtn"
+                :disabled="rejoining === channel.id"
+                :aria-label="`Join ${channel.name}`"
+                @click="rejoinRoom(channel)"
+              >
+                Join
+              </button>
             </li>
           </ul>
         </section>
@@ -404,73 +373,6 @@ const embed = css({
               </button>
             </li>
           </ul>
-        </section>
-
-        <section :class="section" aria-label="Browse all rooms">
-          <h2 :class="page.sectionTitle">Browse all rooms</h2>
-          <div :class="embed">
-            <TopicsPanel
-              :waddle="waddles.currentSpace.value"
-              :spaces="waddles.sortedSpaces.value"
-              :channels="waddles.sortedChannels.value"
-              :remote-spaces="remoteCommunities.sidebarSpaces.value"
-              :active-channel-id="waddles.activeChannelId.value"
-              :can-manage-channels="waddles.canManageChannels.value"
-              :can-manage-community="waddles.canManageCommunity.value"
-              :is-loading="waddles.isLoadingStructure.value"
-              :member-count="displayedMemberCount"
-              :member-state="displayedMemberState"
-              :active-channel-jids="messaging.activeChannels.value"
-              :collapsed-group-ids="ui.collapsedSpaceGroupIds.value"
-              :channel-unread-map="computedChannelUnreadMap"
-              :call-participant-counts="callParticipantCounts"
-              :call-participants="callParticipants"
-              :call-media-by-room="callMediaByRoom"
-              :managed-muc-domain="managedMucDomain"
-              :thread-entries-fn="(roomJid: string) => channelUnread.threadEntries(roomJid)"
-              :active-community-surface="ui.activeCommunitySurface.value"
-              :stories-active-count="stories.activeStories.value.length"
-              :upcoming-event-count="communityEvents.events.value.filter((event) => isEventUpcomingOrOngoing(event)).length"
-              :is-threads-active="ui.activePage.value === 'threads'"
-              :is-unread-active="ui.activePage.value === 'unread'"
-              :unread-total-count="channelUnread.totalUnreadCount.value + channelUnread.totalThreadUnreadCount.value"
-              @select-channel="selectChannelFromPage"
-              @join-channel-call="joinChannelCallFromPage"
-              @leave-channel-call="leaveChannelCallFromPage"
-              @select-thread="onSelectThread"
-              @select-community-surface="selectCommunitySurface"
-              @select-threads-view="openThreads"
-              @select-unread-view="openUnread"
-              @create-channel="openCreateChannelDialog()"
-              @create-channel-in-space="openCreateChannelDialog"
-              @open-settings="ui.showWaddleSettings.value = true"
-              @open-members="ui.showMembers.value = true"
-              @update-collapsed-group-ids="ui.collapsedSpaceGroupIds.value = $event"
-            />
-          </div>
-        </section>
-
-        <section :class="section" aria-label="Direct messages">
-          <h2 :class="page.sectionTitle">Direct messages</h2>
-          <div :class="embed">
-            <DmPanel
-              :conversations="dmConversations.conversations.value"
-              :group-dms="groupDmConversations"
-              :active-peer-jid="dmConversations.activePeerJid.value"
-              :active-group-dm-room-jid="null"
-              :thread-entries="dmThreadEntries ?? []"
-              :self-full-jid="selfFullJid"
-              hide-current-call
-              @answer-dm="answerDmFromPage"
-              @select-dm="selectDm"
-              @select-group-dm="selectGroupDm"
-              @select-thread="openThread"
-              @reconnect-dm="reconnectDmFromPage"
-              @end-dm="endDmFromPage"
-              @new-dm="ui.showNewDm.value = true"
-              @add-people-to-dm="handleAddPeopleToDm"
-            />
-          </div>
         </section>
       </div>
     </div>

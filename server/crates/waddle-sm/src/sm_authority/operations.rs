@@ -7,7 +7,7 @@
 use super::error::DurableSmError;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
-use waddle_db::Transaction;
+use waddle_db::WriteTransaction;
 use waddle_xmpp::ownership::{SessionGeneration, SmSessionKey};
 use waddle_xmpp::stream_management::durable::{SmOperationId, SmOrdinal};
 
@@ -60,8 +60,8 @@ pub(super) struct OperationRow {
 }
 
 /// Record a committed operation in the transaction that carries its effects.
-pub(super) async fn record_committed(
-    tx: &mut Transaction<'_>,
+pub(super) fn record_committed_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     operation: SmOperationId,
     session: SmSessionKey,
     kind: OperationKind,
@@ -79,14 +79,13 @@ pub(super) async fn record_committed(
             generation_column(generation),
             now.timestamp_millis(),
         ],
-    )
-    .await?;
+    )?;
     Ok(())
 }
 
 /// Record a committed admission with the ordinal its frame was stored under.
-pub(super) async fn record_admission(
-    tx: &mut Transaction<'_>,
+pub(super) fn record_admission_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     operation: SmOperationId,
     session: SmSessionKey,
     generation: SessionGeneration,
@@ -106,15 +105,14 @@ pub(super) async fn record_admission(
             ordinal.value() as i64,
             now.timestamp_millis(),
         ],
-    )
-    .await?;
+    )?;
     Ok(())
 }
 
 /// Delete the admission outcomes of frames the peer acknowledged. A frame
 /// that left the window can no longer be offered again under its operation.
-pub(super) async fn prune_admissions_through(
-    tx: &mut Transaction<'_>,
+pub(super) fn prune_admissions_through_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     session: SmSessionKey,
     through: SmOrdinal,
 ) -> Result<(), DurableSmError> {
@@ -126,8 +124,7 @@ pub(super) async fn prune_admissions_through(
             OperationKind::Admission.to_storage(),
             through.value() as i64,
         ],
-    )
-    .await?;
+    )?;
     Ok(())
 }
 
@@ -135,8 +132,8 @@ pub(super) async fn prune_admissions_through(
 /// return the row that exists afterwards. While the operation's own
 /// transaction still holds the key uncommitted, PostgreSQL blocks this insert
 /// until that transaction ends or the lock wait bound fails the statement.
-pub(super) async fn abandon(
-    tx: &mut Transaction<'_>,
+pub(super) fn abandon_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     operation: SmOperationId,
     session: SmSessionKey,
     kind: OperationKind,
@@ -154,27 +151,22 @@ pub(super) async fn abandon(
             generation_column(generation),
             now.timestamp_millis(),
         ],
-    )
-    .await?;
-    find(tx, operation)
-        .await?
-        .ok_or(DurableSmError::CorruptRecord {
-            field: "operation outcome",
-        })
+    )?;
+    find_in_write(tx, operation)?.ok_or(DurableSmError::CorruptRecord {
+        field: "operation outcome",
+    })
 }
 
-pub(super) async fn find(
-    tx: &mut Transaction<'_>,
+pub(super) fn find_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     operation: SmOperationId,
 ) -> Result<Option<OperationRow>, DurableSmError> {
-    let mut rows = tx
-        .query(
-            "SELECT session_id, kind, outcome, generation, ordinal FROM sm_durable_operations \
+    let mut rows = tx.query(
+        "SELECT session_id, kind, outcome, generation, ordinal FROM sm_durable_operations \
              WHERE operation_id = ?",
-            waddle_db::db_params![operation.as_uuid().to_string()],
-        )
-        .await?;
-    let Some(row) = rows.next().await? else {
+        waddle_db::db_params![operation.as_uuid().to_string()],
+    )?;
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     let session =

@@ -1,6 +1,6 @@
 //! Shared fixtures for the notification outbox unit tests.
 
-use super::candidate_persistence::{enqueue_outbox_job_tx, mark_candidate_outboxed_tx};
+use super::candidate_persistence::{enqueue_outbox_job_in_write, mark_candidate_outboxed_in_write};
 use super::publish::OUTBOX_CLAIM_TIMEOUT_MS;
 use super::{
     build_waddle_context, BareJid, DndReader, DndState, DrainScope, InboxStorage, Jid,
@@ -10,7 +10,6 @@ use super::{
     PushServiceNodeName, RichSummary, RoomPolicyCacheEntry, RoomPolicyStore, StanzaId,
 };
 use crate::db::Database;
-use crate::ingress_substrate::EnteredTransaction;
 use crate::notification_activity::NoopActivityReader;
 use crate::notification_activity::NotificationActivityStore;
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
@@ -385,24 +384,26 @@ pub(super) async fn enqueue_jobs_for_test(
         .expect("insert candidate");
     let now_ms = crate::time::now_ms();
     let context = build_waddle_context(candidate, 0);
-    let mut tx =
-        EnteredTransaction::from_fixture_transaction(store.db.begin().await.expect("begin tx"));
-    mark_candidate_outboxed_tx(&mut tx, candidate, now_ms)
+    let candidate = candidate.clone();
+    let targets = targets.to_vec();
+    store
+        .db
+        .write(move |tx| {
+            mark_candidate_outboxed_in_write(tx, &candidate, now_ms)?;
+            for target in &targets {
+                enqueue_outbox_job_in_write(
+                    tx,
+                    &candidate,
+                    target,
+                    &context,
+                    &RichSummary::minimal(),
+                    now_ms,
+                )?;
+            }
+            Ok::<_, NotificationOutboxError>(())
+        })
         .await
-        .expect("mark candidate outboxed");
-    for target in targets {
-        enqueue_outbox_job_tx(
-            &mut tx,
-            candidate,
-            target,
-            &context,
-            &RichSummary::minimal(),
-            now_ms,
-        )
-        .await
-        .expect("enqueue outbox job");
-    }
-    tx.commit().await.expect("commit tx");
+        .expect("enqueue outbox jobs");
 }
 
 pub(super) async fn inbox_with_unread(

@@ -46,8 +46,8 @@ extension SampleSession {
         )
     }
 
-    /// Fills the calendar as a refresh would, for an owner when `canManage`.
-    func seedEvents(canManage: Bool = true) {
+    /// Fills the calendar as a refresh would, for a community owner when `asOwner`.
+    func seedEvents(asOwner: Bool = true) {
         let bookClub = CommunityEvent(
             id: "book-club",
             uid: "book-club",
@@ -109,7 +109,7 @@ extension SampleSession {
         let store = coordinator.events
         let refresh = store.begin()
         store.publish(events: events, refresh: refresh)
-        store.finish(failed: false, canManage: canManage)
+        store.finish(failed: false, isOwner: asOwner)
     }
 
     static func instant(_ iso: String) -> Date {

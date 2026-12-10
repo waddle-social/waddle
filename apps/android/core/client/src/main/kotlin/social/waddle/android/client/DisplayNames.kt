@@ -28,10 +28,14 @@ class DisplayNames(byJid: Map<String, String> = emptyMap()) {
     /**
      * The label of someone whose real JID may be unknown (an occupant of
      * a room that does not disclose JIDs): [jid]'s display name, else the
-     * message's own XEP-0172 [stamped] name, else [fallback].
+     * message's own XEP-0172 [stamped] name, else [fallback]. A room seats
+     * an account of another domain under its bare JID (XEP-0045 §7.2.9);
+     * such a [fallback] reads as its localpart. Display only: the nick
+     * never says who the occupant is.
      */
     fun labelOf(jid: String?, fallback: String, stamped: String? = null): String =
-        nameOf(jid) ?: stamped?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+        nameOf(jid) ?: stamped?.trim()?.takeIf { it.isNotEmpty() }
+            ?: localpartOf(fallback).takeIf { '@' in fallback && it.isNotEmpty() } ?: fallback
 
     /** The display name of the account an XEP-0372 mention URI targets. */
     fun nameOfMentionUri(uri: String): String? = bareJidOfMentionUri(uri)?.let(::nameOf)

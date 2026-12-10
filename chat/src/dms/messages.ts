@@ -39,6 +39,7 @@ import { useDmChatStates } from "@/dms/chat-states";
 import { useDmReadMarkers } from "@/dms/read-markers";
 import { useDmMessageSearch } from "@/dms/message-search";
 import { useChatWindowVisibility } from "@/shell/window-visibility";
+import { timelineRowKey } from "@/lib/timeline-row-key";
 import { withSpan } from "@/lib/telemetry";
 import {
   $dmCallOutcomeAnchor,
@@ -55,6 +56,8 @@ export function useDirectMessages(
   actionError: Ref<string>,
   clearActionError: () => void,
   activeConversationScope?: Readonly<Ref<DmConversationScope | null>>,
+  /** False while a view (Calendar, Feed) covers the conversation. */
+  isConversationOnScreen: Readonly<Ref<boolean>> = ref(true),
 ) {
   const { mode: scrollDirection } = useScrollDirectionPreference();
   const peerNameFromJid = (jid: string) => jidLocalpart(jid);
@@ -210,6 +213,8 @@ export function useDirectMessages(
     uploadProgress,
     pendingEchoClientIds,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     editMessage,
     onMessageAck,
     onMessageQueueStatus,
@@ -225,7 +230,23 @@ export function useDirectMessages(
     isPinnedAtEdge: pinnedEdgeScroller.isPinnedAtEdge,
     persistLastSeen,
     isFeedVisible,
+    // As in rooms: the first arrival behind a view, after the reader had
+    // caught up, starts the unread run the divider marks.
+    takeHiddenArrival: (row) => {
+      if (isConversationOnScreen.value) return false;
+      if (hiddenArrivalStartsUnread && !row.isSelf && isFeedVisible(row)) {
+        firstUnseenId.value = timelineRowKey(row);
+        hiddenArrivalStartsUnread = false;
+      }
+      return true;
+    },
   });
+  // Sync: read the edge state before the covered timeline unmounts.
+  let hiddenArrivalStartsUnread = false;
+  watch(isConversationOnScreen, (onScreen) => {
+    hiddenArrivalStartsUnread =
+      !onScreen && (firstUnseenId.value === null || pinnedEdgeScroller.isPinnedAtEdge.value);
+  }, { flush: "sync" });
   const { applyDisplayed, applyReaction, applySafetyScores } = liveMerge;
 
   // Surface a "started a call" anchor card the moment a 1:1 call becomes
@@ -515,16 +536,19 @@ export function useDirectMessages(
       if (!messages.value.some(isFeedVisible)) return;
       const requestId = paging.currentRequestId();
       const peerJid = activePeerJid.value;
-      const pinned = await scrollToPinnedEdgeAndPin();
+      // Back from a view: see the twin watcher in `channels/messages.ts`.
+      const unseen = firstUnseenId.value !== null;
+      if (unseen) await alignTimelineToPreference();
+      const aligned = unseen || await scrollToPinnedEdgeAndPin();
       if (
-        pinned &&
+        aligned &&
         requestId === paging.currentRequestId() &&
         activePeerJid.value === peerJid &&
         messages.value.some(isFeedVisible)
       ) {
         paging.markInitialLatestPagePinned();
         const newest = [...messages.value].reverse().find(isFeedVisible);
-        if (peerJid && newest) persistLastSeen(peerJid, newest.id);
+        if (!unseen && peerJid && newest) persistLastSeen(peerJid, newest.id);
       }
     },
     { flush: "post" },
@@ -553,6 +577,8 @@ export function useDirectMessages(
     loadOlderMessages,
     ensureMessageLoaded,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     uploadProgress,
     editMessage,
     retractMessage,
@@ -576,7 +602,7 @@ export function useDirectMessages(
     onSessionLifecycle,
     onCatchupFailed,
     scrollToPinnedEdge,
-    isPinnedAtEdge: pinnedEdgeScroller.isPinnedAtEdge,
+    isPinnedAtEdge: pinnedEdgeScroller.isShowingEdge,
     latestRemoteMessageId,
   };
 }

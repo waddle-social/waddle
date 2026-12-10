@@ -2,8 +2,10 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useStore } from "@nanostores/vue";
 import { $desktopToolbarSuspensionEpoch } from "@/stores/message-toolbar";
-import { css } from "styled-system/css";
+import { SmilePlus } from "lucide-vue-next";
+import { css, cx } from "styled-system/css";
 import { chip, reactions as reactionsRecipe } from "styled-system/recipes";
+import AppTooltip from "@/components/ui/AppTooltip.vue";
 import { formatReactors, isReactor, reactionAriaLabel } from "./message-reaction-chips";
 
 const props = defineProps<{
@@ -11,6 +13,8 @@ const props = defineProps<{
   currentUser?: string;
   /** Display label for a reactor handle (nick or localpart); defaults to the handle. */
   reactorLabel?: (nick: string) => string;
+  /** Shows a trailing "+" chip that opens the reaction picker. */
+  canAdd?: boolean;
 }>();
 
 function labels(nicks: readonly string[]): string[] {
@@ -19,6 +23,7 @@ function labels(nicks: readonly string[]): string[] {
 
 const emit = defineEmits<{
   react: [emoji: string];
+  add: [];
 }>();
 
 function userIsReactor(nicks: readonly string[]): boolean {
@@ -102,6 +107,7 @@ watch(
 
 const rowClass = reactionsRecipe();
 const chipClass = chip();
+const addChipClass = cx(chipClass, css({ color: "fg.muted", "& svg": { width: "16px", height: "16px" } }));
 const tooltipClass = css({
   position: "fixed",
   zIndex: "tooltip",
@@ -148,6 +154,11 @@ onBeforeUnmount(() => {
       <span>{{ emoji }}</span>
       <span class="wd-chip__n">{{ nicks.length }}</span>
     </button>
+    <AppTooltip v-if="canAdd" label="Add reaction">
+      <button type="button" :class="addChipClass" aria-label="Add reaction" @click="emit('add')">
+        <SmilePlus aria-hidden="true" />
+      </button>
+    </AppTooltip>
   </div>
 
   <!-- Reaction tooltip: teleported so it escapes the pane's

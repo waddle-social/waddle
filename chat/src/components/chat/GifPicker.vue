@@ -78,7 +78,7 @@ function selectGif(gif: GiphyGif) {
 const gifRoot = css({ maxHeight: "384px", p: 0, gap: 0, overflow: "hidden" });
 const results_ = css({ flex: 1, overflow: "auto", p: "2" });
 const row = css({ flexDirection: "row" });
-const smallIcon = css({ width: "14px!", height: "14px!" });
+const smallIcon = css({ width: "16px!", height: "16px!" });
 const grid = css({ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "2" });
 const tile = css({
   aspectRatio: "1",
@@ -92,7 +92,7 @@ const tile = css({
   _hover: { borderColor: "action.text" },
   "& img": { width: "100%", height: "100%", objectFit: "cover" },
 });
-const attribution = css({ display: "flex", alignItems: "center", justifyContent: "flex-end", height: "32px", px: "3", borderTop: "1px solid {colors.border.soft}", textStyle: "caption", fontWeight: 700, color: "fg.soft" });
+const attribution = css({ display: "flex", alignItems: "center", justifyContent: "flex-end", height: "{spacing.8}", px: "3", borderTop: "1px solid {colors.border.soft}", textStyle: "caption", fontWeight: 700, color: "fg.soft" });
 </script>
 
 <template>
@@ -112,7 +112,7 @@ const attribution = css({ display: "flex", alignItems: "center", justifyContent:
         <button
           type="button"
           :class="[iconbtn({ size: 'sm' }), pickerSearch.close]"
-          aria-label="Close GIF picker"
+          aria-label="Close"
           @click="emit('close')"
         >
           <X aria-hidden="true" />

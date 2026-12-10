@@ -33,8 +33,12 @@ function makeHarness(options: {
       _files: unknown,
       _replyTo: ThreadReplyTarget | undefined,
       _override: ThreadSendOverride,
+      _linkPreview: unknown,
+      _done: (ok: boolean, error?: string) => void,
     ) => {},
   );
+  /** Report the outcome of the nth send, as the shell does once it settles. */
+  const settle = (ok: boolean, error?: string, call = 0) => emitSend.mock.calls[call]?.[7](ok, error);
   const emitSelectGif = mock((_url: string, _override: ThreadSendOverride) => {});
   const emitTyping = mock((_override?: ThreadSendOverride) => {});
   const scope = effectScope();
@@ -52,16 +56,19 @@ function makeHarness(options: {
     });
   });
   if (!composer) throw new Error("composable did not initialize");
-  return { composer, emitSend, emitSelectGif, emitTyping, stop: () => scope.stop() };
+  return { composer, emitSend, emitSelectGif, emitTyping, settle, stop: () => scope.stop() };
 }
 
 describe("useThreadComposer", () => {
   test("onSend defaults the reply target to the thread root (preferring the JID)", () => {
     const root = message({ id: "root-1", author: "alice", authorJid: "alice@waddle.example", body: "root body" });
-    const { composer, emitSend, stop } = makeHarness({ rootMessage: root });
+    const { composer, emitSend, settle, stop } = makeHarness({ rootMessage: root });
     composer.draft.value = "hello";
     composer.onSend("hello", [], []);
     expect(emitSend).toHaveBeenCalledTimes(1);
+    // The draft stays until the reply is out.
+    expect(composer.draft.value).toBe("hello");
+    settle(true);
     expect(emitSend.mock.calls[0]?.[4]).toEqual({
       id: "root-1",
       author: "alice@waddle.example",
@@ -74,12 +81,35 @@ describe("useThreadComposer", () => {
 
   test("an explicit in-thread reply overrides the root fallback and clears afterwards", () => {
     const root = message({ id: "root-1", author: "alice" });
-    const { composer, emitSend, stop } = makeHarness({ rootMessage: root });
+    const { composer, emitSend, settle, stop } = makeHarness({ rootMessage: root });
     composer.beginReplyInThread(message({ id: "reply-1", author: "bob", body: "reply body" }));
     expect(composer.replyingTo.value).toEqual({ id: "reply-1", author: "bob", body: "reply body" });
     composer.onSend("hi", [], []);
     expect(emitSend.mock.calls[0]?.[4]).toEqual({ id: "reply-1", author: "bob", body: "reply body" });
+    settle(true);
     expect(composer.replyingTo.value).toBeNull();
+    stop();
+  });
+
+  test("a failed send keeps the draft and reply target, shows the error and returns the attachments", () => {
+    const { composer, settle, stop } = makeHarness();
+    const composerSettle = mock((_ok: boolean) => {});
+    composer.beginReplyInThread(message({ id: "reply-1", author: "bob" }));
+    composer.draft.value = "hello";
+    composer.onSend("hello", [], [], undefined, undefined, composerSettle);
+    settle(false, "You are offline.");
+    expect(composer.draft.value).toBe("hello");
+    expect(composer.replyingTo.value).toEqual({ id: "reply-1", author: "bob" });
+    expect(composer.sendError.value).toBe("You are offline.");
+    expect(composerSettle).toHaveBeenCalledWith(false);
+
+    // The next attempt clears the error; success clears the rest.
+    composer.onSend("hello", [], [], undefined, undefined, composerSettle);
+    expect(composer.sendError.value).toBe("");
+    settle(true, undefined, 1);
+    expect(composer.draft.value).toBe("");
+    expect(composer.replyingTo.value).toBeNull();
+    expect(composerSettle).toHaveBeenLastCalledWith(true);
     stop();
   });
 
@@ -128,7 +158,7 @@ describe("useThreadComposer", () => {
     stop();
   });
 
-  test("cancel and thread-switch reset discard the pending reply and draft", () => {
+  test("cancel and thread-switch reset discard the pending reply; the draft belongs to the composer", () => {
     const { composer, stop } = makeHarness();
     composer.beginReplyInThread(message({ id: "reply-1", author: "bob" }));
     composer.cancelReplyInThread();
@@ -138,7 +168,8 @@ describe("useThreadComposer", () => {
     composer.draft.value = "unsent";
     composer.resetForThreadSwitch();
     expect(composer.replyingTo.value).toBeNull();
-    expect(composer.draft.value).toBe("");
+    // MessageComposer keeps one draft per thread and restores it itself.
+    expect(composer.draft.value).toBe("unsent");
     stop();
   });
 });

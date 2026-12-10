@@ -53,7 +53,7 @@ function harness(opts: {
     onSendComplete,
   });
 
-  return { xmppClient, activePeerJid, draft, messages, actionError, send, onSendComplete };
+  return { xmppClient, activePeerJid, draft, messages, actionError, send, onSendComplete, scrollToPinnedEdgeAndPin };
 }
 
 describe("useChatSend.sendMessage — happy path", () => {
@@ -191,6 +191,56 @@ describe("useChatSend.sendMessage — happy path", () => {
     expect(call[2].parentThreadId).toBeUndefined();
     expect(h.messages.value[0]?.threadId).toBeUndefined();
     expect(h.messages.value[0]?.parentThreadId).toBeUndefined();
+  });
+});
+
+describe("useChatSend.sendMessage — whose draft a send clears", () => {
+  test("a thread reply leaves the conversation draft alone and does not scroll it", async () => {
+    const h = harness({ draft: "half-written" });
+    const sent = await h.send.sendMessage("in the thread", [], [], undefined, undefined, undefined, { threadId: "thread-1" });
+    expect(sent).toBe(true);
+    expect(h.draft.value).toBe("half-written");
+    expect(h.scrollToPinnedEdgeAndPin).not.toHaveBeenCalled();
+  });
+
+  test("a GIF pick (no markup) leaves the draft alone; a retry does too", async () => {
+    const h = harness({ draft: "half-written" });
+    expect(await h.send.sendMessage("https://giphy.example/a.gif", undefined, [])).toBe(true);
+    expect(h.draft.value).toBe("half-written");
+
+    h.messages.value = [{
+      id: "failed-1",
+      author: "alice",
+      body: "did not go out",
+      createdAt: "2026-01-01T00:00:00Z",
+      isSelf: true,
+      deliveryStatus: "failed",
+      markup: [],
+    }];
+    expect(await h.send.retryFailedMessage("failed-1")).toBe(true);
+    expect(h.messages.value.some((m) => m.id === "failed-1")).toBe(false);
+    expect(h.draft.value).toBe("half-written");
+
+    h.send.discardFailedMessage(h.messages.value[0]!.id);
+    // A row on its way is not an unsent row: it stays.
+    expect(h.messages.value).toHaveLength(1);
+  });
+});
+
+describe("useChatSend.retryFailedMessage", () => {
+  test("a retry that is refused keeps the unsent row", async () => {
+    const sendDirectMessage = mock(async () => { throw new Error("offline"); });
+    const h = harness({ client: makeClient({ sendDirectMessage } as Partial<BrowserXmppClient>) });
+    h.messages.value = [{
+      id: "failed-1",
+      author: "alice",
+      body: "did not go out",
+      createdAt: "2026-01-01T00:00:00Z",
+      isSelf: true,
+      deliveryStatus: "failed",
+    }];
+    expect(await h.send.retryFailedMessage("failed-1")).toBe(false);
+    expect(h.messages.value.some((m) => m.id === "failed-1")).toBe(true);
   });
 });
 

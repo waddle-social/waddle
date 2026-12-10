@@ -9,7 +9,7 @@ use jid::FullJid;
 use kameo::actor::ActorRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use waddle_xmpp::muc::room_actor::{GetSnapshot, RoomActor};
+use waddle_xmpp::muc::room_actor::{GetSnapshot, RoomActor, RoomSnapshot};
 use waddle_xmpp::Affiliation;
 use waddle_xmpp_core::event_planning::NODE_EVENT_PLANNING;
 
@@ -50,4 +50,13 @@ pub(super) async fn local_event_planning_access(
         affiliation: snapshot.room.affiliation(&requester.to_bare()),
         generation: EventPlanningGeneration(generation),
     })
+}
+
+/// A snapshot of the room `actor` runs, within the owner budget.
+pub(super) async fn room_snapshot(actor: &ActorRef<RoomActor>) -> Result<RoomSnapshot, ()> {
+    actor
+        .ask(GetSnapshot)
+        .reply_timeout(OWNER_BUDGET)
+        .await
+        .map_err(|_| ())
 }

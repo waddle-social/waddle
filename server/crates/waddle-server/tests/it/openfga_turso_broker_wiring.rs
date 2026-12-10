@@ -45,7 +45,6 @@ use waddle_server::config::{
 };
 use waddle_server::db::actor::{DbActor, DbExecute};
 use waddle_server::db::Database;
-use waddle_server::permissions::host_grant::RestoreEpoch;
 use waddle_server::permissions::{
     CheckPermission, LookupResources, LookupSubjects, Object, ObjectType, Permission,
     PermissionActor, Relation, Subject, SubjectType, Tuple, WriteTuple,
@@ -407,7 +406,6 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
         trusted_web_origins: TrustedWebOrigins::try_new("http://localhost:3000", None)
             .expect("trusted origins"),
         gif_proxy_origin: None,
-        host_grant_restore_epoch: RestoreEpoch::INITIAL,
     };
     assert!(server_config.spicedb.is_none());
     server_config.openfga = Some(OpenFgaConfig {

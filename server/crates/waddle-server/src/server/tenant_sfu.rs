@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use chrono::Duration;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    ApiKey, ApiSecret, LiveKitSfu, PreparedSfuRotation, SfuConfig, TeardownFailureSink, TenantSfu,
-    TurnHost, TurnSharedSecret, WebsocketUrl, DEFAULT_TOKEN_TTL_SECONDS,
+    ApiKey, ApiSecret, CallTenantScope, LiveKitSfu, PreparedSfuRotation, SfuConfig,
+    TeardownFailureSink, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
+    DEFAULT_TOKEN_TTL_SECONDS,
 };
 
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -114,6 +115,7 @@ impl TenantSfuEnvironment {
 #[derive(Debug)]
 pub struct DedicatedSfu {
     config: SfuConfig,
+    pub(crate) tenant_scope: Option<CallTenantScope>,
     livekit: Arc<LiveKitSfu>,
     pub sfu: Arc<TenantSfu>,
     /// Only a routing-table publication may consume this rotation. A
@@ -286,8 +288,10 @@ fn secret_file(
 pub fn build_dedicated_sfu(
     environment: &TenantSfuEnvironment,
     config: SfuConfig,
+    tenant_scope: Option<CallTenantScope>,
     previous: Option<&Arc<DedicatedSfu>>,
 ) -> Result<Arc<DedicatedSfu>, InvalidTenantSfu> {
+    let previous = previous.filter(|previous| previous.tenant_scope == tenant_scope);
     if let Some(previous) = previous.filter(|previous| previous.runs(&config)) {
         return Ok(Arc::clone(previous));
     }
@@ -301,6 +305,7 @@ pub fn build_dedicated_sfu(
             .map_err(|error| InvalidTenantSfu::Build(error.to_string()))?;
         return Ok(Arc::new(DedicatedSfu {
             config,
+            tenant_scope,
             livekit: Arc::clone(&previous.livekit),
             sfu: Arc::clone(&previous.sfu),
             rotation: Mutex::new(Some(rotation)),
@@ -312,10 +317,12 @@ pub fn build_dedicated_sfu(
             Arc::new(crate::server::http::LiveKitAdminFailureObserver),
         )
         .map_err(|error| InvalidTenantSfu::Build(error.to_string()))?
+        .with_tenant_scope(tenant_scope.clone())
         .with_teardown_failure_sink(environment.failure_sink()),
     );
     Ok(Arc::new(DedicatedSfu {
         config,
+        tenant_scope,
         sfu: Arc::new(TenantSfu::new(Arc::clone(&livekit))),
         livekit,
         rotation: Mutex::new(None),

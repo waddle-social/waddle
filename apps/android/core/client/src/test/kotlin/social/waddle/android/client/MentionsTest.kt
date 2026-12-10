@@ -25,6 +25,27 @@ class MentionsTest {
     }
 
     @Test
+    fun `a localpart with uri delimiters is percent-encoded and round-trips`() {
+        assertEquals("xmpp:issue%2342@waddle.test", mentionUriFor("issue#42@waddle.test"))
+        assertEquals("xmpp:what%3F@waddle.test", mentionUriFor("what?@waddle.test"))
+        assertEquals("xmpp:100%25@waddle.test", mentionUriFor("100%@waddle.test"))
+        assertEquals("xmpp:j%C3%BCrgen@waddle.test", mentionUriFor("jürgen@waddle.test"))
+        assertEquals("xmpp:a.b_c-d!~*'()@waddle.test", mentionUriFor("a.b_c-d!~*'()@waddle.test"))
+        for (jid in listOf("issue#42@waddle.test", "what?@waddle.test", "100%@waddle.test", "jürgen@waddle.test")) {
+            assertEquals(jid, bareJidOfMentionUri(mentionUriFor(jid)))
+        }
+    }
+
+    @Test
+    fun `reading a mention uri cuts at the raw query or fragment before decoding`() {
+        assertEquals("jürgen@waddle.test", bareJidOfMentionUri("xmpp:j%C3%BCrgen@waddle.test"))
+        assertEquals("issue#42@waddle.test", bareJidOfMentionUri("xmpp:issue%2342@waddle.test#top"))
+        assertEquals("what?@waddle.test", bareJidOfMentionUri("xmpp:what%3F@waddle.test?message;body=hi"))
+        assertEquals("bob@waddle.test", bareJidOfMentionUri("xmpp:bob@waddle.test#top"))
+        assertNull(bareJidOfMentionUri("xmpp:%FF@waddle.test"))
+    }
+
+    @Test
     fun `broadcast kinds resolve to no bare jid`() {
         assertNull(bareJidOfMentionUri(BROADCAST_EVERYONE))
         assertNull(bareJidOfMentionUri(BROADCAST_HERE))

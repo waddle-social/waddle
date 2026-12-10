@@ -80,14 +80,14 @@ export function useThreadsListPanelState(options: {
   const channelFilterMessage = computed(() => {
     if (channel.value === "all" || selectedChannelJid.value) return "";
     return selectableChannels.value.length === 0
-      ? "Waiting for channel metadata before filtering threads."
-      : "Selected channel is no longer available.";
+      ? "Waiting for room details before filtering threads."
+      : "Selected room is no longer available.";
   });
   const channelFilterOptionLabel = computed(() => {
     if (channel.value === "all" || selectedChannelJid.value) return "";
     return selectableChannels.value.length === 0
-      ? "Loading selected channel"
-      : "Selected channel unavailable";
+      ? "Loading selected room"
+      : "Selected room unavailable";
   });
 
   const requestState = computed(() => ({

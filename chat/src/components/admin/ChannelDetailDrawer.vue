@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
-// Admin V2 — slide-from-right drawer for editing a channel. Three
-// tabs (Config / Affiliations / Occupants) + a danger section with a
-// destroy-room confirm flow.
+// Admin V2 — slide-from-right drawer for editing a room. Three tabs
+// (Settings / Roles / Here now) + a danger section with a delete-room
+// confirm flow. Owner, banned, no role and "Remove" are confirmed first.
 import { computed, onMounted, ref, watch } from "vue";
 import { css, cx } from "styled-system/css";
 import { btn, tab as tabRecipe, tabs as tabsRecipe } from "styled-system/recipes";
 import AppDrawer from "@/components/ui/AppDrawer.vue";
-import { adminClasses as a } from "@/components/admin/admin-classes";
+import PageStatus from "@/components/ui/PageStatus.vue";
+import { adminClasses as a, roleChangeConfirmation } from "@/components/admin/admin-classes";
+import RoomAccessFields from "@/components/modals/RoomAccessFields.vue";
+import type { MucAccessFormData } from "@/lib/chat-ui";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import AffiliationRow from "@/components/admin/AffiliationRow.vue";
 import OccupantRow from "@/components/admin/OccupantRow.vue";
-import { requireMembershipForUnlistedChannel } from "./channelAdmissionPolicy";
 import type { BrowserXmppClient } from "@/lib/xmpp";
 import type {
   WasmAdminChannelAffiliationEntry,
@@ -45,8 +47,8 @@ const tab = ref<Tab>("config");
 const editName = ref(props.channel.name);
 const editTopic = ref(props.channel.topic ?? "");
 const CHANNEL_TYPE_OPTIONS: Array<{ value: WasmAdminChannelType; label: string }> = [
-  { value: "text", label: "Text" },
-  { value: "announcement", label: "Announcement" },
+  { value: "text", label: "Chat" },
+  { value: "announcement", label: "Announcements" },
   { value: "forum", label: "Forum" },
 ];
 const editChannelType = ref<WasmAdminChannelType>(props.channel.channel_type);
@@ -89,13 +91,39 @@ watch(() => props.channel, (c) => {
   void loadOccupants();
 }, { immediate: false });
 
-function handlePublicToggleChange() {
-  const policy = requireMembershipForUnlistedChannel({
-    isPublic: editIsPublic.value,
-    membersOnly: editMembersOnly.value,
-  });
-  editIsPublic.value = policy.isPublic;
-  editMembersOnly.value = policy.membersOnly;
+/** The access fields, shared with the chat's room dialogs, over this drawer's edit state. */
+const access = computed<MucAccessFormData>(() => ({
+  is_public: editIsPublic.value,
+  members_only: editMembersOnly.value,
+  password: newPassword.value,
+}));
+function patchAccess(patch: Partial<MucAccessFormData> & { remove_password?: boolean }) {
+  if (patch.is_public !== undefined) editIsPublic.value = patch.is_public;
+  if (patch.members_only !== undefined) editMembersOnly.value = patch.members_only;
+  if (patch.password !== undefined) newPassword.value = patch.password;
+  if (patch.remove_password !== undefined) removePassword.value = patch.remove_password;
+}
+
+/** A role change or removal waiting for the admin's confirmation. */
+const pending = ref<{ title: string; message: string; confirmLabel: string; destructive: boolean; run: () => void } | null>(null);
+function confirmPending() {
+  const action = pending.value;
+  pending.value = null;
+  action?.run();
+}
+function requestAffiliation(entry: WasmAdminChannelAffiliationEntry, next: Affiliation) {
+  const ask = roleChangeConfirmation(entry.jid, next, "room");
+  if (ask) pending.value = { ...ask, run: () => void changeAffiliation(entry, next) };
+  else void changeAffiliation(entry, next);
+}
+function requestKick(entry: WasmAdminChannelOccupantEntry) {
+  pending.value = {
+    title: "Remove from room?",
+    message: `${entry.nick} is removed from ${props.channel.name} now. They keep their role and can join again.`,
+    confirmLabel: "Remove from room",
+    destructive: true,
+    run: () => void kickOccupant(entry),
+  };
 }
 
 async function loadAffiliations() {
@@ -109,7 +137,7 @@ async function loadAffiliations() {
     });
     affiliations.value = page.entries;
   } catch (err: unknown) {
-    affiliationsError.value = err instanceof Error ? err.message : "Failed to load affiliations.";
+    affiliationsError.value = err instanceof Error ? err.message : "Couldn't load roles.";
   } finally {
     affiliationsLoading.value = false;
   }
@@ -126,7 +154,7 @@ async function loadOccupants() {
     });
     occupants.value = page.entries;
   } catch (err: unknown) {
-    occupantsError.value = err instanceof Error ? err.message : "Failed to load occupants.";
+    occupantsError.value = err instanceof Error ? err.message : "Couldn't load who is here.";
   } finally {
     occupantsLoading.value = false;
   }
@@ -157,7 +185,7 @@ async function saveConfig() {
     removePassword.value = false;
     emit("changed");
   } catch (err: unknown) {
-    editError.value = err instanceof Error ? err.message : "Failed to update channel.";
+    editError.value = err instanceof Error ? err.message : "Couldn't save the room.";
   } finally {
     editing.value = false;
   }
@@ -175,7 +203,7 @@ async function changeAffiliation(entry: WasmAdminChannelAffiliationEntry, next: 
     await loadAffiliations();
     emit("changed");
   } catch (err: unknown) {
-    affiliationsError.value = err instanceof Error ? err.message : "Failed to update affiliation.";
+    affiliationsError.value = err instanceof Error ? err.message : "Couldn't change the role.";
   } finally {
     affiliationMutating.value = null;
   }
@@ -195,7 +223,7 @@ async function kickOccupant(entry: WasmAdminChannelOccupantEntry) {
     await loadAffiliations();
     emit("changed");
   } catch (err: unknown) {
-    occupantsError.value = err instanceof Error ? err.message : "Failed to kick occupant.";
+    occupantsError.value = err instanceof Error ? err.message : "Couldn't remove them from the room.";
   } finally {
     occupantKicking.value = null;
   }
@@ -210,7 +238,9 @@ async function confirmDelete() {
     showDelete.value = false;
     emit("deleted");
   } catch (err: unknown) {
-    deleteError.value = err instanceof Error ? err.message : "Failed to delete channel.";
+    // The confirmation closes, so the reason shows in the drawer behind it.
+    showDelete.value = false;
+    deleteError.value = err instanceof Error ? err.message : "Couldn't delete the room.";
   } finally {
     deleting.value = false;
   }
@@ -223,8 +253,8 @@ onMounted(() => {
 
 const tabs: { value: Tab; label: string }[] = [
   { value: "config", label: "Settings" },
-  { value: "affiliations", label: "Affiliations" },
-  { value: "occupants", label: "Occupants" },
+  { value: "affiliations", label: "Roles" },
+  { value: "occupants", label: "Here now" },
 ];
 
 const tabsClass = cx(tabsRecipe(), css({ flexWrap: "wrap" }));
@@ -242,13 +272,13 @@ const occupantCountLabel = computed(() => {
 </script>
 
 <template>
-  <AppDrawer v-model:open="openLocal" side="right" label="Channel details" :width-class="a.drawerWidth">
+  <AppDrawer v-model:open="openLocal" side="right" label="Room details" :width-class="a.drawerWidth">
     <template #title>
       <span :class="a.drawerTitle">{{ channel.name }}</span>
     </template>
 
     <div :class="a.drawerBody">
-      <div :class="tabsClass" role="tablist" aria-label="Channel details">
+      <div :class="tabsClass" role="tablist" aria-label="Room details">
         <button
           v-for="t in tabs"
           :key="t.value"
@@ -277,35 +307,13 @@ const occupantCountLabel = computed(() => {
           Type
           <AppSelect v-model="editChannelType" :options="CHANNEL_TYPE_OPTIONS" :class="a.input" />
         </label>
-        <label :class="a.field">
-          {{ passwordProtected ? "Change password" : "Password (optional)" }}
-          <span v-if="passwordProtected" :class="a.sub">Password protected</span>
-          <input
-            v-model="newPassword"
-            :class="a.input"
-            type="password"
-            autocomplete="new-password"
-            :placeholder="passwordProtected ? 'Enter a new password' : 'Anyone entering must know it'"
-            @input="removePassword = false"
-          />
-        </label>
-        <div v-if="passwordProtected" :class="a.checks">
-          <label>
-            <input v-model="removePassword" type="checkbox" :disabled="!!newPassword" />
-            Remove password
-          </label>
-        </div>
-        <div :class="a.checks">
-          <label>
-            <input v-model="editIsPublic" type="checkbox" @change="handlePublicToggleChange" />
-            Listed in discovery
-          </label>
-          <label>
-            <input v-model="editMembersOnly" type="checkbox" />
-            Require explicit membership
-          </label>
-          <p>Discovery visibility and room admission are separate XMPP room settings.</p>
-        </div>
+        <RoomAccessFields
+          id-prefix="admin-room"
+          :value="access"
+          :password-protected="passwordProtected"
+          :remove-password="removePassword"
+          @update="patchAccess"
+        />
         <div v-if="editError" :class="a.alert" role="alert">{{ editError }}</div>
         <button
           type="button"
@@ -317,7 +325,7 @@ const occupantCountLabel = computed(() => {
         </button>
 
         <div :class="a.danger">
-          <h3>Delete channel</h3>
+          <h3>Delete room</h3>
           <p>Everyone in it is removed and its history may be lost.</p>
           <div v-if="deleteError" :class="a.alert" role="alert">{{ deleteError }}</div>
           <button
@@ -325,52 +333,61 @@ const occupantCountLabel = computed(() => {
             :class="[btn({ variant: 'danger', size: 'sm' }), a.start]"
             @click="showDelete = true"
           >
-            Delete channel
+            Delete room
           </button>
         </div>
       </section>
 
-      <!-- Affiliations tab -->
+      <!-- Roles tab -->
       <section v-else-if="tab === 'affiliations'" :class="a.plain">
         <div v-if="affiliationsError" :class="a.alert" role="alert">{{ affiliationsError }}</div>
-        <p v-if="affiliationsLoading" :class="a.sub">Loading…</p>
+        <PageStatus v-if="affiliationsLoading" state="loading" />
         <template v-else>
           <AffiliationRow
             v-for="entry in affiliations"
             :key="entry.jid"
             :entry="entry"
             :mutating="affiliationMutating === entry.jid"
-            @change="(value) => changeAffiliation(entry, value)"
+            @change="(value) => requestAffiliation(entry, value)"
           />
-          <p v-if="affiliations.length === 0" :class="a.sub">No persistent affiliations set.</p>
+          <PageStatus v-if="affiliations.length === 0" state="empty" body="No roles set" />
         </template>
       </section>
 
-      <!-- Occupants tab -->
+      <!-- Here now tab -->
       <section v-else :class="a.plain">
         <div v-if="occupantsError" :class="a.alert" role="alert">{{ occupantsError }}</div>
-        <p v-if="occupantsLoading" :class="a.sub">Loading…</p>
+        <PageStatus v-if="occupantsLoading" state="loading" />
         <template v-else>
           <OccupantRow
             v-for="entry in occupants"
             :key="entry.real_jid"
             :entry="entry"
             :kicking="occupantKicking === entry.real_jid"
-            @kick="kickOccupant(entry)"
+            @kick="requestKick(entry)"
           />
-          <p v-if="occupants.length === 0" :class="a.sub">No one is here right now.</p>
+          <PageStatus v-if="occupants.length === 0" state="empty" body="No one is here right now." />
         </template>
       </section>
     </div>
 
     <ConfirmDialog
       v-model:open="showDelete"
-      title="Delete channel?"
+      title="Delete room?"
       :message="`Everyone in ${channel.name} is removed. This can't be undone.`"
-      confirm-label="Delete"
+      confirm-label="Delete room"
       destructive
       :loading="deleting"
       @confirm="confirmDelete"
+    />
+    <ConfirmDialog
+      :open="pending !== null"
+      :title="pending?.title ?? ''"
+      :message="pending?.message ?? ''"
+      :confirm-label="pending?.confirmLabel"
+      :destructive="pending?.destructive"
+      @update:open="(v: boolean) => { if (!v) pending = null }"
+      @confirm="confirmPending"
     />
   </AppDrawer>
 </template>

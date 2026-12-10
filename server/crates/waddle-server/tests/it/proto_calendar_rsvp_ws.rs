@@ -1,9 +1,9 @@
 //! RSVP via xCal ATTENDEE — sibling pubsub item integration tests.
 //!
-//! Verifies that a non-admin user (no Publisher affiliation on the
-//! events node) can publish a well-formed RSVP item for someone
-//! else's master event, and that malformed RSVP shapes fall through
-//! to the standard admin-only gate and are rejected.
+//! Verifies that a member who is not a community owner can publish a
+//! well-formed RSVP item for someone else's master event, and that malformed RSVP shapes fall through
+//! to the rule for event items, which refuses a member an item under a
+//! reply id (see `proto_calendar_authorship_ws`).
 
 use waddle_ws_test_support as ws_common;
 
@@ -87,8 +87,7 @@ async fn non_owner_can_publish_rsvp_for_master_event() {
         "master publish must succeed: {publish_result}"
     );
 
-    // Bob (a regular user, no Publisher affiliation on the events
-    // node) publishes their RSVP as a sibling item.
+    // Bob (a regular member, not a community owner) publishes their RSVP as a sibling item.
     let rsvp_id = format!("{event_id}-rsvp-bob");
     bob.send(&format!(
         r#"<iq type="set" id="rsvp-1" to="{COMMUNITY_JID}">
@@ -188,7 +187,7 @@ async fn malformed_rsvp_for_other_user_is_rejected() {
         .expect("master publish result");
 
     // Bob tries to RSVP on behalf of admin — attendee URI doesn't
-    // match Bob's session. Must fall through to the admin-only gate
+    // match Bob's session. Must fall through to the event rule
     // and be rejected with Forbidden.
     let attack_id = format!("{event_id}-rsvp-admin");
     bob.send(&format!(
@@ -220,7 +219,7 @@ async fn malformed_rsvp_for_other_user_is_rejected() {
 
     // Bob tries to publish a non-RSVP-shaped item under their own
     // RSVP id (carries a SUMMARY, which is a master-only field).
-    // Must also fall through to the admin gate and be rejected.
+    // Must also fall through to the event rule and be rejected.
     let rich_id = format!("{event_id}-rsvp-bob");
     bob.send(&format!(
         r#"<iq type="set" id="rsvp-rich" to="{COMMUNITY_JID}">

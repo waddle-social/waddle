@@ -26,7 +26,7 @@ export function callEntryStatus(entry: CallActivityDockEntry): string {
 
 export function callEntryKindLabel(entry: CallActivityDockEntry): string {
   if (entry.kind === "channel") {
-    const media = entry.media.video ? "Group video call" : "Group call";
+    const media = entry.media.video ? "Video huddle" : "Huddle";
     return entry.isKnownChannel ? media : `${media} syncing`;
   }
   if (entry.mediaKnown === false) return "Call";
@@ -67,8 +67,8 @@ function callEntryAcceptedAvailability(
     if (canEndRecoveredDmCallActivity(entry, callState, selfFullJid)) {
       return {
         eyebrow: "Recovered after refresh",
-        meta: `${mediaTitle} · End available`,
-        description: `The saved reconnect details expired, but this tab can still end the call.`,
+        meta: `${mediaTitle} · Can hang up`,
+        description: "The saved reconnect details expired, but this tab can still hang up.",
         tone: "warning",
       };
     }
@@ -119,11 +119,11 @@ export function callEntryDescription(
 ): string {
   if (entry.kind === "channel") {
     const noun = entry.participantCount === 1 ? "person" : "people";
-    const location = entry.isKnownChannel ? "this channel" : "the channel";
+    const location = entry.isKnownChannel ? "this room" : "the room";
     const preview = callEntryParticipantPreview(entry);
     if (entry.media.video) {
-      if (preview) return `${entry.participantCount} ${noun} connected to the video call in ${location}: ${preview}.`;
-      return `${entry.participantCount} ${noun} connected to the video call in ${location}.`;
+      if (preview) return `${entry.participantCount} ${noun} connected to the video huddle in ${location}: ${preview}.`;
+      return `${entry.participantCount} ${noun} connected to the video huddle in ${location}.`;
     }
     if (preview) return `${entry.participantCount} ${noun} connected in ${location}: ${preview}.`;
     return `${entry.participantCount} ${noun} connected in ${location}.`;
@@ -269,7 +269,7 @@ function callEntryActionPhrase(
   if (action === "Open") {
     return entry.kind === "dm"
       ? `Open ${entry.title} conversation`
-      : `Open ${entry.title} channel`;
+      : `Open ${entry.title} room`;
   }
   return `${action} ${entry.title}`;
 }
@@ -291,13 +291,13 @@ export function callEntryLabel(
 }
 
 export function endCallEntryLabel(entry: CallActivityDockEntry): string {
-  if (entry.kind === "channel") return `Leave ${entry.title} call`;
+  if (entry.kind === "channel") return `Leave ${entry.title} huddle`;
   const media = entry.mediaKnown !== false
     ? `${entry.media.video ? "video" : "voice"} call`
     : "call";
-  return `End ${entry.title} ${media}`;
+  return `Hang up ${entry.title} ${media}`;
 }
 
 export function endCallEntryButtonText(entry: CallActivityDockEntry): string {
-  return entry.kind === "channel" ? "Leave call" : "End call";
+  return entry.kind === "channel" ? "Leave" : "Hang up";
 }

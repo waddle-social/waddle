@@ -680,7 +680,7 @@ describe("client send readiness", () => {
       error_type: "auth",
     });
 
-    await expect(joined).rejects.toThrow("You need access to this channel.");
+    await expect(joined).rejects.toThrow("You need access to this room.");
     expect((client as unknown as { joinedMucs: Map<string, Promise<void>> }).joinedMucs.has(roomJid)).toBe(false);
     expect((client as unknown as { joinedMucJoinTokens: Map<string, symbol> }).joinedMucJoinTokens.has(roomJid)).toBe(false);
     expect((client as unknown as { roomJoinWaiters: Map<string, unknown> }).roomJoinWaiters.size).toBe(0);
@@ -815,7 +815,7 @@ describe("client send readiness", () => {
     expect(reloadedJoinRoom).not.toHaveBeenCalled();
 
     await expect(reloaded.switchRoom("", "private")).rejects.toThrow(
-      "You need access to this channel.",
+      "You need access to this room.",
     );
     expect(reloadedJoinRoom).not.toHaveBeenCalled();
   });
@@ -1078,7 +1078,7 @@ describe("client send readiness", () => {
       expect(selfPresenceTimeout).not.toBeNull();
       selfPresenceTimeout?.();
       await expect(joined).rejects.toThrow(
-        "Channel presence did not finish syncing. Try again in a moment.",
+        "Room presence did not finish syncing. Try again in a moment.",
       );
 
       expect(joinRoom).toHaveBeenCalledTimes(1);
@@ -1133,7 +1133,7 @@ describe("client send readiness", () => {
       error_type: "wait",
     });
     await expect(firstSwitch).rejects.toThrow(
-      "Channel presence was rejected. Try again in a moment.",
+      "Room presence was rejected. Try again in a moment.",
     );
     expect(retryTimer.pendingCount).toBe(1);
 
@@ -1199,7 +1199,7 @@ describe("client send readiness", () => {
       error_type: "wait",
     });
     await expect(firstSwitch).rejects.toThrow(
-      "Channel presence was rejected. Try again in a moment.",
+      "Room presence was rejected. Try again in a moment.",
     );
 
     const retryListener = client.ensureJoined(busyRoomJid);
@@ -1278,7 +1278,7 @@ describe("client send readiness", () => {
       error_type: "wait",
     });
     await expect(firstSwitch).rejects.toThrow(
-      "Channel presence was rejected. Try again in a moment.",
+      "Room presence was rejected. Try again in a moment.",
     );
 
     retryTimer.runNext();
@@ -1309,7 +1309,7 @@ describe("client send readiness", () => {
       error_type: "wait",
     });
     await expect(returnSwitch).rejects.toThrow(
-      "Channel presence was rejected. Try again in a moment.",
+      "Room presence was rejected. Try again in a moment.",
     );
 
     expect(retryTimer.scheduledDelays).toEqual([4_000, 8_000]);

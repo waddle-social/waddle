@@ -1,5 +1,11 @@
 # Candidate host-grant authority and admission boundary (#2047)
 
+> Historical design record. The PostgreSQL host-grant store this document
+> designs, with its restore and revocation fences and operator runbooks, was
+> never usable after the PostgreSQL backend was removed (#3461) and was
+> deleted in #3594. Durable host grants, if wanted again, will be designed
+> afresh on Turso.
+
 ## Status
 
 **Selected with conditions by ADR-0020 decision D5; activation remains
@@ -35,7 +41,7 @@ The restore slice (W5r in the plan, condition B7) is implemented as well
 `waddle-server host-grant` operator subcommand). Its decisions are recorded
 under [Restore incarnation decisions](#restore-incarnation-decisions), and
 its operator procedure is the
-[restore runbook](../../../docs/operations/authz-host-grant-restore.md). Its
+restore runbook (deleted). Its
 suite has run against disposable stores (see
 [Running the restore slice's cases](#running-the-restore-slices-cases));
 verification step 4 has not.
@@ -1921,7 +1927,7 @@ and the run recorded under
 [Running the restore slice's cases](#running-the-restore-slices-cases) is
 the only part of it that has run. They change the first slice's decisions
 only where stated. The operator procedure is the
-[restore runbook](../../../docs/operations/authz-host-grant-restore.md).
+restore runbook (deleted).
 
 ### Where the incarnation lives (G13)
 
@@ -2975,7 +2981,7 @@ follows; "decided" means from the grants, with a ticket.
   refused (4) when a room's last owner of a served domain was refused
   there (`last_owner`), then as failed (1) when a revoke is recorded and not
   yet acknowledged. It is the act after a reported reassignment of a JID
-  ([runbook](../../../docs/operations/authz-host-grant-reassignment.md)).
+  (runbook deleted).
 - `fence --scope`: whether the scope's current generation is acknowledged.
 
 The subcommand is no replica: it holds no lease and waits for those that do.

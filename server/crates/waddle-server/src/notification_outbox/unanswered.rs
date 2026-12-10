@@ -122,9 +122,9 @@ impl NotificationOutboxStore {
         now_ms: i64,
     ) -> Result<NotificationCandidateInsertOutcome, NotificationOutboxError> {
         let candidate = call.unanswered_call()?;
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
-        let outcome = Self::insert_candidate_in_transaction(&mut tx, &candidate, now_ms).await?;
-        tx.commit().await?;
-        Ok(outcome)
+        self.db
+            .write(move |tx| Self::insert_candidate_in_write(tx, &candidate, now_ms))
+            .await
+            .map_err(Into::into)
     }
 }

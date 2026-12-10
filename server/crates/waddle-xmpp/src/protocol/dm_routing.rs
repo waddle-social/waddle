@@ -253,7 +253,10 @@ pub fn classify_dm_intake(
 
     // ── XEP-0085 chat-state-only: never archived, never queued, never
     //     touched by the inbox. Carbons may still fanout to live resources.
-    let chat_state_only = is_standalone_notification(message);
+    //     A chat state rides on content messages too (XEP-0085 §5.1), so a
+    //     body-less XEP-0447 share or XEP-0444 reaction carrying `<active/>`
+    //     is content, not a notification.
+    let chat_state_only = is_standalone_notification(message) && !has_archivable_content(message);
     if chat_state_only {
         return DmRouting {
             archive: ArchiveDecision::None,

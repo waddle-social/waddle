@@ -6,8 +6,8 @@ use super::{
     MediaCapabilities, RecordingAdmin, SessionBinding, SfuService, StdDuration, TeardownTargetLite,
 };
 use crate::{
-    JoinToken, LiveKitAdmin, ParticipantPreparationError, ParticipantRegistrationExpectation,
-    SfuReconciler,
+    JoinToken, LiveKitAdmin, MintGrant, ParticipantPreparationError,
+    ParticipantRegistrationExpectation, SessionPublication, SfuReconciler,
 };
 use waddle_xmpp_core::OccupancySessionGeneration;
 
@@ -85,12 +85,13 @@ impl TakeoverFixture {
     ) -> JoinToken {
         self.sfu
             .issue_join_token_with_session(
-                &self.call,
-                &self.alice,
+                &MintGrant::unchecked(&self.call, &self.alice),
                 MediaCapabilities::direct_call_peer(),
-                &SessionBinding::try_new("prepared-session").expect("session"),
-                generation,
-                expected,
+                SessionPublication {
+                    session: &SessionBinding::try_new("prepared-session").expect("session"),
+                    occupant: generation,
+                    expected,
+                },
             )
             .expect("mint")
             .expect("publish")
@@ -546,12 +547,13 @@ async fn a_single_provider_failure_is_retried_before_publication() {
     assert_eq!(admin.lookups.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(sfu
         .issue_join_token_with_session(
-            &call,
-            &identity,
+            &MintGrant::unchecked(&call, &identity),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("retried-session").expect("session"),
-            fixture_occupancy_session(),
-            prepared,
+            SessionPublication {
+                session: &SessionBinding::try_new("retried-session").expect("session"),
+                occupant: fixture_occupancy_session(),
+                expected: prepared,
+            },
         )
         .expect("mint")
         .is_some());
@@ -598,12 +600,13 @@ async fn retry_after_provider_failure_cannot_adopt_a_new_signaling_session_in_th
         let sfu = weak.upgrade().expect("SFU alive");
         *observed.lock().expect("new token") = sfu
             .issue_join_token_with_session(
-                &hook_call,
-                &hook_identity,
+                &MintGrant::unchecked(&hook_call, &hook_identity),
                 MediaCapabilities::direct_call_peer(),
-                &SessionBinding::try_new("session-b").expect("session"),
-                generation,
-                captured_registration(&sfu, &hook_call, &hook_identity),
+                SessionPublication {
+                    session: &SessionBinding::try_new("session-b").expect("session"),
+                    occupant: generation,
+                    expected: captured_registration(&sfu, &hook_call, &hook_identity),
+                },
             )
             .expect("newer mint");
     }));

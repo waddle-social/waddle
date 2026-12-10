@@ -1,16 +1,31 @@
 use super::{
-    invoke_after_commit, subscription, BareJid, ConfiguredRoomObserver, RoomObservationRepository,
+    invoke_if_started, subscription, BareJid, ConfiguredRoomObserver, ObservationWork,
+    RoomObservationRepository,
 };
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_uow::{
     initialize_room_observations, CanonicalMessageRepository, CapturedRoomSource,
-    EffectIntentRepository,
+    EffectIntentRepository, IngressUowError, Settle,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use waddle_extensions::{
     ObservationGeneration, PluginId, RoomObservationOutcome, RoomObservationScope, Sha256Digest,
 };
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, SemanticDigest};
+
+/// Start `work` as one writer command, as the actor does before it invokes.
+fn start<'a>(
+    fixture: &'a IngressFixture,
+    work: &ObservationWork,
+    now_ms: i64,
+) -> impl std::future::Future<Output = Result<bool, IngressUowError>> + 'a {
+    let work = work.clone();
+    fixture.uow.write_command_default(move |write| {
+        RoomObservationRepository::start_in_write(write.transaction_mut(), &work, now_ms)
+            .map(Settle::Commit)
+            .map_err(IngressUowError::from)
+    })
+}
 
 async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
@@ -47,7 +62,7 @@ async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture)
         &waddle_xmpp_core::xep0359::StanzaId::new("stanza", room.clone().into()),
     );
     let now = chrono::Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("capture");
+    let mut tx = fixture.uow.begin().await.expect("seed");
     CanonicalMessageRepository::record_message(
         &mut tx,
         key,
@@ -59,45 +74,54 @@ async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture)
     EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
         .await
         .expect("intent");
-    RoomObservationRepository::sync_configured(
-        &mut tx,
-        &room.domain().to_owned(),
-        std::slice::from_ref(&observer),
-        crate::time::now_ms(),
-    )
-    .await
-    .expect("config");
-    RoomObservationRepository::capture(
-        &mut tx,
-        CapturedRoomSource {
-            key,
-            room: &room,
-            message: &message,
-            sender: &sender,
-            intents: &[intent],
-            observed_at: now,
-            correction_target: None,
-        },
-    )
-    .await
-    .expect("capture");
-    tx.commit().await.expect("capture commit");
-    let mut tx = fixture.uow.begin().await.expect("claim");
-    let work = RoomObservationRepository::claim(&mut tx, &subscription, now.timestamp_millis())
+    tx.commit().await.expect("seed commit");
+    let (configured, captured) = (observer.clone(), room.clone());
+    fixture
+        .uow
+        .write_command_default(move |write| {
+            let tx = write.transaction_mut();
+            RoomObservationRepository::sync_configured_in_write(
+                tx,
+                &captured.domain().to_owned(),
+                std::slice::from_ref(&configured),
+                crate::time::now_ms(),
+            )?;
+            RoomObservationRepository::capture_in_write(
+                tx,
+                CapturedRoomSource {
+                    key,
+                    room: &captured,
+                    message: &message,
+                    sender: &sender,
+                    intents: &[intent],
+                    observed_at: now,
+                    correction_target: None,
+                },
+            )?;
+            Ok(Settle::Commit(()))
+        })
+        .await
+        .expect("capture commit");
+    let claimed = subscription.clone();
+    let work = fixture
+        .uow
+        .write_command_default(move |write| {
+            RoomObservationRepository::claim_in_write(
+                write.transaction_mut(),
+                &claimed,
+                now.timestamp_millis(),
+            )
+            .map(Settle::Commit)
+            .map_err(IngressUowError::from)
+        })
         .await
         .expect("claim")
         .expect("work");
-    tx.commit().await.expect("claim commit");
     let calls = AtomicUsize::new(0);
     let entered = tokio::sync::Notify::new();
 
-    let mut tx = fixture.uow.begin().await.expect("expired start");
-    let started =
-        RoomObservationRepository::start(&mut tx, &work, now.timestamp_millis() + 180_000)
-            .await
-            .expect("expired");
-    assert!(!started);
-    assert!(invoke_after_commit(tx, started, async || {
+    let started = start(&fixture, &work, now.timestamp_millis() + 180_000);
+    assert!(invoke_if_started(started, async || {
         calls.fetch_add(1, Ordering::SeqCst);
         RoomObservationOutcome::NotInvoked
     })
@@ -106,57 +130,54 @@ async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture)
     .is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    // Dropping the boundary before commit never enters the callback; rollback
-    // leaves the lease available to the original token.
-    let mut tx = fixture.uow.begin().await.expect("rollback start");
-    let started = RoomObservationRepository::start(&mut tx, &work, now.timestamp_millis())
-        .await
-        .expect("start");
-    let unpolled = invoke_after_commit(tx, started, async || {
+    // Dropping the boundary before the started marker is written never enters
+    // the callback and leaves the lease available to the original token.
+    let unpolled = invoke_if_started(start(&fixture, &work, now.timestamp_millis()), async || {
         calls.fetch_add(1, Ordering::SeqCst);
         RoomObservationOutcome::NotInvoked
     });
     drop(unpolled);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    let mut tx = fixture.uow.begin().await.expect("start");
-    let started = RoomObservationRepository::start(&mut tx, &work, now.timestamp_millis())
-        .await
-        .expect("start");
-    assert!(started);
     {
-        let invocation = invoke_after_commit(tx, started, async || {
-            // A second connection sees the marker before guest code runs.
-            assert_eq!(
-                fixture
-                    .count("extension_room_observation_work WHERE status = 'started'")
-                    .await,
-                1
-            );
-            calls.fetch_add(1, Ordering::SeqCst);
-            entered.notify_one();
-            std::future::pending().await
-        });
+        let invocation =
+            invoke_if_started(start(&fixture, &work, now.timestamp_millis()), async || {
+                // A second connection sees the marker before guest code runs.
+                assert_eq!(
+                    fixture
+                        .count("extension_room_observation_work WHERE status = 'started'")
+                        .await,
+                    1
+                );
+                calls.fetch_add(1, Ordering::SeqCst);
+                entered.notify_one();
+                std::future::pending().await
+            });
         tokio::pin!(invocation);
         tokio::select! {
             result = &mut invocation => panic!("blocked callback ended: {result:?}"),
             _ = entered.notified() => {}
         }
         // The active lease excludes a concurrent scheduler.
-        let mut tx = fixture.uow.begin().await.expect("concurrent recovery");
-        assert!(RoomObservationRepository::claim(
-            &mut tx,
-            &subscription,
-            now.timestamp_millis() + 179_999
-        )
-        .await
-        .expect("claim")
-        .is_none());
-        tx.commit().await.expect("recovery commit");
+        let claimed = subscription.clone();
+        assert!(fixture
+            .uow
+            .write_command_default(move |write| {
+                RoomObservationRepository::claim_in_write(
+                    write.transaction_mut(),
+                    &claimed,
+                    now.timestamp_millis() + 179_999,
+                )
+                .map(Settle::Commit)
+                .map_err(IngressUowError::from)
+            })
+            .await
+            .expect("claim")
+            .is_none());
     } // Cancels the callback, modelling actor shutdown after invocation.
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let retry_at = now.timestamp_millis() + 180_000;
-    let mut tx = fixture.uow.begin().await.expect("restart recovery");
+    let mut tx = fixture.uow.begin_read().await.expect("restart recovery");
     assert_eq!(
         RoomObservationRepository::due_rooms(
             &mut tx,
@@ -170,22 +191,27 @@ async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture)
         .expect("due"),
         vec![room]
     );
-    // Expired started callback quarantines immediately instead of re-invoking.
-    assert!(
-        RoomObservationRepository::claim(&mut tx, &subscription, retry_at)
-            .await
-            .expect("claim quarantines")
-            .is_none()
-    );
-    assert!(!RoomObservationRepository::finish(
-        &mut tx,
-        &work,
-        &RoomObservationOutcome::NotInvoked,
-        retry_at
-    )
-    .await
-    .expect("old result fenced"));
-    tx.commit().await.expect("quarantine commit");
+    tx.commit().await.expect("due commit");
+    // Expired started callback quarantines immediately instead of re-invoking,
+    // and the old result is fenced.
+    let (claimed, finished) = (subscription.clone(), work.clone());
+    let (reclaimed, finish) = fixture
+        .uow
+        .write_command_default(move |write| {
+            let tx = write.transaction_mut();
+            let reclaimed = RoomObservationRepository::claim_in_write(tx, &claimed, retry_at)?;
+            let finish = RoomObservationRepository::finish_in_write(
+                tx,
+                &finished,
+                &RoomObservationOutcome::NotInvoked,
+                retry_at,
+            )?;
+            Ok(Settle::Commit((reclaimed, finish)))
+        })
+        .await
+        .expect("quarantine commit");
+    assert!(reclaimed.is_none(), "claim quarantines");
+    assert!(!finish, "old result fenced");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
     assert_eq!(fixture.count("extension_room_publications").await, 0);

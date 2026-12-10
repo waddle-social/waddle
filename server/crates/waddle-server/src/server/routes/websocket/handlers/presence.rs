@@ -51,7 +51,7 @@ pub use muc::{
 };
 #[cfg(test)]
 pub use muc::{handle_muc_join, MucJoinConnectionContext};
-pub(crate) use muc::{honoured_legacy_affiliation, principal_witness};
+pub(crate) use muc::{honoured_legacy_affiliation, managed_channel_standing, principal_witness};
 pub(crate) use muc_update::{try_handle_muc_presence_update, PresenceNickAuthority};
 use probe::handle_presence_probe;
 use regular::handle_regular_presence_update;

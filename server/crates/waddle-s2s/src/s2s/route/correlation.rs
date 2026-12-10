@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use jid::Jid;
 use thiserror::Error;
 
+use waddle_db::settled::write_committed;
 use waddle_db::Database;
 
 /// The longest IQ id a correlated request may carry, in bytes.
@@ -265,11 +266,11 @@ impl IqCorrelations for SqlIqCorrelations {
         }
         // Replacing an expired request and inserting the new one commit
         // together, so a failure leaves neither.
-        let mut transaction = self.db.begin_immediate().await.map_err(storage)?;
-        let mut params = key_params(&request.key);
-        params.push(now_ms.into());
-        transaction
-            .execute(
+        let request = request.clone();
+        let inserted = write_committed(&self.db, storage, move |tx| {
+            let mut params = key_params(&request.key);
+            params.push(now_ms.into());
+            tx.execute(
                 &[
                     "DELETE FROM s2s_iq_correlations WHERE ",
                     KEY_CLAUSE,
@@ -278,27 +279,25 @@ impl IqCorrelations for SqlIqCorrelations {
                 .concat(),
                 params,
             )
-            .await
             .map_err(storage)?;
-        let mut params = key_params(&request.key);
-        params.extend(waddle_db::db_params![
-            request.kind.code(),
-            request.payload_namespace.as_str(),
-            request.owner.as_str(),
-            now_ms,
-            request.expires_at_ms,
-        ]);
-        let inserted = transaction
-            .execute(
+            let mut params = key_params(&request.key);
+            params.extend(waddle_db::db_params![
+                request.kind.code(),
+                request.payload_namespace.as_str(),
+                request.owner.as_str(),
+                now_ms,
+                request.expires_at_ms,
+            ]);
+            tx.execute(
                 "INSERT INTO s2s_iq_correlations \
                  (direction, local_jid, remote_jid, stanza_id, request_type, payload_ns, \
                  owner_id, created_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT DO NOTHING",
                 params,
             )
-            .await
-            .map_err(storage)?;
-        transaction.commit().await.map_err(storage)?;
+            .map_err(storage)
+        })
+        .await?;
         if inserted == 1 {
             Ok(())
         } else {

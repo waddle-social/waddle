@@ -32,36 +32,6 @@ afterEach(() => {
 });
 
 describe("peer avatars on list surfaces", () => {
-  test("a DM-list row renders the peer's avatar from the store", async () => {
-    await seedAvatars(["bob@example.com"]);
-    const html = await renderVueComponent(
-      "../src/components/chat/DmPanel.vue",
-      { activePeerJid: null, conversations: [conversation("bob@example.com", "bob"), conversation("carol@example.com", "carol")] },
-      import.meta.url,
-    );
-
-    expect(html).toContain(`src="${avatarFor("bob@example.com")}"`);
-    // No avatar known for carol: initials, never someone else's face.
-    expect(html).not.toContain(avatarFor("carol@example.com"));
-  });
-
-  test("a MUC private-message row uses the room's disclosed real JID, not the room", async () => {
-    occupantJidDirectory.record("room@muc.example.com", "dave", "dave@example.com");
-    await seedAvatars(["dave@example.com"]);
-    const html = await renderVueComponent(
-      "../src/components/chat/DmPanel.vue",
-      {
-        activePeerJid: null,
-        conversations: [conversation("room@muc.example.com/dave", "dave", {
-          mucPm: true,
-          mucPmRoomJid: "room@muc.example.com",
-        })],
-      },
-      import.meta.url,
-    );
-
-    expect(html).toContain(`src="${avatarFor("dave@example.com")}"`);
-  });
 
   test("a Home direct-message row renders the peer's avatar from the store", async () => {
     await seedAvatars(["bob@example.com"]);

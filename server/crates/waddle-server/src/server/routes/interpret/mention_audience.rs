@@ -238,13 +238,13 @@ fn author_identities(author: &MentionAuthor, room: &BareJid) -> Vec<Jid> {
         .collect()
 }
 
-/// XEP-0425: replace a moderated message's content in the rows of the
-/// mentioned non-members it notified. The moderation IQ archives and
-/// broadcasts outside the room dispatch, so it projects the moderation
-/// result here, as a
-/// [`GroupchatInboxAudience::MentionedNonMemberRevision`] row (no unread
-/// bump, no notification) per user the moderated message reached.
-pub(crate) async fn project_moderation_to_mentioned_non_members(
+/// XEP-0425: remove a moderated message's content from the inbox rows that
+/// still show it: those of the room's durable members and of the mentioned
+/// non-members it notified. The moderation IQ archives and broadcasts
+/// outside the room dispatch, so it projects the moderation result here, as
+/// a revision (no unread bump, no notification) per user the moderated
+/// message reached; each changed row is pushed to its owner's devices.
+pub(crate) async fn project_moderation_to_inbox_rows(
     state: &WebSocketState,
     room: &BareJid,
     room_actor: &ActorRef<RoomActor>,
@@ -285,6 +285,12 @@ pub(crate) async fn project_moderation_to_mentioned_non_members(
     deps.inbox_storage = Some(&inbox_storage);
     deps.blocking_storage = Some(&blocking_storage);
     deps.web_socket_state = Some(state);
+    // The moderated message is in hand: no owner reads the archive for it.
+    if let Some(waddle_xmpp::inbox::runtime::InboxRevision::Moderation(result)) =
+        waddle_xmpp::inbox::runtime::inbox_revision(moderation)
+    {
+        super::inbox_revision::remember_revised_room_message(room, &result.target_id, moderated);
+    }
     let scope = AudienceScope {
         state,
         local_domain: deps.local_domain,
@@ -294,7 +300,14 @@ pub(crate) async fn project_moderation_to_mentioned_non_members(
         config: &snapshot.config,
         durable_recipients: &snapshot.durable_recipient_bare_jids,
     };
-    let owners = resolve_revision_audience(&scope, &archived_author(moderated), moderated).await;
+    // Durable members hold a row for every room message; mentioned
+    // non-members hold one only for the messages that mentioned them.
+    let mut owners = snapshot.durable_recipient_bare_jids.clone();
+    for owner in resolve_revision_audience(&scope, &archived_author(moderated), moderated).await {
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
+    }
     if owners.is_empty() {
         return;
     }

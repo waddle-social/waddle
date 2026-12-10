@@ -181,28 +181,9 @@ pub(super) async fn handle_pin_query_iq(
     // its canonical grants allow to read it, decided after the list was
     // read: the actor may still seat an occupant whose grant was revoked.
     {
-        use crate::permissions::host_grant::{HostGrantAction, RoomGate};
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .allows_as(
-                &room_jid,
-                &sender_bare,
-                &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-                HostGrantAction::Read,
-            )
-            .await
-        {
-            RoomGate::Unmanaged | RoomGate::Managed(true) => {}
-            RoomGate::Managed(false) => {
-                return vec![build_iq_error_xml_typed(
-                    iq.id(),
-                    response_from,
-                    response_to,
-                    forbidden_iq_error("Pin list is visible only to current room occupants."),
-                )];
-            }
+        use crate::permissions::host_grant::RoomGate;
+        match state.deps.app_state.host_grants.room(&room_jid).await {
+            RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return vec![build_iq_error_xml_typed(
                     iq.id(),

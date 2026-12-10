@@ -27,9 +27,9 @@ import type { VideoBackgroundProcessor } from "./ops";
 
 /**
  * Background-blur strength. Higher than the library's default of 10: the
- * MediaPipe selfie mask has a hard, slightly aliased person/background boundary
- * (the library composites a binary mask through a fixed edge feather we can't
- * tune), and a stronger background blur makes that boundary far less noticeable.
+ * MediaPipe selfie mask can still have visible edges around the person, even
+ * with the library's confidence-based alpha blending. A stronger background
+ * blur makes those edges less noticeable.
  */
 const DEFAULT_BLUR_RADIUS = 18;
 

@@ -310,7 +310,6 @@ async fn ingress_gc_reclaims_expired_inbox_delivery(fixture: IngressFixture) {
         AliasGcBudget {
             deadline: Instant::now() + StdDuration::from_secs(10),
             lock_timeout: StdDuration::from_secs(1),
-            statement_timeout: StdDuration::from_secs(2),
             scan_timeout: StdDuration::from_secs(2),
             progress: AliasGcProgress::default(),
         },

@@ -1,5 +1,5 @@
 import type { ExtensionAnnotation, ExtensionLaunchDescriptor, ExtensionPayloadElement, LinkPreview } from "@/lib/chat-ui";
-import type { MarkupSpan, MessageReference } from "@/lib/rich-message";
+import type { BroadcastSpan, MarkupSpan, MessageReference } from "@/lib/rich-message";
 import type { RichInlineStyle } from "@/lib/rich-message/types";
 
 import type { WaddleEncryptedFile } from "./extensions/encrypted-file";
@@ -22,6 +22,7 @@ import { dmCallAnchorId } from "../calls/dm-call-anchor";
 import { safetyScoresFasteningFromWasm } from "@/lib/safety-scores/decode";
 import { isTrustedDmSafetyScoresSender, isTrustedRoomSafetyScoresSender } from "@/lib/safety-scores/sender";
 import type { SafetyScoresFastening } from "@/lib/safety-scores/types";
+import { mentionUriJid } from "@/lib/mentions";
 import type { LiveDmMessage, LiveRoomMessage, OccupantPresence, PresenceUpdateEvent, SharedFileInfo } from "./types";
 import type {
   WasmArchivedMessage,
@@ -155,6 +156,7 @@ function stripReplyFallback<
     body: string;
     markup?: Array<{ start: number; end: number }>;
     references?: Array<{ begin?: number; end?: number }>;
+    broadcastSpans?: Array<{ begin: number; end: number }>;
   },
 >(
   message: T,
@@ -166,11 +168,13 @@ function stripReplyFallback<
   const strippedBody = `${points.slice(0, start).join("")}${points.slice(end).join("")}`;
   const markup = message.markup?.length ? stripMarkupRange(message.markup, start, end) : undefined;
   const references = message.references?.length ? stripReferenceRange(message.references, start, end) : undefined;
+  const broadcastSpans = message.broadcastSpans?.length ? stripReferenceRange(message.broadcastSpans, start, end) : undefined;
   return {
     ...message,
     body: strippedBody,
     ...(markup?.length ? { markup } : {}),
     ...(references?.length ? { references } : {}),
+    ...(broadcastSpans?.length ? { broadcastSpans } : {}),
   };
 }
 
@@ -580,6 +584,8 @@ export function roomMessageFromArchived(
   const sharedFiles = message.shared_files ?? [];
   const linkPreviews = message.link_previews ?? [];
   const mentionUris = message.mention_uris ?? [];
+  const broadcastSpans = (message.broadcast_spans ?? []).flatMap((span): BroadcastSpan[] =>
+    span.kind === "everyone" || span.kind === "here" ? [{ kind: span.kind, begin: span.begin, end: span.end }] : []);
   const markupSpans = message.markup_spans ?? [];
   const references = message.references ?? [];
   const extensionAnnotations = extensionAnnotationsFromWasm(message.extension_envelope);
@@ -640,8 +646,9 @@ export function roomMessageFromArchived(
       : {}),
     ...(message.author_real_jid ? { authorRealJid: message.author_real_jid } : {}),
     ...(stampedByRoom ? { reactionTargetId: stampedByRoom } : {}),
-    ...(mentionUris.length ? { mentions: mentionUris.map((uri) => uri.replace(/^xmpp:/, "")) } : {}),
+    ...(mentionUris.length ? { mentions: mentionUris.flatMap((uri) => mentionUriJid(uri) ?? []) } : {}),
     ...(message.broadcast_mention === "here" || message.broadcast_mention === "everyone" ? { broadcastMention: message.broadcast_mention } : {}),
+    ...(broadcastSpans.length ? { broadcastSpans } : {}),
     ...(markupSpans.length
       ? { markup: markupSpans.flatMap((s) => { const m = wasmSpanToMarkupSpan(s); return m ? [m] : []; }) }
       : {}),
@@ -814,7 +821,7 @@ export function dmMessageFromArchived(
     ...(message.forum_post_kind === "topic" || message.forum_post_kind === "reply" ? { forumPostKind: message.forum_post_kind } : {}),
     ...(message.forum_title ? { forumTitle: message.forum_title } : {}),
     ...(message.forum_thread_title ? { forumThreadTitle: message.forum_thread_title } : {}),
-    ...(mentionUris.length ? { mentions: mentionUris.map((uri) => uri.replace(/^xmpp:/, "")) } : {}),
+    ...(mentionUris.length ? { mentions: mentionUris.flatMap((uri) => mentionUriJid(uri) ?? []) } : {}),
     ...(markupSpans.length
       ? { markup: markupSpans.flatMap((s) => { const m = wasmSpanToMarkupSpan(s); return m ? [m] : []; }) }
       : {}),
