@@ -196,8 +196,8 @@ must run with the same values.
 | `auditRetentionDays` below the deployment's minimum | server |
 | `maxGuestInvitationLifetimeSeconds` above the deployment's value | server |
 
-The operator reports a value it refuses as `InvalidCalls` on the
-`WaddleTenant` and never writes it to the manifest. The three bounds a
+The operator reports a value it refuses as an invalid spec (`SpecInvalid`) on
+the `WaddleTenant` and never writes it to the manifest. The three bounds a
 deployment sets are known to the server only, so the CRD and the operator
 accept such a value and the server refuses it. A value the server refuses
 turns off that tenant's calls, as above. Raising the audit minimum, or

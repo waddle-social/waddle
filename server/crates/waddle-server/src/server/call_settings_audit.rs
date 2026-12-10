@@ -53,13 +53,10 @@ pub(crate) fn spawn(websocket_state: &Arc<WebSocketState>) {
 /// and is skipped; what it last recorded stays.
 pub(crate) async fn record_changes(state: &WebSocketState, now_ms: i64) {
     let app = &state.deps.app_state;
-    for tenant_id in app.tenant_runtimes.tenant_ids() {
-        let Some(services) = app
-            .tenant_runtime(&tenant_id)
-            .and_then(|runtime| runtime.own_services().cloned())
-        else {
-            continue;
-        };
+    // The databases, not the runtimes: a reload opens a new tenant's database
+    // before it publishes the table naming it, and the runtime is built only
+    // when the reconciler wakes on that publish, perhaps after this pass.
+    for (tenant_id, services) in app.tenant_own_services() {
         let Some(settings) = app.tenant_resolver.call_settings(&tenant_id) else {
             continue;
         };
@@ -102,6 +99,55 @@ mod tests {
             "calls": calls,
         }))
         .expect("manifest")
+    }
+
+    /// A reload registers a new tenant's database before it publishes the
+    /// table naming it, so the tenant's runtime may not exist yet when the
+    /// pass that follows the reload runs.
+    #[tokio::test]
+    async fn a_tenant_whose_runtime_is_not_built_yet_is_still_compared() {
+        let tenant = "tenant-a.test";
+        let state = websocket_state_with_tenants(&[manifest(tenant, serde_json::json!({}))]).await;
+        let app = &state.deps.app_state;
+        let database = Database::in_memory("call-settings-unreconciled")
+            .await
+            .expect("database");
+        let services = TenantServices::from_database(
+            database.clone(),
+            SharedNodeIdentity::new(NodeIdentity::local()),
+        )
+        .expect("tenant services");
+        app.tenant_services
+            .write()
+            .expect("tenant map")
+            .insert(TenantId::parse(tenant).expect("tenant"), Arc::new(services));
+
+        record_changes(&state, 10).await;
+        let (table, rejected) = app.tenant_resolver.build_table_isolated(&[manifest(
+            tenant,
+            serde_json::json!({"guestsEnabled": false}),
+        )]);
+        assert!(rejected.is_empty());
+        app.tenant_resolver.replace_table(table);
+        record_changes(&state, 20).await;
+
+        let recorded = AuditTrailStore::new(database)
+            .read_call_setting_changes(10)
+            .await
+            .expect("read")
+            .into_iter()
+            .map(|record| (record.occurred_at_ms, record.change))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recorded,
+            [(
+                20,
+                CallSettingChange::GuestsEnabled {
+                    old: true,
+                    new: false,
+                },
+            )]
+        );
     }
 
     #[tokio::test]
