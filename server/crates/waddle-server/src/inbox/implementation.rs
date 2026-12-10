@@ -186,7 +186,8 @@ fn upsert_sql_for_relation(relation: &str) -> String {
             END,
             thread_title = COALESCE(excluded.thread_title, inbox_entries.thread_title),
             reply_count = CASE
-                WHEN ? != 0 THEN inbox_entries.reply_count + 1
+                WHEN ? != 0 AND excluded.last_stanza_id != inbox_entries.last_stanza_id
+                THEN inbox_entries.reply_count + 1
                 ELSE inbox_entries.reply_count
             END,
             author = CASE
@@ -840,6 +841,106 @@ impl InboxStorage for DatabaseInboxStorage {
             return Ok(None);
         };
         Ok(Some(decode_row(&row)?))
+    }
+
+    #[instrument(skip(self, user, partner), fields(user = %user, partner = %partner))]
+    async fn get(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+        thread_id: Option<&str>,
+    ) -> Result<Option<InboxEntry>, InboxStorageError> {
+        let mut rows = self
+            .query(
+                &projection_sql(),
+                projection_params(user, partner, thread_id),
+            )
+            .await?;
+        let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| InboxStorageError::Other(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(decode_row(&row)?))
+    }
+
+    #[instrument(skip(self, user, partner), fields(user = %user, partner = %partner))]
+    async fn mark_read_at(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+        thread_id: Option<&str>,
+        ordinal: waddle_xmpp_core::mam::ArchiveOrdinal,
+    ) -> Result<Option<InboxEntry>, InboxStorageError> {
+        let sql = format!(
+            "UPDATE inbox_entries SET unread = 0, \
+             read_ordinal = CASE WHEN read_ordinal IS NULL OR read_ordinal < ? \
+             THEN ? ELSE read_ordinal END \
+             WHERE user_jid = ? AND partner_jid = ? AND thread_id = ? \
+             RETURNING {SELECT_COLS}"
+        );
+        let ordinal = ordinal.to_storage();
+        let mut rows = self
+            .query(
+                &sql,
+                crate::db_params![
+                    ordinal,
+                    ordinal,
+                    user.to_string(),
+                    partner.to_string(),
+                    thread_id.unwrap_or("").to_string()
+                ],
+            )
+            .await?;
+        let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| InboxStorageError::Other(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(decode_row(&row)?))
+    }
+
+    #[instrument(skip(self, user, partner), fields(user = %user, partner = %partner))]
+    async fn delete_conversation(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+    ) -> Result<u64, InboxStorageError> {
+        self.execute(
+            "DELETE FROM inbox_entries WHERE user_jid = ? AND partner_jid = ?",
+            crate::db_params![user.to_string(), partner.to_string()],
+        )
+        .await
+    }
+
+    #[instrument(skip(self, room), fields(room = %room))]
+    async fn delete_room(&self, room: &BareJid) -> Result<Vec<BareJid>, InboxStorageError> {
+        let mut rows = self
+            .query(
+                "DELETE FROM inbox_entries WHERE partner_jid = ? RETURNING user_jid",
+                crate::db_params![room.to_string()],
+            )
+            .await?;
+        let mut owners = std::collections::BTreeSet::new();
+        while let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| InboxStorageError::Other(error.to_string()))?
+        {
+            let owner: String = row
+                .get(0)
+                .map_err(|error| InboxStorageError::Other(error.to_string()))?;
+            owners.insert(
+                owner
+                    .parse::<BareJid>()
+                    .map_err(|error| InboxStorageError::Other(error.to_string()))?,
+            );
+        }
+        Ok(owners.into_iter().collect())
     }
 
     #[instrument(skip(self, user, partner), fields(user = %user, partner = %partner))]

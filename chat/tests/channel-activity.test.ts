@@ -57,9 +57,14 @@ describe("channel activity", () => {
         broadcastMention: "everyone",
       });
 
-      expect(messaging.activeChannels.value.has("random@conference.example.com")).toBe(true);
+      // Our own message, sent from another device, is not new activity.
+      expect(messaging.activeChannels.value.has("random@conference.example.com")).toBe(false);
       expect(messaging.mentionedChannelCounts.value).toEqual({});
       expect(messaging.lastMentionActivity.value).toBeNull();
+
+      // Neither is a catch-up re-emission of someone else's message.
+      onActivity?.({ roomJid: "random@conference.example.com", nick: "bob", body: "old", fromArchive: true });
+      expect(messaging.activeChannels.value.has("random@conference.example.com")).toBe(false);
 
       // Our own message under another nick is still ours: identity is the real JID.
       onActivity?.({
@@ -388,6 +393,54 @@ describe("channel activity", () => {
     } finally {
       scope.stop();
       cleanupDocument?.();
+    }
+  });
+
+  test("a mention in a thread reply alerts and records even with the channel on screen and focused", async () => {
+    let onMessage: ((message: LiveRoomMessage) => void) | null = null;
+    const actionError = ref("");
+    const scope = effectScope();
+    try {
+      const messaging = scope.run(() =>
+        useChannelMessages(
+          ref(session()),
+          ref({
+            ...handlerStubs(),
+            setMessageHandler(handler: (message: LiveRoomMessage) => void) {
+              onMessage = handler;
+            },
+          } as never),
+          ref("team"),
+          ref("general"),
+          ref({ id: "general", name: "General", jid: "general@conference.example.com" }),
+          String,
+          actionError,
+          () => {
+            actionError.value = "";
+          },
+        )
+      );
+      if (!messaging) throw new Error("channel messages composable did not initialize");
+      await nextTick();
+      const mention = { mentions: ["xmpp:alice@example.com"] };
+
+      // In the feed, on screen: seen, nothing to alert.
+      onMessage?.(roomMessage({ id: "feed-1", body: "@alice", stanzaId: "sid-feed", ...mention }));
+      // A plain thread reply is not a mention.
+      onMessage?.(roomMessage({ id: "reply-0", body: "reply", stanzaId: "sid-reply-0", threadId: "root-1" }));
+      expect(messaging.pendingNotificationActivities.value).toHaveLength(0);
+      expect(messaging.mentionedChannelCounts.value).toEqual({});
+
+      // The feed hides thread replies: the mention would otherwise vanish.
+      onMessage?.(roomMessage({ id: "reply-1", body: "@alice", stanzaId: "sid-reply-1", threadId: "root-1", ...mention }));
+      expect(messaging.pendingNotificationActivities.value).toHaveLength(1);
+      expect(messaging.pendingNotificationActivities.value[0]).toMatchObject({
+        stanzaId: "sid-reply-1",
+        threadId: "root-1",
+      });
+      expect(messaging.mentionedChannelCounts.value).toEqual({ "general@conference.example.com": 1 });
+    } finally {
+      scope.stop();
     }
   });
 

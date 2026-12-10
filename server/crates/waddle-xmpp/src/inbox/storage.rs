@@ -194,6 +194,61 @@ pub trait InboxStorage: Send + Sync {
         thread_id: Option<&str>,
     ) -> Result<Option<InboxEntry>, InboxStorageError>;
 
+    /// Fetch one row by its `(user, partner, thread_id)` key.
+    ///
+    /// The default lists and filters; backends SHOULD override it with a
+    /// point read.
+    async fn get(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+        thread_id: Option<&str>,
+    ) -> Result<Option<InboxEntry>, InboxStorageError> {
+        let entries = match thread_id {
+            Some(_) => self.list_threads(user, partner).await?,
+            None => self.list(user).await?,
+        };
+        Ok(entries
+            .into_iter()
+            .find(|entry| entry.partner == *partner && entry.thread_id.as_deref() == thread_id))
+    }
+
+    /// [`Self::mark_read`] that also moves the read position forward to
+    /// `ordinal`, the archive position of the conversation's latest message
+    /// when the user marked it read. The position never moves back.
+    ///
+    /// The default only zeroes the count; backends that keep a read position
+    /// MUST override it.
+    async fn mark_read_at(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+        thread_id: Option<&str>,
+        ordinal: ArchiveOrdinal,
+    ) -> Result<Option<InboxEntry>, InboxStorageError> {
+        let _ = ordinal;
+        self.mark_read(user, partner, thread_id).await
+    }
+
+    /// Delete `user`'s channel-level row and every thread row for `partner`
+    /// (the user left the room or lost its membership). Returns the number of
+    /// rows deleted.
+    async fn delete_conversation(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+    ) -> Result<u64, InboxStorageError> {
+        let _ = (user, partner);
+        Ok(0)
+    }
+
+    /// Delete every user's rows for `room` (the room was destroyed). Returns
+    /// the owners whose rows were deleted.
+    async fn delete_room(&self, room: &BareJid) -> Result<Vec<BareJid>, InboxStorageError> {
+        let _ = room;
+        Ok(Vec::new())
+    }
+
     /// Archive position the conversation has been read through by chat
     /// markers, or `None` when no marker has advanced it yet.
     async fn read_position(
@@ -479,6 +534,67 @@ impl InboxStorage for InMemoryInboxStorage {
         Ok(view.mark_read_by_key(&key))
     }
 
+    async fn get(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+        thread_id: Option<&str>,
+    ) -> Result<Option<InboxEntry>, InboxStorageError> {
+        let guard = self
+            .per_user
+            .lock()
+            .map_err(|e| InboxStorageError::Other(e.to_string()))?;
+        Ok(guard
+            .get(user)
+            .and_then(|view| view.by_key(&inbox_key(partner, thread_id)))
+            .cloned())
+    }
+
+    async fn mark_read_at(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+        thread_id: Option<&str>,
+        ordinal: ArchiveOrdinal,
+    ) -> Result<Option<InboxEntry>, InboxStorageError> {
+        let mut guard = self
+            .per_user
+            .lock()
+            .map_err(|e| InboxStorageError::Other(e.to_string()))?;
+        Ok(guard
+            .get_mut(user)
+            .and_then(|view| view.mark_read_at(&inbox_key(partner, thread_id), ordinal)))
+    }
+
+    async fn delete_conversation(
+        &self,
+        user: &BareJid,
+        partner: &BareJid,
+    ) -> Result<u64, InboxStorageError> {
+        let mut guard = self
+            .per_user
+            .lock()
+            .map_err(|e| InboxStorageError::Other(e.to_string()))?;
+        Ok(guard
+            .get_mut(user)
+            .map_or(0, |view| view.remove_conversation(partner)))
+    }
+
+    async fn delete_room(&self, room: &BareJid) -> Result<Vec<BareJid>, InboxStorageError> {
+        let mut guard = self
+            .per_user
+            .lock()
+            .map_err(|e| InboxStorageError::Other(e.to_string()))?;
+        let mut owners = Vec::new();
+        for (owner, view) in guard.iter_mut() {
+            if view.remove_conversation(room) > 0 {
+                owners.push(owner.clone());
+            }
+        }
+        owners.sort();
+        Ok(owners)
+    }
+
     async fn read_position(
         &self,
         user: &BareJid,
@@ -683,6 +799,92 @@ mod tests {
 
         // Channel unread unaffected
         assert_eq!(store.total_unread(&user).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn mark_read_at_moves_the_read_position_forward_only() {
+        let store = InMemoryInboxStorage::new();
+        let user = jid("me@example.com");
+        let peer = jid("alice@example.com");
+        store
+            .upsert(
+                &user,
+                InboxEntry::new(peer.clone(), ConversationKind::Direct, "s1", 100),
+                true,
+            )
+            .await
+            .unwrap();
+        let later = ArchiveOrdinal::from_storage(7).unwrap();
+        let earlier = ArchiveOrdinal::from_storage(3).unwrap();
+        let entry = store
+            .mark_read_at(&user, &peer, None, later)
+            .await
+            .unwrap()
+            .expect("row");
+        assert_eq!(entry.unread, 0);
+        store
+            .mark_read_at(&user, &peer, None, earlier)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.read_position(&user, &peer, None).await.unwrap(),
+            Some(later)
+        );
+        assert_eq!(
+            store
+                .get(&user, &peer, None)
+                .await
+                .unwrap()
+                .map(|e| e.unread),
+            Some(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_conversation_or_room_removes_channel_and_thread_rows() {
+        let store = InMemoryInboxStorage::new();
+        let (me, other) = (jid("me@example.com"), jid("other@example.com"));
+        let room = jid("room@muc.example.com");
+        let kept = jid("kept@muc.example.com");
+        for user in [&me, &other] {
+            for partner in [&room, &kept] {
+                store
+                    .upsert(
+                        user,
+                        InboxEntry::new(partner.clone(), ConversationKind::MucRoom, "s1", 100),
+                        true,
+                    )
+                    .await
+                    .unwrap();
+                store
+                    .upsert(
+                        user,
+                        InboxEntry::new(partner.clone(), ConversationKind::MucRoom, "s2", 200)
+                            .with_thread("t1"),
+                        true,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        assert_eq!(store.delete_conversation(&me, &room).await.unwrap(), 2);
+        assert!(store.get(&me, &room, None).await.unwrap().is_none());
+        assert!(store.list_threads(&me, &room).await.unwrap().is_empty());
+        assert_eq!(store.total_unread(&me).await.unwrap(), 1);
+        assert!(store.get(&other, &room, None).await.unwrap().is_some());
+
+        assert_eq!(store.delete_room(&room).await.unwrap(), vec![other.clone()]);
+        assert!(store
+            .get(&other, &room, Some("t1"))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .get(&other, &kept, Some("t1"))
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[tokio::test]

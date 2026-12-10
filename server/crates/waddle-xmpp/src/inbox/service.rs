@@ -251,13 +251,16 @@ impl InboxView {
         let is_thread = key.is_thread();
         let next = match self.entries.remove(&key) {
             Some(mut prev) => {
+                // Re-projecting the row's own last message (a preview
+                // revision, or a replay) is not another reply.
+                let same_message = prev.last_stanza_id == entry.last_stanza_id;
                 prev.last_stanza_id = entry.last_stanza_id;
                 prev.last_updated = entry.last_updated;
                 prev.preview = entry.preview;
                 if increment_unread {
                     prev.unread = prev.unread.saturating_add(1);
                 }
-                if is_thread {
+                if is_thread && !same_message {
                     prev.reply_count = prev.reply_count.saturating_add(1);
                 }
                 // Preserve existing title/author if not provided
@@ -291,6 +294,27 @@ impl InboxView {
         let entry = self.entries.get_mut(key)?;
         entry.unread = 0;
         Some(entry.clone())
+    }
+
+    /// Mark a conversation read through `ordinal`: the unread count becomes
+    /// zero and the read position moves forward to `ordinal`, never back.
+    pub fn mark_read_at(&mut self, key: &InboxKey, ordinal: ArchiveOrdinal) -> Option<InboxEntry> {
+        let entry = self.entries.get_mut(key)?;
+        entry.unread = 0;
+        let position = self.read_positions.entry(key.clone()).or_insert(ordinal);
+        if *position < ordinal {
+            *position = ordinal;
+        }
+        Some(entry.clone())
+    }
+
+    /// Remove the channel-level row and every thread row of `partner`.
+    /// Returns how many rows were removed.
+    pub fn remove_conversation(&mut self, partner: &BareJid) -> u64 {
+        let before = self.entries.len();
+        self.entries.retain(|key, _| &key.partner != partner);
+        self.read_positions.retain(|key, _| &key.partner != partner);
+        (before - self.entries.len()) as u64
     }
 
     /// Archive position the conversation has been read through, if any

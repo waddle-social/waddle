@@ -93,10 +93,9 @@ export function useChatTabUnreadIndicator(
     if (disposed) return;
     const data = event.data as { type?: string; unreadCount?: unknown } | undefined;
     if (data?.type !== MESSAGE_TYPE) return;
-    if (options.shouldAcceptServiceWorkerUnreadCount && !options.shouldAcceptServiceWorkerUnreadCount()) {
-      void updateAppBadge(normalizeUnreadCount(appBadgeUnreadCount.value));
-      return;
-    }
+    // A tab that cannot read its inbox yet (loading, reconnecting) has no
+    // count of its own: the badge the service worker just set stands.
+    if (options.shouldAcceptServiceWorkerUnreadCount && !options.shouldAcceptServiceWorkerUnreadCount()) return;
     const serviceWorkerUnreadCount = normalizeUnreadCount(data.unreadCount);
     const refreshId = ++serviceWorkerRefreshId;
     deferLocalUnreadUpdates = true;

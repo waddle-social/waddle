@@ -11,6 +11,18 @@ import type { useChannelMessages } from "../src/channels/messages";
 import type { useDirectMessages } from "../src/dms/messages";
 import type { useDirectMessageConversations } from "../src/dms/conversations";
 import type { useChannelInbox } from "../src/channels/inbox";
+import { applyEntry, createInboxState, type InboxState } from "../src/services/inbox";
+
+function threadRow(threadId: string, unread: number, lastStanzaId = `s-${threadId}-${unread}`) {
+  return {
+    partner: "general@muc.example.com",
+    kind: "muc" as const,
+    thread: threadId,
+    lastStanzaId,
+    lastUpdated: 1,
+    unread,
+  };
+}
 
 function makeHarness() {
   const ui = useChatShellState();
@@ -27,7 +39,12 @@ function makeHarness() {
 
   const channelBackfill = mock(async () => {});
   const dmBackfill = mock(async () => {});
-  const markThreadRead = mock(() => {});
+  const inboxState = ref<InboxState>(createInboxState());
+  const markThreadRead = mock((roomJid: string, threadId: string) => {
+    const key = `${roomJid}::${threadId}`;
+    const row = inboxState.value.threads.get(key);
+    if (row) inboxState.value = applyEntry(inboxState.value, { ...row, unread: 0 });
+  });
   const selectChannel = mock(async () => {});
   const openDm = mock(async () => {});
   const exitReactionMode = mock(() => {});
@@ -49,6 +66,7 @@ function makeHarness() {
   } as unknown as ReturnType<typeof useDirectMessageConversations>;
   const channelUnread = {
     markThreadRead,
+    inboxState,
   } as unknown as ReturnType<typeof useChannelInbox>;
 
   const scope = effectScope();
@@ -69,7 +87,6 @@ function makeHarness() {
       activeThreadTargetRequestId,
       activeRightPanel,
       activeExtensionRouteKey,
-      roomJidForChannelId: () => "general@muc.example.com",
       selectChannel,
       openDm,
       exitReactionMode,
@@ -92,6 +109,7 @@ function makeHarness() {
     channelBackfill,
     dmBackfill,
     markThreadRead,
+    inboxState,
     selectChannel,
     openDm,
     exitReactionMode,
@@ -199,9 +217,51 @@ describe("useThreadPanels right-panel arbitration", () => {
   });
 });
 
+describe("useThreadPanels thread read state", () => {
+  test("a thread opened outside the inbox is marked read, and again as replies land", async () => {
+    const h = makeHarness();
+    h.inboxState.value = applyEntry(h.inboxState.value, threadRow("t1", 3));
+
+    h.panels.openThread("t1");
+    await nextTick();
+    expect(h.markThreadRead).toHaveBeenCalledTimes(1);
+    expect(h.markThreadRead).toHaveBeenCalledWith("general@muc.example.com", "t1");
+
+    h.inboxState.value = applyEntry(h.inboxState.value, threadRow("t1", 1));
+    await nextTick();
+    expect(h.markThreadRead).toHaveBeenCalledTimes(2);
+    h.scope.stop();
+  });
+
+  test("a thread collapsed behind another right panel stays unread", async () => {
+    const h = makeHarness();
+    h.panels.openThread("t1");
+    await nextTick();
+    h.activeRightPanel.value = "pinned";
+    await nextTick();
+    h.inboxState.value = applyEntry(h.inboxState.value, threadRow("t1", 2));
+    await nextTick();
+    expect(h.markThreadRead).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+
+  test("an unread thread that is not on screen stays unread", async () => {
+    const h = makeHarness();
+    h.inboxState.value = applyEntry(h.inboxState.value, threadRow("t2", 3));
+    h.panels.openThread("t1");
+    await nextTick();
+    h.ui.activePage.value = "unread";
+    h.panels.openThread("t2");
+    await nextTick();
+    expect(h.markThreadRead).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+});
+
 describe("useThreadPanels thread selection", () => {
   test("onSelectThread reuses the active channel and marks the thread read", async () => {
     const h = makeHarness();
+    h.inboxState.value = applyEntry(h.inboxState.value, threadRow("t1", 2));
     await h.panels.onSelectThread("general", "t1");
 
     expect(h.selectChannel).not.toHaveBeenCalled();

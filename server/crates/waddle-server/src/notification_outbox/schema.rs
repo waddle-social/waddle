@@ -95,6 +95,11 @@ impl NotificationOutboxStore {
             .await?;
         self.add_column_if_missing("notification_candidates", "call_video INTEGER")
             .await?;
+        self.add_column_if_missing(
+            "notification_candidates",
+            &format!("retracted_at_ms {i64_type}"),
+        )
+        .await?;
         self.quarantine_legacy_candidates_before_checks().await?;
         self.migrate_notification_candidates_reason_constraint(i64_type)
             .await?;
@@ -677,7 +682,8 @@ fn copy_notification_candidates_sql(old_table: &str) -> String {
         stanza_id_by, stanza_id, class, reason, created_at_ms, policy_error_count, \
         next_attempt_at_ms, outboxed_at_ms, suppressed_reason, noping, no_store, \
         no_permanent_store, last_message_body, reaction, delivery_id, \
-        quarantined_at_ms, quarantined_suppressed_reason, call_sid, call_video";
+        quarantined_at_ms, quarantined_suppressed_reason, call_sid, call_video, \
+        retracted_at_ms";
     format!("INSERT INTO notification_candidates ({columns}) SELECT {columns} FROM {old_table}")
 }
 
@@ -747,6 +753,7 @@ fn notification_candidates_table_sql(i64_type: &str, if_not_exists: bool) -> Str
             quarantined_suppressed_reason TEXT,
             call_sid TEXT,
             call_video INTEGER,
+            retracted_at_ms {i64_type},
             PRIMARY KEY (recipient_bare_jid, conversation_jid, thread_id, stanza_id_by, stanza_id, class)
         )
         "#
@@ -870,9 +877,9 @@ pub(super) const NOTIFICATION_CANDIDATES_REASON_VALUES: [&str; 9] = [
 pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_NAME: &str =
     "notification_candidates_suppressed_reason_check";
 
-const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_SQL: &str = "suppressed_reason IS NULL OR suppressed_reason IN ('xep0357_self', 'xep0357_no_registration', 'xep0357_registration_disabled', 'xep0492_never', 'xep0492_on_mention_miss', 'xep0191_blocked', 'xep0513_noping', 'xep0513_active_miss', 'waddle_dnd', 'provider_rejected', 'provider_token_expired', 'xep0357_push_service_degraded', 'unread_zero_at_publish', 'policy_retries_exhausted', 'xep0444_reaction')";
+const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_SQL: &str = "suppressed_reason IS NULL OR suppressed_reason IN ('xep0357_self', 'xep0357_no_registration', 'xep0357_registration_disabled', 'xep0492_never', 'xep0492_on_mention_miss', 'xep0191_blocked', 'xep0513_noping', 'xep0513_active_miss', 'waddle_dnd', 'provider_rejected', 'provider_token_expired', 'xep0357_push_service_degraded', 'unread_zero_at_publish', 'policy_retries_exhausted', 'xep0444_reaction', 'message_retracted')";
 
-pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES: [&str; 15] = [
+pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES: [&str; 16] = [
     "xep0357_self",
     "xep0357_no_registration",
     "xep0357_registration_disabled",
@@ -888,6 +895,7 @@ pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES: [&str; 15] = 
     "unread_zero_at_publish",
     "policy_retries_exhausted",
     "xep0444_reaction",
+    "message_retracted",
 ];
 
 pub(super) const NOTIFICATION_OUTBOX_CLASS_CHECK_NAME: &str = "notification_outbox_class_check";

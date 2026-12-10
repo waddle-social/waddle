@@ -959,16 +959,25 @@ async fn handle_inbox_mark_read_iq(
         }
     };
 
-    let updated = match crate::server::routes::websocket::handlers::tenant_stores::inbox(
-        state, &user_jid,
-    )
-    .mark_read(
-        &user_jid,
-        &mark_read.partner,
-        mark_read.thread_id.as_deref(),
-    )
-    .await
-    {
+    let inbox = crate::server::routes::websocket::handlers::tenant_stores::inbox(state, &user_jid);
+    let thread_id = mark_read.thread_id.as_deref();
+    // Mark-read reads everything archived so far, so the read position
+    // moves to the conversation's latest message: a later XEP-0333 marker
+    // or XEP-0490 item for an older message is then stale, and messages
+    // read here stay read.
+    let updated = match latest_archive_ordinal(state, &user_jid, &mark_read, inbox.as_ref()).await {
+        Some(ordinal) => {
+            inbox
+                .mark_read_at(&user_jid, &mark_read.partner, thread_id, ordinal)
+                .await
+        }
+        None => {
+            inbox
+                .mark_read(&user_jid, &mark_read.partner, thread_id)
+                .await
+        }
+    };
+    let updated = match updated {
         Ok(updated) => updated,
         Err(error) => {
             warn!(error = %error, jid = %user_jid, partner = %mark_read.partner, "Failed to mark inbox read");
@@ -988,6 +997,53 @@ async fn handle_inbox_mark_read_iq(
     }
 
     vec![iq_to_xml(build_mark_read_result(iq))]
+}
+
+/// Archive position of the latest message of the conversation (or thread) a
+/// mark-read names, `None` when the row or the archive cannot say.
+async fn latest_archive_ordinal(
+    state: &WebSocketState,
+    user: &jid::BareJid,
+    mark_read: &waddle_xmpp::xep::xep0430::InboxMarkRead,
+    inbox: &dyn waddle_xmpp::inbox::storage::InboxStorage,
+) -> Option<waddle_xmpp::mam::ArchiveOrdinal> {
+    use waddle_xmpp::inbox::ConversationKind;
+    use waddle_xmpp::mam::{MamArchiveKind, MamQuery};
+    let thread_id = mark_read.thread_id.as_deref();
+    let entry = inbox
+        .get(user, &mark_read.partner, thread_id)
+        .await
+        .ok()
+        .flatten()?;
+    // XEP-0059 §2.3: an empty `before` asks for the last page.
+    let mut query = MamQuery {
+        max: Some(1),
+        before_id: Some(String::new()),
+        ..MamQuery::default()
+    };
+    let (archive, kind) = match entry.kind {
+        ConversationKind::MucRoom => {
+            query.thread_id = match thread_id {
+                Some(thread) => Some(waddle_xmpp_core::mam::ThreadId::try_new(thread)?),
+                None => None,
+            };
+            (&mark_read.partner, MamArchiveKind::Room)
+        }
+        // A direct thread row is a call thread: it has no archive position
+        // of its own.
+        ConversationKind::Direct if thread_id.is_some() => return None,
+        ConversationKind::Direct => {
+            query.with = Some(jid::Jid::from(mark_read.partner.clone()));
+            (user, MamArchiveKind::Personal)
+        }
+    };
+    let page = state
+        .mam_storage_of(archive)
+        .query_messages(archive, kind, &query)
+        .await
+        .map_err(|error| warn!(%error, jid = %user, "mark-read: latest archive position unknown"))
+        .ok()?;
+    page.messages.last()?.ordinal
 }
 
 #[cfg(test)]

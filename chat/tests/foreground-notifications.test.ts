@@ -152,6 +152,7 @@ describe("channel activity foreground notification dispatch", () => {
       body: "plain update",
       roomJid: "general@conference.example.com",
       stanzaId: "stanza-plain",
+      accountJid: "alice@example.com/web",
       onNavigate: harness.onNavigate,
     });
     expect(harness.notifications.showMentionNotification).not.toHaveBeenCalled();
@@ -205,6 +206,7 @@ describe("channel activity foreground notification dispatch", () => {
       roomJid: "general@conference.example.com",
       isBroadcast: false,
       stanzaId: "stanza-mention",
+      accountJid: "alice@example.com/web",
       onNavigate: mention.onNavigate,
     });
     expect(mention.notifications.showChannelMessageNotification).not.toHaveBeenCalled();
@@ -224,6 +226,7 @@ describe("channel activity foreground notification dispatch", () => {
       body: "plain group DM update",
       roomJid: "group-dm-launch@muc.example.com",
       stanzaId: "group-dm-plain",
+      accountJid: "alice@example.com/web",
       onNavigate: plain.onNavigate,
     });
 
@@ -252,6 +255,7 @@ describe("channel activity foreground notification dispatch", () => {
       roomJid: "group-dm-launch@muc.example.com",
       isBroadcast: false,
       stanzaId: "group-dm-mentions-only-hit",
+      accountJid: "alice@example.com/web",
       onNavigate: mentionsOnlyMention.onNavigate,
     });
     expect(mentionsOnlyMention.notifications.showChannelMessageNotification).not.toHaveBeenCalled();
@@ -396,6 +400,7 @@ describe("channel activity foreground notification dispatch", () => {
       roomJid: "general@conference.example.com",
       isBroadcast: true,
       stanzaId: "stanza-broadcast",
+      accountJid: "alice@example.com/web",
       onNavigate: harness.onNavigate,
     });
     expect(harness.notifications.showChannelMessageNotification).not.toHaveBeenCalled();
@@ -437,6 +442,7 @@ describe("DM foreground notification dispatch", () => {
       peerJid: "bob@example.com",
       body: "hello",
       stanzaId: "dm-stanza-1",
+      accountJid: "alice@example.com/web",
       onNavigate: harness.onNavigate,
     });
     expect(harness.messageSound.play).toHaveBeenCalledWith("message:bob@example.com:dm-stanza-1");
@@ -452,6 +458,7 @@ describe("DM foreground notification dispatch", () => {
       peerJid: "bob@example.com",
       body: "hello",
       stanzaId: "dm-stanza-1",
+      accountJid: "alice@example.com/web",
       onNavigate: expect.any(Function),
     });
     expect(harness.messageSound.play).not.toHaveBeenCalled();
@@ -473,12 +480,44 @@ describe("DM foreground notification dispatch", () => {
     expect(self.messageSound.play).not.toHaveBeenCalled();
 
     const open = createDmActivityDispatchHarness("always", {
-      focused: false,
+      focused: true,
       activePeerJid: "bob@example.com",
     });
     showForegroundNotificationForDmActivity(dmMessage(), open.deps);
     expect(open.notifications.showDmNotification).not.toHaveBeenCalled();
     expect(open.messageSound.play).not.toHaveBeenCalled();
+  });
+
+  test("an open DM in a tab nobody is looking at still alerts", () => {
+    const harness = createDmActivityDispatchHarness("always", {
+      focused: false,
+      activePeerJid: "bob@example.com",
+    });
+    showForegroundNotificationForDmActivity(dmMessage(), harness.deps);
+    expect(harness.notifications.showDmNotification).toHaveBeenCalledTimes(1);
+    expect(harness.messageSound.play).toHaveBeenCalledTimes(1);
+  });
+
+  test("a thread reply carries its thread to the banner; a thread root does not", () => {
+    const channel = createChannelActivityDispatchHarness("always");
+    showForegroundNotificationForChannelActivity({
+      roomJid: "general@conference.example.com",
+      nick: "bob",
+      body: "in a thread",
+      stanzaId: "stanza-thread",
+      threadId: "root-1",
+    }, channel.deps);
+    expect(channel.notifications.showChannelMessageNotification.mock.calls[0]?.[0]).toMatchObject({
+      threadId: "root-1",
+    });
+
+    const reply = createDmActivityDispatchHarness("always");
+    showForegroundNotificationForDmActivity(dmMessage({ threadId: "root-2" }), reply.deps);
+    expect(reply.notifications.showDmNotification.mock.calls[0]?.[0]).toMatchObject({ threadId: "root-2" });
+
+    const root = createDmActivityDispatchHarness("always");
+    showForegroundNotificationForDmActivity(dmMessage({ threadId: "dm-1" }), root.deps);
+    expect(root.notifications.showDmNotification.mock.calls[0]?.[0]).not.toHaveProperty("threadId");
   });
 
   test("foreground notification disablement and DND suppress DM message sounds", () => {

@@ -2806,6 +2806,14 @@ async fn run_group_dm_leave(
         }
     }
 
+    // The leaver is no longer a member: its inbox rows go with the membership.
+    crate::server::routes::websocket::handlers::iq::prune_inbox_rows_of_removed_members(
+        state,
+        &args.room_jid,
+        &actor,
+        &[(caller_bare.clone(), Affiliation::None)],
+    )
+    .await;
     Ok(GroupDmLeaveResult {
         room_jid: args.room_jid.clone(),
         left,
@@ -5829,6 +5837,13 @@ async fn run_set_affiliation(
             return Err(send_err("room actor ApplyAffiliationChange")(error));
         }
     };
+    crate::server::routes::websocket::handlers::iq::prune_inbox_rows_of_removed_members(
+        state,
+        &args.channel_jid,
+        &actor,
+        &[(args.member_jid.clone(), next_affiliation)],
+    )
+    .await;
     let presence_updates = applied.presence_updates;
     let removed_by_moderation = applied.removed_by_moderation;
     let voice_changes = applied.voice_changes;
@@ -5897,6 +5912,13 @@ async fn sync_private_kick_affiliation_revocation(
         .await
     {
         Ok(applied) => {
+            crate::server::routes::websocket::handlers::iq::prune_inbox_rows_of_removed_members(
+                state,
+                room_jid,
+                actor,
+                &[(occupant_jid.clone(), Affiliation::None)],
+            )
+            .await;
             deliver_admin_affiliation_updates(
                 websocket_state,
                 connections,

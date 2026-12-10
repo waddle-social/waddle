@@ -109,6 +109,7 @@ mod muc_avatar;
 // XEP-0045 §7.8.2 (#1248): the members-only mediated-invite auto-add in
 // `handlers::message::muc_invite` persists the granted membership with
 // the exact same tuple write the admin affiliation path uses.
+pub(crate) use muc_admin::prune_inbox_rows_of_removed_members;
 pub(in crate::server::routes::websocket::handlers) use muc_admin::{
     managed_affiliation_target_allowed, persist_managed_channel_affiliation,
 };

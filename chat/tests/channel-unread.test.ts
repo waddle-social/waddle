@@ -43,6 +43,45 @@ const threadEntry: InboxEntry = {
 };
 
 describe("useChannelInbox", () => {
+  test("hydrate takes thread rows from the threads listing, dropping stale pushed rows", async () => {
+    // The XEP-0430 list returns channel rows only.
+    const client = makeClient([channelEntry]) as MockClient & { fetchThreads: ReturnType<typeof mock> };
+    client.fetchThreads = mock(() => Promise.resolve({
+      total: 1,
+      unread_threads: 1,
+      entries: [{
+        channel: "space_channel@conference.example.com",
+        thread_id: "thread-2",
+        last_stanza_id: "sid-9",
+        last_activity: "2026-01-01T00:00:00Z",
+        unread: 4,
+        reply_count: 5,
+        has_unread: true,
+      }],
+    }));
+    const composable = useChannelInbox(ref<BrowserXmppClient | null>(client));
+    // Read on another device while this tab was offline: the listing no longer has it.
+    composable.onInboxPush(threadEntry);
+
+    await composable.hydrateFromInbox();
+
+    expect(client.fetchThreads).toHaveBeenCalledWith({ status: "unread", pageSize: 100, afterCursor: undefined });
+    expect(composable.threadEntries("space_channel@conference.example.com").map((t) => [t.threadId, t.unread]))
+      .toEqual([["thread-2", 4]]);
+  });
+
+  test("hydrate keeps pushed thread rows when the threads listing fails", async () => {
+    const client = makeClient([channelEntry]);
+    const composable = useChannelInbox(ref<BrowserXmppClient | null>(client));
+    composable.onInboxPush(threadEntry);
+    composable.onInboxPush({ ...threadEntry, partner: "gone@conference.example.com", thread: "t-gone" });
+
+    await composable.hydrateFromInbox();
+
+    expect(composable.totalThreadUnreadCount.value).toBe(3);
+    expect(composable.threadEntries("gone@conference.example.com")).toHaveLength(0);
+  });
+
   test("hydrates channel and thread unread totals", async () => {
     const client = makeClient([
       channelEntry,

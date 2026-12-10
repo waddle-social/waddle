@@ -1,5 +1,8 @@
-import { type ComputedRef, type Ref, watch } from "vue";
-import type { usePushNotifications } from "@/shell/notifications";
+import { type ComputedRef, onScopeDispose, type Ref, watch } from "vue";
+import { listenForNotificationNavigation, type usePushNotifications } from "@/shell/notifications";
+import { matchLocation, navigate, type RouteMatch } from "@/router";
+import { splitAccountPath } from "@/accounts/account-route";
+import { sessionAccountKey } from "@/accounts/session-scope";
 import type { createBrowserMessageTonePlayer } from "@/shell/audio-alerts";
 import type { useDirectMessageConversations } from "@/dms/conversations";
 import type { useWaddleDirectory } from "@/waddles/directory";
@@ -28,6 +31,10 @@ interface NotificationOrchestrationDeps {
   pendingNotificationActivities: Ref<RoomActivityEvent[]>;
   selectChannelByRoomJid: (roomJid: string) => Promise<void>;
   openDm: (peerJid: string) => Promise<void>;
+  /** True while that thread's panel is open; its replies are then on screen. */
+  isThreadOnScreen?: (threadId: string) => boolean;
+  /** Routes in-app; the router's `navigate` unless a test replaces it. */
+  navigateTo?: (match: RouteMatch) => void;
 }
 
 /**
@@ -51,7 +58,18 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
     pendingNotificationActivities,
     selectChannelByRoomJid,
     openDm,
+    isThreadOnScreen,
+    navigateTo = navigate,
   } = deps;
+
+  // A clicked push banner routes here instead of reloading the page. A URL
+  // naming another account is declined: the worker then navigates the tab.
+  onScopeDispose(listenForNotificationNavigation((url) => {
+    const target = splitAccountPath(url.pathname).accountKey;
+    if (target && (!session.value || target !== sessionAccountKey(session.value))) return false;
+    navigateTo(matchLocation(url.pathname, url.search));
+    return true;
+  }));
 
   function resolveChannelNameFromJid(roomJid: string): string | null {
     const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
@@ -69,7 +87,12 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
   watch(() => pendingNotificationActivities.value, (events) => {
     if (events.length === 0) return;
 
-    showForegroundNotificationsForChannelActivities(events, {
+    // Queued with the tab focused only for a thread-reply mention the feed
+    // hides; with that thread's panel open it is on screen after all.
+    const unseen = events.filter((event) =>
+      !(isWindowFocused.value && event.threadId && isThreadOnScreen?.(event.threadId)));
+
+    showForegroundNotificationsForChannelActivities(unseen, {
       notifySettings,
       notifications,
       messageSound,
@@ -80,9 +103,14 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
       sessionJid: session.value?.jid,
       resolveChannelNameFromJid,
       resolveChannelKindFromJid,
-      onNavigate: (roomJid) => {
+      onNavigate: (roomJid, threadId) => {
         const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
         if (channelId && xmppClient.value?.isRoomIdAmbiguous?.(channelId)) return;
+        // A thread reply opens its thread, by the route a push banner uses.
+        if (threadId) {
+          navigateTo({ id: "channel", params: { channelId: roomJid }, search: { thread: [threadId], pinned: false } });
+          return;
+        }
         void selectChannelByRoomJid(roomJid);
       },
     });
@@ -113,7 +141,15 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
         ui.sidebarMode.value === "dms" && ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null
           ? dmConversations.activePeerJid.value
           : null,
-      onNavigate: (peerJid) => {
+      onNavigate: (peerJid, threadId) => {
+        if (threadId) {
+          navigateTo({
+            id: "dm",
+            params: { peerJid },
+            search: { thread: [threadId], pinned: false, ...(peerJid.includes("/") ? { scope: "occupant" as const } : {}) },
+          });
+          return;
+        }
         void openDm(peerJid);
       },
     });

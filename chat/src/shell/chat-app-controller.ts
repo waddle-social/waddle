@@ -413,7 +413,6 @@ export function useChatAppController() {
     activeThreadTargetRequestId,
     activeRightPanel,
     activeExtensionRouteKey,
-    roomJidForChannelId: roomSync.roomJidForChannelId,
     selectChannel: roomSync.selectChannel,
     openDm: dmSync.handleOpenDm,
     exitReactionMode,
@@ -523,6 +522,10 @@ export function useChatAppController() {
     pendingNotificationActivities: messaging.pendingNotificationActivities,
     selectChannelByRoomJid: roomSync.selectChannelByRoomJid,
     openDm: dmSync.handleOpenDm,
+    isThreadOnScreen: (threadId) =>
+      ui.activePage.value === "chat"
+      && activeRightPanel.value === "thread"
+      && activeThreadStack.value.at(-1) === threadId,
   });
 
   const pageNavigation = usePageNavigation({

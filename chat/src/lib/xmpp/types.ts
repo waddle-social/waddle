@@ -698,6 +698,9 @@ export interface RoomActivityEvent {
   mentions?: string[];
   /** XEP-0513 */
   broadcastMention?: "everyone" | "here";
+  /** XEP-0201 thread of a thread reply (never the thread's root message),
+   * so a banner click opens the thread the feed hides the reply behind. */
+  threadId?: string;
   /** True when the event is a MAM catch-up re-emission (XEP-0313 archive
    * decode) rather than a live arrival. Notification/unread accounting
    * must skip these — the message may already have been seen and counted

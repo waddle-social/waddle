@@ -1152,6 +1152,227 @@ async fn inbox_with_read_entry(
     inbox
 }
 
+// XEP-0424 / XEP-0425: a job whose only message was retracted before the
+// push service accepted it is dropped, even while the row is still unread;
+// a job that also announces a live message still publishes.
+#[tokio::test]
+async fn job_of_only_retracted_messages_is_suppressed_not_published() {
+    let recipient = bare("alice@example.com");
+    let blocking = waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new();
+    for (live_sibling, suppressed) in [(false, true), (true, false)] {
+        let store = store().await;
+        let (push_service, push_store, target) = first_party_push_setup(&recipient).await;
+        enqueue_jobs_for_test(
+            &store,
+            &candidate("archive-1"),
+            std::slice::from_ref(&target),
+        )
+        .await;
+        if live_sibling {
+            enqueue_jobs_for_test(&store, &candidate("archive-2"), &[target]).await;
+        }
+        store
+            .cancel_retracted_message(
+                &bare("bob@example.com"),
+                &waddle_xmpp_core::xep0359::StanzaId::new(
+                    "archive-1",
+                    Jid::from(recipient.clone()),
+                ),
+            )
+            .await
+            .expect("cancel");
+        let claimed = store
+            .claim_due_outbox_jobs(DrainScope::All, 16)
+            .await
+            .expect("claim")
+            .into_iter()
+            .next()
+            .expect("claimed job");
+        let inbox = crate::notification_outbox::support::inbox_with_unread(
+            &recipient,
+            &bare("bob@example.com"),
+            1,
+        )
+        .await;
+        let outcome = store
+            .publish_claimed_job(
+                &claimed,
+                &push_service,
+                &push_store,
+                &inbox,
+                &blocking,
+                &bare("push.example.com"),
+            )
+            .await
+            .expect("publish");
+        assert_eq!(
+            matches!(
+                outcome,
+                NotificationOutboxPublishOutcome::Suppressed {
+                    message_retracted: true,
+                    ..
+                }
+            ),
+            suppressed,
+            "live sibling {live_sibling}: got {outcome:?}"
+        );
+    }
+}
+
+// The push names its message's position in the conversation archive as
+// `<context seq/>` (the v1 envelope's `seq`): the recipient's own archive for
+// a direct message. A message the archive does not hold goes out without it.
+#[tokio::test]
+async fn drained_job_context_carries_the_archive_position() {
+    let store = store().await;
+    store
+        .execute(
+            "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, archive_seq) \
+             VALUES ('archive-41', 'alice@example.com', '2026-01-01T00:00:00Z', \
+                     'bob@example.com/phone', 'alice@example.com', 41)",
+            (),
+        )
+        .await
+        .expect("archived message");
+    enqueue_jobs_for_test(&store, &candidate("archive-41"), &[target()]).await;
+    let mut rows = store
+        .query("SELECT context_xml FROM notification_outbox", ())
+        .await
+        .expect("rows");
+    let context: minidom::Element = rows
+        .next()
+        .await
+        .expect("row")
+        .expect("job")
+        .get::<String>(0)
+        .expect("context")
+        .parse()
+        .expect("context XML");
+    assert_eq!(context.attr("seq"), Some("41"));
+    assert_eq!(context.attr("stanza-id"), Some("archive-41"));
+}
+
+// A job that mixes a live and a retracted message, with the retracted text
+// already frozen into its summary and approved payload: the retraction
+// scrubs both, whether the job is still queued or already claimed, and the
+// item then published is frozen anew without the text.
+#[tokio::test]
+async fn retraction_scrubs_an_approved_job_that_also_announces_a_live_message() {
+    let recipient = bare("alice@example.com");
+    let blocking = waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new();
+    for claimed_first in [false, true] {
+        let store = store().await;
+        let (push_service, push_store, target) = first_party_push_setup(&recipient).await;
+        enqueue_jobs_for_test(
+            &store,
+            &candidate("archive-1"),
+            std::slice::from_ref(&target),
+        )
+        .await;
+        enqueue_jobs_for_test(&store, &candidate("archive-2"), &[target]).await;
+        let claim = || async {
+            store
+                .claim_due_outbox_jobs(DrainScope::All, 16)
+                .await
+                .expect("claim")
+                .into_iter()
+                .next()
+                .expect("job")
+        };
+        let retract = || async {
+            store
+                .cancel_retracted_message(
+                    &bare("bob@example.com"),
+                    &waddle_xmpp_core::xep0359::StanzaId::new(
+                        "archive-1",
+                        Jid::from(recipient.clone()),
+                    ),
+                )
+                .await
+                .expect("cancel");
+        };
+        // An earlier attempt froze the text and was released before the push
+        // service saw it.
+        let frozen = String::from(
+            &claim()
+                .await
+                .to_xep0357_pubsub_item()
+                .payload
+                .expect("notification payload"),
+        )
+        .replace(
+            "</x>",
+            "<field var='last-message-body'><value>retracted secret</value></field></x>",
+        );
+        assert!(frozen.contains("retracted secret"));
+        assert_eq!(
+            store
+                .execute(
+                    "UPDATE notification_outbox SET summary_body = 'retracted secret', \
+                     approved_payload_xml = ?, status = 'queued', claim_token = NULL, \
+                     claimed_at_ms = NULL, next_attempt_at_ms = NULL",
+                    waddle_server::db_params![frozen],
+                )
+                .await
+                .expect("freeze"),
+            1,
+            "both messages share one job"
+        );
+        let claimed = if claimed_first {
+            // The worker holds the job, text included, when the retraction
+            // lands.
+            let stale = claim().await;
+            assert!(String::from(
+                &stale
+                    .to_xep0357_pubsub_item()
+                    .payload
+                    .expect("stale payload")
+            )
+            .contains("retracted secret"));
+            retract().await;
+            stale
+        } else {
+            retract().await;
+            claim().await
+        };
+        let inbox = crate::notification_outbox::support::inbox_with_unread(
+            &recipient,
+            &bare("bob@example.com"),
+            1,
+        )
+        .await;
+        let outcome = store
+            .publish_claimed_job(
+                &claimed,
+                &push_service,
+                &push_store,
+                &inbox,
+                &blocking,
+                &bare("push.example.com"),
+            )
+            .await
+            .expect("publish");
+        assert!(
+            matches!(outcome, NotificationOutboxPublishOutcome::Published { .. }),
+            "claimed first {claimed_first}: the live message still notifies: {outcome:?}"
+        );
+        let mut rows = store
+            .query(
+                "SELECT summary_body, approved_payload_xml FROM notification_outbox",
+                (),
+            )
+            .await
+            .expect("rows");
+        let row = rows.next().await.expect("row").expect("job row");
+        assert!(row.get::<Option<String>>(0).expect("summary").is_none());
+        let approved = row.get::<String>(1).expect("approved payload");
+        assert!(
+            !approved.contains("retracted secret"),
+            "claimed first {claimed_first}: {approved}"
+        );
+    }
+}
+
 // #1126: a user who reconnects and reads the message inside the
 // notification window must not get an OS push for it. At publish
 // time the conversation's inbox entry exists with unread 0 →

@@ -379,6 +379,7 @@ describe("useChatTabUnreadIndicator", () => {
     });
     await flushPromises();
 
+    const badgeClearsBeforeMessage = clearAppBadge.mock.calls.length;
     serviceWorker.dispatchEvent(Object.assign(new Event("message"), {
       data: { type: "waddle:unread-count", unreadCount: 9 },
     }));
@@ -386,7 +387,9 @@ describe("useChatTabUnreadIndicator", () => {
 
     expect(onServiceWorkerUnreadCount).not.toHaveBeenCalled();
     expect(document.title).toBe("Waddle");
-    expect(clearAppBadge).toHaveBeenCalled();
+    // A tab with no inbox of its own leaves the worker's badge alone.
+    expect(clearAppBadge.mock.calls.length).toBe(badgeClearsBeforeMessage);
+    expect(setAppBadge).not.toHaveBeenCalled();
 
     indicator.stop();
   });
