@@ -118,6 +118,8 @@ class SessionRuntime implements RuntimeContext {
   final _unreachableServers = <String>{};
   final _blockedJids = <String>{};
   final _invitations = <Map<String, dynamic>>[];
+  final _administeredTenants = <String>[];
+  final _activities = <String, Map<String, dynamic>>{};
   final _inbox = <String, Map<String, dynamic>>{};
   final _presence = <String, Map<String, dynamic>>{};
   final _notify = <String, String>{};
@@ -918,6 +920,18 @@ class SessionRuntime implements RuntimeContext {
             });
           }
         }
+      case 'activityChanged':
+        final target = data['jid'];
+        if (target is String && target.contains('@')) {
+          final key = bareJid(target);
+          final activity = data['activity'];
+          if (activity is Map && activity.isNotEmpty) {
+            _activities[key] = Map<String, dynamic>.from(activity);
+          } else {
+            _activities.remove(key);
+          }
+          _emitHome();
+        }
       default:
         break;
     }
@@ -1239,6 +1253,26 @@ class SessionRuntime implements RuntimeContext {
     } catch (_) {
       /* Older servers or test stubs may not implement XEP-0191 fetch_block_list. */
     }
+    try {
+      final tenants = await rpc('administered_tenants');
+      requireGeneration(this, captured);
+      if (tenants is List) {
+        _administeredTenants
+          ..clear()
+          ..addAll(
+            tenants
+                .whereType<String>()
+                .map((d) => _domainFromHost(d))
+                .where((d) => d.isNotEmpty)
+                .toSet()
+              ..removeWhere((d) => d.isEmpty),
+          );
+      }
+    } on AccountChanged {
+      rethrow;
+    } catch (_) {
+      /* Servers without delegated tenant administration ignore this RPC. */
+    }
     _emitHome();
   }
 
@@ -1453,6 +1487,7 @@ class SessionRuntime implements RuntimeContext {
         'show': value['show'] ?? 'available',
         'inHuddle': previous?['inHuddle'] == true || live,
         'huddleRoomJid': live ? room : previous?['huddleRoomJid'],
+        'activity': ?_activities[real],
       };
     }
     final people = peopleByJid.values.toList()
@@ -1651,7 +1686,8 @@ class SessionRuntime implements RuntimeContext {
             .cast<String>()
             .where((peer) => peer != jid)
             .map((peer) {
-              final inbox = _inbox['${bareJid(peer)}\u0000'] ?? {};
+              final peerBare = bareJid(peer);
+              final inbox = _inbox['$peerBare\u0000'] ?? {};
               return <String, dynamic>{
                 'jid': peer,
                 'name': peopleByJid[peer]?['name'] ?? peer.split('@').first,
@@ -1660,6 +1696,7 @@ class SessionRuntime implements RuntimeContext {
                 'lastUpdated': inbox['last_updated'],
                 'show': peopleByJid[peer]?['show'],
                 'muted': _notify[peer] == 'never',
+                'activity': ?_activities[peerBare],
               };
             })
             .toList()
@@ -1672,8 +1709,9 @@ class SessionRuntime implements RuntimeContext {
       'communityName': ?_spaceNames.values.firstOrNull,
       'homeDomain': ?homeDomain,
       'settled': _settled,
-      'canCreate': _canManage,
+      'canCreate': _canManage || _administeredTenants.isNotEmpty,
       'isCommunityOwner': _canManage,
+      'administeredTenants': List<String>.of(_administeredTenants),
       'servers': servers,
       'spaces': spaceRows,
       'rooms': activeRooms,
@@ -2136,6 +2174,8 @@ class SessionRuntime implements RuntimeContext {
     _unreachableServers.clear();
     _blockedJids.clear();
     _invitations.clear();
+    _administeredTenants.clear();
+    _activities.clear();
     _inbox.clear();
     _presence.clear();
     _notify.clear();

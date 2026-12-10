@@ -102,7 +102,9 @@ extension _AdminRuntime on SurfaceRuntime {
       ),
       _ => throw UnsupportedError(method),
     };
-    final result = await _rpc(verb, record ? {'args': fields} : fields);
+    final tenant = _optional(args['tenant_domain'] ?? args['tenantDomain']);
+    final payload = {...fields, 'tenant_domain': ?tenant};
+    final result = await _rpc(verb, record ? {'args': payload} : payload);
     if (fields.containsKey('page_size')) {
       final page = runtimeMap(result);
       if (page['entries'] is! List) {

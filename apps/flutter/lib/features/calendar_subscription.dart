@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../bridge.dart';
 import '../runtime/context.dart';
@@ -8,8 +9,24 @@ import '../runtime/context.dart';
 enum _SubscriptionAction { copy, revoke }
 
 class CalendarSubscriptionMenu extends StatefulWidget {
-  const CalendarSubscriptionMenu({super.key, required this.bridge});
+  const CalendarSubscriptionMenu({
+    super.key,
+    required this.bridge,
+    this.launchExternal,
+  });
   final WaddleBridge bridge;
+  final Future<bool> Function(Uri uri)? launchExternal;
+
+  static Uri? toWebcalUri(String rawUrl) {
+    final parsed = Uri.tryParse(rawUrl.trim());
+    if (parsed == null || !parsed.hasAuthority) return null;
+    if (parsed.scheme == 'webcal') return parsed;
+    if (parsed.scheme == 'https' || parsed.scheme == 'http') {
+      return parsed.replace(scheme: 'webcal');
+    }
+    return null;
+  }
+
   @override
   State<CalendarSubscriptionMenu> createState() => _CalendarSubscriptionState();
 }
@@ -50,6 +67,10 @@ class _CalendarSubscriptionState extends State<CalendarSubscriptionMenu> {
   Future<void> _copy(String url, int owner) async {
     final bridge = widget.bridge;
     final navigator = Navigator.of(context);
+    final webcalUri = CalendarSubscriptionMenu.toWebcalUri(url);
+    final launcher =
+        widget.launchExternal ??
+        (uri) => launchUrl(uri, mode: LaunchMode.externalApplication);
     final route = DialogRoute<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -62,6 +83,23 @@ class _CalendarSubscriptionState extends State<CalendarSubscriptionMenu> {
             onPressed: () => Navigator.pop(dialog, false),
             child: const Text('Cancel'),
           ),
+          if (webcalUri != null)
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(dialog, false);
+                try {
+                  final opened = await launcher(webcalUri);
+                  if (!opened && _current(owner)) {
+                    _notice('Could not open a calendar app for this link.');
+                  }
+                } catch (_) {
+                  if (_current(owner)) {
+                    _notice('Could not open a calendar app for this link.');
+                  }
+                }
+              },
+              child: const Text('Open in calendar app'),
+            ),
           FilledButton(
             onPressed: () async {
               if (!_current(owner)) return;

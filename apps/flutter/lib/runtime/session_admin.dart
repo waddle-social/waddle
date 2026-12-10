@@ -28,6 +28,8 @@ extension _SessionAdmin on SessionRuntime {
               'space_node': args['space_node'],
               'page_size': 50,
               'after_cursor': cursor,
+              if (args['tenant_domain'] != null)
+                'tenant_domain': args['tenant_domain'],
             },
           }),
         );

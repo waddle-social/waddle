@@ -48,7 +48,8 @@ enum _AdminTable {
 }
 
 bool _adminReady(WaddleBridge bridge) =>
-    bridge.home['isCommunityOwner'] == true &&
+    (bridge.home['isCommunityOwner'] == true ||
+        (bridge.home['administeredTenants'] as List? ?? const []).isNotEmpty) &&
     bridge.topic('connection')['state'] == 'ready';
 
 class _AdminDirectory extends StatefulWidget {

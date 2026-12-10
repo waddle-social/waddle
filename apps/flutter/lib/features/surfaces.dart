@@ -1571,12 +1571,29 @@ class _PeopleScreenState extends State<PeopleScreen> {
                               person['username'],
                           jid,
                         );
+                        final rawActivity = person['activity'];
+                        final activityLabel = switch (rawActivity) {
+                          Map() => _text(
+                            rawActivity['text'],
+                            _text(
+                              rawActivity['specific'] ?? rawActivity['general'],
+                            ).replaceAll('_', ' '),
+                          ),
+                          String() => rawActivity.trim(),
+                          _ => '',
+                        };
+                        final showLabel = _text(person['show']);
+                        final detailText = person['inHuddle'] == true
+                            ? 'In a call'
+                            : activityLabel.isNotEmpty
+                            ? (showLabel.isNotEmpty
+                                  ? '$showLabel · $activityLabel'
+                                  : activityLabel)
+                            : _text(person['show'], jid);
                         return _DirectoryRow(
                           name: name,
                           remoteHost: remoteHost,
-                          detail: person['inHuddle'] == true
-                              ? 'In a call'
-                              : _text(person['show'], jid),
+                          detail: detailText,
                           online: [
                             'available',
                             'chat',
@@ -2077,6 +2094,63 @@ class _ActiveCallScreenState extends State<ActiveCallScreen> {
                             style: TextStyle(color: colors.error),
                           ),
                         ),
+                      if (call['mediaIssue'] case final Map issue) ...[
+                        const SizedBox(height: 16),
+                        Card.outlined(
+                          key: const ValueKey('call-media-issue-banner'),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.warning_amber_rounded,
+                                      color: colors.error,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _text(
+                                          issue['message'],
+                                          'Call media encountered an issue.',
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  children: [
+                                    if (issue['canRetry'] == true)
+                                      FilledButton.tonal(
+                                        onPressed: () => _command(
+                                          context,
+                                          bridge,
+                                          'call.retryMedia',
+                                          {'expectedSid': sid},
+                                        ),
+                                        child: const Text('Retry'),
+                                      ),
+                                    TextButton(
+                                      onPressed: () => _command(
+                                        context,
+                                        bridge,
+                                        'call.dismissMediaIssue',
+                                        {'expectedSid': sid},
+                                      ),
+                                      child: const Text('Dismiss'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                       if (roster.isNotEmpty) ...[
                         const SizedBox(height: 26),
                         WaddleSectionHeading(title: 'With you'),

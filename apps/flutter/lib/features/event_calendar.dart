@@ -5,11 +5,14 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../bridge.dart';
+import '../runtime/context.dart';
 import '../runtime/platform_file_access.dart';
 import 'calendar_editor.dart';
 import 'calendar_occurrences.dart';
 import 'calendar_subscription.dart';
 import 'trip_plan.dart';
+
+enum _CalendarRange { month, week, day }
 
 class EventCalendar extends StatefulWidget {
   const EventCalendar({
@@ -29,8 +32,13 @@ class EventCalendar extends StatefulWidget {
 
 class _EventCalendarState extends State<EventCalendar> {
   DateTime _selected = DateUtils.dateOnly(DateTime.now());
-  bool _dayOnly = false;
+  _CalendarRange _range = _CalendarRange.month;
   bool _attendingOnly = false;
+  final _rsvpErrors = <String, String>{};
+
+  static String _bareAddress(String raw) => bareJid(
+    raw.replaceFirst(RegExp(r'^xmpp:', caseSensitive: false), '').trim(),
+  );
 
   Future<void> _edit(EventData row, {required bool occurrence}) async {
     final input = await showDialog<EventData>(
@@ -95,14 +103,39 @@ class _EventCalendarState extends State<EventCalendar> {
         : '$day · ${TimeOfDay.fromDateTime(date).format(context)}';
   }
 
+  String? _responseForSelf(Map responses, String selfBare) {
+    if (selfBare.isEmpty) return null;
+    for (final entry in responses.entries) {
+      if (_bareAddress('${entry.key}') == selfBare) {
+        return entry.value?.toString();
+      }
+    }
+    return null;
+  }
+
   Widget _entry(EventData row) {
     final self = widget.bridge.session['jid'];
+    final selfBare = self is String ? _bareAddress(self) : '';
     final responses = row['responses'] as Map? ?? const {};
+    final organizer = row['organizer'];
+    final organizerMatch =
+        organizer is String &&
+        selfBare.isNotEmpty &&
+        _bareAddress(organizer) == selfBare;
     final editable =
-        row['organizer'] == 'xmpp:$self' ||
-        widget.bridge.home['isCommunityOwner'] == true;
+        organizerMatch || widget.bridge.home['isCommunityOwner'] == true;
     final recurring = row['instance'] != null;
     final workspace = row['workspace_room'];
+    final eventKey = '${row['uid'] ?? row['id'] ?? ''}';
+    final rsvpError = _rsvpErrors[eventKey];
+    final goingCount = responses.values.where((v) => v == 'ACCEPTED').length;
+    final maybeCount = responses.values.where((v) => v == 'TENTATIVE').length;
+    final declinedCount = responses.values.where((v) => v == 'DECLINED').length;
+    final rsvpSummary = [
+      if (goingCount > 0 || responses.isNotEmpty) '$goingCount going',
+      if (maybeCount > 0) '$maybeCount maybe',
+      if (declinedCount > 0) '$declinedCount declined',
+    ].join(' · ');
     final lines = [
       if (row['dtstart'] != null)
         '${_time(row['dtstart'])}${row['dtstart']['kind'] == 'date' ? ' · All day' : ''}',
@@ -111,9 +144,9 @@ class _EventCalendarState extends State<EventCalendar> {
       if (row['location'] != null) '${row['location']}',
       if (row['description'] != null) '${row['description']}',
       if (recurring) 'Repeats ${row['rrule']['freq'].toString().toLowerCase()}',
-      if (responses.isNotEmpty)
-        "${responses.values.where((v) => v == 'ACCEPTED').length} going",
+      if (rsvpSummary.isNotEmpty) rsvpSummary,
     ];
+    final selfChoice = _responseForSelf(responses, selfBare);
     return ExpansionTile(
       key: ValueKey((row['id'], calendarValueTime(row['instance']))),
       title: Text('${row['summary']}'),
@@ -137,18 +170,39 @@ class _EventCalendarState extends State<EventCalendar> {
             }.entries)
               ChoiceChip(
                 label: Text(response.value),
-                selected: responses[self] == response.key,
+                selected: selfChoice == response.key,
                 onSelected: widget.busy
                     ? null
                     : (_) => widget.run(() async {
-                        await widget.bridge.invokeQuiet('community.rsvp', {
-                          'id': row['uid'],
-                          'response': response.key,
-                        });
+                        if (mounted && _rsvpErrors.containsKey(eventKey)) {
+                          setState(() => _rsvpErrors.remove(eventKey));
+                        }
+                        try {
+                          await widget.bridge.invokeQuiet('community.rsvp', {
+                            'id': row['uid'],
+                            'response': response.key,
+                          });
+                        } catch (error) {
+                          if (mounted) {
+                            setState(
+                              () => _rsvpErrors[eventKey] =
+                                  WaddleBridge.describeError(error),
+                            );
+                          }
+                          rethrow;
+                        }
                       }),
               ),
           ],
         ),
+        if (rsvpError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              rsvpError,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
         if (row['master']?['icalendar'] case final String calendar)
           TextButton.icon(
             icon: const Icon(Icons.event_outlined),
@@ -220,23 +274,28 @@ class _EventCalendarState extends State<EventCalendar> {
 
   @override
   Widget build(BuildContext context) {
-    final from = _dayOnly
-        ? _selected
-        : DateTime(_selected.year, _selected.month);
-    final to = _dayOnly
-        ? DateTime(from.year, from.month, from.day + 1)
-        : DateTime(from.year, from.month + 1);
+    final self = widget.bridge.session['jid'];
+    final selfBare = self is String ? _bareAddress(self) : '';
+    final from = switch (_range) {
+      _CalendarRange.month => DateTime(_selected.year, _selected.month),
+      _CalendarRange.week || _CalendarRange.day => _selected,
+    };
+    final to = switch (_range) {
+      _CalendarRange.month => DateTime(from.year, from.month + 1),
+      _CalendarRange.week => DateTime(from.year, from.month, from.day + 7),
+      _CalendarRange.day => DateTime(from.year, from.month, from.day + 1),
+    };
     final rows = calendarOccurrences(
       _attendingOnly
           ? widget.events.where((event) {
-              final response =
-                  event['responses']?[widget.bridge.session['jid']];
+              final responses = event['responses'] as Map? ?? const {};
+              final response = _responseForSelf(responses, selfBare);
               return response == 'ACCEPTED' || response == 'TENTATIVE';
             }).toList()
           : widget.events,
       from,
       to,
-      includeUndated: !_dayOnly,
+      includeUndated: _range == _CalendarRange.month,
     );
     return ListView(
       children: [
@@ -246,22 +305,31 @@ class _EventCalendarState extends State<EventCalendar> {
           lastDate: DateTime(9999, 12, 31),
           onDateChanged: (date) => setState(() {
             _selected = date;
-            _dayOnly = true;
+            if (_range == _CalendarRange.month) {
+              _range = _CalendarRange.day;
+            }
           }),
           onDisplayedMonthChanged: (date) => setState(() {
             _selected = DateTime(date.year, date.month);
-            _dayOnly = false;
+            _range = _CalendarRange.month;
           }),
         ),
         Center(
-          child: SegmentedButton<bool>(
+          child: SegmentedButton<_CalendarRange>(
             segments: const [
-              ButtonSegment(value: false, label: Text('Month agenda')),
-              ButtonSegment(value: true, label: Text('Selected day')),
+              ButtonSegment(
+                value: _CalendarRange.month,
+                label: Text('Month agenda'),
+              ),
+              ButtonSegment(value: _CalendarRange.week, label: Text('7 days')),
+              ButtonSegment(
+                value: _CalendarRange.day,
+                label: Text('Selected day'),
+              ),
             ],
-            selected: {_dayOnly},
+            selected: {_range},
             onSelectionChanged: (values) =>
-                setState(() => _dayOnly = values.single),
+                setState(() => _range = values.single),
           ),
         ),
         Wrap(

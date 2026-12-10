@@ -8,7 +8,9 @@ class CommunityAdminScreen extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: bridge,
     builder: (context, _) {
-      if (bridge.home['isCommunityOwner'] != true) {
+      final hasTenants =
+          (bridge.home['administeredTenants'] as List? ?? const []).isNotEmpty;
+      if (bridge.home['isCommunityOwner'] != true && !hasTenants) {
         return Scaffold(
           appBar: AppBar(title: const Text('Community administration')),
           body: const Center(
@@ -50,10 +52,12 @@ class _AdminPanel extends StatefulWidget {
     required this.bridge,
     this.space,
     this.room,
+    this.tenantDomain,
     this.onClose,
   });
   final WaddleBridge bridge;
   final Map<String, dynamic>? space, room;
+  final String? tenantDomain;
   final VoidCallback? onClose;
   @override
   State<_AdminPanel> createState() => _AdminPanelState();
@@ -67,13 +71,54 @@ class _AdminPanelState extends State<_AdminPanel> {
       : [_AdminTable.users, _AdminTable.spaces, _AdminTable.rooms];
   late _AdminTable _table = _tables.first;
   late Map<String, dynamic>? _resource = widget.room ?? widget.space;
+  late String? _selectedTenant = widget.tenantDomain;
   int _revision = 0;
   bool _busy = false;
   WaddleBridge get _bridge => widget.bridge;
   late final int _generation = _bridge.generation;
   bool get _current =>
       mounted && _bridge.generation == _generation && _adminReady(_bridge);
+  bool get _isRoot => widget.space == null && widget.room == null;
+
+  List<String> _availableTenants() {
+    final homeDomain = _bridge.home['homeDomain'] as String?;
+    final sessionJid = _bridge.session['jid'] as String?;
+    final jidDomain = sessionJid != null && sessionJid.contains('@')
+        ? sessionJid.split('@').last.toLowerCase()
+        : null;
+    final defaultDomain = homeDomain ?? jidDomain;
+    final isOwner = _bridge.home['isCommunityOwner'] == true;
+    final raw = (_bridge.home['administeredTenants'] as List? ?? const [])
+        .whereType<String>()
+        .map((e) => e.trim().toLowerCase())
+        .where((e) => e.isNotEmpty);
+    final result = <String>[
+      if (isOwner && defaultDomain != null && defaultDomain.isNotEmpty)
+        defaultDomain,
+    ];
+    for (final tenant in raw) {
+      if (!result.contains(tenant)) {
+        result.add(tenant);
+      }
+    }
+    return result;
+  }
+
+  String? get _effectiveTenant {
+    if (!_isRoot) return widget.tenantDomain;
+    final tenants = _availableTenants();
+    if (_selectedTenant != null && tenants.contains(_selectedTenant)) {
+      return _selectedTenant;
+    }
+    return tenants.isNotEmpty ? tenants.first : null;
+  }
+
+  Map<String, dynamic> get _tenantScope => {
+    if (_effectiveTenant != null) 'tenantDomain': _effectiveTenant,
+  };
+
   Map<String, dynamic> get _scope => {
+    ..._tenantScope,
     if (widget.space != null) ...{
       'space_jid': widget.space!['space_jid'],
       'space_node': widget.space!['space_node'],
@@ -114,6 +159,7 @@ class _AdminPanelState extends State<_AdminPanel> {
             bridge: _bridge,
             space: _table == _AdminTable.spaces ? row : null,
             room: _table == _AdminTable.rooms ? row : null,
+            tenantDomain: _effectiveTenant,
           ),
         );
         if (_current) setState(() => _revision++);
@@ -130,6 +176,7 @@ class _AdminPanelState extends State<_AdminPanel> {
         room: isRoom,
         initial: create ? null : _resource,
         space: create ? widget.space : null,
+        scope: _tenantScope,
       ),
     );
     if (fields == null || !_current) return;
@@ -190,6 +237,7 @@ class _AdminPanelState extends State<_AdminPanel> {
       _AdminPicker(
         bridge: _bridge,
         table: _AdminTable.users,
+        scope: _tenantScope,
         exclude: excluded,
       ),
     );
@@ -279,6 +327,8 @@ class _AdminPanelState extends State<_AdminPanel> {
           _table == _AdminTable.rooms || _table == _AdminTable.spaces;
       final add =
           _table == _AdminTable.members || _table == _AdminTable.affiliations;
+      final tenants = _isRoot ? _availableTenants() : const <String>[];
+      final effectiveTenant = _effectiveTenant;
       return Scaffold(
         appBar: AppBar(
           leading: widget.onClose == null
@@ -304,6 +354,32 @@ class _AdminPanelState extends State<_AdminPanel> {
         body: SafeArea(
           child: Column(
             children: [
+              if (tenants.length > 1)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: DropdownButtonFormField<String>(
+                    initialValue: effectiveTenant,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Tenant domain',
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final domain in tenants)
+                        DropdownMenuItem(value: domain, child: Text(domain)),
+                    ],
+                    onChanged: _busy
+                        ? null
+                        : (value) {
+                            if (value != null && value != effectiveTenant) {
+                              setState(() {
+                                _selectedTenant = value;
+                                _revision++;
+                              });
+                            }
+                          },
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.all(8),
                 child: SegmentedButton<_AdminTable>(
@@ -341,7 +417,7 @@ class _AdminPanelState extends State<_AdminPanel> {
                 ),
               Expanded(
                 child: _AdminDirectory(
-                  key: ValueKey((_table, _revision)),
+                  key: ValueKey((_table, _revision, effectiveTenant)),
                   bridge: _bridge,
                   table: _table,
                   scope: _scope,

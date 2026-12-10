@@ -208,4 +208,190 @@ void main() {
       ]);
     },
   );
+  test(
+    'forwards tenant_domain inside args for record RPCs and top-level otherwise',
+    () async {
+      final context = TestRuntimeContext()
+        ..handler = (method, args) async => {
+          'entries': [],
+          'next_cursor': null,
+        };
+      final runtime = SurfaceRuntime(context);
+      addTearDown(runtime.dispose);
+
+      await runtime.invoke('admin.users', {'tenantDomain': 'tenant.example'});
+      expect(context.calls.last, {
+        'method': 'admin_users_list',
+        'args': {
+          'prefix': null,
+          'page_size': 50,
+          'after_cursor': null,
+          'tenant_domain': 'tenant.example',
+        },
+      });
+
+      await runtime.invoke('admin.spaces', {'tenantDomain': 'tenant.example'});
+      expect(context.calls.last, {
+        'method': 'admin_spaces_list',
+        'args': {
+          'args': {
+            'prefix': null,
+            'page_size': 50,
+            'after_cursor': null,
+            'tenant_domain': 'tenant.example',
+          },
+        },
+      });
+
+      await runtime.invoke('admin.rooms', {
+        ...space,
+        'tenantDomain': 'tenant.example',
+      });
+      expect(context.calls.last, {
+        'method': 'admin_channels_list',
+        'args': {
+          'args': {
+            ...space,
+            'prefix': null,
+            'page_size': 50,
+            'after_cursor': null,
+            'tenant_domain': 'tenant.example',
+          },
+        },
+      });
+
+      await runtime.invoke('admin.setRole', {
+        ...space,
+        'member_jid': account,
+        'role': 'admin',
+        'tenantDomain': 'tenant.example',
+      });
+      expect(context.calls.last, {
+        'method': 'admin_spaces_set_role',
+        'args': {
+          ...space,
+          'member_jid': account,
+          'role': 'admin',
+          'tenant_domain': 'tenant.example',
+        },
+      });
+
+      await runtime.invoke('admin.kick', {
+        ...room,
+        'occupant_jid': account,
+        'tenantDomain': 'tenant.example',
+      });
+      expect(context.calls.last, {
+        'method': 'admin_channels_kick',
+        'args': {
+          ...room,
+          'occupant_jid': account,
+          'reason': null,
+          'tenant_domain': 'tenant.example',
+        },
+      });
+    },
+  );
+  testWidgets(
+    'delegated tenant admin enters admin console defaulting to administered tenant',
+    (tester) async {
+      final recorded = <Map<String, dynamic>>[];
+      final bridge = WaddleBridge(
+        commandInvoker: (method, args) async {
+          recorded.add({'method': method, 'args': args});
+          return page([]);
+        },
+        events: const Stream.empty(),
+      );
+      addTearDown(bridge.dispose);
+      bridge.acceptEvent({
+        'topic': 'session',
+        'generation': 1,
+        'data': {'jid': account},
+      });
+      bridge.acceptEvent({
+        'topic': 'home',
+        'generation': 1,
+        'data': {
+          'isCommunityOwner': false,
+          'homeDomain': 'home.example',
+          'administeredTenants': ['tenant.example'],
+        },
+      });
+      bridge.acceptEvent({
+        'topic': 'connection',
+        'generation': 1,
+        'data': {'state': 'ready'},
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: CommunityAdminScreen(bridge: bridge)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Community owner access is required.'), findsNothing);
+      expect(find.text('Tenant domain'), findsNothing);
+      expect(recorded.last['method'], 'admin.users');
+      expect(recorded.last['args']['tenantDomain'], 'tenant.example');
+    },
+  );
+  testWidgets(
+    'multi-tenant owner switches tenant domain and propagates it to admin RPCs',
+    (tester) async {
+      final recorded = <Map<String, dynamic>>[];
+      final bridge = WaddleBridge(
+        commandInvoker: (method, args) async {
+          recorded.add({'method': method, 'args': args});
+          if (method == 'admin.users') {
+            final tenant = args['tenantDomain'];
+            return page([
+              {
+                'jid': tenant == 'tenant.example'
+                    ? 'bob@tenant.example'
+                    : account,
+              },
+            ]);
+          }
+          return page([]);
+        },
+        events: const Stream.empty(),
+      );
+      addTearDown(bridge.dispose);
+      bridge.acceptEvent({
+        'topic': 'session',
+        'generation': 1,
+        'data': {'jid': account},
+      });
+      bridge.acceptEvent({
+        'topic': 'home',
+        'generation': 1,
+        'data': {
+          'isCommunityOwner': true,
+          'homeDomain': 'home.example',
+          'administeredTenants': ['tenant.example'],
+        },
+      });
+      bridge.acceptEvent({
+        'topic': 'connection',
+        'generation': 1,
+        'data': {'state': 'ready'},
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: CommunityAdminScreen(bridge: bridge)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tenant domain'), findsOneWidget);
+      expect(find.text(account), findsOneWidget);
+      expect(recorded.last['args']['tenantDomain'], 'home.example');
+
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('tenant.example').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('bob@tenant.example'), findsOneWidget);
+      expect(recorded.last['method'], 'admin.users');
+      expect(recorded.last['args']['tenantDomain'], 'tenant.example');
+    },
+  );
 }

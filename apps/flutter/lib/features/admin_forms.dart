@@ -55,10 +55,12 @@ class _AdminPicker extends StatelessWidget {
   const _AdminPicker({
     required this.bridge,
     required this.table,
+    this.scope = const {},
     this.exclude = const {},
   });
   final WaddleBridge bridge;
   final _AdminTable table;
+  final Map<String, dynamic> scope;
   final Set<String> exclude;
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -71,6 +73,7 @@ class _AdminPicker extends StatelessWidget {
       child: _AdminDirectory(
         bridge: bridge,
         table: table,
+        scope: scope,
         exclude: exclude,
         onSelect: (row) => Navigator.pop(context, row),
       ),
@@ -84,10 +87,12 @@ class _AdminEditor extends StatefulWidget {
     required this.room,
     this.initial,
     this.space,
+    this.scope = const {},
   });
   final WaddleBridge bridge;
   final bool room;
   final Map<String, dynamic>? initial, space;
+  final Map<String, dynamic> scope;
   @override
   State<_AdminEditor> createState() => _AdminEditorState();
 }
@@ -184,6 +189,7 @@ class _AdminEditorState extends State<_AdminEditor> {
                             builder: (_) => _AdminPicker(
                               bridge: widget.bridge,
                               table: _AdminTable.spaces,
+                              scope: widget.scope,
                             ),
                           ),
                         );

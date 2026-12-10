@@ -33,9 +33,19 @@ class _CalendarEditorState extends State<CalendarEditor> {
     text: '${_initialRule['count'] ?? ''}',
   );
   late final _weekdays = Set<String>.from(_initialRule['by_day'] ?? const []);
+  static const _durationPresets = <(String, Duration)>[
+    ('15 min', Duration(minutes: 15)),
+    ('30 min', Duration(minutes: 30)),
+    ('1 hr', Duration(hours: 1)),
+    ('2 hr', Duration(hours: 2)),
+  ];
+
   late DateTime? _until = DateTime.tryParse(
     '${_initialRule['until']}',
   )?.toLocal();
+  late Duration? _presetDuration = widget.event == null && !_allDay
+      ? const Duration(minutes: 30)
+      : (_start != null && _end != null ? _end!.difference(_start!) : null);
   bool _ruleChanged = false;
   String? _error;
 
@@ -177,6 +187,7 @@ class _CalendarEditorState extends State<CalendarEditor> {
                   : (value) => setState(() {
                       _allDay = value;
                       if (value) {
+                        _presetDuration = null;
                         if (_start != null) {
                           _start = DateUtils.dateOnly(_start!);
                         }
@@ -203,7 +214,14 @@ class _CalendarEditorState extends State<CalendarEditor> {
               subtitle: Text(_label(_start, 'Choose start', dateOnly: _allDay)),
               onTap: () async {
                 final time = await _pick(_start, dateOnly: _allDay);
-                if (mounted && time != null) setState(() => _start = time);
+                if (mounted && time != null) {
+                  setState(() {
+                    _start = time;
+                    if (!_allDay && _presetDuration != null) {
+                      _end = time.add(_presetDuration!);
+                    }
+                  });
+                }
               },
             ),
             ListTile(
@@ -217,13 +235,46 @@ class _CalendarEditorState extends State<CalendarEditor> {
                   : IconButton(
                       tooltip: 'Remove end',
                       icon: const Icon(Icons.clear),
-                      onPressed: () => setState(() => _end = null),
+                      onPressed: () => setState(() {
+                        _end = null;
+                        _presetDuration = null;
+                      }),
                     ),
               onTap: () async {
                 final time = await _pick(_end ?? _start, dateOnly: _allDay);
-                if (mounted && time != null) setState(() => _end = time);
+                if (mounted && time != null) {
+                  setState(() {
+                    _end = time;
+                    _presetDuration = _start == null
+                        ? null
+                        : time.difference(_start!);
+                  });
+                }
               },
             ),
+            if (!_allDay)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final preset in _durationPresets)
+                      ChoiceChip(
+                        label: Text(preset.$1),
+                        selected: _start != null && _end != null
+                            ? _end!.difference(_start!) == preset.$2
+                            : _presetDuration == preset.$2,
+                        onSelected: (_) => setState(() {
+                          _presetDuration = preset.$2;
+                          if (_start != null) {
+                            _end = _start!.add(preset.$2);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              ),
             if (!widget.occurrence) ...[
               DropdownButtonFormField<String>(
                 initialValue: _freq,

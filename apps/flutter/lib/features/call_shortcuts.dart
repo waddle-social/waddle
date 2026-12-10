@@ -132,37 +132,107 @@ Future<void> _showFullCall(
 ) => showDialog<void>(
   context: context,
   useRootNavigator: false,
-  builder: (dialog) => Dialog.fullscreen(
-    backgroundColor: Colors.black,
-    child: ListenableBuilder(
-      listenable: bridge,
-      builder: (dialog, _) {
-        if (bridge.call['state'] != 'active' || bridge.call['sid'] != sid) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (dialog.mounted && ModalRoute.of(dialog)?.isCurrent == true) {
-              Navigator.pop(dialog);
-            }
-          });
-          return const SizedBox.shrink();
-        }
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            bridge.callVideo(dialog),
-            Align(
-              alignment: Alignment.topLeft,
-              child: SafeArea(
-                child: IconButton(
-                  tooltip: 'Exit full screen',
-                  color: Colors.white,
-                  icon: const Icon(Icons.fullscreen_exit),
-                  onPressed: () => Navigator.pop(dialog),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    ),
-  ),
+  builder: (dialog) => FullCallOverlay(bridge: bridge, sid: sid),
 );
+
+class FullCallOverlay extends StatefulWidget {
+  const FullCallOverlay({
+    super.key,
+    required this.bridge,
+    required this.sid,
+    this.hudTimeout = const Duration(seconds: 2),
+  });
+
+  final WaddleBridge bridge;
+  final String sid;
+  final Duration hudTimeout;
+
+  @override
+  State<FullCallOverlay> createState() => _FullCallOverlayState();
+}
+
+class _FullCallOverlayState extends State<FullCallOverlay> {
+  bool _hudVisible = true;
+  Timer? _hudTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleFade();
+  }
+
+  @override
+  void dispose() {
+    _hudTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleFade() {
+    _hudTimer?.cancel();
+    _hudTimer = Timer(widget.hudTimeout, () {
+      if (mounted && _hudVisible) {
+        setState(() => _hudVisible = false);
+      }
+    });
+  }
+
+  void _revealHud() {
+    if (!mounted) return;
+    if (!_hudVisible) {
+      setState(() => _hudVisible = true);
+    }
+    _scheduleFade();
+  }
+
+  @override
+  Widget build(BuildContext context) => Dialog.fullscreen(
+    backgroundColor: Colors.black,
+    child: Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _revealHud(),
+      onPointerMove: (_) => _revealHud(),
+      child: MouseRegion(
+        onHover: (_) => _revealHud(),
+        child: ListenableBuilder(
+          listenable: widget.bridge,
+          builder: (dialog, _) {
+            if (widget.bridge.call['state'] != 'active' ||
+                widget.bridge.call['sid'] != widget.sid) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (dialog.mounted &&
+                    ModalRoute.of(dialog)?.isCurrent == true) {
+                  Navigator.pop(dialog);
+                }
+              });
+              return const SizedBox.shrink();
+            }
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                widget.bridge.callVideo(dialog),
+                Align(
+                  alignment: Alignment.topLeft,
+                  child: SafeArea(
+                    child: IgnorePointer(
+                      ignoring: !_hudVisible,
+                      child: AnimatedOpacity(
+                        opacity: _hudVisible ? 1 : 0,
+                        duration: const Duration(milliseconds: 200),
+                        child: IconButton(
+                          tooltip: 'Exit full screen',
+                          color: Colors.white,
+                          icon: const Icon(Icons.fullscreen_exit),
+                          onPressed: () => Navigator.pop(dialog),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  );
+}

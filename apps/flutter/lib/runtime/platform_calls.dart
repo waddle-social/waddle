@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'call_activity.dart';
+import 'call_lifecycle.dart';
 import 'call_quality.dart' show MicrophoneFilter;
 import 'context.dart';
 import 'platform_media.dart';
@@ -70,7 +72,13 @@ class PlatformCallService {
   final _reactions =
       <({String sid, String emoji, String from, DateTime expires})>[];
   final _retainedLeaves = <String, Object>{};
+  final _discoveredMixers = <String, String>{};
+  late final _activity = CallActivityManager(context.rpc);
+  late final _lifecycle = CallLifecycleTracker(context.rpc);
   String? _error;
+  Map<String, dynamic>? _mediaIssue;
+  String? _lastMediaError;
+  String? _lastMediaState;
   DateTime? _started;
   Timer? _timeout, _duration;
   Completer<Map<String, dynamic>>? _mixerAccept;
@@ -94,13 +102,114 @@ class PlatformCallService {
   Map<String, dynamic> get _cache =>
       runtimeMap(context.persistent['callSessions']);
   String _mixerForRoom(String room) {
-    final cached = runtimeMap(_cache[room])['mixer_jid']?.toString();
-    if (cached != null && cached.isNotEmpty) return cached;
+    final normalized = bareJid(room);
+    final rawCached = runtimeMap(_cache[normalized])['mixer_jid'];
+    if (rawCached is String && rawCached.trim().isNotEmpty) {
+      return bareJid(rawCached.trim());
+    }
+    final discovered = _discoveredMixers[normalized];
+    if (discovered != null && discovered.isNotEmpty) return discovered;
     final jid = context.jid;
     if (jid != null && jid.contains('@')) {
       return 'calls.${bareJid(jid).split('@').last}';
     }
-    return 'calls.${room.split('@').last}';
+    return 'calls.${normalized.split('@').last}';
+  }
+
+  Future<String> _discoverMixerForRoom(String room) async {
+    final normalized = bareJid(room);
+    final rawCached = runtimeMap(_cache[normalized])['mixer_jid'];
+    if (rawCached is String && rawCached.trim().isNotEmpty) {
+      return bareJid(rawCached.trim());
+    }
+    final known = _discoveredMixers[normalized];
+    if (known != null && known.isNotEmpty) return known;
+    final generation = context.generation;
+    try {
+      final service = await context.rpc('room_call_service', {
+        'room_jid': normalized,
+      });
+      if (context.generation != generation || _disposed) {
+        return _mixerForRoom(normalized);
+      }
+      if (service is String) {
+        final candidate = service.trim();
+        if (candidate.isNotEmpty) {
+          final mixer = bareJid(candidate);
+          _discoveredMixers[normalized] = mixer;
+          return mixer;
+        }
+      }
+    } catch (_) {}
+    try {
+      final services = await context.rpc('account_services', const {});
+      if (context.generation != generation || _disposed) {
+        return _mixerForRoom(normalized);
+      }
+      final rawCalls = runtimeMap(services)['calls'];
+      if (rawCalls is String) {
+        final calls = rawCalls.trim();
+        if (calls.isNotEmpty) {
+          final mixer = bareJid(calls);
+          _discoveredMixers[normalized] = mixer;
+          return mixer;
+        }
+      }
+    } catch (_) {}
+    return _mixerForRoom(normalized);
+  }
+
+  Map<String, dynamic> _classifyMediaIssue(
+    Object error, {
+    String fallbackCode = 'media_error',
+  }) {
+    final raw = error.toString().trim();
+    final lower = raw.toLowerCase();
+    if (lower.contains('permission') ||
+        lower.contains('denied') ||
+        lower.contains('notallowed') ||
+        lower.contains('not_allowed') ||
+        lower.contains('unauthorized')) {
+      return {
+        'code': 'permission_denied',
+        'message':
+            'Microphone or camera permission was denied. Grant access and retry.',
+        'canRetry': true,
+      };
+    }
+    if (lower.contains('device') ||
+        lower.contains('microphone') ||
+        lower.contains('camera') ||
+        lower.contains('audio') ||
+        lower.contains('video') ||
+        lower.contains('capture') ||
+        lower.contains('busy') ||
+        lower.contains('notfound') ||
+        lower.contains('not_found')) {
+      return {
+        'code': 'device_unavailable',
+        'message': 'The audio or video capture device is unavailable.',
+        'canRetry': true,
+      };
+    }
+    if (lower.contains('ice') ||
+        lower.contains('network') ||
+        lower.contains('connect') ||
+        lower.contains('timeout') ||
+        lower.contains('socket') ||
+        lower.contains('unreachable')) {
+      return {
+        'code': 'connection_issue',
+        'message': 'Call media connection was interrupted.',
+        'canRetry': true,
+      };
+    }
+    final cleaned = raw.replaceFirst(RegExp(r'^(Bad state|Exception):\s*'), '');
+    return {
+      'code': fallbackCode,
+      'message': cleaned.isEmpty ? 'Call media encountered an issue.' : cleaned,
+      'canRetry': true,
+    };
   }
 
   bool _current(int epoch, int generation, [String? sid]) =>
@@ -168,6 +277,7 @@ class PlatformCallService {
             ? 0
             : DateTime.now().difference(_started!).inSeconds,
         if (_error != null) 'error': _error,
+        if (_mediaIssue != null) 'mediaIssue': _mediaIssue,
       },
     });
   }
@@ -201,8 +311,57 @@ class PlatformCallService {
         _sid = '';
         _peer = '';
         _error = null;
+        _mediaIssue = null;
+        _lastMediaError = null;
+        _lastMediaState = null;
         _publish();
         return null;
+      case 'call.dismissMediaIssue':
+        _mediaIssue = null;
+        _lastMediaError = null;
+        _publish();
+        return null;
+      case 'call.retryMedia':
+        final epoch = _epoch, generation = context.generation, sid = _sid;
+        if (_phase != 'active') {
+          throw StateError('The call is not active.');
+        }
+        _mediaIssue = null;
+        _lastMediaError = null;
+        _publish();
+        try {
+          await _requestCapture(_video);
+          _guard(epoch, generation, sid);
+          await _startForeground(
+            epoch,
+            generation,
+            sid,
+            video: _video,
+            refresh: true,
+          );
+          _guard(epoch, generation, sid);
+          await media.microphone(true);
+          _guard(epoch, generation, sid);
+          if (_video) {
+            await media.camera(true);
+            _guard(epoch, generation, sid);
+          }
+          if (_group) {
+            await _sendPresence(sid, epoch, generation, active: true);
+          }
+          _publish();
+          return null;
+        } catch (error) {
+          if (_current(epoch, generation, sid) && _phase == 'active') {
+            _lastMediaError = error.toString();
+            _mediaIssue = _classifyMediaIssue(
+              error,
+              fallbackCode: 'retry_failed',
+            );
+            _publish();
+          }
+          rethrow;
+        }
       case 'call.microphone':
       case 'call.camera':
         final epoch = _epoch, generation = context.generation, sid = _sid;
@@ -214,31 +373,44 @@ class PlatformCallService {
             args['enabled'] as bool? ??
             media.snapshot[camera ? 'cameraEnabled' : 'microphoneEnabled'] !=
                 true;
-        if (enabled) {
-          await _requestCapture(camera);
-        }
-        _guard(epoch, generation, sid);
-        if (enabled) {
-          await _startForeground(
-            epoch,
-            generation,
-            sid,
-            video: camera || _video,
-            refresh: true,
-          );
+        try {
+          if (enabled) {
+            await _requestCapture(camera);
+          }
           _guard(epoch, generation, sid);
+          if (enabled) {
+            await _startForeground(
+              epoch,
+              generation,
+              sid,
+              video: camera || _video,
+              refresh: true,
+            );
+            _guard(epoch, generation, sid);
+          }
+          if (camera) {
+            await media.camera(enabled);
+          } else {
+            await media.microphone(enabled);
+          }
+          _guard(epoch, generation, sid);
+          if (_group && !camera) {
+            await _sendPresence(sid, epoch, generation, active: true);
+          }
+          if (enabled) {
+            _mediaIssue = null;
+            _lastMediaError = null;
+          }
+          _publish();
+          return null;
+        } catch (error) {
+          if (_current(epoch, generation, sid) && _phase == 'active') {
+            _lastMediaError = error.toString();
+            _mediaIssue = _classifyMediaIssue(error);
+            _publish();
+          }
+          rethrow;
         }
-        if (camera) {
-          await media.camera(enabled);
-        } else {
-          await media.microphone(enabled);
-        }
-        _guard(epoch, generation, sid);
-        if (_group && !camera) {
-          await _sendPresence(sid, epoch, generation, active: true);
-        }
-        _publish();
-        return null;
       case 'call.quality':
       case 'call.voiceProcessing':
       case 'call.noiseFilter':
@@ -385,10 +557,14 @@ class PlatformCallService {
     _group = args['group'] == true;
     _phase = 'connecting';
     _error = null;
+    _mediaIssue = null;
+    _lastMediaError = null;
+    _lastMediaState = null;
     _accepting = false;
     _hand = false;
     _activePresence = false;
     _started = null;
+    _lifecycle.start(group: _group);
     final sid = _sid;
     _publish();
     try {
@@ -473,12 +649,14 @@ class PlatformCallService {
           .timeout(const Duration(seconds: 10));
     }
     _guard(epoch, generation, sid);
+    final mixer = await _discoverMixerForRoom(room);
+    _guard(epoch, generation, sid);
     await _sendPresence(sid, epoch, generation, active: true);
     _activePresence = true;
     _mixerAccept = Completer<Map<String, dynamic>>();
     await _rpc('send_muji_session_initiate', {
       'room_jid': room,
-      'mixer_jid': _mixerForRoom(room),
+      'mixer_jid': mixer,
       'initiator_full_jid': _ownFull,
       'sid': sid,
       'video': _video,
@@ -494,6 +672,7 @@ class PlatformCallService {
     cache[room] = {
       'sid': sid,
       'self_full_jid': _ownFull,
+      'mixer_jid': mixer,
       'video': _video,
       'join': join,
       'terminate_pending': false,
@@ -606,6 +785,7 @@ class PlatformCallService {
     if (foregroundOwner != null) {
       _foregroundTeardowns.add(foregroundOwner);
     }
+    final wasStarted = _started != null;
     final oldPhase = _phase,
         sid = _sid,
         peer = _peer,
@@ -619,11 +799,21 @@ class PlatformCallService {
     }
     _phase = 'ended';
     _started = null;
+    _mediaIssue = null;
+    _lastMediaError = null;
+    _lastMediaState = null;
     _timeout?.cancel();
     _duration?.cancel();
     _accepting = false;
     final mediaDisconnect = media.disconnect().catchError((Object _) {});
     _publish();
+    final (endReason, setupOutcome) = switch (reason) {
+      'decline' => ('hangup', 'declined'),
+      'timeout' => ('hangup', 'timeout'),
+      'connectivity_error' => ('reconnect_exhausted', null),
+      'failed_application' => ('error', wasStarted ? 'accepted' : 'failed'),
+      _ => ('hangup', null),
+    };
     try {
       if (group) {
         await _sendPresence(
@@ -634,9 +824,10 @@ class PlatformCallService {
           roomJid: peer,
         );
         if (oldActivePresence) {
+          final mixer = await _discoverMixerForRoom(peer);
           await _rpc('send_muji_session_terminate', {
             'room_jid': peer,
-            'mixer_jid': _mixerForRoom(peer),
+            'mixer_jid': mixer,
             'sid': sid,
           });
         }
@@ -686,6 +877,8 @@ class PlatformCallService {
       }
       rethrow;
     } finally {
+      await _lifecycle.finish(endReason: endReason, setupOutcome: setupOutcome);
+      await _activity.leaveCall();
       await mediaDisconnect;
       try {
         await _stopForeground(foregroundOwner);
@@ -783,6 +976,9 @@ class PlatformCallService {
       );
       await media.connect(join, _video, runtimeRows(ice));
       _guard(epoch, generation, sid);
+      _lifecycle.markAccepted();
+      await _activity.enterCall();
+      _guard(epoch, generation, sid);
       if (_group) {
         await _sendPresence(sid, epoch, generation, active: true);
       }
@@ -802,8 +998,26 @@ class PlatformCallService {
   }
 
   void _mediaChanged() {
+    final mediaErr = media.snapshot['error']?.toString();
+    final mediaState = media.snapshot['mediaState']?.toString();
+    if (mediaErr != null &&
+        mediaErr.trim().isNotEmpty &&
+        mediaErr != _lastMediaError) {
+      _lastMediaError = mediaErr;
+      _mediaIssue = _classifyMediaIssue(mediaErr);
+    } else if ((mediaErr == null || mediaErr.trim().isEmpty) &&
+        mediaState == 'connected') {
+      _lastMediaError = null;
+      _mediaIssue = null;
+    }
+    if (mediaState == 'reconnecting' &&
+        _lastMediaState != 'reconnecting' &&
+        _phase == 'active') {
+      _lifecycle.recordReconnect();
+    }
+    _lastMediaState = mediaState;
     _publish();
-    if (media.snapshot['mediaState'] == 'failed' && _phase == 'active') {
+    if (mediaState == 'failed' && _phase == 'active') {
       unawaited(
         _hangUp(reason: 'connectivity_error').catchError((Object _) {}),
       );
@@ -985,7 +1199,11 @@ class PlatformCallService {
           {'proceed', 'reject'}.contains(kind)) {
         _epoch++;
         _phase = 'ended';
+        _mediaIssue = null;
+        _lastMediaError = null;
+        _lastMediaState = null;
         _timeout?.cancel();
+        _lifecycle.reset();
         _publish();
       }
       return;
@@ -1021,8 +1239,12 @@ class PlatformCallService {
       _video = mediaData['video'] == true;
       _accepting = false;
       _error = null;
+      _mediaIssue = null;
+      _lastMediaError = null;
+      _lastMediaState = null;
       _started = null;
       _timeout?.cancel();
+      _lifecycle.start(group: false);
       _publish();
       await _rpc('send_call_ringing', {'peer_full_jid': from, 'sid': sid});
       return;
@@ -1032,7 +1254,7 @@ class PlatformCallService {
     }
     final epoch = _epoch, generation = context.generation;
     if (_group) {
-      final mixer = 'calls.${context.jid?.split('@').last}';
+      final mixer = _discoveredMixers[_peer] ?? _mixerForRoom(_peer);
       if (bareJid(from) != mixer) {
         return;
       }
@@ -1046,11 +1268,17 @@ class PlatformCallService {
       } else if (kind == 'session-terminate') {
         _epoch++;
         _phase = 'ended';
+        _mediaIssue = null;
+        _lastMediaError = null;
+        _lastMediaState = null;
         _timeout?.cancel();
         _duration?.cancel();
         if (_mixerAccept != null && !_mixerAccept!.isCompleted) {
           _mixerAccept!.complete({});
         }
+        _publish();
+        await _lifecycle.finish(endReason: 'peer_left');
+        await _activity.leaveCall();
         await _endRemoteMedia();
         _publish();
       }
@@ -1108,11 +1336,22 @@ class PlatformCallService {
         if (_peer.contains('/') && _fullKey(from) != _fullKey(_peer)) {
           return;
         }
+        final wasAccepted = _started != null || _phase == 'active';
         _epoch++;
         _phase = 'ended';
         _started = null;
+        _mediaIssue = null;
+        _lastMediaError = null;
+        _lastMediaState = null;
         _timeout?.cancel();
         _duration?.cancel();
+        await _lifecycle.finish(
+          endReason: 'peer_left',
+          setupOutcome: (kind == 'reject' || kind == 'retract') && !wasAccepted
+              ? 'declined'
+              : null,
+        );
+        await _activity.leaveCall();
         await _endRemoteMedia();
         _publish();
     }
@@ -1190,9 +1429,10 @@ class PlatformCallService {
     try {
       requireGeneration(context, generation);
       if (cached['sid'] is String) {
+        final mixer = await _discoverMixerForRoom(room);
         await _rpc('send_muji_session_terminate', {
           'room_jid': room,
-          'mixer_jid': _mixerForRoom(room),
+          'mixer_jid': mixer,
           'sid': cached['sid'],
         });
       }
@@ -1231,9 +1471,10 @@ class PlatformCallService {
         if (_group && _peer == entry.key && _phase == 'active') {
           continue;
         }
+        final mixer = await _discoverMixerForRoom(entry.key);
         await _rpc('send_muji_session_terminate', {
           'room_jid': entry.key,
-          'mixer_jid': _mixerForRoom(entry.key),
+          'mixer_jid': mixer,
           'sid': cached['sid'],
         });
         requireGeneration(context, generation);
@@ -1254,13 +1495,19 @@ class PlatformCallService {
 
   void onAccountChanged() {
     final tearingDown = _foregroundTeardowns.contains(_foregroundOwner);
+    _lifecycle.reset();
+    _activity.reset();
     _epoch++;
     _signaling.clear();
     _retainedLeaves.clear();
+    _discoveredMixers.clear();
     _phase = 'idle';
     _sid = '';
     _peer = '';
     _error = null;
+    _mediaIssue = null;
+    _lastMediaError = null;
+    _lastMediaState = null;
     _group = false;
     _hand = false;
     _accepting = false;
@@ -1289,10 +1536,22 @@ class PlatformCallService {
 
   Future<void> dispose() async {
     _disposed = true;
+    final wasActive = _phase != 'idle' && _phase != 'ended';
     _epoch++;
     _timeout?.cancel();
     _duration?.cancel();
     media.removeListener(_mediaChanged);
+    if (context.jid != null) {
+      if (wasActive) {
+        await _lifecycle.finish(endReason: 'hangup');
+      } else {
+        _lifecycle.reset();
+      }
+      await _activity.leaveCall();
+    } else {
+      _lifecycle.reset();
+      _activity.reset();
+    }
     try {
       await media.disconnect();
     } finally {
