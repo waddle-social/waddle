@@ -68,3 +68,47 @@ kubectl -n waddle-operator-system get deploy waddle-operator \
 kubectl -n flux-system get configmap waddle-next-server-image -o yaml
 kubectl -n waddle-next get waddleserver waddle -o jsonpath='{.spec.image.digest}{"\n"}'
 ```
+
+## Secrets
+
+External Secrets Operator reads from two `ClusterSecretStore`s while the
+migration from 1Password runs:
+
+- `onepassword`: 1Password Connect, vault `waddle-infra`.
+- `infisical`: Infisical Cloud EU, project `waddle-cloud` (slug
+  `waddle-cloud-v-jld`), environment `prod`. Reference keys by folder
+  (`key: livekit/API_KEY`).
+
+Infisical uses one project per audience. Each machine identity is a member of
+exactly one project, so a leaked credential never reaches another project's
+secrets. This holds on every Infisical plan, because it doesn't depend on
+path-scoped roles.
+
+| Project | Identity | Reads |
+| --- | --- | --- |
+| `waddle-cloud` | `eso-production` (Universal Auth, Viewer) | External Secrets Operator |
+| `waddle-bootstrap` | `waddle-cloud-cli` (Universal Auth, Member) | `waddle.cloud` CLI |
+| `waddle-ci` | `github-actions` (OIDC Auth, Viewer) | cuenv in GitHub Actions |
+
+`waddle.cloud` bootstrap copies `INFISICAL_ESO_CLIENT_ID` and
+`INFISICAL_ESO_CLIENT_SECRET` from the bootstrap store into
+`external-secrets/infisical-universal-auth`.
+
+`waddle-cloud` layout, environment `prod`. Folders are per upstream provider,
+so a shared value is rotated in one place:
+
+```
+├── cloudflare/      API_TOKEN
+├── cloudflare-r2/   ACCESS_KEY_ID, SECRET_ACCESS_KEY
+├── grafana-cloud/   OTLP_ENDPOINT, OTLP_USERNAME, OTLP_PASSWORD
+├── livekit/         API_KEY, API_SECRET, WEBHOOK_KEY, WEBHOOK_SECRET, TURN_SHARED_SECRET
+├── apple/           APNS_KEY_P8
+├── github/          APP_WEBHOOK_SECRET
+├── scaleway/        KMS_AUTH_TOKEN
+├── openfga/         PRESHARED_KEY
+└── waddle-server/   SESSION_KEY, OCCUPANT_ID_SECRET
+```
+
+Set multi-line values (for example `APNS_KEY_P8`) from a file with the
+Infisical CLI's `NAME=@path` form, or paste them in the web UI. Don't pass them
+through shell arguments.
