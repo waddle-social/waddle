@@ -868,6 +868,10 @@ function dismissCancelSheet() {
   cancelTarget.value = null;
 }
 
+function selfOrganizer(): string | undefined {
+  return props.selfJid ? xmppUri(barePeerJid(props.selfJid)) : undefined;
+}
+
 function submit() {
   composerSubmitted.value = true;
   const summaryValue = summary.value.trim();
@@ -876,7 +880,7 @@ function submit() {
   if (!dateFields) return;
   // An owner's edit leaves the event with its organiser. The server keeps
   // it whatever is sent; this keeps the card right until the next refresh.
-  const organizer = editingId.value ? editingOrganizer.value : props.selfJid ? xmppUri(barePeerJid(props.selfJid)) : undefined;
+  const organizer = editingId.value ? editingOrganizer.value : selfOrganizer();
   const input: CommunityEventInput = {
     summary: summaryValue,
     ...(workspaceRoom.value ? { workspaceRoom: workspaceRoom.value } : {}),
