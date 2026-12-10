@@ -1639,30 +1639,40 @@ mod tests {
 
     #[test]
     fn an_item_holds_only_the_event_its_id_names() {
-        let calendar = |vevents: &str| -> Element {
-            format!("<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'>{vevents}</vcalendar>")
-                .parse()
-                .expect("xml")
+        let text = |name: &str, value: &str| -> Element {
+            Element::builder(name, NS_XCAL).append(value).build()
         };
-        let series = calendar(
-            "<vevent><uid>club</uid><summary>Club</summary></vevent>\
-             <vevent><uid>club</uid><recurrence-id>2026-12-10</recurrence-id></vevent>",
-        );
+        let vevent = |properties: Vec<Element>| -> Element {
+            Element::builder("vevent", NS_XCAL)
+                .append_all(properties)
+                .build()
+        };
+        let calendar = |vevents: Vec<Element>| -> Element {
+            Element::builder("vcalendar", NS_XCAL)
+                .append_all(vevents)
+                .build()
+        };
+        let changed_date =
+            |uid: &str| vevent(vec![text("uid", uid), text("recurrence-id", "2026-12-10")]);
+        let series = calendar(vec![
+            vevent(vec![text("uid", "club"), text("summary", "Club")]),
+            changed_date("club"),
+        ]);
         assert!(vevents_belong_to_item(&series, "club"));
         assert!(vevents_belong_to_item(
-            &calendar("<vevent><summary>No uid</summary></vevent>"),
+            &calendar(vec![vevent(vec![text("summary", "No uid")])]),
             "club"
         ));
         assert!(!vevents_belong_to_item(&series, "mine"));
         assert!(!vevents_belong_to_item(
-            &calendar(
-                "<vevent><uid>mine</uid></vevent>\
-                 <vevent><uid>club</uid><recurrence-id>2026-12-10</recurrence-id></vevent>"
-            ),
+            &calendar(vec![
+                vevent(vec![text("uid", "mine")]),
+                changed_date("club")
+            ]),
             "mine"
         ));
         assert!(!vevents_belong_to_item(
-            &calendar("<vevent><uid>mine</uid><uid>club</uid></vevent>"),
+            &calendar(vec![vevent(vec![text("uid", "mine"), text("uid", "club")])]),
             "mine"
         ));
     }

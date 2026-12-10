@@ -116,11 +116,14 @@ impl PubSubStorage for DatabasePubSubStorage {
     ) -> Result<bool, XmppError> {
         // Other node types maintain derived projections during retraction.
         // Decline them until their conditional deletion has the same atomic
-        // projection contract; event planning has no secondary projection.
-        if !node_name
+        // projection contract. Event planning and the community feed and
+        // calendar nodes have no secondary projection.
+        let event_planning = node_name
             .strip_prefix(waddle_xmpp_core::event_planning::NODE_EVENT_PLANNING)
-            .is_some_and(|suffix| suffix.starts_with(':'))
-        {
+            .is_some_and(|suffix| suffix.starts_with(':'));
+        let community = node_name == waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED
+            || node_name == waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS;
+        if !event_planning && !community {
             return Err(XmppError::feature_not_implemented(None));
         }
         self.execute(
