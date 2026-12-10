@@ -352,8 +352,8 @@ pub struct TenantCallsSpec {
     /// deployment's value when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_enabled: Option<bool>,
-    /// Days a recording is kept. At least 1; the server refuses a value above the
-    /// deployment's maximum.
+    /// Days a recording is kept. At least 1; the operator and the server refuse a
+    /// value above the server's `maxRecordingRetentionDays`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[x_kube(validation = "self >= 1")]
@@ -375,14 +375,15 @@ pub struct TenantCallsSpec {
     /// Accounts of other tenants may join this tenant's calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visitors_enabled: Option<bool>,
-    /// Days this tenant's audit trail is kept. At least 1; the server refuses a value
-    /// below the deployment's minimum.
+    /// Days this tenant's audit trail is kept. At least 1; the operator and the server
+    /// refuse a value below the server's `minAuditRetentionDays`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[x_kube(validation = "self >= 1")]
     pub audit_retention_days: Option<u32>,
     /// Longest lifetime of an ad hoc guest invitation, in seconds. At least 60; the
-    /// server refuses a value above the deployment's.
+    /// operator and the server refuse a value above the server's
+    /// `maxGuestInvitationLifetimeSeconds`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 60))]
     #[x_kube(validation = "self >= 60")]
