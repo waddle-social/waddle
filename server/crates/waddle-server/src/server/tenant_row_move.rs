@@ -117,7 +117,7 @@ use jid::BareJid;
 use tracing::{info, warn};
 use waddle_broker_core::identity::TenantId;
 
-use crate::db::{Database, DatabaseError, Value};
+use crate::db::{Database, DatabaseError, Value, WriteTransaction};
 
 /// Rows copied and deleted per transaction pair.
 const BATCH: usize = 200;
@@ -386,20 +386,18 @@ fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-async fn collect(
-    mut rows: crate::db::Rows,
-    width: usize,
-) -> Result<Vec<Vec<Value>>, DatabaseError> {
+fn collect(mut rows: crate::db::Rows, width: usize) -> Result<Vec<Vec<Value>>, DatabaseError> {
     let mut out = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         out.push((0..width).map(|i| row.value(i)).collect::<Result<_, _>>()?);
     }
     Ok(out)
 }
 
 /// The statements one table is moved with.
-struct TablePlan<'t> {
-    table: &'t MovedTable,
+#[derive(Clone)]
+struct TablePlan {
+    table: &'static MovedTable,
     select: String,
     /// The next page of a [`Pass::Copy`], after the last row's `order_by`.
     select_after: String,
@@ -416,6 +414,7 @@ struct TablePlan<'t> {
 
 /// A lookup on the tenant's database of a table's rows matching some of a
 /// moved row's columns.
+#[derive(Clone)]
 struct Probe {
     sql: String,
     /// The positions of the matched columns in a moved row.
@@ -442,17 +441,18 @@ impl Probe {
     }
 
     /// Whether the tenant holds a row matching `row`.
-    async fn finds(
+    fn finds(
         &self,
-        tx: &mut crate::db::Transaction<'_>,
+        tx: &mut WriteTransaction<'_, '_>,
         row: &[Value],
     ) -> Result<bool, DatabaseError> {
-        let rows = tx.query(&self.sql, self.values_of(row)).await?;
-        Ok(!collect(rows, 1).await?.is_empty())
+        let rows = tx.query(&self.sql, self.values_of(row))?;
+        Ok(!collect(rows, 1)?.is_empty())
     }
 }
 
 /// The statements of a [`Ledger`].
+#[derive(Clone)]
 struct LedgerPlan {
     /// Whether a row's key and fingerprint are recorded.
     taken: Probe,
@@ -529,15 +529,14 @@ fn matching(columns: &[&str]) -> String {
         .join(" AND ")
 }
 
-impl<'t> TablePlan<'t> {
-    async fn new(source: &Database, table: &'t MovedTable) -> Result<Self, DatabaseError> {
+impl TablePlan {
+    async fn new(source: &Database, table: &'static MovedTable) -> Result<Self, DatabaseError> {
         let info = source
             .guard()
             .await?
             .query(&format!("PRAGMA table_info({})", quote(table.name)), ())
             .await?;
-        let columns: Vec<String> = collect(info, 2)
-            .await?
+        let columns: Vec<String> = collect(info, 2)?
             .into_iter()
             .filter_map(|row| match row.into_iter().nth(1) {
                 Some(Value::Text(name)) => Some(name),
@@ -631,12 +630,13 @@ impl<'t> TablePlan<'t> {
                 vec![Value::Text(after.to_owned())],
             )
             .await?;
-        Ok(collect(rows, 1).await?.into_iter().next().and_then(|row| {
-            match row.into_iter().next() {
+        Ok(collect(rows, 1)?
+            .into_iter()
+            .next()
+            .and_then(|row| match row.into_iter().next() {
                 Some(Value::Text(owner)) => Some(owner),
                 _ => None,
-            }
-        }))
+            }))
     }
 
     /// Move every row of `owner` from `source` to `target`, batch by batch,
@@ -658,7 +658,7 @@ impl<'t> TablePlan<'t> {
                 &self.select
             };
             let rows = source.guard().await?.query(select, params).await?;
-            let batch = collect(rows, self.width).await?;
+            let batch = collect(rows, self.width)?;
             let Some(last) = batch.last() else {
                 return Ok(());
             };
@@ -675,11 +675,16 @@ impl<'t> TablePlan<'t> {
                 page = Some(last[position].clone());
                 continue;
             }
-            let mut tx = source.begin().await?;
-            for row in &batch {
-                tx.execute(&self.delete, self.key_of(row)).await?;
-            }
-            tx.commit().await?;
+            let delete = self.delete.clone();
+            let keys: Vec<_> = batch.iter().map(|row| self.key_of(row)).collect();
+            source
+                .write(move |tx| {
+                    for key in keys {
+                        tx.execute(&delete, key)?;
+                    }
+                    Ok::<_, DatabaseError>(())
+                })
+                .await?;
             self.forget(target, &batch).await;
         }
     }
@@ -690,13 +695,14 @@ impl<'t> TablePlan<'t> {
         let Some(ledger) = &self.ledger else {
             return;
         };
-        let forgotten = async {
-            let mut tx = target.begin_immediate().await?;
-            for row in batch {
-                tx.execute(&ledger.forget, self.key_of(row)).await?;
+        let forget = ledger.forget.clone();
+        let keys: Vec<_> = batch.iter().map(|row| self.key_of(row)).collect();
+        let forgotten = target.write(move |tx| {
+            for key in keys {
+                tx.execute(&forget, key)?;
             }
-            tx.commit().await
-        };
+            Ok::<_, DatabaseError>(())
+        });
         if let Err(error) = forgotten.await {
             warn!(table = self.table.name, %error, "cannot drop the record of moved rows; it is dropped when their key is next moved");
         }
@@ -704,9 +710,9 @@ impl<'t> TablePlan<'t> {
 
     /// Whether the tenant took `row` before ([`MovedTable::ledger`]) or holds
     /// one standing for it ([`MovedTable::held_by`]).
-    async fn skips(
+    fn skips(
         &self,
-        tx: &mut crate::db::Transaction<'_>,
+        tx: &mut WriteTransaction<'_, '_>,
         row: &[Value],
     ) -> Result<bool, DatabaseError> {
         for probe in self
@@ -715,7 +721,7 @@ impl<'t> TablePlan<'t> {
             .map(|ledger| &ledger.taken)
             .chain(&self.held)
         {
-            if probe.finds(tx, row).await? {
+            if probe.finds(tx, row)? {
                 return Ok(true);
             }
         }
@@ -732,9 +738,20 @@ impl<'t> TablePlan<'t> {
         owner: &str,
         batch: &[Vec<Value>],
     ) -> Result<Copied, DatabaseError> {
-        let mut tx = target.begin_immediate().await?;
+        let (plan, owner, batch) = (self.clone(), owner.to_owned(), batch.to_vec());
+        target
+            .write(move |tx| plan.copy_batch_in_write(tx, &owner, &batch))
+            .await
+    }
+
+    fn copy_batch_in_write(
+        &self,
+        tx: &mut WriteTransaction<'_, '_>,
+        owner: &str,
+        batch: &[Vec<Value>],
+    ) -> Result<Copied, DatabaseError> {
         let mut floor = match self.seq_position {
-            Some(_) => archive_floor(&mut tx, owner).await?,
+            Some(_) => archive_floor(tx, owner)?,
             None => 0,
         };
         let mut inserted = Vec::new();
@@ -752,13 +769,12 @@ impl<'t> TablePlan<'t> {
                 values[position] = Value::Integer(assigned);
                 ordinal = Some(assigned);
             }
-            if self.skips(&mut tx, row).await? {
+            if self.skips(tx, row)? {
                 continue;
             }
-            if tx.execute(&self.insert, values).await? > 0 {
+            if tx.execute(&self.insert, values)? > 0 {
                 if let Some(ledger) = &self.ledger {
-                    tx.execute(&ledger.record, ledger.taken.values_of(row))
-                        .await?;
+                    tx.execute(&ledger.record, ledger.taken.values_of(row))?;
                 }
                 inserted.push(self.key_of(row));
                 if let Some(assigned) = ordinal {
@@ -770,15 +786,13 @@ impl<'t> TablePlan<'t> {
             tx.execute(
                 "INSERT INTO mam_archive_sequences (archive_jid, next_seq) VALUES (?, ?) ON CONFLICT (archive_jid) DO UPDATE SET next_seq = MAX(next_seq, excluded.next_seq)",
                 vec![Value::Text(owner.to_owned()), Value::Integer(floor)],
-            )
-            .await?;
+            )?;
         }
         let written = inserted.len() as u64;
         if let (Some(Settle::PubSubItems), false) = (self.table.settle, inserted.is_empty()) {
-            let trimmed = settle_pubsub_items(&mut tx, owner, &inserted).await?;
+            let trimmed = settle_pubsub_items(tx, owner, &inserted)?;
             inserted.retain(|key| !trimmed.contains(key));
         }
-        tx.commit().await?;
         Ok(Copied {
             written,
             kept: inserted,
@@ -790,7 +804,7 @@ impl<'t> TablePlan<'t> {
         let conn = target.guard().await?;
         for key in keys {
             let rows = conn.query(&self.exists, key.clone()).await?;
-            if collect(rows, 1).await?.is_empty() {
+            if collect(rows, 1)?.is_empty() {
                 return Err(DatabaseError::QueryFailed(format!(
                     "a {} row copied to the tenant's database is not there",
                     self.table.name
@@ -802,10 +816,7 @@ impl<'t> TablePlan<'t> {
 }
 
 /// The highest ordinal `archive` has issued on the tenant's database.
-async fn archive_floor(
-    tx: &mut crate::db::Transaction<'_>,
-    archive: &str,
-) -> Result<i64, DatabaseError> {
+fn archive_floor(tx: &mut WriteTransaction<'_, '_>, archive: &str) -> Result<i64, DatabaseError> {
     let rows = tx
         .query(
             "SELECT MAX(COALESCE((SELECT next_seq FROM mam_archive_sequences WHERE archive_jid = ?), 0), COALESCE((SELECT MAX(archive_seq) FROM mam_messages WHERE room_jid = ?), 0))",
@@ -813,16 +824,14 @@ async fn archive_floor(
                 Value::Text(archive.to_owned()),
                 Value::Text(archive.to_owned()),
             ],
-        )
-        .await?;
-    Ok(first_integer(rows).await?.unwrap_or(0))
+        )?;
+    Ok(first_integer(rows)?.unwrap_or(0))
 }
 
 /// The integer in the first column of the first of `rows`, if any.
-async fn first_integer(rows: crate::db::Rows) -> Result<Option<i64>, DatabaseError> {
+fn first_integer(rows: crate::db::Rows) -> Result<Option<i64>, DatabaseError> {
     Ok(
-        match collect(rows, 1)
-            .await?
+        match collect(rows, 1)?
             .into_iter()
             .next()
             .and_then(|row| row.into_iter().next())
@@ -842,31 +851,28 @@ async fn first_integer(rows: crate::db::Rows) -> Result<Option<i64>, DatabaseErr
 /// `seq` in use, so no new number collides with another. The trim is the
 /// publish path's own; like a publish, it leaves an unbounded node
 /// (`max_items` 0 or `u32::MAX`) whole.
-async fn settle_pubsub_items(
-    tx: &mut crate::db::Transaction<'_>,
+fn settle_pubsub_items(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &str,
     written: &[Vec<Value>],
 ) -> Result<Vec<Vec<Value>>, DatabaseError> {
-    let order = tx
-        .query(
-            "SELECT seq FROM pubsub_items WHERE owner_jid = ? ORDER BY published_at_ms, seq",
-            vec![Value::Text(owner.to_owned())],
-        )
-        .await?;
-    let order: Vec<Value> = collect(order, 1).await?.into_iter().flatten().collect();
+    let order = tx.query(
+        "SELECT seq FROM pubsub_items WHERE owner_jid = ? ORDER BY published_at_ms, seq",
+        vec![Value::Text(owner.to_owned())],
+    )?;
+    let order: Vec<Value> = collect(order, 1)?.into_iter().flatten().collect();
     let out_of_order = order.windows(2).position(|pair| match pair {
         [Value::Integer(before), Value::Integer(after)] => after < before,
         _ => false,
     });
     if let Some(first) = out_of_order {
-        let top = tx.query("SELECT MAX(seq) FROM pubsub_items", ()).await?;
-        let top = first_integer(top).await?.unwrap_or(0);
+        let top = tx.query("SELECT MAX(seq) FROM pubsub_items", ())?;
+        let top = first_integer(top)?.unwrap_or(0);
         for (seq, old) in (top + 1..).zip(&order[first + 1..]) {
             tx.execute(
                 "UPDATE pubsub_items SET seq = ? WHERE seq = ?",
                 vec![Value::Integer(seq), old.clone()],
-            )
-            .await?;
+            )?;
         }
     }
     let address = BareJid::new(owner)
@@ -880,20 +886,17 @@ async fn settle_pubsub_items(
         .collect();
     let mut trimmed = Vec::new();
     for node in nodes {
-        let max_items = tx
-            .query(
-                "SELECT max_items FROM pubsub_nodes WHERE owner_jid = ? AND node_name = ?",
-                vec![Value::Text(owner.to_owned()), Value::Text(node.to_owned())],
-            )
-            .await?;
-        let Some(max_items) = first_integer(max_items)
-            .await?
-            .and_then(|max_items| u32::try_from(max_items).ok())
+        let max_items = tx.query(
+            "SELECT max_items FROM pubsub_nodes WHERE owner_jid = ? AND node_name = ?",
+            vec![Value::Text(owner.to_owned()), Value::Text(node.to_owned())],
+        )?;
+        let Some(max_items) =
+            first_integer(max_items)?.and_then(|max_items| u32::try_from(max_items).ok())
         else {
             continue;
         };
         for item in
-            waddle_db::pubsub_items::enforce_max_items_tx(tx, &address, node, max_items).await?
+            waddle_db::pubsub_items::enforce_max_items_in_write(tx, &address, node, max_items)?
         {
             trimmed.push(vec![
                 Value::Text(owner.to_owned()),
@@ -1009,8 +1012,7 @@ async fn count_owner(
             vec![Value::Text(owner.to_owned())],
         )
         .await?;
-    Ok(first_integer(rows)
-        .await?
+    Ok(first_integer(rows)?
         .and_then(|count| u64::try_from(count).ok())
         .unwrap_or(0))
 }

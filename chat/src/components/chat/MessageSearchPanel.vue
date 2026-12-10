@@ -44,6 +44,13 @@ watch(open, async (isOpen) => {
   searchInputEl.value?.focus();
 });
 
+/** Put the caret back in the open search (the header button, Cmd/Ctrl+F). */
+function focus() {
+  searchInputEl.value?.focus();
+  searchInputEl.value?.select();
+}
+defineExpose({ focus });
+
 function doSearch() {
   searchSubmitted.value = !!searchInput.value.trim();
   emit("search", searchInput.value);
@@ -57,9 +64,9 @@ function closeSearch() {
 }
 // One quiet search row under the header, results in a short scrolling list.
 const cls = {
-  bar: css({ flex: "none", display: "flex", alignItems: "center", gap: "3", px: "6", py: "2", borderBottom: "1px solid {colors.border.soft}", animation: "wd-fade {durations.fast} {easings.out}", _narrow: { px: "4" } }),
+  bar: css({ flex: "none", display: "flex", alignItems: "center", gap: "2", px: "gutter", py: "2", borderBottom: "1px solid {colors.border.soft}", animation: "wd-fade {durations.fast} {easings.out}" }),
   icon: css({ width: "16px", height: "16px", flex: "none", color: "fg.muted" }),
-  input: css({ flex: 1, minWidth: 0, height: "40px", border: 0, bg: "transparent", color: "fg", font: "400 15px/1.4 {fonts.body}", outline: "none", _placeholder: { color: "fg.soft" } }),
+  input: css({ flex: 1, minWidth: 0, height: "controlH", border: 0, bg: "transparent", color: "fg", textStyle: "input", outline: "none", _placeholder: { color: "fg.soft" } }),
   results: css({ flex: "none", maxHeight: "224px", overflowY: "auto", borderBottom: "1px solid {colors.border.soft}", bg: "bg.rail" }),
   state: css({ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "1.5", py: "5", textStyle: "caption", color: "fg.muted", textAlign: "center" }),
   stateIcon: css({ width: "20px", height: "20px", color: "fg.soft" }),
@@ -68,7 +75,7 @@ const cls = {
     width: "100%",
     alignItems: "flex-start",
     gap: "3",
-    px: "6",
+    px: "gutter",
     py: "3",
     border: 0,
     borderTop: "1px solid {colors.border.soft}",
@@ -78,12 +85,11 @@ const cls = {
     cursor: "pointer",
     _first: { borderTop: 0 },
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
-    _narrow: { px: "4" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
   }),
   stack: css({ minWidth: 0, flex: 1 }),
   meta: css({ display: "flex", alignItems: "baseline", gap: "2" }),
-  nick: css({ fontSize: "sm", fontWeight: 700 }),
+  nick: css({ textStyle: "author" }),
   time: css({ textStyle: "timestamp", color: "fg.muted", fontVariantNumeric: "tabular-nums" }),
   body: css({ margin: 0, textStyle: "caption", color: "fg.muted", truncate: true }),
 };
@@ -100,12 +106,11 @@ const cls = {
       aria-label="Search messages"
       :class="cls.input"
       @keydown.enter="doSearch"
-      @keydown.escape="closeSearch"
+      @keydown.escape.prevent="closeSearch"
     />
     <button
-      v-if="searchInput"
       :class="iconbtn({ size: 'sm' })"
-      aria-label="Clear search"
+      aria-label="Close"
       type="button"
       @click="closeSearch"
     >

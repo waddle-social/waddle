@@ -25,7 +25,7 @@ const bar = css({
   display: "flex",
   alignItems: "center",
   gap: "0.5",
-  p: "1",
+  p: "0.5",
   bg: "surface",
   border: "1px solid {colors.border}",
   borderRadius: "control",

@@ -487,11 +487,16 @@ describe("received mentions (XEP-0372 references)", () => {
     expect(html).not.toContain("rich-mention");
   });
 
-  test("highlights @everyone / @here only when the message carries a broadcast mention", () => {
+  test("highlights @everyone / @here only over the message's broadcast spans", () => {
     expect(renderStyledBody("@everyone look")).not.toContain("rich-mention");
-    expect(renderStyledBody("@everyone look", undefined, undefined, { broadcastMention: "everyone" }))
-      .toBe('<p><span class="rich-mention">@everyone</span> look</p>');
-    expect(renderStyledBody("mail@everyone.example", undefined, undefined, { broadcastMention: "everyone" }))
-      .not.toContain("rich-mention");
+    expect(renderStyledBody("hi @everyone look", undefined, undefined, {
+      broadcastSpans: [{ kind: "everyone", begin: 3, end: 12 }],
+    })).toBe('<p>hi <span class="rich-mention">@everyone</span> look</p>');
+    expect(renderStyledBody("@here and @here", undefined, undefined, {
+      broadcastSpans: [{ kind: "here", begin: 10, end: 15 }],
+    })).toBe('<p>@here and <span class="rich-mention">@here</span></p>');
+    expect(renderStyledBody("@everyone", undefined, undefined, {
+      broadcastSpans: [{ kind: "everyone", begin: 0, end: 40 }],
+    })).not.toContain("rich-mention");
   });
 });

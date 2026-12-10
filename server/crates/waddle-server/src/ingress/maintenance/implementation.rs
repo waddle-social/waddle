@@ -1,5 +1,6 @@
 //! Implementation behind the parent module facade.
 
+use crate::ingress_uow::Settle;
 use dashmap::RwLock;
 
 use super::stalls;
@@ -184,16 +185,9 @@ pub(in crate::ingress) async fn run_maintenance_pass_with_cursor(
     environment: Option<Arc<dyn RecoveryEnvironment>>,
 ) -> MaintenanceOutcome {
     let result = tokio::time::timeout(budget.hard_deadline, async {
-        let attestation = async {
-            uow.begin_with_timeouts(
-                budget.retention.lock_timeout,
-                budget.retention.statement_timeout,
-            )
-            .await?
-            .commit()
-            .await
-        }
-        .await;
+        let attestation = uow
+            .write_command(budget.retention.lock_timeout, |_| Ok(Settle::Commit(())))
+            .await;
         if let Err(error) = attestation {
             tracing::warn!(%error, "ingress maintenance attestation gate failed");
             let outcome = failure_outcome(&error);
@@ -316,18 +310,13 @@ pub(in crate::ingress::maintenance) async fn observer_retention_batch(
     budget: RetentionGcBudget,
     now_ms: i64,
 ) -> Result<ObserverRetentionBatch, ObservationError> {
-    let mut tx = tokio::time::timeout(budget.lock_timeout, database.begin_immediate())
-        .await
-        .map_err(|_| ObservationError::Timeout)??;
-    if !set_local_transaction_timeouts(&mut tx, budget.lock_timeout, budget.statement_timeout)
-        .await?
-    {
-        return Err(ObservationError::Database);
-    }
-    let batch =
-        RoomObservationRepository::collect_expired(&mut tx, now_ms, OBSERVER_GC_BATCH_LIMIT)
-            .await?;
-    tx.commit().await?;
+    let batch = crate::ingress_uow::write_within(
+        database,
+        budget.lock_timeout,
+        || ObservationError::Timeout,
+        move |tx| RoomObservationRepository::collect_expired(tx, now_ms, OBSERVER_GC_BATCH_LIMIT),
+    )
+    .await?;
     for (table, rows) in [
         (ObserverHistoryTable::Publication, batch.publications),
         (ObserverHistoryTable::Work, batch.work),
@@ -379,9 +368,10 @@ pub(in crate::ingress::maintenance) async fn candidate_page(
     after: Option<(DateTime<Utc>, MessageKey)>,
     older_than: DateTime<Utc>,
 ) -> Result<Vec<(DateTime<Utc>, MessageKey)>, IngressUowError> {
-    let mut transaction = tokio::time::timeout(budget.retention.lock_timeout, database.begin())
-        .await
-        .map_err(|_| IngressUowError::Timeout)??;
+    let mut transaction =
+        tokio::time::timeout(budget.retention.lock_timeout, database.begin_read())
+            .await
+            .map_err(|_| IngressUowError::Timeout)??;
     if !set_local_transaction_timeouts(
         &mut transaction,
         budget.retention.lock_timeout,
@@ -471,7 +461,7 @@ pub(in crate::ingress::maintenance) async fn recovery_page(
     after: Option<MaintenancePosition>,
     older_than: DateTime<Utc>,
 ) -> Result<Vec<RecoveryCandidate>, IngressUowError> {
-    let mut tx = tokio::time::timeout(budget.retention.lock_timeout, database.begin())
+    let mut tx = tokio::time::timeout(budget.retention.lock_timeout, database.begin_read())
         .await
         .map_err(|_| IngressUowError::Timeout)??;
     if !set_local_transaction_timeouts(

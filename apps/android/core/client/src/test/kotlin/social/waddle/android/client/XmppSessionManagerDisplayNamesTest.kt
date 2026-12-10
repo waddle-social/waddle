@@ -182,7 +182,7 @@ class XmppSessionManagerDisplayNamesTest {
         harness.client.directory.userSearchResults = listOf(
             WaddleUserSearchEntry(jid = "carol@waddle.test", username = "carol", displayName = "Carol Danvers"),
         )
-        harness.manager.searchMentionUsers(PEER, "car")
+        harness.manager.searchMentionUsers(PEER, "car", isRoom = false)
         runCurrent()
 
         harness.manager.sendChatMessage(PEER, "hi @Carol Danvers")

@@ -2469,7 +2469,7 @@ describe("MUC group call", () => {
       "chat@muc.waddle.social",
       audioVideo,
       "alice",
-    )).rejects.toThrow("does not offer group calls");
+    )).rejects.toThrow("does not offer huddles");
     expect(update_muji_presence).not.toHaveBeenCalled();
     expect(send_muji_session_initiate).not.toHaveBeenCalled();
     expect($callState.get().phase).toBe("idle");

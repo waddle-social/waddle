@@ -95,9 +95,11 @@ scenario: #Scenario & {
 				#MessageCorrection & {id: "cue-muc-edit-original"},
 			]
 		},
+		// The correction revises bob's inbox row in place: same entry, same
+		// unread count, new preview.
 		#ExpectFrame & {
 			target:   bobPhone
-			contains: ["urn:xmpp:inbox:1", "cue-muc-edit-correction"]
+			contains: ["urn:xmpp:inbox:1", "id='cue-muc-edit-original'", "unread='1'", "preview='hello from muc cue'"]
 		},
 	]
 }

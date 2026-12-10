@@ -542,13 +542,13 @@ impl WaddleClient {
         }
         let id = Uuid::new_v4().to_string();
         let mut master = VEvent::new(&id, &event.summary);
-        master.organizer = Some(format!(
-            "xmpp:{}",
-            self.config
+        master.organizer = Some(waddle_xmpp_core::xmpp_uri::xmpp_uri(
+            &self
+                .config
                 .jid
                 .parse::<jid::Jid>()
                 .map_err(|_| WaddleError::InvalidJid)?
-                .to_bare()
+                .to_bare(),
         ));
         let item = apply_input(CalendarItem::new(master), event)?;
         publish_calendar_item(&handle, &service, &id, &item).await?;
@@ -612,7 +612,10 @@ impl WaddleClient {
         let item_id = format!("{uid}-rsvp-{localpart}");
         let master = VEvent::new(uid, "")
             .with_dtstamp(Utc::now())
-            .with_attendees([Attendee::new(format!("xmpp:{account}"), status.into())]);
+            .with_attendees([Attendee::new(
+                waddle_xmpp_core::xmpp_uri::xmpp_uri(&account),
+                status.into(),
+            )]);
         let iq = build_pubsub_publish_iq(
             &Uuid::new_v4().to_string(),
             Some(&service),

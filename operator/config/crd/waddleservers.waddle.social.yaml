@@ -237,6 +237,42 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - rule: '!self.enabled || has(self.kms)'
+              calls:
+                default: {}
+                description: Deployment-wide bounds on tenant call settings.
+                properties:
+                  maxGuestInvitationLifetimeSeconds:
+                    description: |-
+                      Default and maximum guest invitation lifetime in seconds
+                      (`WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS`).
+                      Defaults to 604800 in the server when unset.
+                    format: uint32
+                    minimum: 60.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 60
+                  maxRecordingRetentionDays:
+                    description: |-
+                      Maximum recording retention in days (`WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS`).
+                      Unset means no maximum.
+                    format: uint32
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 1
+                  minAuditRetentionDays:
+                    description: |-
+                      Minimum audit retention in days (`WADDLE_AUDIT_RETENTION_MIN_DAYS`).
+                      Defaults to 30 in the server when unset.
+                    format: uint32
+                    minimum: 1.0
+                    nullable: true
+                    type: integer
+                    x-kubernetes-validations:
+                    - rule: self >= 1
+                type: object
               clustering:
                 default:
                   claimReleaseBudgetSeconds: 5

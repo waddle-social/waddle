@@ -106,8 +106,11 @@ pub enum TxEnd {
 pub struct TxReport {
     pub site: TxSite,
     /// Queued to `BEGIN IMMEDIATE` acquired (to the failure for `BeginFailed`).
+    /// For a write closure command, queued to the start of its closure.
     pub wait: Duration,
-    /// `BEGIN` acquired to the end. Zero for `BeginFailed`.
+    /// `BEGIN` acquired to the end. Zero for `BeginFailed`. For a write
+    /// closure command, the start of its closure to the batch `COMMIT` (or to
+    /// its own rollback).
     pub hold: Duration,
     /// Statements sent by the caller, excluding commit and rollback.
     pub statements: u64,
@@ -125,6 +128,28 @@ pub struct JobReport {
     pub wait: Duration,
     /// Started to finished.
     pub run: Duration,
+}
+
+/// How the transaction of a write batch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchEnd {
+    /// `COMMIT` succeeded.
+    Committed,
+    /// `COMMIT` failed; nothing of the batch is durable.
+    CommitFailed,
+    /// No `COMMIT` was issued: every member failed or the transaction was
+    /// rolled back.
+    RolledBack,
+}
+
+/// One finished write transaction on the owner thread: the group of queued
+/// commands that shared a `BEGIN IMMEDIATE` .. `COMMIT`. A command that ran
+/// alone is a batch of one.
+#[derive(Debug, Clone, Copy)]
+pub struct BatchReport {
+    /// Commands whose closure ran in the transaction, failed ones included.
+    pub size: u64,
+    pub end: BatchEnd,
 }
 
 /// Which kind of connection an owner thread is.
@@ -164,6 +189,12 @@ pub struct StmtCacheReport {
 pub trait TxObserver: Send + Sync {
     fn tx_finished(&self, report: &TxReport);
     fn job_finished(&self, report: &JobReport);
+    /// A write batch ended. Called before the batch's held members are
+    /// acknowledged (but after the reports of members that failed on their
+    /// own and were answered earlier), so a caller that sees its
+    /// acknowledgement sees the commit counted. A held member's own report
+    /// follows this one, as it is acknowledged.
+    fn batch_finished(&self, _report: &BatchReport) {}
     /// Statement cache activity, batched per finished operation.
     fn stmt_cache_flushed(&self, _report: &StmtCacheReport) {}
 }
@@ -178,6 +209,12 @@ pub fn set_tx_observer(observer: &'static dyn TxObserver) -> bool {
 pub(crate) fn report_tx(report: &TxReport) {
     if let Some(observer) = OBSERVER.get() {
         observer.tx_finished(report);
+    }
+}
+
+pub(crate) fn report_batch(report: &BatchReport) {
+    if let Some(observer) = OBSERVER.get() {
+        observer.batch_finished(report);
     }
 }
 

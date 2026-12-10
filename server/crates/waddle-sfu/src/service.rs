@@ -10,7 +10,7 @@ use super::{
     ParticipantRemovalCause, SessionBinding, SessionScopedTeardown, SidObservationDirection,
     SidObservationDisposition, TeardownDisposition,
 };
-use super::{JoinToken, Jti};
+use super::{JoinToken, Jti, MintGrant};
 use super::{TurnCredential, TurnEndpoint, TurnHost};
 
 /// Abstract SFU service consumed by the XMPP layer.
@@ -103,7 +103,7 @@ pub enum ParticipantPreparationError {
     ContextUnavailable,
 }
 
-/// The session-bound publication that [`SfuService::issue_join_token_with_session_ttl`]
+/// The session-bound publication that [`SfuService::issue_join_token_with_session`]
 /// commits only if `expected` still matches.
 #[derive(Debug, Clone, Copy)]
 pub struct SessionPublication<'a> {
@@ -149,30 +149,16 @@ pub trait SfuService: Send + Sync + 'static {
     /// durable storage. Acknowledging a superseded receipt is a no-op.
     fn acknowledge_media_retirement(&self, _receipt: &PendingMediaRetirement) {}
 
-    /// Mint a short-lived LiveKit join JWT for `identity` to enter
-    /// `call_id` with the given media capabilities. The returned token
-    /// carries the LiveKit websocket URL, the room name, and an
-    /// expiry timestamp so callers can refresh proactively.
+    /// Mint a short-lived LiveKit join JWT for the identity and call the
+    /// tenant check admitted, with the given media capabilities. The token's
+    /// lifetime is the shorter of the grant's cap and the SFU's own. The
+    /// returned token carries the LiveKit websocket URL, the room name, and
+    /// an expiry timestamp so callers can refresh proactively.
     fn issue_join_token(
         &self,
-        call_id: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         capabilities: MediaCapabilities,
     ) -> Result<JoinToken, SfuError>;
-
-    /// [`Self::issue_join_token`] with the token's lifetime capped at
-    /// `ttl_cap`: the shorter of the cap and the SFU's own lifetime applies.
-    /// An implementation that ignores the cap mints the SFU's own lifetime.
-    fn issue_join_token_with_ttl(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
-        capabilities: MediaCapabilities,
-        ttl_cap: Option<chrono::Duration>,
-    ) -> Result<JoinToken, SfuError> {
-        let _ = ttl_cap;
-        self.issue_join_token(call_id, identity, capabilities)
-    }
 
     /// Calls that currently have a registered participant. Per-tenant room
     /// limits count these. An implementation without a registry reports none.
@@ -211,35 +197,11 @@ pub trait SfuService: Send + Sync + 'static {
     /// Implementations without this atomic operation fail closed.
     fn issue_join_token_with_session(
         &self,
-        _call_id: &CallId,
-        _identity: &Identity,
+        _grant: &MintGrant,
         _capabilities: MediaCapabilities,
-        _session: &SessionBinding,
-        _occupant: OccupancySessionGeneration,
-        _expected: ParticipantRegistrationExpectation,
+        _publication: SessionPublication<'_>,
     ) -> Result<Option<JoinToken>, SfuError> {
         Ok(None)
-    }
-
-    /// [`Self::issue_join_token_with_session`] with the token's lifetime
-    /// capped at `ttl_cap`, as [`Self::issue_join_token_with_ttl`] does.
-    fn issue_join_token_with_session_ttl(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
-        capabilities: MediaCapabilities,
-        publication: SessionPublication<'_>,
-        ttl_cap: Option<chrono::Duration>,
-    ) -> Result<Option<JoinToken>, SfuError> {
-        let _ = ttl_cap;
-        self.issue_join_token_with_session(
-            call_id,
-            identity,
-            capabilities,
-            publication.session,
-            publication.occupant,
-            publication.expected,
-        )
     }
 
     /// Undo only the successful publication associated with this expectation.
@@ -709,6 +671,8 @@ pub struct ReconcilePassSummary {
     pub rooms_adopted: u64,
     pub rooms_swept: u64,
     pub occupancy_failures: u64,
+    /// Entries discarded from a dedicated provider's initial room inventory.
+    pub foreign_rooms_dropped: u64,
 }
 
 /// Periodic reconciliation against the SFU's ground truth.

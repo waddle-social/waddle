@@ -24,6 +24,8 @@ use super::{IngressConfig, IngressConfigError, LineageConfig};
 use super::{IngressUnitOfWork, IngressUowError, SmIngressRepository, SmIngressStreamRepository};
 use super::{Mutex, RwLock};
 use super::{SmIngressId, WireHandledCount};
+use crate::db::WriteTransaction;
+use crate::ingress_uow::Settle;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IngressStartupError {
@@ -45,6 +47,47 @@ pub enum IngressRetirementOutcome {
 }
 
 pub(in crate::ingress) const RETIREMENT_BATCH_SIZE: u32 = 256;
+
+/// What one committed retirement page did to its stream.
+enum RetirementPage {
+    /// The stream had no row.
+    Missing,
+    /// A page of references was retired; `finished` when it was the last and
+    /// the stream's row went with it.
+    Retired { finished: bool },
+}
+
+/// One bounded page of a stream's retirement as one write command.
+fn retire_stream_page(
+    tx: &mut WriteTransaction<'_, '_>,
+    stream_id: &SmSessionId,
+) -> Result<Settle<RetirementPage>, IngressUowError> {
+    let Some(id) = SmIngressStreamRepository::lookup_unclaimed_in_write(tx, stream_id)? else {
+        return Ok(Settle::Commit(RetirementPage::Missing));
+    };
+    let refs = SmIngressRepository::refs_for_stream_batch_in_write(tx, id, RETIREMENT_BATCH_SIZE)?;
+    // The stream is locked, so a short page contains all remaining refs.
+    let finished = refs.len() < RETIREMENT_BATCH_SIZE as usize;
+    let mut keys: Vec<_> = refs.iter().map(|(_, key)| *key).collect();
+    // Different streams can reference the same canonical keys in
+    // opposite ordinal order. Lock each bounded page in UUID order.
+    keys.sort_unstable_by_key(waddle_xmpp::ingress::MessageKey::to_storage);
+    keys.dedup();
+    for key in keys {
+        execute::terminalize_if_complete_in_write(
+            tx,
+            key,
+            DeliveryExecutionContext::StreamRetirement.into(),
+        )?;
+    }
+    for (ordinal, _) in refs {
+        SmIngressRepository::delete_stream_ref_in_write(tx, id, ordinal)?;
+    }
+    if finished {
+        SmIngressStreamRepository::delete_unclaimed_in_write(tx, stream_id)?;
+    }
+    Ok(Settle::Commit(RetirementPage::Retired { finished }))
+}
 
 /// How long a resume waits for an enrollment or retirement of its stream on
 /// this node to finish before it reads the checkpoint.
@@ -82,20 +125,8 @@ pub struct IngressAuthority {
 }
 
 impl IngressAuthority {
-    /// Let this authority admit rooms that enrolled host-grant scopes
-    /// manage: the replica verified its runtime role's privileges on the
-    /// grant store. Without an attachment every acceptance for such a room
-    /// is refused. The first attachment stays; the answer is whether this
-    /// call set it.
-    pub fn attach_host_grants(
-        &self,
-        attachment: crate::permissions::host_grant::HostGrantAttachment,
-    ) -> bool {
-        self.uow.attach_host_grants(attachment)
-    }
-
-    /// The gate that holds this authority's host-grant attachment, and
-    /// verifies it again when an acceptance finds the authority changed.
+    /// The gate that holds the stream evidence of the remote occupants this
+    /// authority's replica seats.
     pub fn host_grant_gate(
         &self,
     ) -> std::sync::Arc<crate::permissions::host_grant::HostGrantAttachmentGate> {
@@ -150,12 +181,33 @@ impl IngressAuthority {
         self.observers.get()
     }
 
-    pub(crate) async fn observation_transaction(
+    /// Run `command` as one writer command of the observation store, waiting
+    /// at most 100 ms for the writer.
+    #[track_caller]
+    pub(crate) fn observation_write<T, F>(
         &self,
-    ) -> Result<crate::ingress_uow::IngressUowTransaction<'_>, IngressUowError> {
+        command: F,
+    ) -> impl std::future::Future<Output = Result<T, IngressUowError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &mut crate::ingress_uow::IngressWrite<'_, '_, '_>,
+            ) -> Result<crate::ingress_uow::Settle<T>, IngressUowError>
+            + Send
+            + 'static,
+    {
+        self.uow.write_command(Duration::from_millis(100), command)
+    }
+
+    /// A transaction for observation reads, which does not wait for the writer.
+    #[track_caller]
+    pub(crate) fn observation_read(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<crate::ingress_uow::IngressUowTransaction<'_>, IngressUowError>,
+    > + '_ {
         self.uow
-            .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-            .await
+            .begin_read_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
     }
 
     pub(crate) fn observation_cancellation(&self) -> CancellationToken {
@@ -169,7 +221,7 @@ impl IngressAuthority {
         plugin: &waddle_extensions::PluginId,
         room: &jid::BareJid,
     ) -> Result<Option<waddle_xmpp::auth::ExtensionGrantRef>, IngressUowError> {
-        let mut transaction = self.uow.begin().await?;
+        let mut transaction = self.uow.begin_read().await?;
         let grant = crate::ingress_uow::ExtensionGrantRepository::active_room_grant(
             &mut transaction,
             tenant,
@@ -187,7 +239,7 @@ impl IngressAuthority {
         tenant: &jid::DomainPart,
         plugin: &waddle_extensions::PluginId,
     ) -> Result<Option<waddle_xmpp::auth::ExtensionGrantRef>, IngressUowError> {
-        let mut transaction = self.uow.begin().await?;
+        let mut transaction = self.uow.begin_read().await?;
         let grant = crate::ingress_uow::ExtensionGrantRepository::active_send_grant(
             &mut transaction,
             tenant,
@@ -230,10 +282,10 @@ impl IngressAuthority {
         // holds the node unready and every ingress transaction keeps failing
         // closed with a typed lineage error until the operator resolves it.
         match uow
-            .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
+            .write_command(Duration::from_millis(100), |_| Ok(Settle::Commit(())))
             .await
         {
-            Ok(transaction) => transaction.commit().await?,
+            Ok(()) => {}
             Err(IngressUowError::Lineage(error)) => {
                 tracing::warn!(
                     %error,
@@ -402,13 +454,13 @@ impl IngressAuthority {
             return Err(IngressUowError::AuthorityStopped);
         }
         let _stream_guard = self.stream_activity(stream_id).write_owned().await;
-        let mut transaction = self
-            .uow
-            .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-            .await?;
-        let id = SmIngressStreamRepository::mint(&mut transaction, stream_id).await?;
-        transaction.commit().await?;
-        Ok(id)
+        let stream_id = stream_id.clone();
+        self.uow
+            .write_command(Duration::from_millis(100), move |write| {
+                SmIngressStreamRepository::mint_in_write(write.transaction_mut(), &stream_id)
+                    .map(Settle::Commit)
+            })
+            .await
     }
 
     pub async fn lookup_stream(
@@ -419,9 +471,10 @@ impl IngressAuthority {
         if self.cancellation.is_cancelled() || !*admission {
             return Err(IngressUowError::AuthorityStopped);
         }
+        // A read: it does not wait for the writer.
         let mut transaction = self
             .uow
-            .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
+            .begin_read_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
             .await?;
         let id = SmIngressStreamRepository::lookup_unclaimed(&mut transaction, stream_id).await?;
         transaction.commit().await?;
@@ -436,9 +489,10 @@ impl IngressAuthority {
             return Err(IngressUowError::AuthorityStopped);
         }
         let mut cursor = self.retirement_cursor.lock().await;
+        // A read: it does not wait for the writer.
         let mut transaction = self
             .uow
-            .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
+            .begin_read_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
             .await?;
         let mut streams = SmIngressStreamRepository::retirement_candidates(
             &mut transaction,
@@ -474,44 +528,16 @@ impl IngressAuthority {
         }
         let _stream_guard = self.stream_activity(stream_id).write_owned().await;
         loop {
-            let mut transaction = self
+            let stream = stream_id.clone();
+            let page = self
                 .uow
-                .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
+                .write_command(Duration::from_millis(100), move |write| {
+                    retire_stream_page(write.transaction_mut(), &stream)
+                })
                 .await?;
-            let Some(id) =
-                SmIngressStreamRepository::lookup_unclaimed(&mut transaction, stream_id).await?
-            else {
-                transaction.commit().await?;
+            let RetirementPage::Retired { finished } = page else {
                 return Ok(IngressRetirementOutcome::StreamMissing);
             };
-            let refs = SmIngressRepository::refs_for_stream_batch(
-                &mut transaction,
-                id,
-                super::RETIREMENT_BATCH_SIZE,
-            )
-            .await?;
-            // The stream is locked, so a short page contains all remaining refs.
-            let finished = refs.len() < RETIREMENT_BATCH_SIZE as usize;
-            let mut keys: Vec<_> = refs.iter().map(|(_, key)| *key).collect();
-            // Different streams can reference the same canonical keys in
-            // opposite ordinal order. Lock each bounded page in UUID order.
-            keys.sort_unstable_by_key(waddle_xmpp::ingress::MessageKey::to_storage);
-            keys.dedup();
-            for key in keys {
-                execute::terminalize_if_complete_in_transaction(
-                    &mut transaction,
-                    key,
-                    DeliveryExecutionContext::StreamRetirement.into(),
-                )
-                .await?;
-            }
-            for (ordinal, _) in refs {
-                SmIngressRepository::delete_stream_ref(&mut transaction, id, ordinal).await?;
-            }
-            if finished {
-                SmIngressStreamRepository::delete_unclaimed(&mut transaction, stream_id).await?;
-            }
-            transaction.commit().await?;
             self.gc.trigger();
             if finished {
                 return Ok(IngressRetirementOutcome::Deleted);
@@ -649,12 +675,16 @@ impl IngressAuthority {
         if self.cancellation.is_cancelled() || !*admission {
             return Err(IngressUowError::AuthorityStopped);
         }
-        let mut transaction = self
-            .uow
-            .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
-            .await?;
-        SmIngressStreamRepository::flush_checkpoint(&mut transaction, stream, h).await?;
-        transaction.commit().await
+        self.uow
+            .write_command(Duration::from_millis(100), move |write| {
+                SmIngressStreamRepository::flush_checkpoint_in_write(
+                    write.transaction_mut(),
+                    stream,
+                    h,
+                )
+                .map(Settle::Commit)
+            })
+            .await
     }
 
     pub async fn load_resume_checkpoint(

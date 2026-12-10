@@ -16,14 +16,11 @@ import {
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { badge, btn, kicker } from "styled-system/recipes";
-import SettingsMobileHeader from "@/components/chat/SettingsMobileHeader.vue";
 import { pageClasses as pc } from "@/components/chat/inbox-classes";
 import { appController } from "@/stores/app-controller";
-import type { OccupantPresence } from "@/lib/xmpp/types";
 import { cardClasses, liveKicker } from "@/ui/part-classes";
 import type { ChannelSummary } from "@/lib/chat-types";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
-import { conversationPeerAvatarJid } from "@/lib/avatars/author-jid";
 import { useCallParticipantAvatarJid } from "@/lib/avatars/use-call-participant-avatar";
 import Skeleton from "@/components/ui/Skeleton.vue";
 import { isForumChannel } from "@/lib/channel-types";
@@ -64,10 +61,6 @@ import { $callState } from "@/lib/calls/call-store";
 import { useInCallOverlays } from "@/presence/in-call-overlay-store";
 import { $livePresence, liveShow } from "@/presence/live-presence";
 import {
-  dmCallActivitiesForPeer,
-  hasKnownDmCallMedia,
-} from "@/lib/calls/dm-call-activity";
-import {
   callRoomJidForChannel,
   callParticipantCountForChannel,
 } from "@/lib/calls/muc-call-indicators";
@@ -83,9 +76,7 @@ import {
   channelHomeLabel,
   channelUnreadBadgeCount,
   compareChannelActivityPriority,
-  dmHomeLabel,
   dmPresenceLabel,
-  dmPreviewText,
   type ChannelActivityState,
 } from "@/home/activity";
 
@@ -102,7 +93,6 @@ const emit = defineEmits<{
   selectContact: [jid: string];
   reconnectDm: [peerJid: string, media: CallMedia];
   endDm: [peerJid: string, sid?: string];
-  openNav: [];
 }>();
 
 // Recipe classes (Panda). Computed once; the variants are static.
@@ -122,7 +112,7 @@ const heroCtaClass = cx(btn({ variant: "primary" }), css({ textDecoration: "none
 // App-Home / Empty-Home boards: a page head (date kicker, greeting, summary,
 // one primary action), then kicker-titled sections of floe cards and rows.
 const pageClass = cx(pc.page, css({ md: { gap: "8" } }));
-const greetingClass = css({ margin: 0, font: "700 24px/1.2 {fonts.display}", letterSpacing: "-0.01em", md: { fontSize: "30px" } });
+const greetingClass = css({ margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}", letterSpacing: "-0.01em", md: { fontSize: "3xl" } });
 // Phones: greeting takes the full row, the CTA wraps below it.
 const heroTextClass = css({ flexBasis: "100%", md: { flexBasis: "0%" } });
 const summaryClass = cx(pc.sub, css({ maxWidth: "52ch", "& > strong": { fontWeight: 600, color: "fg", fontVariantNumeric: "tabular-nums" } }));
@@ -142,7 +132,7 @@ const ellipsisClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "elli
 const roomTitleClass = cx(roomCard.title, css({ display: "flex", alignItems: "center", gap: "1.5", minWidth: 0, "& svg": { width: "16px", height: "16px", flex: "none", color: "fg.soft" } }));
 const clampClass = css({ lineClamp: 2, overflowWrap: "anywhere" });
 const participantsClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
-const faceStackClass = css({ display: "flex", flex: "none", "& > span": { ml: "-6px", borderRadius: "pill", boxShadow: "0 0 0 2px {colors.surface}" }, "& > span:first-child": { ml: 0 } });
+const faceStackClass = css({ display: "flex", flex: "none", "& > span": { ml: "-1.5", borderRadius: "pill", boxShadow: "0 0 0 2px {colors.surface}" }, "& > span:first-child": { ml: 0 } });
 const footerWrapClass = cx(liveCard.footer, css({ flexWrap: "wrap" }));
 const metaClass = css({ flex: 1, minWidth: 0, fontSize: "xs", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const stampClass = css({ ml: "auto", fontSize: "xs", color: "fg.muted", fontVariantNumeric: "tabular-nums" });
@@ -162,20 +152,18 @@ const rowClass = css({
   cursor: "pointer",
   transition: "background-color {durations.fast} {easings.out}",
   _hover: { bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
 });
 const mentionRowClass = cx(rowClass, css({ boxShadow: "inset 3px 0 0 {colors.gold}" }));
 const quietRowClass = cx(rowClass, css({ bg: "transparent", color: "fg.muted", _hover: { color: "fg" } }));
-const roomMarkClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "36px", height: "36px", flex: "none", borderRadius: "pill", bg: "action.subtle", color: "action.text", font: "700 14px/1 {fonts.display}" });
+const roomMarkClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "36px", height: "36px", flex: "none", borderRadius: "pill", bg: "action.subtle", color: "action.text", font: "700 {fontSizes.sm}/1 {fonts.display}" });
 const rowTextClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5" });
 const rowTitleLineClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
-const rowTitleClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "15px", fontWeight: 600, color: "fg" });
-const rowNameClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "15px" });
-const rowNameUnreadClass = cx(rowNameClass, css({ fontWeight: 700 }));
-const rowLineClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "13px", color: "fg.muted" });
+const rowTitleClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "md", fontWeight: 600, color: "fg" });
+const rowNameClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "md" });
+const rowLineClass = css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "xs", color: "fg.muted" });
 const rowLiveLineClass = cx(rowLineClass, css({ color: "live.text" }));
 const pillClass = css({ display: "inline-flex", alignItems: "center", gap: "1", height: "20px", px: "1.5", flex: "none", borderRadius: "pill", border: "1px solid {colors.border}", fontSize: "xs", color: "fg.muted", whiteSpace: "nowrap", "& svg": { width: "12px", height: "12px" } });
-const livePillClass = cx(pillClass, css({ borderColor: "live", color: "live.text" }));
 const openPillShapeClass = cx(openPillClass, css({ flex: "none", borderRadius: "pill" }));
 const noteClass = css({ margin: 0, padding: "{spacing.6} {spacing.4}", borderRadius: "panel", border: "1px dashed {colors.border}", textStyle: "caption", color: "fg.muted", md: { gridColumn: "1 / -1" } });
 const skeletonRowClass = css({ display: "flex", alignItems: "center", gap: "3", padding: "{spacing.2.5} {spacing.4}", borderRadius: "panel", border: "1px solid {colors.border.soft}", bg: "surface" });
@@ -448,10 +436,6 @@ function selectHomeChannel(channel: ChannelSummary): void {
   emit("selectChannel", channel.id);
 }
 
-function dmCallActivityFor(peerJid: string) {
-  return dmCallActivitiesForPeer(dmCallActivities.value, peerJid, props.selfFullJid ?? null)[0] ?? null;
-}
-
 function unreadBadgeCount(activity: { unread: number; threadUnread?: number }): number {
   return channelUnreadBadgeCount(activity);
 }
@@ -544,45 +528,31 @@ const happeningNowChannels = computed(() => {
 
 const happeningNowCount = computed(() => activeCallEntries.value.length + happeningNowChannels.value.length);
 
-/** XMPP show → the avatar's presence dot (xa reads as away). */
-function avatarPresence(show?: "available" | "away" | "xa" | "dnd" | "offline"): OccupantPresence {
-  if (show === "available") return "online";
-  if (show === "away" || show === "xa") return "away";
-  if (show === "dnd") return "dnd";
-  return "offline";
+/** Empty-Home board: with no rooms yet, Home's one action is Browse rooms. */
+/** An empty server, seen by someone who may fill it: Home offers the first space. */
+const canCreateFirstSpace = computed(() => {
+  const waddles = appController.value?.waddles;
+  return !!waddles && waddles.canManageChannels.value && waddles.isEmptyDeployment.value;
+});
+
+/** Open the create dialog on a new space with its first room, "general". */
+function createFirstSpace() {
+  const controller = appController.value;
+  if (!controller) return;
+  controller.ui.createChannelContextSpaceId.value = null;
+  controller.waddles.createChannelForm.value = {
+    intent: "space-with-muc",
+    space_name: "",
+    space_description: "",
+    muc_name: "general",
+    muc_description: "",
+    muc_type: "text",
+  };
+  controller.ui.showCreateChannel.value = true;
 }
 
-/** Empty-Home board: with no rooms yet, Home's one action is Browse rooms. */
 function browseRooms() {
   appController.value?.openRooms();
-}
-
-function dmDisplayName(conversation: { peerUsername?: string; peerJid: string; mucPm?: boolean }): string {
-  return dmPeerLabel({ ...conversation, peerUsername: conversation.peerUsername ?? "" }) || conversation.peerJid;
-}
-
-function dmSecondaryText(conversation: { peerUsername?: string; peerJid: string; lastMessageBody?: string }): string {
-  const preview = dmPreviewText(conversation.lastMessageBody);
-  if (preview && conversation.peerUsername && conversation.peerUsername !== conversation.peerJid) {
-    return `${conversation.peerJid} · ${preview}`;
-  }
-  return preview || conversation.peerJid;
-}
-
-function dmCallLabel(peerJid: string): string {
-  const activity = dmCallActivityFor(peerJid);
-  if (!activity) return "";
-  if (!hasKnownDmCallMedia(activity)) {
-    if (activity.state === "accepted") return "Call live";
-    if (activity.direction === "incoming") return "Incoming call";
-    if (activity.direction === "outgoing") return "Calling";
-    return "Call ringing";
-  }
-  const media = activity.media.video ? "Video" : "Voice";
-  if (activity.state === "accepted") return `${media} call live`;
-  if (activity.direction === "incoming") return `Incoming ${media.toLowerCase()} call`;
-  if (activity.direction === "outgoing") return `Calling ${media.toLowerCase()} call`;
-  return `${media} call ringing`;
 }
 
 function channelHomeAriaLabel(channel: ChannelSummary): string {
@@ -604,22 +574,6 @@ function channelCallActionHint(entry: Extract<CallActivityDockEntry, { kind: "ch
     default:
       return "click to open call";
   }
-}
-
-function dmHomeAriaLabel(conversation: {
-  peerUsername?: string;
-  peerJid: string;
-  lastMessageBody?: string;
-  lastMessageAt?: string;
-  unreadCount: number;
-  presenceShow?: "available" | "away" | "xa" | "dnd" | "offline";
-}): string {
-  const base = dmHomeLabel(
-    conversation,
-    conversation.lastMessageAt ? formatTimelineStamp(conversation.lastMessageAt) : "",
-  );
-  const call = dmCallLabel(conversation.peerJid);
-  return call ? `${base}, ${call}` : base;
 }
 
 function callEntryLabel(entry: CallActivityDockEntry): string {
@@ -731,14 +685,13 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
   if (action === "Open") {
     return entry.kind === "dm"
       ? `Open ${entry.title} conversation`
-      : `Open ${entry.title} channel`;
+      : `Open ${entry.title} room`;
   }
   return `${action} ${entry.title} call`;
 }
 </script>
 
 <template>
-  <SettingsMobileHeader title="Home" @open-nav="emit('openNav')" />
   <div :class="pc.scroll">
     <div :class="pageClass">
       <header :class="pc.head" :aria-label="`${heroGreeting} ${heroKicker}.`">
@@ -767,13 +720,15 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
           {{ heroCtaLabel }}
           <ArrowRight aria-hidden="true" />
         </button>
+        <button v-else-if="canCreateFirstSpace" type="button" :class="heroCtaClass" @click="createFirstSpace">Create your first space</button>
         <button v-else type="button" :class="heroCtaClass" @click="browseRooms">Browse rooms</button>
       </header>
 
       <div v-if="isQuiet && channels.length === 0" :class="pc.empty" role="status">
         <span :class="bellyClass" aria-hidden="true"><img :src="brandLogoUrl()" alt="" /></span>
         <h2 :class="pc.emptyTitle">Nothing here yet</h2>
-        <p>Join a room and your mentions, events and people show up here.</p>
+        <p v-if="canCreateFirstSpace">This server has no rooms yet. Create a space with its first room to get people talking.</p>
+        <p v-else>Join a room and your mentions, events and people show up here.</p>
       </div>
 
       <section
@@ -932,66 +887,6 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
         </div>
       </section>
 
-      <section :class="sectionClass" aria-label="Direct messages">
-        <h2 :class="headingClass">Direct messages</h2>
-        <div :class="twoColClass">
-          <button
-            v-for="conversation in directMessages"
-            :key="conversation.peerJid"
-            :class="rowClass"
-            type="button"
-            :aria-label="dmHomeAriaLabel(conversation)"
-            @click="emit('selectContact', conversation.peerJid)"
-          >
-            <UserAvatar
-              :name="dmDisplayName(conversation)"
-              :jid="conversationPeerAvatarJid(conversation.peerJid)"
-              size="md"
-              :presence="avatarPresence(conversation.presenceShow)"
-              :in-call="peerInCall(conversation.peerJid)"
-            />
-            <span :class="rowTextClass">
-              <span :class="conversation.unreadCount > 0 ? rowNameUnreadClass : rowNameClass">{{ dmDisplayName(conversation) }}</span>
-              <span :class="rowLineClass">{{ dmSecondaryText(conversation) }}</span>
-              <span :class="rowLineClass">{{ dmPresenceLabel(conversation.presenceShow) }}</span>
-            </span>
-            <span
-              v-if="dmCallActivityFor(conversation.peerJid)"
-              :class="livePillClass"
-              aria-hidden="true"
-            >
-              <PhoneCall />
-              <span>{{ dmCallActivityFor(conversation.peerJid)?.state === 'accepted' ? 'Live' : 'Ringing' }}</span>
-            </span>
-            <span v-if="conversation.lastMessageAt" :class="stampClass">
-              {{ formatTimelineStamp(conversation.lastMessageAt) }}
-            </span>
-            <span
-              v-if="conversation.unreadCount > 0"
-              :class="countClass"
-              aria-hidden="true"
-            >{{ conversation.unreadCount }}</span>
-          </button>
-          <template v-if="isLoading && directMessages.length === 0">
-            <div
-              v-for="i in 2"
-              :key="`dm-skel-${i}`"
-              :class="skeletonRowClass"
-              aria-hidden="true"
-            >
-              <Skeleton width="2rem" height="2rem" radius="9999px" />
-              <div :class="skeletonTextClass">
-                <Skeleton width="50%" height="0.7rem" />
-                <Skeleton width="75%" height="0.6rem" />
-              </div>
-            </div>
-          </template>
-          <p v-else-if="directMessages.length === 0" :class="noteClass">
-            No direct messages yet.
-          </p>
-        </div>
-      </section>
-
       <section :class="sectionClass" aria-label="Around">
         <h2 :class="headingClass">
           Around<template v-if="aroundPeople.length > 0"> · {{ aroundPeople.length }}</template>
@@ -1018,7 +913,7 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
               :class="skeletonRowClass"
               aria-hidden="true"
             >
-              <Skeleton width="2rem" height="2rem" radius="9999px" />
+              <Skeleton width="2rem" height="2rem" radius="var(--radii-pill)" />
               <div :class="skeletonTextClass">
                 <Skeleton width="45%" height="0.7rem" />
                 <Skeleton width="30%" height="0.55rem" />

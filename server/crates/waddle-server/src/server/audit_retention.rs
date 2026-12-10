@@ -1,4 +1,10 @@
 //! Retain the audit trails in the databases of the tenants that own them.
+//!
+//! Each tenant keeps its trail, call and moderation records alike, for the
+//! days of its call settings
+//! ([`TenantCallSettings::audit_retention_days`](crate::server::tenant_call_settings::TenantCallSettings)):
+//! what its manifest sets (`calls.auditRetentionDays`), else the deployment's
+//! default (`docs/operations/tenant-calls.md`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,13 +16,16 @@ use waddle_broker_core::identity::TenantId;
 
 use crate::server::routes::websocket::WebSocketState;
 
-/// Until #3334 supplies the effective per-tenant retention, both kinds of
-/// audit records use the deployment default (one year).
-const DEFAULT_RETENTION_DAYS: i64 = 365;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const ROWS_PER_BATCH: u32 = 512;
 const BATCHES_PER_TENANT_PER_TICK: usize = 4;
 const BATCHES_PER_TICK: usize = 64;
+
+/// Records that occurred before this instant are past a retention of
+/// `days` at `now_ms`.
+fn cutoff_ms(now_ms: i64, days: u32) -> i64 {
+    now_ms.saturating_sub(chrono::Duration::days(i64::from(days)).num_milliseconds())
+}
 
 fn sweep_interval() -> Interval {
     // Delay the first pass so startup never immediately competes with a
@@ -54,8 +63,6 @@ async fn sweep(
     cursor: &mut Option<TenantId>,
     mut remaining_batches: usize,
 ) {
-    let cutoff =
-        now_ms.saturating_sub(chrono::Duration::days(DEFAULT_RETENTION_DAYS).num_milliseconds());
     let app = &state.deps.app_state;
     // An overall budget bounds even deployments with many tenants. Resume
     // after the last visited tenant, in canonical ID order, next tick so a
@@ -98,6 +105,16 @@ async fn sweep(
             {
                 break;
             }
+            // Read before every batch, so a manifest reload applies to the
+            // existing records at once. A reload takes a tenant out of the
+            // routing table before its services are evicted, and a refused
+            // `calls` block says nothing usable; the tenant's own days are
+            // then unknown and the default could be shorter, so its trail is
+            // left alone.
+            let Some(settings) = app.tenant_resolver.call_settings(&tenant_id) else {
+                break;
+            };
+            let cutoff = cutoff_ms(now_ms, settings.audit_retention_days);
             remaining_batches -= 1;
             let batch = services
                 .audit_trail
@@ -137,13 +154,14 @@ mod tests {
     use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 
     use super::{
-        sweep, sweep_interval, BATCHES_PER_TENANT_PER_TICK, BATCHES_PER_TICK,
-        DEFAULT_RETENTION_DAYS, ROWS_PER_BATCH, SWEEP_INTERVAL,
+        sweep, sweep_interval, BATCHES_PER_TENANT_PER_TICK, BATCHES_PER_TICK, ROWS_PER_BATCH,
+        SWEEP_INTERVAL,
     };
     use crate::audit_trail::{
         AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailStore, CallAuditEvent, SfuId,
     };
     use crate::db::Database;
+    use crate::server::routes::websocket::WebSocketState;
     use crate::server::tenancy_bootstrap::TenantManifestSpec;
     use crate::server::tenant_services::TenantServices;
     use crate::test_support::websocket_state_with_tenants;
@@ -157,33 +175,41 @@ mod tests {
     }
 
     fn manifest(tenant_id: &str) -> TenantManifestSpec {
-        serde_json::from_value(serde_json::json!({
+        manifest_keeping(tenant_id, None)
+    }
+
+    fn manifest_keeping(tenant_id: &str, audit_retention_days: Option<u32>) -> TenantManifestSpec {
+        let mut manifest = serde_json::json!({
             "tenantId": tenant_id,
             "admins": [format!("admin@{tenant_id}")],
             "hostnames": [tenant_id],
-        }))
-        .expect("manifest")
+        });
+        if let Some(days) = audit_retention_days {
+            manifest["calls"] = serde_json::json!({ "auditRetentionDays": days });
+        }
+        serde_json::from_value(manifest).expect("manifest")
     }
 
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
     async fn seed(db: &Database, old_rows: usize, cutoff: i64) {
-        let mut tx = db.begin().await.expect("seed transaction");
-        for occurred_at in std::iter::repeat_n(cutoff - 1, old_rows).chain([cutoff]) {
-            let record = AuditRecord::new_call(
-                occurred_at,
-                CallId::try_new("alice@example.com::retention-test").expect("call"),
-                None,
-                CallAuditEvent::Started {
-                    actor: AuditActor::Service(AuditService::SignalingCleanup),
-                    sfu: SfuId::from_uuid(Uuid::from_u128(42)),
-                    result: AuditResult::Succeeded,
-                },
-            )
-            .expect("record");
-            AuditTrailStore::append(&mut tx, &record)
-                .await
-                .expect("append");
-        }
-        tx.commit().await.expect("seed commit");
+        crate::test_support::commit_in(db, move |tx| {
+            for occurred_at in std::iter::repeat_n(cutoff - 1, old_rows).chain([cutoff]) {
+                let record = AuditRecord::new_call(
+                    occurred_at,
+                    CallId::try_new("alice@example.com::retention-test").expect("call"),
+                    None,
+                    CallAuditEvent::Started {
+                        actor: AuditActor::Service(AuditService::SignalingCleanup),
+                        sfu: SfuId::from_uuid(Uuid::from_u128(42)),
+                        result: AuditResult::Succeeded,
+                    },
+                )
+                .expect("record");
+                AuditTrailStore::append(tx, &record).expect("append");
+            }
+        })
+        .await;
     }
 
     async fn count(db: &Database) -> i64 {
@@ -229,7 +255,7 @@ mod tests {
                 .insert(tenant.clone(), Arc::new(services));
         }
         app.reconcile_tenant_runtimes();
-        let age = chrono::Duration::days(DEFAULT_RETENTION_DAYS).num_milliseconds();
+        let age = 365 * DAY_MS;
         let cutoff = 1_000;
         let now = cutoff + age;
         let budget = ROWS_PER_BATCH as usize * BATCHES_PER_TENANT_PER_TICK;
@@ -277,5 +303,99 @@ mod tests {
         stop.cancel();
         sweep(&state, now, &stop, &mut cursor, BATCHES_PER_TICK).await;
         assert_eq!(count(&a_db).await, 3, "shutdown forbids further batches");
+    }
+
+    /// A state serving `tenants`, each on a database of its own, with the
+    /// days its manifest keeps its audit trail.
+    async fn state_with_own_databases(
+        tenants: &[(&str, Option<u32>)],
+    ) -> (Arc<WebSocketState>, Vec<TenantManifestSpec>, Vec<Database>) {
+        let manifests: Vec<_> = tenants
+            .iter()
+            .map(|(tenant, days)| manifest_keeping(tenant, *days))
+            .collect();
+        let state = websocket_state_with_tenants(&manifests).await;
+        let app = &state.deps.app_state;
+        let mut databases = Vec::new();
+        for (tenant, _) in tenants {
+            let database = Database::in_memory(&format!("retention-days-{tenant}"))
+                .await
+                .expect("database");
+            let services = TenantServices::from_database(
+                database.clone(),
+                SharedNodeIdentity::new(NodeIdentity::local()),
+            )
+            .expect("tenant services");
+            app.tenant_services
+                .write()
+                .expect("tenant map")
+                .insert(TenantId::parse(tenant).expect("tenant"), Arc::new(services));
+            databases.push(database);
+        }
+        app.reconcile_tenant_runtimes();
+        (state, manifests, databases)
+    }
+
+    #[tokio::test]
+    async fn sweep_keeps_each_tenant_its_own_days_and_leaves_a_refused_tenant_alone() {
+        let (state, manifests, databases) = state_with_own_databases(&[
+            ("tenant-default.test", None),
+            ("tenant-short.test", Some(90)),
+            ("tenant-month.test", Some(30)),
+        ])
+        .await;
+        let app = &state.deps.app_state;
+        let now = 1_000 * DAY_MS;
+        // In every trail: one record just past each of 30, 90 and 365 days
+        // old, and one exactly that old.
+        for database in &databases {
+            for days in [30, 90, 365] {
+                seed(database, 1, now - days * DAY_MS).await;
+            }
+        }
+
+        let stop = CancellationToken::new();
+        sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
+
+        let [default, short, month] = databases.as_slice() else {
+            panic!("three databases");
+        };
+        assert_eq!(count(default).await, 5, "the default keeps 365 days");
+        assert_eq!(count(short).await, 3, "its manifest keeps 90 days");
+        assert_eq!(count(month).await, 1, "its manifest keeps 30 days");
+
+        // A reload that shortens a tenant's retention applies to its
+        // existing records at the next pass.
+        let mut shortened = manifests.clone();
+        shortened[0] = manifest_keeping("tenant-default.test", Some(90));
+        app.tenant_resolver.replace_table(
+            app.tenant_resolver
+                .build_table(&shortened)
+                .expect("routing table"),
+        );
+        sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
+        assert_eq!(count(default).await, 3);
+
+        // A reload to days under the deployment's minimum is refused: the
+        // tenant's calls are off and its trail is left alone.
+        let mut refused = shortened.clone();
+        refused[1] = manifest_keeping("tenant-short.test", Some(1));
+        let (table, rejected) = app.tenant_resolver.build_table_isolated(&refused);
+        assert_eq!(rejected.len(), 1);
+        app.tenant_resolver.replace_table(table);
+        seed(short, 0, now - 400 * DAY_MS).await;
+        sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
+        assert_eq!(count(short).await, 4);
+
+        // A tenant a reload took out of the routing table, whose services
+        // are not evicted yet, keeps its whole trail.
+        seed(default, 0, now - 400 * DAY_MS).await;
+        let remaining = app
+            .tenant_resolver
+            .build_table(&manifests[1..])
+            .expect("routing table");
+        app.tenant_resolver.replace_table(remaining);
+        sweep(&state, now, &stop, &mut None, BATCHES_PER_TICK).await;
+        assert_eq!(count(default).await, 4);
     }
 }

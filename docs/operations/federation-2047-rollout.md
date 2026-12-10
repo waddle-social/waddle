@@ -1,5 +1,9 @@
 # Federation release rollout (#2047)
 
+> Historical record. The PostgreSQL host-grant store, its restore and
+> reassignment runbooks and the code this rollout describes for it were
+> removed in #3594; no scope can be enrolled.
+
 This runbook takes the work of issue #2047 (open XMPP and Spaces
 federation) into `main` and onto production in one planned window, with
 server-to-server federation (S2S) left off. Main deploys automatically, so
@@ -45,7 +49,7 @@ Slice names are those of [the delivery plan](../planning/federation-2047.md#slic
 | Identity profile `waddle-identity-v1` | W5i | Client stanzas, sign-in, provisioning and lookups take addresses exactly instead of folding them; configured domains and owner entries must be canonical | [Identity profile rollout](identity-profile-rollout.md) |
 | Destination routing | W2, W5a | A client stanza to a domain the deployment does not serve is classified before any handler and refused with `remote-server-not-found` | [Routing design, "Behaviour with S2S off"](../../server/docs/planning/s2s-routing-2047.md#behaviour-with-s2s-off) |
 | Client identity | W3, W8 | The web client keys room state by room address, and stops joining rooms on other domains | [Routing design, web client list](../../server/docs/planning/s2s-routing-2047.md#behaviour-with-s2s-off) |
-| Host-grant authority | W5b, W5c, W5r, W5d, W5e | New tables, an in-memory enrolled set every replica loads before it serves, a restore fence, a revocation fence and the retired-account ledger; with no scope enrolled, rooms keep their existing checks | [Restore](authz-host-grant-restore.md), [reassignment](authz-host-grant-reassignment.md), [account retirement](account-retirement.md) |
+| Host-grant authority | W5b, W5c, W5r, W5d, W5e | New tables, an in-memory enrolled set every replica loads before it serves, a restore fence, a revocation fence and the retired-account ledger; with no scope enrolled, rooms keep their existing checks | [Account retirement](account-retirement.md) |
 | S2S transport, routing, rooms, account traffic and Spaces | W4a–W4d, W5a, W6a–W6c, W6d, W7a, W7b | Nothing reaches or leaves the deployment over S2S; empty tables, new room and Space configuration fields, and the changes listed under [What users see](#what-users-see-with-s2s-off) | The design documents in `server/docs/planning/` |
 | Advertisement and default admission mode | W11, W12 | W11 advertises only what verification demonstrated, and at run time only where S2S is on; W12 changes the default admission mode, which is not read while S2S is off | Their own reviewed changes |
 
@@ -527,7 +531,7 @@ before any scope is enrolled.
 
 `WADDLE_HOST_GRANT_RESTORE_EPOCH` is new and defaults to `0`, the value
 migration 2004 records. Leave it unset; the owner phase and every server
-must read the same value ([restore runbook](authz-host-grant-restore.md#configuring-the-epoch)).
+must read the same value.
 
 ### Startup checks
 
@@ -694,8 +698,7 @@ The limits:
 - **A restore discards what users did since.** Weigh a rollback after the
   server has served against fixing forward.
 - With no scope enrolled, a PostgreSQL restore needs none of the host-grant
-  restore procedure: [the restore runbook](authz-host-grant-restore.md)
-  applies to databases holding an enrolled scope.
+  restore procedure.
 
 ## After the window
 

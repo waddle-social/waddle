@@ -1586,6 +1586,9 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     /** Recorded (conversation, targetId, newBody) corrections. */
     val correctionCalls = CopyOnWriteArrayList<Triple<String, String, String>>()
 
+    /** The options of each [sendCorrection] call, in order. */
+    val correctionOptions = CopyOnWriteArrayList<WaddleSendOptions?>()
+
     @Volatile
     var correctionOutcome: WaddleSendMessageOutcome = WaddleSendMessageOutcome.Sent("corr-1")
 
@@ -1601,6 +1604,7 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         options: WaddleSendOptions?,
     ): WaddleSendMessageOutcome {
         correctionCalls += Triple(peerJid, targetId, newBody)
+        correctionOptions += options
         correctionStall?.await()
         return correctionOutcome
     }

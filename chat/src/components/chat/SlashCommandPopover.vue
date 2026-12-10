@@ -17,7 +17,7 @@ const emit = defineEmits<{
   pick: [candidate: SlashCandidate];
 }>();
 
-const blockedClass = css({ display: "flex", alignItems: "center", gap: "2", px: "3", py: "2", textStyle: "caption", color: "danger.text", "& svg": { width: "14px", height: "14px", flex: "none" } });
+const blockedClass = css({ display: "flex", alignItems: "center", gap: "2", px: "3", py: "2", textStyle: "caption", color: "danger.text", "& svg": { width: "16px", height: "16px", flex: "none" } });
 const slashIcon = css({ width: "16px", height: "16px", flex: "none", color: "action.text" });
 const nameClass = css({ fontWeight: 700, flex: "none" });
 const builtinTag = css({ ml: "auto", flex: "none" });

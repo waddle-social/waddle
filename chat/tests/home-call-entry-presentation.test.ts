@@ -57,20 +57,20 @@ describe("channel entries", () => {
   test("status, kind, and participant helpers", () => {
     const entry = channelEntry();
     expect(callEntryStatus(entry)).toBe("2 people");
-    expect(callEntryKindLabel(entry)).toBe("Group call");
-    expect(callEntryKindLabel(channelEntry({ media: { audio: true, video: true } }))).toBe("Group video call");
-    expect(callEntryKindLabel(channelEntry({ isKnownChannel: false }))).toBe("Group call syncing");
+    expect(callEntryKindLabel(entry)).toBe("Huddle");
+    expect(callEntryKindLabel(channelEntry({ media: { audio: true, video: true } }))).toBe("Video huddle");
+    expect(callEntryKindLabel(channelEntry({ isKnownChannel: false }))).toBe("Huddle syncing");
     expect(callEntryParticipantPreview(entry)).toContain("alice");
     expect(callEntryVisibleParticipantLabels(channelEntry({ participantLabels: ["a", "b", "c", "d"] }))).toEqual(["a", "b", "c"]);
     expect(callEntryParticipantInitial("alice")).toBe("A");
     expect(callEntryParticipantInitial("  ")).toBe("?");
   });
 
-  test("description names the channel context and participants", () => {
+  test("description names the room context and participants", () => {
     expect(callEntryDescription(channelEntry(), idle, null))
-      .toBe("2 people connected in this channel: alice, bob.");
+      .toBe("2 people connected in this room: alice, bob.");
     expect(callEntryDescription(channelEntry({ media: { audio: true, video: true } }), idle, null))
-      .toBe("2 people connected to the video call in this channel: alice, bob.");
+      .toBe("2 people connected to the video huddle in this room: alice, bob.");
   });
 
   test("eyebrow reflects presence in the call", () => {
@@ -79,8 +79,8 @@ describe("channel entries", () => {
   });
 
   test("end affordance copy", () => {
-    expect(endCallEntryLabel(channelEntry())).toBe("Leave General call");
-    expect(endCallEntryButtonText(channelEntry())).toBe("Leave call");
+    expect(endCallEntryLabel(channelEntry())).toBe("Leave General huddle");
+    expect(endCallEntryButtonText(channelEntry())).toBe("Leave");
   });
 });
 
@@ -122,8 +122,8 @@ describe("dm entries", () => {
     const unknown = dmEntry({ mediaKnown: false });
     expect(callEntryKindLabel(unknown)).toBe("Call");
     expect(callEntryDescription(unknown, idle, null)).toBe("Incoming call details are still syncing.");
-    expect(endCallEntryLabel(unknown)).toBe("End Bob call");
-    expect(endCallEntryButtonText(unknown)).toBe("End call");
+    expect(endCallEntryLabel(unknown)).toBe("Hang up Bob call");
+    expect(endCallEntryButtonText(unknown)).toBe("Hang up");
   });
 
   test("aria label composes action, kind, status, and description", () => {

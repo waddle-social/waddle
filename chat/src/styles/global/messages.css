@@ -41,12 +41,9 @@
   background: var(--card);
   border: 1px solid var(--border);
   padding: var(--space-2xs) var(--space-sm);
-  font-family: var(--font-code);
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-size: var(--text-caption);
+  font-size: var(--font-sizes-xs);
   line-height: 1;
+  font-weight: 400;
   color: var(--muted-foreground);
   }
 
@@ -66,11 +63,9 @@
 
   .chat-day-divider__label {
   flex-shrink: 0;
-  font-family: var(--font-code);
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-size: var(--text-caption);
+  font-size: var(--font-sizes-xs);
+  line-height: var(--line-heights-xs);
+  font-weight: 400;
   }
 
 }

@@ -1,5 +1,8 @@
 # Canonical PubSub admission for enrolled Spaces
 
+> Historical design record. The PostgreSQL host-grant store this document
+> builds on was removed in #3594.
+
 **Status:** PostgreSQL migration 2016 adds Space bindings and affiliations.
 An operator can bind the enrolled node and stage an owner grant. The verified
 scope marker activates the grant. The protocol admission and ongoing

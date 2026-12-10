@@ -24,6 +24,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "blocking_list",
     "call_audit_admissions",
     "call_audit_participants",
+    "call_settings_recorded",
     "call_sfu_bindings",
     "call_sfu_providers",
     "call_teardown_outbox",
@@ -93,6 +94,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "pubsub_owner_configured",
     "pubsub_push_publications",
     "pubsub_subscriptions",
+    "push_banner_marks",
     "push_delivery_attempts",
     "push_devices",
     "push_node_locks",
@@ -632,6 +634,16 @@ const TENANT_BASELINE_V5_SQL: &str = include_str!("fixtures/tenant_baseline_v5.s
 
 /// The baseline as stamped version 6, before the audit trail.
 const TENANT_BASELINE_V6_SQL: &str = include_str!("fixtures/tenant_baseline_v6.sql");
+
+/// The baseline as stamped version 7, before retracted-message suppression
+/// and read-clear banner tracking.
+const TENANT_BASELINE_V7_SQL: &str = include_str!("fixtures/tenant_baseline_v7.sql");
+
+/// The baseline as stamped version 8, before the recorded call settings.
+const TENANT_BASELINE_V8_SQL: &str = include_str!("fixtures/tenant_baseline_v8.sql");
+
+/// The baseline as stamped version 9, before the observer table was rebuilt.
+const TENANT_BASELINE_V9_SQL: &str = include_str!("fixtures/tenant_baseline_v9.sql");
 
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
@@ -1237,6 +1249,72 @@ async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
 }
 
 #[tokio::test]
+async fn a_version_eight_database_gains_the_recorded_call_settings_and_keeps_its_audit_trail() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V8_SQL,
+        8,
+        &["INSERT INTO audit_records \
+         (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+         VALUES ('r1', 10, 'call', 'e', '{}', 'c1')"],
+    )
+    .await;
+    assert_eq!(count(&migrated, "audit_records").await, 1);
+    assert_eq!(count(&migrated, "call_settings_recorded").await, 0);
+    migrated
+        .execute(
+            "INSERT INTO call_settings_recorded (singleton, settings_json, recorded_at_ms) \
+             VALUES (1, '{}', 1)",
+            tenant_params![],
+        )
+        .await
+        .expect("the one row");
+    let second = migrated
+        .execute(
+            "INSERT INTO call_settings_recorded (singleton, settings_json, recorded_at_ms) \
+             VALUES (2, '{}', 1)",
+            tenant_params![],
+        )
+        .await;
+    assert!(second.is_err(), "one row per tenant database");
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_version_nine_database_with_plugin_keyed_observers_gets_tenant_keyed_ones() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V9_SQL,
+        9,
+        &[
+            "DROP TABLE extension_room_observers",
+            "CREATE TABLE extension_room_observers (plugin_id TEXT PRIMARY KEY, \
+             generation BIGINT NOT NULL, identity TEXT NOT NULL, \
+             scope_json TEXT NOT NULL, max_concurrent BIGINT NOT NULL)",
+            "INSERT INTO extension_room_observers \
+             (plugin_id, generation, identity, scope_json, max_concurrent) \
+             VALUES ('p', 1, 'i', '{}', 1)",
+        ],
+    )
+    .await;
+    assert_eq!(count(&migrated, "extension_room_observers").await, 0);
+    let upsert = "INSERT INTO extension_room_observers \
+                  (muc_domain, plugin_id, generation, identity, scope_json, max_concurrent) \
+                  VALUES ('muc.a.test', 'p', 1, 'i', '{}', 1) \
+                  ON CONFLICT (muc_domain, plugin_id) DO NOTHING";
+    for _ in 0..2 {
+        migrated
+            .execute(upsert, tenant_params![])
+            .await
+            .expect("the observer upsert");
+    }
+    assert_eq!(count(&migrated, "extension_room_observers").await, 1);
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
 async fn failed_audit_migration_leaves_version_six_unchanged() {
     let dir = TempDir::new().expect("tmp");
     let old = dir.path().join("v6.db");
@@ -1276,4 +1354,49 @@ async fn failed_audit_migration_leaves_version_six_unchanged() {
         .await
         .contains(&"audit_records".to_owned()));
     reopened.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_version_seven_database_migrates_to_retracted_suppression_and_banner_tracking() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V7_SQL,
+        7,
+        &[
+            "INSERT INTO notification_candidates (recipient_bare_jid, conversation_jid, sender_jid, \
+             stanza_id_by, stanza_id, class, reason, created_at_ms, last_message_body) \
+             VALUES ('a@b.example', 'c@b.example', 'c@b.example/x', 'a@b.example', 's1', 'dm', \
+             'offline_dm', 1, 'secret')",
+        ],
+    )
+    .await;
+    // The pending row survived the rebuild and the widened CHECK accepts the
+    // new reason; an unknown one is still refused.
+    assert_eq!(
+        migrated
+            .execute(
+                "UPDATE notification_candidates SET suppressed_reason = 'message_retracted', \
+                 last_message_body = NULL WHERE stanza_id = 's1' AND last_message_body = 'secret'",
+                tenant_params![],
+            )
+            .await
+            .expect("retracted reason is accepted"),
+        1
+    );
+    assert!(migrated
+        .execute(
+            "UPDATE notification_candidates SET suppressed_reason = 'not_a_reason'",
+            tenant_params![],
+        )
+        .await
+        .is_err());
+    migrated
+        .query(
+            "SELECT m.seq, c.retracted_at_ms FROM push_banner_marks m, notification_candidates c",
+            tenant_params![],
+        )
+        .await
+        .expect("banner marks and retraction marker");
+    migrated.close().await.expect("close");
 }

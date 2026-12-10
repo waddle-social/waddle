@@ -19,7 +19,7 @@
 //! batch under `BEGIN IMMEDIATE`.
 
 use crate::db::Value;
-use crate::db::{DatabaseError, Transaction};
+use crate::db::{DatabaseError, WriteTransaction};
 
 use super::ObservationError;
 
@@ -145,90 +145,126 @@ fn retention_error(error: DatabaseError) -> ObservationError {
     }
 }
 
-async fn delete_batch(
-    tx: &mut Transaction<'_>,
+/// The parameters of one capped `DELETE`; `None` when the budget is spent and
+/// the statement must not run.
+fn delete_params(cutoff_ms: i64, remaining: u32) -> Option<Vec<Value>> {
+    (remaining > 0).then(|| crate::db_params![cutoff_ms, i64::from(remaining)])
+}
+
+fn delete_batch(
+    tx: &mut WriteTransaction<'_, '_>,
     sql: &'static str,
     cutoff_ms: i64,
     remaining: u32,
 ) -> Result<u64, ObservationError> {
-    if remaining == 0 {
+    let Some(params) = delete_params(cutoff_ms, remaining) else {
         return Ok(0);
-    }
-    tx.execute(sql, crate::db_params![cutoff_ms, i64::from(remaining)])
-        .await
-        .map_err(retention_error)
+    };
+    tx.execute(sql, params).map_err(retention_error)
 }
 
-/// Run a source-candidate `SELECT` (cutoff, limit) and collect its keys.
-async fn locked_source_keys(
-    tx: &mut Transaction<'_>,
+fn locked_source_keys(
+    tx: &mut WriteTransaction<'_, '_>,
     sql: &'static str,
     cutoff_ms: i64,
     limit: i64,
 ) -> Result<Vec<String>, ObservationError> {
     let mut rows = tx
         .query(sql, crate::db_params![cutoff_ms, limit])
-        .await
         .map_err(retention_error)?;
     let mut keys = Vec::new();
-    while let Some(row) = rows.next().await.map_err(retention_error)? {
+    while let Some(row) = rows.next_row() {
         let key: String = row.get(0)?;
         keys.push(key);
     }
     Ok(keys)
 }
 
-pub(super) async fn collect_expired(
-    tx: &mut Transaction<'_>,
+/// Rows the batch may still delete under `limit`.
+fn remaining_budget(batch: &ObserverRetentionBatch, limit: u32) -> u32 {
+    u32::try_from(u64::from(limit).saturating_sub(batch.total())).unwrap_or(0)
+}
+
+fn retention_cutoff(now_ms: i64) -> i64 {
+    now_ms.saturating_sub(OBSERVER_HISTORY_RETENTION.num_milliseconds())
+}
+
+/// The revision-drain statement for the locked sources and its parameters.
+fn drain_statement(drained: Vec<String>, revision_budget: u32) -> (String, Vec<Value>) {
+    let sql = revision_drain_sql(drained.len());
+    let mut params: Vec<Value> = drained.into_iter().map(Value::from).collect();
+    params.push(Value::from(i64::from(revision_budget)));
+    (sql, params)
+}
+
+/// The source-delete statement for the locked candidates and its parameters.
+fn source_delete_statement(candidates: Vec<String>, cutoff_ms: i64) -> (String, Vec<Value>) {
+    let sql = source_delete_sql(candidates.len());
+    let mut params: Vec<Value> = candidates.into_iter().map(Value::from).collect();
+    params.push(Value::from(cutoff_ms));
+    (sql, params)
+}
+
+/// The drain caps how many sources one batch touches, independently of the
+/// row budget. Reaching that cap means more drainable sources may remain, so
+/// the batch must report itself exhausted even with budget to spare.
+fn drain_cap_reached(drained: &[String]) -> bool {
+    drained.len() as i64 >= REVISION_DRAIN_SOURCES
+}
+
+fn finish_batch(
+    mut batch: ObserverRetentionBatch,
+    limit: u32,
+    drain_cap_reached: bool,
+) -> ObserverRetentionBatch {
+    batch.exhausted = batch.total() >= u64::from(limit) || drain_cap_reached;
+    batch
+}
+
+/// Delete one bounded batch of expired observer history inside a
+/// synchronous write closure.
+pub(super) fn collect_expired(
+    tx: &mut WriteTransaction<'_, '_>,
     now_ms: i64,
     limit: u32,
 ) -> Result<ObserverRetentionBatch, ObservationError> {
-    let cutoff_ms = now_ms.saturating_sub(OBSERVER_HISTORY_RETENTION.num_milliseconds());
+    let cutoff_ms = retention_cutoff(now_ms);
     let mut batch = ObserverRetentionBatch::default();
-    let remaining = |batch: &ObserverRetentionBatch| {
-        u32::try_from(u64::from(limit).saturating_sub(batch.total())).unwrap_or(0)
-    };
-    // Publications first: a settled publication no longer protects its work.
-    batch.publications = delete_batch(tx, PUBLICATIONS_SQLITE, cutoff_ms, limit).await?;
-    batch.work = delete_batch(tx, WORK_SQLITE, cutoff_ms, remaining(&batch)).await?;
-    batch.receipts = delete_batch(tx, RECEIPTS_SQLITE, cutoff_ms, remaining(&batch)).await?;
-    let revision_budget = remaining(&batch);
-    // The drain caps how many sources one batch touches, independently of the
-    // row budget. Reaching that cap means more drainable sources may remain,
-    // so the batch must report itself exhausted even with budget to spare.
-    let mut drain_cap_reached = false;
+    batch.publications = delete_batch(tx, PUBLICATIONS_SQLITE, cutoff_ms, limit)?;
+    batch.work = delete_batch(tx, WORK_SQLITE, cutoff_ms, remaining_budget(&batch, limit))?;
+    batch.receipts = delete_batch(
+        tx,
+        RECEIPTS_SQLITE,
+        cutoff_ms,
+        remaining_budget(&batch, limit),
+    )?;
+    let revision_budget = remaining_budget(&batch, limit);
+    let mut drain_capped = false;
     if revision_budget > 0 {
         let drained = locked_source_keys(
             tx,
             DRAIN_CANDIDATES_SQLITE,
             cutoff_ms,
             REVISION_DRAIN_SOURCES,
-        )
-        .await?;
-        drain_cap_reached = drained.len() as i64 >= REVISION_DRAIN_SOURCES;
+        )?;
+        drain_capped = drain_cap_reached(&drained);
         if !drained.is_empty() {
-            let sql = revision_drain_sql(drained.len());
-            let mut params: Vec<Value> = drained.into_iter().map(Value::from).collect();
-            params.push(Value::from(i64::from(revision_budget)));
-            batch.revisions = tx.execute(&sql, params).await.map_err(retention_error)?;
+            let (sql, params) = drain_statement(drained, revision_budget);
+            batch.revisions = tx.execute(&sql, params).map_err(retention_error)?;
         }
     }
-    let remaining = remaining(&batch);
+    let remaining = remaining_budget(&batch, limit);
     if remaining > 0 {
         let candidates = locked_source_keys(
             tx,
             SOURCE_CANDIDATES_SQLITE,
             cutoff_ms,
             i64::from(remaining),
-        )
-        .await?;
+        )?;
         if !candidates.is_empty() {
-            let sql = source_delete_sql(candidates.len());
-            let mut params: Vec<Value> = candidates.into_iter().map(Value::from).collect();
-            params.push(Value::from(cutoff_ms));
-            batch.sources = tx.execute(&sql, params).await.map_err(retention_error)?;
+            let (sql, params) = source_delete_statement(candidates, cutoff_ms);
+            batch.sources = tx.execute(&sql, params).map_err(retention_error)?;
         }
     }
-    batch.exhausted = batch.total() >= u64::from(limit) || drain_cap_reached;
-    Ok(batch)
+    Ok(finish_batch(batch, limit, drain_capped))
 }

@@ -10,13 +10,34 @@ use jid::BareJid;
 use tracing::{instrument, Span};
 use waddle_tenancy::tenant_db::{TenantTxHandle, TxMode};
 use waddle_tenancy::TenantDb;
+use waddle_tenancy::TenantDbError;
 use waddle_xmpp_core::mam::{ArchivedMessage, ArchivedTombstone, MamQuery, MamResult};
 use waddle_xmpp_core::xep0359::OriginId;
 
 use super::executor_ops;
+use crate::mam::storage::TenantTxSync;
 use crate::mam::storage::{
     MamArchiveKind, MamStorage, MamStorageError, StoreOutcome, TerminalTombstoneOutcome,
 };
+
+/// How a store transaction ends when it does not commit: a rollback that still
+/// hands its outcome to the caller, or a failure.
+enum Unsettled {
+    Rollback(StoreOutcome),
+    Failed(MamStorageError),
+}
+
+impl From<TenantDbError> for Unsettled {
+    fn from(error: TenantDbError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<MamStorageError> for Unsettled {
+    fn from(error: MamStorageError) -> Self {
+        Self::Failed(error)
+    }
+}
 
 /// MAM storage on a baseline-schema [`TenantDb`].
 #[derive(Clone)]
@@ -40,10 +61,6 @@ impl TenantMamStorage {
     /// The database this archive lives in.
     pub fn tenant_db(&self) -> &TenantDb {
         &self.db
-    }
-
-    async fn write_tx(&self) -> Result<TenantTxHandle, MamStorageError> {
-        Ok(self.db.begin(TxMode::Write).await?)
     }
 
     async fn read_tx(&self) -> Result<TenantTxHandle, MamStorageError> {
@@ -96,14 +113,26 @@ impl MamStorage for TenantMamStorage {
         record_archive_span_fields(archive_jid, message);
         // The write reservation comes first: tombstone reads must not start a
         // snapshot that another writer can invalidate.
-        let mut tx = self.write_tx().await?;
-        let outcome = executor_ops::store_message(&mut tx, archive_jid, message).await?;
-        if matches!(outcome, StoreOutcome::TombstoneHit(_)) {
-            tx.rollback().await?;
-        } else {
-            tx.commit().await?;
+        let (archive_jid, message) = (archive_jid.clone(), message.clone());
+        let settled = self
+            .db
+            .transaction(move |tx| {
+                let outcome = executor_ops::store_message_sync(
+                    &mut TenantTxSync(tx),
+                    &archive_jid,
+                    &message,
+                )?;
+                if matches!(outcome, StoreOutcome::TombstoneHit(_)) {
+                    Err(Unsettled::Rollback(outcome))
+                } else {
+                    Ok(outcome)
+                }
+            })
+            .await;
+        match settled {
+            Ok(outcome) | Err(Unsettled::Rollback(outcome)) => Ok(outcome),
+            Err(Unsettled::Failed(error)) => Err(error),
         }
-        Ok(outcome)
     }
 
     #[instrument(skip(self, archive_jid), fields(archive = %archive_jid))]
@@ -185,10 +214,16 @@ impl MamStorage for TenantMamStorage {
         tombstone: ArchivedTombstone,
     ) -> Result<bool, MamStorageError> {
         // The original and each of its XEP-0308 corrections change together.
-        let mut tx = self.write_tx().await?;
-        let replaced = executor_ops::replace_with_tombstone(&mut tx, archive_id, tombstone).await?;
-        tx.commit().await?;
-        Ok(replaced)
+        let archive_id = archive_id.to_owned();
+        self.db
+            .transaction(move |tx| {
+                executor_ops::replace_with_tombstone_sync(
+                    &mut TenantTxSync(tx),
+                    &archive_id,
+                    tombstone,
+                )
+            })
+            .await
     }
 
     #[instrument(skip(self, tombstone))]
@@ -197,11 +232,16 @@ impl MamStorage for TenantMamStorage {
         archive_id: &str,
         tombstone: ArchivedTombstone,
     ) -> Result<TerminalTombstoneOutcome, MamStorageError> {
-        let mut tx = self.write_tx().await?;
-        let outcome =
-            executor_ops::replace_with_terminal_tombstone(&mut tx, archive_id, tombstone).await?;
-        tx.commit().await?;
-        Ok(outcome)
+        let archive_id = archive_id.to_owned();
+        self.db
+            .transaction(move |tx| {
+                executor_ops::replace_with_terminal_tombstone_sync(
+                    &mut TenantTxSync(tx),
+                    &archive_id,
+                    tombstone,
+                )
+            })
+            .await
     }
 }
 

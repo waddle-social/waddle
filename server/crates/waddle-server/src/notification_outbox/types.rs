@@ -261,6 +261,11 @@ pub(crate) enum SuppressedReason {
     /// but never fires an OS push (#780). Message-frozen at T0,
     /// suppressed by the T1 evaluator like `<noping/>`.
     Xep0444Reaction,
+    /// The originating message was retracted (XEP-0424) or moderated
+    /// (XEP-0425) before its notification reached the push service: a
+    /// pending candidate is closed, and a queued job built only from
+    /// retracted messages is dropped at publish.
+    MessageRetracted,
 }
 
 impl SuppressedReason {
@@ -288,6 +293,7 @@ impl SuppressedReason {
         Self::UnreadZeroAtPublish,
         Self::PolicyRetriesExhausted,
         Self::Xep0444Reaction,
+        Self::MessageRetracted,
     ];
 
     pub(crate) fn as_db_value(self) -> &'static str {
@@ -307,6 +313,7 @@ impl SuppressedReason {
             Self::UnreadZeroAtPublish => "unread_zero_at_publish",
             Self::PolicyRetriesExhausted => "policy_retries_exhausted",
             Self::Xep0444Reaction => "xep0444_reaction",
+            Self::MessageRetracted => "message_retracted",
         }
     }
 
@@ -332,6 +339,7 @@ impl SuppressedReason {
             Self::UnreadZeroAtPublish => MetricReason::UnreadZeroAtPublish,
             Self::PolicyRetriesExhausted => MetricReason::PolicyRetriesExhausted,
             Self::Xep0444Reaction => MetricReason::Xep0444Reaction,
+            Self::MessageRetracted => MetricReason::MessageRetracted,
         }
     }
 
@@ -537,6 +545,10 @@ pub enum NotificationOutboxPublishOutcome {
     /// — pushing would be spurious (#1126).
     Suppressed {
         job_id: NotificationOutboxJobId,
+        /// `true` when the job was dropped because every message it
+        /// summarised was retracted, `false` when the recipient had
+        /// already read the conversation.
+        message_retracted: bool,
     },
 }
 
@@ -614,6 +626,8 @@ pub enum NotificationOutboxError {
     SelfDirectedNotificationCandidate(BareJid),
     #[error("XEP-0424 retraction messages do not create notification candidates")]
     RetractionNotNotifiable,
+    #[error("XEP-0308 corrections do not create notification candidates")]
+    CorrectionNotNotifiable,
     #[error("room policy lookup failed for {room}: {message}")]
     RoomPolicyLookup { room: BareJid, message: String },
     #[error("message count is out of range: {0}")]
@@ -626,7 +640,9 @@ impl NotificationOutboxError {
     pub(crate) fn is_not_notifiable(&self) -> bool {
         matches!(
             self,
-            Self::SelfDirectedNotificationCandidate(_) | Self::RetractionNotNotifiable
+            Self::SelfDirectedNotificationCandidate(_)
+                | Self::RetractionNotNotifiable
+                | Self::CorrectionNotNotifiable
         )
     }
 }

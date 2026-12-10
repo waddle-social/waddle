@@ -41,6 +41,9 @@ pub enum PushClass {
     /// General room notification (non-mention). Small bucket; normal
     /// urgency; short TTL — coalesce aggressively.
     Room,
+    /// The account read a conversation elsewhere: clear its banner. Carries
+    /// no message, so it may be dropped and never needs to wake a device.
+    Read,
 }
 
 impl PushClass {
@@ -50,7 +53,7 @@ impl PushClass {
     pub fn bucket_size(self) -> usize {
         match self {
             PushClass::DirectMessage | PushClass::MissedCall => DM_PLAINTEXT_BUCKET,
-            PushClass::Mention | PushClass::Room => DEFAULT_PLAINTEXT_BUCKET,
+            PushClass::Mention | PushClass::Room | PushClass::Read => DEFAULT_PLAINTEXT_BUCKET,
         }
     }
 
@@ -61,6 +64,7 @@ impl PushClass {
             PushClass::DirectMessage | PushClass::MissedCall => 7 * 24 * 60 * 60, // 7 days
             PushClass::Mention => 24 * 60 * 60,                                   // 1 day
             PushClass::Room => 4 * 60 * 60,                                       // 4 hours
+            PushClass::Read => 10 * 60,                                           // 10 minutes
         }
     }
 
@@ -70,6 +74,7 @@ impl PushClass {
         match self {
             PushClass::DirectMessage | PushClass::MissedCall | PushClass::Mention => Urgency::High,
             PushClass::Room => Urgency::Normal,
+            PushClass::Read => Urgency::Low,
         }
     }
 
@@ -79,6 +84,7 @@ impl PushClass {
             PushClass::MissedCall => b'c',
             PushClass::Mention => b'm',
             PushClass::Room => b'r',
+            PushClass::Read => b'x',
         }
     }
 }
@@ -209,10 +215,18 @@ pub struct PushEnvelope<'a> {
     pub thread: Option<&'a str>,
     /// Stanza item id of the originating message — lets the SW
     /// deduplicate against an earlier in-band notification.
+    #[serde(skip_serializing_if = "item_is_absent")]
     pub item: &'a str,
     /// Server-side unread count snapshot (XEP-0357 `message-count`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<u64>,
+    /// Position of the message in its conversation archive (the room's
+    /// archive, or the recipient's own for a 1:1 chat); a thread reply's
+    /// position is its position in the room archive. On a `read` envelope it
+    /// is the position the conversation (or thread) is read through: every
+    /// banner with `seq` at or below it is read. Absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     /// Bare JID of the account the push was sent to. One device can hold
     /// several signed-in accounts behind a single push subscription, so
     /// the client needs it to open the conversation in the right account.
@@ -235,8 +249,15 @@ impl<'a> PushEnvelope<'a> {
             thread,
             item,
             unread,
+            seq: None,
             to,
         }
+    }
+
+    #[must_use]
+    pub fn with_seq(mut self, seq: Option<u64>) -> Self {
+        self.seq = seq;
+        self
     }
 
     /// Serialize to the byte string that gets fed to
@@ -281,9 +302,43 @@ pub fn push_topic_for(class: PushClass, recipient: &str, conversation: &str) -> 
     })
 }
 
+/// A read-clear envelope names no message.
+fn item_is_absent(item: &&str) -> bool {
+    item.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_clear_envelope_has_no_item_and_low_urgency() {
+        let envelope = PushEnvelope::new(
+            "read",
+            "room@muc.example.com",
+            Some("t1"),
+            "",
+            Some(3),
+            "alice@example.com",
+        )
+        .with_seq(Some(41));
+        let json: serde_json::Value =
+            serde_json::from_slice(&envelope.to_plaintext()).expect("json");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "v": 1,
+                "class": "read",
+                "conversation": "room@muc.example.com",
+                "thread": "t1",
+                "unread": 3,
+                "seq": 41,
+                "to": "alice@example.com",
+            })
+        );
+        assert_eq!(PushClass::Read.urgency(), Urgency::Low);
+        assert!(PushClass::Read.ttl() < PushClass::Room.ttl());
+    }
 
     #[test]
     fn call_class_round_trips_and_has_high_urgency() {

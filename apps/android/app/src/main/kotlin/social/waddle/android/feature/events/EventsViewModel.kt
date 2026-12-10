@@ -9,16 +9,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.client.XmppSessionManager
+import social.waddle.android.client.bareJidOfMentionUri
+import social.waddle.android.jid.bareJidOf
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleCalendarDate
 import social.waddle.client.ffi.WaddleEvent
 import social.waddle.client.ffi.WaddleEventParticipation
+import social.waddle.client.ffi.WaddleMucAffiliation
+import social.waddle.client.ffi.WaddleRoomMemberEntry
 import java.time.LocalDate
 
 data class EventsState(
     val events: List<WaddleEvent> = emptyList(),
     val busy: Boolean = false,
     val failed: Boolean = false,
+    /** The account is a community owner: it may edit and delete any event. */
+    val isCommunityOwner: Boolean = false,
 )
 
 /** Remote acknowledgements drive the calendar; failed writes leave the editor open. */
@@ -45,7 +51,10 @@ class EventsViewModel(
             is Community.At -> resolved.jid
         }
         val events = manager.fetchCommunityEvents(communityJid) ?: return@operation false
-        _state.value = _state.value.copy(events = events.filter { it.summary.isNotBlank() })
+        _state.value = _state.value.copy(
+            events = events.filter { it.summary.isNotBlank() },
+            isCommunityOwner = manager.isCommunityOwner(),
+        )
         true
     }
 
@@ -133,6 +142,33 @@ class EventsViewModel(
     companion object {
         fun factory(graph: AppGraph, selfJid: String): ViewModelProvider.Factory =
             viewModelFactoryOf { EventsViewModel(graph.sessionManager, selfJid) }
+    }
+}
+
+/**
+ * Whether `selfJid` organises the event. `organizer` is the `xmpp:` URI the server writes
+ * from the account that created the event, its localpart percent-encoded; bare JIDs are
+ * compared without case, as the server compares accounts.
+ */
+internal fun isEventOrganizer(organizer: String?, selfJid: String): Boolean =
+    organizer != null && bareJidOfMentionUri(organizer).let { it != null && it == bareJidOfMentionUri(selfJid) }
+
+/**
+ * Whether to offer Edit and Delete on an event: to its organiser and to community
+ * owners (#2932). The server decides.
+ */
+internal fun mayChangeEvent(organizer: String?, selfJid: String, isCommunityOwner: Boolean): Boolean =
+    isCommunityOwner || isEventOrganizer(organizer, selfJid)
+
+/**
+ * Whether `selfJid` is an owner or admin of an event's room, by `members`, the room's
+ * affiliation list. They may delete the event too, but not edit it (#3612).
+ */
+internal fun administersEventRoom(members: List<WaddleRoomMemberEntry>?, selfJid: String): Boolean {
+    val self = bareJidOf(selfJid).lowercase()
+    return members.orEmpty().any {
+        bareJidOf(it.jid).lowercase() == self &&
+            it.affiliation in listOf(WaddleMucAffiliation.OWNER, WaddleMucAffiliation.ADMIN)
     }
 }
 

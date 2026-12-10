@@ -45,7 +45,6 @@ async fn collect(fixture: &IngressFixture, now: chrono::DateTime<Utc>) -> usize 
         AliasGcBudget {
             deadline: tokio::time::Instant::now() + bound,
             lock_timeout: bound,
-            statement_timeout: bound,
             scan_timeout: bound,
             progress: AliasGcProgress::default(),
         },

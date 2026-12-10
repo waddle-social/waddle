@@ -24,7 +24,10 @@ use jid::{BareJid, FullJid};
 use thiserror::Error;
 use xmpp_parsers::muc::user::Affiliation;
 
-use waddle_db::{Database, Row};
+use waddle_db::settled::{write_settled, Settle};
+use waddle_db::{Database, Row, WriteTransaction};
+
+use super::bounded::count_bounded;
 
 /// The longest occupant or room address a row stores, in bytes. Two such
 /// addresses keep the primary key below PostgreSQL's B-tree entry limit
@@ -362,25 +365,20 @@ fn decode(row: &Row) -> Result<Occupancy, RoomStoreError> {
 
 /// The occupancies matching `clause`, counted through no more than `bound`
 /// rows: a count at the bound means "at least the bound".
-async fn count_where(
-    transaction: &mut waddle_db::Transaction<'_>,
+fn count_where(
+    transaction: &mut WriteTransaction<'_, '_>,
     clause: &str,
-    mut params: Vec<waddle_db::Value>,
+    params: Vec<waddle_db::Value>,
     bound: usize,
 ) -> Result<usize, RoomStoreError> {
-    let sql = [
-        "SELECT COUNT(*) FROM (SELECT 1 FROM s2s_remote_room_occupancies",
+    count_bounded(
+        transaction,
+        "s2s_remote_room_occupancies",
         clause,
-        " LIMIT ?) AS bounded",
-    ]
-    .concat();
-    params.push(bound.into());
-    let mut rows = transaction.query(&sql, params).await.map_err(storage)?;
-    let count: i64 = match rows.next().await.map_err(storage)? {
-        Some(row) => row.get(0).map_err(storage)?,
-        None => 0,
-    };
-    Ok(usize::try_from(count).unwrap_or(usize::MAX))
+        params,
+        bound,
+    )
+    .map_err(storage)
 }
 
 #[async_trait]
@@ -425,63 +423,61 @@ impl RemoteRoomStore for SqlRemoteRoomStore {
         // through an index (the primary key, the account index), and the
         // total reads at most `limits.total`, so no join counts the whole
         // table.
-        let mut transaction = self.db.begin_immediate().await.map_err(storage)?;
-        let resource = count_where(
-            &mut transaction,
-            " WHERE occupant_jid = ?",
-            waddle_db::db_params![occupancy.occupant.as_str()],
-            limits.per_resource,
-        )
-        .await?;
-        let held_by_account = count_where(
-            &mut transaction,
-            " WHERE account_jid = ?",
-            waddle_db::db_params![account.as_str()],
-            limits.per_account,
-        )
-        .await?;
-        let total = count_where(&mut transaction, "", Vec::new(), limits.total).await?;
-        if resource >= limits.per_resource
-            || held_by_account >= limits.per_account
-            || total >= limits.total
-        {
-            transaction.rollback().await.map_err(storage)?;
-            return Ok(InsertOutcome::Bounds);
-        }
-        let inserted = transaction
-            .execute(
-                "INSERT INTO s2s_remote_room_occupancies \
-                 (occupant_jid, room_jid, account_jid, local_domain, room_domain, nick, phase, \
-                 affiliation, attempt, join_id, leaves_pending, leave_until_ms, owner_id, \
-                 deadline_ms, updated_at_ms, revision) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                waddle_db::db_params![
-                    occupancy.occupant.as_str(),
-                    occupancy.room.as_str(),
-                    account.as_str(),
-                    occupancy.occupant.domain().as_str(),
-                    occupancy.room.domain().as_str(),
-                    occupancy.nick.as_str(),
-                    occupancy.phase.code(),
-                    affiliation_code(&occupancy.affiliation),
-                    occupancy.attempt.as_str(),
-                    occupancy.join_id.as_deref(),
-                    occupancy.leaves_pending,
-                    occupancy.leave_until_ms,
-                    occupancy.owner.as_str(),
-                    occupancy.deadline_ms,
-                    occupancy.updated_at_ms,
-                    occupancy.revision,
-                ],
-            )
-            .await
-            .map_err(storage)?;
-        transaction.commit().await.map_err(storage)?;
-        Ok(if inserted == 1 {
-            InsertOutcome::Inserted
-        } else {
-            InsertOutcome::Exists
+        let (occupancy, limits) = (occupancy.clone(), *limits);
+        write_settled(&self.db, storage, move |transaction| {
+            let resource = count_where(
+                transaction,
+                " WHERE occupant_jid = ?",
+                waddle_db::db_params![occupancy.occupant.as_str()],
+                limits.per_resource,
+            )?;
+            let held_by_account = count_where(
+                transaction,
+                " WHERE account_jid = ?",
+                waddle_db::db_params![account.as_str()],
+                limits.per_account,
+            )?;
+            let total = count_where(transaction, "", Vec::new(), limits.total)?;
+            if resource >= limits.per_resource
+                || held_by_account >= limits.per_account
+                || total >= limits.total
+            {
+                return Ok(Settle::Rollback(InsertOutcome::Bounds));
+            }
+            let inserted = transaction
+                .execute(
+                    "INSERT INTO s2s_remote_room_occupancies \
+                     (occupant_jid, room_jid, account_jid, local_domain, room_domain, nick, phase, \
+                     affiliation, attempt, join_id, leaves_pending, leave_until_ms, owner_id, \
+                     deadline_ms, updated_at_ms, revision) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                    waddle_db::db_params![
+                        occupancy.occupant.as_str(),
+                        occupancy.room.as_str(),
+                        account.as_str(),
+                        occupancy.occupant.domain().as_str(),
+                        occupancy.room.domain().as_str(),
+                        occupancy.nick.as_str(),
+                        occupancy.phase.code(),
+                        affiliation_code(&occupancy.affiliation),
+                        occupancy.attempt.as_str(),
+                        occupancy.join_id.as_deref(),
+                        occupancy.leaves_pending,
+                        occupancy.leave_until_ms,
+                        occupancy.owner.as_str(),
+                        occupancy.deadline_ms,
+                        occupancy.updated_at_ms,
+                        occupancy.revision,
+                    ],
+                )
+                .map_err(storage)?;
+            Ok(Settle::Commit(if inserted == 1 {
+                InsertOutcome::Inserted
+            } else {
+                InsertOutcome::Exists
+            }))
         })
+        .await
     }
 
     async fn replace(&self, occupancy: &Occupancy) -> Result<bool, RoomStoreError> {

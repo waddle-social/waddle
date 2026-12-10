@@ -33,6 +33,8 @@ export interface ChannelSummary {
   pinPermission?: PinPermission;
   /** Canonical domain of the server hosting the room, for a room outside this deployment. */
   remoteHost?: string;
+  /** The user left this home room: Browse rooms lists it, the sidebar does not. */
+  hasLeft?: boolean;
 }
 
 export interface GroupDmSummary {

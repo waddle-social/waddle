@@ -10,7 +10,9 @@ import {
   createNotifySettingsStore,
   effectiveNotifyMode,
   nextMenuIndex,
+  NOTIFY_MODE_LABEL,
   resolveDefaultNotifyMode,
+  roomConversationKind,
 } from "../src/lib/notify-settings";
 import type {
   BrowserXmppClient,
@@ -106,6 +108,20 @@ describe("resolveDefaultNotifyMode", () => {
 
   test("returns on-mention for public groups (XEP-0492 §3)", () => {
     expect(resolveDefaultNotifyMode("public-group")).toBe("on-mention");
+  });
+});
+
+describe("roomConversationKind", () => {
+  test("an open room with no stored mode shows Mentions only", () => {
+    const kind = roomConversationKind(["http://jabber.org/protocol/muc", "muc_open", "muc_public"]);
+    expect(kind).toBe("public-group");
+    expect(NOTIFY_MODE_LABEL[effectiveNotifyMode(undefined, kind)]).toBe("Mentions only");
+  });
+
+  test("a members-only room with no stored mode shows All messages", () => {
+    const kind = roomConversationKind(["http://jabber.org/protocol/muc", "muc_membersonly"]);
+    expect(kind).toBe("private-group");
+    expect(NOTIFY_MODE_LABEL[effectiveNotifyMode(undefined, kind)]).toBe("All messages");
   });
 });
 

@@ -2,13 +2,16 @@
 //! media it may hold at once, how long its join tokens live, and which rooms
 //! its tokens may name.
 //!
-//! The policy is enforced where join tokens are minted, from the SFU's live
-//! registry: there is no counter of its own to drift. A tenant's rooms are the
-//! calls whose room name belongs to its XMPP domain, so one tenant at its
-//! limit never affects another.
+//! [`TenantCallsPolicy::authorize`] checks the policy against one process's
+//! SFU registry before a join token is minted. That is an early refusal, not
+//! the quota: the limits are enforced across the deployment by the owning
+//! tenant's call binding store, and the participant limit is also the cap of
+//! the room on the SFU ([`MintGrant::max_participants`]). A tenant's rooms
+//! are the calls whose room name belongs to its XMPP domain, so one tenant at
+//! its limit never affects another.
 
 use chrono::Duration;
-use jid::BareJid;
+use jid::{BareJid, DomainPart};
 
 use crate::call::{CallId, Identity};
 use crate::service::SfuService;
@@ -39,18 +42,30 @@ impl TenantCallsPolicy {
         token_ttl: None,
     };
 
+    /// This policy with each limit it leaves out taken from `defaults`.
+    #[must_use]
+    pub fn or_defaults(self, defaults: CallsQuotaDefaults) -> Self {
+        Self {
+            max_concurrent_rooms: self.max_concurrent_rooms.or(defaults.max_concurrent_rooms),
+            max_participants_per_room: self
+                .max_participants_per_room
+                .or(defaults.max_participants_per_room),
+            ..self
+        }
+    }
+
     /// Whether `identity` may be minted a token for `call_id` on the tenant
     /// whose XMPP domain is `tenant_domain`. Checks run in the order of the
-    /// variants of [`CallsDenial`]. The count is read from `sfu` at the moment
-    /// of the call, so concurrent requests can overshoot a limit by the number
-    /// of requests in flight.
+    /// variants of [`CallsDenial`]. The counts are read from `sfu`, which
+    /// knows one process's calls: passing here does not take a room or a
+    /// seat. The call binding store does that, across replicas.
     pub fn authorize(
         &self,
         sfu: &dyn SfuService,
         tenant_domain: &str,
         call_id: &CallId,
         identity: &Identity,
-    ) -> Result<(), CallsDenial> {
+    ) -> Result<MintGrant, CallsDenial> {
         if !self.enabled {
             return Err(CallsDenial::Disabled);
         }
@@ -75,8 +90,75 @@ impl TenantCallsPolicy {
                 return Err(CallsDenial::ParticipantLimit { limit });
             }
         }
-        Ok(())
+        Ok(MintGrant {
+            call_id: call_id.clone(),
+            identity: identity.clone(),
+            ttl_cap: self.token_ttl,
+            max_participants: self.max_participants_per_room,
+        })
     }
+}
+
+/// Proof that a tenant's calls policy admitted `identity` to `call_id`.
+///
+/// [`TenantCallsPolicy::authorize`] is the only way to make one outside
+/// tests, and [`SfuService`] mints a join token only for a grant: no token
+/// names a room the tenant check did not pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintGrant {
+    call_id: CallId,
+    identity: Identity,
+    ttl_cap: Option<Duration>,
+    max_participants: Option<u32>,
+}
+
+impl MintGrant {
+    pub fn call_id(&self) -> &CallId {
+        &self.call_id
+    }
+
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    /// The tenant's join-token lifetime when the grant was made.
+    pub fn ttl_cap(&self) -> Option<Duration> {
+        self.ttl_cap
+    }
+
+    /// The tenant's participant limit when the grant was made: the cap the
+    /// SFU puts on the room.
+    pub fn max_participants(&self) -> Option<u32> {
+        self.max_participants
+    }
+
+    /// A grant no policy checked, for tests that exercise the SFU directly.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unchecked(call_id: &CallId, identity: &Identity) -> Self {
+        Self {
+            call_id: call_id.clone(),
+            identity: identity.clone(),
+            ttl_cap: None,
+            max_participants: None,
+        }
+    }
+
+    /// [`Self::unchecked`] with a join-token lifetime cap.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unchecked_with_ttl(call_id: &CallId, identity: &Identity, ttl_cap: Duration) -> Self {
+        Self {
+            ttl_cap: Some(ttl_cap),
+            ..Self::unchecked(call_id, identity)
+        }
+    }
+}
+
+/// The calls quota of a tenant whose manifest sets none: one value for the
+/// whole deployment. `None` leaves that limit off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallsQuotaDefaults {
+    pub max_concurrent_rooms: Option<u32>,
+    pub max_participants_per_room: Option<u32>,
 }
 
 impl Default for TenantCallsPolicy {
@@ -131,6 +213,39 @@ impl CallRoomOwner {
     }
 }
 
+/// Immutable ownership boundary of a dedicated SFU, including the actual
+/// configured MUC service (which need not be derived from the account domain).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallTenantScope {
+    account_domain: DomainPart,
+    muc_domain: Option<DomainPart>,
+}
+
+impl CallTenantScope {
+    pub fn new(account_domain: DomainPart, muc_domain: Option<DomainPart>) -> Self {
+        Self {
+            account_domain,
+            muc_domain,
+        }
+    }
+
+    pub fn owns(&self, owner: &CallRoomOwner) -> bool {
+        match owner {
+            CallRoomOwner::MucRoom(room) => self
+                .muc_domain
+                .as_ref()
+                .is_some_and(|domain| domain.as_str() == room.domain().as_str()),
+            CallRoomOwner::Initiator(account) => {
+                self.account_domain.as_str() == account.domain().as_str()
+            }
+        }
+    }
+
+    pub fn owns_call(&self, call_id: &CallId) -> bool {
+        CallRoomOwner::parse(call_id.as_str()).is_some_and(|owner| self.owns(&owner))
+    }
+}
+
 /// Whether `call_id` names a room of the tenant whose XMPP domain is
 /// `tenant_domain`: a MUC room on `muc.<tenant_domain>`, or a 1:1 call
 /// (`<initiator bare JID>::<sid>`) whose initiator is an account of the tenant.
@@ -150,6 +265,36 @@ mod tests {
 
     fn call(name: &str) -> CallId {
         CallId::try_new(name).expect("call id")
+    }
+
+    #[test]
+    fn a_deployment_default_fills_only_the_limits_a_tenant_leaves_out() {
+        let defaults = CallsQuotaDefaults {
+            max_concurrent_rooms: Some(10),
+            max_participants_per_room: Some(25),
+        };
+        assert_eq!(
+            TenantCallsPolicy::UNRESTRICTED.or_defaults(defaults),
+            TenantCallsPolicy {
+                max_concurrent_rooms: Some(10),
+                max_participants_per_room: Some(25),
+                ..TenantCallsPolicy::UNRESTRICTED
+            }
+        );
+        let own = TenantCallsPolicy {
+            enabled: false,
+            max_concurrent_rooms: Some(3),
+            max_participants_per_room: None,
+            token_ttl: Some(Duration::seconds(60)),
+        };
+        assert_eq!(
+            own.or_defaults(defaults),
+            TenantCallsPolicy {
+                max_participants_per_room: Some(25),
+                ..own
+            }
+        );
+        assert_eq!(own.or_defaults(CallsQuotaDefaults::default()), own);
     }
 
     #[test]
@@ -183,6 +328,21 @@ mod tests {
         for unowned in ["sid-only", "::sid", "muc.a.example", "a.example::sid"] {
             assert_eq!(CallRoomOwner::parse(unowned), None, "{unowned}");
         }
+    }
+
+    #[test]
+    fn configured_call_scope_uses_account_and_muc_service_domains() {
+        let scope = CallTenantScope::new(
+            "example.org".parse().expect("account domain"),
+            Some("conference.example.org".parse().expect("MUC domain")),
+        );
+        assert!(scope.owns_call(&call("meeting@conference.example.org")));
+        assert!(scope.owns_call(&call("alice@example.org::sid")));
+        assert!(!scope.owns_call(&call("meeting@muc.example.org")));
+        let account_only =
+            CallTenantScope::new("example.org".parse().expect("account domain"), None);
+        assert!(account_only.owns_call(&call("alice@example.org::sid")));
+        assert!(!account_only.owns_call(&call("meeting@conference.example.org")));
     }
 
     #[test]

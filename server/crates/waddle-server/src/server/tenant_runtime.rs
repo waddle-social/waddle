@@ -498,7 +498,7 @@ impl AppState {
         inputs
     }
 
-    fn tenant_own_services(&self) -> HashMap<TenantId, Arc<TenantServices>> {
+    pub(crate) fn tenant_own_services(&self) -> HashMap<TenantId, Arc<TenantServices>> {
         self.tenant_services
             .read()
             .map_or_else(|_| HashMap::new(), |guard| guard.clone())

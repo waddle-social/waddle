@@ -21,37 +21,7 @@ use jid::BareJid;
 use thiserror::Error;
 use waddle_xmpp::identity::CanonicalDomain;
 
-use super::model::{GrantSubject, RoomAffiliation};
 use super::principal::PrincipalPolicy;
-
-/// Why issuance accepted a grant, recorded with it as provenance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IssuanceBasis {
-    /// The subject is an account of a domain this deployment serves.
-    Local,
-    /// The subject's home is a trusted home, so it may hold a privileged or
-    /// moderator grant.
-    TrustedHome,
-    /// The subject is remote and the grant confers neither privilege nor
-    /// moderation.
-    Unprivileged,
-}
-
-impl IssuanceBasis {
-    pub(crate) fn as_storage(self) -> &'static str {
-        match self {
-            Self::Local => "local",
-            Self::TrustedHome => "trusted_home",
-            Self::Unprivileged => "unprivileged",
-        }
-    }
-
-    pub(crate) fn from_storage(value: &str) -> Option<Self> {
-        [Self::Local, Self::TrustedHome, Self::Unprivileged]
-            .into_iter()
-            .find(|basis| basis.as_storage() == value)
-    }
-}
 
 /// Where a grant subject's account is homed, as seen by the boundary that
 /// decides whether to honour its grant.
@@ -95,13 +65,6 @@ impl ServedAccountDomains {
 /// Why issuance refuses a grant.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum IssuanceRefusal {
-    #[error(
-        "a privileged or moderator grant to a remote account requires its home to be a trusted \
-         home"
-    )]
-    UntrustedHome,
-    #[error("a grant subject is an account, not an identity of a local service")]
-    LocalService,
     #[error("a trusted home is a remote domain that can name a federation peer")]
     InvalidTrustedHome,
     #[error("a domain cannot be both served locally and a trusted home")]
@@ -230,29 +193,6 @@ impl IssuancePolicy {
     /// What a mutation's initiator is decided under.
     pub fn principals(&self) -> &PrincipalPolicy {
         &self.principals
-    }
-
-    /// Decide whether `affiliation` may be issued to `subject`.
-    pub fn check(
-        &self,
-        subject: &GrantSubject,
-        affiliation: RoomAffiliation,
-    ) -> Result<IssuanceBasis, IssuanceRefusal> {
-        let domain = subject.jid().domain().as_str();
-        if self.service_domains.contains(domain) {
-            return Err(IssuanceRefusal::LocalService);
-        }
-        if self.account_domains.contains(domain) {
-            return Ok(IssuanceBasis::Local);
-        }
-        if !affiliation.confers_privilege_or_moderation() {
-            return Ok(IssuanceBasis::Unprivileged);
-        }
-        if self.trusted_homes.contains(domain) {
-            Ok(IssuanceBasis::TrustedHome)
-        } else {
-            Err(IssuanceRefusal::UntrustedHome)
-        }
     }
 }
 

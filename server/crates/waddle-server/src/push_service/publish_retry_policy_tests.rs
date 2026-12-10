@@ -1,9 +1,8 @@
 use super::{
-    claim_publish_job_tx, prune_delivery_attempts_tx, prune_publish_jobs_tx,
-    record_known_publish_job_failure_tx, DatabasePushServiceStore,
+    claim_publish_job_in_write, prune_delivery_attempts_in_write, prune_publish_jobs_in_write,
+    record_known_publish_job_failure_in_write, write_committed, DatabasePushServiceStore,
     PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS, PUBLISH_JOB_STATUS_FAILED,
 };
-use crate::ingress_substrate::EnteredTransaction;
 use crate::push_service::test_support::{notification_item, owner, scalar_i64, store};
 
 async fn expired_batch_backoff_uses_each_rows_durable_count(
@@ -291,14 +290,13 @@ async fn expired_claims_consume_budget_and_park_without_reclaim() {
         .expect("accepted");
     let id = accepted.job_id().to_string();
     for attempt in 1..=PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS {
-        let mut tx = EnteredTransaction::from_fixture_transaction(
-            store.db.begin_immediate().await.expect("claim transaction"),
-        );
-        let claim = claim_publish_job_tx(&mut tx, &id, i64::MAX)
-            .await
-            .expect("claim")
-            .expect("eligible before budget");
-        tx.commit().await.expect("claim commit");
+        let claim_id = id.clone();
+        let claim = write_committed(&store.db, move |tx| {
+            claim_publish_job_in_write(tx, &claim_id, i64::MAX)
+        })
+        .await
+        .expect("claim")
+        .expect("eligible before budget");
         store
             .execute(
                 "UPDATE push_publish_jobs SET claimed_at_ms = 0 WHERE job_id = ?",
@@ -328,13 +326,16 @@ async fn expired_claims_consume_budget_and_park_without_reclaim() {
                 .uncertain_send
         );
         // A late result cannot clear a recovered/parked claim.
-        let mut tx = EnteredTransaction::from_fixture_transaction(
-            store.db.begin_immediate().await.expect("late transaction"),
-        );
-        record_known_publish_job_failure_tx(&mut tx, &claim, "late refusal", crate::time::now_ms())
-            .await
-            .expect("fenced late result");
-        tx.commit().await.expect("late commit");
+        write_committed(&store.db, move |tx| {
+            record_known_publish_job_failure_in_write(
+                tx,
+                &claim,
+                "late refusal",
+                crate::time::now_ms(),
+            )
+        })
+        .await
+        .expect("fenced late result");
     }
     let parked = store
         .load_publish_job(&id)
@@ -347,18 +348,13 @@ async fn expired_claims_consume_budget_and_park_without_reclaim() {
         .await
         .expect("scheduled")
         .is_empty());
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        store
-            .db
-            .begin_immediate()
-            .await
-            .expect("reclaim transaction"),
-    );
-    assert!(claim_publish_job_tx(&mut tx, &id, i64::MAX)
-        .await
-        .expect("reclaim")
-        .is_none());
-    tx.commit().await.expect("reclaim commit");
+    let reclaim_id = id.clone();
+    assert!(write_committed(&store.db, move |tx| {
+        claim_publish_job_in_write(tx, &reclaim_id, i64::MAX)
+    })
+    .await
+    .expect("reclaim")
+    .is_none());
 }
 
 #[tokio::test]
@@ -394,14 +390,13 @@ async fn parked_evidence_survives_pruning_until_explicit_revocation_and_tail() {
         - 1_000;
     store.execute("UPDATE push_publish_jobs SET status = 'failed', uncertain_send = 1, updated_at_ms = ? WHERE job_id = ?", crate::db_params![old, &id]).await.expect("parked evidence");
     store.execute("INSERT INTO push_delivery_attempts (attempt_id, publish_job_id, node, device_id, platform, item_id, status, created_at_ms) VALUES (?, ?, ?, 'device', 'web', 'parked-gc', 'web-delivered', ?)", crate::db_params![uuid::Uuid::new_v4().to_string(), &id, node.node(), old]).await.expect("confirmed sibling evidence");
-    let mut tx = store.db.begin_immediate().await.expect("prune transaction");
-    prune_publish_jobs_tx(&mut tx, node.node(), 0)
-        .await
-        .expect("prune jobs");
-    prune_delivery_attempts_tx(&mut tx, node.node(), 0)
-        .await
-        .expect("prune attempts");
-    tx.commit().await.expect("prune commit");
+    let node_name = node.node().to_owned();
+    write_committed(&store.db, move |tx| {
+        prune_publish_jobs_in_write(tx, &node_name, 0)?;
+        prune_delivery_attempts_in_write(tx, &node_name, 0)
+    })
+    .await
+    .expect("prune jobs and attempts");
     assert!(
         store.load_publish_job(&id).await.expect("read").is_some(),
         "age alone cannot dispose uncertain work"
@@ -419,11 +414,12 @@ async fn parked_evidence_survives_pruning_until_explicit_revocation_and_tail() {
         .await
         .expect("authoritative retirement");
     assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM push_publish_jobs WHERE job_id = ? AND terminal_disposition = 'registration-revoked'", crate::db_params![&id]).await, 1);
-    let mut tx = store.db.begin_immediate().await.expect("tail transaction");
-    prune_publish_jobs_tx(&mut tx, node.node(), 0)
-        .await
-        .expect("tail protects");
-    tx.commit().await.expect("tail commit");
+    let node_name = node.node().to_owned();
+    write_committed(&store.db, move |tx| {
+        prune_publish_jobs_in_write(tx, &node_name, 0)
+    })
+    .await
+    .expect("tail protects");
     assert!(store.load_publish_job(&id).await.expect("read").is_some());
     store
         .execute(
@@ -432,10 +428,11 @@ async fn parked_evidence_survives_pruning_until_explicit_revocation_and_tail() {
         )
         .await
         .expect("elapsed disposition tail");
-    let mut tx = store.db.begin_immediate().await.expect("gc transaction");
-    prune_publish_jobs_tx(&mut tx, node.node(), 0)
-        .await
-        .expect("eligible gc");
-    tx.commit().await.expect("gc commit");
+    let node_name = node.node().to_owned();
+    write_committed(&store.db, move |tx| {
+        prune_publish_jobs_in_write(tx, &node_name, 0)
+    })
+    .await
+    .expect("eligible gc");
     assert!(store.load_publish_job(&id).await.expect("read").is_none());
 }

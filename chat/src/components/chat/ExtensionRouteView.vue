@@ -2,8 +2,10 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { ExternalLink, Grid3X3, List, RefreshCw, WifiOff, X } from "lucide-vue-next";
 import spot from "@waddle/design/assets/spot-empty.svg?url";
-import { css, cx } from "styled-system/css";
-import { btn, empty, iconbtn } from "styled-system/recipes";
+import { css } from "styled-system/css";
+import { btn, iconbtn } from "styled-system/recipes";
+import IconButton from "@/components/ui/IconButton.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import type { ChannelSummary, SpaceSummary } from "@/lib/chat-types";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { ExtensionAnnotationAction } from "@/lib/chat-ui";
@@ -20,7 +22,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  openNav: [];
   close: [];
   invokeAction: [action: ExtensionAnnotationAction];
 }>();
@@ -76,7 +77,7 @@ async function refreshItems() {
     if (requestId !== refreshRequestId || requestedRouteKey !== routeKey.value) return;
     items.value = [];
     state.value = "error";
-    detail.value = error instanceof Error ? error.message : "Could not load extension route.";
+    detail.value = error instanceof Error ? error.message : "Couldn't load this extension.";
   }
 }
 
@@ -113,16 +114,13 @@ onMounted(focusPanel);
 const cls = {
   root: css({ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, bg: "bg.rail", outline: "none" }),
   head: css({ display: "flex", alignItems: "center", gap: "2", flex: "none", minHeight: "header", px: "4", borderBottom: "1px solid {colors.border.soft}" }),
-  nav: css({ lg: { display: "none" } }),
-  sigil: css({ width: "18px", height: "18px", flex: "none", color: "fg.soft" }),
+  sigil: css({ width: "20px", height: "20px", flex: "none", color: "fg.soft" }),
   titles: css({ flex: 1, minWidth: 0 }),
-  title: css({ margin: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", truncate: true }),
+  title: css({ margin: 0, font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}", color: "fg", truncate: true }),
   caption: css({ textStyle: "caption", color: "fg.muted", truncate: true }),
   scroll: css({ flex: 1, minHeight: 0, overflowX: "hidden", overflowY: "auto", p: "3" }),
-  loading: css({ display: "flex", height: "100%", alignItems: "center", justifyContent: "center", textStyle: "caption", color: "fg.muted" }),
   error: css({ display: "flex", alignItems: "center", gap: "3", p: "4", borderRadius: "panel", bg: "danger.subtle", color: "danger.text", fontSize: "sm", fontWeight: 600, "& svg": { width: "16px", height: "16px", flex: "none" } }),
   empty: css({ minHeight: "100%", justifyContent: "center" }),
-  emptyTitle: css({ margin: 0, font: "700 24px/1.2 {fonts.display}", color: "fg", textWrap: "balance" }),
   list: css({ display: "grid", gap: "2" }),
   gallery: css({ display: "grid", gap: "3", gridTemplateColumns: "1fr", sm: { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }, xl: { gridTemplateColumns: "repeat(3, minmax(0, 1fr))" } }),
   card: css({ minWidth: 0, display: "flex", flexDirection: "column", gap: "2", p: "4", borderRadius: "panel", bg: "surface", border: "1px solid {colors.border.soft}" }),
@@ -144,59 +142,39 @@ const cls = {
     :aria-label="route?.label ? `${route.label} extension route` : 'Extension route'"
   >
     <header :class="cls.head">
-      <button
-        :class="cx(iconbtn(), cls.nav)"
-        type="button"
-        aria-label="Open navigation"
-        @click="emit('openNav')"
-      >
-        <List aria-hidden="true" />
-      </button>
       <component :is="surfaceIcon" :class="cls.sigil" aria-hidden="true" />
       <div :class="cls.titles">
         <h2 :class="cls.title">{{ route?.label ?? "Extension" }}</h2>
         <div :class="cls.caption">
-          {{ channel?.name ?? "Channel" }}<span v-if="waddle"> · {{ waddle.name }}</span>
+          {{ channel?.name ?? "Room" }}<span v-if="waddle"> · {{ waddle.name }}</span>
         </div>
       </div>
-      <button
-        :class="iconbtn()"
-        type="button"
-        aria-label="Refresh"
-        :disabled="state === 'loading'"
-        @click="refreshItems"
-      >
+      <IconButton label="Refresh" :disabled="state === 'loading'" @click="refreshItems">
         <RefreshCw aria-hidden="true" />
-      </button>
-      <button
-        :class="iconbtn()"
-        type="button"
-        aria-label="Close extension route"
-        @click="emit('close')"
-      >
+      </IconButton>
+      <IconButton label="Close" @click="emit('close')">
         <X aria-hidden="true" />
-      </button>
+      </IconButton>
     </header>
 
     <div :class="cls.scroll">
-      <div v-if="state === 'loading'" :class="cls.loading" role="status">
-        Loading…
-      </div>
-      <div v-else-if="state === 'error'" :class="cls.error">
-        <WifiOff aria-hidden="true" />
-        <span>{{ detail }}</span>
-      </div>
-      <div v-else-if="actionError" :class="cls.error">
+      <PageStatus v-if="state === 'loading'" state="loading" />
+      <PageStatus v-else-if="state === 'error'" state="error" :message="detail" @retry="refreshItems" />
+      <div v-else-if="actionError" :class="cls.error" role="alert">
         <WifiOff aria-hidden="true" />
         <span>{{ actionError }}</span>
       </div>
       <!-- Headline derives from the route's label ("No saved links yet"),
            so any extension route gets a meaningful empty state. -->
-      <div v-else-if="items.length === 0" :class="cx(empty(), cls.empty)" role="status">
-        <img :src="spot" alt="" />
-        <h3 :class="cls.emptyTitle">{{ emptyHeadline }}</h3>
-        <p>Items added through {{ route?.label ?? "this extension" }} will appear here.</p>
-      </div>
+      <PageStatus
+        v-else-if="items.length === 0"
+        state="empty"
+        :class="cls.empty"
+        :image="spot"
+        :title="emptyHeadline"
+        title-tag="h3"
+        :body="`Items added through ${route?.label ?? 'this extension'} will appear here.`"
+      />
       <div v-else :class="route?.surface === 'gallery' ? cls.gallery : cls.list">
         <article
           v-for="item in items"

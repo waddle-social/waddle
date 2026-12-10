@@ -421,8 +421,8 @@ async fn seed_initial_xmpp_topology(
     // announcements and microblog-style posts. Access model is
     // `community_feed()`: anyone can subscribe and read, and any
     // authenticated member may publish (`publish_model: Open`), per
-    // XEP-0472 §"Replying to a Post". Calendar keeps `community_calendar()`
-    // plus an RSVP carve-out. XEP-0501 stories are per-account PEP nodes.
+    // XEP-0472 §"Replying to a Post". XEP-0501 stories are per-account PEP
+    // nodes.
     pubsub_storage
         .get_or_create_node(&community_jid, waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED)
         .await
@@ -437,9 +437,10 @@ async fn seed_initial_xmpp_topology(
         .map_err(|error| anyhow::anyhow!("failed to configure social feed node: {error}"))?;
 
     // xCal Proto-calendar events — community-wide PubSub node for
-    // events with optional RSVP tracking. Calendar event creation stays
-    // owner-only; per-attendee RSVP items have a separate authenticated
-    // member carve-out in the IQ handler.
+    // events with optional RSVP tracking. `community_calendar()` lets any
+    // member publish, so any member creates an event; the IQ handler keeps
+    // changing one to its organiser and community owners, and has a
+    // separate carve-out for per-attendee RSVP items.
     pubsub_storage
         .get_or_create_node(&community_jid, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
         .await

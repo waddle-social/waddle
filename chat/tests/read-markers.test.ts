@@ -262,6 +262,21 @@ describe("useChannelReadMarkers", () => {
     });
     expect(r.latestRemoteMessageId.value).toBe("a");
   });
+
+  test("latestRemoteMessageId ignores thread replies the channel feed hides", () => {
+    const messages = ref<TimelineMessage[]>([
+      { id: "root", threadId: "root", body: "", nick: "", timestamp: 0 } as TimelineMessage,
+      { id: "reply", threadId: "root", body: "", nick: "", timestamp: 1 } as TimelineMessage,
+    ]);
+    const r = useChannelReadMarkers({
+      xmppClient: ref<BrowserXmppClient | null>(makeChannelClient()),
+      activeSpaceId: ref("space"),
+      activeChannelId: ref("general"),
+      currentChannel: ref(channel()),
+      messages,
+    });
+    expect(r.latestRemoteMessageId.value).toBe("root");
+  });
 });
 
 describe("useDmReadMarkers", () => {

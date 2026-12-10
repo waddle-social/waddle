@@ -482,7 +482,7 @@ impl WaddleWindow {
     fn pin_row(&self, pin: &Pin, can_unpin: bool, conversation: &Conversation) -> adw::ActionRow {
         let author = pin.author();
         let row = result_row(
-            &preview(author, &pin.text),
+            &self.recorded_preview(&conversation.jid, &pin.target, author, &pin.text),
             &format!("{author} · {}", when_rfc3339(&pin.message_at)),
         );
         let (window, target) = (self.clone(), pin.target.clone());
@@ -631,7 +631,7 @@ impl WaddleWindow {
 
     fn hit_row(&self, hit: &SearchHit) -> adw::ActionRow {
         let row = result_row(
-            &preview(&hit.sender, &hit.body),
+            &preview(&hit.sender, &hit.body, &[], &|_| None),
             &format!("{} · {}", hit.sender, when(hit.timestamp_ms)),
         );
         let (window, target) = (self.clone(), hit.stanza_id.clone());

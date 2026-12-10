@@ -4,8 +4,9 @@
 
 The audit trail is tenant-local durable data, not telemetry. The tenant that owns
 an addressed call owns its records, even when the subject is an account on a
-co-hosted tenant. Retention is initially 365 days; #3334 will supply the effective
-tenant setting. The current persistence substrate is the tenant-local Turso
+co-hosted tenant. Retention is per tenant: the manifest's
+`calls.auditRetentionDays`, else the deployment default (365 days); a value
+below the deployment minimum is refused (`docs/operations/tenant-calls.md`). The current persistence substrate is the tenant-local Turso
 database (ADR-0022), rather than a second database service.
 
 The store must accept the caller's transaction: a successful transition and its
@@ -86,9 +87,10 @@ call; lifecycle records also carry the exact durable binding ID. The subject's
 account home is resolved separately from the addressed call owner. An account
 from another served tenant is a visitor, and only the owner's database receives
 the record. Existing signaling restrictions still apply; the audit layer
-does not add cross-domain Jingle or guest access. Guest grants, tenant-owner/
-deployment-operator termination powers, and per-tenant retention settings
-belong to their own feature tickets. Human moderator/operator attribution
+does not add cross-domain Jingle or guest access. Guest grants and tenant-owner/
+deployment-operator termination powers belong to their own feature tickets, as
+do the call settings other than audit retention (#3334 carries them; each
+feature enforces its own). Human moderator/operator attribution
 for room-effect-driven removals requires the authenticated actor to be
 carried through those producers (#1570); this foundation records the actual
 service actor and explicit removal cause rather than inventing a person.
@@ -113,11 +115,20 @@ JID (the room JID is optional, e.g. for a DM report). These are storage
 operations, not permission checks. The owning runtime must already be resolved
 before a producer opens its transaction. The hourly retention pass visits only
 tenants with their own databases and deletes records strictly older than the
-365-day cutoff, in 512-row batches with a four-batch per-tenant and
+tenant's retention, read from the manifest at each pass, in 512-row batches with a four-batch per-tenant and
 64-batch global per-pass budget. It rotates tenant order, yields between
 batches and checks shutdown and tenant eviction. The first sweep is delayed
 until the normal interval. Only the retention path and tenant purge may remove
 audit records; update and replacement are rejected by database triggers.
+
+Schema version 9 adds `call_settings_recorded`: one row holding the call
+settings last compared with the trail (#3334). A pass that finds the settings
+in force differ appends one `call_setting_changed` record per setting (kind
+`call`, no call ID, the setting and its old and new value in the payload, the
+tenant configuration as the service actor) and replaces the row in the same
+transaction. Replicas that see the same change therefore record it once.
+`read_call_setting_changes` is the typed reader; the lifecycle reader does not
+return these records.
 
 Like the other tenant migrations, the v6→v7 step and schema version stamp
 commit in one transaction. A failed migration leaves v6 intact. This is a

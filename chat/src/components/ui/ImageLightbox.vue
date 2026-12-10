@@ -31,8 +31,8 @@ const controlClass = css({
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  width: "44px",
-  height: "44px",
+  width: "target",
+  height: "target",
   border: 0,
   borderRadius: "pill",
   bg: "material.media",
@@ -96,7 +96,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="open && current" :class="rootClass" role="dialog" aria-modal="true" data-theme="night">
-      <button type="button" :class="backdropClass" aria-label="Close image" @click="close" />
+      <button type="button" :class="backdropClass" aria-label="Close" @click="close" />
 
       <div :class="toolbarClass">
         <AppTooltip v-if="currentUrl" label="Download" placement="bottom">
@@ -112,8 +112,8 @@ onBeforeUnmount(() => {
             <Download aria-hidden="true" />
           </a>
         </AppTooltip>
-        <AppTooltip label="Close (Esc)" placement="bottom">
-          <button :class="controlClass" type="button" aria-label="Close lightbox" @click="close">
+        <AppTooltip label="Close" shortcut="Esc" placement="bottom">
+          <button :class="controlClass" type="button" aria-label="Close" @click="close">
             <X aria-hidden="true" />
           </button>
         </AppTooltip>

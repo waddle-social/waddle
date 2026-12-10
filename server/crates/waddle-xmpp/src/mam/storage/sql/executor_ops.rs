@@ -9,17 +9,18 @@ use waddle_xmpp_core::xep0359::OriginId;
 
 use super::{lookup, query_connection, write};
 use crate::mam::storage::{
-    MamArchiveKind, MamSqlExecutor, MamStorageError, StoreOutcome, TerminalTombstoneOutcome,
+    MamArchiveKind, MamSqlExecutor, MamSqlSyncExecutor, MamStorageError, StoreOutcome,
+    TerminalTombstoneOutcome,
 };
 
 /// Store `message` in `archive`; `conn` must be inside a write transaction.
 /// A `TombstoneHit` outcome means the caller should roll back.
-pub async fn store_message(
-    conn: &mut dyn MamSqlExecutor,
+pub fn store_message_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     archive: &BareJid,
     message: &ArchivedMessage,
 ) -> Result<StoreOutcome, MamStorageError> {
-    write::store_message_sqlite_connection(conn, archive, message).await
+    write::store_message_sqlite_sync(conn, archive, message)
 }
 
 pub async fn count_messages(
@@ -81,18 +82,18 @@ pub async fn get_message_by_archive_or_stanza_id(
 
 /// Tombstone `archive_id` and its corrections; `conn` must be inside a write
 /// transaction so they change together.
-pub async fn replace_with_tombstone(
-    conn: &mut dyn MamSqlExecutor,
+pub fn replace_with_tombstone_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     archive_id: &str,
     tombstone: ArchivedTombstone,
 ) -> Result<bool, MamStorageError> {
-    write::replace_with_tombstone_sqlite_connection(conn, archive_id, tombstone).await
+    write::replace_with_tombstone_sqlite_sync(conn, archive_id, tombstone)
 }
 
-pub async fn replace_with_terminal_tombstone(
-    conn: &mut dyn MamSqlExecutor,
+pub fn replace_with_terminal_tombstone_sync(
+    conn: &mut dyn MamSqlSyncExecutor,
     archive_id: &str,
     tombstone: ArchivedTombstone,
 ) -> Result<TerminalTombstoneOutcome, MamStorageError> {
-    write::replace_with_terminal_tombstone_sqlite_connection(conn, archive_id, tombstone).await
+    write::replace_with_terminal_tombstone_sqlite_sync(conn, archive_id, tombstone)
 }

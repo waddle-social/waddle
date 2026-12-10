@@ -41,16 +41,6 @@ package(waddle-permissions) & binary(=it) & (
 '''
 test-group = 'spicedb-live'
 
-[[profile.default.overrides]]
-filter = '''
-package(waddle-server) & binary(=it) & (
-    test(/^host_grant_projection::live_spicedb_/)
-    | test(/^host_grant_remote_principals::live_spicedb_/)
-    | test(/^host_grant_restore::live_spicedb_/)
-)
-'''
-test-group = 'spicedb-live'
-
 [profile.ci]
 # Show every failure in one run instead of cancelling on the first one,
 # matching the old `cargo test` per-binary behavior.

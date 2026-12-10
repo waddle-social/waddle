@@ -241,103 +241,96 @@ impl kameo::message::Message<CreateAuthSession> for DbActor {
             .map_err(|_| DatabaseError::QueryFailed("auth context version overflow".to_string()))?;
         let principal_auth_epoch = i64::try_from(msg.principal_auth_epoch)
             .map_err(|_| DatabaseError::QueryFailed("principal auth epoch overflow".to_string()))?;
-        let mut tx = self.db.begin().await?;
         let users = auth_table_reference(&self.db, AuthTable::Users);
-        tx.execute(
-            &format!(
-                r#"
+        let retired = auth_table_reference(&self.db, AuthTable::RetiredJids);
+        let sessions = auth_table_reference(&self.db, AuthTable::Sessions);
+        // Every refusal returns its error, which rolls the transaction back.
+        self.db
+            .write(move |tx| {
+                tx.execute(
+                    &format!(
+                        r#"
             INSERT INTO {users} (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT DO NOTHING
             "#
-            ),
-            crate::db_params![
-                &msg.user_jid,
-                &msg.username,
-                &msg.xmpp_localpart,
-                msg.localpart_key.as_ref().map(|key| key.as_str()),
-                &msg.tenant_id,
-                &msg.created_at,
-                &msg.created_at
-            ],
-        )
-        .await?;
+                    ),
+                    crate::db_params![
+                        &msg.user_jid,
+                        &msg.username,
+                        &msg.xmpp_localpart,
+                        msg.localpart_key.as_ref().map(|key| key.as_str()),
+                        &msg.tenant_id,
+                        &msg.created_at,
+                        &msg.created_at
+                    ],
+                )?;
 
-        // The insert does nothing for a JID that already has its row, and
-        // also where another account of the tenant already holds the name
-        // or its key. A session needs its own account's row: without one
-        // it would never resolve, so none is created.
-        let mut rows = tx
-            .query(
-                &format!("SELECT 1 FROM {users} WHERE jid = ?"),
-                crate::db_params![&msg.user_jid],
-            )
-            .await?;
-        let has_account_row = rows.next().await?.is_some();
-        drop(rows);
-        if !has_account_row {
-            tx.rollback().await?;
-            return Err(DatabaseError::QueryFailed(
-                ACCOUNT_ROW_CONFLICT_REFUSAL.to_owned(),
-            ));
-        }
+                // The insert does nothing for a JID that already has its row, and
+                // also where another account of the tenant already holds the name
+                // or its key. A session needs its own account's row: without one
+                // it would never resolve, so none is created.
+                let has_account_row = tx
+                    .query_one(
+                        &format!("SELECT 1 FROM {users} WHERE jid = ?"),
+                        crate::db_params![&msg.user_jid],
+                    )?
+                    .is_some();
+                if !has_account_row {
+                    return Err(DatabaseError::QueryFailed(
+                        ACCOUNT_ROW_CONFLICT_REFUSAL.to_owned(),
+                    ));
+                }
 
-        // The insert above creates the account row of a JID that has none.
-        // A retired JID gets neither that row nor a session: the ledger is
-        // read in this transaction, after the insert, so a retirement that
-        // commits meanwhile is seen (`auth::retirement`).
-        if let Some(key) = msg
-            .user_jid
-            .parse::<jid::BareJid>()
-            .ok()
-            .and_then(|jid| crate::retirement::retirement_key_of(&jid))
-        {
-            let retired = auth_table_reference(&self.db, AuthTable::RetiredJids);
-            let mut rows = tx
-                .query(
-                    &format!("SELECT 1 FROM {retired} WHERE jid_key = ?"),
-                    crate::db_params![key],
-                )
-                .await?;
-            let is_retired = rows.next().await?.is_some();
-            drop(rows);
-            if is_retired {
-                tx.rollback().await?;
-                return Err(DatabaseError::QueryFailed(
-                    crate::retirement::RETIRED_JID_REFUSAL.to_owned(),
-                ));
-            }
-        }
+                // The insert above creates the account row of a JID that has none.
+                // A retired JID gets neither that row nor a session: the ledger is
+                // read in this transaction, after the insert, so a retirement that
+                // commits meanwhile is seen (`auth::retirement`).
+                if let Some(key) = msg
+                    .user_jid
+                    .parse::<jid::BareJid>()
+                    .ok()
+                    .and_then(|jid| crate::retirement::retirement_key_of(&jid))
+                {
+                    let is_retired = tx
+                        .query_one(
+                            &format!("SELECT 1 FROM {retired} WHERE jid_key = ?"),
+                            crate::db_params![key],
+                        )?
+                        .is_some();
+                    if is_retired {
+                        return Err(DatabaseError::QueryFailed(
+                            crate::retirement::RETIRED_JID_REFUSAL.to_owned(),
+                        ));
+                    }
+                }
 
-        // The column is TEXT on both engines (index-served principal
-        // resolution with one shared SQL string); bind the string form.
-        let sessions = auth_table_reference(&self.db, AuthTable::Sessions);
-        tx.execute(
-            &format!(
-                r#"
+                // The column is TEXT on both engines (index-served principal
+                // resolution with one shared SQL string); bind the string form.
+                tx.execute(
+                    &format!(
+                        r#"
             INSERT INTO {sessions} (
                 id, user_jid, token_hash, auth_context_id, auth_context_version,
                 principal_auth_epoch, expires_at, created_at, last_used_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#
-            ),
-            crate::db_params![
-                &msg.session_id,
-                &msg.user_jid,
-                &msg.token_hash,
-                msg.auth_context_id.to_string(),
-                auth_context_version,
-                principal_auth_epoch,
-                msg.expires_at.clone(),
-                &msg.created_at,
-                &msg.last_used_at
-            ],
-        )
-        .await?;
-
-        tx.commit().await?;
-
-        Ok(())
+                    ),
+                    crate::db_params![
+                        &msg.session_id,
+                        &msg.user_jid,
+                        &msg.token_hash,
+                        msg.auth_context_id.to_string(),
+                        auth_context_version,
+                        principal_auth_epoch,
+                        msg.expires_at.clone(),
+                        &msg.created_at,
+                        &msg.last_used_at
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
     }
 }
 

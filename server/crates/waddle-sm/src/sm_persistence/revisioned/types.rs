@@ -138,6 +138,153 @@ impl Mutation<'_> {
     }
 }
 
+/// A [`Request`] copied out of its borrows, so a writer command can carry it.
+pub(super) struct OwnedRequest {
+    id: Uuid,
+    mutation: OwnedMutation,
+}
+
+enum OwnedMutation {
+    Create {
+        generation: Uuid,
+        principal: AuthenticatedPrincipalRef,
+        session: Box<PersistedSession>,
+        unacked: Vec<PersistedUnackedStanza>,
+        drained: Vec<PersistedIngressAppend>,
+    },
+    Snapshot {
+        revision: Revision,
+        session: Box<PersistedSession>,
+        unacked: Vec<PersistedUnackedStanza>,
+        drained: Vec<PersistedIngressAppend>,
+    },
+    Append {
+        revision: Revision,
+        append: Box<PersistedDetachedAppend>,
+    },
+    Expose {
+        revision: Revision,
+        ordinal: u64,
+    },
+    Acknowledge {
+        revision: Revision,
+        h: u32,
+        mode: SmAcknowledgementMode,
+    },
+    /// Confirm, tombstone and prune are refused identically before they
+    /// touch a row, so only their identity is carried.
+    Refused {
+        revision: Revision,
+    },
+    Retire {
+        revision: Revision,
+    },
+}
+
+impl OwnedRequest {
+    pub(super) fn new(request: &Request<'_>) -> Self {
+        let mutation = match &request.mutation {
+            Mutation::Create {
+                generation,
+                principal,
+                session,
+                unacked,
+                drained,
+            } => OwnedMutation::Create {
+                generation: *generation,
+                principal: (*principal).clone(),
+                session: Box::new((*session).clone()),
+                unacked: unacked.to_vec(),
+                drained: drained.to_vec(),
+            },
+            Mutation::Snapshot {
+                revision,
+                session,
+                unacked,
+                drained,
+            } => OwnedMutation::Snapshot {
+                revision: (*revision).clone(),
+                session: Box::new((*session).clone()),
+                unacked: unacked.to_vec(),
+                drained: drained.to_vec(),
+            },
+            Mutation::Append { revision, append } => OwnedMutation::Append {
+                revision: (*revision).clone(),
+                append: Box::new((*append).clone()),
+            },
+            Mutation::Expose { revision, ordinal } => OwnedMutation::Expose {
+                revision: (*revision).clone(),
+                ordinal: *ordinal,
+            },
+            Mutation::Acknowledge { revision, h, mode } => OwnedMutation::Acknowledge {
+                revision: (*revision).clone(),
+                h: *h,
+                mode: *mode,
+            },
+            Mutation::ConfirmAcknowledgement { revision, .. }
+            | Mutation::Tombstone { revision, .. }
+            | Mutation::Prune { revision, .. } => OwnedMutation::Refused {
+                revision: (*revision).clone(),
+            },
+            Mutation::Retire { revision } => OwnedMutation::Retire {
+                revision: (*revision).clone(),
+            },
+        };
+        Self {
+            id: request.id,
+            mutation,
+        }
+    }
+
+    pub(super) fn request(&self) -> Request<'_> {
+        let mutation = match &self.mutation {
+            OwnedMutation::Create {
+                generation,
+                principal,
+                session,
+                unacked,
+                drained,
+            } => Mutation::Create {
+                generation: *generation,
+                principal,
+                session,
+                unacked,
+                drained,
+            },
+            OwnedMutation::Snapshot {
+                revision,
+                session,
+                unacked,
+                drained,
+            } => Mutation::Snapshot {
+                revision,
+                session,
+                unacked,
+                drained,
+            },
+            OwnedMutation::Append { revision, append } => Mutation::Append { revision, append },
+            OwnedMutation::Expose { revision, ordinal } => Mutation::Expose {
+                revision,
+                ordinal: *ordinal,
+            },
+            OwnedMutation::Acknowledge { revision, h, mode } => Mutation::Acknowledge {
+                revision,
+                h: *h,
+                mode: *mode,
+            },
+            OwnedMutation::Refused { revision } => Mutation::Prune {
+                revision,
+                sequences: &[],
+            },
+            OwnedMutation::Retire { revision } => Mutation::Retire { revision },
+        };
+        Request {
+            id: self.id,
+            mutation,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyResult {
     /// The revision after this operation committed.

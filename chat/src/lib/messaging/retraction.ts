@@ -45,6 +45,7 @@ export function retractTimelineMessage(
   delete next.isSticker;
   delete next.mentions;
   delete next.broadcastMention;
+  delete next.broadcastSpans;
   delete next.forumPostKind;
   delete next.forumTitle;
   delete next.forumThreadTitle;

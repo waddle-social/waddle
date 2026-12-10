@@ -942,7 +942,7 @@ pub(super) async fn project_groupchat_inbox(
     outcome
 }
 
-async fn push_projected_inbox(
+pub(super) async fn push_projected_inbox(
     deps: &Deps<'_>,
     owner: &BareJid,
     outcome: super::effects::EffectOutcome,
@@ -1011,6 +1011,7 @@ pub(crate) async fn push_inbox_update_with(
     let Some(state) = deps.web_socket_state else {
         return Vec::new();
     };
+    clear_read_banners(state, user, entry);
     let resources = state
         .deps
         .app_state
@@ -1041,6 +1042,53 @@ pub(crate) async fn push_inbox_update_with(
         }
     }
     delivered
+}
+
+/// A row with nothing unread was read (or answered) on some device: tell the
+/// account's push-only browsers, which hold a banner for it and get no
+/// inbox push. Sent off the stanza path; the push service contacts only
+/// devices that were sent a banner for the conversation since its last read.
+///
+/// ponytail: one push-store lookup per read row; move behind an in-memory
+/// "banner outstanding" set if it shows up in profiles.
+pub(super) fn clear_read_banners(
+    state: &crate::server::routes::websocket::WebSocketState,
+    user: &BareJid,
+    entry: &InboxEntry,
+) {
+    if entry.unread != 0 {
+        return;
+    }
+    let store = std::sync::Arc::clone(&state.deps.protocol.push_service);
+    let inbox = state.inbox_storage_of(user);
+    let (user, conversation, thread) =
+        (user.clone(), entry.partner.clone(), entry.thread_id.clone());
+    tokio::spawn(async move {
+        let thread = thread.as_deref();
+        let sent = async {
+            // One indexed read first: most reads never pushed a banner.
+            if !store
+                .banner_outstanding(&user, &conversation, thread)
+                .await?
+            {
+                return Ok(0);
+            }
+            // The position the row is read through; unknown clears all.
+            let read_through = inbox
+                .read_position(&user, &conversation, thread)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|ordinal| u64::try_from(ordinal.to_storage()).ok());
+            store
+                .send_read_clear(&user, &conversation, thread, read_through)
+                .await
+        }
+        .await;
+        if let Err::<usize, _>(error) = sent {
+            warn!(%error, "read-clear push was not sent");
+        }
+    });
 }
 
 /// A captured inbox refresh uses only its original account resources.

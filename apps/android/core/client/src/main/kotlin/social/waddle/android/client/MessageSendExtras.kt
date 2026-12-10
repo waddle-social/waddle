@@ -209,7 +209,7 @@ private fun MarkupRefType.wireType(): WaddleMarkupSpanType = when (this) {
  * `(0, 0)` is the wire's anchor-only sentinel and must not be emitted
  * for a body-positioned mention.
  */
-private fun mentionReferences(mentions: List<MentionRef>, shiftBy: UInt): List<WaddleReference> =
+internal fun mentionReferences(mentions: List<MentionRef>, shiftBy: UInt): List<WaddleReference> =
     mentions.mapNotNull { mention ->
         if (mention.end <= mention.begin) return@mapNotNull null
         WaddleReference(

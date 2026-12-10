@@ -66,6 +66,12 @@ pub enum TenantDbError {
     /// died or lost the reply). The data may or may not be durable.
     #[error("commit outcome unknown: the commit was sent but no reply arrived")]
     CommitOutcomeUnknown,
+    /// A member of a group commit was rolled back with the whole batch before
+    /// its `COMMIT`, because another member's statement made the engine abort
+    /// the shared transaction. Nothing of this command is durable and it never
+    /// failed on its own: running it again is safe.
+    #[error("the write batch was rolled back before its commit; the command can be retried")]
+    BatchRolledBack,
     /// A column read as the wrong type or out of range.
     #[error("row access: {0}")]
     RowAccess(String),
@@ -75,7 +81,10 @@ impl TenantDbError {
     /// True for errors where re-running the whole unit of work may succeed.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
-        matches!(self, Self::Busy(_) | Self::Conflict(_))
+        matches!(
+            self,
+            Self::Busy(_) | Self::Conflict(_) | Self::BatchRolledBack
+        )
     }
 
     pub(crate) fn io(context: impl Into<String>, source: std::io::Error) -> Self {
@@ -92,11 +101,22 @@ impl TenantDbError {
             turso::Error::BusySnapshot(_) => Self::Conflict(msg),
             turso::Error::Constraint(_) => Self::Constraint(msg),
             turso::Error::BatchStatementFailed { error, .. } => Self::from_turso(error),
+            // The engine's own conflict and lock messages, matched whole: an
+            // SQL error that merely mentions a conflict (an `ON CONFLICT`
+            // target with no matching key) is not one, and retrying it can
+            // never succeed.
             _ => {
                 let lower = msg.to_ascii_lowercase();
-                if lower.contains("snapshot") || lower.contains("conflict") {
+                if msg == "Write-write conflict"
+                    || msg == "Database schema conflict"
+                    || msg.starts_with("Conflict: ")
+                    || lower.contains("snapshot is stale")
+                {
                     Self::Conflict(msg)
-                } else if lower.contains("database is locked") || lower.contains("busy") {
+                } else if lower.contains("database is locked")
+                    || lower.contains("database table is locked")
+                    || lower == "database is busy"
+                {
                     Self::Busy(msg)
                 } else if lower.contains("constraint") || lower.contains("raise(abort") {
                     Self::Constraint(msg)
@@ -105,5 +125,74 @@ impl TenantDbError {
                 }
             }
         }
+    }
+}
+
+/// A copy for each member of a failed group commit. [`std::io::Error`] is not
+/// `Clone`, so an `Io` error is rebuilt from its kind and text.
+impl Clone for TenantDbError {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Busy(m) => Self::Busy(m.clone()),
+            Self::Conflict(m) => Self::Conflict(m.clone()),
+            Self::Constraint(m) => Self::Constraint(m.clone()),
+            Self::Sql(m) => Self::Sql(m.clone()),
+            Self::Io { context, source } => Self::Io {
+                context: context.clone(),
+                source: std::io::Error::new(source.kind(), source.to_string()),
+            },
+            Self::Closed => Self::Closed,
+            Self::TooManyOpen { max } => Self::TooManyOpen { max: *max },
+            Self::Panicked(m) => Self::Panicked(m.clone()),
+            Self::Poisoned(m) => Self::Poisoned(m.clone()),
+            Self::SchemaVersion {
+                path,
+                expected,
+                found,
+            } => Self::SchemaVersion {
+                path: path.clone(),
+                expected: *expected,
+                found: *found,
+            },
+            Self::TransactionEnded => Self::TransactionEnded,
+            Self::TransactionTimedOut => Self::TransactionTimedOut,
+            Self::TransactionCancelled => Self::TransactionCancelled,
+            Self::ReentrantTransaction => Self::ReentrantTransaction,
+            Self::CommitOutcomeUnknown => Self::CommitOutcomeUnknown,
+            Self::BatchRolledBack => Self::BatchRolledBack,
+            Self::RowAccess(m) => Self::RowAccess(m.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TenantDbError;
+
+    fn classify(message: &str) -> TenantDbError {
+        TenantDbError::from_turso(&turso::Error::Error(message.to_owned()))
+    }
+
+    #[test]
+    fn engine_conflicts_and_locks_are_retryable() {
+        for message in [
+            "Write-write conflict",
+            "Database schema conflict",
+            "Conflict: row changed",
+            "Database snapshot is stale. You must rollback and retry the whole transaction.",
+            "database is locked",
+            "database table is locked",
+            "Database is busy",
+        ] {
+            assert!(classify(message).is_retryable(), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_sql_error_naming_a_conflict_clause_is_not_retryable() {
+        let error = classify(
+            "Parse error: ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint",
+        );
+        assert!(!error.is_retryable(), "{error:?}");
     }
 }

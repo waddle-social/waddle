@@ -14,6 +14,8 @@ import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.android.client.testMessage
 import social.waddle.android.client.testSessionInfo
 import social.waddle.client.ffi.WaddleNotifyMode
+import social.waddle.client.ffi.WaddleReference
+import social.waddle.client.ffi.WaddleReferenceType
 import social.waddle.client.ffi.WaddleStanzaId
 
 class NotificationPolicyTest {
@@ -357,6 +359,25 @@ class NotificationPolicyTest {
             occupantJid = { room, nick -> occupants[room to nick] },
         ),
     )
+
+    @Test
+    fun `the text drops the reply quote and reads mentions as who they name`() = runTest {
+        // Wire body: "> old\n\n" (7 code points) + "hey @ally and @zed".
+        val decision = namedPolicy.decide(
+            testMessage(
+                from = "bob@waddle.test/web",
+                body = "> old\n\nhey @ally and @zed",
+                replyFallbackStart = 0u,
+                replyFallbackEnd = 7u,
+                references = listOf(
+                    WaddleReference(WaddleReferenceType.Mention, "xmpp:alice@waddle.test", 11u, 16u, null),
+                    WaddleReference(WaddleReferenceType.Mention, "xmpp:carol@waddle.test", 21u, 25u, null),
+                ),
+            ),
+        )
+
+        assertEquals("hey @Alice Liddell and @carol", decision?.body)
+    }
 
     @Test
     fun `senders read as their display names`() = runTest {

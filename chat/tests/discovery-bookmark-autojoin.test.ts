@@ -154,6 +154,45 @@ describe("discoverTopology XEP-0402 bookmark autojoin", () => {
     });
   });
 
+  test("marks a home room left when the user's bookmark has autojoin off and notifications never", async () => {
+    await withFakeDomParser(async () => {
+      const left = (mode: string, attrs = "") =>
+        `<conference xmlns="urn:xmpp:bookmarks:1" name="R"><extensions><notify xmlns="urn:xmpp:notification-settings:1">${attrs ? `<always ${attrs}/>` : ""}<${mode}/></notify></extensions></conference>`;
+      const topology = await discoverTopology(
+        topologyClient({
+          spaceBookmarks: [],
+          userBookmarks: [
+            { id: "left@muc.example.test", payloadXml: left("never") },
+            // An identity-scoped setting is not the fallback.
+            { id: "scoped@muc.example.test", payloadXml: left("never", 'identity-category="client"') },
+            { id: "quiet@muc.example.test", payloadXml: left("on-mention") },
+            // Unknown children are skipped on the way to the fallback, as in Rust.
+            { id: "unknown@muc.example.test", payloadXml: left("never").replace("<never/>", "<later/><never/>") },
+            { id: "plain@muc.example.test", name: "Plain", autojoin: false },
+            {
+              id: "muted@muc.example.test",
+              payloadXml: '<conference xmlns="urn:xmpp:bookmarks:1" autojoin="true"><extensions><notify xmlns="urn:xmpp:notification-settings:1"><never/></notify></extensions></conference>',
+            },
+          ],
+          rooms: ["left", "scoped", "quiet", "unknown", "plain", "muted"].map((local) => ({ jid: `${local}@muc.example.test` })),
+        }),
+        "alice@example.test",
+      );
+
+      const hasLeft = (local: string) =>
+        topology.rooms.find((room) => room.jid === `${local}@muc.example.test`)?.hasLeft ?? false;
+      expect(hasLeft("left")).toBe(true);
+      expect(hasLeft("scoped")).toBe(true);
+      expect(hasLeft("quiet")).toBe(false);
+      expect(hasLeft("unknown")).toBe(true);
+      // autojoin off alone used to be written with a notification mode.
+      expect(hasLeft("plain")).toBe(false);
+      // Muted but still in the room.
+      expect(hasLeft("muted")).toBe(false);
+      expect(topology.rooms.find((room) => room.jid === "left@muc.example.test")?.autojoin).toBe(false);
+    });
+  });
+
   test("ignores non-bookmark XEP-0503 space items when MUC disco is empty", async () => {
     await withFakeDomParser(async () => {
       const topology = await discoverTopology(

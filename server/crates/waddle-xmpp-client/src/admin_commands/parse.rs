@@ -184,6 +184,7 @@ pub fn parse_admin_spaces_list_result(iq: &Element) -> ParseResult<AdminSpacesLi
             description: field_text_opt(item, "description"),
             icon_url: field_text_opt(item, "icon_url"),
             channel_count: field_u32(item, "channel_count")?,
+            link_count: field_u32(item, "link_count")?,
             member_count: field_u32(item, "member_count")?,
         });
     }

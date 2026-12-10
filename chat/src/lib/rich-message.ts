@@ -1,4 +1,5 @@
 export type {
+  BroadcastSpan,
   MarkupSpan,
   MessageReference,
 } from "./rich-message/types";

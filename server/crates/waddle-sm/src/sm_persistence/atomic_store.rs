@@ -4,6 +4,8 @@ use super::{
     SmPersistenceError, SmSessionId,
 };
 use crate::sm_persistence::codec::encode_session_principal;
+use crate::writer::{write_settled, Settle};
+use waddle_db::WriteTransaction;
 
 pub(super) async fn store_session_atomic(
     storage: &DatabaseSmPersistence,
@@ -141,27 +143,58 @@ async fn store_session_atomic_inner(
     let lock = storage.lock_for(&session.stream_id);
     let _guard = lock.lock().await;
 
-    let prepared = PreparedSnapshot::new(principal, &session, &unacked)?;
+    let prepared = PreparedSnapshot::new(principal, session, unacked)?;
 
-    let mut tx = storage
-        .db
-        .begin_immediate()
-        .await
-        .map_err(|e| SmPersistenceError::Other(e.to_string()))?;
-
-    if let Ledger::NewDelivery(append) = &ledger {
-        if ingress_append::authorize_new_delivery(&mut tx, &append.key).await?
-            == ingress_append::NewDeliveryAuthorization::AlreadyResolved
-        {
-            return Ok(StoreOutcome::ObligationAlreadyResolved);
+    let attempt = write_settled(&storage.db, ingress_append::storage_error, move |tx| {
+        store_in_write(tx, &prepared, &ledger)
+    })
+    .await?;
+    match attempt {
+        Attempt::Done(outcome) => Ok(outcome),
+        // The ledger statement failed on its primary key, so the transaction
+        // rolled back before the winning allocation is read on another
+        // connection.
+        Attempt::LedgerConflict(key) => {
+            let winner = ingress_append::get(&storage.db, &key)
+                .await?
+                .ok_or_else(|| {
+                    SmPersistenceError::Other(
+                        "ingress append conflict winner missing after rollback".into(),
+                    )
+                })?;
+            Ok(StoreOutcome::ObligationAlreadyAllocated {
+                accepting_stream: winner.accepting_stream,
+            })
         }
     }
+}
 
-    let outcome = match apply_snapshot_in_transaction(&mut tx, &prepared, &ledger).await {
-        Ok(outcome) => outcome,
-        Err(SnapshotApplyError::Storage(error)) => return Err(error),
+/// How one snapshot command ended: with its outcome, or rolled back on a
+/// ledger primary-key conflict whose winner the caller reads.
+enum Attempt {
+    Done(StoreOutcome),
+    LedgerConflict(waddle_xmpp::stream_management::SmIngressAppendKey),
+}
+
+fn store_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    prepared: &PreparedSnapshot,
+    ledger: &Ledger,
+) -> Result<Settle<Attempt>, SmPersistenceError> {
+    if let Ledger::NewDelivery(append) = ledger {
+        if ingress_append::authorize_new_delivery_in_write(tx, &append.key)?
+            == ingress_append::NewDeliveryAuthorization::AlreadyResolved
+        {
+            return Ok(Settle::Rollback(Attempt::Done(
+                StoreOutcome::ObligationAlreadyResolved,
+            )));
+        }
+    }
+    match apply_snapshot_in_write(tx, prepared, ledger) {
+        Ok(outcome) => Ok(Settle::Commit(Attempt::Done(outcome))),
+        Err(SnapshotApplyError::Storage(error)) => Err(error),
         Err(SnapshotApplyError::LedgerError { error, conflict }) => {
-            let append = match &ledger {
+            let append = match ledger {
                 Ledger::Exclusive(append) | Ledger::NewDelivery(append) => append,
                 Ledger::Untouched | Ledger::Drained(_) => {
                     return Err(SmPersistenceError::Other(
@@ -169,35 +202,21 @@ async fn store_session_atomic_inner(
                     ));
                 }
             };
-            tx.rollback()
-                .await
-                .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
             if !conflict {
                 return Err(SmPersistenceError::Other(error.to_string()));
             }
-            let winner = ingress_append::get(&storage.db, &append.key)
-                .await?
-                .ok_or_else(|| {
-                    SmPersistenceError::Other(
-                        "ingress append conflict winner missing after rollback".into(),
-                    )
-                })?;
-            return Ok(StoreOutcome::ObligationAlreadyAllocated {
-                accepting_stream: winner.accepting_stream,
-            });
+            Ok(Settle::Rollback(Attempt::LedgerConflict(
+                append.key.clone(),
+            )))
         }
-    };
-    tx.commit()
-        .await
-        .map_err(|e| SmPersistenceError::Other(e.to_string()))?;
-    Ok(outcome)
+    }
 }
 
 /// A snapshot's encoding is prepared before the existing wrapper opens a
 /// transaction, preserving its failure and lock behavior.
-pub(super) struct PreparedSnapshot<'a> {
-    session: &'a PersistedSession,
-    unacked: &'a [PersistedUnackedStanza],
+pub(super) struct PreparedSnapshot {
+    session: PersistedSession,
+    unacked: Vec<PersistedUnackedStanza>,
     max_resume_duration_ms: i64,
     detached_at_ms: i64,
     presence_show_str: Option<&'static str>,
@@ -205,15 +224,13 @@ pub(super) struct PreparedSnapshot<'a> {
     encoded_principal: Option<crate::sm_persistence::codec::EncodedSessionPrincipal>,
 }
 
-impl<'a> PreparedSnapshot<'a> {
+impl PreparedSnapshot {
     pub(super) fn new(
         principal: Option<&waddle_xmpp::auth::AuthenticatedPrincipalRef>,
-        session: &'a PersistedSession,
-        unacked: &'a [PersistedUnackedStanza],
+        session: PersistedSession,
+        unacked: Vec<PersistedUnackedStanza>,
     ) -> Result<Self, SmPersistenceError> {
-        Ok(Self {
-            session,
-            unacked,
+        let prepared = Self {
             max_resume_duration_ms: i64::try_from(session.max_resume_duration.as_millis())
                 .map_err(|_| {
                     SmPersistenceError::Other("max_resume_duration overflows i64".into())
@@ -222,7 +239,10 @@ impl<'a> PreparedSnapshot<'a> {
             presence_show_str: session.presence_show.as_ref().map(show_wire_str),
             presence_payloads_xml: serialize_presence_payloads(&session.presence_payloads)?,
             encoded_principal: principal.map(encode_session_principal).transpose()?,
-        })
+            session,
+            unacked,
+        };
+        Ok(prepared)
     }
 }
 
@@ -237,15 +257,12 @@ pub(super) enum SnapshotApplyError {
 }
 
 /// Insert or refresh one `sm_sessions` row in the caller's transaction.
-pub(super) async fn upsert_session_row(
-    tx: &mut waddle_db::Transaction<'_>,
-    prepared: &PreparedSnapshot<'_>,
-) -> Result<(), SmPersistenceError> {
-    let session = prepared.session;
+fn upsert_statement(prepared: &PreparedSnapshot) -> (&'static str, Vec<waddle_db::Value>) {
+    let session = &prepared.session;
     // Refreshes preserve the first durable detach timestamp: traffic cannot
     // renew the existing session's resume window. A later detach after source
     // deletion inserts its own timestamp.
-    tx.execute(
+    (
         r#"
         INSERT INTO sm_sessions (
             stream_id, user_id, full_jid, occupancy_session, inbound_count, outbound_count,
@@ -298,34 +315,46 @@ pub(super) async fn upsert_session_row(
             i64::from(session.presence_priority),
             session.replay_gap_through.map(i64::from),
             prepared.presence_payloads_xml.clone(),
-            prepared.encoded_principal
+            prepared
+                .encoded_principal
                 .as_ref()
                 .map(|principal| principal.bare_jid.clone()),
-            prepared.encoded_principal
+            prepared
+                .encoded_principal
                 .as_ref()
                 .map(|principal| principal.auth_context_id.clone()),
-            prepared.encoded_principal
+            prepared
+                .encoded_principal
                 .as_ref()
                 .map(|principal| principal.auth_context_version),
-            prepared.encoded_principal
+            prepared
+                .encoded_principal
                 .as_ref()
                 .map(|principal| principal.principal_auth_epoch),
         ],
     )
-    .await
-    .map_err(|e| SmPersistenceError::Other(e.to_string()))?;
+}
+
+/// Insert or refresh one `sm_sessions` row in a writer command.
+pub(super) fn upsert_session_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    prepared: &PreparedSnapshot,
+) -> Result<(), SmPersistenceError> {
+    let (sql, params) = upsert_statement(prepared);
+    tx.execute(sql, params)
+        .map_err(|e| SmPersistenceError::Other(e.to_string()))?;
     Ok(())
 }
 
 /// Apply the existing portable snapshot SQL in the caller's transaction.
 /// The caller must authorize any new delivery before entering this function;
 /// this body never acquires a canonical-source lock after the session gate.
-pub(super) async fn apply_snapshot_in_transaction(
-    tx: &mut waddle_db::Transaction<'_>,
-    prepared: &PreparedSnapshot<'_>,
+pub(super) fn apply_snapshot_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    prepared: &PreparedSnapshot,
     ledger: &Ledger,
 ) -> Result<StoreOutcome, SnapshotApplyError> {
-    let session = prepared.session;
+    let session = &prepared.session;
     // Drop any pre-existing unacked rows for this stream_id
     // BEFORE the inserts so a previous `persist_delete_session`
     // failure (eviction path logs-and-swallows) doesn't trip the
@@ -342,14 +371,11 @@ pub(super) async fn apply_snapshot_in_transaction(
         "DELETE FROM sm_unacked WHERE stream_id = ?",
         waddle_db::db_params![session.stream_id.as_str().to_string()],
     )
-    .await
     .map_err(|e| SnapshotApplyError::Storage(SmPersistenceError::Other(e.to_string())))?;
 
-    upsert_session_row(tx, prepared)
-        .await
-        .map_err(SnapshotApplyError::Storage)?;
+    upsert_session_in_write(tx, prepared).map_err(SnapshotApplyError::Storage)?;
 
-    for stanza in prepared.unacked {
+    for stanza in &prepared.unacked {
         let xml = stanza.stanza.to_storage().into_owned();
         let receipt_ms = stanza.original_receipt_at.timestamp_millis();
         tx.execute(
@@ -364,20 +390,17 @@ pub(super) async fn apply_snapshot_in_transaction(
                 stanza.provenance.encode(),
             ],
         )
-        .await
         .map_err(|e| SnapshotApplyError::Storage(SmPersistenceError::Other(e.to_string())))?;
     }
 
     let mut withheld = Vec::new();
     if let Ledger::Drained(appends) = &ledger {
-        withheld = ingress_append::insert_or_withhold(tx, appends)
-            .await
-            .map_err(|error| {
-                SnapshotApplyError::Storage(SmPersistenceError::Other(error.to_string()))
-            })?;
+        withheld = ingress_append::insert_or_withhold_in_write(tx, appends).map_err(|error| {
+            SnapshotApplyError::Storage(SmPersistenceError::Other(error.to_string()))
+        })?;
     }
     if let Ledger::Exclusive(append) | Ledger::NewDelivery(append) = ledger {
-        if let Err(error) = ingress_append::insert(tx, append).await {
+        if let Err(error) = ingress_append::insert_in_write(tx, append) {
             let conflict = ingress_append::is_ledger_conflict(&error);
             return Err(SnapshotApplyError::LedgerError { error, conflict });
         }

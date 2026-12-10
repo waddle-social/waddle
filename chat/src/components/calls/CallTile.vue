@@ -103,7 +103,7 @@ const emit = defineEmits<{
 const rootClass = css({
   position: "relative",
   overflow: "hidden",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "surface",
   boxShadow: "0 0 0 1px {colors.border.soft}",
   width: "100%",
@@ -117,7 +117,7 @@ const rootClass = css({
 const interactiveClass = css({
   cursor: "pointer",
   _hover: { boxShadow: "0 0 0 1px {colors.border.strong}" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
 });
 const speakingClass = css({
   boxShadow: "0 0 0 2px {colors.live}, 0 0 0 6px color-mix(in srgb, {colors.live} 22%, transparent)",
@@ -137,13 +137,13 @@ const discHiddenClass = css({ opacity: 0 });
 const imageClass = css({ width: "100%", height: "100%", borderRadius: "pill", objectFit: "cover" });
 const videoClass = css({ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", objectPosition: "center", bg: "transparent" });
 const mirroredClass = css({ transform: "scaleX(-1)" });
-const plateClass = cx(plate(), css({ position: "absolute", left: "8px", bottom: "8px", pointerEvents: "none", "& svg": { width: "14px", height: "14px", flex: "none" } }));
+const plateClass = cx(plate(), css({ position: "absolute", left: "2", bottom: "2", pointerEvents: "none", "& svg": { width: "14px", height: "14px", flex: "none" } }));
 const nameClass = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const mutedClass = css({ display: "inline-flex", color: "danger.text" });
 const handClass = css({
   position: "absolute",
-  top: "8px",
-  left: "8px",
+  top: "2",
+  left: "2",
   display: "inline-flex",
   width: "28px",
   height: "28px",

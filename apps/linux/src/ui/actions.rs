@@ -566,7 +566,9 @@ impl WaddleWindow {
         let Some(correction_id) = item.correction_id.clone() else {
             return;
         };
-        let markup = super::composer_view::spans_of(self, item);
+        // Mentions are references, not markup the composer can re-create.
+        let mut markup = super::composer_view::spans_of(self, item);
+        markup.retain(|span| span.style != markup::Style::Mention);
         self.set_compose(Compose::Edit {
             correction_id,
             original: Box::new(item.clone()),

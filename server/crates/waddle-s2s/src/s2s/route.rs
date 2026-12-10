@@ -40,6 +40,7 @@
 //! account traffic in `server/docs/planning/s2s-account-traffic-2047.md`.
 
 mod accounts;
+mod bounded;
 mod correlation;
 mod evidence;
 mod local;

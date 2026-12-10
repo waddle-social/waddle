@@ -4,7 +4,7 @@ use tracing::error;
 use waddle_xmpp::pubsub::{AccessModel, NodeConfig, PubSubNode};
 use waddle_xmpp::XmppError;
 
-use super::item::{clear_bookmark_projection_tx, clear_dm_bookmark_projection_tx};
+use super::item::{clear_bookmark_projection_in_write, clear_dm_bookmark_projection_in_write};
 use super::DatabasePubSubStorage;
 
 impl DatabasePubSubStorage {
@@ -123,28 +123,23 @@ impl DatabasePubSubStorage {
         // carrier's rows untouched (mirrors the purge path).
         if is_bookmarks_node(node_name) || is_dm_bookmarks_node(node_name) {
             let is_dm = is_dm_bookmarks_node(node_name);
-            let mut tx = self
-                .db
-                .begin()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let affected = tx
-                .execute(
-                    "DELETE FROM pubsub_nodes WHERE owner_jid = ? AND node_name = ?",
-                    crate::db_params![owner.to_string(), node_name],
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            if affected > 0 {
-                if is_dm {
-                    clear_dm_bookmark_projection_tx(&mut tx, owner).await?;
-                } else {
-                    clear_bookmark_projection_tx(&mut tx, owner).await?;
-                }
-            }
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
+            let (owner, node_name) = (owner.clone(), node_name.to_owned());
+            let affected = self
+                .write(move |tx| {
+                    let affected = tx.execute(
+                        "DELETE FROM pubsub_nodes WHERE owner_jid = ? AND node_name = ?",
+                        crate::db_params![owner.to_string(), node_name.as_str()],
+                    )?;
+                    if affected > 0 {
+                        if is_dm {
+                            clear_dm_bookmark_projection_in_write(tx, &owner)?;
+                        } else {
+                            clear_bookmark_projection_in_write(tx, &owner)?;
+                        }
+                    }
+                    Ok(affected)
+                })
+                .await?;
             return Ok(affected > 0);
         }
 

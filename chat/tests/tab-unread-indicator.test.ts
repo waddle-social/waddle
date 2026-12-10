@@ -254,6 +254,29 @@ describe("useChatTabUnreadIndicator", () => {
     indicator.stop();
   });
 
+  test("names the open room or page ahead of the product, after the unread mark", async () => {
+    const count = ref(0);
+    const pageTitle = ref<string | null>("#general");
+    const indicator = useChatTabUnreadIndicator(count, count, { pageTitle });
+    await flushPromises();
+    expect(document.title).toBe("#general · Waddle");
+
+    count.value = 2;
+    await flushPromises();
+    expect(document.title).toBe("* #general · Waddle");
+
+    pageTitle.value = "Inbox";
+    await flushPromises();
+    expect(document.title).toBe("* Inbox · Waddle");
+
+    pageTitle.value = null;
+    await flushPromises();
+    expect(document.title).toBe("* Waddle");
+
+    indicator.stop();
+    expect(document.title).toBe("Waddle");
+  });
+
   test("keeps the tab synced to the Inbox while app badge hydration is pending", async () => {
     const inboxCount = ref(2);
     const appBadgeCount = ref(5);
@@ -356,6 +379,7 @@ describe("useChatTabUnreadIndicator", () => {
     });
     await flushPromises();
 
+    const badgeClearsBeforeMessage = clearAppBadge.mock.calls.length;
     serviceWorker.dispatchEvent(Object.assign(new Event("message"), {
       data: { type: "waddle:unread-count", unreadCount: 9 },
     }));
@@ -363,7 +387,9 @@ describe("useChatTabUnreadIndicator", () => {
 
     expect(onServiceWorkerUnreadCount).not.toHaveBeenCalled();
     expect(document.title).toBe("Waddle");
-    expect(clearAppBadge).toHaveBeenCalled();
+    // A tab with no inbox of its own leaves the worker's badge alone.
+    expect(clearAppBadge.mock.calls.length).toBe(badgeClearsBeforeMessage);
+    expect(setAppBadge).not.toHaveBeenCalled();
 
     indicator.stop();
   });

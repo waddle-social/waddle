@@ -10,9 +10,7 @@ use super::{
     Subject, SubjectType, WebSocketState, NODE_COMMANDS,
 };
 use crate::admin::channels::has_durable_group_dm_membership;
-use crate::permissions::host_grant::{
-    Enrollment, HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomGate,
-};
+use crate::permissions::host_grant::{Enrollment, HostGrantGate, RoomGate};
 use crate::permissions::ListSubjects;
 use crate::server::routes::websocket::handlers::tenant_stores;
 use crate::server::tenant_scope::TenantKey;
@@ -333,20 +331,18 @@ pub(super) async fn handle_disco_items_iq(
                     )];
                 }
             };
-            let requester = phase.bound_jid().map(|jid| jid.to_bare());
-            let (items, omission) =
-                match muc_rooms_for_session(state, muc_domain, requester.as_ref()).await {
-                    Ok(listed) => listed,
-                    Err(error) => {
-                        warn!(error = %error, "Failed to list MUC rooms");
-                        return vec![build_iq_error_xml_typed(
-                            id,
-                            None,
-                            None,
-                            internal_server_error_iq_error("Failed to list MUC rooms."),
-                        )];
-                    }
-                };
+            let (items, omission) = match muc_rooms_for_session(state, muc_domain).await {
+                Ok(listed) => listed,
+                Err(error) => {
+                    warn!(error = %error, "Failed to list MUC rooms");
+                    return vec![build_iq_error_xml_typed(
+                        id,
+                        None,
+                        None,
+                        internal_server_error_iq_error("Failed to list MUC rooms."),
+                    )];
+                }
+            };
             // A client takes the listing as the whole of the service's
             // rooms: one that lacks a managed room not decided in time is
             // not answered. A live room whose actor was not read in time
@@ -1180,33 +1176,6 @@ pub(crate) fn page_listing(
     (page, Some(set))
 }
 
-/// Whom a listing of the MUC service's rooms is built for.
-#[derive(Clone, Copy)]
-enum RoomListingFor<'a> {
-    /// A session of this deployment, by its bound account when it has one.
-    Session(Option<&'a BareJid>),
-    /// An account at another server, decided on the evidence of the stream
-    /// that carried its request.
-    Remote {
-        account: &'a BareJid,
-        evidence: &'a PrincipalEvidence,
-    },
-}
-
-impl<'a> RoomListingFor<'a> {
-    /// The subject whose grants decide a managed room, and the evidence
-    /// they are decided on; `None` for a session without a bound account,
-    /// which is listed no managed room.
-    fn subject(self) -> Option<(&'a BareJid, PrincipalEvidence)> {
-        match self {
-            Self::Session(requester) => {
-                requester.map(|requester| (requester, PrincipalEvidence::NoStream))
-            }
-            Self::Remote { account, evidence } => Some((account, *evidence)),
-        }
-    }
-}
-
 /// A room the MUC service may list, as the channel catalog or the room's
 /// actor describes it, before any asker's grants are read: it is public
 /// (not hidden) and no group conversation.
@@ -1219,90 +1188,17 @@ pub(crate) struct ListedRoom {
     catalogued: bool,
 }
 
-/// The rooms of one listing for one asker, before its answer is built:
-/// those no enrolled scope manages, and the managed ones whose grants
-/// allowed the asker `view`, with the grants they were decided on.
-struct ViewDecisions<T> {
-    /// Rooms no enrolled scope manages, listed as their own rules say.
-    unmanaged: Vec<T>,
-    /// Managed rooms whose canonical grants allowed `view` when read.
-    allowed: Vec<(T, ManagedRoomGrants)>,
-    /// Whom `allowed` was decided for, on what evidence.
-    subject: Option<(BareJid, PrincipalEvidence)>,
-    /// What the decisions left out.
-    omission: Omission,
-}
-
-impl<T> ViewDecisions<T> {
-    fn unmanaged(unmanaged: Vec<T>) -> Self {
-        Self {
-            unmanaged,
-            allowed: Vec::new(),
-            subject: None,
-            omission: Omission::None,
-        }
-    }
-
-    /// The rooms listed, asked just before the answer is built, and what
-    /// the listing left out: every unmanaged room, and each managed room
-    /// whose grants still allow `view` ([`HostGrantGate::still_allows`]),
-    /// the decision itself while its fence ticket is current and a decision
-    /// read now otherwise. A managed room that is not confirmed by
-    /// `deadline` is left out, as one not decided in time.
-    async fn still_viewable(self, gate: &HostGrantGate, deadline: Instant) -> (Vec<T>, Omission) {
-        let Self {
-            mut unmanaged,
-            allowed,
-            subject,
-            mut omission,
-        } = self;
-        let Some((subject, evidence)) = subject else {
-            return (unmanaged, omission);
-        };
-        let (subject, evidence) = (&subject, &evidence);
-        let mut confirmed = futures::stream::iter(allowed)
-            .map(|(room, grants)| async move {
-                let still = gate
-                    .still_allows(&grants, subject, evidence, HostGrantAction::View)
-                    .await;
-                (room, still)
-            })
-            .buffer_unordered(GRANT_READS_AT_ONCE);
-        loop {
-            match tokio::time::timeout_at(deadline, confirmed.next()).await {
-                Ok(Some((room, true))) => unmanaged.push(room),
-                Ok(Some((_, false))) => {}
-                Ok(None) => break,
-                Err(_) => {
-                    omission = omission.and(Omission::Late);
-                    break;
-                }
-            }
-        }
-        (unmanaged, omission)
-    }
-}
-
-/// Decide each of `rooms` for `subject`, whose request reached the surface
-/// with `evidence`: a room no enrolled scope manages (any longer) is kept
-/// as unmanaged, and a managed one only where its canonical grants allow
-/// `view`, with those grants. At most [`GRANT_READS_AT_ONCE`] rooms' grants
-/// are read at once, all by `deadline`; a room not decided by then
-/// ([`Omission::Late`]), or whose grants cannot be read
-/// ([`Omission::Bounded`]), is left out.
+/// Decide each of `rooms`: a room the gate does not manage is kept, and one
+/// it cannot decide ([`Omission::Bounded`]), or not within `deadline`
+/// ([`Omission::Late`]), is left out. At most [`GRANT_READS_AT_ONCE`] rooms
+/// are read at once.
 async fn decide_views<T>(
     gate: &HostGrantGate,
     rooms: Vec<(T, BareJid)>,
-    subject: &BareJid,
-    evidence: PrincipalEvidence,
     deadline: Instant,
-) -> ViewDecisions<T> {
-    let mut decided = ViewDecisions {
-        unmanaged: Vec::new(),
-        allowed: Vec::new(),
-        subject: Some((subject.clone(), evidence)),
-        omission: Omission::None,
-    };
+) -> (Vec<T>, Omission) {
+    let mut listed = Vec::new();
+    let mut omission = Omission::None;
     let mut decisions = futures::stream::iter(rooms)
         .map(|(room, address)| async move {
             let grants = gate.room(&address).await;
@@ -1314,27 +1210,16 @@ async fn decide_views<T>(
             Ok(Some(decision)) => decision,
             Ok(None) => break,
             Err(_) => {
-                decided.omission = decided.omission.and(Omission::Late);
+                omission = omission.and(Omission::Late);
                 break;
             }
         };
         match grants {
-            RoomGate::Unmanaged => decided.unmanaged.push(room),
-            RoomGate::Managed(grants)
-                if grants.allows_as(subject, &evidence, HostGrantAction::View) =>
-            {
-                decided.allowed.push((room, grants));
-            }
-            // Grants read under a fence ticket that is no longer current
-            // allow nothing: the room could not be decided now.
-            RoomGate::Managed(grants) if !grants.fence.is_current() => {
-                decided.omission = decided.omission.and(Omission::Bounded);
-            }
-            RoomGate::Managed(_) => {}
-            RoomGate::Unavailable => decided.omission = decided.omission.and(Omission::Bounded),
+            RoomGate::Unmanaged => listed.push(room),
+            RoomGate::Unavailable => omission = omission.and(Omission::Bounded),
         }
     }
-    decided
+    (listed, omission)
 }
 
 /// Whom one build of the rooms the MUC service may list is for.
@@ -1454,23 +1339,18 @@ async fn room_candidates(
     })
 }
 
-/// Of `candidates`, the rooms the MUC service lists to `audience`, before
-/// the answer is built ([`ViewDecisions::still_viewable`]).
+/// Of `candidates`, the rooms the MUC service lists, before the answer is
+/// built.
 ///
 /// An account at another server is listed the public rooms a session is;
 /// the room's Space, if it has one, adds and removes nothing (ADR-0020 D4).
-/// Whether a room is
-/// managed is read now, from the replica's enrolled set: a room an enrolled
-/// host-grant scope manages is listed only from its catalog row, and only
-/// to a subject whose canonical grants allow it `view`, on the evidence of
-/// the stream that carried the request for an account at another server.
+/// Whether a room is managed is read now, from the replica's enrolled set.
 /// `Err` while the enrolled set has not loaded.
 async fn rooms_listed_to(
     state: &WebSocketState,
     candidates: &[ListedRoom],
-    audience: RoomListingFor<'_>,
     deadline: Instant,
-) -> Result<ViewDecisions<ListedRoom>, RoomListingError> {
+) -> Result<(Vec<ListedRoom>, Omission), RoomListingError> {
     let gate = &state.deps.app_state.host_grants;
     let mut unmanaged = Vec::new();
     let mut managed = Vec::new();
@@ -1491,12 +1371,9 @@ async fn rooms_listed_to(
             Enrollment::Enrolled => managed.push((room.clone(), room.jid.clone())),
         }
     }
-    let mut decided = match audience.subject() {
-        Some((subject, evidence)) => decide_views(gate, managed, subject, evidence, deadline).await,
-        None => ViewDecisions::unmanaged(Vec::new()),
-    };
-    decided.unmanaged.extend(unmanaged);
-    Ok(decided)
+    let (mut listed, omission) = decide_views(gate, managed, deadline).await;
+    listed.extend(unmanaged);
+    Ok((listed, omission))
 }
 
 /// XEP-0045 §6.3 for a session: the rooms of the MUC service listed to it,
@@ -1508,7 +1385,6 @@ async fn rooms_listed_to(
 async fn muc_rooms_for_session(
     state: &WebSocketState,
     muc_domain: &str,
-    requester: Option<&BareJid>,
 ) -> Result<(Vec<DiscoItem>, Omission), RoomListingError> {
     let arrived = Instant::now();
     let candidates = state
@@ -1522,16 +1398,7 @@ async fn muc_rooms_for_session(
         )
         .await?;
     let deadline = Instant::now() + SESSION_DECISIONS_LIMIT;
-    let decided = rooms_listed_to(
-        state,
-        &candidates.rooms,
-        RoomListingFor::Session(requester),
-        deadline,
-    )
-    .await?;
-    let (mut rooms, omission) = decided
-        .still_viewable(&state.deps.app_state.host_grants, deadline)
-        .await;
+    let (mut rooms, omission) = rooms_listed_to(state, &candidates.rooms, deadline).await?;
     rooms.sort_by(|a, b| a.jid.as_str().cmp(b.jid.as_str()));
     let items = rooms
         .into_iter()
@@ -1550,8 +1417,6 @@ async fn muc_rooms_for_session(
 pub(crate) async fn muc_rooms_for_remote(
     state: &WebSocketState,
     muc_domain: &str,
-    account: &BareJid,
-    evidence: &PrincipalEvidence,
     deadline: Instant,
 ) -> Result<(Vec<Item>, Omission), RoomListingError> {
     let read_by = deadline.min(Instant::now() + CANDIDATES_LIMIT);
@@ -1561,16 +1426,7 @@ pub(crate) async fn muc_rooms_for_remote(
         .remote
         .rooms(state, Fresh::Within(REMOTE_CANDIDATES_TTL), read_by)
         .await?;
-    let decided = rooms_listed_to(
-        state,
-        &candidates.rooms,
-        RoomListingFor::Remote { account, evidence },
-        deadline,
-    )
-    .await?;
-    let (mut rooms, omission) = decided
-        .still_viewable(&state.deps.app_state.host_grants, deadline)
-        .await;
+    let (mut rooms, omission) = rooms_listed_to(state, &candidates.rooms, deadline).await?;
     rooms.sort_by(|a, b| a.jid.as_str().cmp(b.jid.as_str()));
     let items = rooms
         .into_iter()
@@ -1936,10 +1792,8 @@ async fn space_children_for_session(
         }
     }
     let gate = &state.deps.app_state.host_grants;
-    let mut decided =
-        decide_views(gate, here, requester, PrincipalEvidence::NoStream, deadline).await;
-    decided.unmanaged.extend(elsewhere);
-    let (mut ids, omission) = decided.still_viewable(gate, deadline).await;
+    let (mut ids, omission) = decide_views(gate, here, deadline).await;
+    ids.extend(elsewhere);
     if omission == Omission::Late {
         return Err(SpaceListingRefusal::Unavailable);
     }

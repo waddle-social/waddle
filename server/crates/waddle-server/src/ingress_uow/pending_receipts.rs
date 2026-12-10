@@ -21,7 +21,7 @@ impl PendingReceiptRepository {
         row: &PendingRow,
         quota: QuotaPolicy,
     ) -> Result<InsertOutcome, PendingStorageError> {
-        database::insert_in_transaction(tx.transaction_mut(), row, quota, None).await
+        database::insert_in_transaction(tx.transaction_mut(), row, quota).await
     }
 
     /// Whether the pending row exists, inside a synchronous write closure.

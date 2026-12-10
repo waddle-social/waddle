@@ -425,13 +425,15 @@ fn archive_entries(page: WaddleMamPage, peer: &BareJid, kind: Kind, me: &Me) -> 
         .collect()
 }
 
-/// XEP-0372 mention of this account or the whole room.
+/// XEP-0372 mention of this account, or a room mention that still
+/// reaches it from the archive (never `@here`).
 fn mentions(message: &WaddleArchivedMessage, me: &Me) -> bool {
-    message.broadcast_mention.is_some()
-        || message
-            .mention_uris
-            .iter()
-            .any(|uri| uri.strip_prefix("xmpp:") == Some(me.bare.as_str()))
+    crate::session::mentions(
+        message.broadcast_mention.as_deref(),
+        &message.mention_uris,
+        &me.bare,
+        true,
+    )
 }
 
 #[cfg(test)]

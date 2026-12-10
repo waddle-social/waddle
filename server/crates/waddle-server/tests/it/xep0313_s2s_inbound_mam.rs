@@ -8,29 +8,13 @@
 //! `<fin/>` that answers the query. An asker of a domain that may not enter
 //! is refused, as is a query for a room that does not exist.
 //!
-//! The deployments are those of `s2s_inbound_muc_support`, with rooms no
-//! host-grant scope manages. The case named for a managed room runs the
-//! same wiring over the revocation fixture's deployment
-//! (`s2s_inbound_muc_support/managed.rs`): a remote member reads the
-//! archive on its canonical grant and a stranger is refused. It needs
-//! PostgreSQL only and returns early without it; a lane that sets
-//! `WADDLE_TEST_REQUIRE_POSTGRES=1` fails it instead. No SpiceDB or second
-//! process is involved.
+//! The deployments are those of `s2s_inbound_muc_support`.
 #![cfg(feature = "test-support")]
 
 // The shared fixtures serve several suites; this one uses a subset.
 #[allow(dead_code)]
-#[path = "host_grant_revocation_support/mod.rs"]
-mod host_grant_revocation_support;
-#[allow(dead_code)]
-#[path = "host_grant_support/mod.rs"]
-mod host_grant_support;
-#[allow(dead_code)]
 #[path = "ingress_support.rs"]
 mod ingress_support;
-#[allow(dead_code)]
-#[path = "s2s_inbound_muc_support/managed.rs"]
-mod managed;
 #[allow(dead_code, unused_imports)]
 #[path = "s2s_inbound_muc_support/mod.rs"]
 mod s2s_inbound_muc_support;

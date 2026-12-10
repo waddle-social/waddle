@@ -28,7 +28,6 @@ import { fullJidIdentityKey, jidLocalpart } from "@/lib/xmpp/jid";
  *
  * Drives:
  * - MUC ownership gates in the split/expanded call surfaces.
- * - `CallActivePill` local-resource visibility checks.
  * - `ChatHeader` indicator wiring.
  *
  * The selector intentionally treats DM calls (`kind: "dm"`) as

@@ -12,6 +12,7 @@ use waddle_xmpp::mam::{
 use waddle_xmpp_core::mam::{ArchivedMessage, ArchivedTombstone, MamQuery, MamResult};
 use waddle_xmpp_core::xep0359::OriginId;
 
+use super::settled::{write_committed, write_settled, Settle};
 use super::Database;
 
 /// MAM storage on a baseline-schema tenant [`Database`].
@@ -55,14 +56,16 @@ impl MamStorage for DatabaseMamStorage {
         archive_jid: &BareJid,
         message: &ArchivedMessage,
     ) -> Result<StoreOutcome, MamStorageError> {
-        let mut tx = self.db.begin_immediate().await.map_err(storage_error)?;
-        let outcome = executor_ops::store_message(&mut tx, archive_jid, message).await?;
-        if matches!(outcome, StoreOutcome::TombstoneHit(_)) {
-            tx.rollback().await.map_err(storage_error)?;
-        } else {
-            tx.commit().await.map_err(storage_error)?;
-        }
-        Ok(outcome)
+        let (archive_jid, message) = (archive_jid.clone(), message.clone());
+        write_settled(&self.db, storage_error, move |tx| {
+            let outcome = executor_ops::store_message_sync(tx, &archive_jid, &message)?;
+            Ok(if matches!(outcome, StoreOutcome::TombstoneHit(_)) {
+                Settle::Rollback(outcome)
+            } else {
+                Settle::Commit(outcome)
+            })
+        })
+        .await
     }
 
     async fn query_messages(
@@ -140,10 +143,11 @@ impl MamStorage for DatabaseMamStorage {
         tombstone: ArchivedTombstone,
     ) -> Result<bool, MamStorageError> {
         // The original and each of its XEP-0308 corrections change together.
-        let mut tx = self.db.begin_immediate().await.map_err(storage_error)?;
-        let replaced = executor_ops::replace_with_tombstone(&mut tx, archive_id, tombstone).await?;
-        tx.commit().await.map_err(storage_error)?;
-        Ok(replaced)
+        let archive_id = archive_id.to_owned();
+        write_committed(&self.db, storage_error, move |tx| {
+            executor_ops::replace_with_tombstone_sync(tx, &archive_id, tombstone)
+        })
+        .await
     }
 
     async fn replace_with_terminal_tombstone(
@@ -151,11 +155,11 @@ impl MamStorage for DatabaseMamStorage {
         archive_id: &str,
         tombstone: ArchivedTombstone,
     ) -> Result<TerminalTombstoneOutcome, MamStorageError> {
-        let mut tx = self.db.begin_immediate().await.map_err(storage_error)?;
-        let outcome =
-            executor_ops::replace_with_terminal_tombstone(&mut tx, archive_id, tombstone).await?;
-        tx.commit().await.map_err(storage_error)?;
-        Ok(outcome)
+        let archive_id = archive_id.to_owned();
+        write_committed(&self.db, storage_error, move |tx| {
+            executor_ops::replace_with_terminal_tombstone_sync(tx, &archive_id, tombstone)
+        })
+        .await
     }
 }
 

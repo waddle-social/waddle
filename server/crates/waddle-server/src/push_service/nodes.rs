@@ -2,13 +2,16 @@
 //! disable/reactivate, and retained-disabled-node pruning.
 
 use crate::db::Row;
-use crate::db::Transaction;
 use crate::db::Value;
+use crate::db::WriteTransaction;
 use jid::BareJid;
 use waddle_xmpp::XmppError;
 
 use super::devices::validate_len;
-use super::store::{lock_node_tx, lock_owner_tx, DatabasePushServiceStore};
+use super::store::{
+    database_error, lock_node_in_write, lock_owner_in_write, write_committed,
+    DatabasePushServiceStore,
+};
 use super::types::{
     PushNodeStatus, PushServiceNode, DEVICE_STATUS_DISABLED, NODE_STATUS_ACTIVE,
     NODE_STATUS_DISABLED,
@@ -22,8 +25,8 @@ pub(super) const MAX_APP_ID_LEN: usize = 128;
 
 pub(super) const MAX_NODE_ID_LEN: usize = 256;
 
-pub(super) async fn get_node_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn get_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
 ) -> Result<Option<PushServiceNode>, XmppError> {
     let mut rows = tx
@@ -35,24 +38,19 @@ pub(super) async fn get_node_tx(
             "#,
             crate::db_params![node],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     Ok(Some(decode_node(&row)?))
 }
 
-async fn get_node_for_owner_tx(
-    tx: &mut Transaction<'_>,
+fn get_node_for_owner_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     node: &str,
 ) -> Result<Option<PushServiceNode>, XmppError> {
-    let Some(push_node) = get_node_tx(tx, node).await? else {
+    let Some(push_node) = get_node_in_write(tx, node)? else {
         return Ok(None);
     };
     if push_node.owner_bare_jid == *owner_bare_jid {
@@ -62,8 +60,8 @@ async fn get_node_for_owner_tx(
     }
 }
 
-async fn find_node_by_owner_app_tx(
-    tx: &mut Transaction<'_>,
+fn find_node_by_owner_app_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     app_id: &str,
 ) -> Result<Option<PushServiceNode>, XmppError> {
@@ -76,20 +74,15 @@ async fn find_node_by_owner_app_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string(), app_id],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     Ok(Some(decode_node(&row)?))
 }
 
-async fn count_active_nodes_for_owner_tx(
-    tx: &mut Transaction<'_>,
+fn count_active_nodes_for_owner_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
 ) -> Result<i64, XmppError> {
     let mut rows = tx
@@ -97,19 +90,16 @@ async fn count_active_nodes_for_owner_tx(
             "SELECT COUNT(*) FROM push_nodes WHERE owner_bare_jid = ? AND status = ?",
             crate::db_params![owner_bare_jid.to_string(), NODE_STATUS_ACTIVE],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let row = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
+        .next_row()
         .ok_or_else(|| XmppError::internal("Push node count query returned no row"))?;
     row.get(0)
         .map_err(|error| XmppError::internal(error.to_string()))
 }
 
-async fn node_names_for_owner_tx(
-    tx: &mut Transaction<'_>,
+fn node_names_for_owner_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
 ) -> Result<Vec<String>, XmppError> {
     let mut rows = tx
@@ -122,14 +112,9 @@ async fn node_names_for_owner_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string()],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let mut nodes = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         nodes.push(
             row.get(0)
                 .map_err(|error| XmppError::internal(error.to_string()))?,
@@ -138,8 +123,8 @@ async fn node_names_for_owner_tx(
     Ok(nodes)
 }
 
-async fn prune_disabled_nodes_for_owner_tx(
-    tx: &mut Transaction<'_>,
+fn prune_disabled_nodes_for_owner_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     local_service: Option<&BareJid>,
     retain: i64,
@@ -154,15 +139,10 @@ async fn prune_disabled_nodes_for_owner_tx(
             "#,
             crate::db_params![owner_bare_jid.to_string(), NODE_STATUS_DISABLED],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let mut seen = 0_i64;
     let mut stale_nodes = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
+    while let Some(row) = rows.next_row() {
         seen += 1;
         if seen > retain {
             stale_nodes.push(
@@ -173,8 +153,7 @@ async fn prune_disabled_nodes_for_owner_tx(
     }
     drop(rows);
     let guard_local_registrations = local_service.is_some()
-        && crate::push_registrations::registration_table_exists_tx(tx)
-            .await
+        && crate::push_registrations::registration_table_exists_in_write(tx)
             .map_err(|error| XmppError::internal(error.to_string()))?;
     let registration_guard = if guard_local_registrations {
         "AND NOT EXISTS (SELECT 1 FROM push_registrations r WHERE r.owner_bare_jid = push_nodes.owner_bare_jid AND r.node = push_nodes.node AND r.push_service_jid = ? AND r.status = 'enabled')"
@@ -198,7 +177,6 @@ async fn prune_disabled_nodes_for_owner_tx(
             &format!("DELETE FROM push_nodes WHERE owner_bare_jid = ? AND node = ? AND status = ? AND NOT EXISTS (SELECT 1 FROM push_publish_jobs WHERE push_publish_jobs.node = push_nodes.node AND (push_publish_jobs.status IN ('queued', 'in-progress') OR (push_publish_jobs.uncertain_send = 1 AND push_publish_jobs.terminal_disposition IS NULL) OR push_publish_jobs.ancestry_job_id IS NOT NULL OR push_publish_jobs.updated_at_ms > ?)) {registration_guard}"),
             params,
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     }
     Ok(())
@@ -213,20 +191,20 @@ fn validate_app_id(app_id: &str) -> Result<(), XmppError> {
     validate_len("Push Service app-id", app_id, MAX_APP_ID_LEN)
 }
 
-pub(super) async fn ensure_node_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn ensure_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     app_id: &str,
     now_ms: i64,
     local_service: Option<&BareJid>,
 ) -> Result<PushServiceNode, XmppError> {
     validate_app_id(app_id)?;
-    lock_owner_tx(tx, owner_bare_jid, now_ms).await?;
-    if let Some(node) = find_node_by_owner_app_tx(tx, owner_bare_jid, app_id).await? {
+    lock_owner_in_write(tx, owner_bare_jid, now_ms)?;
+    if let Some(node) = find_node_by_owner_app_in_write(tx, owner_bare_jid, app_id)? {
         if node.status == PushNodeStatus::Active {
             return Ok(node);
         }
-        if count_active_nodes_for_owner_tx(tx, owner_bare_jid).await? >= MAX_PUSH_NODES_PER_OWNER {
+        if count_active_nodes_for_owner_in_write(tx, owner_bare_jid)? >= MAX_PUSH_NODES_PER_OWNER {
             return Err(XmppError::bad_request(Some(format!(
                 "Push Service active node quota exceeded; max {MAX_PUSH_NODES_PER_OWNER} active nodes per owner"
             ))));
@@ -239,20 +217,17 @@ pub(super) async fn ensure_node_tx(
             "#,
             crate::db_params![PushNodeStatus::Active.as_str(), now_ms, node.node()],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-        return get_node_tx(tx, node.node())
-            .await?
+        return get_node_in_write(tx, node.node())?
             .ok_or_else(|| XmppError::internal("Push Service node was not persisted"));
     }
-    prune_disabled_nodes_for_owner_tx(
+    prune_disabled_nodes_for_owner_in_write(
         tx,
         owner_bare_jid,
         local_service,
         MAX_RETAINED_DISABLED_NODES_PER_OWNER,
-    )
-    .await?;
-    if count_active_nodes_for_owner_tx(tx, owner_bare_jid).await? >= MAX_PUSH_NODES_PER_OWNER {
+    )?;
+    if count_active_nodes_for_owner_in_write(tx, owner_bare_jid)? >= MAX_PUSH_NODES_PER_OWNER {
         return Err(XmppError::bad_request(Some(format!(
             "Push Service active node quota exceeded; max {MAX_PUSH_NODES_PER_OWNER} active nodes per owner"
         ))));
@@ -280,11 +255,9 @@ pub(super) async fn ensure_node_tx(
             now_ms,
         ],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
 
-    find_node_by_owner_app_tx(tx, owner_bare_jid, app_id)
-        .await?
+    find_node_by_owner_app_in_write(tx, owner_bare_jid, app_id)?
         .ok_or_else(|| XmppError::internal("Push Service node was not persisted"))
 }
 
@@ -323,16 +296,11 @@ impl DatabasePushServiceStore {
     ) -> Result<PushServiceNode, XmppError> {
         let service = self.owner_service(owner_bare_jid)?;
         let now_ms = crate::time::now_ms();
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        let node =
-            ensure_node_tx(&mut tx, owner_bare_jid, app_id, now_ms, service.as_ref()).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
+        let (owner, app_id) = (owner_bare_jid.clone(), app_id.to_owned());
+        let node = write_committed(&self.db, move |tx| {
+            ensure_node_in_write(tx, &owner, &app_id, now_ms, service.as_ref())
+        })
+        .await?;
         self.ensure_xep0060_push_node_for_owner(owner_bare_jid, node.node())
             .await?;
         Ok(node)
@@ -425,137 +393,119 @@ impl DatabasePushServiceStore {
         // An account whose tenant cannot be resolved has no registration
         // at any tenant's service to retire; its own nodes still disable.
         let service = self.owner_service(owner_bare_jid).ok().flatten();
-        let service = service.as_ref();
-        let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        lock_owner_tx(&mut tx, owner_bare_jid, now_ms).await?;
-
-        let nodes = match node {
-            Some(node) => {
-                if get_node_for_owner_tx(&mut tx, owner_bare_jid, node)
-                    .await?
-                    .is_some()
-                {
-                    vec![node.to_string()]
-                } else {
-                    let (retired_outbox, retired_registrations) = if let Some(service) = service {
-                        let retired_outbox =
-                            crate::notification_outbox::retire_registration_outbox_tx(
-                                &mut tx,
-                                owner_bare_jid,
-                                Some(service),
-                                Some(node),
-                            )
-                            .await
-                            .map_err(|error| XmppError::internal(error.to_string()))?;
-                        let retired_registrations =
-                            crate::push_registrations::disable_node_registrations_tx(
-                                &mut tx,
-                                owner_bare_jid,
-                                service,
-                                Some(node),
-                            )
-                            .await
-                            .map_err(|error| XmppError::internal(error.to_string()))?;
-                        (retired_outbox, retired_registrations)
-                    } else {
-                        (0, 0)
-                    };
-                    tx.commit()
-                        .await
-                        .map_err(|error| XmppError::internal(error.to_string()))?;
-                    if retired_outbox > 0 || retired_registrations > 0 {
-                        super::publish_jobs::record_registration_revoked();
-                    }
-                    return Ok(0);
-                }
-            }
-            None => node_names_for_owner_tx(&mut tx, owner_bare_jid).await?,
-        };
-
-        let mut affected_devices = 0;
-        let mut affected_nodes = 0;
-        let mut retired_provider = 0;
-        for node in &nodes {
-            lock_node_tx(&mut tx, node, now_ms).await?;
-            affected_devices += tx
-                .execute(
-                    r#"
-                    UPDATE push_devices
-                    SET status = ?,
-                        provider_endpoint = NULL,
-                        provider_token = NULL,
-                        provider_key_material = NULL,
-                        provider_auth = NULL,
-                        last_error = ?,
-                        updated_at_ms = ?
-                    WHERE node = ? AND (status <> 'disabled' OR provider_endpoint IS NOT NULL OR provider_token IS NOT NULL OR provider_key_material IS NOT NULL OR provider_auth IS NOT NULL)
-                    "#,
-                    crate::db_params![
-                        DEVICE_STATUS_DISABLED,
-                        "disabled via Push Service admin",
-                        now_ms,
-                        node,
-                    ],
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            affected_nodes += tx
-                .execute(
-                    r#"
-                UPDATE push_nodes
-                SET status = ?, updated_at_ms = ?
-                WHERE node = ? AND status <> 'disabled'
-                "#,
-                    crate::db_params![PushNodeStatus::Disabled.as_str(), now_ms, node.clone()],
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            retired_provider += super::publish_jobs::cancel_retryable_publish_jobs_for_node_tx(
-                &mut tx,
-                owner_bare_jid,
-                node,
-            )
-            .await?;
-        }
-
-        // Only the configured service can authorize retirement of host-owned
-        // registrations/outbox rows. Standalone stores own provider state only.
-        let (retired_outbox, retired_registrations) = if let Some(service) = service {
-            let retired_outbox = crate::notification_outbox::retire_registration_outbox_tx(
-                &mut tx,
-                owner_bare_jid,
-                Some(service),
-                node,
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-            let retired_registrations = crate::push_registrations::disable_node_registrations_tx(
-                &mut tx,
-                owner_bare_jid,
-                service,
-                node,
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-            (retired_outbox, retired_registrations)
-        } else {
-            (0, 0)
-        };
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        if affected_nodes > 0
-            || affected_devices > 0
-            || retired_provider > 0
-            || retired_outbox > 0
-            || retired_registrations > 0
-        {
+        let (owner, node) = (owner_bare_jid.clone(), node.map(str::to_owned));
+        let (affected_devices, revoked) = write_committed(&self.db, move |tx| {
+            disable_nodes_in_write(tx, &owner, node.as_deref(), service.as_ref(), now_ms)
+        })
+        .await?;
+        if revoked {
             super::publish_jobs::record_registration_revoked();
         }
         Ok(affected_devices)
     }
+}
+
+/// Retire the host-owned outbox rows and registrations of `owner` at the
+/// configured `service`. Only that service can authorize their retirement;
+/// standalone stores own provider state only.
+fn retire_host_registrations_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    owner_bare_jid: &BareJid,
+    service: Option<&BareJid>,
+    node: Option<&str>,
+) -> Result<(u64, u64), XmppError> {
+    let Some(service) = service else {
+        return Ok((0, 0));
+    };
+    let retired_outbox = crate::notification_outbox::retire_registration_outbox_in_write(
+        tx,
+        owner_bare_jid,
+        Some(service),
+        node,
+    )
+    .map_err(|error| XmppError::internal(error.to_string()))?;
+    let retired_registrations = crate::push_registrations::disable_node_registrations_in_write(
+        tx,
+        owner_bare_jid,
+        service,
+        node,
+    )
+    .map_err(|error| XmppError::internal(error.to_string()))?;
+    Ok((retired_outbox, retired_registrations))
+}
+
+/// The affected device count, and whether anything was revoked.
+fn disable_nodes_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    owner_bare_jid: &BareJid,
+    node: Option<&str>,
+    service: Option<&BareJid>,
+    now_ms: i64,
+) -> Result<(u64, bool), XmppError> {
+    lock_owner_in_write(tx, owner_bare_jid, now_ms)?;
+    let nodes = match node {
+        Some(node) => {
+            if get_node_for_owner_in_write(tx, owner_bare_jid, node)?.is_none() {
+                let (retired_outbox, retired_registrations) =
+                    retire_host_registrations_in_write(tx, owner_bare_jid, service, Some(node))?;
+                return Ok((0, retired_outbox > 0 || retired_registrations > 0));
+            }
+            vec![node.to_string()]
+        }
+        None => node_names_for_owner_in_write(tx, owner_bare_jid)?,
+    };
+
+    let mut affected_devices = 0;
+    let mut affected_nodes = 0;
+    let mut retired_provider = 0;
+    for node in &nodes {
+        lock_node_in_write(tx, node, now_ms)?;
+        affected_devices += tx
+            .execute(
+                r#"
+                UPDATE push_devices
+                SET status = ?,
+                    provider_endpoint = NULL,
+                    provider_token = NULL,
+                    provider_key_material = NULL,
+                    provider_auth = NULL,
+                    last_error = ?,
+                    updated_at_ms = ?
+                WHERE node = ? AND (status <> 'disabled' OR provider_endpoint IS NOT NULL OR provider_token IS NOT NULL OR provider_key_material IS NOT NULL OR provider_auth IS NOT NULL)
+                "#,
+                crate::db_params![
+                    DEVICE_STATUS_DISABLED,
+                    "disabled via Push Service admin",
+                    now_ms,
+                    node,
+                ],
+            )
+            .map_err(database_error)?;
+        affected_nodes += tx
+            .execute(
+                r#"
+                UPDATE push_nodes
+                SET status = ?, updated_at_ms = ?
+                WHERE node = ? AND status <> 'disabled'
+                "#,
+                crate::db_params![PushNodeStatus::Disabled.as_str(), now_ms, node.clone()],
+            )
+            .map_err(database_error)?;
+        retired_provider += super::publish_jobs::cancel_retryable_publish_jobs_for_node_in_write(
+            tx,
+            owner_bare_jid,
+            node,
+        )?;
+    }
+
+    let (retired_outbox, retired_registrations) =
+        retire_host_registrations_in_write(tx, owner_bare_jid, service, node)?;
+    let revoked = affected_nodes > 0
+        || affected_devices > 0
+        || retired_provider > 0
+        || retired_outbox > 0
+        || retired_registrations > 0;
+    Ok((affected_devices, revoked))
 }
 
 #[cfg(test)]

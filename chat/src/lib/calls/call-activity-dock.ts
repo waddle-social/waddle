@@ -222,7 +222,7 @@ function callActivityDockPriority(
   return 70;
 }
 
-export function dmCallActivitySortPriority(
+function dmCallActivitySortPriority(
   activity: Pick<DmCallActivity, "peerJid" | "remoteFullJid" | "mediaKnown" | "state" | "direction" | "join" | "sid">,
   callState: CallState,
   selfFullJid?: string | null,

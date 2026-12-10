@@ -302,6 +302,7 @@ pub const CATALOG: &[TableSpec] = &[
     destination_only("audit_records"),
     destination_only("call_audit_admissions"),
     destination_only("call_audit_participants"),
+    destination_only("call_settings_recorded"),
     // Archive
     copy("mam_archive_sequences", &[jid(&["archive_jid"])]),
     copy("mam_messages", &[jid(&["room_jid"])]),
@@ -391,6 +392,7 @@ pub const CATALOG: &[TableSpec] = &[
     copy("push_nodes", &[jid(&["owner_bare_jid"])]).indexed(&[NODE]),
     copy("push_devices", BY_PUSH_NODE),
     copy("push_delivery_attempts", BY_PUSH_NODE),
+    copy("push_banner_marks", BY_PUSH_NODE),
     copy("push_node_locks", BY_PUSH_NODE),
     copy("push_publication_orders", BY_PUSH_NODE),
     copy("push_owner_locks", &[jid(&["owner_bare_jid"])]),

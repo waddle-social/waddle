@@ -13,7 +13,7 @@ use std::time::Duration;
 use jid::DomainPart;
 use tokio::sync::Mutex;
 use waddle_sfu::{
-    BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite, Identity,
+    BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite, CallsDenial, Identity,
     LiveKitTeardownExecutor, MediaCapabilities, ObservedCallSids, RoomSid, SfuError, SfuRouter,
     TeardownExecution, TeardownTargetLite, TenantSfu, MAX_TOKEN_TTL_SECONDS,
     RECONCILE_GRACE_SECONDS,
@@ -32,7 +32,15 @@ use crate::call_binding::{
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxError, CallTeardownOutboxStore,
 };
-use crate::db::{Database, DatabaseError, Transaction};
+use crate::db::{write_settled, Database, DatabaseError, Settle, WriteTransaction};
+
+/// Who a token-bearing publication admits, and the most participants the
+/// owning tenant allows in the room afterwards.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TokenAdmissions<'a> {
+    pub subjects: &'a [AuthorizedParticipant],
+    pub participant_limit: Option<u32>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum CallBindingAuthorityError {
@@ -75,6 +83,25 @@ pub(crate) enum RecheckedProviderAction {
     RemoveParticipant,
     UpdateCapabilities(MediaCapabilities),
     Skip(TeardownExecution),
+}
+
+/// How an exact-binding admission ended its transaction.
+enum ExactAdmission {
+    /// No such binding, or it is no longer the call's incumbent.
+    Absent,
+    Ended(CallBinding),
+    Admitted(CallBinding),
+}
+
+/// How a drain's reservation transaction ended.
+enum Reservation {
+    /// Another replica ended the incarnation while its route was projected.
+    Ended,
+    /// No executor (or attestation) is available, or the pass ran out of time.
+    Pending,
+    /// Another operation holds the reservation.
+    Contended,
+    Claimed(ProviderOperationClaim, bool),
 }
 
 /// A bounded drain pass. Unavailable or unconfirmed provider operations are
@@ -209,26 +236,41 @@ impl CallBindingAuthority {
         }
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let record = CallBindingStore::select_provider(
-            &mut tx,
-            selected.as_ref().map(|(descriptor, _)| *descriptor),
-            now_ms,
-            deadline_ms,
-        )
-        .await?;
-        if let (Some(record), Some((_, handle))) = (&record, &selected) {
-            if projection
-                .providers
-                .get(&record.id)
-                .is_some_and(|existing| !Arc::ptr_eq(&existing.service, &handle.service))
-            {
-                // The endpoint identity has not changed: replacing its
-                // running registry would lose live bindings and revocations.
-                return Err(CallBindingAuthorityError::ProviderMismatch);
-            }
-        }
-        tx.commit().await?;
+        // The projection lock is held across the command, so the retained
+        // handles it compares against cannot change before the commit.
+        let descriptor = selected
+            .as_ref()
+            .map(|(descriptor, _)| (*descriptor).clone());
+        let retained: HashMap<ProviderId, Arc<dyn waddle_sfu::SfuService>> = projection
+            .providers
+            .iter()
+            .map(|(id, existing)| (*id, Arc::clone(&existing.service)))
+            .collect();
+        let incoming = selected
+            .as_ref()
+            .map(|(_, handle)| Arc::clone(&handle.service));
+        let record = self
+            .db
+            .write(move |tx| {
+                let record = CallBindingStore::select_provider(
+                    tx,
+                    descriptor.as_ref(),
+                    now_ms,
+                    deadline_ms,
+                )?;
+                if let (Some(record), Some(incoming)) = (&record, &incoming) {
+                    if retained
+                        .get(&record.id)
+                        .is_some_and(|existing| !Arc::ptr_eq(existing, incoming))
+                    {
+                        // The endpoint identity has not changed: replacing its
+                        // running registry would lose live bindings and revocations.
+                        return Err(CallBindingAuthorityError::ProviderMismatch);
+                    }
+                }
+                Ok(record)
+            })
+            .await?;
         if let (Some(record), Some((_, handle))) = (&record, selected) {
             projection.providers.insert(record.id, handle);
         }
@@ -360,22 +402,50 @@ impl CallBindingAuthority {
     /// Call only after signaling authorization. The binding commits before
     /// returning a token route, and re-admission to an incumbent is not a
     /// second call start. Missing provider evidence rolls back the reservation.
+    /// A fresh start beyond `room_limit`, the tenant's most calls in progress,
+    /// is refused with [`CallBindingError::RoomLimit`].
     pub async fn bind_authorized_with_actor(
         &self,
         call_id: &CallId,
         now_ms: i64,
         identities: &[Identity],
         starter: &AuditActor,
+        room_limit: Option<u32>,
     ) -> Result<CallBinding, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let new_binding = !CallBindingStore::has_active_binding_in(&mut tx, call_id).await?;
-        let binding =
-            CallBindingStore::bind_for_participants(&mut tx, call_id, now_ms, identities).await?;
-        if !projection.providers.contains_key(&binding.provider_id) {
-            tx.rollback().await?;
+        let available: HashSet<ProviderId> = projection.providers.keys().copied().collect();
+        let (call, identities, starter) = (call_id.clone(), identities.to_vec(), starter.clone());
+        let bound = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let new_binding = !CallBindingStore::has_active_binding_in(tx, &call)?;
+            let binding = CallBindingStore::bind_for_participants(
+                tx,
+                &call,
+                now_ms,
+                &identities,
+                room_limit,
+            )?;
+            if !available.contains(&binding.provider_id) {
+                return Ok(Settle::Rollback(None));
+            }
+            if new_binding {
+                let record = AuditRecord::for_binding(
+                    binding.started_at_ms,
+                    &binding,
+                    current_trace_id(),
+                    CallAuditEvent::Started {
+                        actor: starter,
+                        sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+                        result: AuditResult::Succeeded,
+                    },
+                )?;
+                AuditTrailStore::append(tx, &record)?;
+            }
+            Ok(Settle::Commit(Some(binding)))
+        })
+        .await?;
+        let Some(binding) = bound else {
             // Only an incumbent that survived rollback gets projected. A
             // failed fresh admission never reserves the call name.
             if let Some(incumbent) = self.store.active_binding(call_id).await? {
@@ -385,21 +455,7 @@ impl CallBindingAuthority {
                 projection.calls.remove(call_id);
             }
             return Err(CallBindingAuthorityError::ProviderUnavailable);
-        }
-        if new_binding {
-            let record = AuditRecord::for_binding(
-                binding.started_at_ms,
-                &binding,
-                current_trace_id(),
-                CallAuditEvent::Started {
-                    actor: starter.clone(),
-                    sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
-                    result: AuditResult::Succeeded,
-                },
-            )?;
-            AuditTrailStore::append(&mut tx, &record).await?;
-        }
-        tx.commit().await?;
+        };
         self.project(&binding, &mut projection).await?;
         Ok(binding)
     }
@@ -425,11 +481,13 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let incumbent =
-            CallBindingStore::admit_existing_for_participants(&mut tx, call_id, now_ms, identities)
-                .await?;
-        tx.commit().await?;
+        let (call, identities) = (call_id.clone(), identities.to_vec());
+        let incumbent = self
+            .db
+            .write(move |tx| {
+                CallBindingStore::admit_existing_for_participants(tx, &call, now_ms, &identities)
+            })
+            .await?;
         let Some(binding) = incumbent else {
             self.clear_cached(call_id).await?;
             projection.calls.remove(call_id);
@@ -465,27 +523,33 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(exact) = CallBindingStore::binding_in(&mut tx, id).await? else {
-            tx.rollback().await?;
-            return Ok(None);
+        let (call, identities) = (call_id.clone(), identities.to_vec());
+        let admitted = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let Some(exact) = CallBindingStore::binding_in(tx, id)? else {
+                return Ok(Settle::Rollback(ExactAdmission::Absent));
+            };
+            if exact.call_id != call {
+                return Err(CallBindingError::InvalidRecord.into());
+            }
+            if exact.end.is_some() {
+                return Ok(Settle::Rollback(ExactAdmission::Ended(exact)));
+            }
+            let incumbent =
+                CallBindingStore::admit_existing_for_participants(tx, &call, now_ms, &identities)?;
+            Ok(match incumbent.filter(|binding| binding.id == id) {
+                Some(incumbent) => Settle::Commit(ExactAdmission::Admitted(incumbent)),
+                None => Settle::Rollback(ExactAdmission::Absent),
+            })
+        })
+        .await?;
+        let incumbent = match admitted {
+            ExactAdmission::Absent => return Ok(None),
+            ExactAdmission::Ended(exact) => {
+                self.release_projection(&exact, &mut projection);
+                return Ok(None);
+            }
+            ExactAdmission::Admitted(incumbent) => incumbent,
         };
-        if exact.call_id != *call_id {
-            return Err(CallBindingError::InvalidRecord.into());
-        }
-        if exact.end.is_some() {
-            tx.rollback().await?;
-            self.release_projection(&exact, &mut projection);
-            return Ok(None);
-        }
-        let incumbent =
-            CallBindingStore::admit_existing_for_participants(&mut tx, call_id, now_ms, identities)
-                .await?;
-        let Some(incumbent) = incumbent.filter(|binding| binding.id == id) else {
-            tx.rollback().await?;
-            return Ok(None);
-        };
-        tx.commit().await?;
         self.project(&incumbent, &mut projection).await?;
         if !projection.providers.contains_key(&incumbent.provider_id) {
             return Err(CallBindingAuthorityError::ProviderUnavailable);
@@ -495,12 +559,12 @@ impl CallBindingAuthority {
 
     /// Publish a non-token effect behind the exact binding fence.
     /// Token-bearing publication must use the typed-subject method.
-    pub async fn publish<T>(
+    pub async fn publish<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
-        apply: impl FnOnce() -> Option<T> + Send,
+        apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         self.publish_non_token_for_participants(call_id, id, now_ms, &[], apply)
             .await
@@ -508,78 +572,146 @@ impl CallBindingAuthority {
 
     /// Fence non-token effects (and synthetic integration test callbacks)
     /// without admitting new media credentials.
-    pub async fn publish_non_token_for_participants<T>(
+    pub async fn publish_non_token_for_participants<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
-        apply: impl FnOnce() -> Option<T> + Send,
+        apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
-        self.publish_inner(call_id, id, now_ms, identities, &[], apply)
-            .await
+        self.publish_inner(
+            call_id,
+            id,
+            now_ms,
+            identities,
+            TokenAdmissions::default(),
+            |_| apply(),
+        )
+        .await
     }
 
     /// Persist the typed evidence for each issued media credential with the
     /// held publication so subsequent provider observations can be attributed
     /// without relying on a connected resource or room actor.
-    pub async fn publish_for_participants_with_subjects<T>(
+    pub async fn publish_for_participants_with_subjects<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
         subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce() -> Option<T> + Send,
+        apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
+        self.publish_within_participant_limit(
+            call_id,
+            id,
+            now_ms,
+            identities,
+            TokenAdmissions {
+                subjects,
+                participant_limit: None,
+            },
+            |_| apply(),
+        )
+        .await
+    }
+
+    /// [`Self::publish_for_participants_with_subjects`] for a room call whose
+    /// owning tenant limits its participants. When the participants would
+    /// not fit, nothing is admitted and `apply` is handed the denial so it
+    /// can answer the request; its output is returned either way.
+    ///
+    /// A 1:1 call is not counted: it has two parties by construction, and an
+    /// invite re-sent to another of the callee's devices leaves the first
+    /// device's admission behind.
+    pub async fn publish_within_participant_limit<T: Send + 'static>(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
+        identities: &[Identity],
+        mut admissions: TokenAdmissions<'_>,
+        apply: impl FnOnce(Result<(), CallsDenial>) -> Option<T> + Send + 'static,
+    ) -> Result<Option<T>, CallBindingAuthorityError> {
+        let subjects = admissions.subjects;
         let fenced: HashSet<_> = identities.iter().collect();
         let attributed: HashSet<_> = subjects.iter().map(|subject| &subject.identity).collect();
         if fenced != attributed || attributed.len() != subjects.len() {
             return Err(AuditTrailError::InvalidRecord.into());
         }
-        self.publish_inner(call_id, id, now_ms, identities, subjects, apply)
+        if !matches!(
+            CallRoomOwner::parse(call_id.as_str()),
+            Some(CallRoomOwner::MucRoom(_))
+        ) {
+            admissions.participant_limit = None;
+        }
+        self.publish_inner(call_id, id, now_ms, identities, admissions, apply)
             .await
     }
 
-    async fn publish_inner<T>(
+    /// Admit the participants and run `apply` as one writer command: the
+    /// admission commits only if `apply` published, and `None` rolls it back.
+    /// `apply` runs on the tenant's writer thread, so it must only touch
+    /// in-memory state: never await, perform I/O, or wait on a lock whose
+    /// holder can wait for the writer.
+    async fn publish_inner<T: Send + 'static>(
         &self,
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
-        subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce() -> Option<T> + Send,
+        admissions: TokenAdmissions<'_>,
+        apply: impl FnOnce(Result<(), CallsDenial>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
+        let TokenAdmissions {
+            subjects,
+            participant_limit,
+        } = admissions;
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) =
-            CallBindingStore::admit_existing_for_participants(&mut tx, call_id, now_ms, identities)
-                .await?
-        else {
-            tx.rollback().await?;
-            return Ok(None);
-        };
-        if binding.id != id
-            || !projection.providers.contains_key(&binding.provider_id)
-            || self.router.bound_sfu(call_id, id).is_none()
-        {
-            tx.rollback().await?;
-            return Ok(None);
-        }
-        // Validate and persist admission evidence before mutating the
-        // synchronous registry. If publication is refused, the held
-        // transaction rolls back both admission and binding revision.
-        for subject in subjects {
-            AuditTrailStore::admit_participant(&mut tx, &binding, subject).await?;
-        }
-        let Some(output) = apply() else {
-            tx.rollback().await?;
-            return Ok(None);
-        };
-        tx.commit().await?;
-        Ok(Some(output))
+        // The projection stays locked until the command settles, so this
+        // snapshot is the projection the checks below used before.
+        let providers: HashSet<ProviderId> = projection.providers.keys().copied().collect();
+        let router = Arc::clone(&self.router);
+        let (call, identities, subjects) =
+            (call_id.clone(), identities.to_vec(), subjects.to_vec());
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let Some(binding) =
+                CallBindingStore::admit_existing_for_participants(tx, &call, now_ms, &identities)?
+            else {
+                return Ok(Settle::Rollback(None));
+            };
+            if binding.id != id
+                || !providers.contains(&binding.provider_id)
+                || router.bound_sfu(&call, id).is_none()
+            {
+                return Ok(Settle::Rollback(None));
+            }
+            // The seats are counted in the command that takes them, so
+            // joins racing on any replica cannot both take the last one.
+            if let Some(limit) = participant_limit {
+                let seats = AuditTrailStore::seats_taken(tx, &binding, &identities)?
+                    .saturating_add(identities.len());
+                if seats > limit as usize {
+                    return Ok(Settle::Rollback(apply(Err(
+                        CallsDenial::ParticipantLimit { limit },
+                    ))));
+                }
+            }
+            // Validate and persist admission evidence before mutating the
+            // synchronous registry. If publication is refused, the command
+            // rolls back both admission and binding revision.
+            for subject in &subjects {
+                AuditTrailStore::admit_participant(tx, &binding, subject)?;
+            }
+            Ok(match apply(Ok(())) {
+                Some(output) => Settle::Commit(Some(output)),
+                None => Settle::Rollback(None),
+            })
+        })
+        .await
     }
 
     /// Read an exact current binding even when its provider handle cannot
@@ -712,29 +844,36 @@ impl CallBindingAuthority {
                 .teardown_executors()
                 .for_binding(&intent.call_id, id)
                 .ok_or(CallBindingAuthorityError::ProviderUnavailable)?;
-            let mut tx = self.db.begin_immediate().await?;
-            let claim = CallBindingStore::claim_provider_operation(
-                &mut tx,
-                id,
-                ProviderOperationKey::Teardown {
-                    intent_id,
-                    identity: match &intent.target {
-                        TeardownTargetLite::Participant { identity, .. }
-                        | TeardownTargetLite::RemovedParticipant { identity, .. }
-                        | TeardownTargetLite::DisplacedParticipant { identity, .. } => {
-                            Some(identity)
-                        }
-                        TeardownTargetLite::Room => None,
-                    },
+            let (intent_id, participant) = (
+                intent_id.clone(),
+                match &intent.target {
+                    TeardownTargetLite::Participant { identity, .. }
+                    | TeardownTargetLite::RemovedParticipant { identity, .. }
+                    | TeardownTargetLite::DisplacedParticipant { identity, .. } => {
+                        Some(identity.clone())
+                    }
+                    TeardownTargetLite::Room => None,
                 },
-                crate::time::now_ms(),
-            )
+            );
+            let claim = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+                let claim = CallBindingStore::claim_provider_operation(
+                    tx,
+                    id,
+                    ProviderOperationKey::Teardown {
+                        intent_id: &intent_id,
+                        identity: participant.as_ref(),
+                    },
+                    crate::time::now_ms(),
+                )?;
+                Ok::<_, CallBindingAuthorityError>(match claim {
+                    Some(claim) => Settle::Commit(Some(claim)),
+                    None => Settle::Rollback(None),
+                })
+            })
             .await?;
             let Some(claim) = claim else {
-                tx.rollback().await?;
                 return Err(CallBindingAuthorityError::ProviderOperationBusy);
             };
-            tx.commit().await?;
             (executor, claim)
         };
 
@@ -862,30 +1001,30 @@ impl CallBindingAuthority {
     ) -> Result<bool, CallBindingAuthorityError> {
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        if !CallBindingStore::owns_provider_operation(&mut tx, id, claim).await? {
-            tx.rollback().await?;
-            return Err(CallBindingAuthorityError::ProviderOperationBusy);
-        }
-        let binding = CallBindingStore::binding_in(&mut tx, id)
-            .await?
-            .ok_or(CallBindingError::InvalidRecord)?;
-        AuditTrailStore::clear_unowned_participant_removals(&mut tx, id).await?;
-        let prepared = AuditTrailStore::prepare_observed_participant_removal(
-            &mut tx,
-            &binding,
-            intent_id,
-            identity,
-            evidence,
-            crate::time::now_ms(),
-        )
-        .await?;
-        if prepared {
-            tx.commit().await?;
-        } else {
-            tx.rollback().await?;
-        }
-        Ok(prepared)
+        let (intent_id, identity, evidence) =
+            (intent_id.clone(), identity.clone(), evidence.clone());
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            if !CallBindingStore::owns_provider_operation(tx, id, claim)? {
+                return Err(CallBindingAuthorityError::ProviderOperationBusy);
+            }
+            let binding =
+                CallBindingStore::binding_in(tx, id)?.ok_or(CallBindingError::InvalidRecord)?;
+            AuditTrailStore::clear_unowned_participant_removals(tx, id)?;
+            let prepared = AuditTrailStore::prepare_observed_participant_removal(
+                tx,
+                &binding,
+                &intent_id,
+                &identity,
+                &evidence,
+                crate::time::now_ms(),
+            )?;
+            Ok(if prepared {
+                Settle::Commit(true)
+            } else {
+                Settle::Rollback(false)
+            })
+        })
+        .await
     }
 
     /// Release a definitive or known-unstarted operation's exact custody.
@@ -903,33 +1042,29 @@ impl CallBindingAuthority {
         let settled: Result<bool, CallBindingAuthorityError> = async {
             let projection = self.projection.lock().await;
             projection.ensure_attached()?;
-            let mut tx = self.db.begin_immediate().await?;
-            if !CallBindingStore::owns_provider_operation(&mut tx, binding_id, claim).await? {
-                tx.rollback().await?;
-                return Ok(false);
-            }
-            if finish_marker {
-                let binding = CallBindingStore::binding_in(&mut tx, binding_id)
-                    .await?
-                    .ok_or(CallBindingError::InvalidRecord)?;
-                AuditTrailStore::finish_participant_removal(
-                    &mut tx,
-                    &binding,
-                    intent_id,
-                    crate::time::now_ms(),
-                    AuditActor::Service(AuditService::SignalingCleanup),
-                )
-                .await?;
-            }
-            if !CallBindingStore::release_provider_operation(&mut tx, binding_id, claim, None)
-                .await?
-            {
-                tx.rollback().await?;
-                return Ok(false);
-            }
-            AuditTrailStore::clear_participant_removal(&mut tx, binding_id, intent_id).await?;
-            tx.commit().await?;
-            Ok(true)
+            let intent_id = intent_id.clone();
+            write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+                if !CallBindingStore::owns_provider_operation(tx, binding_id, claim)? {
+                    return Ok(Settle::Rollback(false));
+                }
+                if finish_marker {
+                    let binding = CallBindingStore::binding_in(tx, binding_id)?
+                        .ok_or(CallBindingError::InvalidRecord)?;
+                    AuditTrailStore::finish_participant_removal(
+                        tx,
+                        &binding,
+                        &intent_id,
+                        crate::time::now_ms(),
+                        AuditActor::Service(AuditService::SignalingCleanup),
+                    )?;
+                }
+                if !CallBindingStore::release_provider_operation(tx, binding_id, claim, None)? {
+                    return Ok(Settle::Rollback(false));
+                }
+                AuditTrailStore::clear_participant_removal(tx, binding_id, &intent_id)?;
+                Ok(Settle::Commit(true))
+            })
+            .await
         }
         .await;
         match settled {
@@ -939,12 +1074,12 @@ impl CallBindingAuthority {
                     "optional removal audit settlement failed; releasing definitive provider custody");
                 let projection = self.projection.lock().await;
                 projection.ensure_attached()?;
-                let mut tx = self.db.begin_immediate().await?;
-                let released =
-                    CallBindingStore::release_provider_operation(&mut tx, binding_id, claim, None)
-                        .await?;
-                tx.commit().await?;
-                Ok(released)
+                Ok(self
+                    .db
+                    .write(move |tx| {
+                        CallBindingStore::release_provider_operation(tx, binding_id, claim, None)
+                    })
+                    .await?)
             }
         }
     }
@@ -971,9 +1106,11 @@ impl CallBindingAuthority {
     ) -> Result<(), CallBindingAuthorityError> {
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        CallBindingStore::release_provider_operation(&mut tx, binding_id, claim, None).await?;
-        tx.commit().await?;
+        self.db
+            .write(move |tx| {
+                CallBindingStore::release_provider_operation(tx, binding_id, claim, None)
+            })
+            .await?;
         Ok(())
     }
 
@@ -989,25 +1126,26 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        if CallBindingStore::binding_in(&mut tx, id)
-            .await?
-            .is_some_and(|binding| binding.call_id != *call_id)
-        {
-            return Err(CallBindingError::InvalidRecord.into());
-        }
-        let settled = CallBindingStore::settle_abandoned_operation(
-            &mut tx,
-            id,
-            intent_id,
-            crate::time::now_ms(),
-        )
-        .await?;
-        if settled {
-            AuditTrailStore::clear_participant_removal(&mut tx, id, intent_id).await?;
-        }
-        tx.commit().await?;
-        Ok(settled)
+        let (call, intent_id) = (call_id.clone(), intent_id.clone());
+        self.db
+            .write(move |tx| {
+                if CallBindingStore::binding_in(tx, id)?
+                    .is_some_and(|binding| binding.call_id != call)
+                {
+                    return Err(CallBindingError::InvalidRecord.into());
+                }
+                let settled = CallBindingStore::settle_abandoned_operation(
+                    tx,
+                    id,
+                    &intent_id,
+                    crate::time::now_ms(),
+                )?;
+                if settled {
+                    AuditTrailStore::clear_participant_removal(tx, id, &intent_id)?;
+                }
+                Ok(settled)
+            })
+            .await
     }
 
     /// Record an authenticated participant's exact binding/room SID proof.
@@ -1022,17 +1160,19 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) = CallBindingStore::binding_in(&mut tx, id).await? else {
-            tx.rollback().await?;
-            return Ok(false);
-        };
-        if binding.call_id != *call_id {
-            return Err(CallBindingError::InvalidRecord.into());
-        }
-        let observed = CallBindingStore::observe_room(&mut tx, id, room_sid).await?;
-        tx.commit().await?;
-        Ok(observed)
+        let (call, room_sid) = (call_id.clone(), room_sid.clone());
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let Some(binding) = CallBindingStore::binding_in(tx, id)? else {
+                return Ok(Settle::Rollback(false));
+            };
+            if binding.call_id != call {
+                return Err(CallBindingError::InvalidRecord.into());
+            }
+            Ok(Settle::Commit(CallBindingStore::observe_room(
+                tx, id, &room_sid,
+            )?))
+        })
+        .await
     }
 
     /// Accept authenticated media join evidence in the owner database. The
@@ -1050,47 +1190,45 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) = CallBindingStore::binding_in(&mut tx, id).await? else {
-            tx.rollback().await?;
-            return Ok(ParticipantObservation::Stale);
-        };
-        if binding.call_id != *call_id {
-            return Err(CallBindingError::InvalidRecord.into());
-        }
-        if binding.end.is_some()
-            || binding.termination_requested_at_ms.is_some()
-            || evidence.binding_id.is_some_and(|reported| reported != id)
-        {
-            tx.rollback().await?;
-            return Ok(ParticipantObservation::Stale);
-        }
-        if let Some(room_sid) = evidence.room_sid.as_ref() {
-            // Preserve the first proof: room rotation for an exact current
-            // binding does not replace the SID used by terminal CAS.
-            CallBindingStore::observe_room(&mut tx, id, room_sid).await?;
-        }
-        let observation = if evidence.binding_id == Some(id)
-            && evidence.room_sid.is_some()
-            && evidence.participant_sid.is_some()
-        {
-            AuditTrailStore::observe_participant_join(
-                &mut tx,
-                &binding,
-                identity,
-                evidence,
-                now_ms,
-                AuditActor::Service(AuditService::SfuWebhook),
-            )
-            .await?
-        } else if evidence.binding_id.is_none_or(|reported| reported == id) {
-            ParticipantObservation::MissingAdmission
-        } else {
-            tx.rollback().await?;
-            return Ok(ParticipantObservation::Stale);
-        };
-        tx.commit().await?;
-        Ok(observation)
+        let (call, identity, evidence) = (call_id.clone(), identity.clone(), evidence.clone());
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let Some(binding) = CallBindingStore::binding_in(tx, id)? else {
+                return Ok(Settle::Rollback(ParticipantObservation::Stale));
+            };
+            if binding.call_id != call {
+                return Err(CallBindingError::InvalidRecord.into());
+            }
+            if binding.end.is_some()
+                || binding.termination_requested_at_ms.is_some()
+                || evidence.binding_id.is_some_and(|reported| reported != id)
+            {
+                return Ok(Settle::Rollback(ParticipantObservation::Stale));
+            }
+            if let Some(room_sid) = evidence.room_sid.as_ref() {
+                // Preserve the first proof: room rotation for an exact current
+                // binding does not replace the SID used by terminal CAS.
+                CallBindingStore::observe_room(tx, id, room_sid)?;
+            }
+            let observation = if evidence.binding_id == Some(id)
+                && evidence.room_sid.is_some()
+                && evidence.participant_sid.is_some()
+            {
+                AuditTrailStore::observe_participant_join(
+                    tx,
+                    &binding,
+                    &identity,
+                    &evidence,
+                    now_ms,
+                    AuditActor::Service(AuditService::SfuWebhook),
+                )?
+            } else if evidence.binding_id.is_none_or(|reported| reported == id) {
+                ParticipantObservation::MissingAdmission
+            } else {
+                return Ok(Settle::Rollback(ParticipantObservation::Stale));
+            };
+            Ok(Settle::Commit(observation))
+        })
+        .await
     }
 
     /// Accept a departure only for this binding and its exact admitted
@@ -1107,63 +1245,61 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) = CallBindingStore::binding_in(&mut tx, id).await? else {
-            tx.rollback().await?;
-            return Ok(ParticipantObservation::Stale);
-        };
-        if binding.call_id != *call_id {
-            return Err(CallBindingError::InvalidRecord.into());
-        }
-        if binding.end.is_some() {
-            tx.rollback().await?;
-            return Ok(ParticipantObservation::Stale);
-        }
-        let reason = if binding.termination_requested_at_ms.is_some() {
-            ParticipantLeaveReason::Removed
-        } else {
-            reason
-        };
-        let observation = if evidence.binding_id == Some(id)
-            && evidence.room_sid.is_some()
-            && evidence.participant_sid.is_some()
-        {
-            AuditTrailStore::observe_participant_leave(
-                &mut tx,
-                &binding,
-                identity,
-                evidence,
-                now_ms,
-                AuditActor::Service(AuditService::SfuWebhook),
-                reason,
-            )
-            .await?
-        } else if evidence.binding_id.is_none_or(|reported| reported == id) {
-            ParticipantObservation::MissingAdmission
-        } else {
-            tx.rollback().await?;
-            return Ok(ParticipantObservation::Stale);
-        };
-        if matches!(
-            observation,
-            ParticipantObservation::Applied
-                | ParticipantObservation::Duplicate
-                | ParticipantObservation::HistoricalDeparture
-        ) && binding.observed_room_sid.is_none()
-            && binding.termination_requested_at_ms.is_none()
-        {
-            // A connected departure with a lost join also proves provider
-            // presence. Its binding must not later be reaped as unused.
-            let room_sid = evidence
-                .room_sid
-                .as_ref()
-                .ok_or(CallBindingError::InvalidRecord)?;
-            if !CallBindingStore::observe_room(&mut tx, id, room_sid).await? {
+        let (call, identity, evidence) = (call_id.clone(), identity.clone(), evidence.clone());
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let Some(binding) = CallBindingStore::binding_in(tx, id)? else {
+                return Ok(Settle::Rollback(ParticipantObservation::Stale));
+            };
+            if binding.call_id != call {
                 return Err(CallBindingError::InvalidRecord.into());
             }
-        }
-        tx.commit().await?;
-        Ok(observation)
+            if binding.end.is_some() {
+                return Ok(Settle::Rollback(ParticipantObservation::Stale));
+            }
+            let reason = if binding.termination_requested_at_ms.is_some() {
+                ParticipantLeaveReason::Removed
+            } else {
+                reason
+            };
+            let observation = if evidence.binding_id == Some(id)
+                && evidence.room_sid.is_some()
+                && evidence.participant_sid.is_some()
+            {
+                AuditTrailStore::observe_participant_leave(
+                    tx,
+                    &binding,
+                    &identity,
+                    &evidence,
+                    now_ms,
+                    AuditActor::Service(AuditService::SfuWebhook),
+                    reason,
+                )?
+            } else if evidence.binding_id.is_none_or(|reported| reported == id) {
+                ParticipantObservation::MissingAdmission
+            } else {
+                return Ok(Settle::Rollback(ParticipantObservation::Stale));
+            };
+            if matches!(
+                observation,
+                ParticipantObservation::Applied
+                    | ParticipantObservation::Duplicate
+                    | ParticipantObservation::HistoricalDeparture
+            ) && binding.observed_room_sid.is_none()
+                && binding.termination_requested_at_ms.is_none()
+            {
+                // A connected departure with a lost join also proves provider
+                // presence. Its binding must not later be reaped as unused.
+                let room_sid = evidence
+                    .room_sid
+                    .as_ref()
+                    .ok_or(CallBindingError::InvalidRecord)?;
+                if !CallBindingStore::observe_room(tx, id, room_sid)? {
+                    return Err(CallBindingError::InvalidRecord.into());
+                }
+            }
+            Ok(Settle::Commit(observation))
+        })
+        .await
     }
 
     /// Recheck whether a SID-scoped provider departure may still update
@@ -1178,23 +1314,29 @@ impl CallBindingAuthority {
         signed_generation: Option<waddle_xmpp_core::OccupancySessionGeneration>,
     ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
-        let mut tx = self.db.begin_immediate().await?;
-        let current = match CallBindingStore::binding_in(&mut tx, id).await? {
-            Some(binding) if binding.call_id == *call_id => {
-                AuditTrailStore::departure_projection_current(
-                    &mut tx,
-                    &binding,
-                    identity,
-                    room_sid,
-                    participant_sid,
-                    signed_generation,
-                )
-                .await?
-            }
-            _ => false,
-        };
-        tx.rollback().await?;
-        Ok(current)
+        let (call, identity, room_sid, participant_sid) = (
+            call_id.clone(),
+            identity.clone(),
+            room_sid.clone(),
+            participant_sid.clone(),
+        );
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let current = match CallBindingStore::binding_in(tx, id)? {
+                Some(binding) if binding.call_id == call => {
+                    AuditTrailStore::departure_projection_current(
+                        tx,
+                        &binding,
+                        &identity,
+                        &room_sid,
+                        &participant_sid,
+                        signed_generation,
+                    )?
+                }
+                _ => false,
+            };
+            Ok(Settle::Rollback(current))
+        })
+        .await
     }
 
     /// Capture exact durable participant evidence before provider absence
@@ -1207,17 +1349,18 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) = CallBindingStore::binding_in(&mut tx, id).await? else {
-            tx.rollback().await?;
+        // A read: the snapshot is compared again by the terminal CAS in its
+        // own transaction, so it fences no write here.
+        let mut tx = self.db.begin_read().await?;
+        let Some(binding) = CallBindingStore::binding_in_interactive(&mut tx, id).await? else {
             return Ok(None);
         };
         if binding.call_id != *call_id {
             return Err(CallBindingError::InvalidRecord.into());
         }
-        let snapshot = AuditTrailStore::participant_snapshot(&mut tx, &binding).await?;
-        tx.rollback().await?;
-        Ok(Some(snapshot))
+        Ok(Some(
+            AuditTrailStore::participant_snapshot_read(&mut tx, &binding).await?,
+        ))
     }
 
     /// Complete an ordinary authenticated room_finished event only when
@@ -1259,39 +1402,42 @@ impl CallBindingAuthority {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let Some(binding) = CallBindingStore::binding_in(&mut tx, id).await? else {
-            tx.rollback().await?;
+        let (call, room_sid, snapshot) = (call_id.clone(), room_sid.clone(), snapshot.clone());
+        let (binding, ended) =
+            write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+                let Some(binding) = CallBindingStore::binding_in(tx, id)? else {
+                    return Ok(Settle::Rollback(None));
+                };
+                if binding.call_id != call {
+                    return Err(CallBindingError::InvalidRecord.into());
+                }
+                if binding.observed_room_sid.as_ref() != Some(&room_sid) {
+                    return Ok(Settle::Rollback(None));
+                }
+                if binding.end.is_none()
+                    && AuditTrailStore::participant_snapshot(tx, &binding)? != snapshot
+                {
+                    return Ok(Settle::Rollback(None));
+                }
+                let ended = CallBindingStore::end_observed_room(
+                    tx,
+                    id,
+                    &room_sid,
+                    expected_admission_ms,
+                    now_ms,
+                )?;
+                if ended {
+                    let terminal = CallBindingStore::binding_in(tx, id)?
+                        .ok_or(CallBindingError::InvalidRecord)?;
+                    Self::append_terminal_lifecycle(tx, &terminal, AuditService::SfuWebhook)?;
+                }
+                Ok(Settle::Commit(Some((binding, ended))))
+            })
+            .await?
+            .map_or((None, false), |(binding, ended)| (Some(binding), ended));
+        let Some(binding) = binding else {
             return Ok(false);
         };
-        if binding.call_id != *call_id {
-            return Err(CallBindingError::InvalidRecord.into());
-        }
-        if binding.observed_room_sid.as_ref() != Some(room_sid) {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        if binding.end.is_none()
-            && &AuditTrailStore::participant_snapshot(&mut tx, &binding).await? != snapshot
-        {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        let ended = CallBindingStore::end_observed_room(
-            &mut tx,
-            id,
-            room_sid,
-            expected_admission_ms,
-            now_ms,
-        )
-        .await?;
-        if ended {
-            let terminal = CallBindingStore::binding_in(&mut tx, id)
-                .await?
-                .ok_or(CallBindingError::InvalidRecord)?;
-            Self::append_terminal_lifecycle(&mut tx, &terminal, AuditService::SfuWebhook).await?;
-        }
-        tx.commit().await?;
         if ended || binding.end.is_some() {
             self.release_projection(&binding, &mut projection);
         }
@@ -1300,8 +1446,8 @@ impl CallBindingAuthority {
 
     /// Called only by the winner of a terminal binding CAS. The end,
     /// any still-joined participants, and room-effect debt share one commit.
-    async fn append_terminal_lifecycle(
-        tx: &mut Transaction<'_>,
+    fn append_terminal_lifecycle(
+        tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         service: AuditService,
     ) -> Result<(), CallBindingAuthorityError> {
@@ -1326,8 +1472,7 @@ impl CallBindingAuthority {
             end.ended_at_ms,
             actor.clone(),
             leave_reason,
-        )
-        .await?;
+        )?;
         let record = AuditRecord::for_binding(
             end.ended_at_ms,
             binding,
@@ -1338,8 +1483,8 @@ impl CallBindingAuthority {
                 result: AuditResult::Succeeded,
             },
         )?;
-        AuditTrailStore::append(tx, &record).await?;
-        CallTeardownOutboxStore::append_terminal_muji_sweep(tx, binding, end.ended_at_ms).await?;
+        AuditTrailStore::append(tx, &record)?;
+        CallTeardownOutboxStore::append_terminal_muji_sweep(tx, binding, end.ended_at_ms)?;
         Ok(())
     }
 
@@ -1378,7 +1523,7 @@ impl CallBindingAuthority {
         // monotonic elapsed time keeps later candidates' leases fresh even
         // after earlier provider calls consumed several seconds.
         let pass_started = tokio::time::Instant::now();
-        let attempt_now = || {
+        let attempt_now = move || {
             now_ms.saturating_add(
                 i64::try_from(pass_started.elapsed().as_millis()).unwrap_or(i64::MAX),
             )
@@ -1394,65 +1539,85 @@ impl CallBindingAuthority {
             let (binding, claim, executor, destroyed, participants) = {
                 let mut projection = self.projection.lock().await;
                 projection.ensure_attached()?;
-                let mut tx = self.db.begin_immediate().await?;
-                CallBindingStore::begin_due_drain(&mut tx, candidate.id, now_ms).await?;
-                let binding = CallBindingStore::binding_in(&mut tx, candidate.id)
-                    .await?
-                    .ok_or(CallBindingError::InvalidRecord)?;
-                if binding.end.is_some() {
-                    tx.rollback().await?;
-                    self.release_projection(&binding, &mut projection);
-                    continue;
-                }
-                if binding.termination_requested_at_ms.is_none() {
-                    tx.rollback().await?;
-                    continue;
-                }
+                let candidate_id = candidate.id;
                 // Commit the irreversible drain fence independently
                 // of any provider operation. Missing credentials do
                 // not imply that a destructive request was issued.
-                tx.commit().await?;
+                let (binding, fenced) =
+                    write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+                        CallBindingStore::begin_due_drain(tx, candidate_id, now_ms)?;
+                        let binding = CallBindingStore::binding_in(tx, candidate_id)?
+                            .ok_or(CallBindingError::InvalidRecord)?;
+                        Ok::<_, CallBindingAuthorityError>(
+                            if binding.end.is_some()
+                                || binding.termination_requested_at_ms.is_none()
+                            {
+                                Settle::Rollback((binding, false))
+                            } else {
+                                Settle::Commit((binding, true))
+                            },
+                        )
+                    })
+                    .await?;
+                if !fenced {
+                    if binding.end.is_some() {
+                        self.release_projection(&binding, &mut projection);
+                    }
+                    continue;
+                }
                 self.project(&binding, &mut projection).await?;
                 let executor = self
                     .router
                     .teardown_executors()
                     .for_binding(&binding.call_id, binding.id);
-                let mut tx = self.db.begin_immediate().await?;
+                let has_executor = executor.is_some();
+                let confirmed = confirmed_destroyed.contains(&binding.id);
+                let (binding_id, provider_id) = (binding.id, binding.provider_id);
                 // Another replica may have ended this incarnation
-                // while we projected its route.
-                let current = CallBindingStore::binding_in(&mut tx, binding.id)
-                    .await?
-                    .ok_or(CallBindingError::InvalidRecord)?;
-                if current.end.is_some() {
-                    tx.rollback().await?;
-                    self.release_projection(&binding, &mut projection);
-                    continue;
-                }
-                let destroyed = confirmed_destroyed.contains(&binding.id)
-                    && CallBindingStore::provider_draining_in(&mut tx, binding.provider_id).await?;
-                if (!destroyed && executor.is_none()) || tokio::time::Instant::now() >= deadline {
-                    tx.rollback().await?;
-                    summary.pending += 1;
-                    continue;
-                }
-                // The exact executor (or explicit absence attestation)
-                // exists. Only now reserve the potentially mutating
-                // operation before releasing the writer and projection.
-                let claim = CallBindingStore::claim_provider_operation(
-                    &mut tx,
-                    binding.id,
-                    ProviderOperationKey::Drain,
-                    attempt_now(),
-                )
-                .await?;
-                let Some(claim) = claim else {
-                    tx.rollback().await?;
-                    continue;
+                // while we projected its route. The exact executor (or
+                // explicit absence attestation) must exist before the
+                // potentially mutating operation is reserved, which
+                // happens before releasing the writer and projection.
+                let reserved =
+                    write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+                        let current = CallBindingStore::binding_in(tx, binding_id)?
+                            .ok_or(CallBindingError::InvalidRecord)?;
+                        if current.end.is_some() {
+                            return Ok(Settle::Rollback(Reservation::Ended));
+                        }
+                        let destroyed =
+                            confirmed && CallBindingStore::provider_draining_in(tx, provider_id)?;
+                        if (!destroyed && !has_executor) || tokio::time::Instant::now() >= deadline
+                        {
+                            return Ok(Settle::Rollback(Reservation::Pending));
+                        }
+                        let claim = CallBindingStore::claim_provider_operation(
+                            tx,
+                            binding_id,
+                            ProviderOperationKey::Drain,
+                            attempt_now(),
+                        )?;
+                        // An old marker is ineligible as soon as its exact
+                        // operation key is replaced. Janitor/terminal settlement
+                        // handles cleanup without gating the provider drain.
+                        Ok::<_, CallBindingAuthorityError>(match claim {
+                            Some(claim) => Settle::Commit(Reservation::Claimed(claim, destroyed)),
+                            None => Settle::Rollback(Reservation::Contended),
+                        })
+                    })
+                    .await?;
+                let (claim, destroyed) = match reserved {
+                    Reservation::Ended => {
+                        self.release_projection(&binding, &mut projection);
+                        continue;
+                    }
+                    Reservation::Pending => {
+                        summary.pending += 1;
+                        continue;
+                    }
+                    Reservation::Contended => continue,
+                    Reservation::Claimed(claim, destroyed) => (claim, destroyed),
                 };
-                // An old marker is ineligible as soon as its exact
-                // operation key is replaced. Janitor/terminal settlement
-                // handles cleanup without gating the provider drain.
-                tx.commit().await?;
                 let participants = if matches!(
                     CallRoomOwner::parse(binding.call_id.as_str()),
                     Some(CallRoomOwner::Initiator(_))
@@ -1467,6 +1632,7 @@ impl CallBindingAuthority {
                 (binding, claim, executor, destroyed, participants)
             };
             summary.attempted += 1;
+            let (binding_id, provider_id) = (binding.id, binding.provider_id);
             let outcome = if destroyed {
                 Ok(Ok(TeardownExecution::Executed))
             } else if let Some(executor) = executor {
@@ -1491,39 +1657,36 @@ impl CallBindingAuthority {
                 Ok(Ok(TeardownExecution::Executed)) => {
                     let mut projection = self.projection.lock().await;
                     projection.ensure_attached()?;
-                    let mut tx = self.db.begin_immediate().await?;
-                    if destroyed
-                        && !CallBindingStore::provider_draining_in(&mut tx, binding.provider_id)
-                            .await?
-                    {
-                        // Attestation is no longer applicable; no RPC
-                        // was sent, so release this unstarted operation.
-                        CallBindingStore::release_provider_operation(
-                            &mut tx, binding.id, claim, None,
-                        )
+                    let settled =
+                        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+                            if destroyed
+                                && !CallBindingStore::provider_draining_in(tx, provider_id)?
+                            {
+                                // Attestation is no longer applicable; no RPC
+                                // was sent, so release this unstarted operation.
+                                CallBindingStore::release_provider_operation(
+                                    tx, binding_id, claim, None,
+                                )?;
+                                return Ok(Settle::Commit(None));
+                            }
+                            if !CallBindingStore::release_provider_operation(
+                                tx, binding_id, claim, None,
+                            )? {
+                                return Ok(Settle::Rollback(None));
+                            }
+                            if !CallBindingStore::end_drained(tx, binding_id, attempt_now())? {
+                                return Err(CallBindingError::InvalidRecord.into());
+                            }
+                            let terminal = CallBindingStore::binding_in(tx, binding_id)?
+                                .ok_or(CallBindingError::InvalidRecord)?;
+                            Self::append_terminal_lifecycle(tx, &terminal, AuditService::SfuDrain)?;
+                            Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some(terminal)))
+                        })
                         .await?;
-                        tx.commit().await?;
+                    let Some(terminal) = settled else {
                         summary.pending += 1;
                         continue;
-                    }
-                    if !CallBindingStore::release_provider_operation(
-                        &mut tx, binding.id, claim, None,
-                    )
-                    .await?
-                    {
-                        tx.rollback().await?;
-                        summary.pending += 1;
-                        continue;
-                    }
-                    if !CallBindingStore::end_drained(&mut tx, binding.id, attempt_now()).await? {
-                        return Err(CallBindingError::InvalidRecord.into());
-                    }
-                    let terminal = CallBindingStore::binding_in(&mut tx, binding.id)
-                        .await?
-                        .ok_or(CallBindingError::InvalidRecord)?;
-                    Self::append_terminal_lifecycle(&mut tx, &terminal, AuditService::SfuDrain)
-                        .await?;
-                    tx.commit().await?;
+                    };
                     self.release_projection(&binding, &mut projection);
                     tracing::info!(call_id = %binding.call_id, binding_id = %binding.id, reason = BindingEndReason::SfuDrained.as_str(), "confirmed forced SFU drain");
                     summary.ended += 1;
@@ -1539,15 +1702,16 @@ impl CallBindingAuthority {
                     // retry soon; the irreversible drain fence still holds.
                     let projection = self.projection.lock().await;
                     projection.ensure_attached()?;
-                    let mut tx = self.db.begin_immediate().await?;
-                    CallBindingStore::release_provider_operation(
-                        &mut tx,
-                        binding.id,
-                        claim,
-                        Some(CallBindingStore::provider_retry_at(claim, attempt_now())),
-                    )
-                    .await?;
-                    tx.commit().await?;
+                    self.db
+                        .write(move |tx| {
+                            CallBindingStore::release_provider_operation(
+                                tx,
+                                binding_id,
+                                claim,
+                                Some(CallBindingStore::provider_retry_at(claim, attempt_now())),
+                            )
+                        })
+                        .await?;
                     summary.pending += 1;
                 }
                 _ => {
@@ -1604,21 +1768,8 @@ impl CallBindingAuthority {
             // Capture the durable participant evidence before asking LiveKit.
             // A concurrent admission or webhook must invalidate the sample,
             // not be silently overwritten by a late occupancy result.
-            let snapshot = {
-                let projection = self.projection.lock().await;
-                projection.ensure_attached()?;
-                let mut tx = self.db.begin_immediate().await?;
-                if CallBindingStore::binding_in(&mut tx, candidate.id)
-                    .await?
-                    .as_ref()
-                    != Some(&candidate)
-                {
-                    tx.rollback().await?;
-                    continue;
-                }
-                let snapshot = AuditTrailStore::participant_snapshot(&mut tx, &candidate).await?;
-                tx.rollback().await?;
-                snapshot
+            let Some(snapshot) = self.exact_participant_snapshot(&candidate).await? else {
+                continue;
             };
             if snapshot.has_admissions() {
                 let Some(executor) = self.current_executor(&candidate).await? else {
@@ -1632,50 +1783,43 @@ impl CallBindingAuthority {
                 {
                     let projection = self.projection.lock().await;
                     projection.ensure_attached()?;
-                    let mut tx = self.db.begin_immediate().await?;
-                    if CallBindingStore::binding_in(&mut tx, candidate.id)
-                        .await?
-                        .as_ref()
-                        != Some(&candidate)
-                        || AuditTrailStore::participant_snapshot(&mut tx, &candidate).await?
-                            != snapshot
-                    {
-                        tx.rollback().await?;
-                        continue;
-                    }
-                    // A stable room name is not proof of this incarnation.
-                    // Require the already-observed exact SID, or an occupant
-                    // with this binding's authenticated token attributes.
-                    let attributable = candidate.observed_room_sid.as_ref() == Some(&sid)
-                        || occupancy
-                            .waddle
-                            .iter()
-                            .any(|p| p.binding_id == Some(candidate.id));
-                    if !attributable {
-                        tx.rollback().await?;
-                        continue;
-                    }
-                    let first_room = candidate.observed_room_sid.is_none();
-                    if first_room
-                        && !CallBindingStore::observe_room(&mut tx, candidate.id, &sid).await?
-                    {
-                        tx.rollback().await?;
-                        continue;
-                    }
-                    let observed_binding = CallBindingStore::binding_in(&mut tx, candidate.id)
-                        .await?
-                        .ok_or(CallBindingError::InvalidRecord)?;
-                    AuditTrailStore::reconcile_participants(
-                        &mut tx,
-                        &observed_binding,
-                        &snapshot,
-                        &sid,
-                        &occupancy,
-                        now_ms,
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    if first_room {
+                    let (cand, snap) = (candidate.clone(), snapshot.clone());
+                    let observed =
+                        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+                            if CallBindingStore::binding_in(tx, cand.id)?.as_ref() != Some(&cand)
+                                || AuditTrailStore::participant_snapshot(tx, &cand)? != snap
+                            {
+                                return Ok(Settle::Rollback(false));
+                            }
+                            // A stable room name is not proof of this incarnation.
+                            // Require the already-observed exact SID, or an occupant
+                            // with this binding's authenticated token attributes.
+                            let attributable = cand.observed_room_sid.as_ref() == Some(&sid)
+                                || occupancy
+                                    .waddle
+                                    .iter()
+                                    .any(|p| p.binding_id == Some(cand.id));
+                            if !attributable {
+                                return Ok(Settle::Rollback(false));
+                            }
+                            let first_room = cand.observed_room_sid.is_none();
+                            if first_room && !CallBindingStore::observe_room(tx, cand.id, &sid)? {
+                                return Ok(Settle::Rollback(false));
+                            }
+                            let observed_binding = CallBindingStore::binding_in(tx, cand.id)?
+                                .ok_or(CallBindingError::InvalidRecord)?;
+                            AuditTrailStore::reconcile_participants(
+                                tx,
+                                &observed_binding,
+                                &snap,
+                                &sid,
+                                &occupancy,
+                                now_ms,
+                            )?;
+                            Ok::<_, CallBindingAuthorityError>(Settle::Commit(first_room))
+                        })
+                        .await?;
+                    if observed {
                         summary.observed += 1;
                     }
                     continue;
@@ -1739,21 +1883,8 @@ impl CallBindingAuthority {
         cutoff_ms: i64,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
-        let snapshot = {
-            let projection = self.projection.lock().await;
-            projection.ensure_attached()?;
-            let mut tx = self.db.begin_immediate().await?;
-            if CallBindingStore::binding_in(&mut tx, candidate.id)
-                .await?
-                .as_ref()
-                != Some(candidate)
-            {
-                tx.rollback().await?;
-                return Ok(None);
-            }
-            let snapshot = AuditTrailStore::participant_snapshot(&mut tx, candidate).await?;
-            tx.rollback().await?;
-            snapshot
+        let Some(snapshot) = self.exact_participant_snapshot(candidate).await? else {
+            return Ok(None);
         };
         let Some(executor) = self.current_executor(candidate).await? else {
             return Ok(None);
@@ -1770,64 +1901,88 @@ impl CallBindingAuthority {
         }
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        if CallBindingStore::binding_in(&mut tx, candidate.id)
+        let cand = candidate.clone();
+        let terminal = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            if CallBindingStore::binding_in(tx, cand.id)?.as_ref() != Some(&cand)
+                || AuditTrailStore::participant_snapshot(tx, &cand)? != snapshot
+            {
+                return Ok(Settle::Rollback(None));
+            }
+            let ended = if let Some(room_sid) = cand.observed_room_sid.as_ref() {
+                CallBindingStore::end_observed_room(
+                    tx,
+                    cand.id,
+                    room_sid,
+                    cand.last_admitted_at_ms,
+                    now_ms,
+                )?
+            } else {
+                CallBindingStore::end_unused(
+                    tx,
+                    cand.id,
+                    cand.last_admitted_at_ms,
+                    cutoff_ms,
+                    now_ms,
+                )?
+            };
+            if !ended {
+                return Ok(Settle::Rollback(None));
+            }
+            let terminal = CallBindingStore::binding_in(tx, cand.id)?
+                .ok_or(CallBindingError::InvalidRecord)?;
+            Self::append_terminal_lifecycle(tx, &terminal, AuditService::SfuReconciliation)?;
+            Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some(terminal)))
+        })
+        .await?;
+        if terminal.is_some() {
+            self.release_projection(candidate, &mut projection);
+        }
+        Ok(terminal)
+    }
+
+    /// The durable participant evidence of `candidate`, if it is still the
+    /// exact current binding. Read before provider I/O and compared again
+    /// when the result commits.
+    async fn exact_participant_snapshot(
+        &self,
+        candidate: &CallBinding,
+    ) -> Result<Option<ParticipantSnapshot>, CallBindingAuthorityError> {
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        // A read: the terminal CAS compares the snapshot again in its own
+        // transaction.
+        let mut tx = self.db.begin_read().await?;
+        if CallBindingStore::binding_in_interactive(&mut tx, candidate.id)
             .await?
             .as_ref()
             != Some(candidate)
-            || AuditTrailStore::participant_snapshot(&mut tx, candidate).await? != snapshot
         {
-            tx.rollback().await?;
             return Ok(None);
         }
-        let ended = if let Some(room_sid) = candidate.observed_room_sid.as_ref() {
-            CallBindingStore::end_observed_room(
-                &mut tx,
-                candidate.id,
-                room_sid,
-                candidate.last_admitted_at_ms,
-                now_ms,
-            )
-            .await?
-        } else {
-            CallBindingStore::end_unused(
-                &mut tx,
-                candidate.id,
-                candidate.last_admitted_at_ms,
-                cutoff_ms,
-                now_ms,
-            )
-            .await?
-        };
-        if !ended {
-            tx.rollback().await?;
-            return Ok(None);
-        }
-        let terminal = CallBindingStore::binding_in(&mut tx, candidate.id)
-            .await?
-            .ok_or(CallBindingError::InvalidRecord)?;
-        Self::append_terminal_lifecycle(&mut tx, &terminal, AuditService::SfuReconciliation)
-            .await?;
-        tx.commit().await?;
-        self.release_projection(candidate, &mut projection);
-        Ok(Some(terminal))
+        Ok(Some(
+            AuditTrailStore::participant_snapshot_read(&mut tx, candidate).await?,
+        ))
     }
 
     async fn retire_drained_providers(&self) -> Result<(), CallBindingAuthorityError> {
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let providers = self.store.providers().await?;
-        let mut tx = self.db.begin_immediate().await?;
-        let mut retired = Vec::new();
-        for provider in providers {
-            if provider.state == ProviderState::Retired
-                || (matches!(provider.state, ProviderState::Draining { .. })
-                    && CallBindingStore::retire_provider(&mut tx, provider.id).await?)
-            {
-                retired.push(provider.id);
-            }
-        }
-        tx.commit().await?;
+        let retired = self
+            .db
+            .write(move |tx| {
+                let mut retired = Vec::new();
+                for provider in providers {
+                    if provider.state == ProviderState::Retired
+                        || (matches!(provider.state, ProviderState::Draining { .. })
+                            && CallBindingStore::retire_provider(tx, provider.id)?)
+                    {
+                        retired.push(provider.id);
+                    }
+                }
+                Ok::<_, CallBindingAuthorityError>(retired)
+            })
+            .await?;
         for id in retired {
             projection.providers.remove(&id);
         }
@@ -1835,12 +1990,14 @@ impl CallBindingAuthority {
     }
 
     /// Deliver a best-effort direct-call end notice only while no successor
-    /// exists. Publishing must be synchronous and must never perform provider
-    /// or transport I/O: the short write transaction fences new admission.
+    /// exists. `publish` runs as a step of the writer command that fences new
+    /// admission, on the tenant's writer thread: it must only enqueue onto
+    /// in-memory state and never await, perform provider or transport I/O,
+    /// or wait for the writer.
     pub async fn with_terminal_direct_notice(
         &self,
         binding: &CallBinding,
-        publish: impl FnOnce(),
+        publish: impl FnOnce() + Send + 'static,
     ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(&binding.call_id)?;
         if !matches!(
@@ -1851,19 +2008,17 @@ impl CallBindingAuthority {
         }
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
-        let mut tx = self.db.begin_immediate().await?;
-        let exact_terminal = CallBindingStore::binding_in(&mut tx, binding.id)
-            .await?
-            .is_some_and(|record| record == *binding && record.end.is_some());
-        if !exact_terminal
-            || CallBindingStore::has_active_binding_in(&mut tx, &binding.call_id).await?
-        {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        publish();
-        tx.commit().await?;
-        Ok(true)
+        let expected = binding.clone();
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            let exact_terminal = CallBindingStore::binding_in(tx, expected.id)?
+                .is_some_and(|record| record == expected && record.end.is_some());
+            if !exact_terminal || CallBindingStore::has_active_binding_in(tx, &expected.call_id)? {
+                return Ok(Settle::Rollback(false));
+            }
+            publish();
+            Ok(Settle::Commit(true))
+        })
+        .await
     }
 
     /// Persist only a termination already confirmed by the bound provider or
@@ -1891,16 +2046,23 @@ impl CallBindingAuthority {
         {
             return Err(CallBindingError::InvalidRecord.into());
         }
-        let mut tx = self.db.begin_immediate().await?;
-        let ended = CallBindingStore::end(&mut tx, binding.id, now_ms, reason).await?;
-        if ended {
-            let terminal = CallBindingStore::binding_in(&mut tx, binding.id)
-                .await?
-                .ok_or(CallBindingError::InvalidRecord)?;
-            Self::append_terminal_lifecycle(&mut tx, &terminal, AuditService::SfuReconciliation)
-                .await?;
-        }
-        tx.commit().await?;
+        let id = binding.id;
+        let ended = self
+            .db
+            .write(move |tx| {
+                let ended = CallBindingStore::end(tx, id, now_ms, reason)?;
+                if ended {
+                    let terminal = CallBindingStore::binding_in(tx, id)?
+                        .ok_or(CallBindingError::InvalidRecord)?;
+                    Self::append_terminal_lifecycle(
+                        tx,
+                        &terminal,
+                        AuditService::SfuReconciliation,
+                    )?;
+                }
+                Ok::<_, CallBindingAuthorityError>(ended)
+            })
+            .await?;
         if !ended {
             if self
                 .store

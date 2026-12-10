@@ -970,16 +970,18 @@ pub(crate) async fn load_stream_checkpoint_in_prepared_transaction(
         .map_err(|_| IngressSubstrateError::InvalidStoredStream)
 }
 
-/// Record one effect receipt in its own writer transaction.
+/// Record one effect receipt as its own writer command.
 pub async fn record_receipt_pooled(
     db: &Database,
     key: MessageKey,
     kind: EffectReceiptKind,
     hash: &[u8; 32],
 ) -> Result<(), IngressSubstrateError> {
-    let mut tx = super::begin_unattested_receipt_writer(db).await?;
-    record_receipt(&mut tx, key, kind, hash).await?;
-    tx.commit().await.map_err(discard_database_error)
+    let hash = *hash;
+    waddle_db::settled::write_committed(db, discard_database_error, move |tx| {
+        record_receipt_in_write(tx, key, kind, &hash)
+    })
+    .await
 }
 
 const RECORD_RECEIPT_SQL: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, ?, ?) ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";

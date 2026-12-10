@@ -27,14 +27,6 @@ export class WaddleClient {
      */
     account_services(): Promise<any>;
     /**
-     * The server domains of the other co-hosted tenants this account
-     * administers (`string[]`), from `waddle#administered_tenants` of the
-     * home server's `disco#info`. Pass one as `tenant_domain` to the admin
-     * methods to administer it. Empty when the account administers no
-     * other tenant.
-     */
-    administered_tenants(): Promise<any>;
-    /**
      * Fetch a channel's persistent affiliations, optionally filtered by tier.
      *
      * `args` has the shape of `waddle_xmpp_client::admin_commands::AdminChannelsAffiliationsArgs`.
@@ -143,6 +135,14 @@ export class WaddleClient {
      * owner" and falls back to the empty-state screen.
      */
     admin_users_list(prefix?: string | null, page_size?: number | null, after_cursor?: string | null, tenant_domain?: string | null): Promise<any>;
+    /**
+     * The server domains of the other co-hosted tenants this account
+     * administers (`string[]`), from `waddle#administered_tenants` of the
+     * home server's `disco#info`. Pass one as `tenant_domain` to the admin
+     * methods to administer it. Empty when the account administers no
+     * other tenant.
+     */
+    administered_tenants(): Promise<any>;
     /**
      * Cancel a pending IQ by its stanza ID; rejects an invalid ID or a failed
      * cancellation command.
@@ -429,7 +429,8 @@ export class WaddleClient {
      * the authoritative history source, so accepting the service's
      * default join history would double-deliver recent messages (#1255).
      * The canonical presence shape lives in
-     * [`waddle_xmpp_client::messaging::build_muc_join_presence`].
+     * [`waddle_xmpp_client::messaging::build_muc_join_presence_with_password`].
+     * `password` answers a password-protected room (XEP-0045 §7.2.1).
      */
     join_room(room_jid: string, nick: string, password?: string | null): Promise<any>;
     /**
@@ -538,6 +539,16 @@ export class WaddleClient {
      * `WaddleUploadSlot`.
      */
     request_upload_slot(service_jid: string, filename: string, size: bigint, content_type: string): Promise<any>;
+    /**
+     * Resolve the display name of a federated author. `jid` is the author's
+     * real JID (a resource is ignored). Resolves to the name, or `null` when
+     * none is known and none will be fetched: the JID is on the viewer's own
+     * domain, is a room or an occupant of one, a lookup failed recently, or
+     * the lookup budget ran out. A name already known is returned without a
+     * fetch; a fetched name is recorded in the same directory
+     * [`Self::display_name`] reads, so a later stamped name still wins.
+     */
+    resolve_display_name(jid: string): Promise<any>;
     /**
      * Return a persistence-ready resume snapshot, or `null` when unavailable or not serializable.
      * The camelCase object includes counters, resumption eligibility, the server's
@@ -886,6 +897,16 @@ export class WaddleClient {
      * failed admin IQs.
      */
     set_room_affiliation(room_jid: string, jid: string, affiliation: string): Promise<any>;
+    /**
+     * Leave or rejoin a room for every client of the account by
+     * publishing the user's XEP-0402 bookmark for it: `autojoin` off and
+     * notifications off when leaving (XEP-0402 §4), `autojoin` on and the
+     * given notification mode when rejoining. Everything else on the
+     * bookmark is kept. Sends no room presence; the caller leaves or
+     * joins the room. Resolves to the same tagged outcome as
+     * [`Self::set_room_notification_mode`].
+     */
+    set_room_membership(options: any): Promise<any>;
     /**
      * Set the per-chat XEP-0492 notification mode for one room by
      * merging into the user's XEP-0402 bookmark for that room. If no
