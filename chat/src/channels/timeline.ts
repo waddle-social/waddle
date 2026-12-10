@@ -119,16 +119,21 @@ export function isFeedTimelineMessage(message: TimelineMessage): boolean {
   return !message.threadId || message.id === message.threadId || !!message.callThread;
 }
 
-// Dates follow the browser's locale and its hour cycle (12h or 24h).
+// Dates follow the browser's locale and its hour cycle (12h or 24h). A
+// 12-hour clock reads "4:56 PM", a 24-hour one "04:56".
+const HOUR_STYLE = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hourCycle?.startsWith("h1")
+  ? "numeric"
+  : "2-digit";
+
 const TIMELINE_STAMP_FORMATTER = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
+  hour: HOUR_STYLE,
   minute: "2-digit",
   month: "short",
   day: "numeric",
 });
 
 const TIMELINE_TIME_OF_DAY_FORMATTER = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
+  hour: HOUR_STYLE,
   minute: "2-digit",
 });
 

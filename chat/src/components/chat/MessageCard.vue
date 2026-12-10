@@ -8,6 +8,7 @@ import {
   MoreHorizontal,
   CornerDownRight,
   MessageSquare,
+  ChevronRight,
   MessagesSquare,
   PhoneCall,
   Reply,
@@ -248,6 +249,12 @@ const threadCardLabel = computed(() =>
   }),
 );
 const threadAttentionText = computed(() => threadAttentionLabel(props.threadAttention));
+// Colour on the card means "for you" only: gold for a mention, a stronger edge for unread.
+const threadAttentionKind = computed(() => {
+  const attention = props.threadAttention;
+  if (!attention) return undefined;
+  return attention.mentions > 0 ? "mention" : "unread";
+});
 const threadActionTargetId = computed(() => resolveThreadActionTarget(props.message, props.threadActionThreadId));
 const callThreadLabel = computed(() => callThreadAnchorLabel(props.message));
 const callThreadId = computed(() => callThreadAnchorThreadId(props.message));
@@ -533,6 +540,7 @@ const c = {
   retracted: css({ opacity: 0.55 }),
   iconCell: css({ display: "flex", alignItems: "center", justifyContent: "center", height: "{lineHeights.base}", color: "fg.soft", "& svg": { width: "16px", height: "16px" } }),
   avatarBtn: css({
+    gridArea: "1 / 1",
     display: "flex",
     p: 0,
     border: 0,
@@ -542,6 +550,7 @@ const c = {
     _focusVisible: { outline: "focus", outlineOffset: "2px" },
   }),
   gutter: css({
+    gridArea: "1 / 1",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -557,7 +566,7 @@ const c = {
     "[data-msg-row]:hover &, [data-msg-row]:focus-within &": { opacity: 1 },
     _coarse: { "[data-msg-row]:active &": { opacity: 1 } },
   }),
-  stack: css({ position: "relative", display: "flex", minWidth: 0, flexDirection: "column", alignItems: "flex-start", gap: "1", "& > [data-fill]": { alignSelf: "stretch" } }),
+  stack: css({ gridArea: "1 / 2", position: "relative", display: "flex", minWidth: 0, flexDirection: "column", alignItems: "flex-start", gap: "1", "& > [data-fill]": { alignSelf: "stretch" } }),
   meta: css({ minWidth: 0, maxWidth: "100%", overflow: "hidden", whiteSpace: "nowrap" }),
   authorBtn: css({
     minWidth: 0,
@@ -664,40 +673,70 @@ const c = {
   replyAuthor: css({ fontWeight: 700, color: "action.text" }),
   replyPreview: css({ flex: 1, minWidth: 0, fontStyle: "italic", opacity: 0.8, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
   replyId: css({ fontFamily: "mono", opacity: 0.6 }),
+  // Rail from the avatar into the card: a stem down the rest of the post's
+  // row, then an elbow in the card's row ending at its first line.
+  threadStem: css({
+    gridArea: "1 / 1",
+    justifySelf: "center",
+    alignSelf: "stretch",
+    width: "2px",
+    mt: "calc({sizes.msgAvatar} + {spacing.1})",
+    borderTopRadius: "pill",
+    bg: "border",
+    pointerEvents: "none",
+  }),
+  threadElbow: css({
+    gridArea: "2 / 1",
+    alignSelf: "start",
+    ml: "calc({sizes.msgAvatar} / 2 - 1px)",
+    width: "calc({sizes.msgAvatar} / 2 + 1px + {spacing.3})",
+    height: "calc({spacing.1.5} + 1px + {spacing.2} + 10px)",
+    borderLeft: "2px solid {colors.border}",
+    borderBottom: "2px solid {colors.border}",
+    borderBottomLeftRadius: "10px",
+    pointerEvents: "none",
+  }),
   threadCard: css({
+    gridArea: "2 / 2",
+    justifySelf: "start",
     display: "flex",
     flexDirection: "column",
-    alignItems: "flex-start",
     gap: "1",
-    maxWidth: "100%",
-    mt: "1",
-    px: "2",
-    py: "1",
-    ml: "-2",
-    border: 0,
+    width: "fit-content",
+    minWidth: "min(100%, 18rem)",
+    maxWidth: "min(100%, 36rem)",
+    mt: "1.5",
+    px: "3",
+    py: "2",
+    border: "1px solid {colors.border.soft}",
     borderRadius: "sm",
-    bg: "transparent",
+    bg: "surface",
+    color: "fg.muted",
     textAlign: "left",
     cursor: "pointer",
-    transition: "background-color {durations.fast} {easings.out}",
-    _hover: { bg: "state.hover" },
-    _active: { bg: "state.press" },
+    transition: "background-color {durations.fast} {easings.out}, border-color {durations.fast} {easings.out}",
+    _hover: { bg: "surface.2", borderColor: "border" },
+    _active: { bg: "surface.3" },
     _focusVisible: { outline: "focus", outlineOffset: "2px" },
-    "[data-own] &": { ml: 0, mr: "-2", alignItems: "flex-end" },
+    "&[data-attention=unread]": { borderColor: "border" },
+    "&[data-attention=mention]": {
+      bg: "gold.subtle",
+      borderColor: "color-mix(in srgb, {colors.gold} 45%, transparent)",
+      _hover: { borderColor: "gold" },
+    },
   }),
   threadSummary: css({
-    display: "inline-flex",
+    display: "flex",
     minWidth: 0,
-    maxWidth: "100%",
     alignItems: "center",
-    gap: "1.5",
+    gap: "2",
     fontSize: "xs",
-    color: "action.text",
     whiteSpace: "nowrap",
     "& > svg": { width: "16px", height: "16px", flex: "none" },
   }),
   threadFaces: css({ display: "inline-flex", flex: "none", alignItems: "center", isolation: "isolate" }),
-  threadFace: css({ display: "inline-flex", ml: "-1.5", borderRadius: "pill", outline: "2px solid {colors.bg}", _first: { ml: 0 } }),
+  // Presence says nothing about which thread to open: faces only.
+  threadFace: css({ display: "inline-flex", ml: "-1.5", borderRadius: "pill", outline: "2px solid {colors.surface}", _first: { ml: 0 }, "& [data-presence]": { display: "none" } }),
   threadOverflow: css({
     display: "inline-flex",
     alignItems: "center",
@@ -707,23 +746,35 @@ const c = {
     px: "1",
     ml: "-1",
     borderRadius: "pill",
-    bg: "surface.2",
-    outline: "2px solid {colors.bg}",
+    bg: "surface.3",
+    outline: "2px solid {colors.surface}",
     textStyle: "badge",
     color: "fg.muted",
     fontVariantNumeric: "tabular-nums",
   }),
   threadMeta: css({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }),
-  threadCount: css({ fontWeight: 700 }),
+  threadCount: css({ fontWeight: 700, color: "fg" }),
   threadAttention: css({
     flexShrink: 0,
     px: "2",
     borderRadius: "pill",
     fontSize: "xs",
     fontWeight: 700,
-    bg: "state.hover",
-    color: "fg.muted",
+    bg: "info.subtle",
+    color: "info.text",
     "&[data-mention]": { bg: "gold", color: "gold.fg" },
+  }),
+  threadOpen: css({
+    display: "inline-flex",
+    flex: "none",
+    alignItems: "center",
+    gap: "0.5",
+    ml: "auto",
+    pl: "3",
+    color: "fg.soft",
+    transition: "color {durations.fast} {easings.out}",
+    "[data-thread-card]:hover &": { color: "fg" },
+    "& svg": { width: "14px", height: "14px" },
   }),
   threadRecency: css({ color: "fg.muted", fontVariantNumeric: "tabular-nums" }),
   threadLatest: css({ maxWidth: "100%", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "sm", color: "fg.muted", "& > span": { fontWeight: 700, color: "fg" } }),
@@ -1088,58 +1139,6 @@ watch(bubbleEl, (row, previous) => {
       :data-message-row-key="timelineRowKey(message)"
     />
 
-    <!-- Attached reply card: the thread's summary under the post. One
-         button; hidden in the thread pane (hideThreadChip), which already
-         lists the replies. -->
-    <button
-      v-if="showThreadChip"
-      type="button"
-      :class="c.threadCard"
-      data-thread-card
-      :aria-label="threadCardLabel"
-      @click="openThreadFromChip"
-    >
-      <span :class="c.threadSummary">
-        <span
-          v-if="visibleThreadParticipants.length > 0"
-          :class="c.threadFaces"
-          aria-hidden="true"
-        >
-          <span
-            v-for="participant in visibleThreadParticipants"
-            :key="`thread-card-avatar:${message.id}:${participant.key}`"
-            :class="c.threadFace"
-            data-thread-face
-          >
-            <UserAvatar
-              :name="participant.name"
-              :jid="participant.jid"
-              :presence="participant.presence"
-              size="xs"
-            />
-          </span>
-          <span
-            v-if="threadParticipantOverflow > 0"
-            :class="c.threadOverflow"
-          >+{{ threadParticipantOverflow }}</span>
-        </span>
-        <MessagesSquare v-else aria-hidden="true" />
-        <span :class="c.threadMeta">
-          <span :class="c.threadCount">{{ threadCountLabel }}</span>
-          <span v-if="threadChipRecency" :class="c.threadRecency"> · {{ threadChipRecency }}</span>
-        </span>
-        <span
-          v-if="threadAttention"
-          :class="c.threadAttention"
-          :data-mention="threadAttention.mentions > 0 ? '' : undefined"
-          data-thread-attention
-        >{{ threadAttentionText }}</span>
-      </span>
-      <span v-if="threadLatestReply" :class="c.threadLatest" data-thread-latest>
-        <span>{{ threadLatestReply.author }}</span><template v-if="threadLatestReply.snippet">: {{ threadLatestReply.snippet }}</template>
-      </span>
-    </button>
-
     <MessageHoverToolbar
       v-if="!isEditing && !isUnsent && !desktopToolbarLockedByAnother"
       :picker-open="pickerOpen"
@@ -1163,6 +1162,64 @@ watch(bubbleEl, (row, previous) => {
       @copy-text="copyText"
     />
     </div>
+
+    <!-- Attached reply card: the thread's summary under the post, on its
+         own grid row so the rail can drop from the avatar into it. One
+         button; hidden in the thread pane (hideThreadChip), which already
+         lists the replies. -->
+    <template v-if="showThreadChip">
+      <span v-if="!grouped" :class="c.threadStem" aria-hidden="true" data-thread-rail />
+      <span :class="c.threadElbow" aria-hidden="true" data-thread-rail />
+      <button
+        type="button"
+        :class="c.threadCard"
+        data-thread-card
+        :data-attention="threadAttentionKind"
+        :aria-label="threadCardLabel"
+        @click="openThreadFromChip"
+      >
+        <span :class="c.threadSummary">
+          <span
+            v-if="visibleThreadParticipants.length > 0"
+            :class="c.threadFaces"
+            aria-hidden="true"
+          >
+            <span
+              v-for="participant in visibleThreadParticipants"
+              :key="`thread-card-avatar:${message.id}:${participant.key}`"
+              :class="c.threadFace"
+              data-thread-face
+            >
+              <UserAvatar
+                :name="participant.name"
+                :jid="participant.jid"
+                :in-call="false"
+                size="xs"
+              />
+            </span>
+            <span
+              v-if="threadParticipantOverflow > 0"
+              :class="c.threadOverflow"
+            >+{{ threadParticipantOverflow }}</span>
+          </span>
+          <MessagesSquare v-else aria-hidden="true" />
+          <span :class="c.threadMeta">
+            <span :class="c.threadCount">{{ threadCountLabel }}</span>
+            <span v-if="threadChipRecency" :class="c.threadRecency"> · {{ threadChipRecency }}</span>
+          </span>
+          <span
+            v-if="threadAttention"
+            :class="c.threadAttention"
+            :data-mention="threadAttention.mentions > 0 ? '' : undefined"
+            data-thread-attention
+          >{{ threadAttentionText }}</span>
+          <span :class="c.threadOpen" aria-hidden="true">Open thread<ChevronRight /></span>
+        </span>
+        <span v-if="threadLatestReply" :class="c.threadLatest" data-thread-latest>
+          <span>{{ threadLatestReply.author }}</span><template v-if="threadLatestReply.snippet">: {{ threadLatestReply.snippet }}</template>
+        </span>
+      </button>
+    </template>
 
     <!-- Action-sheet trigger. Touch-only; desktop already has the hover
          toolbar. Quiet at rest so a column of ••• buttons doesn't
