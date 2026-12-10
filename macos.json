@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29948610,
+    "build": 29948810,
     "version": "0.1.0",
-    "length": 56786944,
-    "edSignature": "w+RP4uGdWZkz97Zsy2MwBmz+mRzFD0u4XaNAMLtgbIYJpXY3eZp6mq5bTy6HmAQCFnLZZvgM8yiAkr7GzNhABQ==",
+    "length": 56790813,
+    "edSignature": "a3M703ZjfXdzTTahpHZPzuhiZjqMSX5WWpmzdGJMwPfGlLFrLdC9EHcNXgwzvVJMS7WzgYYA98GTYd5hV9fqDA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29948610-c070572/waddle-macos.dmg",
-    "notes": "fix(chat): name cross-tenant room authors instead of their bare jid (#3623)",
-    "publishedAt": "2026-12-10T15:40:26.660Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29948810-7fd709d/waddle-macos.dmg",
+    "notes": "feat(server): event room owners and admins cancel events, with one community-owner rule (#3618)",
+    "publishedAt": "2026-12-10T19:01:12.957Z"
   }
 }

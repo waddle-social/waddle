@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Thu, 10 Dec 2026 15:40:26 GMT</pubDate>
-      <sparkle:version>29948610</sparkle:version>
+      <pubDate>Thu, 10 Dec 2026 19:01:12 GMT</pubDate>
+      <sparkle:version>29948810</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[fix(chat): name cross-tenant room authors instead of their bare jid (#3623)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29948610-c070572/waddle-macos.dmg" length="56786944" type="application/octet-stream" sparkle:edSignature="w+RP4uGdWZkz97Zsy2MwBmz+mRzFD0u4XaNAMLtgbIYJpXY3eZp6mq5bTy6HmAQCFnLZZvgM8yiAkr7GzNhABQ=="/>
+      <description><![CDATA[feat(server): event room owners and admins cancel events, with one community-owner rule (#3618)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29948810-7fd709d/waddle-macos.dmg" length="56790813" type="application/octet-stream" sparkle:edSignature="a3M703ZjfXdzTTahpHZPzuhiZjqMSX5WWpmzdGJMwPfGlLFrLdC9EHcNXgwzvVJMS7WzgYYA98GTYd5hV9fqDA=="/>
     </item>
   </channel>
 </rss>
