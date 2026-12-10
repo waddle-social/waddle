@@ -101,11 +101,22 @@ impl TenantDbError {
             turso::Error::BusySnapshot(_) => Self::Conflict(msg),
             turso::Error::Constraint(_) => Self::Constraint(msg),
             turso::Error::BatchStatementFailed { error, .. } => Self::from_turso(error),
+            // The engine's own conflict and lock messages, matched whole: an
+            // SQL error that merely mentions a conflict (an `ON CONFLICT`
+            // target with no matching key) is not one, and retrying it can
+            // never succeed.
             _ => {
                 let lower = msg.to_ascii_lowercase();
-                if lower.contains("snapshot") || lower.contains("conflict") {
+                if msg == "Write-write conflict"
+                    || msg == "Database schema conflict"
+                    || msg.starts_with("Conflict: ")
+                    || lower.contains("snapshot is stale")
+                {
                     Self::Conflict(msg)
-                } else if lower.contains("database is locked") || lower.contains("busy") {
+                } else if lower.contains("database is locked")
+                    || lower.contains("database table is locked")
+                    || lower == "database is busy"
+                {
                     Self::Busy(msg)
                 } else if lower.contains("constraint") || lower.contains("raise(abort") {
                     Self::Constraint(msg)
@@ -151,5 +162,37 @@ impl Clone for TenantDbError {
             Self::BatchRolledBack => Self::BatchRolledBack,
             Self::RowAccess(m) => Self::RowAccess(m.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TenantDbError;
+
+    fn classify(message: &str) -> TenantDbError {
+        TenantDbError::from_turso(&turso::Error::Error(message.to_owned()))
+    }
+
+    #[test]
+    fn engine_conflicts_and_locks_are_retryable() {
+        for message in [
+            "Write-write conflict",
+            "Database schema conflict",
+            "Conflict: row changed",
+            "Database snapshot is stale. You must rollback and retry the whole transaction.",
+            "database is locked",
+            "database table is locked",
+            "Database is busy",
+        ] {
+            assert!(classify(message).is_retryable(), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_sql_error_naming_a_conflict_clause_is_not_retryable() {
+        let error = classify(
+            "Parse error: ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint",
+        );
+        assert!(!error.is_retryable(), "{error:?}");
     }
 }

@@ -437,7 +437,7 @@ impl Worker {
     /// The first member failed: nothing else is in the transaction, so roll
     /// all of it back, as a lone transaction does.
     fn fail_first(&mut self, ran: Ran, mut report: TxReport, started: Instant) -> Flow {
-        let restored = self.ensure_autocommit();
+        let restored = self.restore_autocommit();
         report.hold = started.elapsed();
         report_tx(&report);
         match restored {
@@ -501,7 +501,7 @@ impl Worker {
     fn abort_batch(&mut self, batch: &mut Batch, cause: &TenantDbError) {
         tracing::warn!(error = %cause, "tenant db batch aborted: savepoint state unknown");
         let error = self
-            .ensure_autocommit()
+            .restore_autocommit()
             .err()
             .unwrap_or(TenantDbError::CommitOutcomeUnknown);
         self.fail_held(batch, &error, TxEnd::Failed);
@@ -546,7 +546,7 @@ impl Worker {
 
     /// Every member failed, or an abort already answered them.
     fn finish_without_commit(&mut self) {
-        if let Err(error) = self.ensure_autocommit() {
+        if let Err(error) = self.restore_autocommit() {
             tracing::warn!(path = %self.path.display(), error = %error, "tenant db batch rollback failed");
         }
     }
@@ -575,7 +575,7 @@ impl Worker {
         } else {
             self.retrying("COMMIT")
         };
-        committed.map_err(|error| self.ensure_autocommit().err().unwrap_or(error))
+        committed.map_err(|error| self.restore_autocommit().err().unwrap_or(error))
     }
 }
 

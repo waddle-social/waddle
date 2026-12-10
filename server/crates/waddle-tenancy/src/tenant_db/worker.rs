@@ -292,18 +292,7 @@ impl Worker {
 
     /// Roll back whatever is open and verify autocommit; poison on failure.
     fn rollback(&mut self) {
-        if matches!(self.conn.is_autocommit(), Ok(true)) {
-            return;
-        }
-        let rolled_back = block_on(self.conn.execute("ROLLBACK", ()));
-        self.flush_schema_epoch();
-        if let Err(e) = rolled_back {
-            self.poison(format!("rollback failed: {e}"));
-            return;
-        }
-        if !matches!(self.conn.is_autocommit(), Ok(true)) {
-            self.poison("connection still in a transaction after rollback");
-        }
+        let _ = self.restore_autocommit();
     }
 
     fn begin_tx(&mut self, mode: TxMode) -> Result<(), TenantDbError> {
@@ -809,14 +798,25 @@ impl Worker {
     }
 
     /// Invariant: between requests the connection is in autocommit. If a
-    /// transaction is somehow open, roll it back; if that fails, poison.
+    /// transaction is somehow open, warn and roll it back; if that fails,
+    /// poison.
     pub(crate) fn ensure_autocommit(&mut self) -> Result<(), TenantDbError> {
+        if matches!(self.conn.is_autocommit(), Ok(false)) {
+            tracing::warn!(path = %self.path.display(), "tenant db connection left in a transaction; rolling back");
+        }
+        self.restore_autocommit()
+    }
+
+    /// Roll back the transaction this thread is ending on purpose (its
+    /// closure failed or panicked, or its `COMMIT` failed) and verify
+    /// autocommit; poison on failure. Unlike [`Self::ensure_autocommit`] an
+    /// open transaction is expected here, so nothing is logged.
+    fn restore_autocommit(&mut self) -> Result<(), TenantDbError> {
         match self.conn.is_autocommit() {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(e) => return Err(self.poison(format!("autocommit probe failed: {e}"))),
         }
-        tracing::warn!(path = %self.path.display(), "tenant db connection left in a transaction; rolling back");
         let rolled_back = block_on(self.conn.execute("ROLLBACK", ()));
         self.flush_schema_epoch();
         if let Err(e) = rolled_back {
@@ -935,20 +935,20 @@ impl Worker {
                     match self.retrying("COMMIT") {
                         Ok(()) => (Ok(value), TxEnd::Commit),
                         Err(e) => {
-                            let restored = self.ensure_autocommit();
+                            let restored = self.restore_autocommit();
                             (Err(restored.err().unwrap_or(e).into()), TxEnd::Failed)
                         }
                     }
                 }
             }
-            Ok(Err(e)) => match self.ensure_autocommit() {
+            Ok(Err(e)) => match self.restore_autocommit() {
                 Ok(()) => (Err(e), TxEnd::Rollback),
                 Err(poisoned) => (Err(poisoned.into()), TxEnd::Rollback),
             },
             Err(payload) => {
                 let message = panic_message(payload.as_ref());
                 let error = self
-                    .ensure_autocommit()
+                    .restore_autocommit()
                     .err()
                     .unwrap_or(TenantDbError::Panicked(message));
                 (Err(error.into()), TxEnd::Rollback)
