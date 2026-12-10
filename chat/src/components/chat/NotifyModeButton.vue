@@ -204,7 +204,7 @@ const trigger = cx(iconbtn(), css({ '&[aria-expanded="true"]': { bg: "action.sub
 const submenuTrigger = css({ height: "auto", py: "2" });
 const submenuDisabled = css({ cursor: "not-allowed", opacity: 0.5 });
 const flex1 = css({ flex: 1 });
-const labelText = css({ font: "600 14px/1.3 {fonts.body}", color: "fg" });
+const labelText = css({ font: "600 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", color: "fg" });
 const option = cx(menuClasses.item, css({
   alignItems: "flex-start",
   height: "auto",
@@ -222,7 +222,7 @@ const checkBox = css({
   height: "18px",
   flex: "none",
   mt: "1px",
-  borderRadius: "4px",
+  borderRadius: "xs",
   border: "1px solid {colors.border.strong}",
   "[data-state=checked] > &": { bg: "action", borderColor: "action", color: "action.fg" },
   "& svg": { width: "12px !important", height: "12px !important", color: "inherit !important", strokeWidth: 3 },
@@ -233,11 +233,11 @@ const errorClass = css({
   mb: "0.5",
   px: "3",
   py: "2.5",
-  borderRadius: "10px",
+  borderRadius: "sm",
   border: "1px solid {colors.danger}",
   bg: "danger.subtle",
   color: "danger.text",
-  font: "400 13px/1.45 {fonts.body}",
+  font: "400 {fontSizes.xs}/{lineHeights.xs} {fonts.body}",
 });
 </script>
 

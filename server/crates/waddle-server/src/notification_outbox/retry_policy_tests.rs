@@ -1,9 +1,8 @@
 use super::{
-    retire_registration_outbox_tx, uncertain_retry_delay_ms, DrainBatch, DrainScope,
+    retire_registration_outbox_in_write, uncertain_retry_delay_ms, DrainBatch, DrainScope,
     NotificationOutboxJob, NotificationOutboxPublishOutcome, NotificationOutboxStatus,
     NotificationOutboxStore, PublishFailureClass, STATUS_FAILED, STATUS_QUEUED,
 };
-use crate::ingress_substrate::EnteredTransaction;
 use crate::notification_outbox::test_support::{
     bare, candidate, enqueue_jobs_for_test, inbox_with_unread, store, target, target_named,
 };
@@ -524,19 +523,19 @@ async fn explicit_retirement_preserves_settled_history_but_closes_unresolved_lin
         1
     );
     drop(rows);
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        store.db.begin_immediate().await.expect("retirement"),
-    );
-    let retired = retire_registration_outbox_tx(
-        &mut tx,
-        &bare("alice@example.com"),
-        Some(&bare("push.example.com")),
-        None,
-    )
-    .await
-    .expect("explicit retirement");
+    let retired = store
+        .db
+        .write(|tx| {
+            retire_registration_outbox_in_write(
+                tx,
+                &bare("alice@example.com"),
+                Some(&bare("push.example.com")),
+                None,
+            )
+        })
+        .await
+        .expect("explicit retirement");
     assert_eq!(retired, 2, "count actual outstanding owners only");
-    tx.commit().await.expect("commit");
     let mut rows = store
         .query(
             "SELECT last_error, updated_at_ms FROM notification_outbox WHERE node = 'settled'",

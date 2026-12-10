@@ -1,4 +1,5 @@
 import { codePointLength, sliceByCodePoints } from "@/lib/text-offsets";
+import { mentionUriJid } from "@/lib/mentions";
 import {
   codeRangesFromMarkup,
   inferBareUrlReferences,
@@ -7,6 +8,7 @@ import {
 import { hasValidMarkupRange } from "./validation";
 import type {
   BlockNode,
+  BroadcastSpan,
   InlineNode,
   MarkupSpan,
   MessageReference,
@@ -24,16 +26,15 @@ interface ParseContext {
   mentions: MentionRange[];
 }
 
-interface MentionRange {
-  jid: string;
-  begin: number;
-  end: number;
-}
+type MentionRange =
+  | { jid: string; begin: number; end: number }
+  | { broadcast: BroadcastSpan["kind"]; begin: number; end: number };
 
 /**
- * Display-only mark over the body range of an XEP-0372 mention reference.
- * `attrs.jid` is the mentioned bare JID; `attrs.begin` identifies the
- * reference, so a range split across text nodes renders as one mention.
+ * Display-only mark over the body range of an XEP-0372 mention reference
+ * (`attrs.jid`, the mentioned bare JID) or an XEP-0513 broadcast mention
+ * (`attrs.broadcast`, `everyone` or `here`). `attrs.begin` identifies the
+ * range, so one split across text nodes renders as one mention.
  * Produced only when parsing for display (`mentions: true`): the editor
  * schema has no such mark.
  */
@@ -43,10 +44,12 @@ export function richMessageToTiptap(input: {
   body: string;
   markup?: readonly MarkupSpan[];
   references?: readonly MessageReference[];
-  /** Mark XEP-0372 mention references (display rendering only). */
+  /** XEP-0513 `@everyone` / `@here` ranges, marked like mentions. */
+  broadcastSpans?: readonly BroadcastSpan[];
+  /** Mark XEP-0372 and XEP-0513 mentions (display rendering only). */
   mentions?: boolean;
 }): BlockNode {
-  const context = createParseContext(input.body, input.markup ?? [], input.references ?? []);
+  const context = createParseContext(input.body, input.markup ?? [], input.references ?? [], input.broadcastSpans ?? []);
   if (!input.mentions) context.mentions = [];
   const content = blocksFromRange(context, 0, context.length);
   return {
@@ -59,6 +62,7 @@ function createParseContext(
   body: string,
   markup: readonly MarkupSpan[],
   references: readonly MessageReference[],
+  broadcastSpans: readonly BroadcastSpan[],
 ): ParseContext {
   const length = codePointLength(body);
   const validMarkup = markup
@@ -73,7 +77,12 @@ function createParseContext(
     codeRangesFromMarkup(validMarkup),
   );
 
-  const mentions = references.flatMap((reference) => mentionRange(reference, length));
+  const mentions: MentionRange[] = [
+    ...references.flatMap((reference) => mentionRange(reference, length)),
+    ...broadcastSpans
+      .filter((span) => span.begin >= 0 && span.end > span.begin && span.end <= length)
+      .map((span) => ({ broadcast: span.kind, begin: span.begin, end: span.end })),
+  ];
   return {
     body,
     length,
@@ -108,9 +117,12 @@ function mentionRange(reference: MessageReference, length: number): MentionRange
   if (reference.type !== "mention") return [];
   if (typeof reference.begin !== "number" || typeof reference.end !== "number") return [];
   if (reference.begin < 0 || reference.end <= reference.begin || reference.end > length) return [];
-  const match = /^xmpp:([^/?#\s]+@[^/?#\s]+)$/i.exec(reference.uri?.trim() ?? "");
-  if (!match?.[1]) return [];
-  return [{ jid: match[1], begin: reference.begin, end: reference.end }];
+  const uri = reference.uri ?? "";
+  // A full JID (`room@service/nick`) names an occupant, not an account.
+  if (uri.split(/[?#]/, 1)[0]?.includes("/")) return [];
+  const jid = mentionUriJid(uri);
+  if (!jid?.includes("@")) return [];
+  return [{ jid, begin: reference.begin, end: reference.end }];
 }
 
 function blocksFromRange(context: ParseContext, start: number, end: number): BlockNode[] {
@@ -352,7 +364,10 @@ function inlineNodesForSegments(context: ParseContext, segments: TextSegment[]):
 function marksAtOffset(context: ParseContext, offset: number): TiptapMark[] {
   const marks: TiptapMark[] = [];
   const mention = context.mentions.find((candidate) => candidate.begin <= offset && offset < candidate.end);
-  if (mention) return [{ type: MENTION_MARK_TYPE, attrs: { jid: mention.jid, begin: mention.begin } }];
+  if (mention) {
+    const target = "jid" in mention ? { jid: mention.jid } : { broadcast: mention.broadcast };
+    return [{ type: MENTION_MARK_TYPE, attrs: { ...target, begin: mention.begin } }];
+  }
   const span = context.spans.find((candidate) => candidate.start <= offset && offset < candidate.end);
   if (span) {
     for (const style of span.styles) {

@@ -90,13 +90,13 @@ const rowClass = css({
   gap: "2.5",
   flexWrap: "wrap",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "color-mix(in srgb, {colors.presence.away} 12%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.presence.away} 35%, transparent)",
   color: "fg",
 });
 const iconClass = css({ width: "20px", height: "20px", flex: "none", color: "warning.text" });
-const textClass = css({ flex: "1 1 240px", minWidth: 0, fontSize: "13px", lineHeight: "1.4" });
+const textClass = css({ flex: "1 1 240px", minWidth: 0, fontSize: "xs", lineHeight: "xs" });
 const actionClass = btn({ size: "sm" });
 const dismissClass = iconbtn({ size: "sm" });
 </script>

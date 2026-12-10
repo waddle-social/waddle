@@ -32,7 +32,8 @@ pub use identifiers::{
 pub use outcome::{ApnsId, ApnsOutcome, ApnsReason, ApnsTransient};
 pub use payload::{
     ApnsAlertContent, ApnsAlertLocKey, ApnsCall, ApnsPayload, ApnsPayloadError, ApnsPayloadFields,
-    ApnsVoipPayload, ApnsVoipPayloadFields, EncodedApnsPayload, MAX_APNS_PAYLOAD_BYTES,
+    ApnsReadPayload, ApnsReadPayloadFields, ApnsVoipPayload, ApnsVoipPayloadFields,
+    EncodedApnsPayload, MAX_APNS_PAYLOAD_BYTES,
 };
 pub use provider_token::{
     ApnsClock, ApnsKeyError, ApnsProviderJwt, ApnsProviderTokenSource, ApnsSignError,

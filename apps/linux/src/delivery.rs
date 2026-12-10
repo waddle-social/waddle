@@ -77,6 +77,7 @@ fn style_name(style: Style) -> &'static str {
         Style::CodeBlock => "code_block",
         Style::Blockquote => "blockquote",
         Style::Link => "link",
+        Style::Mention => "mention",
     }
 }
 
@@ -89,6 +90,7 @@ fn style_of(name: &str) -> Option<Style> {
         "code_block" => Style::CodeBlock,
         "blockquote" => Style::Blockquote,
         "link" => Style::Link,
+        "mention" => Style::Mention,
         _ => return None,
     })
 }

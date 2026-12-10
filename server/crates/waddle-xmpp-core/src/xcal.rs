@@ -787,6 +787,46 @@ pub fn is_vcalendar_element(elem: &Element) -> bool {
     elem.ns() == NS_XCAL && elem.name() == "vcalendar"
 }
 
+/// A copy of a `<vcalendar/>` whose every `<vevent/>` names `organizer`
+/// as its `<organizer/>`, replacing whatever the client wrote. The
+/// community calendar lets any member create an event, so the service
+/// writes the organiser from the account that created the item: a member
+/// cannot put another person's name on an event, or their own on someone
+/// else's. Everything else is kept.
+#[must_use]
+pub fn stamp_event_organizer(vcalendar: &Element, organizer: &BareJid) -> Element {
+    let mut stamped = vcalendar.clone();
+    let uri = crate::xmpp_uri::xmpp_uri(organizer);
+    for vevent in stamped
+        .children_mut()
+        .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
+    {
+        while vevent.remove_child("organizer", NS_XCAL).is_some() {}
+        append_text_child(vevent, "organizer", &uri);
+    }
+    stamped
+}
+
+/// Whether every `<vevent/>` of `vcalendar` is the event stored at
+/// `item_id`: each `<uid/>` it carries is `item_id`. A `<vevent/>` without
+/// one is read as `item_id` already. Clients store a new event under its
+/// own uid, and a series' changed and cancelled dates inside the same item,
+/// so the account that owns the item id owns the event: a member cannot
+/// publish another item that shows as, or changes a date of, someone
+/// else's event.
+#[must_use]
+pub fn vevents_belong_to_item(vcalendar: &Element, item_id: &str) -> bool {
+    vcalendar
+        .children()
+        .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
+        .flat_map(|vevent| {
+            vevent
+                .children()
+                .filter(|child| child.name() == "uid" && child.ns() == NS_XCAL)
+        })
+        .all(|uid| uid.text() == item_id)
+}
+
 fn xcal_text(parent: &Element, name: &str) -> Option<String> {
     parent
         .children()
@@ -1055,20 +1095,6 @@ fn parse_attendee(elem: &Element) -> Option<Attendee> {
         role,
         rsvp,
     })
-}
-
-/// Bare-JID localpart of an `xmpp:` URI, lower-cased. Returns `None`
-/// for non-XMPP URIs or malformed values. Used by the chat to map
-/// attendee URIs back to JIDs and by the server to authorise RSVP
-/// publishes (an attendee URI must match the publisher's bare JID).
-#[must_use]
-pub fn xmpp_uri_to_bare_jid(uri: &str) -> Option<String> {
-    let rest = uri.strip_prefix("xmpp:")?;
-    let stripped = rest.split(['?', '/']).next().unwrap_or(rest);
-    if !stripped.contains('@') {
-        return None;
-    }
-    Some(stripped.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -1532,30 +1558,6 @@ mod tests {
     }
 
     #[test]
-    fn xmpp_uri_to_bare_jid_handles_common_cases() {
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com").as_deref(),
-            Some("alice@example.com")
-        );
-        // Lowercases — JIDs are case-insensitive at the bare-JID layer.
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:Alice@Example.COM").as_deref(),
-            Some("alice@example.com")
-        );
-        // Strips resource and query.
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com/Resource").as_deref(),
-            Some("alice@example.com")
-        );
-        assert_eq!(
-            xmpp_uri_to_bare_jid("xmpp:alice@example.com?message").as_deref(),
-            Some("alice@example.com")
-        );
-        // Rejects non-xmpp URIs and malformed values.
-        assert_eq!(xmpp_uri_to_bare_jid("mailto:alice@example.com"), None);
-        assert_eq!(xmpp_uri_to_bare_jid("xmpp:not-a-jid"), None);
-    }
-    #[test]
     fn planning_workspace_round_trips_in_waddle_namespace() {
         let mut event = VEvent::new("london", "London maintainers");
         event.workspace_room = Some("event-london@muc.example.test".parse().expect("room"));
@@ -1574,5 +1576,104 @@ mod tests {
     fn invalid_workspace_address_is_rejected() {
         let xml: Element = "<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'><vevent><uid>london</uid><summary>London</summary><workspace xmlns='urn:waddle:event-planning:0' room='not a jid'/></vevent></vcalendar>".parse().expect("xml");
         assert!(parse_vcalendar_event("london", &xml).is_none());
+    }
+
+    #[test]
+    fn stamping_the_organiser_replaces_what_the_client_wrote_on_every_vevent() {
+        let xml: Element = "<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'><version>2.0</version>\
+            <vevent><uid>club</uid><summary>Club</summary>\
+            <organizer>xmpp:mallory@example.com</organizer>\
+            <organizer>xmpp:eve@example.com</organizer></vevent>\
+            <vevent><uid>club</uid><summary>Club, moved</summary></vevent></vcalendar>"
+            .parse()
+            .expect("xml");
+        let bob: BareJid = "bob@example.com".parse().expect("jid");
+
+        let stamped = stamp_event_organizer(&xml, &bob);
+
+        let organizers: Vec<Vec<String>> = stamped
+            .children()
+            .filter(|child| child.name() == "vevent")
+            .map(|vevent| {
+                vevent
+                    .children()
+                    .filter(|child| child.name() == "organizer")
+                    .map(Element::text)
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            organizers,
+            vec![
+                vec!["xmpp:bob@example.com".to_owned()],
+                vec!["xmpp:bob@example.com".to_owned()]
+            ]
+        );
+        let event = parse_vcalendar_event("club", &stamped).expect("still an event");
+        assert_eq!(event.summary, "Club");
+    }
+
+    #[test]
+    fn the_stamped_organiser_is_percent_encoded_like_a_mention() {
+        let xml: Element =
+            "<vcalendar xmlns='urn:ietf:params:xml:ns:xcal'><vevent><uid>club</uid></vevent></vcalendar>"
+                .parse()
+                .expect("xml");
+        let organiser: BareJid = "issue#42@example.com".parse().expect("jid");
+
+        let stamped = stamp_event_organizer(&xml, &organiser);
+
+        let event = parse_vcalendar_event("club", &stamped).expect("event");
+        assert_eq!(
+            event.organizer.as_deref(),
+            Some("xmpp:issue%2342@example.com")
+        );
+        assert_eq!(
+            event
+                .organizer
+                .as_deref()
+                .and_then(crate::xmpp_uri::bare_jid_of_xmpp_uri),
+            Some(organiser)
+        );
+    }
+
+    #[test]
+    fn an_item_holds_only_the_event_its_id_names() {
+        let text = |name: &str, value: &str| -> Element {
+            Element::builder(name, NS_XCAL).append(value).build()
+        };
+        let vevent = |properties: Vec<Element>| -> Element {
+            Element::builder("vevent", NS_XCAL)
+                .append_all(properties)
+                .build()
+        };
+        let calendar = |vevents: Vec<Element>| -> Element {
+            Element::builder("vcalendar", NS_XCAL)
+                .append_all(vevents)
+                .build()
+        };
+        let changed_date =
+            |uid: &str| vevent(vec![text("uid", uid), text("recurrence-id", "2026-12-10")]);
+        let series = calendar(vec![
+            vevent(vec![text("uid", "club"), text("summary", "Club")]),
+            changed_date("club"),
+        ]);
+        assert!(vevents_belong_to_item(&series, "club"));
+        assert!(vevents_belong_to_item(
+            &calendar(vec![vevent(vec![text("summary", "No uid")])]),
+            "club"
+        ));
+        assert!(!vevents_belong_to_item(&series, "mine"));
+        assert!(!vevents_belong_to_item(
+            &calendar(vec![
+                vevent(vec![text("uid", "mine")]),
+                changed_date("club")
+            ]),
+            "mine"
+        ));
+        assert!(!vevents_belong_to_item(
+            &calendar(vec![vevent(vec![text("uid", "mine"), text("uid", "club")])]),
+            "mine"
+        ));
     }
 }

@@ -9,7 +9,10 @@ use super::{
     NotificationCandidateInsertOutcome, NotificationClass, NotificationOutboxError,
     NotificationOutboxStore, StanzaId, SuppressedReason, MISSED_CALL_WINDOW_SECONDS,
 };
-use crate::db::{Row, Transaction, WriteTransaction};
+#[cfg(any(test, feature = "test-support"))]
+use crate::db::Transaction;
+use crate::db::{Row, WriteTransaction};
+#[cfg(any(test, feature = "test-support"))]
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::ingress_uow::IngressUowError;
@@ -77,16 +80,15 @@ impl NotificationOutboxStore {
         &self,
         candidate: &NotificationCandidate,
     ) -> Result<NotificationCandidateInsertOutcome, NotificationOutboxError> {
-        let mut tx = self.db.begin().await?;
-        let outcome =
-            Self::insert_candidate_in_transaction(&mut tx, candidate, crate::time::now_ms())
-                .await?;
-        tx.commit().await?;
-        Ok(outcome)
+        let candidate = candidate.clone();
+        self.db
+            .write(move |tx| Self::insert_candidate_in_write(tx, &candidate, crate::time::now_ms()))
+            .await
+            .map_err(Into::into)
     }
 
-    /// Use the caller's transaction so candidate and ingress receipts commit together.
-    /// Preserve the original receipt timestamp so recovery retains outbox ordering.
+    /// Insert inside an interactive fixture transaction.
+    #[cfg(test)]
     pub(crate) async fn insert_candidate_in_transaction(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
@@ -106,9 +108,9 @@ impl NotificationOutboxStore {
         Ok(record_created(candidate))
     }
 
-    /// [`Self::insert_candidate_in_transaction`] inside a synchronous write
-    /// closure: the same statements in the same order, with the same outcome
-    /// and telemetry.
+    /// Use the caller's write closure so candidate and ingress receipts commit
+    /// together. Preserve the original receipt timestamp so recovery retains
+    /// outbox ordering.
     pub(crate) fn insert_candidate_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         candidate: &NotificationCandidate,
@@ -127,6 +129,7 @@ impl NotificationOutboxStore {
 
     /// A new retract owns its own receipt while sharing the first alert's custody.
     /// Keep the incoming archive authority outside this scheduling-only resolution.
+    #[cfg(test)]
     pub(crate) async fn candidate_for_lineage_in_transaction(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
@@ -148,8 +151,7 @@ impl NotificationOutboxStore {
         )
     }
 
-    /// [`Self::candidate_for_lineage_in_transaction`] inside a synchronous
-    /// write closure.
+    /// Resolve the scheduling candidate inside a synchronous write closure.
     pub(crate) fn candidate_for_lineage_in_write(
         tx: &mut WriteTransaction<'_, '_>,
         candidate: &NotificationCandidate,
@@ -165,6 +167,7 @@ impl NotificationOutboxStore {
 
     /// Read the stable host identity after inserting a canonical candidate.
     /// Cross-archive aliases resolve to the same stored identity.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn candidate_delivery_id_in_transaction(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
@@ -262,6 +265,7 @@ impl NotificationOutboxStore {
         Self::attach_candidate_lineage(tx, message_key, effect, candidate).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn attach_candidate_lineage(
         tx: &mut EnteredTransaction<'_>,
         message_key: waddle_xmpp::ingress::MessageKey,
@@ -336,6 +340,7 @@ impl NotificationOutboxStore {
 
     /// Caller holds its canonical parent first; retain the candidate lock through
     /// ancestry mutation so another parent cannot quarantine between check/write.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn lock_unquarantined_candidate(
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,

@@ -8,13 +8,17 @@ import { btn, iconbtn } from "styled-system/recipes";
 import { adminClasses as a } from "@/components/admin/admin-classes";
 import { dialogParts } from "@/ui/part-classes";
 import AppDialog from "@/components/ui/AppDialog.vue";
-import { requireMembershipForUnlistedChannel } from "./channelAdmissionPolicy";
+import RoomAccessFields from "@/components/modals/RoomAccessFields.vue";
+import { formClasses as f } from "@/components/modals/form-classes";
+import type { MucAccessFormData } from "@/lib/chat-ui";
 import type { WasmAdminChannelType } from "@/lib/xmpp";
 
 const open = defineModel<boolean>("open", { required: true });
 
 const props = defineProps<{
   isSubmitting?: boolean;
+  /** Why the last create failed. */
+  error?: string;
   spaces?: { space_jid: string; space_node: string; name: string }[];
 }>();
 
@@ -25,15 +29,14 @@ const emit = defineEmits<{
 const name = ref("");
 const topic = ref("");
 const CHANNEL_TYPE_OPTIONS: Array<{ value: WasmAdminChannelType; label: string }> = [
-  { value: "text", label: "Text" },
-  { value: "announcement", label: "Announcement" },
+  { value: "text", label: "Chat" },
+  { value: "announcement", label: "Announcements" },
   { value: "forum", label: "Forum" },
 ];
 const channelType = ref<WasmAdminChannelType>("text");
 const spaceNode = ref("");
-const isPublic = ref(true);
-const membersOnly = ref(false);
-const password = ref("");
+/** Same access fields as the chat's create dialog; public until chosen otherwise. */
+const access = ref<MucAccessFormData>({ is_public: true, members_only: false, password: "" });
 
 watch(open, (isOpen) => {
   if (isOpen) {
@@ -41,20 +44,9 @@ watch(open, (isOpen) => {
     topic.value = "";
     channelType.value = "text";
     spaceNode.value = "";
-    isPublic.value = true;
-    membersOnly.value = false;
-    password.value = "";
+    access.value = { is_public: true, members_only: false, password: "" };
   }
 });
-
-function handlePublicToggleChange() {
-  const policy = requireMembershipForUnlistedChannel({
-    isPublic: isPublic.value,
-    membersOnly: membersOnly.value,
-  });
-  isPublic.value = policy.isPublic;
-  membersOnly.value = policy.membersOnly;
-}
 
 function onSubmit() {
   if (!name.value.trim() || props.isSubmitting) return;
@@ -65,9 +57,9 @@ function onSubmit() {
     channelType: channelType.value,
     spaceJid: selectedSpace?.space_jid ?? null,
     spaceNode: selectedSpace?.space_node ?? null,
-    isPublic: isPublic.value,
-    membersOnly: membersOnly.value,
-    password: password.value || null,
+    isPublic: access.value.is_public ?? true,
+    membersOnly: access.value.members_only ?? false,
+    password: access.value.password || null,
   });
 }
 </script>
@@ -75,11 +67,11 @@ function onSubmit() {
 <template>
   <AppDialog v-model:open="open">
     <div :class="dialogParts.head">
-      <Dialog.Title as-child><h2>New channel</h2></Dialog.Title>
+      <Dialog.Title as-child><h2>New room</h2></Dialog.Title>
       <button
         :class="iconbtn({ size: 'sm' })"
         type="button"
-        aria-label="Close create-channel dialog"
+        aria-label="Close"
         @click="open = false"
       >
         <X aria-hidden="true" />
@@ -105,7 +97,7 @@ function onSubmit() {
           v-model="topic"
           :class="a.textarea"
           rows="2"
-          placeholder="What's this channel for?"
+          placeholder="What's this room for?"
         />
       </label>
       <div :class="a.grid2">
@@ -122,28 +114,10 @@ function onSubmit() {
           <AppSelect v-model="channelType" :options="CHANNEL_TYPE_OPTIONS" :class="a.input" />
         </label>
       </div>
-      <label :class="a.field">
-        Password (optional)
-        <input
-          v-model="password"
-          :class="a.input"
-          type="password"
-          autocomplete="new-password"
-          placeholder="Anyone entering must know it"
-        />
-      </label>
-      <div :class="a.checks">
-        <label>
-          <input v-model="isPublic" type="checkbox" @change="handlePublicToggleChange" />
-          Listed in discovery
-        </label>
-        <label>
-          <input v-model="membersOnly" type="checkbox" />
-          Require explicit membership
-        </label>
-        <p>Discovery visibility and room admission are separate XMPP room settings.</p>
-      </div>
+      <RoomAccessFields id-prefix="admin-create-room" :value="access" @update="access = { ...access, ...$event }" />
     </form>
+
+    <p v-if="error" :class="f.alert" data-tone="danger" role="alert">{{ error }}</p>
 
     <div :class="dialogParts.foot">
       <button type="button" :class="btn()" :disabled="isSubmitting" @click="open = false">
@@ -155,7 +129,7 @@ function onSubmit() {
         :disabled="!name.trim() || isSubmitting"
         @click="onSubmit"
       >
-        {{ isSubmitting ? "Creating…" : "Create channel" }}
+        {{ isSubmitting ? "Creating…" : "Create room" }}
       </button>
     </div>
   </AppDialog>

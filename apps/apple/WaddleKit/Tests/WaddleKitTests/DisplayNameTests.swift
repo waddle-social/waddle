@@ -76,7 +76,33 @@ struct DisplayNameTests {
         #expect(row(unknown).authorLabel == "bob")
     }
 
+    @Test func aBareJIDNickOfAnotherDomainsAccountReadsAsItsLocalpart() {
+        let names = DisplayNameStore()
+        let guest = roomMessage("hi", from: "rawkode@rawkode.academy", stanzaID: "g1")
+        let row = TimelineItem(id: "g1", conversation: roomConversation, isMine: false, message: guest, body: "hi")
+        #expect(row.authorLabel == "rawkode")
+        #expect(names.authorName(of: row) == "rawkode")
+        let occupant = Occupant(nick: "rawkode@rawkode.academy", availability: .available, status: nil,
+                                affiliation: .member, role: .participant, realJID: nil, hats: [], displayName: nil)
+        #expect(names.name(of: occupant) == "rawkode")
+        #expect(occupant.name == "rawkode")
+        #expect(names.name(of: nil, nick: "rawkode@rawkode.academy") == "rawkode")
+        #expect(DisplayNames.handle("@") == "@")
+    }
+
     // MARK: - The session
+
+    @Test func aReadySessionLearnsTheAccountsOwnNameFromItsVCard() async {
+        let port = FakePort()
+        port.ownProfileDetails = .success(ProfileDetails(fullName: "Alice Liddell"))
+        let coordinator = SessionCoordinator(account: me, port: port)
+        coordinator.start()
+        coordinator.handle(.connected)
+        await eventually { coordinator.isSendReady }
+        await coordinator.readyTask?.value
+        #expect(coordinator.names.displayName(of: me.jid) == "Alice Liddell")
+        await coordinator.stop()
+    }
 
     @Test func stampedNamesLabelRowsAndAreLearnedForTheirAuthor() {
         let coordinator = online()

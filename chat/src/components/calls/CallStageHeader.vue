@@ -47,7 +47,7 @@ const rootClass = css({
     gap: "1.5",
     flex: "none",
     color: "danger.text",
-    font: "600 13px/1 {fonts.body}",
+    font: "600 {fontSizes.xs}/1 {fonts.body}",
   },
 });
 const recordingDotClass = css({ flex: "none", width: "10px", height: "10px", borderRadius: "pill", bg: "currentColor" });
@@ -68,9 +68,9 @@ const dotLiveClass = css({
 });
 const metaClass = css({ display: "flex", flexDirection: "column", minWidth: 0, flex: "1 1 auto", lineHeight: "1.3" });
 const truncate = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const titleClass = cx(truncate, css({ font: "700 15px/1.3 {fonts.display}", color: "fg" }));
+const titleClass = cx(truncate, css({ font: "700 {fontSizes.md}/{lineHeights.md} {fonts.display}", color: "fg" }));
 const sublineClass = cx(truncate, css({ textStyle: "caption", color: "fg.muted" }));
-const timerClass = css({ flex: "none", font: "600 13px/1 {fonts.body}", fontVariantNumeric: "tabular-nums", color: "fg.muted" });
+const timerClass = css({ flex: "none", font: "600 {fontSizes.xs}/1 {fonts.body}", fontVariantNumeric: "tabular-nums", color: "fg.muted" });
 </script>
 
 <template>

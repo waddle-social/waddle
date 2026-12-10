@@ -13,6 +13,7 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 unicode-segmentation = { workspace = true }
 url = { workspace = true }
+percent-encoding = { workspace = true }
 jid = { workspace = true }
 minidom = { workspace = true }
 serde = { workspace = true }

@@ -19,7 +19,7 @@ final class PlanningSnapshotTests: XCTestCase {
         )
         let store = sample.coordinator.events
         store.publish(events: [event], refresh: store.begin())
-        store.finish(failed: false, canManage: false)
+        store.finish(failed: false, isOwner: false)
         let sheet = EventDetailSheet(opened: OpenEvent(eventID: event.id, occurrence: nil))
         try await assertScreenSnapshot(
             of: pinned(sample.host(sheet)), size: CGSize(width: 440, height: 680), asSheet: true

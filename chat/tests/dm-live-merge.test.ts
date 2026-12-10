@@ -19,7 +19,7 @@ const session: WaddleSession = {
   xmpp_websocket_url: "wss://example.com/ws",
 };
 
-function harness(peerJid = "bob@example.com") {
+function harness(peerJid = "bob@example.com", takeHiddenArrival?: (message: TimelineMessage) => boolean) {
   const messages = ref<TimelineMessage[]>([]);
   const pendingEchoClientIds = new Set<string>();
   const scrollToPinnedEdgeAndPin = mock(async () => true);
@@ -35,9 +35,10 @@ function harness(peerJid = "bob@example.com") {
     isPinnedAtEdge: ref(true),
     persistLastSeen,
     isFeedVisible,
+    ...(takeHiddenArrival ? { takeHiddenArrival } : {}),
   });
 
-  return { messages, pendingEchoClientIds, liveMerge };
+  return { messages, pendingEchoClientIds, liveMerge, persistLastSeen, scrollToPinnedEdgeAndPin };
 }
 
 function makeLive(overrides: Partial<LiveDmMessage> = {}): LiveDmMessage {
@@ -52,6 +53,26 @@ function makeLive(overrides: Partial<LiveDmMessage> = {}): LiveDmMessage {
     ...overrides,
   } as unknown as LiveDmMessage;
 }
+
+describe("arrivals behind a view", () => {
+  test("merge into the timeline without being marked seen or following the edge", () => {
+    const taken: string[] = [];
+    let hidden = true;
+    const h = harness("bob@example.com", (row) => {
+      if (hidden) taken.push(row.id);
+      return hidden;
+    });
+    h.liveMerge.handleIncomingMessage(makeLive({ id: "hidden-1" }));
+    expect(h.messages.value.map((m) => m.id)).toEqual(["hidden-1"]);
+    expect(taken).toEqual(["hidden-1"]);
+    expect(h.persistLastSeen).not.toHaveBeenCalled();
+    expect(h.scrollToPinnedEdgeAndPin).not.toHaveBeenCalled();
+
+    hidden = false;
+    h.liveMerge.handleIncomingMessage(makeLive({ id: "shown-1" }));
+    expect(h.persistLastSeen).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("applyDisplayed (XEP-0333)", () => {
   test("appends reader nick once and dedups", () => {

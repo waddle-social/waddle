@@ -28,7 +28,7 @@ pub use access::{
     resolve_managed_channel_entry_access, resolve_muc_room_archive_access,
     resolve_muc_room_archive_access_as, RoomArchiveAccess,
 };
-pub(crate) use access::{honoured_legacy_affiliation, principal_witness};
+pub(crate) use access::{honoured_legacy_affiliation, managed_channel_standing, principal_witness};
 
 use access::{resolve_managed_channel_admission, server_permission_allowed};
 use waddle_xmpp::muc::room_actor::GetSnapshot;

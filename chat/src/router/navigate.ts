@@ -80,16 +80,26 @@ export function navigate(match: RouteMatch, opts?: NavigateOptions): void {
     currentMatch.value = match;
     return;
   }
-  const state: { waddleRouteId: RouteMatch["id"]; origin?: "app" | "direct" } =
+  // How many entries the app pushed under this one: a replace keeps the
+  // count, so the entry a cold load replaced stays at zero.
+  const depth = appHistoryDepth() + (opts?.replace ? 0 : 1);
+  const state: { waddleRouteId: RouteMatch["id"]; waddleDepth: number; origin?: "app" | "direct" } =
     match.id === "settings" && match.origin
-      ? { waddleRouteId: "settings", origin: match.origin }
-      : { waddleRouteId: match.id };
+      ? { waddleRouteId: "settings", waddleDepth: depth, origin: match.origin }
+      : { waddleRouteId: match.id, waddleDepth: depth };
   if (opts?.replace) {
     window.history.replaceState(state, "", href);
   } else {
     window.history.pushState(state, "", href);
   }
   currentMatch.value = match;
+}
+
+/** Entries the app pushed below the current one; zero when Back would leave the app. */
+export function appHistoryDepth(): number {
+  if (typeof window === "undefined") return 0;
+  const depth = (window.history.state as { waddleDepth?: unknown } | null)?.waddleDepth;
+  return typeof depth === "number" && depth > 0 ? depth : 0;
 }
 
 /**

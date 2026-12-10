@@ -616,8 +616,9 @@ async fn pending_groupchat_routes(
     uow: &IngressUnitOfWork,
     key: MessageKey,
 ) -> Result<(Vec<RouteProgress>, Option<super::FrozenRoomManifest>), IngressUowError> {
+    // A read: it does not wait for the writer.
     let mut tx = uow
-        .begin_with_timeouts(READ_LOCK_TIMEOUT, READ_STATEMENT_TIMEOUT)
+        .begin_read_with_timeouts(READ_LOCK_TIMEOUT, READ_STATEMENT_TIMEOUT)
         .await?;
     if !CanonicalMessageRepository::lock(&mut tx, key).await? {
         tx.commit().await?;

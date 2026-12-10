@@ -9,7 +9,7 @@
 //! is a second connection manager in the same process that authenticates by
 //! certificate over loopback TLS, sends what a case hands it and keeps
 //! everything it receives. No PostgreSQL, SpiceDB or second process is
-//! involved; rooms here are rooms no host-grant scope manages.
+//! involved.
 
 pub use waddle_s2s::test_support::routing;
 

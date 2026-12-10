@@ -673,7 +673,8 @@ class XmppSessionManager(
         targetId: String,
         newBody: String,
         threadId: String? = null,
-    ): VerbResult = verbs.sendCorrection(conversationJid, isGroupchat, targetId, newBody, threadId)
+        mentions: List<MentionRef> = emptyList(),
+    ): VerbResult = verbs.sendCorrection(conversationJid, isGroupchat, targetId, newBody, threadId, mentions)
 
     /** XEP-0424: retract an own message; tombstones locally on success. */
     suspend fun sendRetraction(
@@ -861,10 +862,14 @@ class XmppSessionManager(
     /**
      * XEP-0055 search behind a conversation's `@` mention popover (a room
      * or a 1:1 DM); hits become resolvable typed `@username` /
-     * `@Display Name` mentions in [conversationJid] sends.
+     * `@Display Name` mentions in [conversationJid] sends. A room
+     * ([isRoom]) on another server or a group DM gets no hits.
      */
-    suspend fun searchMentionUsers(conversationJid: String, query: String): List<WaddleUserSearchEntry>? =
-        roomAdmin.searchMentionUsers(conversationJid, query)
+    suspend fun searchMentionUsers(
+        conversationJid: String,
+        query: String,
+        isRoom: Boolean,
+    ): List<WaddleUserSearchEntry>? = roomAdmin.searchMentionUsers(conversationJid, query, isRoom)
 
     /** Best-effort community-owner probe gating the admin UI entry. */
     suspend fun isCommunityOwner(tenantDomain: String? = null): Boolean =

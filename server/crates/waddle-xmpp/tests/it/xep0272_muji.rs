@@ -25,8 +25,8 @@ use chrono::Duration;
 use minidom::Element;
 use std::sync::Arc;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallId, Identity, LiveKitSfu, SfuConfig, SfuService, TurnHost,
-    TurnSharedSecret, WebsocketUrl,
+    ApiKey, ApiSecret, CallId, Identity, LiveKitSfu, MintGrant, SessionPublication, SfuConfig,
+    SfuService, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::protocol::event::{OutboundEvent, StanzaContext};
 use waddle_xmpp::protocol::handlers::jingle::{calls_mixer_jid, JingleHandler};
@@ -1418,12 +1418,13 @@ fn empty_muji_session_initiate_preserves_registration_and_issues_no_token() {
         let incumbent_sid = waddle_sfu::SessionBinding::try_new("incumbent").expect("session");
         let incumbent_token = has_incumbent.then(|| {
             sfu.issue_join_token_with_session(
-                &call,
-                &identity,
+                &MintGrant::unchecked(&call, &identity),
                 waddle_sfu::MediaCapabilities::direct_call_peer(),
-                &incumbent_sid,
-                incumbent,
-                waddle_sfu::ParticipantRegistrationExpectation::absent(),
+                SessionPublication {
+                    session: &incumbent_sid,
+                    occupant: incumbent,
+                    expected: waddle_sfu::ParticipantRegistrationExpectation::absent(),
+                },
             )
             .expect("incumbent token")
             .expect("incumbent registration")
@@ -1514,13 +1515,15 @@ fn replacement_muji_initiate_retires_only_the_displaced_generations_token() {
     let displaced = OccupancySessionGeneration::mint();
     let old_token = sfu
         .issue_join_token_with_session(
-            &call,
-            &identity,
+            &MintGrant::unchecked(&call, &identity),
             waddle_sfu::MediaCapabilities::direct_call_peer(),
-            &waddle_sfu::SessionBinding::try_new("displaced").expect("session"),
-            displaced,
-            sfu.participant_registration_expectation(&call, &identity)
-                .expect("expectation"),
+            SessionPublication {
+                session: &waddle_sfu::SessionBinding::try_new("displaced").expect("session"),
+                occupant: displaced,
+                expected: sfu
+                    .participant_registration_expectation(&call, &identity)
+                    .expect("expectation"),
+            },
         )
         .expect("old mint")
         .expect("old publication");
@@ -1575,14 +1578,15 @@ fn stale_authorization_cannot_overwrite_the_replacement_muji_registration() {
     let replacement_sid = waddle_sfu::SessionBinding::try_new("replacement").expect("session");
     let replacement_token = sfu
         .issue_join_token_with_session(
-            &call,
-            &identity,
+            &MintGrant::unchecked(&call, &identity),
             waddle_sfu::MediaCapabilities::direct_call_peer(),
-            &replacement_sid,
-            second,
-            old_context
-                .participant_registration
-                .expect("captured expectation"),
+            SessionPublication {
+                session: &replacement_sid,
+                occupant: second,
+                expected: old_context
+                    .participant_registration
+                    .expect("captured expectation"),
+            },
         )
         .expect("replacement mint")
         .expect("replacement registration");

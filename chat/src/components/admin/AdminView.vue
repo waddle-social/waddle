@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { ChevronLeft } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
-import { btn, empty, waddle } from "styled-system/recipes";
+import { btn, empty } from "styled-system/recipes";
 import spotEmpty from "@waddle/design/assets/spot-empty.svg?url";
 import spotError from "@waddle/design/assets/spot-error.svg?url";
 import AdminLayout from "@/components/admin/AdminLayout.vue";
@@ -10,6 +10,7 @@ import UsersPanel from "@/components/admin/UsersPanel.vue";
 import SpacesPanel from "@/components/admin/SpacesPanel.vue";
 import ChannelsPanel from "@/components/admin/ChannelsPanel.vue";
 import AppSelect from "@/components/ui/AppSelect.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import { defaultAdminTenant, resolveAdminTargets, scopeAdminToTenant } from "@/components/admin/admin-tenants";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { AdminPanel } from "@/router";
@@ -83,16 +84,16 @@ const isOwner = computed(() => roleState.value === "owner");
 const showDenied = computed(() => roleState.value === "denied" || roleState.value === "error");
 const deniedMessage = computed(() =>
   roleState.value === "error"
-    ? "Couldn't verify your admin access. Please try again."
-    : "Ask a community owner if you need to manage this server.",
+    ? "Couldn't verify your server admin access. Try again."
+    : "Ask a server owner if you need to manage this server.",
 );
 
 // Admin-Access board: a centred loader, or the empty state with one way back.
 // The shell's main column is a flex column; the box fills it.
-const centreClass = css({ display: "flex", alignItems: "center", justifyContent: "center", gap: "3", flex: 1, minHeight: 0, padding: "{spacing.8} {spacing.4}", boxSizing: "border-box", bg: "bg", color: "fg.muted", fontSize: "15px" });
-const deniedClass = cx(empty(), css({ maxWidth: "420px", color: "fg", "& h1": { margin: 0, font: "700 24px/1.25 {fonts.display}" } }));
+const centreClass = css({ display: "flex", alignItems: "center", justifyContent: "center", gap: "3", flex: 1, minHeight: 0, padding: "{spacing.8} {spacing.4}", boxSizing: "border-box", bg: "bg", color: "fg.muted", textStyle: "body" });
+const deniedClass = cx(empty(), css({ maxWidth: "420px", color: "fg", "& h1": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}" } }));
 const backClass = btn();
-const tenantBarClass = css({ display: "flex", alignItems: "center", gap: "2", padding: "{spacing.2} {spacing.4}", fontSize: "14px", color: "fg.muted", "& label": { flex: "none" }, "& select, & button": { maxWidth: "280px" } });
+const tenantBarClass = css({ display: "flex", alignItems: "center", gap: "2", fontSize: "sm", lineHeight: "sm", color: "fg.muted", "& label": { flex: "none" }, "& select, & button": { maxWidth: "280px" } });
 
 onMounted(() => {
   void checkRole();
@@ -101,9 +102,8 @@ onMounted(() => {
 
 <template>
   <div v-if="isLoading">
-    <div :class="centreClass" role="status">
-      <span :class="waddle()" aria-hidden="true"><i /><i /><i /></span>
-      Checking admin access…
+    <div :class="centreClass">
+      <PageStatus state="loading" label="Checking server admin access…" />
     </div>
   </div>
 
@@ -111,7 +111,7 @@ onMounted(() => {
     <div :class="centreClass">
       <section :class="deniedClass" role="status">
         <img :src="roleState === 'error' ? spotError : spotEmpty" alt="" />
-        <h1>Admin access only</h1>
+        <h1>Server admins only</h1>
         <p>{{ deniedMessage }}</p>
         <button type="button" :class="backClass" @click="emit('back')">
           <ChevronLeft aria-hidden="true" />

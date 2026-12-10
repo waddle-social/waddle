@@ -638,11 +638,13 @@ pub enum PushSuppressReason {
     Xep0444Reaction,
     /// Call push admission exceeded the caller/account limit; no audit row exists.
     WaddleCallRateLimit,
+    /// The message was retracted or moderated before its notification went out.
+    MessageRetracted,
 }
 
 impl PushSuppressReason {
     /// Every allowed value, in stable legacy-renderer order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Xep0357Self,
         Self::Xep0357NoRegistration,
         Self::Xep0357RegistrationDisabled,
@@ -659,10 +661,11 @@ impl PushSuppressReason {
         Self::PolicyRetriesExhausted,
         Self::Xep0444Reaction,
         Self::WaddleCallRateLimit,
+        Self::MessageRetracted,
     ];
 
     /// Every allowed label value, in stable legacy-renderer order.
-    pub const VALUES: [&str; 16] = [
+    pub const VALUES: [&str; 17] = [
         Self::Xep0357Self.as_str(),
         Self::Xep0357NoRegistration.as_str(),
         Self::Xep0357RegistrationDisabled.as_str(),
@@ -679,6 +682,7 @@ impl PushSuppressReason {
         Self::PolicyRetriesExhausted.as_str(),
         Self::Xep0444Reaction.as_str(),
         Self::WaddleCallRateLimit.as_str(),
+        Self::MessageRetracted.as_str(),
     ];
 
     /// The byte-stable legacy label value.
@@ -701,6 +705,7 @@ impl PushSuppressReason {
             Self::PolicyRetriesExhausted => "policy_retries_exhausted",
             Self::Xep0444Reaction => "xep0444_reaction",
             Self::WaddleCallRateLimit => "waddle_call_rate_limit",
+            Self::MessageRetracted => "message_retracted",
         }
     }
 }

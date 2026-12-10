@@ -37,6 +37,13 @@ extension SessionCoordinator {
         }
     }
 
+    /// The domain of the server hosting `room` when it is not the account's
+    /// own; nil for a room at home, a group chat, or a room not joined.
+    public func remoteServer(of room: BareJID) -> String? {
+        guard let channel = directory.channels.first(where: { $0.roomJID == room }) else { return nil }
+        return RemotePlacement(home: account.jid, directory: directory).server(of: channel)
+    }
+
     /// The name `domain` gives itself, once read; nil until then or when it names none.
     public func serverName(for domain: String) -> String? {
         remoteServers.names[domain]

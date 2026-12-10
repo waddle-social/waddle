@@ -44,6 +44,9 @@ use super::Deps;
 /// Archive page size when counting the messages after a marked one.
 const COUNT_PAGE_SIZE: u32 = 500;
 
+/// How often the read-cursor plan re-reads a row that changed under it.
+const READ_THROUGH_SNAPSHOT_ATTEMPTS: u32 = 3;
+
 /// A marked message resolved in the conversation archive.
 struct MarkedMessage {
     /// Archive position of the message.
@@ -84,20 +87,94 @@ pub(super) async fn mark_inbox_read_from_marker(
             return;
         }
     };
+    apply_resolved_marker(deps, &owner, &conversation, &marked).await;
+}
+
+/// XEP-0490: an MDS publish says the account has displayed a chat through the
+/// message a `<stanza-id/>` names. It moves the inbox read position exactly as
+/// an XEP-0333 displayed marker for that message does, so unread counts and
+/// pending XEP-0357 notifications follow clients that sync read state through
+/// MDS alone.
+///
+/// The item id is the chat: a room when the room stamped the stanza-id, a
+/// direct chat when the account's own server did. XEP-0490 §"Business Rules":
+/// a stanza-id not found in the chat is ignored, and the state only moves
+/// forward (the read-position guard).
+pub(crate) async fn mark_inbox_read_from_mds(
+    deps: &Deps<'_>,
+    owner: &BareJid,
+    chat: &BareJid,
+    displayed: &waddle_xmpp::xep::xep0490::MdsDisplayed,
+) {
+    if !deps.serves(owner) {
+        return;
+    }
+    let conversation = if displayed.stanza_id_by == *chat {
+        MarkerConversation::Room(chat.clone())
+    } else if displayed.stanza_id_by == *owner {
+        MarkerConversation::Direct(chat.clone())
+    } else {
+        return;
+    };
+    let Some(mam_storage) = deps.mam_of(owner) else {
+        return;
+    };
+    let archive = match &conversation {
+        MarkerConversation::Room(room) => room,
+        MarkerConversation::Direct(_) => owner,
+    };
+    let archived = match mam_storage
+        .get_message_by_archive_or_stanza_id(archive, displayed.stanza_id.as_str())
+        .await
+    {
+        Ok(Some(archived)) => archived,
+        Ok(None) => return,
+        Err(error) => {
+            warn!(%owner, %chat, %error, "MDS displayed: archive lookup failed");
+            return;
+        }
+    };
+    // A direct stanza-id must name a message of this chat, not of another.
+    if matches!(conversation, MarkerConversation::Direct(_))
+        && archived.from.to_bare() != *chat
+        && archived.to.to_bare() != *chat
+    {
+        return;
+    }
+    let Some(ordinal) = archived.ordinal else {
+        return;
+    };
+    let marked = MarkedMessage {
+        ordinal,
+        archive_id: archived.id,
+        thread: match conversation {
+            MarkerConversation::Room(_) => archived.thread.map(|thread| thread.id),
+            MarkerConversation::Direct(_) => None,
+        },
+    };
+    apply_resolved_marker(deps, owner, &conversation, &marked).await;
+}
+
+/// Move the read position of the rows a resolved marked message belongs to.
+async fn apply_resolved_marker(
+    deps: &Deps<'_>,
+    owner: &BareJid,
+    conversation: &MarkerConversation,
+    marked: &MarkedMessage,
+) {
     // Notification activity ingest (slice 2b): a room read marker is a
     // strong "currently engaged" signal for the owner in the named room.
     // Record activity BEFORE the inbox mark-read so an inbox-storage outage
     // cannot mask the typed activity signal — the read marker still
     // happened on the wire.
-    if let MarkerConversation::Room(room) = &conversation {
-        super::notification_activity_ingest::record_read_marker_activity(deps, &owner, room).await;
+    if let MarkerConversation::Room(room) = conversation {
+        super::notification_activity_ingest::record_read_marker_activity(deps, owner, room).await;
     }
 
-    let Some(inbox_storage) = deps.inbox_of(&owner) else {
+    let Some(inbox_storage) = deps.inbox_of(owner) else {
         debug!(
             %owner,
             ?conversation,
-            marked_id = %marked_message_id,
             "MarkInboxReadFromMarker: no inbox_storage in Deps; skipping"
         );
         return;
@@ -105,9 +182,9 @@ pub(super) async fn mark_inbox_read_from_marker(
     apply_mark_read(
         deps,
         inbox_storage.as_ref(),
-        &owner,
-        &conversation,
-        &marked,
+        owner,
+        conversation,
+        marked,
         None,
     )
     .await;
@@ -115,9 +192,9 @@ pub(super) async fn mark_inbox_read_from_marker(
         apply_mark_read(
             deps,
             inbox_storage.as_ref(),
-            &owner,
-            &conversation,
-            &marked,
+            owner,
+            conversation,
+            marked,
             Some(thread_id),
         )
         .await;
@@ -241,14 +318,9 @@ async fn read_row(
     conversation: &MarkerConversation,
     thread: Option<&ThreadId>,
 ) -> Result<Option<InboxEntry>, waddle_xmpp::inbox::storage::InboxStorageError> {
-    let partner = partner(conversation);
-    let entries = match thread {
-        Some(_) => inbox_storage.list_threads(owner, partner).await?,
-        None => inbox_storage.list(owner).await?,
-    };
-    Ok(entries.into_iter().find(|entry| {
-        entry.partner == *partner && entry.thread_id.as_deref() == thread.map(ThreadId::as_str)
-    }))
+    inbox_storage
+        .get(owner, partner(conversation), thread.map(ThreadId::as_str))
+        .await
 }
 
 /// Decide the read cursor for one `(owner, partner, thread_id)` row: `None`
@@ -265,50 +337,67 @@ async fn plan_read_through(
     thread: Option<&ThreadId>,
 ) -> Option<ReadThrough> {
     let partner = partner(conversation);
-    // RFC 0018 §2: snapshot reads must succeed before the plan can commit.
-    let snapshot = async {
-        let entry = read_row(inbox_storage, owner, conversation, thread).await?;
-        let position = inbox_storage
-            .read_position(owner, partner, thread.map(ThreadId::as_str))
-            .await?;
-        Ok::<_, waddle_xmpp::inbox::storage::InboxStorageError>((entry, position))
-    }
-    .await;
-    let (entry, position) = match snapshot {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            warn!(%owner, %partner, %error, "chat-marker inbox read failed");
-            deps.effects
-                .fail_plan(super::effects::PlanFailure::InboxSnapshotRead);
-            return None;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        // RFC 0018 §2: snapshot reads must succeed before the plan can commit.
+        let snapshot = async {
+            let entry = read_row(inbox_storage, owner, conversation, thread).await?;
+            let position = inbox_storage
+                .read_position(owner, partner, thread.map(ThreadId::as_str))
+                .await?;
+            Ok::<_, waddle_xmpp::inbox::storage::InboxStorageError>((entry, position))
         }
-    };
-    let Some(entry) = entry else {
-        debug!(%owner, %partner, thread = thread.map_or("", ThreadId::as_str),
-            "MarkInboxReadFromMarker: no matching inbox row; no-op");
-        return None;
-    };
-    if position.is_some_and(|stored| stored >= marked.ordinal) {
-        debug!(%owner, %partner, thread = thread.map_or("", ThreadId::as_str),
-            "MarkInboxReadFromMarker: marker is not ahead of the read position; ignoring");
-        return None;
-    }
-    let mam_storage = deps.mam_of(owner)?;
-    let unread_after =
-        match count_incoming_after(mam_storage.as_ref(), owner, conversation, marked, thread).await
-        {
-            Ok(count) => count,
+        .await;
+        let (entry, position) = match snapshot {
+            Ok(snapshot) => snapshot,
             Err(error) => {
-                warn!(%owner, %partner, %error, "chat-marker unread count failed");
+                warn!(%owner, %partner, %error, "chat-marker inbox read failed");
                 deps.effects
-                    .fail_plan(super::effects::PlanFailure::RichTargetLookup);
+                    .fail_plan(super::effects::PlanFailure::InboxSnapshotRead);
                 return None;
             }
         };
-    Some(ReadThrough {
-        ordinal: marked.ordinal,
-        unread_cleared: entry.unread.saturating_sub(unread_after.min(entry.unread)),
-    })
+        let Some(entry) = entry else {
+            debug!(%owner, %partner, thread = thread.map_or("", ThreadId::as_str),
+                "MarkInboxReadFromMarker: no matching inbox row; no-op");
+            return None;
+        };
+        if position.is_some_and(|stored| stored >= marked.ordinal) {
+            debug!(%owner, %partner, thread = thread.map_or("", ThreadId::as_str),
+                "MarkInboxReadFromMarker: marker is not ahead of the read position; ignoring");
+            return None;
+        }
+        let mam_storage = deps.mam_of(owner)?;
+        let unread_after =
+            match count_incoming_after(mam_storage.as_ref(), owner, conversation, marked, thread)
+                .await
+            {
+                Ok(count) => count,
+                Err(error) => {
+                    warn!(%owner, %partner, %error, "chat-marker unread count failed");
+                    deps.effects
+                        .fail_plan(super::effects::PlanFailure::RichTargetLookup);
+                    return None;
+                }
+            };
+        // The row and the archive count are two reads. A message committed
+        // between them is in the count but not in the row snapshot, which
+        // would leave it counted twice once its own bump lands. The archive
+        // write and the unread bump of one message commit together, so an
+        // unchanged row after the count proves both reads saw the same
+        // messages; otherwise read again.
+        let unchanged = match read_row(inbox_storage, owner, conversation, thread).await {
+            Ok(after) => after.is_some_and(|after| after.unread == entry.unread),
+            Err(_) => true,
+        };
+        if unchanged || attempt >= READ_THROUGH_SNAPSHOT_ATTEMPTS {
+            return Some(ReadThrough {
+                ordinal: marked.ordinal,
+                unread_cleared: entry.unread.saturating_sub(unread_after.min(entry.unread)),
+            });
+        }
+    }
 }
 
 fn read_mutation(

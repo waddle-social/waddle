@@ -209,30 +209,6 @@ pub(in crate::server::routes::websocket::handlers) async fn persist_managed_chan
         .map_err(|error| format!("replace affiliation tuple failed: {error}"))
 }
 
-/// What a room an enrolled host-grant scope manages accepts of an
-/// administration set, before anything is recorded: one affiliation change
-/// per request, so that what is recorded is what the room actor applies,
-/// an owner or admin standing only for an account none of whose seats in
-/// the room would hold the moderator role it derives on a stream that does
-/// not carry it, and the moderator role only for occupants whose witness
-/// honours room moderation (accounts of a served domain, and remote
-/// occupants seated on a trusted home's `pkix` stream).
-async fn check_host_grant_admin_items(
-    state: &WebSocketState,
-    room_actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
-    room_jid: &BareJid,
-    items: &[AdminItem],
-    affiliation_updates: &[(BareJid, Affiliation)],
-) -> Result<(), Box<xmpp_parsers::stanza_error::StanzaError>> {
-    if affiliation_updates.len() > 1 {
-        return Err(Box::new(super::not_acceptable_iq_error(
-            "This room takes one affiliation change per request.",
-        )));
-    }
-    check_privileged_seats(state, room_jid, affiliation_updates).await?;
-    check_moderator_role_items(state, room_actor, room_jid, items).await
-}
-
 /// Refuse a set that gives an owner or admin standing to an account one of
 /// whose seats in the room would not honour it (ADR-0020 D8): the room
 /// would make that occupant a moderator with the standing.
@@ -877,6 +853,63 @@ async fn recover_admin_result_after_actor_failure(
     (AdminReconciliationOutcome::Inconclusive, false)
 }
 
+/// Delete the inbox rows (channel and threads) of accounts an affiliation
+/// change removed from the room's durable recipients, so a conversation the
+/// account can no longer read stops counting towards its unread totals.
+/// XEP-0430 has no "conversation removed" push, so a live resource drops the
+/// row on its next inbox query.
+///
+/// A ban always removes them. A demotion to `none` removes them only when
+/// the room no longer lists the account as a durable recipient: a
+/// space-level relation can keep it one. A failed delete leaves a stale row
+/// behind; it never fails the committed affiliation change.
+pub(crate) async fn prune_inbox_rows_of_removed_members(
+    app_state: &crate::server::AppState,
+    room_jid: &BareJid,
+    room_actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
+    writes: &[(BareJid, Affiliation)],
+) {
+    let demoted = writes
+        .iter()
+        .any(|(_, affiliation)| *affiliation == Affiliation::None);
+    // The snapshot's sender fields are unused here; any address serves.
+    let durable = match (demoted, room_jid.with_resource_str("inbox")) {
+        (true, Ok(asker)) => match room_actor
+            .ask(waddle_xmpp::muc::room_actor::GetRoomSnapshot { sender_jid: asker })
+            .await
+        {
+            Ok(snapshot) => Some(snapshot.durable_recipient_bare_jids),
+            Err(error) => {
+                warn!(room = %room_jid, ?error, "inbox prune: room snapshot failed; demoted members keep their rows");
+                None
+            }
+        },
+        _ => None,
+    };
+    for (jid, affiliation) in writes {
+        let removed = match affiliation {
+            Affiliation::Outcast => true,
+            Affiliation::None => durable
+                .as_ref()
+                .is_some_and(|durable| !durable.contains(jid)),
+            Affiliation::Owner | Affiliation::Admin | Affiliation::Member => false,
+        };
+        let Some(runtime) = removed
+            .then(|| app_state.tenant_runtime_for_account(jid))
+            .flatten()
+        else {
+            continue;
+        };
+        if let Err(error) = runtime
+            .inbox_storage
+            .delete_conversation(jid, room_jid)
+            .await
+        {
+            warn!(room = %room_jid, account = %jid, %error, "inbox prune: rows of a removed member were not deleted");
+        }
+    }
+}
+
 fn all_room_sessions(room: &waddle_xmpp::muc::MucRoom) -> Vec<FullJid> {
     room.occupants
         .values()
@@ -1280,79 +1313,6 @@ impl AdminListAnswer {
     }
 }
 
-/// Answer a muc#admin list GET for a room an enrolled host-grant scope
-/// manages. The role list is read from the room actor after the sender was
-/// decided a moderator, so the sender is decided again once it has been
-/// read: a list read after a revoke acknowledged meanwhile is not sent.
-async fn answer_host_grant_admin_list_get(
-    state: &WebSocketState,
-    room_actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
-    room: &crate::permissions::host_grant::ManagedRoomGrants,
-    sender_jid: &FullJid,
-    evidence: &PrincipalEvidence,
-    query: &waddle_xmpp::muc::AdminQuery,
-) -> AdminListAnswer {
-    use super::muc_admin_host_grant::{host_grant_affiliation_list, sender_moderates};
-    use crate::permissions::host_grant::{reach_checkpoint, DecisionCheckpoint, HostGrantAction};
-    if query.items.iter().any(admin_item_has_role_shape) {
-        if !sender_moderates(room, sender_jid, evidence) {
-            return AdminListAnswer::Denied(AdminListDenial::Forbidden);
-        }
-        let snapshot = match room_actor
-            .ask(GetSnapshot)
-            .reply_timeout(ADMIN_ROOM_ASK_TIMEOUT)
-            .await
-        {
-            Ok(snapshot) => snapshot.room,
-            Err(_) => return AdminListAnswer::Denied(AdminListDenial::Internal),
-        };
-        reach_checkpoint(DecisionCheckpoint::AdminRoleListRead, &query.room_jid).await;
-        if !state
-            .deps
-            .app_state
-            .host_grants
-            .still_allows(
-                room,
-                &sender_jid.to_bare(),
-                evidence,
-                HostGrantAction::Moderate,
-            )
-            .await
-        {
-            return AdminListAnswer::Denied(AdminListDenial::Forbidden);
-        }
-        let role_filter = query.items.iter().find_map(|item| item.role);
-        return AdminListAnswer::Roles(
-            snapshot
-                .occupants
-                .values()
-                .filter(|occupant| role_filter.is_none_or(|role| occupant.role == role))
-                .map(|occupant| AdminRoleEntry {
-                    nick: occupant.nick.clone(),
-                    role: occupant.role,
-                    affiliation: occupant.affiliation,
-                    real_jid: occupant.real_jid.clone(),
-                })
-                .collect(),
-        );
-    }
-    let filter = query.items.iter().find_map(|item| item.affiliation);
-    match host_grant_affiliation_list(room, sender_jid, evidence, filter) {
-        Ok(list) => {
-            let snapshot = match room_actor
-                .ask(GetSnapshot)
-                .reply_timeout(ADMIN_ROOM_ASK_TIMEOUT)
-                .await
-            {
-                Ok(snapshot) => snapshot.room,
-                Err(_) => return AdminListAnswer::Denied(AdminListDenial::Internal),
-            };
-            AdminListAnswer::Affiliations(snapshot.affiliation_list_entries(list))
-        }
-        Err(_) => AdminListAnswer::Denied(AdminListDenial::Forbidden),
-    }
-}
-
 /// Answer a muc#admin list GET from the room actor that owns the room.
 ///
 /// The requester's affiliation and role come from the live actor, and so
@@ -1360,11 +1320,6 @@ async fn answer_host_grant_admin_list_get(
 /// only the actor holds. The local path and the owner side of a forwarded
 /// GET (#1298) both answer here, so a requester sees the same authorization
 /// and list whichever node it is connected to.
-///
-/// A room an enrolled host-grant scope manages answers from its canonical
-/// grants instead (`muc_admin_host_grant`): the requester's authority is
-/// the standing they honour, and the affiliation lists are the recorded
-/// grants. Only the role list still comes from the actor's occupants.
 ///
 /// `evidence` is how the request reached the room: none for a session of
 /// this deployment, and the stream that carried it for a remote principal,
@@ -1420,12 +1375,6 @@ async fn admin_list_get(
     match super::muc_admin_host_grant::managed_room(state, &query.room_jid).await {
         RoomGate::Unmanaged => {}
         RoomGate::Unavailable => return AdminListAnswer::Denied(AdminListDenial::Internal),
-        RoomGate::Managed(room) => {
-            return answer_host_grant_admin_list_get(
-                state, room_actor, &room, sender_jid, evidence, query,
-            )
-            .await
-        }
     }
     let has_role_shape = query.items.iter().any(admin_item_has_role_shape);
     // XEP-0045 §9.5: in a non-anonymous room (all Waddle rooms are
@@ -1603,16 +1552,10 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
         let answer = answer_admin_list_get(state, &room_actor, sender_jid, evidence, &query).await;
         return vec![answer.into_frame(&query, sender_jid, response_from, response_to)].into();
     }
-    // A room an enrolled host-grant scope manages is administered under its
-    // canonical grants (`muc_admin_host_grant`): they decide the sender's
-    // authority, and an affiliation change is recorded there before the
-    // room actor applies it, with no authorization relationship written
-    // here and no rollback.
-    let host_grant_room = {
+    {
         use crate::permissions::host_grant::RoomGate;
         match super::muc_admin_host_grant::managed_room(state, &query.room_jid).await {
-            RoomGate::Unmanaged => None,
-            RoomGate::Managed(room) => Some(room),
+            RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return vec![build_iq_error_xml_typed(
                     iq.id(),
@@ -1623,7 +1566,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 .into();
             }
         }
-    };
+    }
     let Some(_config_guard) =
         acquire_room_config_lock_within(&query.room_jid, ROOM_CONFIG_LOCK_WAIT).await
     else {
@@ -1658,26 +1601,10 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
             .into();
         }
     };
-    let (sender_affiliation, has_admin_affiliation, is_admin) = match host_grant_room.as_ref() {
-        Some(room) => {
-            let moderates =
-                super::muc_admin_host_grant::sender_moderates(room, sender_jid, evidence);
-            (
-                super::muc_admin_host_grant::sender_affiliation(room, sender_jid, evidence),
-                moderates,
-                moderates,
-            )
-        }
-        None => {
-            let has_admin_affiliation =
-                matches!(context.affiliation, Affiliation::Owner | Affiliation::Admin);
-            (
-                context.affiliation,
-                has_admin_affiliation,
-                has_admin_affiliation || matches!(context.role, waddle_xmpp::Role::Moderator),
-            )
-        }
-    };
+    let has_admin_affiliation =
+        matches!(context.affiliation, Affiliation::Owner | Affiliation::Admin);
+    let sender_affiliation = context.affiliation;
+    let is_admin = has_admin_affiliation || matches!(context.role, waddle_xmpp::Role::Moderator);
     if !is_admin {
         return vec![build_iq_error_xml_typed(
             iq.id(),
@@ -1724,12 +1651,8 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
             .filter_map(|item| item.jid.clone().zip(item.affiliation))
             .collect()
     };
-    let checked = if host_grant_room.is_some() {
-        check_host_grant_admin_items(state, &room_actor, &room_jid, &items, &affiliation_updates)
-            .await
-    } else {
-        check_legacy_admin_items(state, &room_actor, &room_jid, &items, &affiliation_updates).await
-    };
+    let checked =
+        check_legacy_admin_items(state, &room_actor, &room_jid, &items, &affiliation_updates).await;
     if let Err(error) = checked {
         return vec![build_iq_error_xml_typed(
             iq.id(),
@@ -1777,21 +1700,6 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 let current_owner_count =
                     snapshot.room.jids_by_affiliation(Affiliation::Owner).len();
                 for (jid, affiliation) in &affiliation_updates {
-                    // A room an enrolled scope manages is decided by the
-                    // store, under its guard, from the canonical grants;
-                    // the room actor's list below is only its mirror.
-                    if host_grant_room.is_some() {
-                        if *affiliation == Affiliation::Outcast && *jid == sender_jid.to_bare() {
-                            return vec![build_iq_error_xml_typed(
-                                iq.id(),
-                                response_from,
-                                response_to,
-                                conflict_iq_error("Cannot ban yourself from a room."),
-                            )]
-                            .into();
-                        }
-                        continue;
-                    }
                     if *affiliation == Affiliation::Owner
                         && context.affiliation != Affiliation::Owner
                     {
@@ -1844,8 +1752,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                         final_affiliations.insert(jid.clone(), *affiliation);
                     }
                 }
-                if host_grant_room.is_none()
-                    && current_owner_count > 0
+                if current_owner_count > 0
                     && !final_affiliations
                         .values()
                         .any(|affiliation| *affiliation == Affiliation::Owner)
@@ -1876,59 +1783,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
     // Collapse only the external projection, after validating all original
     // items. A failed duplicate write must not leave an intermediate ban.
     let affiliation_updates = final_affiliation_writes(&affiliation_updates);
-    // A change the store recorded is what every admission reads; the room
-    // actor only mirrors it. The repair is armed before the first change is
-    // recorded, so that a batch refused part-way, or a change whose commit
-    // could not be confirmed, still puts the mirror back in line with
-    // whatever the store holds. Unless the actor applies every change
-    // below, that happens in the background.
-    let mirror_repair = host_grant_room
-        .as_ref()
-        .filter(|_| !affiliation_updates.is_empty())
-        .map(|_| {
-            super::muc_admin_host_grant::MirrorRepair::arm(
-                state,
-                &room_jid,
-                affiliation_updates
-                    .iter()
-                    .map(|(jid, _)| jid.clone())
-                    .collect(),
-            )
-        });
-    let mut mirror_repair = mirror_repair;
-    if let Some(room) = host_grant_room.as_ref() {
-        for (index, (jid, affiliation)) in affiliation_updates.iter().enumerate() {
-            if let Err(refusal) = super::muc_admin_host_grant::record_host_grant_affiliation(
-                state,
-                room,
-                &sender_jid.to_bare(),
-                evidence,
-                jid,
-                *affiliation,
-            )
-            .await
-            {
-                // Nothing of the batch is in the store: the mirror already
-                // matches it.
-                if index == 0 && !refusal.maybe_recorded {
-                    if let Some(repair) = mirror_repair.take() {
-                        repair.disarm();
-                    }
-                }
-                return vec![build_iq_error_xml_typed(
-                    iq.id(),
-                    response_from,
-                    response_to,
-                    *refusal.error,
-                )]
-                .into();
-            }
-        }
-    }
-    // A room an enrolled scope manages writes no authorization relationship
-    // here and so has nothing to roll back.
-    let managed_channel_id =
-        waddle_xmpp::parse_managed_room_jid(&room_jid).filter(|_| host_grant_room.is_none());
+    let managed_channel_id = waddle_xmpp::parse_managed_room_jid(&room_jid);
     let managed_room = managed_channel_id.as_ref().map(|_| room_jid.clone());
     let durable_previous_affiliations = if affiliation_updates.is_empty() {
         Vec::new()
@@ -1998,51 +1853,10 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
         sender_role: context.role,
         items,
     };
-    // A request that changes roles only records nothing in the store, so
-    // nothing has revalidated the sender since the grants were read: the
-    // room actor asks the decision's revocation-fence ticket in the turn
-    // that applies the request, and applies nothing once a newer generation
-    // of the scope is installed. A request that changes an affiliation was
-    // revalidated by the store under the scope's guard when it was recorded,
-    // and its own commit is what moved the generation.
-    let role_decision = host_grant_room
-        .as_ref()
-        .filter(|_| affiliation_updates.is_empty())
-        .map(|room| room.fence.clone());
-    let asked = match role_decision {
-        Some(ticket) => {
-            match room_actor
-                .ask(waddle_xmpp::muc::room_actor::ApplyAdminItemsIfAdmitted {
-                    apply,
-                    admission: waddle_xmpp::muc::room_actor::AdmissionCheck::new(move || {
-                        ticket.is_current()
-                    }),
-                })
-                .reply_timeout(ADMIN_ROOM_ASK_TIMEOUT)
-                .await
-            {
-                Ok(Some(applied)) => Ok(applied),
-                Ok(None) => {
-                    return vec![build_iq_error_xml_typed(
-                        iq.id(),
-                        response_from,
-                        response_to,
-                        super::errors::resource_constraint_iq_error(
-                            "The room's grants changed; try again.",
-                        ),
-                    )]
-                    .into();
-                }
-                Err(error) => Err(error.map_msg(|admitted| admitted.apply)),
-            }
-        }
-        None => {
-            room_actor
-                .ask(apply)
-                .reply_timeout(ADMIN_ROOM_ASK_TIMEOUT)
-                .await
-        }
-    };
+    let asked = room_actor
+        .ask(apply)
+        .reply_timeout(ADMIN_ROOM_ASK_TIMEOUT)
+        .await;
     let applied = match asked {
         Ok(applied) => applied,
         Err(kameo::error::SendError::HandlerError(
@@ -2367,10 +2181,13 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
             }
         }
     };
-    // The actor applied the recorded change: its mirror holds it.
-    if let Some(repair) = mirror_repair {
-        repair.disarm();
-    }
+    prune_inbox_rows_of_removed_members(
+        &state.deps.app_state,
+        &room_jid,
+        &room_actor,
+        &final_affiliation_writes(&affiliation_updates),
+    )
+    .await;
     // XEP-0045 §8.2/§9.1 stanza ordering (#1265 item 6): the kicked/
     // banned occupant's unavailable presence goes out first, then the
     // moderator's IQ result, then the broadcast to remaining occupants.

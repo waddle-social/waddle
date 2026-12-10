@@ -23,7 +23,7 @@ use super::Stanza;
 use super::TerminalizeOutcome;
 use super::{
     CanonicalMessageRepository, EffectReceiptRepository, IngressUnitOfWork, IngressUowError,
-    IngressUowTransaction, StandaloneReceiptWriter,
+    StandaloneReceiptWriter,
 };
 use super::{Deps, FullJidDeliveryOutcome, SmIngressAppendContext};
 use super::{
@@ -1264,41 +1264,8 @@ pub(crate) async fn terminalize_if_complete_outcome(
 /// and never runs: the lock bound its transaction was opened with.
 const TERMINALIZE_ACQUISITION: Duration = Duration::from_millis(100);
 
-/// Share the receipt proof with stream retirement without opening a nested transaction.
-pub(in crate::ingress) async fn terminalize_if_complete_in_transaction(
-    transaction: &mut IngressUowTransaction<'_>,
-    message_key: MessageKey,
-    phase: IngressEffectExecutionPhase,
-) -> Result<bool, IngressUowError> {
-    Ok(matches!(
-        terminalize_if_complete_outcome_in_transaction(transaction, message_key, phase).await?,
-        Some(
-            crate::ingress_substrate::TerminalizeOutcome::Terminalized
-                | crate::ingress_substrate::TerminalizeOutcome::AlreadyTerminal
-        )
-    ))
-}
-
-pub(in crate::ingress::execute) async fn terminalize_if_complete_outcome_in_transaction(
-    transaction: &mut IngressUowTransaction<'_>,
-    message_key: MessageKey,
-    phase: IngressEffectExecutionPhase,
-) -> Result<Option<TerminalizeOutcome>, IngressUowError> {
-    if !CanonicalMessageRepository::lock(transaction, message_key).await? {
-        return Ok(Some(TerminalizeOutcome::MessageVanished));
-    }
-    if !EffectReceiptRepository::receipts_complete(transaction, message_key).await? {
-        note_unresolved_terminalization(phase);
-        return Ok(None);
-    }
-    let outcome =
-        CanonicalMessageRepository::terminalize(transaction, message_key, chrono::Utc::now())
-            .await?;
-    Ok(Some(outcome))
-}
-
-/// [`terminalize_if_complete_in_transaction`] inside a synchronous write
-/// closure.
+/// Share the receipt proof with stream retirement and recovery inside a
+/// synchronous write closure.
 pub(in crate::ingress) fn terminalize_if_complete_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     message_key: MessageKey,

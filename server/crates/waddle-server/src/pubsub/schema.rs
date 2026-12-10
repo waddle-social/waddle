@@ -1,4 +1,4 @@
-use crate::db::{IntoParams, Rows, Transaction};
+use crate::db::{IntoParams, Rows, WriteTransaction};
 use tracing::{error, info, warn};
 use waddle_xmpp::XmppError;
 
@@ -33,44 +33,37 @@ pub(super) const PUBSUB_SCHEMA_VERSION: i64 = 10;
 
 impl DatabasePubSubStorage {
     pub(super) async fn initialize(&self) -> Result<(), XmppError> {
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        SchemaTransaction { tx: &mut tx }.initialize().await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))
+        waddle_db::settled::write_committed(
+            &self.db,
+            |error| XmppError::internal(error.to_string()),
+            |tx| SchemaTransaction { tx }.initialize(),
+        )
+        .await
     }
 }
 
-struct SchemaTransaction<'tx, 'db> {
-    tx: &'tx mut Transaction<'db>,
+struct SchemaTransaction<'tx, 'a, 'b> {
+    tx: &'tx mut WriteTransaction<'a, 'b>,
 }
 
-impl SchemaTransaction<'_, '_> {
-    async fn execute(&mut self, sql: &str, params: impl IntoParams) -> Result<u64, XmppError> {
+impl SchemaTransaction<'_, '_, '_> {
+    fn execute(&mut self, sql: &str, params: impl IntoParams) -> Result<u64, XmppError> {
         self.tx
             .execute(sql, params)
-            .await
             .map_err(|error| XmppError::internal(error.to_string()))
     }
 
-    async fn query(&mut self, sql: &str, params: impl IntoParams) -> Result<Rows, XmppError> {
+    fn query(&mut self, sql: &str, params: impl IntoParams) -> Result<Rows, XmppError> {
         self.tx
             .query(sql, params)
-            .await
             .map_err(|error| XmppError::internal(error.to_string()))
     }
 
-    async fn relation_exists(&mut self, table: &'static str) -> Result<bool, XmppError> {
+    fn relation_exists(&mut self, table: &'static str) -> Result<bool, XmppError> {
         let exists_sql =
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)";
-        let mut rows = self.query(exists_sql, crate::db_params![table]).await?;
-        rows.next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
+        let mut rows = self.query(exists_sql, crate::db_params![table])?;
+        rows.next_row()
             .ok_or_else(|| {
                 XmppError::internal("PubSub relation probe returned no row".to_string())
             })?
@@ -78,22 +71,18 @@ impl SchemaTransaction<'_, '_> {
             .map_err(|error| XmppError::internal(error.to_string()))
     }
 
-    async fn existing_row_count(&mut self, table: &'static str) -> Result<i64, XmppError> {
-        if !self.relation_exists(table).await? {
+    fn existing_row_count(&mut self, table: &'static str) -> Result<i64, XmppError> {
+        if !self.relation_exists(table)? {
             return Ok(0);
         }
-        let mut rows = self
-            .query(&format!("SELECT COUNT(*) FROM {table}"), ())
-            .await?;
-        rows.next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
+        let mut rows = self.query(&format!("SELECT COUNT(*) FROM {table}"), ())?;
+        rows.next_row()
             .ok_or_else(|| XmppError::internal("PubSub item count returned no row".to_string()))?
             .get(0)
             .map_err(|error| XmppError::internal(error.to_string()))
     }
 
-    async fn initialize(&mut self) -> Result<(), XmppError> {
+    fn initialize(&mut self) -> Result<(), XmppError> {
         self.execute(
             r#"
             CREATE TABLE IF NOT EXISTS pubsub_schema_version (
@@ -101,18 +90,11 @@ impl SchemaTransaction<'_, '_> {
             )
             "#,
             (),
-        )
-        .await?;
+        )?;
 
-        let mut rows = self
-            .query("SELECT version FROM pubsub_schema_version", ())
-            .await?;
+        let mut rows = self.query("SELECT version FROM pubsub_schema_version", ())?;
         let mut versions = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-        {
+        while let Some(row) = rows.next_row() {
             versions.push(
                 row.get::<i64>(0)
                     .map_err(|error| XmppError::internal(error.to_string()))?,
@@ -125,7 +107,7 @@ impl SchemaTransaction<'_, '_> {
             // Surface the destruction loudly so a developer with a
             // file-backed dev SQLite doesn't lose hours of state on
             // a quiet branch swap.
-            let prior_items = self.existing_row_count("pubsub_items").await?;
+            let prior_items = self.existing_row_count("pubsub_items")?;
             if prior_items > 0 {
                 error!(
                     from_version = ?current,
@@ -155,21 +137,18 @@ impl SchemaTransaction<'_, '_> {
                 "pubsub_owner_configured",
                 "pubsub_nodes",
             ] {
-                self.execute(&format!("DROP TABLE IF EXISTS {table}"), ())
-                    .await?;
+                self.execute(&format!("DROP TABLE IF EXISTS {table}"), ())?;
             }
-            self.execute("DELETE FROM pubsub_schema_version", ())
-                .await?;
+            self.execute("DELETE FROM pubsub_schema_version", ())?;
         }
 
-        self.create_schema().await?;
+        self.create_schema()?;
 
         if current != Some(PUBSUB_SCHEMA_VERSION) {
             self.execute(
                 "INSERT INTO pubsub_schema_version (version) VALUES (?)",
                 crate::db_params![PUBSUB_SCHEMA_VERSION],
-            )
-            .await?;
+            )?;
         }
         self.execute(
             "CREATE TABLE IF NOT EXISTS pubsub_push_publications (\
@@ -178,9 +157,8 @@ impl SchemaTransaction<'_, '_> {
                 job_token TEXT NOT NULL, payload_hash TEXT NOT NULL, \
                 PRIMARY KEY (service_jid, node_name))",
             (),
-        )
-        .await?;
-        self.repair_legacy_avatar_nodes().await
+        )?;
+        self.repair_legacy_avatar_nodes()
     }
 
     /// Startup repair of legacy XEP-0084 avatar nodes.
@@ -192,29 +170,27 @@ impl SchemaTransaction<'_, '_> {
     /// `pubsub_owner_configured` by the XEP-0060 §8.2 configure path).
     /// Running on every startup, not once, also repairs nodes created by
     /// old pods during a rolling deploy.
-    async fn repair_legacy_avatar_nodes(&mut self) -> Result<(), XmppError> {
-        let reopened = self
-            .execute(
-                "UPDATE pubsub_nodes SET access_model = ? \
+    fn repair_legacy_avatar_nodes(&mut self) -> Result<(), XmppError> {
+        let reopened = self.execute(
+            "UPDATE pubsub_nodes SET access_model = ? \
                  WHERE access_model = ? AND node_name IN (?, ?) \
                  AND NOT EXISTS (SELECT 1 FROM pubsub_owner_configured oc \
                      WHERE oc.owner_jid = pubsub_nodes.owner_jid \
                      AND oc.node_name = pubsub_nodes.node_name)",
-                crate::db_params![
-                    AccessModel::Open.to_string(),
-                    AccessModel::Presence.to_string(),
-                    PEP_NODE_AVATAR_DATA,
-                    PEP_NODE_AVATAR_METADATA
-                ],
-            )
-            .await?;
+            crate::db_params![
+                AccessModel::Open.to_string(),
+                AccessModel::Presence.to_string(),
+                PEP_NODE_AVATAR_DATA,
+                PEP_NODE_AVATAR_METADATA
+            ],
+        )?;
         if reopened > 0 {
             info!(reopened, "reopened legacy Presence avatar nodes");
         }
         Ok(())
     }
 
-    async fn create_schema(&mut self) -> Result<(), XmppError> {
+    fn create_schema(&mut self) -> Result<(), XmppError> {
         // Bug 1 fix: use BIGINT for *_at_ms columns on Postgres (32-bit INTEGER
         // would overflow Unix-millis i64 timestamps ~1.7 trillion). Sqlite uses INTEGER.
         let nodes_ddl = r#"
@@ -236,7 +212,7 @@ impl SchemaTransaction<'_, '_> {
                     PRIMARY KEY (owner_jid, node_name)
                 )
                 "#;
-        self.execute(nodes_ddl, ()).await?;
+        self.execute(nodes_ddl, ())?;
         let notification_settings_projection_ddl = r#"
                 CREATE TABLE IF NOT EXISTS notification_settings_projection (
                     owner_bare_jid TEXT NOT NULL,
@@ -251,24 +227,21 @@ impl SchemaTransaction<'_, '_> {
                     PRIMARY KEY (owner_bare_jid, conversation_jid)
                 )
                 "#;
-        self.execute(notification_settings_projection_ddl, ())
-            .await?;
+        self.execute(notification_settings_projection_ddl, ())?;
         let notification_settings_projection_source_version_ddl = r#"
                 CREATE TABLE IF NOT EXISTS notification_settings_projection_source_version (
                     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
                     current_version INTEGER NOT NULL
                 )
                 "#;
-        self.execute(notification_settings_projection_source_version_ddl, ())
-            .await?;
+        self.execute(notification_settings_projection_source_version_ddl, ())?;
         self.execute(
             r#"
             CREATE INDEX IF NOT EXISTS idx_notification_settings_projection_owner_mode
                 ON notification_settings_projection(owner_bare_jid, mode)
             "#,
             (),
-        )
-        .await?;
+        )?;
 
         // Waddle DND projection (#367). Single row per user; stores the
         // typed `<dnd xmlns='urn:waddle:dnd:0'>` payload XML so the T1
@@ -292,7 +265,7 @@ impl SchemaTransaction<'_, '_> {
                     updated_at_ms INTEGER NOT NULL
                 )
                 "#;
-        self.execute(dnd_projection_ddl, ()).await?;
+        self.execute(dnd_projection_ddl, ())?;
 
         // Singleton-row monotonic counter for the DND projection's
         // `source_version`. Switching from wall-clock millis to a
@@ -311,7 +284,7 @@ impl SchemaTransaction<'_, '_> {
                     current_version INTEGER NOT NULL
                 )
                 "#;
-        self.execute(dnd_projection_source_version_ddl, ()).await?;
+        self.execute(dnd_projection_source_version_ddl, ())?;
 
         let items_ddl = r#"
                 CREATE TABLE IF NOT EXISTS pubsub_items (
@@ -328,18 +301,16 @@ impl SchemaTransaction<'_, '_> {
                         ON DELETE CASCADE
                 )
                 "#;
-        self.execute(items_ddl, ()).await?;
+        self.execute(items_ddl, ())?;
 
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_pubsub_items_node_seq ON pubsub_items (owner_jid, node_name, seq DESC)",
             (),
-        )
-        .await?;
+        )?;
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_pubsub_items_owner_item ON pubsub_items (owner_jid, item_id)",
             (),
-        )
-        .await?;
+        )?;
 
         let subs_ddl = r#"
                 CREATE TABLE IF NOT EXISTS pubsub_subscriptions (
@@ -355,12 +326,11 @@ impl SchemaTransaction<'_, '_> {
                         ON DELETE CASCADE
                 )
                 "#;
-        self.execute(subs_ddl, ()).await?;
+        self.execute(subs_ddl, ())?;
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_pubsub_subs_subscriber ON pubsub_subscriptions (owner_jid, subscriber_jid)",
             (),
-        )
-        .await?;
+        )?;
 
         let affs_ddl = r#"
                 CREATE TABLE IF NOT EXISTS pubsub_affiliations (
@@ -375,12 +345,11 @@ impl SchemaTransaction<'_, '_> {
                         ON DELETE CASCADE
                 )
                 "#;
-        self.execute(affs_ddl, ()).await?;
+        self.execute(affs_ddl, ())?;
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_pubsub_affs_entity ON pubsub_affiliations (owner_jid, entity_jid)",
             (),
-        )
-        .await?;
+        )?;
         self.execute(
             "CREATE TABLE IF NOT EXISTS pubsub_owner_configured (\
                 owner_jid TEXT NOT NULL, \
@@ -389,8 +358,7 @@ impl SchemaTransaction<'_, '_> {
                 FOREIGN KEY (owner_jid, node_name) \
                     REFERENCES pubsub_nodes(owner_jid, node_name) ON DELETE CASCADE)",
             (),
-        )
-        .await?;
+        )?;
 
         Ok(())
     }

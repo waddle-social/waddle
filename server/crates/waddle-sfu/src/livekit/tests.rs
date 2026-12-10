@@ -17,7 +17,9 @@ use super::{
     RECONCILE_CONCURRENCY,
 };
 use crate::config::{ApiKey, ApiSecret, TurnSharedSecret};
-use crate::{ParticipantRemovalCause, SidEvidence, UnboundOccupantPolicy};
+use crate::{
+    MintGrant, ParticipantRemovalCause, SessionPublication, SidEvidence, UnboundOccupantPolicy,
+};
 use chrono::Duration as ChronoDuration;
 use chrono::Duration;
 use jid::FullJid;
@@ -364,7 +366,10 @@ fn issue_join_token_returns_room_scoped_jwt() {
     let identity = fixture_identity("alice");
 
     let token = sfu
-        .issue_join_token(&call, &identity, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &identity),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token issued");
     assert_eq!(token.room, call);
     assert!(!token.jwt.as_str().is_empty());
@@ -381,8 +386,12 @@ fn tenant_ttl_cap_shortens_but_never_extends_the_join_token_lifetime() {
     let alice = fixture_identity("alice");
     let lifetime = |cap: Option<Duration>| {
         let before = Utc::now();
+        let grant = match cap {
+            Some(ttl) => MintGrant::unchecked_with_ttl(&call, &alice, ttl),
+            None => MintGrant::unchecked(&call, &alice),
+        };
         let token = sfu
-            .issue_join_token_with_ttl(&call, &alice, MediaCapabilities::direct_call_peer(), cap)
+            .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
             .expect("token issued");
         token.expires_at - before
     };
@@ -433,7 +442,9 @@ fn tenant_policy_counts_only_the_tenants_own_rooms_and_participants() {
         Err(CallsDenial::RoomLimit { limit: 1 })
     );
     assert_eq!(
-        policy.authorize(&sfu, "a.example", &a_room, &alice),
+        policy
+            .authorize(&sfu, "a.example", &a_room, &alice)
+            .map(|_| ()),
         Ok(()),
         "a participant already in the room may re-mint"
     );
@@ -441,7 +452,40 @@ fn tenant_policy_counts_only_the_tenants_own_rooms_and_participants() {
         policy.authorize(&sfu, "a.example", &a_room, &bob),
         Err(CallsDenial::ParticipantLimit { limit: 1 })
     );
-    assert_eq!(policy.authorize(&sfu, "b.example", &b_room, &alice), Ok(()));
+    assert_eq!(
+        policy
+            .authorize(&sfu, "b.example", &b_room, &alice)
+            .map(|_| ()),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_grant_names_the_admitted_call_and_identity_and_the_tenants_token_lifetime() {
+    use crate::TenantCallsPolicy;
+
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let alice = fixture_identity("alice");
+    let room = CallId::try_new("room@muc.a.example").unwrap();
+    let policy = TenantCallsPolicy {
+        token_ttl: Some(ChronoDuration::seconds(90)),
+        ..TenantCallsPolicy::UNRESTRICTED
+    };
+
+    let grant = policy
+        .authorize(&sfu, "a.example", &room, &alice)
+        .expect("own room");
+    let token = sfu
+        .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
+        .expect("mint");
+
+    assert_eq!((grant.call_id(), grant.identity()), (&room, &alice));
+    assert_eq!((&token.room, &token.identity), (&room, &alice));
+    let lifetime = token.expires_at - Utc::now();
+    assert!(
+        lifetime <= ChronoDuration::seconds(90) && lifetime > ChronoDuration::seconds(80),
+        "{lifetime}"
+    );
 }
 
 #[test]
@@ -462,7 +506,10 @@ fn tenant_policy_refuses_disabled_calls_and_another_tenants_rooms() {
         Err(CallsDenial::Disabled)
     );
     let open = TenantCallsPolicy::UNRESTRICTED;
-    assert_eq!(open.authorize(&sfu, "a.example", &own, &alice), Ok(()));
+    assert_eq!(
+        open.authorize(&sfu, "a.example", &own, &alice).map(|_| ()),
+        Ok(())
+    );
     assert_eq!(
         open.authorize(&sfu, "a.example", &foreign, &alice),
         Err(CallsDenial::ForeignRoom)
@@ -483,7 +530,10 @@ fn participant_last_minted_at_tracks_the_current_registration() {
     assert_eq!(sfu.participant_last_minted_at(&call, &alice), None);
 
     let token = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token issued");
 
     assert!(
@@ -528,10 +578,16 @@ fn unregister_revokes_every_jti_issued_to_the_participant() {
     let alice = fixture_identity("alice");
 
     let t1 = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
     let t2 = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
     assert!(!sfu.is_revoked(&t1.jti));
     assert!(!sfu.is_revoked(&t2.jti));
@@ -553,10 +609,16 @@ fn revocation_is_scoped_per_participant() {
     let bob = fixture_identity("bob");
 
     let alice_token = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
     let bob_token = sfu
-        .issue_join_token(&call, &bob, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &bob),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
 
     sfu.register_call_participant(&call, &alice);
@@ -575,7 +637,10 @@ fn revoke_issued_token_ignores_a_jti_the_server_never_minted() {
     let alice = fixture_identity("alice");
 
     let minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
 
     // A jti from an unverified claim in a crafted stanza must not
@@ -597,7 +662,10 @@ fn revoke_issued_token_drops_the_emptied_issued_bucket() {
     let alice = fixture_identity("alice");
 
     let minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
     sfu.revoke_issued_token(&call, &alice, &minted.jti);
 
@@ -616,10 +684,16 @@ fn revoke_issued_token_drops_the_emptied_issued_bucket() {
 
     // A pair with another live issuance keeps its bucket.
     let t1 = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
     let t2 = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .unwrap();
     sfu.revoke_issued_token(&call, &alice, &t2.jti);
     assert!(!sfu.is_revoked(&t1.jti));
@@ -651,7 +725,10 @@ fn revoke_issued_token_reports_a_guarded_eject_intent() {
         SidObservationDisposition::Applied
     );
     let minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
 
     sfu.revoke_issued_token(&call, &alice, &minted.jti);
@@ -698,7 +775,10 @@ fn targeted_revocation_requeues_eject_when_the_holder_joins_late() {
     let call = CallId::try_new("c-bounce-late-join").expect("call id");
     let alice = fixture_identity("alice");
     let minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
 
     sfu.revoke_issued_token(&call, &alice, &minted.jti);
@@ -750,10 +830,16 @@ fn targeted_revocation_keeps_other_live_issuances_authorized() {
     let call = CallId::try_new("c-targeted-authorized").expect("call id");
     let alice = fixture_identity("alice");
     let first = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     let second = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
 
     sfu.revoke_issued_token(&call, &alice, &second.jti);
@@ -778,8 +864,11 @@ fn issued_jti_vec_is_capped_per_participant() {
     // Mint well past the cap; every fresh token should slot in,
     // but the per-participant vec must never exceed it.
     for _ in 0..(MAX_ISSUED_PER_PARTICIPANT * 3) {
-        sfu.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
-            .expect("token issued");
+        sfu.issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
+        .expect("token issued");
         assert!(
             sfu.issued_count(&call, &alice) <= MAX_ISSUED_PER_PARTICIPANT,
             "issued vec must stay <= MAX_ISSUED_PER_PARTICIPANT"
@@ -941,7 +1030,10 @@ fn observe_path_requeues_pending_revocation_eject_without_deadlocking() {
     let call = CallId::try_new("c-observe-pending-eject").expect("call id");
     let alice = fixture_identity("alice");
     let minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
 
     // Register BEFORE revoking: the authorized Jingle register clears
@@ -1946,7 +2038,10 @@ async fn confirmed_bound_grant_requires_provider_attribution_and_revokes_local_t
     let previous = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
     sfu.project_call_binding(&call, binding);
     let token = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     sfu.register_call_participant(&call, &alice);
     let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
@@ -2122,7 +2217,10 @@ async fn downgrade_to_listen_only_revokes_outstanding_tokens_but_keeps_participa
     let call = CallId::try_new("r-demote").unwrap();
     let alice = fixture_identity("alice");
     let token = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     sfu.register_call_participant(&call, &alice);
 
@@ -2153,8 +2251,7 @@ async fn upgrade_to_voice_does_not_revoke_tokens() {
     let alice = fixture_identity("alice");
     let token = sfu
         .issue_join_token(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted),
         )
         .expect("token");
@@ -2366,9 +2463,13 @@ async fn rotating_credentials_keeps_registry_revocations_and_existing_executor()
     sfu.register_call_participant(&call, &alice);
     sfu.register_call_participant(&call, &bob);
     let generation = stored_generation(&sfu, &call).expect("call generation");
-    let revoked_token = sfu.issue_join_token(&call, &alice, caps).expect("token");
+    let revoked_token = sfu
+        .issue_join_token(&MintGrant::unchecked(&call, &alice), caps)
+        .expect("token");
     sfu.revoke_issued_token(&call, &alice, &revoked_token.jti);
-    let still_issued = sfu.issue_join_token(&call, &bob, caps).expect("token");
+    let still_issued = sfu
+        .issue_join_token(&MintGrant::unchecked(&call, &bob), caps)
+        .expect("token");
     drain_admin_tasks().await;
     let old_removes = old_admin.remove_snapshot().len();
 
@@ -2398,7 +2499,7 @@ async fn rotating_credentials_keeps_registry_revocations_and_existing_executor()
     assert_eq!(sfu.webhook_secret().as_bytes(), new_webhook.as_bytes());
     assert_eq!(sfu.turn_host().as_str(), "turn.rotated.example");
     let token = sfu
-        .issue_join_token(&call, &alice, caps)
+        .issue_join_token(&MintGrant::unchecked(&call, &alice), caps)
         .expect("rotated token");
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.validate_aud = false;
@@ -2520,7 +2621,10 @@ fn unregister_requeues_eject_when_a_revoked_holder_rejoins_late() {
         SidObservationDisposition::Applied
     );
     let minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
 
     let state = applied_state(sfu.unregister_call_participant(&call, &alice, Some(&first_join)));
@@ -3282,6 +3386,142 @@ async fn reconcile_streak_resets_on_reregistration() {
     assert_eq!(sfu.participant_count(&call), 1);
 }
 
+#[test]
+fn participant_token_owner_validation_requires_a_scope_match_and_bound_owner() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let dedicated = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let shared = LiveKitSfu::with_admin(fixture_config(), admin);
+    let binding = Some(crate::CallBindingId::from_uuid(uuid::Uuid::new_v4()));
+    for (name, dedicated_allowed, shared_allowed) in [
+        ("meeting@conference.example.org", true, true),
+        ("meeting@conference.example.net", false, true),
+        ("alice@example.org::direct", true, true),
+        ("opaque-legacy-name", false, false),
+    ] {
+        let call = CallId::try_new(name).expect("call name");
+        assert_eq!(
+            dedicated
+                .validate_participant_token_owner(&call, binding)
+                .is_ok(),
+            dedicated_allowed
+        );
+        assert_eq!(
+            shared
+                .validate_participant_token_owner(&call, binding)
+                .is_ok(),
+            shared_allowed
+        );
+    }
+}
+
+#[tokio::test]
+async fn dedicated_listing_returns_only_owned_room_names_and_counts_others() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let owned = CallId::try_new("meeting@conference.example.org").expect("call");
+    let other = CallId::try_new("meeting@conference.example.net").expect("call");
+    admin.set_rooms(vec![
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Waddle(owned.clone()),
+            sid: None,
+            num_participants: None,
+        },
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Waddle(other),
+            sid: None,
+            num_participants: None,
+        },
+        crate::ListedRoom {
+            name: crate::ListedRoomName::Foreign("non Waddle room".to_owned()),
+            sid: None,
+            num_participants: None,
+        },
+    ]);
+    let (rooms, dropped) = sfu.list_owned_rooms().await.expect("listing");
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0].name.as_waddle(), Some(&owned));
+    assert_eq!(dropped, 2);
+}
+
+#[tokio::test]
+async fn dedicated_reconcile_adopts_rooms_owned_by_its_configured_muc_service() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let call = CallId::try_new("meeting@conference.example.org").expect("call");
+    let alice = fixture_identity("alice");
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: Some(RoomSid::try_new("RM_meeting").expect("room SID")),
+        num_participants: Some(1),
+    }]);
+    admin.set_live(&call, vec![alice.clone()]);
+    let summary = sfu.reconcile_active_calls(ChronoDuration::zero()).await;
+    assert_eq!(summary.rooms_adopted, 1);
+    assert_eq!(summary.foreign_rooms_dropped, 0);
+    assert!(sfu.has_call_participant(&call, &alice));
+}
+
+/// Adoption revalidates room SIDs, but the dropped-inventory counter is
+/// defined per reconciliation pass, not per SID lookup.
+#[tokio::test]
+async fn dedicated_reconcile_counts_inventory_drops_once_during_multiple_adoptions() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let scope = crate::CallTenantScope::new(
+        "example.org".parse().expect("account domain"),
+        Some("conference.example.org".parse().expect("MUC domain")),
+    );
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>)
+        .with_tenant_scope(Some(scope));
+    let owned = [
+        CallId::try_new("first@conference.example.org").expect("first"),
+        CallId::try_new("second@conference.example.org").expect("second"),
+    ];
+    let unrelated = CallId::try_new("meeting@conference.example.net").expect("room");
+    let alice = fixture_identity("alice");
+    admin.set_rooms(
+        owned
+            .iter()
+            .chain(std::iter::once(&unrelated))
+            .enumerate()
+            .map(|(i, call)| crate::ListedRoom {
+                name: crate::ListedRoomName::Waddle(call.clone()),
+                sid: Some(RoomSid::try_new(format!("RM_inventory_{i}")).expect("room SID")),
+                num_participants: Some(1),
+            })
+            .collect(),
+    );
+    for call in &owned {
+        admin.set_live(call, vec![alice.clone()]);
+    }
+    let summary = sfu.reconcile_active_calls(ChronoDuration::zero()).await;
+    assert_eq!(summary.rooms_examined, 2);
+    assert_eq!(summary.rooms_adopted, 2);
+    assert_eq!(admin.occupancy_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        summary.foreign_rooms_dropped, 1,
+        "count the authoritative inventory only"
+    );
+    for call in &owned {
+        assert!(sfu.has_call_participant(call, &alice));
+    }
+    assert!(!sfu.active_calls().contains(&unrelated));
+}
+
 #[tokio::test]
 async fn reconcile_discovers_listed_livekit_rooms_and_sweeps_disconnected_after_grace() {
     let admin = Arc::new(RecordingAdmin::default());
@@ -3443,7 +3683,10 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
         Utc::now()
     ));
     let first_minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("first post-adoption token");
 
     sfu.revoke_issued_token(&call, &alice, &first_minted.jti);
@@ -3455,7 +3698,10 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
     );
 
     let second_minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     sfu.revoke_issued_token(&call, &alice, &second_minted.jti);
 
@@ -3969,7 +4215,10 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
     let call = CallId::try_new("c-reconcile-rearm-eject").expect("call id");
     let alice = fixture_identity("alice");
     let minted = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     sfu.register_call_participant(&call, &alice);
     sfu.revoke_issued_token(&call, &alice, &minted.jti);
@@ -4747,12 +4996,13 @@ fn stale_authorized_initiate_cannot_publish_over_a_replacement() {
     // g2 replaces the room occupancy and finishes its authorized initiate.
     let replacement_token = sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &new_sid,
-            second,
-            expected,
+            SessionPublication {
+                session: &new_sid,
+                occupant: second,
+                expected,
+            },
         )
         .expect("mint replacement")
         .expect("register replacement");
@@ -4762,12 +5012,13 @@ fn stale_authorized_initiate_cannot_publish_over_a_replacement() {
     // The late g1 authorization result must fail at the publication boundary.
     assert!(sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &old_sid,
-            first,
-            expected,
+            SessionPublication {
+                session: &old_sid,
+                occupant: first,
+                expected,
+            },
         )
         .expect("conditional publication")
         .is_none());
@@ -4811,12 +5062,13 @@ fn occupancy_replacement_revokes_only_the_displaced_generations_tokens() {
     let new_session = SessionBinding::try_new("new-session").expect("session");
     let mint = |generation, session| {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            session,
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session,
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish")
@@ -4852,12 +5104,13 @@ fn displaced_participant_webhooks_cannot_clear_the_connecting_successor() {
     let alice = fixture_identity("alice");
     let mint = |generation| {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("session").expect("session"),
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("session").expect("session"),
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish")
@@ -4919,12 +5172,13 @@ fn occupancy_replacement_reports_the_displaced_participant_for_retry() {
     let alice = fixture_identity("alice");
     let mint = |generation| {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("session").expect("session"),
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("session").expect("session"),
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish")
@@ -4978,12 +5232,13 @@ async fn assert_initiate_rollback_fences_its_publication(after: RegistrationAfte
     let session = SessionBinding::try_new("same-generation-and-session").expect("session");
     let token = sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &session,
-            occupant,
-            expected,
+            SessionPublication {
+                session: &session,
+                occupant,
+                expected,
+            },
         )
         .expect("mint")
         .expect("publish");
@@ -4997,12 +5252,13 @@ async fn assert_initiate_rollback_fences_its_publication(after: RegistrationAfte
         RegistrationAfterPublication::NewSignalingPublication => {
             let replacement = captured_registration(&sfu, &call, &alice);
             sfu.issue_join_token_with_session(
-                &call,
-                &alice,
+                &MintGrant::unchecked(&call, &alice),
                 MediaCapabilities::direct_call_peer(),
-                &session,
-                occupant,
-                replacement,
+                SessionPublication {
+                    session: &session,
+                    occupant,
+                    expected: replacement,
+                },
             )
             .expect("replacement mint")
             .expect("replacement publication");
@@ -5077,23 +5333,25 @@ fn failed_initiate_publication_cannot_roll_back_the_winning_publication() {
     let session = SessionBinding::try_new("same-session").expect("session");
     let token = sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &session,
-            occupant,
-            winner,
+            SessionPublication {
+                session: &session,
+                occupant,
+                expected: winner,
+            },
         )
         .expect("mint")
         .expect("publish winner");
     assert!(sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &session,
-            occupant,
-            failed
+            SessionPublication {
+                session: &session,
+                occupant,
+                expected: failed,
+            },
         )
         .expect("stale CAS")
         .is_none());
@@ -5130,12 +5388,13 @@ fn assert_stale_registration_preserves_participant(
     sfu.arm_pending_revocation_eject(call, identity, Utc::now() + Duration::hours(1));
     assert!(
         sfu.issue_join_token_with_session(
-            call,
-            identity,
+            &MintGrant::unchecked(call, identity),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("stale-initiate").expect("session"),
-            fixture_occupancy_session(),
-            expected,
+            SessionPublication {
+                session: &SessionBinding::try_new("stale-initiate").expect("session"),
+                occupant: fixture_occupancy_session(),
+                expected,
+            },
         )
         .expect("conditional admission")
         .is_none(),
@@ -5233,12 +5492,13 @@ fn captured_unbound_participant_accepts_unchanged_duplicate_observation() {
     let session = SessionBinding::try_new("authorized").expect("session");
     assert!(sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &session,
-            occupant,
-            expected
+            SessionPublication {
+                session: &session,
+                occupant,
+                expected,
+            },
         )
         .expect("admit unchanged participant")
         .is_some());
@@ -5269,12 +5529,13 @@ fn authorized_replacement_can_conditionally_replace_the_previous_binding() {
     let expected = captured_registration(&sfu, &call, &alice);
     assert!(sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &new_sid,
-            second,
-            expected,
+            SessionPublication {
+                session: &new_sid,
+                occupant: second,
+                expected,
+            },
         )
         .expect("mint replacement")
         .is_some());
@@ -5288,12 +5549,13 @@ fn authorized_replacement_can_conditionally_replace_the_previous_binding() {
     );
     assert!(sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &old_sid,
-            first,
-            expected,
+            SessionPublication {
+                session: &old_sid,
+                occupant: first,
+                expected,
+            },
         )
         .expect("stale previous initiate")
         .is_none());
@@ -5313,7 +5575,10 @@ async fn durable_binding_stamps_teardown_and_rejects_old_intents_after_reuse() {
     let next = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
     sfu.project_call_binding(&call, first);
     let token = sfu
-        .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("token");
     sfu.register_call_participant(&call, &alice);
     assert_eq!(sfu.calls.get(&call).expect("entry").binding_id, Some(first));

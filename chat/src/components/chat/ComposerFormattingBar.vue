@@ -33,7 +33,7 @@ const bar = css({
   mb: "0.5",
   borderBottom: "1px solid {colors.border.soft}",
 });
-const divider = css({ width: "1px", height: "20px", mx: "1", bg: "border.soft" });
+const divider = css({ width: "1px", height: "{spacing.5}", mx: "1", bg: "border.soft" });
 
 const groups: readonly (readonly EditorFormatAction[])[] = [INLINE_FORMAT_ACTIONS, BLOCK_FORMAT_ACTIONS];
 

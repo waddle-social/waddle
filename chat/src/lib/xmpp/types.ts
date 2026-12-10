@@ -260,6 +260,8 @@ export interface LiveRoomMessage {
   isSticker?: boolean;
   /** XEP-0513 */
   broadcastMention?: "everyone" | "here";
+  /** XEP-0513 mention ranges in the body. */
+  broadcastSpans?: import("@/lib/rich-message").BroadcastSpan[];
   /** XEP-0461 */
   replyTo?: ReplyPreview;
   /** RFC 6121 / XEP-0201 */
@@ -566,6 +568,12 @@ export interface DiscoveredChannel {
    * membership convention.
    */
   autojoin?: boolean;
+  /**
+   * The user left this room on the home server: their own XEP-0402
+   * bookmark has `autojoin` off and notifications off. Browse rooms
+   * lists it; the sidebar does not.
+   */
+  hasLeft?: boolean;
   /** #422: room's current pin permission, hydrated from the
    * `urn:waddle:room-metadata` extended-disco form so non-owners
    * can render the Pin action correctly under the `anyone`
@@ -597,6 +605,8 @@ export interface DiscoveredSpace {
   /** PubSub service that hosts the Space node; `id` is the node on this service. */
   serviceJid?: string;
   name: string;
+  /** `pubsub#description` of the Space node's `pubsub#meta-data`. */
+  description?: string;
   role?: "owner" | "admin" | "moderator" | "member" | null;
   /** First-party avatar and banner the Space's owner published (XEP-0503 0.3.0). */
   avatarUrl?: string;
@@ -688,6 +698,9 @@ export interface RoomActivityEvent {
   mentions?: string[];
   /** XEP-0513 */
   broadcastMention?: "everyone" | "here";
+  /** XEP-0201 thread of a thread reply (never the thread's root message),
+   * so a banner click opens the thread the feed hides the reply behind. */
+  threadId?: string;
   /** True when the event is a MAM catch-up re-emission (XEP-0313 archive
    * decode) rather than a live arrival. Notification/unread accounting
    * must skip these — the message may already have been seen and counted

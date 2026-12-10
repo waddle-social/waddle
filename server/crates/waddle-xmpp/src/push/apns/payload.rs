@@ -215,6 +215,8 @@ struct WaddleRouting<'a> {
     thread: Option<&'a str>,
     item: &'a str,
     node: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seq: Option<u64>,
 }
 
 /// Inputs for [`ApnsPayload::new`]. Borrowed so the worker renders the
@@ -236,6 +238,9 @@ pub struct ApnsPayloadFields<'a> {
     pub badge_count: Option<u64>,
     /// Sender and body to show. `None` keeps the generic banner.
     pub content: Option<ApnsAlertContent<'a>>,
+    /// The message's position in its conversation archive, as in the v1
+    /// envelope's `seq`.
+    pub seq: Option<u64>,
 }
 
 impl<'a> ApnsPayload<'a> {
@@ -259,6 +264,7 @@ impl<'a> ApnsPayload<'a> {
                 thread: fields.thread,
                 item: fields.item,
                 node: fields.node,
+                seq: fields.seq,
             },
         })
     }
@@ -297,6 +303,76 @@ impl<'a> ApnsPayload<'a> {
     }
 }
 
+/// A silent read-clear push: the account read `conversation` elsewhere. It
+/// shows nothing and carries no message content. There is no `aps.badge`:
+/// Apple does not apply one reliably from a background push, so the app sets
+/// the badge from `waddle.unread` and removes the conversation's delivered
+/// banners at or below `waddle.seq`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ApnsReadPayload<'a> {
+    aps: ReadAps,
+    waddle: ReadRouting<'a>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReadAps {
+    #[serde(rename = "content-available")]
+    content_available: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReadRouting<'a> {
+    v: u8,
+    class: &'static str,
+    conversation: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread: Option<&'a str>,
+    node: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unread: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seq: Option<u64>,
+}
+
+/// Inputs for [`ApnsReadPayload::new`].
+#[derive(Debug, Clone, Copy)]
+pub struct ApnsReadPayloadFields<'a> {
+    pub conversation: &'a str,
+    pub thread: Option<&'a str>,
+    pub node: &'a str,
+    /// The account-wide unread total after the read.
+    pub unread: Option<u64>,
+    /// The archive position the conversation is read through.
+    pub seq: Option<u64>,
+}
+
+impl<'a> ApnsReadPayload<'a> {
+    pub fn new(fields: ApnsReadPayloadFields<'a>) -> Self {
+        Self {
+            aps: ReadAps {
+                content_available: 1,
+            },
+            waddle: ReadRouting {
+                v: WADDLE_ROUTING_VERSION,
+                class: "read",
+                conversation: fields.conversation,
+                thread: fields.thread,
+                node: fields.node,
+                unread: fields.unread,
+                seq: fields.seq,
+            },
+        }
+    }
+
+    pub fn encode(&self) -> Result<EncodedApnsPayload, ApnsPayloadError> {
+        let bytes = serde_json::to_vec(self).map_err(ApnsPayloadError::Serialize)?;
+        if bytes.len() > MAX_APNS_PAYLOAD_BYTES {
+            return Err(ApnsPayloadError::TooLarge { size: bytes.len() });
+        }
+        Ok(EncodedApnsPayload(bytes))
+    }
+}
+
 /// Immutable call metadata carried from the publisher to PushKit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApnsCall {
@@ -323,6 +399,8 @@ struct VoipRouting<'a> {
     conversation: &'a BareJid,
     item: &'a str,
     node: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seq: Option<u64>,
     call: &'a ApnsCall,
 }
 
@@ -332,6 +410,8 @@ pub struct ApnsVoipPayloadFields<'a> {
     pub item: &'a str,
     pub node: &'a str,
     pub call: &'a ApnsCall,
+    /// The call invitation's position in its conversation archive.
+    pub seq: Option<u64>,
 }
 
 impl<'a> ApnsVoipPayload<'a> {
@@ -343,6 +423,7 @@ impl<'a> ApnsVoipPayload<'a> {
                 conversation: fields.conversation,
                 item: fields.item,
                 node: fields.node,
+                seq: fields.seq,
                 call: fields.call,
             },
         }
@@ -391,6 +472,34 @@ impl EncodedApnsPayload {
 mod tests {
     use super::*;
 
+    #[test]
+    fn read_clear_payload_is_silent_and_carries_no_content() {
+        let encoded = ApnsReadPayload::new(ApnsReadPayloadFields {
+            conversation: "room@muc.example.com",
+            thread: Some("t1"),
+            node: "node-1",
+            unread: Some(0),
+            seq: Some(41),
+        })
+        .encode()
+        .expect("encodes");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(encoded.as_slice()).expect("json"),
+            serde_json::json!({
+                "aps": { "content-available": 1 },
+                "waddle": {
+                    "v": 1,
+                    "class": "read",
+                    "conversation": "room@muc.example.com",
+                    "thread": "t1",
+                    "node": "node-1",
+                    "unread": 0,
+                    "seq": 41,
+                },
+            })
+        );
+    }
+
     fn fields(class: NotificationClass, badge_count: Option<u64>) -> ApnsPayloadFields<'static> {
         ApnsPayloadFields {
             class,
@@ -400,6 +509,7 @@ mod tests {
             node: "node-1",
             badge_count,
             content: None,
+            seq: None,
         }
     }
 
@@ -680,6 +790,7 @@ mod tests {
             item: "stanza-1",
             node: "node-1",
             call: &call,
+            seq: None,
         })
         .encode()
         .expect("voip payload");

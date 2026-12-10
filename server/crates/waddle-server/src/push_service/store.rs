@@ -3,7 +3,8 @@
 //! (raw execute/query plus per-owner and per-node advisory locks).
 
 use crate::db::Rows;
-use crate::db::Transaction;
+use crate::db::WriteTransaction;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -19,7 +20,7 @@ use waddle_xmpp::push::vapid::VapidSigner;
 use waddle_xmpp::push::WebPushSender;
 use waddle_xmpp::XmppError;
 
-use crate::db::{Database, IntoParams};
+use crate::db::{Database, DatabaseError, IntoParams, Settle};
 
 use super::apns_dispatch::ApnsProvider;
 use super::fcm_dispatch::FcmProvider;
@@ -79,8 +80,57 @@ impl PushServicePubSubBoundary {
     }
 }
 
-pub(super) async fn lock_owner_tx(
-    tx: &mut Transaction<'_>,
+/// A storage failure of the writer, as the push service reports it.
+pub(super) fn database_error(error: DatabaseError) -> XmppError {
+    XmppError::internal(error.to_string())
+}
+
+/// Run `command` as one writer transaction that decides how it ends: commit,
+/// or roll back and still return a value. A command error rolls back.
+#[track_caller]
+pub(super) fn write_settled<T, F>(
+    db: &Database,
+    command: F,
+) -> impl Future<Output = Result<T, XmppError>> + '_
+where
+    T: Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<Settle<T>, XmppError> + Send + 'static,
+{
+    waddle_db::settled::write_settled(db, database_error, command)
+}
+
+/// [`write_settled`] that tells a transaction that never began from one that
+/// did, as `waddle_db::settled::write_staged` does.
+#[track_caller]
+pub(super) fn write_staged<T, E, F>(
+    db: &Database,
+    not_begun: fn(DatabaseError) -> E,
+    unconfirmed: fn(DatabaseError) -> E,
+    command: F,
+) -> impl Future<Output = Result<T, E>> + '_
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<Settle<T>, E> + Send + 'static,
+{
+    waddle_db::settled::write_staged(db, not_begun, unconfirmed, command)
+}
+
+/// [`write_settled`] for a command that commits whenever it succeeds.
+#[track_caller]
+pub(super) fn write_committed<T, F>(
+    db: &Database,
+    command: F,
+) -> impl Future<Output = Result<T, XmppError>> + '_
+where
+    T: Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, XmppError> + Send + 'static,
+{
+    waddle_db::settled::write_committed(db, database_error, command)
+}
+
+pub(super) fn lock_owner_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner_bare_jid: &BareJid,
     now_ms: i64,
 ) -> Result<(), XmppError> {
@@ -92,13 +142,12 @@ pub(super) async fn lock_owner_tx(
         "#,
         crate::db_params![owner_bare_jid.to_string(), now_ms],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
 
-pub(super) async fn lock_node_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn lock_node_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     node: &str,
     now_ms: i64,
 ) -> Result<(), XmppError> {
@@ -110,7 +159,6 @@ pub(super) async fn lock_node_tx(
         "#,
         crate::db_params![node, now_ms],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
@@ -336,7 +384,9 @@ impl DatabasePushServiceStore {
         ))
     }
 
-    pub(super) async fn initialize_schema_tx(tx: &mut Transaction<'_>) -> Result<(), XmppError> {
+    pub(super) fn initialize_schema_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+    ) -> Result<(), XmppError> {
         let i64_type = crate::db::i64_sql_type();
         tx.execute(
             &format!(
@@ -349,7 +399,6 @@ impl DatabasePushServiceStore {
             ),
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             &format!(
@@ -367,7 +416,6 @@ impl DatabasePushServiceStore {
             ),
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             &format!(
@@ -381,14 +429,12 @@ impl DatabasePushServiceStore {
             ),
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             "CREATE INDEX IF NOT EXISTS idx_push_nodes_owner \
              ON push_nodes (owner_bare_jid, status)",
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             &format!(
@@ -413,20 +459,18 @@ impl DatabasePushServiceStore {
             ),
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             "CREATE INDEX IF NOT EXISTS idx_push_devices_node_status \
              ON push_devices (node, status)",
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         // FCM (#530): the RFC 8291 `auth` secret of the Android client's
         // envelope-encryption keys, sealed like every provider secret.
         // The registration token lives in `provider_token` and the
         // `p256dh` key in `provider_key_material`.
-        Self::add_column_if_missing_tx(tx, "push_devices", "provider_auth TEXT").await?;
+        Self::add_column_if_missing_in_write(tx, "push_devices", "provider_auth TEXT")?;
         tx.execute(
             &format!(
                 r#"
@@ -446,21 +490,18 @@ impl DatabasePushServiceStore {
             ),
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             "CREATE INDEX IF NOT EXISTS idx_push_delivery_attempts_node_created \
              ON push_delivery_attempts (node, created_at_ms)",
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             "CREATE INDEX IF NOT EXISTS idx_push_delivery_attempts_device_created \
              ON push_delivery_attempts (device_id, created_at_ms)",
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         // #1123 retry-path idempotency lookup:
         // `delivery_attempts_for_node` retains this legacy wire-item index.
@@ -470,92 +511,96 @@ impl DatabasePushServiceStore {
              ON push_delivery_attempts (node, item_id, status, device_id)",
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             &push_publish_jobs_table_sql(i64_type, "push_publish_jobs", true),
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             "CREATE INDEX IF NOT EXISTS idx_push_publish_jobs_status_created \
              ON push_publish_jobs (status, created_at_ms)",
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
         tx.execute(
             "CREATE INDEX IF NOT EXISTS idx_push_publish_jobs_node_status \
              ON push_publish_jobs (node, status)",
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-        Self::add_column_if_missing_tx(tx, "push_publish_jobs", "publish_options_xml TEXT").await?;
-        Self::add_column_if_missing_tx(tx, "push_publish_jobs", "push_service_jid TEXT").await?;
+        Self::add_column_if_missing_in_write(tx, "push_publish_jobs", "publish_options_xml TEXT")?;
+        Self::add_column_if_missing_in_write(tx, "push_publish_jobs", "push_service_jid TEXT")?;
         // `claim_token` is the at-most-once delivery interlock: phase 1
         // writes a fresh UUID; phase 3's UPDATE checks `claim_token = ?`
         // so a recovered-and-re-claimed job (which holds a different
         // token) cannot persist attempts from the original worker.
-        Self::add_column_if_missing_tx(tx, "push_publish_jobs", "claim_token TEXT").await?;
-        Self::add_column_if_missing_tx(tx, "push_publish_jobs", "ancestry_job_id TEXT").await?;
-        Self::add_column_if_missing_tx(
+        Self::add_column_if_missing_in_write(tx, "push_publish_jobs", "claim_token TEXT")?;
+        Self::add_column_if_missing_in_write(tx, "push_publish_jobs", "ancestry_job_id TEXT")?;
+        Self::add_column_if_missing_in_write(
             tx,
             "push_publish_jobs",
             "acceptance_scope TEXT NOT NULL DEFAULT 'legacy'",
-        )
-        .await?;
-        Self::add_column_if_missing_tx(
+        )?;
+        Self::add_column_if_missing_in_write(
             tx,
             "push_publish_jobs",
             &format!("backing_published_at_ms {i64_type}"),
-        )
-        .await?;
-        Self::add_column_if_missing_tx(
+        )?;
+        Self::add_column_if_missing_in_write(
             tx,
             "push_publish_jobs",
             &format!("publication_order {i64_type} NOT NULL DEFAULT 0"),
-        )
-        .await?;
-        Self::add_column_if_missing_tx(
+        )?;
+        Self::add_column_if_missing_in_write(
             tx,
             "push_publish_jobs",
             "backing_state TEXT NOT NULL DEFAULT 'pending'",
+        )?;
+        tx.execute(&format!("CREATE TABLE IF NOT EXISTS push_publication_orders (node TEXT PRIMARY KEY, next_order {i64_type} NOT NULL)"), ()).map_err(|error| XmppError::internal(error.to_string()))?;
+        Self::add_column_if_missing_in_write(tx, "push_delivery_attempts", "publish_job_id TEXT")?;
+        // Read-clear pushes: the highest archive position (`seq`) of a banner
+        // sent to a device for a conversation or thread, until it is read.
+        tx.execute(
+            &format!(
+                "CREATE TABLE IF NOT EXISTS push_banner_marks (\
+                     owner_bare_jid TEXT NOT NULL, \
+                     conversation TEXT NOT NULL, \
+                     thread TEXT NOT NULL DEFAULT '', \
+                     node TEXT NOT NULL, \
+                     device_id TEXT NOT NULL, \
+                     seq {i64_type}, \
+                     PRIMARY KEY (owner_bare_jid, conversation, thread, node, device_id), \
+                     FOREIGN KEY (node, device_id) REFERENCES push_devices(node, device_id) ON DELETE CASCADE\
+                 )"
+            ),
+            (),
         )
-        .await?;
-        tx.execute(&format!("CREATE TABLE IF NOT EXISTS push_publication_orders (node TEXT PRIMARY KEY, next_order {i64_type} NOT NULL)"), ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        Self::add_column_if_missing_tx(tx, "push_delivery_attempts", "publish_job_id TEXT").await?;
-        Self::add_column_if_missing_tx(
+        .map_err(|error| XmppError::internal(error.to_string()))?;
+        Self::add_column_if_missing_in_write(
             tx,
             "push_publish_jobs",
             "uncertain_send INTEGER NOT NULL DEFAULT 0",
-        )
-        .await?;
-        Self::add_column_if_missing_tx(tx, "push_publish_jobs", "terminal_disposition TEXT CHECK (terminal_disposition IS NULL OR terminal_disposition = 'registration-revoked')").await?;
-        Self::add_column_if_missing_tx(
+        )?;
+        Self::add_column_if_missing_in_write(tx, "push_publish_jobs", "terminal_disposition TEXT CHECK (terminal_disposition IS NULL OR terminal_disposition = 'registration-revoked')")?;
+        Self::add_column_if_missing_in_write(
             tx,
             "push_publish_jobs",
             "upstream_completed INTEGER NOT NULL DEFAULT 0 CHECK (upstream_completed IN (0, 1))",
-        )
-        .await?;
-        Self::migrate_publish_acceptance_scope_tx(tx).await?;
+        )?;
+        Self::migrate_publish_acceptance_scope_in_write(tx)?;
         Ok(())
     }
 
-    pub(super) async fn migrate_publish_acceptance_scope_tx(
-        tx: &mut Transaction<'_>,
+    pub(super) fn migrate_publish_acceptance_scope_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
     ) -> Result<(), XmppError> {
         // The old unique node/item pair proves which pending acceptance owns
         // legacy attempts. Preserve it before removing that uniqueness.
-        tx.execute("UPDATE push_delivery_attempts SET publish_job_id = (SELECT job_id FROM push_publish_jobs WHERE push_publish_jobs.node = push_delivery_attempts.node AND push_publish_jobs.item_id = push_delivery_attempts.item_id AND push_publish_jobs.acceptance_scope = 'legacy' LIMIT 1) WHERE publish_job_id IS NULL", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
+        tx.execute("UPDATE push_delivery_attempts SET publish_job_id = (SELECT job_id FROM push_publish_jobs WHERE push_publish_jobs.node = push_delivery_attempts.node AND push_publish_jobs.item_id = push_delivery_attempts.item_id AND push_publish_jobs.acceptance_scope = 'legacy' LIMIT 1) WHERE publish_job_id IS NULL", ()).map_err(|error| XmppError::internal(error.to_string()))?;
         {
-            let mut rows = tx.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'push_publish_jobs'", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-            let legacy_unique = match rows
-                .next()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?
-            {
+            let mut rows = tx.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'push_publish_jobs'", ()).map_err(|error| XmppError::internal(error.to_string()))?;
+            let legacy_unique = match rows.next_row() {
                 Some(row) => row
                     .get::<String>(0)
                     .map_err(|error| XmppError::internal(error.to_string()))?
@@ -567,28 +612,21 @@ impl DatabasePushServiceStore {
                     &push_publish_jobs_table_sql("INTEGER", "push_publish_jobs_rebuild", false),
                     (),
                 )
-                .await
                 .map_err(|error| XmppError::internal(error.to_string()))?;
-                tx.execute("INSERT INTO push_publish_jobs_rebuild (job_id, owner_bare_jid, push_service_jid, node, item_id, payload_xml, publish_options_xml, ancestry_job_id, acceptance_scope, backing_published_at_ms, publication_order, backing_state, uncertain_send, terminal_disposition, upstream_completed, status, attempt_count, last_error, next_retry_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, published_at_ms) SELECT job_id, owner_bare_jid, push_service_jid, node, item_id, payload_xml, publish_options_xml, ancestry_job_id, acceptance_scope, backing_published_at_ms, publication_order, backing_state, uncertain_send, terminal_disposition, upstream_completed, status, attempt_count, last_error, next_retry_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, published_at_ms FROM push_publish_jobs", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
+                tx.execute("INSERT INTO push_publish_jobs_rebuild (job_id, owner_bare_jid, push_service_jid, node, item_id, payload_xml, publish_options_xml, ancestry_job_id, acceptance_scope, backing_published_at_ms, publication_order, backing_state, uncertain_send, terminal_disposition, upstream_completed, status, attempt_count, last_error, next_retry_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, published_at_ms) SELECT job_id, owner_bare_jid, push_service_jid, node, item_id, payload_xml, publish_options_xml, ancestry_job_id, acceptance_scope, backing_published_at_ms, publication_order, backing_state, uncertain_send, terminal_disposition, upstream_completed, status, attempt_count, last_error, next_retry_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, published_at_ms FROM push_publish_jobs", ()).map_err(|error| XmppError::internal(error.to_string()))?;
                 tx.execute("DROP TABLE push_publish_jobs", ())
-                    .await
                     .map_err(|error| XmppError::internal(error.to_string()))?;
                 tx.execute(
                     "ALTER TABLE push_publish_jobs_rebuild RENAME TO push_publish_jobs",
                     (),
                 )
-                .await
                 .map_err(|error| XmppError::internal(error.to_string()))?;
             }
         }
         loop {
-            let mut rows = tx.query("SELECT job_id, node FROM push_publish_jobs WHERE publication_order = 0 ORDER BY created_at_ms, job_id LIMIT 128", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
+            let mut rows = tx.query("SELECT job_id, node FROM push_publish_jobs WHERE publication_order = 0 ORDER BY created_at_ms, job_id LIMIT 128", ()).map_err(|error| XmppError::internal(error.to_string()))?;
             let mut pending = Vec::new();
-            while let Some(row) = rows
-                .next()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?
-            {
+            while let Some(row) = rows.next_row() {
                 pending.push((
                     row.get::<String>(0)
                         .map_err(|error| XmppError::internal(error.to_string()))?,
@@ -600,25 +638,25 @@ impl DatabasePushServiceStore {
                 break;
             }
             for (job, node) in pending {
-                let order = super::publish_jobs::allocate_publication_order_tx(tx, &node).await?;
+                let order = super::publish_jobs::allocate_publication_order_in_write(tx, &node)?;
                 tx.execute("UPDATE push_publish_jobs SET publication_order = ?, backing_state = CASE WHEN acceptance_scope = 'legacy' THEN 'published' ELSE backing_state END, backing_published_at_ms = CASE WHEN acceptance_scope = 'legacy' THEN created_at_ms ELSE backing_published_at_ms END WHERE job_id = ? AND publication_order = 0",
-                    crate::db_params![order, job]).await.map_err(|error| XmppError::internal(error.to_string()))?;
+                    crate::db_params![order, job]).map_err(|error| XmppError::internal(error.to_string()))?;
             }
         }
-        tx.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_push_publish_jobs_canonical_delivery ON push_publish_jobs (ancestry_job_id) WHERE ancestry_job_id IS NOT NULL", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        tx.execute("CREATE INDEX IF NOT EXISTS idx_push_publish_jobs_status_created ON push_publish_jobs (status, created_at_ms)", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        tx.execute("CREATE INDEX IF NOT EXISTS idx_push_publish_jobs_node_status ON push_publish_jobs (node, status)", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        tx.execute("CREATE INDEX IF NOT EXISTS idx_push_delivery_attempts_acceptance_status ON push_delivery_attempts (publish_job_id, status, device_id)", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
+        tx.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_push_publish_jobs_canonical_delivery ON push_publish_jobs (ancestry_job_id) WHERE ancestry_job_id IS NOT NULL", ()).map_err(|error| XmppError::internal(error.to_string()))?;
+        tx.execute("CREATE INDEX IF NOT EXISTS idx_push_publish_jobs_status_created ON push_publish_jobs (status, created_at_ms)", ()).map_err(|error| XmppError::internal(error.to_string()))?;
+        tx.execute("CREATE INDEX IF NOT EXISTS idx_push_publish_jobs_node_status ON push_publish_jobs (node, status)", ()).map_err(|error| XmppError::internal(error.to_string()))?;
+        tx.execute("CREATE INDEX IF NOT EXISTS idx_push_delivery_attempts_acceptance_status ON push_delivery_attempts (publish_job_id, status, device_id)", ()).map_err(|error| XmppError::internal(error.to_string()))?;
         Ok(())
     }
 
-    async fn add_column_if_missing_tx(
-        tx: &mut Transaction<'_>,
+    fn add_column_if_missing_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
         table: &str,
         column_def: &str,
     ) -> Result<(), XmppError> {
         let alter_sql = { format!("ALTER TABLE {table} ADD COLUMN {column_def}") };
-        if let Err(error) = tx.execute(&alter_sql, ()).await {
+        if let Err(error) = tx.execute(&alter_sql, ()) {
             let msg = error.to_string().to_lowercase();
             if msg.contains("duplicate column") || msg.contains("already exists") {
                 return Ok(());
@@ -693,15 +731,7 @@ impl DatabasePushServiceStore {
     }
 
     async fn initialize(&self) -> Result<(), XmppError> {
-        let mut tx = self
-            .db
-            .begin_immediate()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        Self::initialize_schema_tx(&mut tx).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
+        write_committed(&self.db, Self::initialize_schema_in_write).await?;
         // Preserve the historical raw-store startup behavior. The trusted
         // owner initializer deliberately keeps this cross-store mutation out
         // of its schema transaction so it can run after outbox preparation.
@@ -909,17 +939,18 @@ mod tests {
             .expect("device");
 
         // The worker's path when FCM reports the token gone.
-        let mut tx = store.db.begin().await.expect("tx");
-        crate::push_service::devices::mark_device_disabled_tx(
-            &mut tx,
-            node.node(),
-            "android-1",
-            "fcm-gone",
-            1,
-        )
+        let node_name = node.node().to_owned();
+        write_committed(&store.db, move |tx| {
+            crate::push_service::devices::mark_device_disabled_in_write(
+                tx,
+                &node_name,
+                "android-1",
+                "fcm-gone",
+                1,
+            )
+        })
         .await
         .expect("provider disable");
-        tx.commit().await.expect("commit");
 
         let disabled = store
             .get_device_for_owner_on_node(&owner, node.node(), "android-1")

@@ -22,10 +22,10 @@ pub(super) async fn protected_replay_is_authorized(
     grants: &HostGrantGate,
 ) -> bool {
     for entry in sm_state.stanzas_to_resend(client_h) {
+        // A protected record can only have been written under a canonical
+        // grant; no grant store exists, so it can never be re-authorized.
         let admitted = if SmReplayPayload::is_protected_storage(&entry.stanza_xml) {
-            authorize_protected(entry.stanza_xml, recipient, grants)
-                .await
-                .is_some()
+            false
         } else {
             authorize_legacy_reply(entry.stanza_xml, Some(recipient), spaces_service, grants)
                 .is_some()
@@ -92,32 +92,6 @@ fn legacy_reply_nodes(iq: &minidom::Element) -> Vec<String> {
         .collect()
 }
 
-async fn authorize_protected(
-    stored: String,
-    recipient: &jid::FullJid,
-    grants: &HostGrantGate,
-) -> Option<ResponseFrame> {
-    let payload = SmReplayPayload::from_storage(stored).ok()?;
-    authorize_protected_payload(payload, recipient, grants, None).await
-}
-
-pub(super) async fn authorize_protected_payload(
-    payload: SmReplayPayload,
-    recipient: &jid::FullJid,
-    grants: &HostGrantGate,
-    attempt: Option<&crate::permissions::host_grant::SpaceDeletionBindingAttempt>,
-) -> Option<ResponseFrame> {
-    let mut grant = grants
-        .refresh_local_space_reply(&payload, recipient)
-        .await?;
-    if let Some(attempt) = attempt {
-        if !grant.bind_deletion_attempt(attempt.clone()) {
-            return None;
-        }
-    }
-    ResponseFrame::protected_space_frame(payload.wire().to_owned(), grant).ok()
-}
-
 pub(super) async fn authorized_replay_frames(
     sm_state: &StreamManagementState,
     client_h: u32,
@@ -130,7 +104,7 @@ pub(super) async fn authorized_replay_frames(
     for mut entry in sm_state.stanzas_to_resend(client_h) {
         let wire = std::mem::take(&mut entry.stanza_xml);
         let frame = if SmReplayPayload::is_protected_storage(&wire) {
-            authorize_protected(wire, recipient?, grants).await?
+            return None;
         } else {
             match authorize_legacy_reply(wire, recipient, spaces_service, grants)? {
                 LegacyReplay::Ordinary(wire) => {
@@ -201,10 +175,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_space_replay_binds_to_the_resumed_resource() {
-        let db = crate::db::Database::in_memory("legacy-space-resume")
-            .await
-            .unwrap();
-        let gate = HostGrantGate::new(db);
+        let gate = HostGrantGate::default();
         let recipient: jid::FullJid = "a@example.com/x".parse().unwrap();
         let wire = |to| {
             format!(
@@ -240,10 +211,7 @@ mod tests {
 
     #[tokio::test]
     async fn protected_reply_refusal_preserves_the_replay_prefix() {
-        let db = crate::db::Database::in_memory("protected-space-resume")
-            .await
-            .unwrap();
-        let gate = HostGrantGate::new(db);
+        let gate = HostGrantGate::default();
         let recipient: jid::FullJid = "a@example.com/x".parse().unwrap();
         let mut sm = StreamManagementState::new();
         // An invalid retained protected record must never be interpreted

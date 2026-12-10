@@ -1,5 +1,6 @@
 package social.waddle.android.feature.conversation
 
+import social.waddle.android.client.MentionRef
 import social.waddle.android.client.MessageSendExtras
 import social.waddle.android.client.NotifySettingsResult
 import social.waddle.android.client.SendResult
@@ -64,9 +65,14 @@ interface ConversationIo {
     suspend fun toggleReaction(targetId: String, emoji: String): VerbResult = VerbResult.Rejected
 
     /** XEP-0308: replace an own message's body; [threadId] repeats
-     *  the corrected message's XEP-0201 thread. */
-    suspend fun sendCorrection(targetId: String, newBody: String, threadId: String?): VerbResult =
-        VerbResult.Rejected
+     *  the corrected message's XEP-0201 thread, [mentions] are its
+     *  XEP-0372 mentions over [newBody]. */
+    suspend fun sendCorrection(
+        targetId: String,
+        newBody: String,
+        threadId: String?,
+        mentions: List<MentionRef>,
+    ): VerbResult = VerbResult.Rejected
 
     /** XEP-0424: retract an own message. */
     suspend fun sendRetraction(targetId: String): VerbResult = VerbResult.Rejected

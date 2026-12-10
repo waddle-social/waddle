@@ -43,6 +43,7 @@ use super::{is_last_activity_query, is_search_request};
 use super::{is_push_disable, is_push_enable};
 use super::{StanzaErrorCondition, XmppError};
 use crate::destination::{canonical_address, Destination};
+use crate::server::routes::websocket::frame::ResponseFrame;
 
 pub(in crate::server::routes::websocket::handlers) fn response_batch_from_inline_room_effect_frames(
     frames: crate::room_effect_outbox::drain::InlineRoomEffectDrain,
@@ -437,16 +438,7 @@ pub async fn handle_iq_with_conn_state(
         )
         .await
     } else if is_search_request(&iq) {
-        let requester = phase.bound_jid().map(|jid| jid.to_bare());
-        handle_channel_search_iq(
-            &iq,
-            muc_domain,
-            state,
-            requester.as_ref(),
-            response_from,
-            response_to,
-        )
-        .await
+        handle_channel_search_iq(&iq, muc_domain, state, response_from, response_to).await
     } else if payload_ns == "jabber:iq:search" {
         handle_user_search_iq(&iq, domain, state, response_from, response_to).await
     } else {
@@ -456,18 +448,6 @@ pub async fn handle_iq_with_conn_state(
         return misc_response.into();
     }
 
-    if payload_ns == "http://jabber.org/protocol/disco#info" {
-        if let Some(reply) = super::disco_info::local_protected_space_info(
-            &iq,
-            state,
-            phase.bound_jid(),
-            authenticated_session,
-        )
-        .await
-        {
-            return ResponseBatch::from_frames(vec![reply]);
-        }
-    }
     let disco_info_response =
         handle_disco_info_iq(handler_ctx, state, phase, authenticated_session).await;
     if !disco_info_response.is_empty() {
@@ -479,29 +459,9 @@ pub async fn handle_iq_with_conn_state(
         );
     }
 
-    if matches!(
-        payload_ns.as_str(),
-        "http://jabber.org/protocol/disco#items" | waddle_xmpp::pubsub::NS_PUBSUB
-    ) {
-        if let Some(reply) = super::protected_space_contents::reply(
-            &iq,
-            state,
-            phase.bound_jid(),
-            authenticated_session,
-        )
-        .await
-        {
-            return ResponseBatch::from_frames(vec![reply]);
-        }
-    }
     let disco_items_response = handle_disco_items_iq(handler_ctx, state, phase).await;
     if !disco_items_response.is_empty() {
-        return super::protected_space_contents::guard_legacy_replies(
-            &iq,
-            state,
-            phase.bound_jid(),
-            disco_items_response,
-        );
+        return guard_legacy_replies(&iq, state, phase.bound_jid(), disco_items_response);
     }
 
     if payload_ns == "http://jabber.org/protocol/commands" {
@@ -562,68 +522,9 @@ pub async fn handle_iq_with_conn_state(
         return archive_inbox_upload.into();
     }
 
-    if payload_ns == waddle_xmpp::pubsub::NS_PUBSUB {
-        if let Some(reply) = super::protected_space_subscriptions::reply(
-            &iq,
-            state,
-            phase.bound_jid(),
-            authenticated_session,
-        )
-        .await
-        {
-            return ResponseBatch::from_frames(vec![reply]);
-        }
-    }
-    if payload_ns == waddle_xmpp::pubsub::NS_PUBSUB_OWNER {
-        let reply = if matches!(&iq, xmpp_parsers::iq::Iq::Set { .. }) {
-            if let Some(reply) = super::pubsub_space_membership::delete_enrolled_space(
-                &iq,
-                state,
-                phase.bound_jid(),
-                authenticated_session,
-            )
-            .await
-            {
-                return ResponseBatch::from_frames(vec![reply]);
-            }
-            if let Some(reply) = super::pubsub_space_membership::configure_enrolled_space(
-                &iq,
-                state,
-                phase.bound_jid(),
-                authenticated_session,
-            )
-            .await
-            {
-                return ResponseBatch::from_frames(vec![reply]);
-            }
-            super::pubsub_space_membership::set_space_membership_reply(
-                &iq,
-                state,
-                phase.bound_jid(),
-                authenticated_session,
-            )
-            .await
-        } else {
-            super::pubsub_space_membership::read_space_owner_state(
-                &iq,
-                state,
-                phase.bound_jid(),
-                authenticated_session,
-            )
-            .await
-        };
-        if let Some(reply) = reply {
-            return ResponseBatch::from_frames(vec![reply]);
-        }
-    }
     let pubsub_response = handle_pubsub_iq(handler_ctx, state, phase, authenticated_session).await;
     if !pubsub_response.is_empty() {
-        return super::protected_space_contents::guard_legacy_replies(
-            &iq,
-            state,
-            phase.bound_jid(),
-            pubsub_response,
-        );
+        return guard_legacy_replies(&iq, state, phase.bound_jid(), pubsub_response);
     }
 
     // Unknown IQ namespace - log a compact summary and return an error.
@@ -639,4 +540,41 @@ pub async fn handle_iq_with_conn_state(
         service_unavailable_iq_error("Service unavailable at this address."),
     )]
     .into()
+}
+
+/// Fences a Spaces-service reply that names an unmanaged Space node to the
+/// resource it answers, so a later replay cannot reach another resource.
+fn guard_legacy_replies(
+    iq: &xmpp_parsers::iq::Iq,
+    state: &WebSocketState,
+    requester: Option<&jid::FullJid>,
+    replies: Vec<String>,
+) -> ResponseBatch {
+    use crate::server::routes::websocket::resume_replay::{authorize_legacy_reply, LegacyReplay};
+    use xmpp_parsers::iq::Iq;
+
+    let Some(tenant) = state.requester_tenant(requester, iq.to()) else {
+        return replies.into();
+    };
+    let service = tenant.services().spaces.as_str();
+    if !matches!(iq, Iq::Get { .. }) || iq.to().is_none_or(|to| to.as_str() != service) {
+        return replies.into();
+    }
+    let mut frames = Vec::with_capacity(replies.len());
+    for xml in replies {
+        match authorize_legacy_reply(xml, requester, service, &state.deps.app_state.host_grants) {
+            Some(LegacyReplay::Ordinary(xml)) => frames.push(ResponseFrame::from(xml)),
+            Some(LegacyReplay::Fenced(frame)) => frames.push(frame),
+            None => {
+                return ResponseBatch::from_frames(vec![super::iq_to_xml(Iq::Error {
+                    from: iq.to().cloned(),
+                    to: requester.map(|jid| jid.clone().into()),
+                    id: iq.id().to_owned(),
+                    payload: None,
+                    error: super::item_not_found_iq_error("Requested item not found."),
+                })])
+            }
+        }
+    }
+    ResponseBatch::from_frames(frames)
 }

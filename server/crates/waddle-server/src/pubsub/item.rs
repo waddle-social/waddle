@@ -1,6 +1,6 @@
 use crate::db::Row;
-use crate::db::Transaction;
 use crate::db::Value;
+use crate::db::WriteTransaction;
 use jid::BareJid;
 use tracing::warn;
 use waddle_xmpp::pubsub::{ExpiredItem, PubSubItem, PubSubNode, PublishResult, StoredItem};
@@ -8,13 +8,30 @@ use waddle_xmpp::xep::xep_waddle_dm_bookmarks::{is_dm_bookmarks_node, DmBookmark
 use waddle_xmpp::XmppError;
 
 use super::DatabasePubSubStorage;
-use crate::dnd_projection::{delete_dnd_projection_tx, upsert_dnd_projection_tx, DndProjection};
+use crate::dnd_projection::{
+    delete_dnd_projection_in_write, upsert_dnd_projection_in_write, DndProjection,
+};
 use crate::notification_settings_projection::{
     derive_bookmark_projection_mutation, derive_dm_bookmark_projection_mutation,
     derive_validated_bookmark_projection_mutation, validate_dm_bookmark_publish,
     validate_xep0402_bookmark_publish, ConversationKind, NotificationSettingsProjectionMutation,
     NotificationSettingsSource,
 };
+
+const PURGE_NODE_ITEMS_SQL: &str = "DELETE FROM pubsub_items WHERE owner_jid = ? AND node_name = ?";
+
+const PUT_ITEM_IF_SAME_PUBLISHER_SQL: &str = r#"
+                INSERT INTO pubsub_items (
+                    owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(owner_jid, node_name, item_id) DO UPDATE SET
+                    seq = ?,
+                    payload_xml = excluded.payload_xml,
+                    publisher_jid = excluded.publisher_jid,
+                    published_at_ms = excluded.published_at_ms
+                WHERE pubsub_items.publisher_jid = excluded.publisher_jid
+                "#;
 
 impl DatabasePubSubStorage {
     pub(super) async fn publish_item_impl(
@@ -301,139 +318,120 @@ impl DatabasePubSubStorage {
         let publisher_jid = publisher.map(ToString::to_string);
         let published_at_ms = crate::time::now_ms();
 
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-
-        let next_seq = Self::next_item_seq_tx(&mut tx)
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        let rows_affected = if require_same_publisher {
-            tx.execute(
-                r#"
-                INSERT INTO pubsub_items (
-                    owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(owner_jid, node_name, item_id) DO UPDATE SET
-                    seq = ?,
-                    payload_xml = excluded.payload_xml,
-                    publisher_jid = excluded.publisher_jid,
-                    published_at_ms = excluded.published_at_ms
-                WHERE pubsub_items.publisher_jid = excluded.publisher_jid
-                "#,
-                crate::db_params![
-                    owner.to_string(),
-                    node_name,
-                    item_id.clone(),
-                    payload_xml,
-                    publisher_jid,
-                    published_at_ms,
-                    next_seq,
-                ],
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-        } else {
-            Self::put_item_tx(
-                &mut tx,
-                owner,
-                node_name,
-                &item_id,
-                payload_xml,
-                publisher_jid,
-                published_at_ms,
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-        };
-        if rows_affected == 0 {
-            return Err(XmppError::forbidden(Some(
-                "PubSub item belongs to a different publisher".to_string(),
-            )));
-        }
-        let evicted_item_ids =
-            Self::enforce_max_items_tx(&mut tx, owner, node_name, node.config.max_items)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-        if let Some(bookmark) = validated_bookmark.as_ref() {
-            let source_version = next_notification_settings_source_version_tx(&mut tx).await?;
-            let payload = item.payload.as_ref().ok_or_else(|| {
-                XmppError::internal("validated bookmark publish lost payload".to_string())
-            })?;
-            let mutation = derive_validated_bookmark_projection_mutation(
-                owner,
-                bookmark,
-                payload,
-                ConversationKind::PrivateGroup,
-                published_at_ms,
-                source_version,
-            )
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-            apply_projection_mutation_tx(&mut tx, mutation).await?;
-            for evicted_item_id in &evicted_item_ids {
-                reconcile_bookmark_projection_after_removal_tx(
-                    &mut tx,
-                    owner,
-                    node_name,
-                    evicted_item_id,
-                    NotificationSettingsSource::Xep0402Bookmarks,
-                )
-                .await?;
-            }
-        }
-        if let Some(dm_bookmark) = validated_dm_bookmark.as_ref() {
-            let source_version = next_notification_settings_source_version_tx(&mut tx).await?;
-            let mutation = derive_dm_bookmark_projection_mutation(
-                owner,
-                dm_bookmark,
-                published_at_ms,
-                source_version,
-            )
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-            apply_projection_mutation_tx(&mut tx, mutation).await?;
-            // An eviction can drop a DM item whose projection row keys on
-            // its item id (the contact bare JID); clear it in the same tx.
-            // Scope the delete to the DM source so a DM eviction never
-            // clobbers a MUC-sourced row that happens to share the same
-            // conversation JID (the projection PK is source-agnostic).
-            for evicted_item_id in &evicted_item_ids {
-                reconcile_bookmark_projection_after_removal_tx(
-                    &mut tx,
-                    owner,
-                    node_name,
-                    evicted_item_id,
-                    NotificationSettingsSource::WaddleDmBookmarks,
-                )
-                .await?;
-            }
-        }
-        if let Some((dnd_owner, parsed)) = dnd_publish_owner {
-            // Monotonic DB-backed source_version. The earlier
-            // implementation used `published_at_ms` (wall-clock); an
-            // NTP backwards-jump would let a newer publish look older
-            // and silently drop from the projection via the LWW guard
-            // while `pubsub_items` still committed. Switching to a
-            // singleton counter (same pattern as the bookmarks
-            // projection) closes that hole — see
-            // `dnd_projection::upsert_dnd_projection_tx` for the
-            // ON CONFLICT guard the counter is paired with.
-            let source_version = next_dnd_projection_source_version_tx(&mut tx).await?;
-            let projection = DndProjection {
-                owner_bare_jid: dnd_owner,
-                state: parsed,
-                source_version,
-                updated_at_ms: published_at_ms,
-            };
-            upsert_dnd_projection_tx(&mut tx, &projection)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
+        let max_items = node.config.max_items;
+        let payload = item.payload.clone();
+        let owner = owner.clone();
+        let node_name = node_name.to_owned();
+        let command_item_id = item_id.clone();
+        let evicted_item_ids = self
+            .write(move |tx| {
+                let next_seq = waddle_db::pubsub_items::next_item_seq_in_write(tx)?;
+                let rows_affected = if require_same_publisher {
+                    tx.execute(
+                        PUT_ITEM_IF_SAME_PUBLISHER_SQL,
+                        crate::db_params![
+                            owner.to_string(),
+                            node_name.as_str(),
+                            command_item_id.clone(),
+                            payload_xml,
+                            publisher_jid,
+                            published_at_ms,
+                            next_seq,
+                        ],
+                    )?
+                } else {
+                    waddle_db::pubsub_items::put_item_in_write(
+                        tx,
+                        &owner,
+                        &node_name,
+                        &command_item_id,
+                        payload_xml,
+                        publisher_jid,
+                        published_at_ms,
+                    )?
+                };
+                if rows_affected == 0 {
+                    return Err(XmppError::forbidden(Some(
+                        "PubSub item belongs to a different publisher".to_string(),
+                    ))
+                    .into());
+                }
+                let evicted_item_ids = waddle_db::pubsub_items::enforce_max_items_in_write(
+                    tx, &owner, &node_name, max_items,
+                )?;
+                if let Some(bookmark) = validated_bookmark.as_ref() {
+                    let source_version = next_notification_settings_source_version_in_write(tx)?;
+                    let payload = payload.as_ref().ok_or_else(|| {
+                        XmppError::internal("validated bookmark publish lost payload".to_string())
+                    })?;
+                    let mutation = derive_validated_bookmark_projection_mutation(
+                        &owner,
+                        bookmark,
+                        payload,
+                        ConversationKind::PrivateGroup,
+                        published_at_ms,
+                        source_version,
+                    )
+                    .map_err(|error| XmppError::internal(error.to_string()))?;
+                    apply_projection_mutation_in_write(tx, mutation)?;
+                    for evicted_item_id in &evicted_item_ids {
+                        reconcile_bookmark_projection_after_removal_in_write(
+                            tx,
+                            &owner,
+                            &node_name,
+                            evicted_item_id,
+                            NotificationSettingsSource::Xep0402Bookmarks,
+                        )?;
+                    }
+                }
+                if let Some(dm_bookmark) = validated_dm_bookmark.as_ref() {
+                    let source_version = next_notification_settings_source_version_in_write(tx)?;
+                    let mutation = derive_dm_bookmark_projection_mutation(
+                        &owner,
+                        dm_bookmark,
+                        published_at_ms,
+                        source_version,
+                    )
+                    .map_err(|error| XmppError::internal(error.to_string()))?;
+                    apply_projection_mutation_in_write(tx, mutation)?;
+                    // An eviction can drop a DM item whose projection row keys on
+                    // its item id (the contact bare JID); clear it in the same tx.
+                    // Scope the delete to the DM source so a DM eviction never
+                    // clobbers a MUC-sourced row that happens to share the same
+                    // conversation JID (the projection PK is source-agnostic).
+                    for evicted_item_id in &evicted_item_ids {
+                        reconcile_bookmark_projection_after_removal_in_write(
+                            tx,
+                            &owner,
+                            &node_name,
+                            evicted_item_id,
+                            NotificationSettingsSource::WaddleDmBookmarks,
+                        )?;
+                    }
+                }
+                if let Some((dnd_owner, parsed)) = dnd_publish_owner {
+                    // Monotonic DB-backed source_version. The earlier
+                    // implementation used `published_at_ms` (wall-clock); an
+                    // NTP backwards-jump would let a newer publish look older
+                    // and silently drop from the projection via the LWW guard
+                    // while `pubsub_items` still committed. Switching to a
+                    // singleton counter (same pattern as the bookmarks
+                    // projection) closes that hole — see
+                    // `dnd_projection::upsert_dnd_projection_in_write` for the
+                    // ON CONFLICT guard the counter is paired with.
+                    let source_version = next_dnd_projection_source_version_in_write(tx)?;
+                    let projection = DndProjection {
+                        owner_bare_jid: dnd_owner,
+                        state: parsed,
+                        source_version,
+                        updated_at_ms: published_at_ms,
+                    };
+                    upsert_dnd_projection_in_write(tx, &projection)
+                        .map_err(|error| XmppError::internal(error.to_string()))?;
+                }
+                Ok(evicted_item_ids)
+            })
+            .await?;
 
         Ok(PublishResult {
             item_id,
@@ -529,47 +527,41 @@ impl DatabasePubSubStorage {
             } else {
                 NotificationSettingsSource::Xep0402Bookmarks
             };
-            let mut tx = self
-                .db
-                .begin()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let affected = Self::delete_item_tx(&mut tx, owner, node_name, item_id)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            if affected {
-                reconcile_bookmark_projection_after_removal_tx(
-                    &mut tx, owner, node_name, item_id, source,
-                )
-                .await?;
-            }
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(affected);
+            let (owner, node_name, item_id) =
+                (owner.clone(), node_name.to_owned(), item_id.to_owned());
+            return self
+                .write(move |tx| {
+                    let affected = waddle_db::pubsub_items::delete_item_in_write(
+                        tx, &owner, &node_name, &item_id,
+                    )?;
+                    if affected {
+                        reconcile_bookmark_projection_after_removal_in_write(
+                            tx, &owner, &node_name, &item_id, source,
+                        )?;
+                    }
+                    Ok(affected)
+                })
+                .await;
         }
         if is_dnd_node(node_name) {
             // Retracting an `urn:waddle:dnd:0` item MUST clear the
             // server-side projection in the same tx — leaving a stale
             // projection would suppress push notifications even though
             // the user explicitly cleared their DND state.
-            let mut tx = self
-                .db
-                .begin()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let affected = Self::delete_item_tx(&mut tx, owner, node_name, item_id)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            if affected {
-                delete_dnd_projection_tx(&mut tx, owner)
-                    .await
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-            }
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(affected);
+            let (owner, node_name, item_id) =
+                (owner.clone(), node_name.to_owned(), item_id.to_owned());
+            return self
+                .write(move |tx| {
+                    let affected = waddle_db::pubsub_items::delete_item_in_write(
+                        tx, &owner, &node_name, &item_id,
+                    )?;
+                    if affected {
+                        delete_dnd_projection_in_write(tx, &owner)
+                            .map_err(|error| XmppError::internal(error.to_string()))?;
+                    }
+                    Ok(affected)
+                })
+                .await;
         }
 
         let affected = self
@@ -658,99 +650,41 @@ impl DatabasePubSubStorage {
             } else {
                 NotificationSettingsSource::Xep0402Bookmarks
             };
-            let mut tx = self
-                .db
-                .begin()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let affected = tx
-                .execute(
-                    "DELETE FROM pubsub_items WHERE owner_jid = ? AND node_name = ?",
-                    crate::db_params![owner.to_string(), node_name],
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            clear_projection_for_source_tx(&mut tx, owner, source).await?;
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(affected);
+            let (owner, node_name) = (owner.clone(), node_name.to_owned());
+            return self
+                .write(move |tx| {
+                    let affected = tx.execute(
+                        PURGE_NODE_ITEMS_SQL,
+                        crate::db_params![owner.to_string(), node_name.as_str()],
+                    )?;
+                    clear_projection_for_source_in_write(tx, &owner, source)?;
+                    Ok(affected)
+                })
+                .await;
         }
         if is_dnd_node(node_name) {
             // Purging the DND node clears the projection alongside.
-            let mut tx = self
-                .db
-                .begin()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let affected = tx
-                .execute(
-                    "DELETE FROM pubsub_items WHERE owner_jid = ? AND node_name = ?",
-                    crate::db_params![owner.to_string(), node_name],
-                )
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            delete_dnd_projection_tx(&mut tx, owner)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            tx.commit()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            return Ok(affected);
+            let (owner, node_name) = (owner.clone(), node_name.to_owned());
+            return self
+                .write(move |tx| {
+                    let affected = tx.execute(
+                        PURGE_NODE_ITEMS_SQL,
+                        crate::db_params![owner.to_string(), node_name.as_str()],
+                    )?;
+                    delete_dnd_projection_in_write(tx, &owner)
+                        .map_err(|error| XmppError::internal(error.to_string()))?;
+                    Ok(affected)
+                })
+                .await;
         }
 
         let affected = self
             .execute(
-                "DELETE FROM pubsub_items WHERE owner_jid = ? AND node_name = ?",
+                PURGE_NODE_ITEMS_SQL,
                 crate::db_params![owner.to_string(), node_name],
             )
             .await?;
         Ok(affected)
-    }
-
-    pub(crate) async fn put_item_tx(
-        tx: &mut Transaction<'_>,
-        owner: &BareJid,
-        node_name: &str,
-        item_id: &str,
-        payload_xml: Option<String>,
-        publisher_jid: Option<String>,
-        published_at_ms: i64,
-    ) -> Result<u64, crate::db::DatabaseError> {
-        waddle_db::pubsub_items::put_item_tx(
-            tx,
-            owner,
-            node_name,
-            item_id,
-            payload_xml,
-            publisher_jid,
-            published_at_ms,
-        )
-        .await
-    }
-
-    pub(crate) async fn next_item_seq_tx(
-        tx: &mut Transaction<'_>,
-    ) -> Result<i64, crate::db::DatabaseError> {
-        waddle_db::pubsub_items::next_item_seq_tx(tx).await
-    }
-
-    pub(crate) async fn delete_item_tx(
-        tx: &mut Transaction<'_>,
-        owner: &BareJid,
-        node_name: &str,
-        item_id: &str,
-    ) -> Result<bool, crate::db::DatabaseError> {
-        waddle_db::pubsub_items::delete_item_tx(tx, owner, node_name, item_id).await
-    }
-
-    pub(crate) async fn enforce_max_items_tx(
-        tx: &mut Transaction<'_>,
-        owner: &BareJid,
-        node_name: &str,
-        max_items: u32,
-    ) -> Result<Vec<String>, crate::db::DatabaseError> {
-        waddle_db::pubsub_items::enforce_max_items_tx(tx, owner, node_name, max_items).await
     }
 
     async fn run_select_items(
@@ -804,11 +738,11 @@ impl DatabasePubSubStorage {
 /// Clear every projection row fed by the XEP-0402 MUC bookmark carrier
 /// for `owner`. Used by node-delete (`node.rs`) when the deleted node is
 /// the XEP-0402 bookmarks node.
-pub(super) async fn clear_bookmark_projection_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn clear_bookmark_projection_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
 ) -> Result<(), XmppError> {
-    clear_projection_for_source_tx(tx, owner, NotificationSettingsSource::Xep0402Bookmarks).await
+    clear_projection_for_source_in_write(tx, owner, NotificationSettingsSource::Xep0402Bookmarks)
 }
 
 /// Clear every projection row fed by the Waddle DM-bookmark carrier
@@ -816,18 +750,18 @@ pub(super) async fn clear_bookmark_projection_tx(
 /// (`node.rs`) when the deleted node is the DM-bookmarks node —
 /// otherwise deleting the node would orphan every `WaddleDmBookmarks`
 /// projection row (stale push suppression with no wire way to clear it).
-pub(super) async fn clear_dm_bookmark_projection_tx(
-    tx: &mut Transaction<'_>,
+pub(super) fn clear_dm_bookmark_projection_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
 ) -> Result<(), XmppError> {
-    clear_projection_for_source_tx(tx, owner, NotificationSettingsSource::WaddleDmBookmarks).await
+    clear_projection_for_source_in_write(tx, owner, NotificationSettingsSource::WaddleDmBookmarks)
 }
 
 /// Clear every projection row fed by `source` for `owner`, keying on the
 /// `source_node` column. Used by the carrier-purge paths so purging one
 /// carrier (MUC vs DM) leaves the other carrier's rows untouched.
-async fn clear_projection_for_source_tx(
-    tx: &mut Transaction<'_>,
+fn clear_projection_for_source_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
     source: NotificationSettingsSource,
 ) -> Result<(), XmppError> {
@@ -838,7 +772,6 @@ async fn clear_projection_for_source_tx(
         "#,
         crate::db_params![owner.to_string(), source.node()],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
@@ -854,8 +787,8 @@ async fn clear_projection_for_source_tx(
 /// retract/eviction from clobbering a MUC-sourced row (and vice-versa)
 /// when both carriers point at the same conversation JID. Callers pass
 /// the source of the carrier whose item is being removed.
-async fn delete_bookmark_projection_for_item_tx(
-    tx: &mut Transaction<'_>,
+fn delete_bookmark_projection_for_item_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
     item_id: &str,
     source: NotificationSettingsSource,
@@ -874,7 +807,6 @@ async fn delete_bookmark_projection_for_item_tx(
             source.node()
         ],
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
     Ok(())
 }
@@ -890,8 +822,8 @@ async fn delete_bookmark_projection_for_item_tx(
 /// canonical one remains derives the row again from the remaining item
 /// instead of deleting it, so clearing a stray item never clears settings
 /// the canonical item still carries.
-async fn reconcile_bookmark_projection_after_removal_tx(
-    tx: &mut Transaction<'_>,
+fn reconcile_bookmark_projection_after_removal_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
     node_name: &str,
     item_id: &str,
@@ -903,19 +835,19 @@ async fn reconcile_bookmark_projection_after_removal_tx(
     let conversation_id = conversation_jid.to_string();
     if conversation_id != item_id {
         if let Some(mutation) =
-            remaining_bookmark_projection_tx(tx, owner, node_name, &conversation_id, source).await?
+            remaining_bookmark_projection_in_write(tx, owner, node_name, &conversation_id, source)?
         {
-            return apply_projection_mutation_tx(tx, mutation).await;
+            return apply_projection_mutation_in_write(tx, mutation);
         }
     }
-    delete_bookmark_projection_for_item_tx(tx, owner, item_id, source).await
+    delete_bookmark_projection_for_item_in_write(tx, owner, item_id, source)
 }
 
 /// The projection mutation the item stored under `conversation_id` on the
 /// owner's `node_name` derives, or `None` when no such item is stored or its
 /// payload no longer derives one.
-async fn remaining_bookmark_projection_tx(
-    tx: &mut Transaction<'_>,
+fn remaining_bookmark_projection_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     owner: &BareJid,
     node_name: &str,
     conversation_id: &str,
@@ -927,13 +859,8 @@ async fn remaining_bookmark_projection_tx(
              WHERE owner_jid = ? AND node_name = ? AND item_id = ?",
             crate::db_params![owner.to_string(), node_name, conversation_id],
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
-    let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    else {
+    let Some(row) = rows.next_row() else {
         return Ok(None);
     };
     let payload_xml: Option<String> = row
@@ -950,7 +877,7 @@ async fn remaining_bookmark_projection_tx(
         );
         return Ok(None);
     };
-    let source_version = next_notification_settings_source_version_tx(tx).await?;
+    let source_version = next_notification_settings_source_version_in_write(tx)?;
     let derived = match source {
         NotificationSettingsSource::Xep0402Bookmarks => derive_bookmark_projection_mutation(
             owner,
@@ -985,8 +912,8 @@ async fn remaining_bookmark_projection_tx(
     }
 }
 
-async fn apply_projection_mutation_tx(
-    tx: &mut Transaction<'_>,
+fn apply_projection_mutation_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     mutation: NotificationSettingsProjectionMutation,
 ) -> Result<(), XmppError> {
     match mutation {
@@ -1026,7 +953,6 @@ async fn apply_projection_mutation_tx(
                     projection.source_item_jid.to_string(),
                 ],
             )
-            .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
         }
         NotificationSettingsProjectionMutation::Delete {
@@ -1050,21 +976,22 @@ async fn apply_projection_mutation_tx(
                     source.node(),
                 ],
             )
-            .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
         }
     }
     Ok(())
 }
 
-async fn next_notification_settings_source_version_tx(
-    tx: &mut Transaction<'_>,
+fn next_notification_settings_source_version_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
 ) -> Result<i64, XmppError> {
-    next_singleton_counter_tx(tx, "notification_settings_projection_source_version").await
+    next_singleton_counter_in_write(tx, "notification_settings_projection_source_version")
 }
 
-async fn next_dnd_projection_source_version_tx(tx: &mut Transaction<'_>) -> Result<i64, XmppError> {
-    next_singleton_counter_tx(tx, "dnd_projection_source_version").await
+fn next_dnd_projection_source_version_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+) -> Result<i64, XmppError> {
+    next_singleton_counter_in_write(tx, "dnd_projection_source_version")
 }
 
 /// Atomic monotonic-counter bump inside an open transaction. The
@@ -1076,8 +1003,8 @@ async fn next_dnd_projection_source_version_tx(tx: &mut Transaction<'_>) -> Resu
 /// cannot pass user input (no SQL-injection surface despite the
 /// `format!`); each call site is a literal table name pinned by
 /// the schema DDL.
-async fn next_singleton_counter_tx(
-    tx: &mut Transaction<'_>,
+fn next_singleton_counter_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     table: &'static str,
 ) -> Result<i64, XmppError> {
     tx.execute(
@@ -1090,7 +1017,6 @@ async fn next_singleton_counter_tx(
         ),
         (),
     )
-    .await
     .map_err(|error| XmppError::internal(error.to_string()))?;
 
     let mut rows = tx
@@ -1105,12 +1031,9 @@ async fn next_singleton_counter_tx(
             ),
             (),
         )
-        .await
         .map_err(|error| XmppError::internal(error.to_string()))?;
     let row = rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
+        .next_row()
         .ok_or_else(|| XmppError::internal("missing projection source version".to_string()))?;
     row.get(0)
         .map_err(|error| XmppError::internal(error.to_string()))

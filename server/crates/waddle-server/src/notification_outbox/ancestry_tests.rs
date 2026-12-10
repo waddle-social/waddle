@@ -6,15 +6,17 @@ use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
 use crate::notification_outbox::candidate_persistence::{
-    enqueue_outbox_job_tx, lock_candidate_ancestry_tx, mark_candidate_outboxed_tx,
-    settle_candidate_ancestry_tx,
+    enqueue_outbox_job_in_write, lock_candidate_ancestry_in_write,
+    mark_candidate_outboxed_in_write, settle_candidate_ancestry_in_write,
 };
-use crate::notification_outbox::publisher_persistence::settle_outbox_ancestry_tx;
+use crate::notification_outbox::publisher_persistence::{
+    lock_outbox_ancestry_in_write, settle_outbox_ancestry_in_write,
+};
 use crate::notification_outbox::test_support::{candidate, target_named};
-use crate::notification_outbox::{lock_outbox_ancestry_tx, DrainScope, RichSummary};
 use crate::notification_outbox::{
-    retire_registration_outbox_tx, NotificationOutboxPruneOutcome, PushServiceNodeName,
+    retire_registration_outbox_in_write, NotificationOutboxPruneOutcome, PushServiceNodeName,
 };
+use crate::notification_outbox::{DrainScope, RichSummary};
 use minidom::Element;
 use waddle_xmpp::ingress::{
     IngressEffectIntent, MessageKey, NotificationActivityMutation, NotificationCandidateOutcome,
@@ -71,32 +73,29 @@ async fn fanout(
     candidate: &NotificationCandidate,
     targets: &[NotificationOutboxTarget],
 ) {
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        store.db.begin_immediate().await.expect("drain tx"),
-    );
-    lock_candidate_ancestry_tx(&mut tx, candidate)
+    let candidate = candidate.clone();
+    let targets = targets.to_vec();
+    store
+        .db
+        .write(move |tx| {
+            lock_candidate_ancestry_in_write(tx, &candidate)?;
+            let now = crate::time::now_ms();
+            mark_candidate_outboxed_in_write(tx, &candidate, now)?;
+            for target in &targets {
+                enqueue_outbox_job_in_write(
+                    tx,
+                    &candidate,
+                    target,
+                    &build_waddle_context(&candidate, 0),
+                    &RichSummary::minimal(),
+                    now,
+                )?;
+            }
+            settle_candidate_ancestry_in_write(tx, &candidate)?;
+            Ok::<_, NotificationOutboxError>(())
+        })
         .await
-        .expect("parent lock");
-    let now = crate::time::now_ms();
-    mark_candidate_outboxed_tx(&mut tx, candidate, now)
-        .await
-        .expect("outboxed");
-    for target in targets {
-        enqueue_outbox_job_tx(
-            &mut tx,
-            candidate,
-            target,
-            &build_waddle_context(candidate, 0),
-            &RichSummary::minimal(),
-            now,
-        )
-        .await
-        .expect("job");
-    }
-    settle_candidate_ancestry_tx(&mut tx, candidate)
-        .await
-        .expect("handoff");
-    tx.commit().await.expect("commit drain");
+        .expect("drain");
 }
 
 async fn notification_ancestry_fanout_coalescing_and_late_parent(fixture: IngressFixture) {
@@ -134,20 +133,16 @@ async fn notification_ancestry_fanout_coalescing_and_late_parent(fixture: Ingres
         6,
         "a late canonical parent follows both existing jobs"
     );
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("provider terminal tx"),
-    );
-    lock_outbox_ancestry_tx(&mut tx, jobs[0].job_id.as_str())
-        .await
-        .expect("parent lock");
-    settle_outbox_ancestry_tx(&mut tx, jobs[0].job_id.as_str())
+    let terminal = jobs[0].job_id.clone();
+    fixture
+        .db
+        .write(move |tx| {
+            lock_outbox_ancestry_in_write(tx, terminal.as_str())?;
+            settle_outbox_ancestry_in_write(tx, terminal.as_str())?;
+            Ok::<_, NotificationOutboxError>(())
+        })
         .await
         .expect("provider terminal");
-    tx.commit().await.expect("commit terminal");
     assert_eq!(
         fixture
             .count("ingress_effect_descendants WHERE settled_at IS NULL")
@@ -738,19 +733,19 @@ async fn explicit_retirement_only_rewrites_failed_jobs_with_outstanding_custody(
     fixture.execute("UPDATE notification_outbox SET status = 'failed', last_error = 'original-known-refusal', updated_at_ms = 37", ()).await;
     // A known refusal with unresolved canonical/lineage custody is still a
     // live obligation even though its scheduler row already says failed.
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin_immediate().await.expect("retirement"),
+    let (recipient, service, node) = (
+        notification.recipient_bare_jid.clone(),
+        target.push_service_jid.clone(),
+        target.node.clone(),
     );
-    let retired = retire_registration_outbox_tx(
-        &mut tx,
-        &notification.recipient_bare_jid,
-        Some(&target.push_service_jid),
-        Some(target.node.as_str()),
-    )
-    .await
-    .expect("retire outstanding known failure");
+    let retired = fixture
+        .db
+        .write(move |tx| {
+            retire_registration_outbox_in_write(tx, &recipient, Some(&service), Some(node.as_str()))
+        })
+        .await
+        .expect("retire outstanding known failure");
     assert_eq!(retired, 1);
-    tx.commit().await.expect("commit");
     assert_eq!(
         fixture
             .count("notification_outbox WHERE last_error = 'registration-revoked'")
@@ -772,23 +767,16 @@ async fn explicit_retirement_only_rewrites_failed_jobs_with_outstanding_custody(
     // Once custody is settled, preserve the historic diagnosis and tail for
     // every later endpoint retirement, including non-revocation diagnoses.
     fixture.execute("UPDATE notification_outbox SET last_error = 'historical-known-refusal', updated_at_ms = 41", ()).await;
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("repeat retirement"),
+    let (recipient, service) = (
+        notification.recipient_bare_jid.clone(),
+        target.push_service_jid.clone(),
     );
-    let retired = retire_registration_outbox_tx(
-        &mut tx,
-        &notification.recipient_bare_jid,
-        Some(&target.push_service_jid),
-        None,
-    )
-    .await
-    .expect("preserve settled history");
+    let retired = fixture
+        .db
+        .write(move |tx| retire_registration_outbox_in_write(tx, &recipient, Some(&service), None))
+        .await
+        .expect("preserve settled history");
     assert_eq!(retired, 0, "settled history is not a new retirement");
-    tx.commit().await.expect("commit");
     assert_eq!(fixture.count("notification_outbox WHERE last_error = 'historical-known-refusal' AND updated_at_ms = 41").await, 1);
     fixture.close().await;
 }

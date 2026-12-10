@@ -55,8 +55,7 @@ use jid::BareJid;
 use uuid::Uuid;
 
 use super::retirement::retirement_key_of;
-use crate::db::{Database, DatabaseError, Transaction};
-use crate::ingress_substrate::set_local_transaction_timeouts;
+use crate::db::{Database, DatabaseError};
 
 /// How long a lease lasts after the registration or renewal that set it:
 /// three renewals, so that a renewal that fails or is late does not let it
@@ -90,17 +89,12 @@ const MINIMUM_OBSERVATION: Duration = SESSION_ENDING_POLL;
 const AWAIT_POLL: Duration = Duration::from_millis(100);
 /// How many requests a replica reads in one poll.
 const REQUESTS_PER_POLL: i64 = 64;
-/// Longest a statement here waits for a lock, and longest it runs.
-const LOCK_TIMEOUT: Duration = Duration::from_millis(500);
-const STATEMENT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Why a statement about session endings did not complete.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionEndingError {
     #[error("the JID names no account: it needs a localpart and a canonical form")]
     NotAnAccountJid,
-    #[error("the statement bounds could not be installed")]
-    BoundsUnproven,
     #[error("a stored session-ending row is malformed: {0}")]
     Corrupt(&'static str),
     #[error("a session-ending statement failed")]
@@ -228,23 +222,12 @@ fn stored_id(value: &str, what: &'static str) -> Result<Uuid, SessionEndingError
     Uuid::try_parse(value).map_err(|_| SessionEndingError::Corrupt(what))
 }
 
-async fn begin_bounded(db: &Database) -> Result<Transaction<'_>, SessionEndingError> {
-    let mut tx = db.begin().await?;
-    if !set_local_transaction_timeouts(&mut tx, LOCK_TIMEOUT, STATEMENT_TIMEOUT).await? {
-        return Err(SessionEndingError::BoundsUnproven);
-    }
-    Ok(tx)
-}
-
 async fn execute_one(
     db: &Database,
-    sql: &str,
+    sql: &'static str,
     params: Vec<crate::db::Value>,
 ) -> Result<u64, SessionEndingError> {
-    let mut tx = begin_bounded(db).await?;
-    let affected = tx.execute(sql, params).await?;
-    tx.commit().await?;
-    Ok(affected)
+    db.write(move |tx| Ok(tx.execute(sql, params)?)).await
 }
 
 /// Record a request to end the open sessions of the retired account
@@ -291,8 +274,8 @@ async fn read_replicas(
     let since = request
         .requested_at_ms
         .saturating_sub(millis(SESSION_ENDING_CLOCK_ALLOWANCE));
-    let mut tx = begin_bounded(db).await?;
-    let mut rows = tx
+    let conn = db.guard().await?;
+    let mut rows = conn
         .query(
             "SELECT r.replica_id, r.node, r.lease_expires_at_ms, a.completed_at_ms, \
              a.streams_closed, a.detached_sessions_ended \
@@ -320,8 +303,6 @@ async fn read_replicas(
             completed,
         });
     }
-    drop(rows);
-    tx.rollback().await?;
     Ok(readings)
 }
 
@@ -430,40 +411,33 @@ pub async fn prune_session_endings(
     let now = now_ms();
     let lease_cutoff = now.saturating_sub(millis(LEASE_RETENTION));
     let request_cutoff = now.saturating_sub(millis(REQUEST_RETENTION));
-    let mut tx = begin_bounded(db).await?;
-    let mut acknowledgements = tx
-        .execute(
+    db.write(move |tx| {
+        let mut acknowledgements = tx.execute(
             "DELETE FROM account_session_ending_acks WHERE request_id IN \
              (SELECT request_id FROM account_session_ending_requests WHERE requested_at_ms < ?)",
             crate::db_params![request_cutoff],
-        )
-        .await?;
-    acknowledgements += tx
-        .execute(
+        )?;
+        acknowledgements += tx.execute(
             "DELETE FROM account_session_ending_acks WHERE replica_id IN \
              (SELECT replica_id FROM account_session_ending_replicas \
              WHERE lease_expires_at_ms < ?)",
             crate::db_params![lease_cutoff],
-        )
-        .await?;
-    let requests = tx
-        .execute(
+        )?;
+        let requests = tx.execute(
             "DELETE FROM account_session_ending_requests WHERE requested_at_ms < ?",
             crate::db_params![request_cutoff],
-        )
-        .await?;
-    let leases = tx
-        .execute(
+        )?;
+        let leases = tx.execute(
             "DELETE FROM account_session_ending_replicas WHERE lease_expires_at_ms < ?",
             crate::db_params![lease_cutoff],
-        )
-        .await?;
-    tx.commit().await?;
-    Ok(SessionEndingPrune {
-        leases,
-        requests,
-        acknowledgements,
+        )?;
+        Ok(SessionEndingPrune {
+            leases,
+            requests,
+            acknowledgements,
+        })
     })
+    .await
 }
 
 /// Register the lease of `replica`, named `node` in reports, for
@@ -529,8 +503,8 @@ pub async fn requests_to_complete(
     replica: Uuid,
 ) -> Result<Vec<SessionEndingRequest>, SessionEndingError> {
     let since = now_ms().saturating_sub(millis(SESSION_ENDING_WINDOW));
-    let mut tx = begin_bounded(db).await?;
-    let mut rows = tx
+    let conn = db.guard().await?;
+    let mut rows = conn
         .query(
             "SELECT q.request_id, q.account_jid, q.requested_at_ms \
              FROM account_session_ending_requests q \
@@ -556,8 +530,6 @@ pub async fn requests_to_complete(
             requested_at_ms: row.get::<i64>(2)?,
         });
     }
-    drop(rows);
-    tx.rollback().await?;
     Ok(requests)
 }
 

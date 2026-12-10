@@ -36,6 +36,36 @@ interface ReadClearBarrier {
   lastStanzaId: string;
 }
 
+// ponytail: caps at 10 pages of 100 unread threads; page further if someone hits it.
+async function fetchUnreadThreadRows(client: BrowserXmppClient): Promise<InboxEntry[] | null> {
+  try {
+    const rows: InboxEntry[] = [];
+    let afterCursor: string | undefined;
+    for (let page = 0; page < 10; page += 1) {
+      const result = await client.fetchThreads({ status: "unread", pageSize: 100, afterCursor });
+      for (const thread of result.entries) {
+        rows.push({
+          partner: barePeerJid(thread.channel),
+          kind: "muc",
+          thread: thread.thread_id,
+          lastStanzaId: thread.last_stanza_id,
+          lastUpdated: Math.floor(Date.parse(thread.last_activity) / 1000) || 0,
+          unread: thread.unread,
+          replyCount: thread.reply_count,
+          ...(thread.preview ? { preview: thread.preview } : {}),
+          ...(thread.thread_title ? { threadTitle: thread.thread_title } : {}),
+          ...(thread.root_author ? { author: thread.root_author } : {}),
+        });
+      }
+      afterCursor = result.next_cursor;
+      if (!afterCursor) break;
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
 export function useChannelInbox(
   xmppClient: Ref<BrowserXmppClient | null>,
 ) {
@@ -158,12 +188,22 @@ export function useChannelInbox(
     const requestId = ++hydrateRequestId;
     const startRevision = localMutationRevision;
     try {
-      const inbox = await client.fetchInbox();
+      const [inbox, unreadThreads] = await Promise.all([
+        client.fetchInbox(),
+        fetchUnreadThreadRows(client),
+      ]);
       // Superseded is success, not failure — see the DM-side twin in
       // `dms/conversations.ts` for the retry-churn rationale.
       if (requestId !== hydrateRequestId || client !== xmppClient.value) return true;
 
+      // The XEP-0430 list carries channel rows only; thread rows come from the
+      // threads listing (`urn:waddle:threads:0`). If that listing fails, keep the
+      // pushed thread rows rather than wiping them.
       let next = applyEntries(createInboxState(), inbox.conversations);
+      const fallback = unreadThreads ? [] : [...inboxState.value.threads.values()];
+      for (const entry of [...fallback, ...(unreadThreads ?? [])]) {
+        if (next.channels.get(entry.partner)?.kind === "muc") next = applyEntry(next, entry);
+      }
       next = applyReadClearBarriers(next);
       for (const mutation of localMutations) {
         if (mutation.revision > startRevision) {
@@ -214,8 +254,9 @@ export function useChannelInbox(
     applyLocalMutation((state) => applyReadClearBarrierFor(state, roomJid, threadId));
     const client = xmppClient.value;
     if (client) {
+      // Keep the barrier on failure: an open thread panel re-marks any unread
+      // row, so re-arming here would loop IQ + hydrate. The next reply retries.
       void client.markInboxRead(roomJid, threadId).catch(() => {
-        forgetReadClear(roomJid, threadId);
         void hydrateFromInbox();
       });
     }

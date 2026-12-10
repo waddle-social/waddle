@@ -104,6 +104,7 @@ struct ReceivingSender {
     secret: p256::SecretKey,
     auth: [u8; 16],
     envelopes: Mutex<Vec<serde_json::Value>>,
+    topics: Mutex<Vec<Option<String>>>,
 }
 
 impl WebPushSender for ReceivingSender {
@@ -117,6 +118,10 @@ impl WebPushSender for ReceivingSender {
             .lock()
             .expect("captured envelopes")
             .push(serde_json::from_slice(&plaintext).expect("v1 envelope"));
+        self.topics
+            .lock()
+            .expect("captured topics")
+            .push(request.topic.map(|topic| topic.as_str().to_owned()));
         Box::pin(async { WebPushOutcome::Delivered { status: 201 } })
     }
 }
@@ -186,6 +191,22 @@ impl WebPushSender for PerEndpointSender {
 /// Build a Web Push-shape `<notification>` payload with the typed
 /// `urn:waddle:push:context:0` element the chat publisher emits.
 /// `class` is the db-form value (e.g. `"dm"`, `"personal_mention"`).
+/// The item with `<context seq/>`: the message's archive position.
+fn with_seq(mut item: PubSubItem, seq: u64) -> PubSubItem {
+    if let Some(context) = item
+        .payload
+        .as_mut()
+        .and_then(|payload| payload.get_child_mut("context", "urn:waddle:push:context:0"))
+    {
+        context.set_attr(
+            minidom::rxml::Namespace::NONE,
+            minidom::rxml::xml_ncname!("seq").to_owned(),
+            seq.to_string(),
+        );
+    }
+    item
+}
+
 fn web_push_notification_item(
     item_id: &str,
     conversation: &str,
@@ -479,6 +500,7 @@ async fn notification_names_do_not_change_delivered_web_push_envelope() {
         secret: <p256::SecretKey as p256::elliptic_curve::Generate>::generate(),
         auth: rand::random(),
         envelopes: Mutex::default(),
+        topics: Mutex::default(),
     });
     let store = store_with_web_push_sender(sender.clone()).await;
     let owner = owner();
@@ -1398,4 +1420,134 @@ async fn persistent_web_push_failures_stop_dispatch_after_twenty_four_attempts()
             );
         }
     }
+}
+
+/// Read-clear push: a conversation read elsewhere tells the browsers that
+/// were sent its banner, once, and never an Apple endpoint (Safari forbids
+/// pushes that show nothing).
+#[tokio::test]
+async fn read_clear_reaches_only_bannered_non_apple_web_devices_once() {
+    let sender = Arc::new(ReceivingSender {
+        secret: <p256::SecretKey as p256::elliptic_curve::Generate>::generate(),
+        auth: rand::random(),
+        envelopes: Mutex::default(),
+        topics: Mutex::default(),
+    });
+    let store = store_with_web_push_sender(sender.clone()).await;
+    let owner = owner();
+    let node = store.ensure_node(&owner, "web").await.expect("node");
+    for (device, endpoint) in [
+        ("web-1", "https://push.example.com/abc"),
+        ("safari", "https://web.push.apple.com/abc"),
+    ] {
+        let (p256dh, auth) = subscription_material(&sender.secret, sender.auth);
+        store
+            .upsert_device(
+                &owner,
+                PushDeviceRegistration::new(device, node.node(), PushDevicePlatform::Web, "test")
+                    .with_provider_endpoint(Some(endpoint.to_string()))
+                    .with_provider_token(Some(auth))
+                    .with_provider_key_material(Some(p256dh)),
+            )
+            .await
+            .expect("device");
+    }
+    let peer: BareJid = "bob@example.com".parse().expect("peer");
+    let other: BareJid = "carol@example.com".parse().expect("other");
+
+    let clear = |conversation: &BareJid, thread: Option<&'static str>, through: Option<u64>| {
+        let (store, owner, conversation) = (store.clone(), owner.clone(), conversation.clone());
+        async move {
+            store
+                .send_read_clear(&owner, &conversation, thread, through)
+                .await
+                .expect("clear")
+        }
+    };
+    let publish = |item_id: &'static str, seq: u64| {
+        let (store, owner, node, peer) = (store.clone(), owner.clone(), node.clone(), peer.clone());
+        async move {
+            store
+                .publish_notification_from_user_server(
+                    node.node(),
+                    &with_seq(
+                        web_push_notification_item(item_id, peer.as_str(), "dm", 1),
+                        seq,
+                    ),
+                    &owner,
+                )
+                .await
+                .expect("publish");
+            store
+                .drain_queued_notification_publish_jobs(16)
+                .await
+                .expect("drain");
+        }
+    };
+
+    assert_eq!(clear(&peer, None, Some(7)).await, 0, "no banner, no push");
+
+    publish("banner-1", 7).await;
+    {
+        let mut banners = sender.envelopes.lock().expect("envelopes");
+        assert!(!banners.is_empty());
+        assert!(
+            banners.iter().all(|banner| banner["seq"] == 7),
+            "a banner carries its message's archive position: {banners:?}"
+        );
+        banners.clear();
+    }
+    sender.topics.lock().expect("topics").clear();
+
+    assert_eq!(
+        clear(&other, None, Some(7)).await,
+        0,
+        "another conversation"
+    );
+    assert_eq!(
+        clear(&peer, Some("t1"), Some(7)).await,
+        0,
+        "a thread's read"
+    );
+    assert_eq!(
+        clear(&peer, None, Some(6)).await,
+        0,
+        "a read that stops before the bannered message leaves its banner"
+    );
+    assert_eq!(
+        clear(&peer, None, Some(7)).await,
+        1,
+        "only the non-Apple endpoint is contacted"
+    );
+    assert_eq!(
+        *sender.envelopes.lock().expect("envelopes"),
+        vec![serde_json::json!({
+            "v": 1,
+            "class": "read",
+            "conversation": "bob@example.com",
+            "seq": 7,
+            "to": owner.to_string(),
+        })],
+    );
+    assert_eq!(
+        clear(&peer, None, Some(7)).await,
+        0,
+        "cleared once per read"
+    );
+
+    // A later read-clear of the conversation replaces a queued earlier one.
+    publish("banner-2", 9).await;
+    sender.topics.lock().expect("topics").clear();
+    assert_eq!(
+        clear(&peer, None, None).await,
+        1,
+        "an unknown position clears"
+    );
+    let topics = sender.topics.lock().expect("topics").clone();
+    let expected = waddle_xmpp::push::envelope::push_topic_for(
+        waddle_xmpp::push::envelope::PushClass::Read,
+        owner.as_str(),
+        "bob@example.com\0",
+    );
+    assert_eq!(topics, vec![Some(expected.as_str().to_owned())]);
 }

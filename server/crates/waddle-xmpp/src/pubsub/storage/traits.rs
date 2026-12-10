@@ -123,6 +123,21 @@ pub trait PubSubStorage: Send + Sync + 'static {
         Err(XmppError::feature_not_implemented(None))
     }
 
+    /// Atomically retract an item only while it is still exactly as `read`:
+    /// the same publisher and the same payload. For a grant decided on the
+    /// item's content (an event's room), so it cannot delete a later version.
+    ///
+    /// The same contract as [`Self::retract_item_if_publisher`]: never a
+    /// read followed by an unconditional delete.
+    async fn retract_item_if_unchanged(
+        &self,
+        _owner: &BareJid,
+        _node_name: &str,
+        _read: &StoredItem,
+    ) -> Result<bool, XmppError> {
+        Err(XmppError::feature_not_implemented(None))
+    }
+
     /// Remove every item older than its node's `pubsub#item_expire`
     /// (XEP-0060 §16.4.4) as of `now`, returning what was removed so the
     /// caller can send the retraction notifications.

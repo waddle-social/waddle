@@ -203,7 +203,10 @@ struct ConversationComposer: View {
                 text: model.text, selection: currentSelection,
                 isEditing: model.isEditing, roomLinks: model.references.roomLinks
             ),
-            place: .init(conversation: conversation, inChannel: isChannel, account: session.account),
+            place: .init(
+                conversation: conversation, inChannel: isChannel, account: session.account,
+                searchesDirectory: session.remoteServer(of: conversation.jid) == nil
+            ),
             occupants: Array(session.presence.occupants(in: conversation.jid).values),
             extensions: session.extensionCommands, directory: suggestionDirectory.results,
             navigation: suggestionNavigation, rooms: session.directory.channels,

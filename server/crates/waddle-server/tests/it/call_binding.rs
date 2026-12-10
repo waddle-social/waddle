@@ -44,35 +44,41 @@ async fn replacement_and_disable_preserve_incumbent_calls_until_the_deadline() {
     let room_b = call("b@muc.example");
     let room_new = call("fresh@muc.example");
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    let provider_a = CallBindingStore::select_provider(&mut tx, Some(&a), 10, 50)
+    let (provider_a, first) = {
+        let a = a.clone();
+        let room_a = room_a.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let provider_a = CallBindingStore::select_provider(tx, Some(&a), 10, 50)
+                .expect("select shared")
+                .expect("provider");
+            let first = CallBindingStore::bind(tx, &room_a, 11).expect("call A");
+            assert_eq!(first.provider_id, provider_a.id);
+            (provider_a, first)
+        })
         .await
-        .expect("select shared")
-        .expect("provider");
-    let first = CallBindingStore::bind(&mut tx, &room_a, 11)
-        .await
-        .expect("call A");
-    assert_eq!(first.provider_id, provider_a.id);
-    tx.commit().await.expect("commit");
+    };
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    let provider_b = CallBindingStore::select_provider(&mut tx, Some(&b), 20, 50)
+    let (provider_b, first, second) = {
+        let b = b.clone();
+        let provider_a = provider_a.clone();
+        let room_a = room_a.clone();
+        let room_b = room_b.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let provider_b = CallBindingStore::select_provider(tx, Some(&b), 20, 50)
+                .expect("replace")
+                .expect("provider");
+            assert_ne!(provider_a.id, provider_b.id);
+            let refreshed = CallBindingStore::bind(tx, &room_a, 21).expect("incumbent");
+            assert_eq!(refreshed.id, first.id);
+            assert_eq!(refreshed.provider_id, first.provider_id);
+            assert_eq!(refreshed.last_admitted_at_ms, 21);
+            let first = refreshed;
+            let second = CallBindingStore::bind(tx, &room_b, 21).expect("new call");
+            assert_eq!(second.provider_id, provider_b.id);
+            (provider_b, first, second)
+        })
         .await
-        .expect("replace")
-        .expect("provider");
-    assert_ne!(provider_a.id, provider_b.id);
-    let refreshed = CallBindingStore::bind(&mut tx, &room_a, 21)
-        .await
-        .expect("incumbent");
-    assert_eq!(refreshed.id, first.id);
-    assert_eq!(refreshed.provider_id, first.provider_id);
-    assert_eq!(refreshed.last_admitted_at_ms, 21);
-    let first = refreshed;
-    let second = CallBindingStore::bind(&mut tx, &room_b, 21)
-        .await
-        .expect("new call");
-    assert_eq!(second.provider_id, provider_b.id);
-    tx.commit().await.expect("commit");
+    };
     assert_eq!(
         store.active_binding(&room_a).await.expect("lookup"),
         Some(first.clone())
@@ -92,26 +98,26 @@ async fn replacement_and_disable_preserve_incumbent_calls_until_the_deadline() {
         vec![first.clone()]
     );
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    assert!(CallBindingStore::select_provider(&mut tx, None, 30, 60)
-        .await
-        .expect("disable")
-        .is_none());
-    assert!(CallBindingStore::bind(&mut tx, &room_new, 31)
-        .await
-        .is_err());
-    assert_eq!(
-        CallBindingStore::bind(&mut tx, &room_b, 31)
-            .await
-            .expect("incumbent")
-            .id,
-        second.id
-    );
-    // Repeated disable must not extend the first deadline.
-    CallBindingStore::select_provider(&mut tx, None, 40, 90)
-        .await
-        .expect("disable again");
-    tx.commit().await.expect("commit");
+    {
+        let room_b = room_b.clone();
+        let room_new = room_new.clone();
+        let second = second.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            assert!(CallBindingStore::select_provider(tx, None, 30, 60)
+                .expect("disable")
+                .is_none());
+            assert!(CallBindingStore::bind(tx, &room_new, 31).is_err());
+            assert_eq!(
+                CallBindingStore::bind(tx, &room_b, 31)
+                    .expect("incumbent")
+                    .id,
+                second.id
+            );
+            // Repeated disable must not extend the first deadline.
+            CallBindingStore::select_provider(tx, None, 40, 90).expect("disable again");
+        })
+        .await;
+    }
     assert_eq!(
         store
             .provider(provider_a.id)
@@ -131,23 +137,28 @@ async fn replacement_and_disable_preserve_incumbent_calls_until_the_deadline() {
         ProviderState::Draining { deadline_ms: 60 }
     );
     assert_eq!(store.due_bindings(60).await.expect("due").len(), 2);
-    let mut tx = db.begin_immediate().await.expect("begin");
-    assert_eq!(
-        CallBindingStore::bind(&mut tx, &room_a, 49)
-            .await
-            .expect("before deadline")
-            .id,
-        first.id
-    );
-    assert!(matches!(
-        CallBindingStore::bind(&mut tx, &room_a, 50).await,
-        Err(CallBindingError::DrainDeadlineReached)
-    ));
-    assert!(matches!(
-        CallBindingStore::bind(&mut tx, &room_b, 60).await,
-        Err(CallBindingError::DrainDeadlineReached)
-    ));
-    tx.rollback().await.expect("rollback");
+    {
+        let first = first.clone();
+        let room_a = room_a.clone();
+        let room_b = room_b.clone();
+        waddle_server::test_support::rollback_in(&db, move |tx| {
+            assert_eq!(
+                CallBindingStore::bind(tx, &room_a, 49)
+                    .expect("before deadline")
+                    .id,
+                first.id
+            );
+            assert!(matches!(
+                CallBindingStore::bind(tx, &room_a, 50),
+                Err(CallBindingError::DrainDeadlineReached)
+            ));
+            assert!(matches!(
+                CallBindingStore::bind(tx, &room_b, 60),
+                Err(CallBindingError::DrainDeadlineReached)
+            ));
+        })
+        .await;
+    }
     assert_eq!(
         store
             .active_binding(&room_a)
@@ -173,31 +184,32 @@ async fn credentials_can_rotate_and_original_binding_recovers_after_database_reo
     let rotated = dedicated("wss://original.example/", "rotated-file");
     let replacement = dedicated("wss://replacement.example", "replacement-file");
     let room = call("a@muc.example");
-    let mut tx = db.begin_immediate().await.expect("begin");
-    let original = CallBindingStore::select_provider(&mut tx, Some(&descriptor), 10, 45)
+    let (original, binding, next) = {
+        let descriptor = descriptor.clone();
+        let replacement = replacement.clone();
+        let room = room.clone();
+        let rotated = rotated.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let original = CallBindingStore::select_provider(tx, Some(&descriptor), 10, 45)
+                .expect("select")
+                .expect("provider");
+            let binding = CallBindingStore::bind(tx, &room, 11).expect("bind");
+            let rotated_provider = CallBindingStore::select_provider(tx, Some(&rotated), 12, 45)
+                .expect("rotate")
+                .expect("provider");
+            assert_eq!(rotated_provider.id, original.id);
+            assert_eq!(rotated_provider.state, ProviderState::Accepting);
+            let refreshed = CallBindingStore::bind(tx, &room, 13).expect("bind");
+            assert_eq!(refreshed.id, binding.id);
+            assert_eq!(refreshed.provider_id, binding.provider_id);
+            let binding = refreshed;
+            let next = CallBindingStore::select_provider(tx, Some(&replacement), 20, 45)
+                .expect("replace")
+                .expect("provider");
+            (original, binding, next)
+        })
         .await
-        .expect("select")
-        .expect("provider");
-    let binding = CallBindingStore::bind(&mut tx, &room, 11)
-        .await
-        .expect("bind");
-    let rotated_provider = CallBindingStore::select_provider(&mut tx, Some(&rotated), 12, 45)
-        .await
-        .expect("rotate")
-        .expect("provider");
-    assert_eq!(rotated_provider.id, original.id);
-    assert_eq!(rotated_provider.state, ProviderState::Accepting);
-    let refreshed = CallBindingStore::bind(&mut tx, &room, 13)
-        .await
-        .expect("bind");
-    assert_eq!(refreshed.id, binding.id);
-    assert_eq!(refreshed.provider_id, binding.provider_id);
-    let binding = refreshed;
-    let next = CallBindingStore::select_provider(&mut tx, Some(&replacement), 20, 45)
-        .await
-        .expect("replace")
-        .expect("provider");
-    tx.commit().await.expect("commit");
+    };
     db.close().await.expect("close");
     drop(db);
 
@@ -247,15 +259,18 @@ async fn rollback_and_incarnation_compare_and_set_prevent_stale_end() {
     let a = shared("wss://first.example");
     let b = shared("wss://second.example");
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    let first_provider = CallBindingStore::select_provider(&mut tx, Some(&a), 10, 20)
+    let (first_provider, first) = {
+        let a = a.clone();
+        let room = room.clone();
+        waddle_server::test_support::rollback_in(&db, move |tx| {
+            let first_provider = CallBindingStore::select_provider(tx, Some(&a), 10, 20)
+                .expect("select")
+                .expect("provider");
+            let first = CallBindingStore::bind(tx, &room, 11).expect("bind");
+            (first_provider, first)
+        })
         .await
-        .expect("select")
-        .expect("provider");
-    let first = CallBindingStore::bind(&mut tx, &room, 11)
-        .await
-        .expect("bind");
-    tx.rollback().await.expect("rollback");
+    };
     assert!(store.binding(first.id).await.expect("lookup").is_none());
     assert!(store
         .provider(first_provider.id)
@@ -263,44 +278,34 @@ async fn rollback_and_incarnation_compare_and_set_prevent_stale_end() {
         .expect("provider")
         .is_none());
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    let first_provider = CallBindingStore::select_provider(&mut tx, Some(&a), 10, 20)
+    let (first_provider, first, second) = {
+        let a = a.clone();
+        let b = b.clone();
+        let room = room.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let first_provider = CallBindingStore::select_provider(tx, Some(&a), 10, 20)
+                .expect("select")
+                .expect("provider");
+            let first = CallBindingStore::bind(tx, &room, 11).expect("bind");
+            let second_provider = CallBindingStore::select_provider(tx, Some(&b), 12, 20)
+                .expect("select")
+                .expect("provider");
+            assert!(!CallBindingStore::retire_provider(tx, first_provider.id).expect("retire"));
+            assert!(
+                CallBindingStore::end(tx, first.id, 20, BindingEndReason::SfuDrained).expect("end")
+            );
+            let second = CallBindingStore::bind(tx, &room, 21).expect("bind again");
+            assert_ne!(second.id, first.id);
+            assert_eq!(second.provider_id, second_provider.id);
+            assert!(
+                !CallBindingStore::end(tx, first.id, 22, BindingEndReason::Completed)
+                    .expect("stale end")
+            );
+            assert!(CallBindingStore::retire_provider(tx, first_provider.id).expect("retire"));
+            (first_provider, first, second)
+        })
         .await
-        .expect("select")
-        .expect("provider");
-    let first = CallBindingStore::bind(&mut tx, &room, 11)
-        .await
-        .expect("bind");
-    let second_provider = CallBindingStore::select_provider(&mut tx, Some(&b), 12, 20)
-        .await
-        .expect("select")
-        .expect("provider");
-    assert!(
-        !CallBindingStore::retire_provider(&mut tx, first_provider.id)
-            .await
-            .expect("retire")
-    );
-    assert!(
-        CallBindingStore::end(&mut tx, first.id, 20, BindingEndReason::SfuDrained)
-            .await
-            .expect("end")
-    );
-    let second = CallBindingStore::bind(&mut tx, &room, 21)
-        .await
-        .expect("bind again");
-    assert_ne!(second.id, first.id);
-    assert_eq!(second.provider_id, second_provider.id);
-    assert!(
-        !CallBindingStore::end(&mut tx, first.id, 22, BindingEndReason::Completed)
-            .await
-            .expect("stale end")
-    );
-    assert!(
-        CallBindingStore::retire_provider(&mut tx, first_provider.id)
-            .await
-            .expect("retire")
-    );
-    tx.commit().await.expect("commit");
+    };
     assert_eq!(
         store.active_bindings().await.expect("bindings"),
         vec![second]
@@ -362,19 +367,23 @@ async fn a_provider_cannot_change_kind_at_the_same_endpoint() {
     let shared_sfu = shared("wss://provider.example");
     let dedicated_sfu = dedicated("wss://provider.example/", "dedicated-file");
     let room = call("room@muc.example");
-    let mut tx = db.begin_immediate().await.expect("begin");
-    let first = CallBindingStore::select_provider(&mut tx, Some(&shared_sfu), 10, 40)
+    let (first, binding) = {
+        let dedicated_sfu = dedicated_sfu.clone();
+        let room = room.clone();
+        let shared_sfu = shared_sfu.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let first = CallBindingStore::select_provider(tx, Some(&shared_sfu), 10, 40)
+                .expect("select")
+                .expect("provider");
+            let binding = CallBindingStore::bind(tx, &room, 11).expect("bind");
+            assert!(matches!(
+                CallBindingStore::select_provider(tx, Some(&dedicated_sfu), 12, 45),
+                Err(CallBindingError::ProviderKindConflict)
+            ));
+            (first, binding)
+        })
         .await
-        .expect("select")
-        .expect("provider");
-    let binding = CallBindingStore::bind(&mut tx, &room, 11)
-        .await
-        .expect("bind");
-    assert!(matches!(
-        CallBindingStore::select_provider(&mut tx, Some(&dedicated_sfu), 12, 45).await,
-        Err(CallBindingError::ProviderKindConflict)
-    ));
-    tx.commit().await.expect("commit unchanged provider");
+    };
     assert_eq!(store.providers().await.expect("providers"), vec![first]);
     assert_eq!(
         store.active_binding(&room).await.expect("binding"),
@@ -389,45 +398,38 @@ async fn due_drain_request_is_atomic_and_survives_provider_reactivation() {
     let a = shared("wss://old.example");
     let b = shared("wss://replacement.example");
     let room = call("room@muc.example");
-    let mut tx = db.begin_immediate().await.expect("begin");
-    let first_provider = CallBindingStore::select_provider(&mut tx, Some(&a), 10, 50)
+    let (first_provider, binding) = {
+        let a = a.clone();
+        let b = b.clone();
+        let room = room.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let first_provider = CallBindingStore::select_provider(tx, Some(&a), 10, 50)
+                .expect("select")
+                .expect("provider");
+            let binding = CallBindingStore::bind(tx, &room, 11).expect("bind");
+            CallBindingStore::select_provider(tx, Some(&b), 20, 50).expect("replace");
+            assert!(!CallBindingStore::begin_due_drain(tx, binding.id, 49).expect("not due"));
+            // A provider reactivated before the due CAS cannot be drained by a
+            // delayed observation of its prior deadline.
+            CallBindingStore::select_provider(tx, Some(&a), 49, 80).expect("reactivate");
+            assert!(!CallBindingStore::begin_due_drain(tx, binding.id, 50).expect("not draining"));
+            assert_eq!(
+                CallBindingStore::bind(tx, &room, 50).expect("admission").id,
+                binding.id
+            );
+            CallBindingStore::select_provider(tx, Some(&b), 51, 60).expect("replace again");
+            (first_provider, binding)
+        })
         .await
-        .expect("select")
-        .expect("provider");
-    let binding = CallBindingStore::bind(&mut tx, &room, 11)
-        .await
-        .expect("bind");
-    CallBindingStore::select_provider(&mut tx, Some(&b), 20, 50)
-        .await
-        .expect("replace");
-    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 49)
-        .await
-        .expect("not due"));
-    // A provider reactivated before the due CAS cannot be drained by a
-    // delayed observation of its prior deadline.
-    CallBindingStore::select_provider(&mut tx, Some(&a), 49, 80)
-        .await
-        .expect("reactivate");
-    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 50)
-        .await
-        .expect("not draining"));
-    assert_eq!(
-        CallBindingStore::bind(&mut tx, &room, 50)
-            .await
-            .expect("admission")
-            .id,
-        binding.id
-    );
-    CallBindingStore::select_provider(&mut tx, Some(&b), 51, 60)
-        .await
-        .expect("replace again");
-    tx.commit().await.expect("commit");
+    };
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    assert!(CallBindingStore::begin_due_drain(&mut tx, binding.id, 60)
-        .await
-        .expect("mark"));
-    tx.rollback().await.expect("rollback mark");
+    {
+        let binding = binding.clone();
+        waddle_server::test_support::rollback_in(&db, move |tx| {
+            assert!(CallBindingStore::begin_due_drain(tx, binding.id, 60).expect("mark"));
+        })
+        .await;
+    }
     assert!(store
         .binding(binding.id)
         .await
@@ -436,28 +438,30 @@ async fn due_drain_request_is_atomic_and_survives_provider_reactivation() {
         .termination_requested_at_ms
         .is_none());
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    assert!(CallBindingStore::begin_due_drain(&mut tx, binding.id, 60)
-        .await
+    {
+        let a = a.clone();
+        let binding = binding.clone();
+        let room = room.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+    assert!(CallBindingStore::begin_due_drain(tx, binding.id, 60)
         .expect("mark"));
-    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 61)
-        .await
+    assert!(!CallBindingStore::begin_due_drain(tx, binding.id, 61)
         .expect("already marked"));
-    CallBindingStore::select_provider(&mut tx, Some(&a), 62, 90)
-        .await
+    CallBindingStore::select_provider(tx, Some(&a), 62, 90)
         .expect("reactivate after mark");
     assert!(matches!(
-        CallBindingStore::bind(&mut tx, &room, 63).await,
+        CallBindingStore::bind(tx, &room, 63),
         Err(CallBindingError::TerminationInProgress)
     ));
     // Ordinary completion (including a provider webhook racing the drain
     // RPC) does not free this room for another incarnation.
     assert!(
-        !CallBindingStore::end(&mut tx, binding.id, 63, BindingEndReason::Completed)
-            .await
+        !CallBindingStore::end(tx, binding.id, 63, BindingEndReason::Completed)
             .expect("ordinary end")
     );
-    tx.commit().await.expect("commit pending");
+        })
+        .await;
+    }
     let pending = store
         .active_binding(&room)
         .await
@@ -473,24 +477,22 @@ async fn due_drain_request_is_atomic_and_survives_provider_reactivation() {
         vec![pending]
     );
 
-    let mut tx = db.begin_immediate().await.expect("begin");
-    assert!(CallBindingStore::end_drained(&mut tx, binding.id, 64)
+    let next = {
+        let binding = binding.clone();
+        let room = room.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            assert!(
+                CallBindingStore::end_drained(tx, binding.id, 64).expect("confirmed forced end")
+            );
+            assert!(!CallBindingStore::end_drained(tx, binding.id, 65).expect("duplicate"));
+            let next = CallBindingStore::bind(tx, &room, 66).expect("reuse name");
+            assert_ne!(binding.id, next.id);
+            assert!(!CallBindingStore::begin_due_drain(tx, binding.id, 67).expect("stale ID"));
+            assert!(!CallBindingStore::end_drained(tx, binding.id, 67).expect("stale completion"));
+            next
+        })
         .await
-        .expect("confirmed forced end"));
-    assert!(!CallBindingStore::end_drained(&mut tx, binding.id, 65)
-        .await
-        .expect("duplicate"));
-    let next = CallBindingStore::bind(&mut tx, &room, 66)
-        .await
-        .expect("reuse name");
-    assert_ne!(binding.id, next.id);
-    assert!(!CallBindingStore::begin_due_drain(&mut tx, binding.id, 67)
-        .await
-        .expect("stale ID"));
-    assert!(!CallBindingStore::end_drained(&mut tx, binding.id, 67)
-        .await
-        .expect("stale completion"));
-    tx.commit().await.expect("commit");
+    };
     assert_eq!(
         store.active_binding(&room).await.expect("active"),
         Some(next)
@@ -513,93 +515,88 @@ async fn pending_terminal_actor_cleanup_fences_only_fresh_binding_creation() {
         .expect("db");
     let room = call("room@muc.example");
     let provider = shared("wss://provider.example");
-    let mut tx = db.begin_immediate().await.expect("begin");
-    CallBindingStore::select_provider(&mut tx, Some(&provider), 10, 50)
-        .await
+    {
+        let provider = provider.clone();
+        let room = room.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+    CallBindingStore::select_provider(tx, Some(&provider), 10, 50)
         .expect("select provider");
-    let first = CallBindingStore::bind(&mut tx, &room, 11)
-        .await
+    let first = CallBindingStore::bind(tx, &room, 11)
         .expect("bind");
     tx.execute(
         "INSERT INTO call_teardown_outbox (intent_id,call_id,room_jid,room_sid,binding_id,action,status,created_at_ms,updated_at_ms) VALUES ('terminal-sweep',?,?, 'room-sid',?,'muji_room_sweep','queued',12,12)",
         waddle_server::db_params![room.as_str(), room.as_str(), first.id.to_string()],
-    ).await.expect("queued exact sweep");
+    ).expect("queued exact sweep");
     assert_eq!(
-        CallBindingStore::bind(&mut tx, &room, 13)
-            .await
+        CallBindingStore::bind(tx, &room, 13)
             .expect("incumbent")
             .id,
         first.id
     );
     assert!(
-        CallBindingStore::end(&mut tx, first.id, 14, BindingEndReason::Completed)
-            .await
+        CallBindingStore::end(tx, first.id, 14, BindingEndReason::Completed)
             .expect("end")
     );
     assert!(matches!(
-        CallBindingStore::bind(&mut tx, &room, 15).await,
+        CallBindingStore::bind(tx, &room, 15),
         Err(CallBindingError::TerminalCleanupPending)
     ));
     tx.execute(
         "UPDATE call_teardown_outbox SET status='in-progress' WHERE intent_id='terminal-sweep'",
         (),
     )
-    .await
     .expect("claimed cleanup");
     assert!(matches!(
-        CallBindingStore::bind(&mut tx, &room, 16).await,
+        CallBindingStore::bind(tx, &room, 16),
         Err(CallBindingError::TerminalCleanupPending)
     ));
     tx.execute(
         "UPDATE call_teardown_outbox SET status='done' WHERE intent_id='terminal-sweep'",
         (),
     )
-    .await
     .expect("finished cleanup");
-    let next = CallBindingStore::bind(&mut tx, &room, 17)
-        .await
+    let next = CallBindingStore::bind(tx, &room, 17)
         .expect("name may be reused");
     assert_ne!(next.id, first.id);
     tx.execute(
         "UPDATE call_teardown_outbox SET status='queued' WHERE intent_id='terminal-sweep'",
         (),
     )
-    .await
     .expect("requeued old cleanup");
     assert_eq!(
-        CallBindingStore::bind(&mut tx, &room, 18)
-            .await
+        CallBindingStore::bind(tx, &room, 18)
             .expect("active successor still joins")
             .id,
         next.id
     );
-    tx.commit().await.expect("commit");
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
 async fn provider_drain_and_binding_end_clamp_backwards_clock_steps() {
     let db = Database::in_memory("binding-clock-skew").await.expect("db");
     let store = CallBindingStore::new(db.clone());
-    let mut tx = db.begin_immediate().await.expect("tx");
+    let (provider, binding) = {
+        waddle_server::test_support::commit_in(&db, move |tx| {
     let provider =
-        CallBindingStore::select_provider(&mut tx, Some(&shared("wss://old.example")), 100, 200)
-            .await
+        CallBindingStore::select_provider(tx, Some(&shared("wss://old.example")), 100, 200)
             .expect("select")
             .expect("provider");
     let room = call("room@muc.example");
-    let binding = CallBindingStore::bind(&mut tx, &room, 105)
-        .await
+    let binding = CallBindingStore::bind(tx, &room, 105)
         .expect("bind");
-    CallBindingStore::select_provider(&mut tx, None, 90, 95)
-        .await
+    CallBindingStore::select_provider(tx, None, 90, 95)
         .expect("disable under skew");
-    assert!(CallBindingStore::begin_due_drain(&mut tx, binding.id, 101)
-        .await
+    assert!(CallBindingStore::begin_due_drain(tx, binding.id, 101)
         .expect("due under skew"));
-    assert!(CallBindingStore::end_drained(&mut tx, binding.id, 102)
-        .await
+    assert!(CallBindingStore::end_drained(tx, binding.id, 102)
         .expect("end under skew"));
-    tx.commit().await.expect("commit");
+    (provider, binding)
+        })
+        .await
+    };
     assert_eq!(
         store
             .provider(provider.id)

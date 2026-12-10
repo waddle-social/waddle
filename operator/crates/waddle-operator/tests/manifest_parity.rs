@@ -8,7 +8,7 @@
 //! holds the manifests the operator projects for them, for the server's own tests to load.
 //! Set `UPDATE_TENANT_MANIFEST_FIXTURES=1` to rewrite those after an intended change.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -20,8 +20,9 @@ use waddle_operator::external_crds::DiscoveredEsoVersion;
 use waddle_operator::resources::build_config_map;
 use waddle_operator::tenant_projection::TenantProjectionSpec;
 use waddle_operator_crd::{
-    is_canonical_dns_name, is_canonical_localpart, validate_tenant_ingress_against_server,
-    validate_tenant_spec, GatewayRefSpec, IngressSpec, WaddleServer, WaddleTenant,
+    is_canonical_dns_name, is_canonical_localpart, validate_tenant_calls_against_server,
+    validate_tenant_ingress_against_server, validate_tenant_spec, GatewayRefSpec, IngressSpec,
+    ServerCallsSpec, WaddleServer, WaddleTenant,
 };
 
 /// Mirror of the server's `TenantManifestSpec` (unknown top-level fields are ignored).
@@ -64,7 +65,42 @@ struct ServerCalls {
     #[serde(default)]
     token_ttl_seconds: Option<u32>,
     #[serde(default)]
+    #[allow(dead_code)]
+    recording_enabled: Option<bool>,
+    #[serde(default)]
+    recording_retention_days: Option<u32>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    captions_enabled: Option<bool>,
+    #[serde(default)]
+    default_language: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    guests_enabled: Option<bool>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    visitors_enabled: Option<bool>,
+    #[serde(default)]
+    audit_retention_days: Option<u32>,
+    #[serde(default)]
+    max_guest_invitation_lifetime_seconds: Option<u32>,
+    #[serde(default)]
+    max_concurrent_recordings: Option<i64>,
+    #[serde(default)]
+    max_concurrent_captioned_calls: Option<i64>,
+    #[serde(default)]
     sfu: Option<ServerSfu>,
+}
+
+/// The server's `LanguageTag::parse`.
+fn server_language_tag_ok(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    let primary = subtags.next().unwrap_or_default();
+    tag.len() <= 35
+        && (2..=8).contains(&primary.len())
+        && primary.bytes().all(|b| b.is_ascii_alphabetic())
+        && subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// Mirror of the server's `TenantSfuSpec`, which denies unknown fields.
@@ -386,7 +422,8 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             errors.push("push fcm".to_owned());
         }
     }
-    // `calls_policy_from_spec` and `dedicated_sfu_config`: an invalid block disables the tenant.
+    // `calls_policy_from_spec` and `dedicated_sfu_config`: an invalid value turns off the
+    // tenant's calls, and an invalid `sfu` disables the tenant.
     if let Some(calls) = &manifest.calls {
         if calls.max_concurrent_rooms == Some(0) {
             errors.push("calls.maxConcurrentRooms".to_owned());
@@ -399,6 +436,38 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             .is_some_and(|s| !(30..=3600).contains(&s))
         {
             errors.push("calls.tokenTtlSeconds".to_owned());
+        }
+        // `DeploymentCallSettings::resolve`, the rules no deployment changes: a value out
+        // of range turns off the tenant's calls.
+        if calls.recording_retention_days == Some(0) {
+            errors.push("calls.recordingRetentionDays".to_owned());
+        }
+        if calls.audit_retention_days == Some(0) {
+            errors.push("calls.auditRetentionDays".to_owned());
+        }
+        if calls
+            .max_guest_invitation_lifetime_seconds
+            .is_some_and(|s| s < 60)
+        {
+            errors.push("calls.maxGuestInvitationLifetimeSeconds".to_owned());
+        }
+        if calls
+            .default_language
+            .as_deref()
+            .is_some_and(|tag| !server_language_tag_ok(tag))
+        {
+            errors.push("calls.defaultLanguage".to_owned());
+        }
+        for (field, limit) in [
+            ("maxConcurrentRecordings", calls.max_concurrent_recordings),
+            (
+                "maxConcurrentCaptionedCalls",
+                calls.max_concurrent_captioned_calls,
+            ),
+        ] {
+            if limit.is_some_and(|limit| u32::try_from(limit).is_err()) {
+                errors.push(format!("calls.{field}"));
+            }
         }
         if let Some(sfu) = &calls.sfu {
             let url_ok = url::Url::parse(&sfu.ws_url)
@@ -677,6 +746,16 @@ fn valid_calls() -> serde_json::Value {
         "maxConcurrentRooms": 10,
         "maxParticipantsPerRoom": 25,
         "tokenTtlSeconds": 300,
+        "recordingEnabled": false,
+        "recordingRetentionDays": 30,
+        "captionsEnabled": true,
+        "defaultLanguage": "nb-NO",
+        "guestsEnabled": false,
+        "visitorsEnabled": true,
+        "auditRetentionDays": 730,
+        "maxGuestInvitationLifetimeSeconds": 86400,
+        "maxConcurrentRecordings": 0,
+        "maxConcurrentCaptionedCalls": 3,
         "sfu": {
             "wsUrl": "wss://livekit.rawkode.chat",
             "apiKey": "APIa1b2c3",
@@ -692,6 +771,72 @@ fn valid_calls() -> serde_json::Value {
 
 fn set_calls(wt: &mut WaddleTenant, calls: serde_json::Value) {
     wt.spec.calls = Some(serde_json::from_value(calls).expect("calls spec"));
+}
+
+/// Mirror the deployment-dependent checks in `DeploymentCallSettings::resolve`,
+/// given an environment that passed `DeploymentCallSettings::from_vars`.
+fn server_call_bounds_accept(manifest: &ServerManifest, env: &BTreeMap<&str, &str>) -> bool {
+    let number = |name| {
+        env.get(name)
+            .map(|value| value.parse::<u32>().expect("valid env"))
+    };
+    let maximum_recording = number("WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS");
+    let minimum_audit = number("WADDLE_AUDIT_RETENTION_MIN_DAYS").unwrap_or(30);
+    let maximum_invitation =
+        number("WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS").unwrap_or(604800);
+    manifest.calls.as_ref().is_none_or(|calls| {
+        calls
+            .recording_retention_days
+            .is_none_or(|days| maximum_recording.is_none_or(|maximum| days <= maximum))
+            && calls
+                .audit_retention_days
+                .is_none_or(|days| days >= minimum_audit)
+            && calls
+                .max_guest_invitation_lifetime_seconds
+                .is_none_or(|seconds| seconds <= maximum_invitation)
+    })
+}
+
+#[test]
+fn tenant_calls_bounds_match_the_server_environment() {
+    let (_, mut wt) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    let server_calls = ServerCallsSpec {
+        max_recording_retention_days: Some(100),
+        min_audit_retention_days: Some(60),
+        max_guest_invitation_lifetime_seconds: Some(3600),
+    };
+    let env = BTreeMap::from([
+        ("WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS", "100"),
+        ("WADDLE_AUDIT_RETENTION_MIN_DAYS", "60"),
+        ("WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS", "3600"),
+    ]);
+    for (field, value, accepted) in [
+        ("recordingRetentionDays", 100, true),
+        ("recordingRetentionDays", 101, false),
+        ("auditRetentionDays", 60, true),
+        ("auditRetentionDays", 59, false),
+        ("maxGuestInvitationLifetimeSeconds", 3600, true),
+        ("maxGuestInvitationLifetimeSeconds", 3601, false),
+    ] {
+        set_calls(&mut wt, serde_json::json!({ (field): value }));
+        validate_tenant_spec(&wt.spec).expect("fixed ranges accept the calls block");
+        let raw = projected_manifest(&wt);
+        assert!(server_manifest_errors(&raw).is_empty(), "{field}");
+        let manifest = serde_json::from_str(&raw).expect("server manifest parses");
+        assert_eq!(
+            server_call_bounds_accept(&manifest, &env),
+            accepted,
+            "{field}"
+        );
+        assert_eq!(
+            validate_tenant_calls_against_server(&wt.spec, &server_calls).is_ok(),
+            accepted,
+            "{field}"
+        );
+    }
 }
 
 #[test]
@@ -720,7 +865,34 @@ fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
         .into_iter()
         .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
         .expect("rawkode.chat fixture");
-    let edits: [(&str, Option<&str>, &str, serde_json::Value); 11] = [
+    let edits: [(&str, Option<&str>, &str, serde_json::Value); 18] = [
+        (
+            "no recording days",
+            None,
+            "recordingRetentionDays",
+            0.into(),
+        ),
+        ("no audit days", None, "auditRetentionDays", 0.into()),
+        (
+            "short invitation lifetime",
+            None,
+            "maxGuestInvitationLifetimeSeconds",
+            59.into(),
+        ),
+        (
+            "language in words",
+            None,
+            "defaultLanguage",
+            "english, please".into(),
+        ),
+        ("empty language", None, "defaultLanguage", "".into()),
+        ("one-letter language", None, "defaultLanguage", "e".into()),
+        (
+            "language with an empty subtag",
+            None,
+            "defaultLanguage",
+            "en-".into(),
+        ),
         ("zero rooms", None, "maxConcurrentRooms", 0.into()),
         ("one participant", None, "maxParticipantsPerRoom", 1.into()),
         ("short token ttl", None, "tokenTtlSeconds", 29.into()),
@@ -1127,6 +1299,26 @@ fn extension_catalog_parses_under_the_server_config_shape() {
             && limits.memory_bytes.is_none()
             && limits.http_max_request_bytes.is_none()
     );
+}
+
+#[test]
+fn a_calls_limit_below_zero_is_refused_by_the_operator_and_the_server() {
+    for field in ["maxConcurrentRecordings", "maxConcurrentCaptionedCalls"] {
+        let mut calls = valid_calls();
+        calls[field] = (-1).into();
+        assert!(
+            serde_json::from_value::<waddle_operator_crd::TenantCallsSpec>(calls.clone()).is_err(),
+            "{field}: the operator must not read it"
+        );
+        let manifest =
+            serde_json::json!({"tenantId": "t.example", "admins": ["a@t.example"], "calls": calls})
+                .to_string();
+        assert_eq!(
+            server_manifest_errors(&manifest),
+            [format!("calls.{field}")],
+            "{field}: the server turns the tenant's calls off"
+        );
+    }
 }
 
 #[test]

@@ -11,11 +11,12 @@ use crate::ingress_uow::{
     CanonicalMessageRepository, EffectIntentRepository, EffectReceiptRepository,
 };
 use crate::notification_outbox::candidate_persistence::{
-    enqueue_outbox_job_tx, mark_candidate_outboxed_tx,
+    enqueue_outbox_job_in_write, mark_candidate_outboxed_in_write,
 };
 use crate::notification_outbox::test_support::{candidate, target_named};
 use crate::notification_outbox::{
-    NotificationOutboxTarget, NotificationReason, PushServiceNodeName, RichSummary,
+    NotificationOutboxError, NotificationOutboxTarget, NotificationReason, PushServiceNodeName,
+    RichSummary,
 };
 use waddle_xmpp::ingress::{NotificationCandidateOutcome, SemanticDigest};
 use xmpp_parsers::message::Message;
@@ -24,7 +25,6 @@ fn budget() -> AliasGcBudget {
     AliasGcBudget {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         lock_timeout: std::time::Duration::from_secs(1),
-        statement_timeout: std::time::Duration::from_secs(2),
         scan_timeout: std::time::Duration::from_secs(2),
         progress: AliasGcProgress::default(),
     }
@@ -189,33 +189,25 @@ async fn pending_provider_and_restart_reconcile(fixture: IngressFixture) {
         "push.example.com".parse().expect("service"),
         PushServiceNodeName::try_new(node.node()).expect("node"),
     );
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("old coalesced job"),
-    );
-    enqueue_outbox_job_tx(
-        &mut tx,
-        &candidate,
-        &target,
-        &build_waddle_context(&candidate, 0),
-        &RichSummary::minimal(),
-        crate::time::now_ms(),
-    )
-    .await
-    .expect("job");
-    mark_candidate_outboxed_tx(&mut tx, &candidate, crate::time::now_ms())
+    let (old_candidate, old_target) = (candidate.clone(), target.clone());
+    fixture
+        .db
+        .write(move |tx| {
+            enqueue_outbox_job_in_write(
+                tx,
+                &old_candidate,
+                &old_target,
+                &build_waddle_context(&old_candidate, 0),
+                &RichSummary::minimal(),
+                crate::time::now_ms(),
+            )?;
+            mark_candidate_outboxed_in_write(tx, &old_candidate, crate::time::now_ms())?;
+            tx.execute("DELETE FROM notification_outbox_lineage", ())?;
+            tx.execute("UPDATE notification_candidates SET delivery_id = NULL", ())?;
+            Ok::<_, NotificationOutboxError>(())
+        })
         .await
-        .expect("outboxed");
-    tx.execute("DELETE FROM notification_outbox_lineage", ())
-        .await
-        .expect("old schema had no lineage");
-    tx.execute("UPDATE notification_candidates SET delivery_id = NULL", ())
-        .await
-        .expect("old candidate had no key");
-    tx.commit().await.expect("old job commit");
+        .expect("old coalesced job");
     let job = store.pending_outbox_jobs().await.expect("job").remove(0);
     let original = job.context().clone();
     store
@@ -254,20 +246,21 @@ async fn pending_provider_and_restart_reconcile(fixture: IngressFixture) {
     // A later same-conversation job must not become an ancestor of an already
     // adopted candidate when startup repeats.
     let unrelated = crate::notification_outbox::test_support::candidate("later-unrelated-message");
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin_immediate().await.expect("later job"),
-    );
-    enqueue_outbox_job_tx(
-        &mut tx,
-        &unrelated,
-        &target_named("later-node"),
-        &build_waddle_context(&unrelated, 0),
-        &RichSummary::minimal(),
-        crate::time::now_ms(),
-    )
-    .await
-    .expect("later job");
-    tx.commit().await.expect("later commit");
+    let later_candidate = unrelated.clone();
+    fixture
+        .db
+        .write(move |tx| {
+            enqueue_outbox_job_in_write(
+                tx,
+                &later_candidate,
+                &target_named("later-node"),
+                &build_waddle_context(&later_candidate, 0),
+                &RichSummary::minimal(),
+                crate::time::now_ms(),
+            )
+        })
+        .await
+        .expect("later job");
     store
         .adopt_legacy_ancestry()
         .await
@@ -744,20 +737,21 @@ async fn ambiguous_legacy_jobs_preserve_candidate(fixture: IngressFixture, mixed
             "push.example.com".parse().expect("service"),
             PushServiceNodeName::try_new(node.node()).expect("node"),
         );
-        let mut tx = EnteredTransaction::from_fixture_transaction(
-            fixture.db.begin_immediate().await.expect("legacy job"),
-        );
-        enqueue_outbox_job_tx(
-            &mut tx,
-            item,
-            &target,
-            &build_waddle_context(item, 0),
-            &RichSummary::minimal(),
-            crate::time::now_ms(),
-        )
-        .await
-        .expect("job");
-        tx.commit().await.expect("job commit");
+        let (legacy_item, legacy_target) = (item.clone(), target);
+        fixture
+            .db
+            .write(move |tx| {
+                enqueue_outbox_job_in_write(
+                    tx,
+                    &legacy_item,
+                    &legacy_target,
+                    &build_waddle_context(&legacy_item, 0),
+                    &RichSummary::minimal(),
+                    crate::time::now_ms(),
+                )
+            })
+            .await
+            .expect("legacy job");
     }
     let jobs = store.pending_outbox_jobs().await.expect("jobs");
     for job in &jobs {
@@ -775,18 +769,16 @@ async fn ambiguous_legacy_jobs_preserve_candidate(fixture: IngressFixture, mixed
         fixture.execute("INSERT INTO push_publish_jobs(job_id,owner_bare_jid,push_service_jid,node,item_id,payload_xml,acceptance_scope,status,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,'legacy',?,?,?)",
             crate::db_params![Uuid::new_v4().to_string(), wanted.recipient_bare_jid.to_string(), job.push_service_jid().to_string(), job.node().as_str(), job.job_id().as_str(), String::from(&payload), if completed { "published" } else { "queued" }, crate::time::now_ms(), crate::time::now_ms()]).await;
     }
-    let mut tx = fixture
+    let old_handoff = wanted.clone();
+    fixture
         .db
-        .begin_immediate()
+        .write(move |tx| {
+            mark_candidate_outboxed_in_write(tx, &old_handoff, crate::time::now_ms())?;
+            tx.execute("DELETE FROM notification_outbox_lineage", ())?;
+            Ok::<_, NotificationOutboxError>(())
+        })
         .await
         .expect("pre-lineage history");
-    mark_candidate_outboxed_tx(&mut tx, &wanted, crate::time::now_ms())
-        .await
-        .expect("old handoff");
-    tx.execute("DELETE FROM notification_outbox_lineage", ())
-        .await
-        .expect("old schema had no links");
-    tx.commit().await.expect("legacy commit");
     let id = stable_legacy_id(&store, &wanted).await;
     let pruned_early = mixed;
     if pruned_early {

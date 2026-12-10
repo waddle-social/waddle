@@ -64,6 +64,7 @@ type ClassifiedRoomMessage =
   | { kind: "ignore" };
 
 export function classifyRoomMessage(msg: LiveRoomMessage): ClassifiedRoomMessage {
+  if (msg.type === "pin-event") return { kind: "live", raw: msg };
   if (msg.type !== "message") return { kind: "ignore" };
 
   // Retraction wins over correction when both are set: deleting a message

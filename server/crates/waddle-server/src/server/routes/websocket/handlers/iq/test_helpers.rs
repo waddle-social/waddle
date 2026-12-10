@@ -70,9 +70,7 @@ pub async fn handle_iq(
         let Some(reply) = frame.protected_space_reply() else {
             return Some(frame.into_serialized_xml());
         };
-        let SpaceReplyAuthority::Unmanaged(guard) = &reply.grant else {
-            panic!("managed Space replies must be exercised through the WebSocket writer");
-        };
+        let SpaceReplyAuthority::Unmanaged(guard) = &reply.grant;
         let recipient = phase
             .bound_jid()
             .expect("protected reply to a bound resource");

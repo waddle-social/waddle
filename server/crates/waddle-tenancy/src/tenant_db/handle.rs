@@ -19,7 +19,7 @@ use crate::tenant_db::tx::{
     WriteRegistry,
 };
 use crate::tenant_db::value::{Row, Value};
-use crate::tenant_db::worker::{serve, Job, Msg, Tx, Worker, WorkerShared};
+use crate::tenant_db::worker::{serve, Job, Msg, Tx, Worker, WorkerShared, WriteCmd};
 
 struct Reader {
     tx: UnboundedSender<Msg>,
@@ -226,12 +226,16 @@ impl TenantDb {
     {
         let (reply, rx) = oneshot::channel();
         let queued = Instant::now();
+        // The job runs on the owner thread, which has no span of its own:
+        // run it in the caller's, so what it records (and any trace id it
+        // reads) belongs to the request that asked for it.
+        let span = tracing::Span::current();
         let job: Job = Box::new(move |worker| {
             if reply.is_closed() {
                 return;
             }
             let started = Instant::now();
-            let value = f(worker);
+            let value = span.in_scope(|| f(worker));
             if let Some(site) = site {
                 report_job(&JobReport {
                     site,
@@ -324,6 +328,31 @@ impl TenantDb {
             .store(true, Ordering::Release);
     }
 
+    /// Test-only fault injection: the next group commit of queued write
+    /// commands fails at its `COMMIT` (nothing is made durable and the
+    /// transaction is rolled back), as if the engine had refused it.
+    #[doc(hidden)]
+    pub fn inject_fail_next_batch_commit(&self) {
+        self.inner
+            .faults
+            .fail_next_batch_commit
+            .store(true, Ordering::Release);
+    }
+
+    /// Test-only fault injection: the next time the writer issues `step`
+    /// around a group-commit member, it fails. With `ends_transaction` the
+    /// whole transaction is also rolled back first, as an engine abort would.
+    #[doc(hidden)]
+    pub fn inject_savepoint_fault(&self, step: super::SavepointStep, ends_transaction: bool) {
+        let faults = &self.inner.faults;
+        faults
+            .savepoint_fault_ends_tx
+            .store(ends_transaction, Ordering::Release);
+        faults
+            .fail_next_savepoint_step
+            .store(step as u8, Ordering::Release);
+    }
+
     /// Execute a statement that returns no rows; returns rows changed. For
     /// `SELECT` and `... RETURNING` use [`TenantDb::query`] (turso's execute
     /// rejects row-returning statements).
@@ -374,6 +403,15 @@ impl TenantDb {
     /// Run `f` as one transaction (`BEGIN IMMEDIATE` .. `COMMIT`) entirely on
     /// the owner thread. It rolls back if `f` returns `Err` or panics.
     ///
+    /// Group commit: write transactions already queued behind `f` share its
+    /// `BEGIN IMMEDIATE` and `COMMIT` (see `TenantDbOptions::group_commit_max`).
+    /// Each closure is still isolated: a closure that fails or panics undoes
+    /// only its own statements, and the result of one that succeeded is
+    /// returned only after the shared `COMMIT` has returned. If that `COMMIT`
+    /// fails, every closure that had succeeded gets the failure. A closure
+    /// cannot `COMMIT`, `END` or `ROLLBACK` the transaction: those statements
+    /// fail with [`TenantDbError::TransactionEnded`] without running.
+    ///
     /// Cancellation: dropping this future before the thread starts it skips
     /// the transaction. Once started it runs to completion (commit or
     /// rollback) regardless; the caller just no longer sees the result.
@@ -401,15 +439,13 @@ impl TenantDb {
         if let Err(e) = self.inner.writers.check() {
             return Err(E::from(e));
         }
-        let queued = Instant::now();
-        let ran = self
-            .call_on(&self.inner.tx, None, move |w| {
-                w.run_tx_reported(Some((site, queued)), f)
-            })
-            .await;
-        match ran {
+        let (cmd, reply) = WriteCmd::new(site, Instant::now(), f);
+        if self.inner.tx.send(Msg::Write(cmd)).is_err() {
+            return Err(E::from(TenantDbError::Closed));
+        }
+        match reply.await {
             Ok(result) => result,
-            Err(e) => Err(E::from(e)),
+            Err(_) => Err(E::from(TenantDbError::Closed)),
         }
     }
 

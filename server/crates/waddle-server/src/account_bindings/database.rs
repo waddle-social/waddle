@@ -1,7 +1,5 @@
 //! The account binding store over the server database.
 
-use std::time::Duration;
-
 use async_trait::async_trait;
 use chrono::Utc;
 use jid::{BareJid, FullJid};
@@ -21,13 +19,8 @@ use super::error::AccountBindingStoreError;
 use super::row::{self, StoredResource};
 use super::schema::bootstrap_schema_owner;
 use super::store::{AccountBindingStore, PresentationMark, StoredExecution};
-use crate::db::{Database, Transaction};
-use crate::ingress_substrate::EnteredTransaction;
+use crate::db::{write_settled, Database, Settle, WriteTransaction};
 
-/// Longest a store transaction waits for a row or relation lock.
-const LOCK_TIMEOUT: Duration = Duration::from_secs(3);
-/// Longest any one statement of a store transaction runs.
-const STATEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 /// `sm_durable_sessions.state` of a session that has ended and cannot
 /// resume; every other state can.
 const SESSION_STATE_TERMINAL: i64 = 4;
@@ -61,43 +54,6 @@ impl DatabaseAccountBindingStore {
         }
         Ok(Self { db })
     }
-
-    /// Begin a write transaction. SQLite takes its write lock immediately,
-    /// which serializes every store transaction. PostgreSQL runs READ
-    /// COMMITTED with bounded lock and statement waits, so a transaction
-    /// that meets a held row lock fails instead of waiting without limit.
-    ///
-    /// The resource relations are under the ingress epoch guard, so the
-    /// transaction proves the live protocol epoch before its first
-    /// statement: a write this binary's epoch does not cover is refused
-    /// here, and the epoch row lock precedes the claim and resource locks.
-    #[track_caller]
-    fn begin_write(
-        &self,
-    ) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, AccountBindingStoreError>> + '_
-    {
-        let site = waddle_db::TxSite::caller();
-        async move {
-            Ok(crate::ingress_substrate::begin_guarded_store_writer_at(
-                site,
-                &self.db,
-                LOCK_TIMEOUT,
-                STATEMENT_TIMEOUT,
-            )
-            .await?)
-        }
-    }
-
-    /// Begin a write under `authority`, which must name the account's own
-    /// resource.
-    async fn begin_authorized(
-        &self,
-        authority: &UserClaimIdentity,
-        full_jid: &FullJid,
-    ) -> Result<EnteredTransaction<'_>, AccountBindingStoreError> {
-        check_account(authority, full_jid)?;
-        self.begin_write().await
-    }
 }
 
 /// Row lock suffix: PostgreSQL locks the selected row; SQLite's immediate
@@ -117,17 +73,15 @@ fn session_reference(stored: &StoredResource) -> Option<SmBinding> {
 /// Require the durable session row a new reference names, bound at the
 /// generation the reference names. The row is read in the write's
 /// transaction; the foreign key keeps it from being deleted afterwards.
-async fn check_session(
-    tx: &mut Transaction<'_>,
+fn check_session(
+    tx: &mut WriteTransaction<'_, '_>,
     reference: SmBinding,
 ) -> Result<(), AccountBindingStoreError> {
-    let mut rows = tx
-        .query(
-            "SELECT generation FROM sm_durable_sessions WHERE session_id = ?",
-            crate::db_params![reference.session.as_uuid().to_string()],
-        )
-        .await?;
-    let Some(found) = rows.next().await? else {
+    let Some(found) = tx.query_one(
+        "SELECT generation FROM sm_durable_sessions WHERE session_id = ?",
+        crate::db_params![reference.session.as_uuid().to_string()],
+    )?
+    else {
         return Err(AccountBindingStoreError::SessionUnknown);
     };
     let generation = row::unsigned(found.get(0)?, "session generation")?;
@@ -138,36 +92,37 @@ async fn check_session(
     }
 }
 
-async fn load_resource(
-    tx: &mut Transaction<'_>,
-    full_jid: &FullJid,
-    lock: bool,
-) -> Result<Option<(StoredResource, u64)>, AccountBindingStoreError> {
+fn load_resource_sql(lock: bool) -> String {
     let suffix = if lock { for_update() } else { "" };
-    let mut rows = tx
-        .query(
-            &format!(
-                "SELECT {} FROM account_resource_bindings WHERE full_jid = ?{suffix}",
-                row::SELECTED
-            ),
-            crate::db_params![full_jid.to_string()],
-        )
-        .await?;
-    rows.next().await?.as_ref().map(row::decode).transpose()
+    format!(
+        "SELECT {} FROM account_resource_bindings WHERE full_jid = ?{suffix}",
+        row::SELECTED
+    )
 }
 
-async fn load_operation(
-    tx: &mut Transaction<'_>,
+fn load_resource(
+    tx: &mut WriteTransaction<'_, '_>,
+    full_jid: &FullJid,
+) -> Result<Option<(StoredResource, u64)>, AccountBindingStoreError> {
+    tx.query_one(
+        &load_resource_sql(true),
+        crate::db_params![full_jid.to_string()],
+    )?
+    .as_ref()
+    .map(row::decode)
+    .transpose()
+}
+
+fn load_operation(
+    tx: &mut WriteTransaction<'_, '_>,
     operation: &AccountResourceOperation,
 ) -> Result<Option<RecordedOperation>, AccountBindingStoreError> {
-    let mut rows = tx
-        .query(
-            "SELECT full_jid, kind, binding_ref, expected_revision, committed_revision \
-             FROM account_resource_operations WHERE operation_id = ?",
-            crate::db_params![operation_key(operation).to_string()],
-        )
-        .await?;
-    let Some(found) = rows.next().await? else {
+    let Some(found) = tx.query_one(
+        "SELECT full_jid, kind, binding_ref, expected_revision, committed_revision \
+         FROM account_resource_operations WHERE operation_id = ?",
+        crate::db_params![operation_key(operation).to_string()],
+    )?
+    else {
         return Ok(None);
     };
     let corrupt = |field| AccountBindingStoreError::CorruptRow { field };
@@ -191,8 +146,8 @@ async fn load_operation(
     }))
 }
 
-async fn write_resource(
-    tx: &mut Transaction<'_>,
+fn write_resource(
+    tx: &mut WriteTransaction<'_, '_>,
     stored: &StoredResource,
     operation_seq: u64,
     exists: bool,
@@ -203,7 +158,7 @@ async fn write_resource(
     } else {
         row::insert_sql()
     };
-    tx.execute(&sql, params).await?;
+    tx.execute(&sql, params)?;
     Ok(())
 }
 
@@ -215,87 +170,77 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         full_jid: &FullJid,
         operation: &AccountResourceOperation,
     ) -> Result<StoredExecution, AccountBindingStoreError> {
+        check_account(authority, full_jid)?;
         let fingerprint = OperationFingerprint::of(full_jid, operation);
-        let mut tx = self.begin_authorized(authority, full_jid).await?;
-        if let Some(recorded) = load_operation(&mut tx, operation).await? {
-            tx.rollback().await?;
-            return Ok(StoredExecution {
-                execution: recorded.replay(&fingerprint)?,
-                stored: None,
-            });
-        }
-        let existing = load_resource(&mut tx, full_jid, true).await?;
-        let exists = existing.is_some();
-        let previous_seq = existing.as_ref().map_or(0, |(_, seq)| *seq);
-        let previous_session = existing
-            .as_ref()
-            .and_then(|(stored, _)| session_reference(stored));
-        let decision = match decide(existing.map(|(stored, _)| stored), full_jid, operation) {
-            Ok(decision) => decision,
-            Err(error) => {
-                tx.rollback().await?;
-                return Err(error);
-            }
-        };
-        let (revision, stored) = match decision {
-            Decision::Rejected(error) => {
-                tx.rollback().await?;
-                return Ok(StoredExecution {
-                    execution: AccountResourceExecution::Applied(
-                        AccountResourceOperationOutcome::Rejected(error),
-                    ),
+        let (full_jid, operation) = (full_jid.clone(), operation.clone());
+        write_settled(&self.db, move |tx| {
+            if let Some(recorded) = load_operation(tx, &operation)? {
+                return Ok(Settle::Rollback(StoredExecution {
+                    execution: recorded.replay(&fingerprint)?,
                     stored: None,
-                });
+                }));
             }
-            Decision::Committed { revision, stored } => (revision, stored),
-        };
-        if let Some(reference) =
-            session_reference(&stored).filter(|reference| Some(*reference) != previous_session)
-        {
-            if let Err(error) = check_session(&mut tx, reference).await {
-                tx.rollback().await?;
-                return Err(error);
+            let existing = load_resource(tx, &full_jid)?;
+            let exists = existing.is_some();
+            let previous_seq = existing.as_ref().map_or(0, |(_, seq)| *seq);
+            let previous_session = existing
+                .as_ref()
+                .and_then(|(stored, _)| session_reference(stored));
+            let decision = decide(existing.map(|(stored, _)| stored), &full_jid, &operation)?;
+            let (revision, stored) = match decision {
+                Decision::Rejected(error) => {
+                    return Ok(Settle::Rollback(StoredExecution {
+                        execution: AccountResourceExecution::Applied(
+                            AccountResourceOperationOutcome::Rejected(error),
+                        ),
+                        stored: None,
+                    }));
+                }
+                Decision::Committed { revision, stored } => (revision, stored),
+            };
+            if let Some(reference) =
+                session_reference(&stored).filter(|reference| Some(*reference) != previous_session)
+            {
+                check_session(tx, reference)?;
             }
-        }
-        let operation_seq = previous_seq
-            .checked_add(1)
-            .ok_or(AccountBindingStoreError::CounterOutOfRange)?;
-        write_resource(&mut tx, &stored, operation_seq, exists).await?;
-        tx.execute(
-            "INSERT INTO account_resource_operations \
-             (operation_id, full_jid, kind, binding_ref, expected_revision, \
-              committed_revision, operation_seq, recorded_at_ms) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            crate::db_params![
-                operation_key(operation).to_string(),
-                full_jid.to_string(),
-                fingerprint.kind.to_storage(),
-                row::to_json(&fingerprint.binding_ref, "operation binding_ref")?,
-                row::signed(fingerprint.expected_revision.value())?,
-                row::signed(revision.value())?,
-                row::signed(operation_seq)?,
-                Utc::now().timestamp_millis(),
-            ],
-        )
-        .await?;
-        // Keep as many recorded operations per resource as the slot's own
-        // journal holds.
-        let capacity = ACCOUNT_RESOURCE_OPERATION_CAPACITY as u64;
-        if operation_seq > capacity {
+            let operation_seq = previous_seq
+                .checked_add(1)
+                .ok_or(AccountBindingStoreError::CounterOutOfRange)?;
+            write_resource(tx, &stored, operation_seq, exists)?;
             tx.execute(
-                "DELETE FROM account_resource_operations \
-                 WHERE full_jid = ? AND operation_seq <= ?",
-                crate::db_params![full_jid.to_string(), row::signed(operation_seq - capacity)?],
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(StoredExecution {
-            execution: AccountResourceExecution::Applied(
-                AccountResourceOperationOutcome::Committed { revision },
-            ),
-            stored: Some(*stored),
+                "INSERT INTO account_resource_operations \
+                 (operation_id, full_jid, kind, binding_ref, expected_revision, \
+                  committed_revision, operation_seq, recorded_at_ms) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                crate::db_params![
+                    operation_key(&operation).to_string(),
+                    full_jid.to_string(),
+                    fingerprint.kind.to_storage(),
+                    row::to_json(&fingerprint.binding_ref, "operation binding_ref")?,
+                    row::signed(fingerprint.expected_revision.value())?,
+                    row::signed(revision.value())?,
+                    row::signed(operation_seq)?,
+                    Utc::now().timestamp_millis(),
+                ],
+            )?;
+            // Keep as many recorded operations per resource as the slot's own
+            // journal holds.
+            let capacity = ACCOUNT_RESOURCE_OPERATION_CAPACITY as u64;
+            if operation_seq > capacity {
+                tx.execute(
+                    "DELETE FROM account_resource_operations \
+                     WHERE full_jid = ? AND operation_seq <= ?",
+                    crate::db_params![full_jid.to_string(), row::signed(operation_seq - capacity)?],
+                )?;
+            }
+            Ok(Settle::Commit(StoredExecution {
+                execution: AccountResourceExecution::Applied(
+                    AccountResourceOperationOutcome::Committed { revision },
+                ),
+                stored: Some(*stored),
+            }))
         })
+        .await
     }
 
     async fn mark_presented(
@@ -305,22 +250,25 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         binding_ref: &BindingRef,
         presentation: Presentation,
     ) -> Result<PresentationMark, AccountBindingStoreError> {
-        let mut tx = self.begin_authorized(authority, full_jid).await?;
-        let existing = load_resource(&mut tx, full_jid, true).await?;
-        let operation_seq = existing.as_ref().map_or(0, |(_, seq)| *seq);
-        let (mark, write) = decide_presentation(
-            existing.map(|(stored, _)| stored),
-            binding_ref,
-            presentation,
-        );
-        match write {
-            Some(stored) => {
-                write_resource(&mut tx, &stored, operation_seq, true).await?;
-                tx.commit().await?;
-            }
-            None => tx.rollback().await?,
-        }
-        Ok(mark)
+        check_account(authority, full_jid)?;
+        let (full_jid, binding_ref) = (full_jid.clone(), binding_ref.clone());
+        write_settled(&self.db, move |tx| {
+            let existing = load_resource(tx, &full_jid)?;
+            let operation_seq = existing.as_ref().map_or(0, |(_, seq)| *seq);
+            let (mark, write) = decide_presentation(
+                existing.map(|(stored, _)| stored),
+                &binding_ref,
+                presentation,
+            );
+            Ok(match write {
+                Some(stored) => {
+                    write_resource(tx, &stored, operation_seq, true)?;
+                    Settle::Commit(mark)
+                }
+                None => Settle::Rollback(mark),
+            })
+        })
+        .await
     }
 
     async fn forget(
@@ -329,37 +277,40 @@ impl AccountBindingStore for DatabaseAccountBindingStore {
         full_jid: &FullJid,
         expected_revision: AccountResourceRevision,
     ) -> Result<bool, AccountBindingStoreError> {
-        let mut tx = self.begin_authorized(authority, full_jid).await?;
-        let free = load_resource(&mut tx, full_jid, true)
-            .await?
-            .is_some_and(|(stored, _)| {
+        check_account(authority, full_jid)?;
+        let full_jid = full_jid.clone();
+        write_settled(&self.db, move |tx| {
+            let free = load_resource(tx, &full_jid)?.is_some_and(|(stored, _)| {
                 stored.image.binding.is_none() && stored.image.revision == expected_revision
             });
-        if !free {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        tx.execute(
-            "DELETE FROM account_resource_operations WHERE full_jid = ?",
-            crate::db_params![full_jid.to_string()],
-        )
-        .await?;
-        tx.execute(
-            "DELETE FROM account_resource_bindings WHERE full_jid = ?",
-            crate::db_params![full_jid.to_string()],
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(true)
+            if !free {
+                return Ok(Settle::Rollback(false));
+            }
+            tx.execute(
+                "DELETE FROM account_resource_operations WHERE full_jid = ?",
+                crate::db_params![full_jid.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM account_resource_bindings WHERE full_jid = ?",
+                crate::db_params![full_jid.to_string()],
+            )?;
+            Ok(Settle::Commit(true))
+        })
+        .await
     }
 
     async fn load(
         &self,
         full_jid: &FullJid,
     ) -> Result<Option<StoredResource>, AccountBindingStoreError> {
-        let mut tx = self.db.begin_read().await?;
-        let stored = load_resource(&mut tx, full_jid, false).await?;
-        tx.rollback().await?;
+        let conn = self.db.guard().await?;
+        let mut rows = conn
+            .query(
+                &load_resource_sql(false),
+                crate::db_params![full_jid.to_string()],
+            )
+            .await?;
+        let stored = rows.next().await?.as_ref().map(row::decode).transpose()?;
         Ok(stored.map(|(stored, _)| stored))
     }
 

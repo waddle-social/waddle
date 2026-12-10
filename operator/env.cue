@@ -264,9 +264,20 @@ schema.#Project & {
 					echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
 					# publishContainerImage tagged this commit's image sha-<short>
-					# and main in one step.
-					digest="$(oras resolve "ghcr.io/waddle-social/waddle-operator:sha-${SHORT_SHA}")"
+					# and main in one step. When no operator source changed, the
+					# image task is skipped and there is no sha-<short> tag; the
+					# image is then main's, and only main's tip may publish, so a
+					# late run cannot roll back a newer manifest.
 					main_digest="$(oras resolve ghcr.io/waddle-social/waddle-operator:main)"
+					if ! digest="$(oras resolve "ghcr.io/waddle-social/waddle-operator:sha-${SHORT_SHA}" 2>/dev/null)"; then
+					  tip="$(git ls-remote origin refs/heads/main | cut -f1)"
+					  if [ "${tip}" != "${FULL_SHA}" ]; then
+					    echo "No operator image for ${SHORT_SHA} and main moved on to ${tip}; the newer commit owns the rollout."
+					    exit 0
+					  fi
+					  echo "No operator image for ${SHORT_SHA}; operator sources unchanged, publishing with main's image."
+					  digest="${main_digest}"
+					fi
 					if ! [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || [ "${digest}" = "${placeholder_digest}" ]; then
 					  echo "Invalid operator image digest: ${digest}" >&2
 					  exit 1
@@ -299,6 +310,7 @@ schema.#Project & {
 				"""#]
 			inputs: [
 				for input in _rustInputs {input},
+				"env.cue",
 				schema.#ModuleFiles & {paths: [
 					"infrastructure/waddle.cloud/gitops/waddle-operator/**",
 				]},

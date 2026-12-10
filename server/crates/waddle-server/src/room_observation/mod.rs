@@ -8,7 +8,7 @@ mod publication;
 mod scheduler;
 mod telemetry;
 
-use crate::ingress_uow::{initialize_room_observations, RoomObservationRepository};
+use crate::ingress_uow::{initialize_room_observations, RoomObservationRepository, Settle};
 use crate::server::routes::websocket::WebSocketState;
 use crate::server::tenant_extensions::TenantExtensionRuntime;
 use jid::BareJid;
@@ -160,16 +160,18 @@ pub(crate) async fn sync_configured_observers(
         return Ok(());
     }
     let muc_domain = runtime.muc_domain();
-    crate::ingress_uow::run_with_retry(5, || async {
-        let mut tx = authority.observation_transaction().await?;
-        RoomObservationRepository::sync_configured(
-            &mut tx,
-            muc_domain,
-            &configured,
-            crate::time::now_ms(),
-        )
-        .await?;
-        tx.commit().await
+    crate::ingress_uow::run_with_retry(5, || {
+        let muc_domain = muc_domain.clone();
+        let configured = configured.clone();
+        authority.observation_write(move |write| {
+            RoomObservationRepository::sync_configured_in_write(
+                write.transaction_mut(),
+                &muc_domain,
+                &configured,
+                crate::time::now_ms(),
+            )?;
+            Ok(Settle::Commit(()))
+        })
     })
     .await
     .map_err(|error| ObservationRuntimeError::Ingress(error.last_error))

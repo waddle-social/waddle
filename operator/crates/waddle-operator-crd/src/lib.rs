@@ -42,13 +42,14 @@ pub use server_config::{
 };
 pub use validation::{validate_spec, ValidatedSpec, ValidationReport, ValidationViolation};
 pub use waddle_server::{
-    DependenciesStatus, DependencyHealthPhase, DependencyStatusSummary, WaddleServer,
-    WaddleServerPhase, WaddleServerSpec, WaddleServerStatus,
+    DependenciesStatus, DependencyHealthPhase, DependencyStatusSummary, ServerCallsSpec,
+    WaddleServer, WaddleServerPhase, WaddleServerSpec, WaddleServerStatus,
 };
 pub use waddle_tenant::{
-    first_shared_claim, tenant_claims, unresolved_admins, validate_tenant_ingress_against_server,
-    validate_tenant_spec, ResolvedIngressMode, ResolvedTenantIngress, TenantAuthProvider,
-    TenantAuthProviderKind, TenantAuthSpec, TenantCallsSpec, TenantDeletionPolicy, TenantDnsRecord,
+    first_shared_claim, tenant_claims, unresolved_admins, validate_tenant_calls_against_server,
+    validate_tenant_ingress_against_server, validate_tenant_spec, ResolvedIngressMode,
+    ResolvedTenantIngress, TenantAuthProvider, TenantAuthProviderKind, TenantAuthSpec,
+    TenantCallsError, TenantCallsSpec, TenantDeletionPolicy, TenantDnsRecord,
     TenantDnsRecordManagement, TenantExtensionModuleSpec, TenantExtensionsSpec,
     TenantFederationSpec, TenantIngressError, TenantIngressMode, TenantIngressSpec,
     TenantPlacementMode, TenantPushSpec, TenantQuotasSpec, TenantRoomKind, TenantRoomPosting,

@@ -147,7 +147,7 @@ const chipRemove = css({
   <AppDialog v-model:open="open" labelled-by="new-dm-title">
     <div :class="dialogParts.head">
       <h2 id="new-dm-title">{{ seed ? "Add people" : "New message" }}</h2>
-      <button :class="iconbtn()" type="button" aria-label="Close new message dialog" @click="open = false">
+      <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
     </div>

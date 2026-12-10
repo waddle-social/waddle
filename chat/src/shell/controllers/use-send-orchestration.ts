@@ -26,6 +26,13 @@ interface SendOrchestrationDeps {
 export function useSendOrchestration(deps: SendOrchestrationDeps) {
   const { ui, xmppClient, messaging, dmMessaging, isActiveDirectDmSurface, activeTarget, activeDmPeer } = deps;
 
+  /**
+   * Tells the composer that sent a message how it went, so it can keep its
+   * draft and attachments after a failure and show the reason.
+   */
+  type SendOutcome = (ok: boolean, error?: string) => void;
+
+  /** `markup` is undefined for a programmatic send (a GIF): it is not the composer's draft. */
   async function sendActiveMessage(
     body?: string,
     markup?: MarkupSpan[],
@@ -34,30 +41,36 @@ export function useSendOrchestration(deps: SendOrchestrationDeps) {
     replyTo?: { id: string; author: string; body?: string },
     forumTitle?: string,
     linkPreview?: ComposerLinkPreviewSendPayload,
+    done?: SendOutcome,
   ) {
-    if (!activeTarget.value) return;
-    if (isActiveDirectDmSurface()) {
-      await dmMessaging.sendMessage(body, markup, references, files, replyTo, linkPreview);
+    if (!activeTarget.value) {
+      done?.(false);
       return;
     }
-    await messaging.sendMessage(body, markup, references, files, replyTo, forumTitle, linkPreview);
+    const ok = isActiveDirectDmSurface()
+      ? await dmMessaging.sendMessage(body, markup, references, files, replyTo, linkPreview)
+      : await messaging.sendMessage(body, markup, references, files, replyTo, forumTitle, linkPreview);
+    done?.(ok, ok ? undefined : ui.actionError.value);
   }
 
   async function sendThreadMessage(
     body: string,
-    markup: MarkupSpan[],
+    markup: MarkupSpan[] | undefined,
     references: MessageReference[],
     files: Array<File | Blob> | undefined,
     replyTo: { id: string; author: string; body?: string } | undefined,
     threadOverride: { threadId: string; parentThreadId?: string },
     linkPreview?: ComposerLinkPreviewSendPayload,
+    done?: SendOutcome,
   ) {
-    if (!activeTarget.value) return;
-    if (isActiveDirectDmSurface()) {
-      await dmMessaging.sendMessage(body, markup, references, files, replyTo, linkPreview, threadOverride);
+    if (!activeTarget.value) {
+      done?.(false);
       return;
     }
-    await messaging.sendMessage(body, markup, references, files, replyTo, threadOverride, linkPreview);
+    const ok = isActiveDirectDmSurface()
+      ? await dmMessaging.sendMessage(body, markup, references, files, replyTo, linkPreview, threadOverride)
+      : await messaging.sendMessage(body, markup, references, files, replyTo, threadOverride, linkPreview);
+    done?.(ok, ok ? undefined : ui.actionError.value);
   }
 
   async function sendCallChatMessage(
@@ -80,11 +93,22 @@ export function useSendOrchestration(deps: SendOrchestrationDeps) {
     url: string,
     threadOverride?: { threadId: string; parentThreadId?: string },
   ) {
+    // No markup: a GIF is not what the composer holds, so its draft stays.
     if (threadOverride) {
-      void sendThreadMessage(url, [], [], undefined, undefined, threadOverride);
+      void sendThreadMessage(url, undefined, [], undefined, undefined, threadOverride);
       return;
     }
-    void sendActiveMessage(url, [], []);
+    void sendActiveMessage(url, undefined, []);
+  }
+
+  /** Send an unsent (failed or refused) message again. */
+  function retryActiveMessage(messageId: string) {
+    void activeTarget.value?.retryFailedMessage(messageId);
+  }
+
+  /** Drop an unsent (failed or refused) message from the conversation. */
+  function discardActiveMessage(messageId: string) {
+    activeTarget.value?.discardFailedMessage(messageId);
   }
 
   function notifyActiveComposing(
@@ -101,12 +125,31 @@ export function useSendOrchestration(deps: SendOrchestrationDeps) {
     activeTarget.value?.notifyComposing(thread);
   }
 
-  function editActiveMessage(messageId: string, newBody: string, markup?: MarkupSpan[], references?: MessageReference[], linkPreview?: ComposerLinkPreviewSendPayload) {
-    void activeTarget.value?.editMessage(messageId, newBody, markup, references, linkPreview);
+  /** `done` tells the edit form whether to close (sent) or stay open with its text (refused). */
+  function editActiveMessage(
+    messageId: string,
+    newBody: string,
+    markup?: MarkupSpan[],
+    references?: MessageReference[],
+    linkPreview?: ComposerLinkPreviewSendPayload,
+    done?: (ok: boolean) => void,
+  ) {
+    const target = activeTarget.value;
+    if (!target) {
+      done?.(false);
+      return;
+    }
+    void target.editMessage(messageId, newBody, markup, references, linkPreview).then(done);
   }
 
   function retractActiveMessage(messageId: string) {
     void activeTarget.value?.retractMessage(messageId);
+  }
+
+  /** Delete someone else's message as a room moderator (XEP-0425); DMs have no such action. */
+  function moderateActiveMessage(messageId: string) {
+    const target = activeTarget.value;
+    if (target && "moderateMessage" in target) void target.moderateMessage(messageId);
   }
 
   function reactActiveMessage(messageId: string, emoji: string) {
@@ -161,9 +204,12 @@ export function useSendOrchestration(deps: SendOrchestrationDeps) {
     sendThreadMessage,
     sendCallChatMessage,
     sendGif,
+    retryActiveMessage,
+    discardActiveMessage,
     notifyActiveComposing,
     editActiveMessage,
     retractActiveMessage,
+    moderateActiveMessage,
     reactActiveMessage,
     markActiveDisplayed,
     invokeActiveExtensionAction,

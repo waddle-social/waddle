@@ -94,6 +94,7 @@ internal class SessionCatchup(
             // baseline the live pushes then patch.
             hydrateInbox(lease)
             if (freshStream) {
+                learnOwnName(lease)
                 catchUpConversations(lease)
                 hydrateNotifySettings(lease)
             }
@@ -102,6 +103,30 @@ internal class SessionCatchup(
             readState.bootstrapMdsDisplayed(lease) { entries -> backfillToCursors(lease, entries) }
             readState.drainPendingDisplayed()
         }
+    }
+
+    /**
+     * The account's own name: its XEP-0292 vCard4 FN, which its server
+     * sets from the identity provider. Nothing else names the account in
+     * a room of another domain, which seats it under its bare JID and
+     * passes on no XEP-0172 name for it. Best-effort: a failed fetch
+     * leaves the label at the localpart.
+     */
+    private suspend fun learnOwnName(lease: ActiveSession.OwnerLease) {
+        val own = lease.ownerBareJid
+        val vcard = try {
+            when (val result = activeSession.invokeIfCurrent(lease) { it.fetchVcard4(own) }) {
+                ActiveSession.LeaseInvocation.Stale,
+                ActiveSession.LeaseInvocation.NotConnected,
+                -> return
+                is ActiveSession.LeaseInvocation.Completed -> result.value
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            return
+        }
+        activeSession.applyIfCurrent(lease) { stores.displayNameStore.record(own, vcard?.fullName) }
     }
 
     /**

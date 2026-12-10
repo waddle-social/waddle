@@ -66,11 +66,12 @@ async fn fixture_at(
         outbound_sequence: None,
     };
     let database = sm.database();
-    let mut tx = database.begin_immediate().await.expect("seed transaction");
-    crate::sm_persistence::ingress_append::insert(&mut tx, &append)
+    let seeded = append.clone();
+    database
+        .write(move |tx| crate::sm_persistence::ingress_append::insert_in_write(tx, &seeded))
         .await
+        .map_err(|error: waddle_db::DatabaseError| error)
         .expect("seed custody");
-    tx.commit().await.expect("seed commit");
     (pending, sm, row, append)
 }
 

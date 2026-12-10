@@ -6,3 +6,4 @@ pub mod sm_persistence;
 pub mod sm_promotion;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+mod writer;

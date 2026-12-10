@@ -35,6 +35,7 @@ pub mod xep0392;
 pub mod xep0470;
 pub mod xep0472;
 pub mod xep0501;
+pub mod xmpp_uri;
 
 pub use carbons::{
     build_carbons_result, build_received_carbon, build_sent_carbon, is_carbons_disable,

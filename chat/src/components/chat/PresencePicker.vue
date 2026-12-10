@@ -6,6 +6,7 @@ import { css, cx } from "styled-system/css";
 import { presence } from "styled-system/recipes";
 import { $presenceMode, $selfShow, pickPresence } from "@/presence/presence-store";
 import type { ManualStatus } from "@/presence/effective-show";
+import { presenceLabel } from "@/presence/presence-label";
 
 const mode = useStore($presenceMode);
 const selfShow = useStore($selfShow);
@@ -13,12 +14,12 @@ const selfShow = useStore($selfShow);
 type DotState = "available" | "away" | "dnd";
 
 const options: { status: ManualStatus; label: string; dot: DotState }[] = [
-  { status: "available", label: "Available", dot: "available" },
+  { status: "available", label: presenceLabel("available"), dot: "available" },
   // RFC 6121 `<show>chat</show>` — "free for chat". An available substate, so
   // it shares the green dot; contacts render it as Available (ADR-010 fold).
-  { status: "chat", label: "Free to chat", dot: "available" },
-  { status: "away", label: "Away", dot: "away" },
-  { status: "dnd", label: "Do Not Disturb", dot: "dnd" },
+  { status: "chat", label: presenceLabel("chat"), dot: "available" },
+  { status: "away", label: presenceLabel("away"), dot: "away" },
+  { status: "dnd", label: presenceLabel("dnd"), dot: "dnd" },
 ];
 
 const isAutomatic = computed(() => mode.value.kind === "automatic");
@@ -37,7 +38,7 @@ function optionDot(state: DotState): string {
   return cx(presence({ state }), staticDot, css({ "--ring-bg": "{colors.surface.2}" }));
 }
 const root = css({ display: "flex", flexDirection: "column", gap: "1" });
-const currentRow = css({ display: "flex", alignItems: "center", gap: "2.5", minHeight: "40px", px: "3", font: "500 14px/1.25 {fonts.body}" });
+const currentRow = css({ display: "flex", alignItems: "center", gap: "2.5", minHeight: "controlH", px: "3", font: "500 {fontSizes.sm}/{lineHeights.sm} {fonts.body}" });
 const meta = css({ color: "fg.muted" });
 const box = css({ display: "flex", flexDirection: "column", ml: "6", mr: "1", p: "1", borderRadius: "control", bg: "surface.2" });
 const option = css({
@@ -45,10 +46,10 @@ const option = css({
   alignItems: "center",
   gap: "2.5",
   width: "100%",
-  minHeight: "36px",
+  minHeight: "rowH",
   px: "3",
   border: 0,
-  borderRadius: "10px",
+  borderRadius: "sm",
   bg: "transparent",
   color: "fg",
   fontSize: "sm",
@@ -57,7 +58,6 @@ const option = css({
   _hover: { bg: "state.hover" },
   "&[aria-checked=true]": { bg: "state.selected", fontWeight: 600 },
   "& > svg": { width: "16px", height: "16px", flex: "none", color: "fg.muted" },
-  _coarse: { minHeight: "44px" },
 });
 const label = css({ flex: 1 });
 const reset = cx(option, css({ color: "action.text", fontSize: "xs", fontWeight: 600 }));

@@ -370,21 +370,10 @@ impl ExtensionHostAdapter {
         if waddle_xmpp::parse_managed_room_jid(archive).is_none() {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         }
-        let Some(session) = invocation.session.as_ref() else {
+        if invocation.session.is_none() {
             return Err(ExtensionHostAdapterError::NotAuthorized);
-        };
-        match crate::server::managed_channel_policy::host_grant_channel_permission(
-            &self.state.deps.app_state.host_grants,
-            &session.user_jid,
-            archive,
-            &Permission::View,
-        )
-        .await
-        {
-            Ok(None | Some(true)) => Ok(()),
-            Ok(Some(false)) => Err(ExtensionHostAdapterError::NotAuthorized),
-            Err(error) => Err(ExtensionHostAdapterError::Storage(error)),
         }
+        Ok(())
     }
 
     pub(in crate::server::extension_host_adapter) async fn authorize_room(
@@ -403,12 +392,9 @@ impl ExtensionHostAdapter {
     /// Whether the invoking account holds `permission` on the channel of the
     /// managed room `room`, a room of the invoking tenant's MUC service.
     ///
-    /// A room an enrolled host-grant scope manages is decided from its
-    /// canonical grants alone (`host_grant_channel_permission`): a ban there
-    /// denies everything, and neither deployment ownership nor a relation
-    /// the legacy stores still hold admits anything. Any other channel is
-    /// decided by its relations in the store of the room's tenant, a channel
-    /// ban first, with the deployment owner admitted to every permission.
+    /// A channel is decided by its relations in the store of the room's
+    /// tenant, a channel ban first, with the deployment owner admitted to
+    /// every permission.
     pub(in crate::server::extension_host_adapter) async fn channel_allowed(
         &self,
         invocation: &ExtensionInvocation,
@@ -426,18 +412,6 @@ impl ExtensionHostAdapter {
         let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room) else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
-        match crate::server::managed_channel_policy::host_grant_channel_permission(
-            &self.state.deps.app_state.host_grants,
-            &session.user_jid,
-            room,
-            &permission,
-        )
-        .await
-        {
-            Ok(Some(allowed)) => return Ok(allowed),
-            Ok(None) => {}
-            Err(error) => return Err(ExtensionHostAdapterError::Storage(error)),
-        }
         let subject = Subject::user(&session.user_jid);
         let object = Object::new(ObjectType::Channel, channel_id);
         if self

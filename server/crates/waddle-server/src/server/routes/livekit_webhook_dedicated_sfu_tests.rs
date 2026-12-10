@@ -69,6 +69,7 @@ async fn state() -> (Arc<WebSocketState>, tempfile::TempDir) {
             manifest("c.test", true),
         ],
         TenantSfuEnvironment::new(Some(dir.path().to_path_buf())),
+        crate::server::tenant_call_settings::DeploymentCallSettings::default(),
     );
     assert!(rejected.is_empty(), "{rejected:?}");
     let resolver = Arc::new(resolver);

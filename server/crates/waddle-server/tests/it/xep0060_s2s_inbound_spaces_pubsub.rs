@@ -42,6 +42,8 @@
 #[path = "s2s_spaces_support/mod.rs"]
 mod s2s_spaces_support;
 
+use std::sync::Arc;
+
 use minidom::Element;
 use s2s_spaces_support::{
     affiliate, affiliation, ask, channel, configure, descendant, disco, error_condition, fetched,
@@ -53,7 +55,7 @@ use s2s_spaces_support::{
 };
 use waddle_server::db::actor::DbExecute;
 use waddle_server::db::s2s_spaces::{
-    SpaceSubscriptions, SubscriptionRecord, SubscriptionRequest,
+    AdmittedDomains, SpaceSubscriptions, SubscriptionRecord, SubscriptionRequest,
     MAX_REMOTE_SUBSCRIBERS_PER_DOMAIN_AND_SPACE, MAX_REMOTE_SUBSCRIBERS_PER_SPACE,
     MAX_REMOTE_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_REMOTE_ACCOUNT, SUBSCRIPTION_LIFETIME_MS,
 };
@@ -169,7 +171,7 @@ async fn offer(
     account: &str,
     at: i64,
     strength: AuthenticationStrength,
-    admitted: &(dyn Fn(&str) -> bool + Send + Sync),
+    admitted: AdmittedDomains,
 ) -> SubscriptionRecord {
     let account = jid(account).to_bare();
     subscriptions(federated)
@@ -216,7 +218,7 @@ async fn record(federated: &Federated, node: &str, account: &str) {
         account,
         now_ms(),
         AuthenticationStrength::Pkix,
-        &|_| true,
+        Arc::new(|_| true),
     )
     .await;
     assert_eq!(outcome, SubscriptionRecord::Recorded, "{account}");
@@ -467,7 +469,7 @@ async fn a_spaces_bound_counts_admitted_and_current_subscriptions_only() {
     public_space(&federated, DEV).await;
     let created_at = node_created_at(&federated, DEV).await;
     let now = now_ms();
-    let only_admitted = |domain: &str| domain != "gone.test";
+    let only_admitted: AdmittedDomains = Arc::new(|domain: &str| domain != "gone.test");
 
     // Fill the Space from eight domains, one of which is no longer
     // admitted, within the bound each domain holds in a Space.
@@ -489,7 +491,7 @@ async fn a_spaces_bound_counts_admitted_and_current_subscriptions_only() {
                 &format!("guest-{index}@{domain}"),
                 now,
                 AuthenticationStrength::Pkix,
-                &|_| true,
+                Arc::new(|_| true),
             )
             .await;
             assert_eq!(outcome, SubscriptionRecord::Recorded, "{domain} {index}");
@@ -505,7 +507,7 @@ async fn a_spaces_bound_counts_admitted_and_current_subscriptions_only() {
         "carol@d9.test",
         now,
         AuthenticationStrength::Pkix,
-        &|_| true,
+        Arc::new(|_| true),
     )
     .await;
     assert_eq!(full, SubscriptionRecord::Bounds);
@@ -517,7 +519,7 @@ async fn a_spaces_bound_counts_admitted_and_current_subscriptions_only() {
         "carol@d9.test",
         now,
         AuthenticationStrength::Pkix,
-        &only_admitted,
+        Arc::clone(&only_admitted),
     )
     .await;
     assert_eq!(admitted, SubscriptionRecord::Recorded);
@@ -543,7 +545,7 @@ async fn a_spaces_bound_counts_admitted_and_current_subscriptions_only() {
         "carol@d9.test",
         later,
         AuthenticationStrength::Pkix,
-        &only_admitted,
+        Arc::clone(&only_admitted),
     )
     .await;
     assert_eq!(renewed, SubscriptionRecord::Recorded);
@@ -1219,7 +1221,7 @@ async fn an_owner_subscribed_over_dialback_is_notified_of_nothing_in_a_private_s
             account,
             now_ms(),
             AuthenticationStrength::Dialback,
-            &|_| true,
+            Arc::new(|_| true),
         )
         .await;
         assert_eq!(outcome, SubscriptionRecord::Recorded, "{account}");
@@ -1703,7 +1705,7 @@ async fn sweeps_of_the_whole_store_read_every_remote_domain_in_turn() {
         .await
         .expect("the store is filled");
     assert_eq!(rows(&federated, "s2s_space_subscriptions").await, bound);
-    let admitted = |domain: &str| domain != "zz-gone.test";
+    let admitted: AdmittedDomains = Arc::new(|domain: &str| domain != "zz-gone.test");
     let carol = jid("carol@new.test").to_bare();
     let store = subscriptions(&federated);
     let service = spaces();
@@ -1718,7 +1720,7 @@ async fn sweeps_of_the_whole_store_read_every_remote_domain_in_turn() {
                 snapshot: uuid::Uuid::new_v4(),
                 now_ms: now,
             },
-            &admitted,
+            Arc::clone(&admitted),
         )
     };
 
@@ -2142,7 +2144,7 @@ async fn dialback_subscriptions_with_verified_tls_trust_profiles_round_trip() {
     let created_at = node_created_at(&federated, DEV).await;
     let at = now_ms();
     let store = subscriptions(&federated);
-    let admitted = |_: &str| true;
+    let admitted: AdmittedDomains = Arc::new(|_: &str| true);
 
     let alice = jid("alice@dialback-private.example").to_bare();
     let bob = jid("bob@dialback-webpki.example").to_bare();
@@ -2167,7 +2169,7 @@ async fn dialback_subscriptions_with_verified_tls_trust_profiles_round_trip() {
                 snapshot: uuid::Uuid::new_v4(),
                 now_ms: at,
             },
-            &admitted,
+            Arc::clone(&admitted),
         )
         .await
         .expect("dialback private-ca subscription records");
@@ -2184,7 +2186,7 @@ async fn dialback_subscriptions_with_verified_tls_trust_profiles_round_trip() {
                 snapshot: uuid::Uuid::new_v4(),
                 now_ms: at,
             },
-            &admitted,
+            Arc::clone(&admitted),
         )
         .await
         .expect("dialback webpki subscription records");

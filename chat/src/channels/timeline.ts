@@ -48,6 +48,7 @@ export function mapLiveRoomMessageToTimeline(
   if (msg.extensionBodyFallback) tm.extensionBodyFallback = true;
   if (msg.isSticker) tm.isSticker = true;
   if (msg.broadcastMention) tm.broadcastMention = msg.broadcastMention;
+  if (msg.broadcastSpans && msg.broadcastSpans.length > 0) tm.broadcastSpans = msg.broadcastSpans;
   if (msg.markup && msg.markup.length > 0) tm.markup = msg.markup;
   if (msg.references && msg.references.length > 0) tm.references = msg.references;
   if (msg.replyTo) {
@@ -118,18 +119,22 @@ export function isFeedTimelineMessage(message: TimelineMessage): boolean {
   return !message.threadId || message.id === message.threadId || !!message.callThread;
 }
 
-const TIMELINE_STAMP_FORMATTER = new Intl.DateTimeFormat("en", {
-  hour: "2-digit",
+// Dates follow the browser's locale and its hour cycle (12h or 24h). A
+// 12-hour clock reads "4:56 PM", a 24-hour one "04:56".
+const HOUR_STYLE = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hourCycle?.startsWith("h1")
+  ? "numeric"
+  : "2-digit";
+
+const TIMELINE_STAMP_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: HOUR_STYLE,
   minute: "2-digit",
   month: "short",
   day: "numeric",
-  hour12: false,
 });
 
-const TIMELINE_TIME_OF_DAY_FORMATTER = new Intl.DateTimeFormat("en", {
-  hour: "2-digit",
+const TIMELINE_TIME_OF_DAY_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: HOUR_STYLE,
   minute: "2-digit",
-  hour12: false,
 });
 
 export function formatTimelineStamp(value: string) {
@@ -140,7 +145,7 @@ export function formatTimelineTimeOfDay(value: string) {
   return TIMELINE_TIME_OF_DAY_FORMATTER.format(new Date(value));
 }
 
-const DAY_DIVIDER_FORMATTER = new Intl.DateTimeFormat("en", {
+const DAY_DIVIDER_FORMATTER = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
   month: "short",
   day: "numeric",
@@ -156,6 +161,27 @@ export function formatTimelineDayDivider(value: string, now = new Date()) {
   if (dayOffset === 0) return "Today";
   if (dayOffset === 1) return "Yesterday";
   return DAY_DIVIDER_FORMATTER.format(date);
+}
+
+const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+/**
+ * The app's one relative time: "just now", "5 minutes ago", "yesterday",
+ * "3 days ago", then the date after a week. `short` gives "5m ago" for
+ * tight rows.
+ */
+export function timeAgo(ms: number, style: "long" | "short" = "long", now = Date.now()): string {
+  const minutes = Math.floor(Math.max(0, now - ms) / 60_000);
+  if (minutes < 1) return "just now";
+  const unit = (value: number, long: string, short: string) =>
+    style === "short" ? `${value}${short} ago` : `${value} ${long}${value === 1 ? "" : "s"} ago`;
+  if (minutes < 60) return unit(minutes, "minute", "m");
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return unit(hours, "hour", "h");
+  const days = Math.floor(hours / 24);
+  if (days === 1 && style === "long") return "yesterday";
+  if (days < 7) return unit(days, "day", "d");
+  return SHORT_DATE_FORMATTER.format(new Date(ms));
 }
 
 export function isSameTimelineDay(a: string, b: string): boolean {

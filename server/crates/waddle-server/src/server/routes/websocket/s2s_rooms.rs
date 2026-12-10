@@ -96,9 +96,7 @@ use crate::ingress::{
     RemoteOccupantPrincipal,
 };
 use crate::notification_activity::NotificationPresenceShow;
-use crate::permissions::host_grant::{
-    HostGrantAction, PrincipalEvidence, RoomGate, StreamEvidence,
-};
+use crate::permissions::host_grant::{PrincipalEvidence, RoomGate, StreamEvidence};
 use crate::s2s::route::{
     LocalRooms, RemotePrincipal, RoomOperation, RoomPlacement, RoomReplies, RoomRequest, Seat,
     SeatChange, SeatEnd, SERVICE_LISTING_LIMIT,
@@ -297,32 +295,10 @@ pub(crate) fn host_rooms_carrying(
     gate.attach_seat_evidence(router.seats());
     // Decisions that name a seated remote occupant (its moderator role, an
     // owner or admin standing for its account) read the seats' evidence
-    // through the surfaces' gate bound to this attachment gate. Startup
-    // binds it only where a canonical grant store exists (PostgreSQL);
-    // without one those decisions would find no seat at all, so it is bound
-    // here as well. Binding the gate already bound changes nothing, and the
-    // gate's store, not the binding, decides which rooms are managed.
-    // Offering the bound gate again answers `false` as well; only another
-    // gate than the bound one, which leaves every managed room refused,
-    // is worth a warning.
-    let host_grants = &state.deps.app_state.host_grants;
-    if !host_grants.bind_attachment(gate)
-        && host_grants.attachment_conflicts()
-        && ATTACHMENT_CONFLICT.due()
-    {
-        tracing::error!(
-            kind = "attachment_gate_conflict",
-            "Rooms were hosted for remote occupants with another host-grant attachment gate \
-             than the one bound. Every room an enrolled scope manages is refused on this replica"
-        );
-    }
+    // through the surfaces' gate bound to this attachment gate. Binding the
+    // gate already bound changes nothing.
+    state.deps.app_state.host_grants.bind_attachment(gate);
 }
-
-/// At most one error a minute that the rooms were hosted for remote
-/// occupants with another attachment gate than the one bound; only the
-/// kind is logged.
-static ATTACHMENT_CONFLICT: crate::permissions::host_grant::RateLimitedWarning =
-    crate::permissions::host_grant::RateLimitedWarning::new();
 
 /// Delivery of a room's stanzas to the seats of remote occupants.
 struct SeatDelivery(crate::s2s::route::S2sRouter);
@@ -804,8 +780,7 @@ impl Asked<'_> {
             return self.refuse(no_such_room());
         }
         let requester = self.request.principal.full();
-        let answered =
-            muc_disco_info_for_remote(self.state, iq, requester.as_ref(), self.evidence).await;
+        let answered = muc_disco_info_for_remote(self.state, iq, requester.as_ref()).await;
         let described = match answered {
             Some(Ok(Iq::Result {
                 payload: Some(payload),
@@ -870,14 +845,8 @@ impl Asked<'_> {
                 return self.refuse(no_such_room());
             };
             let deadline = tokio::time::Instant::now() + SERVICE_LISTING_LIMIT;
-            let listed = muc_rooms_for_remote(
-                self.state,
-                tenant.services().muc.as_str(),
-                &self.account,
-                &self.evidence,
-                deadline,
-            )
-            .await;
+            let listed =
+                muc_rooms_for_remote(self.state, tenant.services().muc.as_str(), deadline).await;
             let (rooms, omission) = match listed {
                 Ok(listed) => listed,
                 Err(error) => {
@@ -935,21 +904,8 @@ impl Asked<'_> {
                 text,
             ))
         };
-        match self
-            .state
-            .deps
-            .app_state
-            .host_grants
-            .allows_as(
-                &seat.room,
-                &self.account,
-                &self.evidence,
-                HostGrantAction::Read,
-            )
-            .await
-        {
-            RoomGate::Unmanaged | RoomGate::Managed(true) => {}
-            RoomGate::Managed(false) => return not_joined(),
+        match self.state.deps.app_state.host_grants.room(&seat.room).await {
+            RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return undecided("The room's grants could not be read; try again.");
             }

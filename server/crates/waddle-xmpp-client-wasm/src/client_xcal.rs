@@ -19,6 +19,7 @@ use waddle_xmpp_core::xcal::{
     CalendarDateValue, CalendarItem, Freq, PartStat, Rrule, RruleEnd, VEvent, Weekday, NS_XCAL,
     PUBSUB_NODE_EVENTS,
 };
+use waddle_xmpp_core::xmpp_uri::xmpp_uri;
 use wasm_bindgen::prelude::{wasm_bindgen, JsValue};
 
 use super::{js_error, send_iq_command, service_bare_jid, to_js_value, WaddleClient};
@@ -137,8 +138,8 @@ mod tests {
         let iq = build_rsvp_publish_iq(
             &service(),
             "evt-1",
-            "romeo",
-            "romeo@waddle.test",
+            "issue#42",
+            &"issue#42@waddle.test".parse().expect("bare jid"),
             PartStat::Accepted,
         );
         assert_eq!(iq.attr("type"), Some("set"));
@@ -148,8 +149,19 @@ mod tests {
             .and_then(|pubsub| pubsub.get_child("publish", NS_PUBSUB))
             .and_then(|publish| publish.get_child("item", NS_PUBSUB))
             .expect("item element");
-        assert_eq!(item.attr("id"), Some("evt-1-rsvp-romeo"));
-        assert!(item.get_child("vcalendar", NS_XCAL).is_some());
+        assert_eq!(item.attr("id"), Some("evt-1-rsvp-issue#42"));
+        let item = parse_vcalendar_item(
+            "evt-1-rsvp-issue#42",
+            item.get_child("vcalendar", NS_XCAL)
+                .expect("vcalendar element"),
+        )
+        .expect("calendar item");
+        let uri = &item.master.attendees[0].uri;
+        assert_eq!(uri, "xmpp:issue%2342@waddle.test");
+        assert_eq!(
+            waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri),
+            "issue#42@waddle.test".parse().ok()
+        );
     }
 
     #[test]
@@ -437,7 +449,7 @@ fn build_rsvp_publish_iq(
     community_service: &jid::BareJid,
     master_uid: &str,
     self_localpart: &str,
-    self_jid: &str,
+    self_jid: &jid::BareJid,
     partstat: PartStat,
 ) -> Element {
     let id = format!("xcal-rsvp-{}", Uuid::new_v4());
@@ -453,7 +465,7 @@ fn build_rsvp_publish_iq(
         organizer: None,
         workspace_room: None,
         rrule: None,
-        attendees: vec![Attendee::new(format!("xmpp:{self_jid}"), partstat)],
+        attendees: vec![Attendee::new(xmpp_uri(self_jid), partstat)],
         recurrence_id: None,
         exdates: Vec::new(),
     };
@@ -777,15 +789,17 @@ impl WaddleClient {
             if self_localpart.is_empty() {
                 return Err(js_error("self_localpart must not be empty"));
             }
-            if !self_jid.contains('@') {
-                return Err(js_error("self_jid must be a bare JID"));
-            }
+            let self_jid = self_jid
+                .parse::<jid::BareJid>()
+                .ok()
+                .filter(|jid| jid.node().is_some())
+                .ok_or_else(|| js_error("self_jid must be a bare JID"))?;
             let service = service_bare_jid(&community_jid)?;
             let iq =
                 build_rsvp_publish_iq(&service, &master_uid, &self_localpart, &self_jid, partstat);
             send_iq_command(inner, iq).await?;
             to_js_value(&JsAttendee {
-                uri: format!("xmpp:{self_jid}"),
+                uri: xmpp_uri(&self_jid),
                 partstat: partstat.as_str().to_string(),
                 role: None,
                 rsvp: None,

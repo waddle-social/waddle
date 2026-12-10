@@ -6,6 +6,7 @@ import { buildIqXml, type XmlElementSpec } from "./xml-build";
 const NS_DATAFORM = "jabber:x:data";
 const NS_MUC_OWNER = "http://jabber.org/protocol/muc#owner";
 const NS_PUBSUB = "http://jabber.org/protocol/pubsub";
+const NS_PUBSUB_OWNER = "http://jabber.org/protocol/pubsub#owner";
 const NS_BOOKMARKS_1 = "urn:xmpp:bookmarks:1";
 const NS_SPACES_0 = "urn:xmpp:spaces:0";
 const NS_MUC_ROOMCONFIG = "http://jabber.org/protocol/muc#roomconfig";
@@ -190,6 +191,11 @@ export async function configureMucRoom(
   await sendIq(client, "set", { name: "query", ns: NS_MUC_OWNER, children: [submitForm(fields)] }, roomJid);
 }
 
+/** Destroy a room (XEP-0045 §10.9). Owner-only; the room removes every occupant. */
+export async function destroyMucRoom(client: HybridClient, roomJid: string): Promise<void> {
+  await sendIq(client, "set", { name: "query", ns: NS_MUC_OWNER, children: [{ name: "destroy" }] }, roomJid);
+}
+
 export async function createMucRoom(client: HybridClient, mucServiceJid: string, params: CreateMucRoomParams): Promise<{ roomJid: string }> {
   const roomJid = `${params.roomLocalpart}@${mucServiceJid}`;
   await joinRoom(client, roomJid, params.nick);
@@ -223,6 +229,38 @@ export async function createSpaceNode(client: HybridClient, spacesServiceJid: st
     ],
   }, spacesServiceJid);
   return { node: nodeId, serviceJid: spacesServiceJid };
+}
+
+/**
+ * Change a Space's name or description (XEP-0060 §8.2 owner configure).
+ * Only the fields given are submitted, so the node's other options stay
+ * as they are. Owner-only.
+ */
+export async function configureSpaceNode(
+  client: HybridClient,
+  spacesServiceJid: string,
+  spaceNode: string,
+  changes: { title?: string; description?: string },
+): Promise<void> {
+  const fields = [
+    dataField("FORM_TYPE", NS_PUBSUB_NODE_CONFIG),
+    ...(changes.title !== undefined ? [dataField("pubsub#title", changes.title)] : []),
+    ...(changes.description !== undefined ? [dataField("pubsub#description", changes.description)] : []),
+  ];
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB_OWNER,
+    children: [{ name: "configure", attrs: { node: spaceNode }, children: [submitForm(fields)] }],
+  }, spacesServiceJid);
+}
+
+/** Delete a Space (XEP-0060 §8.4 owner delete). Owner-only. */
+export async function deleteSpaceNode(client: HybridClient, spacesServiceJid: string, spaceNode: string): Promise<void> {
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB_OWNER,
+    children: [{ name: "delete", attrs: { node: spaceNode } }],
+  }, spacesServiceJid);
 }
 
 /** The image a Space's avatar or banner item names (XEP-0503 0.3.0, XEP-0084 `<info/>`). */
@@ -309,6 +347,31 @@ async function publishMucToSpace(client: HybridClient, spacesServiceJid: string,
         }],
       }],
     }],
+  }, spacesServiceJid);
+}
+
+/**
+ * List a room on another server in a Space (a link). The item carries the
+ * room's name only: a link joins nobody, and the server keeps nothing else.
+ */
+export async function publishSpaceLink(client: HybridClient, spacesServiceJid: string, spaceNode: string, roomJid: string, name: string): Promise<void> {
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB,
+    children: [{
+      name: "publish",
+      attrs: { node: spaceNode },
+      children: [{ name: "item", attrs: { id: roomJid }, children: [{ name: "conference", ns: NS_BOOKMARKS_1, attrs: { name } }] }],
+    }],
+  }, spacesServiceJid);
+}
+
+/** Take a linked room out of a Space; members' own bookmarks are theirs. */
+export async function retractSpaceLink(client: HybridClient, spacesServiceJid: string, spaceNode: string, roomJid: string): Promise<void> {
+  await sendIq(client, "set", {
+    name: "pubsub",
+    ns: NS_PUBSUB,
+    children: [{ name: "retract", attrs: { node: spaceNode }, children: [{ name: "item", attrs: { id: roomJid } }] }],
   }, spacesServiceJid);
 }
 

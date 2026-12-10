@@ -10,13 +10,11 @@ use crate::server::xmpp_channels::list_public_xmpp_channels;
 /// Answer a channel search (XEP-0433: "search for public group chats").
 /// Only public rooms, the rows the MUC service lists in its public
 /// disco#items, are candidates, whoever asks and whether or not they are
-/// members. Of those, a room an enrolled host-grant scope manages is found
-/// only by an account its canonical grants allow to view it.
+/// members.
 pub(super) async fn handle_channel_search_iq(
     iq: &xmpp_parsers::iq::Iq,
     muc_domain: &str,
     state: &WebSocketState,
-    requester: Option<&jid::BareJid>,
     response_from: Option<&str>,
     response_to: Option<&str>,
 ) -> Vec<String> {
@@ -91,8 +89,6 @@ pub(super) async fn handle_channel_search_iq(
             )];
         }
     };
-    // The enrolled check is keyed by the room's address on this service, not
-    // by the channel identifier another tenant may also use.
     let listed: Vec<_> = channels
         .into_iter()
         .filter(|channel| channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM)
@@ -101,31 +97,12 @@ pub(super) async fn handle_channel_search_iq(
             Some((channel, room_jid))
         })
         .collect();
-    let room_refs: Vec<&jid::BareJid> = listed.iter().map(|(_, room_jid)| room_jid).collect();
-    let Ok(enrolled) = state
-        .deps
-        .app_state
-        .host_grants
-        .enrolled_rooms(&room_refs)
-        .await
-    else {
-        return vec![build_iq_error_xml_typed(
-            iq.id(),
-            response_from,
-            response_to,
-            internal_server_error_iq_error("Internal server error."),
-        )];
-    };
     let mut results = Vec::new();
     for (channel, room_jid) in listed {
-        let managed = enrolled.contains(room_jid.as_str());
         let result = ChannelResult::new(room_jid.to_string())
             .with_name(channel.name)
             .with_description(channel.description.unwrap_or_default());
         if !result.matches_query(&request.query, request.scope) {
-            continue;
-        }
-        if managed && !managed_room_viewable(state, &room_jid, requester).await {
             continue;
         }
         results.push(result);
@@ -135,36 +112,6 @@ pub(super) async fn handle_channel_search_iq(
     results.sort_by(|a, b| a.address.cmp(&b.address));
     let (page, rsm) = search_result_page(&results, request.rsm.as_ref(), default_limit);
     vec![iq_to_xml(build_search_response_with_rsm(iq, &page, &rsm))]
-}
-
-/// Whether `requester` may view the room at `room_jid`, which an enrolled
-/// host-grant scope manages: its canonical grants allow `view`. The grants
-/// are read by the room's address, the key the enrolled check used. A room
-/// whose grants cannot be read now, or that the store does not hold as
-/// managed after all, is left out.
-async fn managed_room_viewable(
-    state: &WebSocketState,
-    room_jid: &jid::BareJid,
-    requester: Option<&jid::BareJid>,
-) -> bool {
-    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
-    let Some(requester) = requester else {
-        return false;
-    };
-    matches!(
-        state
-            .deps
-            .app_state
-            .host_grants
-            .allows_as(
-                room_jid,
-                requester,
-                &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-                HostGrantAction::View
-            )
-            .await,
-        RoomGate::Managed(true)
-    )
 }
 
 fn search_result_page(

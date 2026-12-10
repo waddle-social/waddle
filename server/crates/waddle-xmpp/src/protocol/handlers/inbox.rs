@@ -30,7 +30,7 @@
 //!   inbox just as it suppresses archive — the same privacy hint
 //!   applies.
 
-use crate::inbox::runtime::should_project_message;
+use crate::inbox::runtime::{counts_as_unread, should_project_message};
 use crate::protocol::event::OutboundEvent;
 use crate::protocol::message_context::MessageContext;
 use crate::protocol::session_state::Locality;
@@ -89,8 +89,19 @@ impl MessageHandler for InboxHandler {
                     // (you authored it); a recipient-pass projection
                     // here would bump the owner's unread count for
                     // their own message (#1266 item 7).
+                    //
+                    // A revision (XEP-0308 correction, XEP-0424
+                    // retraction) is not a new message either: it is
+                    // projected so the row's preview can follow it, with
+                    // no unread bump.
                     if peer != owner {
-                        events.push(build(owner, peer, message, &local_archive_id, true));
+                        events.push(build(
+                            owner,
+                            peer,
+                            message,
+                            &local_archive_id,
+                            counts_as_unread(message),
+                        ));
                     }
                 }
             }

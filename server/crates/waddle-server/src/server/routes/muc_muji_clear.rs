@@ -876,13 +876,15 @@ mod tests {
         let sfu = state.deps.protocol.sfu.as_ref().expect("real SFU");
         let publish = |generation, name: &str| {
             sfu.issue_join_token_with_session(
-                &call,
-                &identity,
+                &waddle_sfu::MintGrant::unchecked(&call, &identity),
                 waddle_sfu::MediaCapabilities::direct_call_peer(),
-                &waddle_sfu::SessionBinding::try_new(name).expect("session"),
-                generation,
-                sfu.participant_registration_expectation(&call, &identity)
-                    .expect("expectation"),
+                waddle_sfu::SessionPublication {
+                    session: &waddle_sfu::SessionBinding::try_new(name).expect("session"),
+                    occupant: generation,
+                    expected: sfu
+                        .participant_registration_expectation(&call, &identity)
+                        .expect("expectation"),
+                },
             )
             .expect("mint")
             .expect("publish")
