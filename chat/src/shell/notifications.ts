@@ -147,8 +147,10 @@ function bannerContext(conversation: string, opts: ForegroundBannerOptions): Not
 /// service worker tags its push banners (`sw-template.js`), so the browser
 /// replaces one with the other instead of stacking both when the
 /// stanza-id dedup misses.
+/** Same tag as the service worker's push banner (`sw-template.js`): per account, conversation and thread. */
 function bannerTag(context: NotificationReadContext): string {
-  return context.to ? `${context.to} ${context.conversation}` : context.conversation;
+  const base = context.to ? `${context.to} ${context.conversation}` : context.conversation;
+  return context.thread ? `${base}#thread:${context.thread}` : base;
 }
 
 /** Shows a page banner that closes on click or when its conversation is read. */

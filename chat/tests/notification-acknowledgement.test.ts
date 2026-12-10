@@ -61,6 +61,21 @@ test("a page banner is tagged like the service worker's push banner for the same
   expect(FakeNotification.shown[0]?.options.tag).toBe("alice@example.com bob@example.com");
 });
 
+test("a thread banner's page tag matches the service worker's thread tag", () => {
+  install();
+  usePushNotifications(() => "0123456789abcdef").showMentionNotification({
+    senderNick: "bob",
+    channelName: "General",
+    body: "@alice",
+    roomJid: "general@muc.example.com",
+    isBroadcast: false,
+    threadId: "root-1",
+    accountJid: "alice@example.com",
+    onNavigate: () => {},
+  });
+  expect(FakeNotification.shown.at(-1)?.options.tag).toBe("alice@example.com general@muc.example.com#thread:root-1");
+});
+
 test("a banner click hands the thread to the navigation callback", () => {
   install();
   const onNavigate = mock((_roomJid: string, _threadId?: string) => {});

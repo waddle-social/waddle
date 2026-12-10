@@ -126,6 +126,14 @@ async function showPush(envelope: Record<string, unknown>) {
 }
 
 describe("service worker push handling", () => {
+  test("a thread reply gets its own banner tag, so it never replaces the room's banner", async () => {
+    const base = { class: "personal_mention", conversation: "general@muc.waddle.social", to: "Alice@waddle.social" };
+    const room = await showPush(base);
+    const thread = await showPush({ ...base, thread: "t1" });
+    expect(room.options.tag).toBe("alice@waddle.social general@muc.waddle.social");
+    expect(thread.options.tag).toBe("alice@waddle.social general@muc.waddle.social#thread:t1");
+  });
+
   test("minimal v=1 payload renders default count title with no body preview, updates badge", async () => {
     // Canonical v=1 envelope from
     // `crates/waddle-xmpp/src/push/envelope.rs::PushEnvelope`. XEP-0357

@@ -212,12 +212,15 @@ self.addEventListener("push", (event) => {
   const body = "";
   // A missed call keeps its own banner beside the conversation's
   // message banner instead of replacing it.
-  // One banner per conversation and account: the browser replaces a
-  // banner with the same tag, and two signed-in accounts can be in the
-  // same conversation.
-  const conversationTag = context.to && context.conversation
+  // One banner per conversation (and per thread: its unread is read apart
+  // from the room's, so a reply must not replace the room's banner) and
+  // account: the browser replaces a banner with the same tag, and two
+  // signed-in accounts can be in the same conversation. The page builds
+  // the same tag (`bannerTag` in shell/notifications.ts).
+  const accountTag = context.to && context.conversation
     ? `${context.to.toLowerCase()} ${context.conversation}`
     : context.conversation ?? "waddle";
+  const conversationTag = context.thread ? `${accountTag}#thread:${context.thread}` : accountTag;
   const tag = isMissedCall ? `${conversationTag}#missed-call` : conversationTag;
   if (isItemAlreadyShown(itemId)) {
     // Foreground tab already rendered this item — only update the
