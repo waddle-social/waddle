@@ -642,6 +642,9 @@ const TENANT_BASELINE_V7_SQL: &str = include_str!("fixtures/tenant_baseline_v7.s
 /// The baseline as stamped version 8, before the recorded call settings.
 const TENANT_BASELINE_V8_SQL: &str = include_str!("fixtures/tenant_baseline_v8.sql");
 
+/// The baseline as stamped version 9, before the observer table was rebuilt.
+const TENANT_BASELINE_V9_SQL: &str = include_str!("fixtures/tenant_baseline_v9.sql");
+
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
 async fn schema_shape(db: &TenantDb) -> Vec<String> {
@@ -1275,6 +1278,39 @@ async fn a_version_eight_database_gains_the_recorded_call_settings_and_keeps_its
         )
         .await;
     assert!(second.is_err(), "one row per tenant database");
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_version_nine_database_with_plugin_keyed_observers_gets_tenant_keyed_ones() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V9_SQL,
+        9,
+        &[
+            "DROP TABLE extension_room_observers",
+            "CREATE TABLE extension_room_observers (plugin_id TEXT PRIMARY KEY, \
+             generation BIGINT NOT NULL, identity TEXT NOT NULL, \
+             scope_json TEXT NOT NULL, max_concurrent BIGINT NOT NULL)",
+            "INSERT INTO extension_room_observers \
+             (plugin_id, generation, identity, scope_json, max_concurrent) \
+             VALUES ('p', 1, 'i', '{}', 1)",
+        ],
+    )
+    .await;
+    assert_eq!(count(&migrated, "extension_room_observers").await, 0);
+    let upsert = "INSERT INTO extension_room_observers \
+                  (muc_domain, plugin_id, generation, identity, scope_json, max_concurrent) \
+                  VALUES ('muc.a.test', 'p', 1, 'i', '{}', 1) \
+                  ON CONFLICT (muc_domain, plugin_id) DO NOTHING";
+    for _ in 0..2 {
+        migrated
+            .execute(upsert, tenant_params![])
+            .await
+            .expect("the observer upsert");
+    }
+    assert_eq!(count(&migrated, "extension_room_observers").await, 1);
     migrated.close().await.expect("close");
 }
 
