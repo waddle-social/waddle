@@ -34,7 +34,9 @@ deployment defaults below apply to it. An unknown field under `calls` makes
 the manifest unparseable. A value out of range turns off
 that tenant's calls and nothing else of the tenant: it is served as with
 `enabled: false`, the reason `invalid_calls` is counted on
-`xmpp.tenancy.manifest.rejected`, and the warning log names the field. Other
+`xmpp.tenancy.manifest.rejected`, and the warning log names the field. At
+startup and after each reload, one more warning, "tenants served with their
+calls off", lists every such tenant and its reason in tenant order. Other
 tenants are unaffected. A `calls.sfu` that cannot be built is the exception: it
 disables the whole tenant, see [Invalid configuration](#invalid-configuration).
 

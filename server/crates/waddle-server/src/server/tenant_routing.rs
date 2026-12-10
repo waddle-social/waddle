@@ -389,6 +389,41 @@ impl RejectedTenant {
     }
 }
 
+/// Log and count each rejection, then name in one line every tenant served
+/// with its calls off and why. A changed deployment bound can turn off
+/// many tenants' calls at once (#3615).
+pub fn record_rejections(rejected: &[RejectedTenant]) {
+    for rejection in rejected {
+        rejection.record();
+    }
+    if let Some(summary) = calls_off_summary(rejected) {
+        warn!(
+            summary = %summary,
+            "tenants served with their calls off; check their calls settings against the deployment's bounds"
+        );
+    }
+}
+
+/// The tenants served with their calls off and the setting refused for each,
+/// as `tenant: reason` joined by `; `, or `None` when there are none.
+pub fn calls_off_summary(rejected: &[RejectedTenant]) -> Option<String> {
+    let mut off: Vec<_> = rejected
+        .iter()
+        .filter(|rejection| !rejection.disabled)
+        .filter_map(|rejection| match &rejection.error {
+            TenantRoutingError::InvalidCalls { tenant_id, source } => Some((tenant_id, source)),
+            _ => None,
+        })
+        .collect();
+    // Tenant order, so a reload names them as startup did.
+    off.sort_unstable_by_key(|(tenant_id, _)| *tenant_id);
+    let lines: Vec<String> = off
+        .into_iter()
+        .map(|(tenant_id, source)| format!("{tenant_id}: {source}"))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("; "))
+}
+
 /// One manifest validated on its own, before it meets any other tenant.
 struct ResolvedManifest {
     spec: TenantManifestSpec,
@@ -2285,9 +2320,7 @@ async fn reload_manifest_set(
             }
         }
     };
-    for rejection in &rejected {
-        rejection.record();
-    }
+    record_rejections(&rejected);
 
     let previous_tenants = previous.tenant_ids().clone();
     let next_tenants = next_table.tenant_ids().clone();
