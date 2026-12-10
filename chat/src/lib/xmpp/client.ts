@@ -241,7 +241,7 @@ type InboundWasmMessage = WasmMessage & {
 };
 
 /**
- * Whether the stanza carries anything a timeline row is made of. XEP-0085
+ * Whether the stanza carries anything besides a chat state. XEP-0085
  * puts `<active/>` on content messages, and an attachment-only message has
  * an empty body, so "no body" alone does not make it a bare chat state.
  */
@@ -251,7 +251,14 @@ function hasMessageContent(message: WasmMessage): boolean {
     || !!message.shared_files?.length
     || !!message.link_previews?.length
     || !!message.extension_envelope
-    || !!message.retracts_id;
+    || !!message.retracts_id
+    || !!message.reaction_target_id
+    || !!message.moderation_target_id
+    || !!message.displayed_marker_id
+    || !!message.pin_event
+    || !!message.safety_scores
+    || !!message.in_call
+    || !!message.call_thread_ended;
 }
 
 // Safety-net ceiling for a MUC join. XEP-0045 §7.2.2 has the service

@@ -21,7 +21,7 @@ import { applyPinEvent } from "@/stores/pinned-messages";
 import { hydrateSinglePinnedBody } from "@/services/pinned-message-bodies";
 import { trustedLinkPreviewMediaOrigin } from "@/lib/xmpp/link-preview";
 import { roomMessageFromArchived } from "@/lib/xmpp/wasm-message-codecs";
-import { roomActivityEventFromMessage } from "@/lib/xmpp/client-mam";
+import { isRoomActivityMessage, roomActivityEventFromMessage } from "@/lib/xmpp/client-mam";
 import {
   type TimelineMessage,
 } from "@/lib/chat-ui";
@@ -221,18 +221,18 @@ export function useChannelMessages(
         const isTimelineRoom =
           !!activeTimelineRoomJid.value && msg.roomJid === activeTimelineRoomJid.value;
         const isSeen = isTimelineRoom && isChannelOnScreen.value;
-        if (
-          !isSeen &&
-          msg.type === "message" &&
-          msg.body &&
-          !msg.replacesId &&
-          !msg.retractsId
-        ) {
+        if (!isSeen && isRoomActivityMessage(msg)) {
           recordRoomActivity(roomActivityEventFromMessage(msg));
         }
         // The selected room keeps its timeline whole behind a view: messages,
         // corrections and retractions still merge there.
-        if (!isTimelineRoom || msg.type !== "message") return;
+        if (!isTimelineRoom || msg.type === "subject") return;
+        // #414 pin/unpin system rows render live like after a reload, but
+        // stay out of typing, unread and notification handling.
+        if (msg.type === "pin-event") {
+          liveMerge.handleRoomMessage(msg);
+          return;
+        }
         // When a user sends a real message, clear their typing state
         removeTypingUser(msg.nick);
 

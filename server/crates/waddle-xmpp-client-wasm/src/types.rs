@@ -620,6 +620,9 @@ pub struct WaddleArchivedMessage {
     pub shared_files: Vec<WaddleSharedFile>,
     /// Link previews attached to the message.
     pub link_previews: Vec<WaddleLinkPreview>,
+    /// urn:waddle:pin:0 pin/unpin event of an archived room system message
+    /// (#414), so a reload renders the same row as live delivery.
+    pub pin_event: Option<WaddlePinEvent>,
     /// Parsed extension enrichments, when present.
     pub extension_envelope: Option<WaddleExtensionEnvelope>,
     /// Whether the body is fallback text for an extension payload.

@@ -11,6 +11,7 @@ import {
   applyDmCallEvent,
 } from "@/lib/calls/dm-call-activity";
 import { buildDmCallOutcomeAnchor, type DmCallOutcomeAnchor } from "@/lib/calls/dm-call-anchor";
+import { attachmentPreviewLabel } from "../message-media";
 import { compareTimelineTimestamps } from "../timeline-timestamps";
 import { bareJidKey, barePeerJid, fullJidIdentityKey, jidDomain, resourceOf } from "./jid";
 import type { ClientEvents, TypedEventBus } from "./client-events";
@@ -60,12 +61,17 @@ type ArchivedDmCallOutcome = {
   terminalMessage: WasmArchivedMessage;
 };
 
+/** A new user post: not a pin event or subject change, not a correction or retraction. */
 export function isRoomActivityMessage(message: LiveRoomMessage): boolean {
-  return !!message.body && !message.replacesId && !message.retractsId;
+  if (message.type !== "message" || message.replacesId || message.retractsId || message.isRetracted) return false;
+  return !!message.body
+    || !!message.sharedFiles?.length
+    || !!message.linkPreviews?.length
+    || !!message.extensionAnnotations?.length;
 }
 
 export function roomActivityEventFromMessage(message: LiveRoomMessage): RoomActivityEvent {
-  const activity: RoomActivityEvent = { roomJid: message.roomJid, nick: message.nick, body: message.body };
+  const activity: RoomActivityEvent = { roomJid: message.roomJid, nick: message.nick, body: message.body || attachmentPreviewLabel(message.sharedFiles) };
   if (message.stanzaId) activity.stanzaId = message.stanzaId;
   if (message.authorRealJid) activity.authorRealJid = message.authorRealJid;
   if (message.senderDisplayName) activity.senderName = message.senderDisplayName;

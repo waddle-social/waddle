@@ -127,6 +127,8 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
     // message may already have been shown live before a reconnect, and
     // replaying a banner/sound per re-fetched row spams the user.
     if (msg.createdAtSource === "archive") return;
+    // XEP-0308/0424 revisions edit an earlier message; they are not news.
+    if (msg.replacesId || msg.retractsId) return;
     showForegroundNotificationForDmActivity(msg, {
       notifySettings,
       notifications,

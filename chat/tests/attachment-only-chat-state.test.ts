@@ -70,6 +70,19 @@ describe("attachment-only messages carrying a chat state", () => {
     expect(chatStates).toEqual(["composing"]);
   });
 
+  test("a room reaction carrying <active/> still reaches the reaction handler", () => {
+    const { c, state } = client();
+    const reactions: string[] = [];
+    const chatStates: string[] = [];
+    c.setReactionHandler((event) => reactions.push(event.messageId));
+    c.setChatStateHandler((event) => chatStates.push(event.state));
+
+    state.handleMessage(roomMessage({ reaction_target_id: "target-1", reaction_emojis: ["👍"] }));
+
+    expect(reactions).toEqual(["target-1"]);
+    expect(chatStates).toEqual([]);
+  });
+
   test("DM image with <active/> and no body reaches the direct-message handler", () => {
     const { c, state } = client();
     const received: LiveDmMessage[] = [];

@@ -2,6 +2,7 @@ import { shouldShowChannelForegroundNotification } from "@/shell/notifications";
 import { barePeerJid, type LiveDmMessage, type RoomActivityEvent } from "@/lib/xmpp-client";
 import type { ConversationKind, NotifySettingsStore } from "@/lib/notify-settings";
 import { mentionMatchesBareJid } from "@/lib/mentions";
+import { attachmentPreviewLabel } from "@/lib/message-media";
 import { addressLabel, displayNameFor, personLabel } from "@/lib/display-names";
 
 export interface ChannelActivityNotificationDeps {
@@ -162,7 +163,7 @@ export function showForegroundNotificationForDmActivity(
       ? message.nick
       : displayNameFor(message.fromJid) ?? message.senderDisplayName ?? personLabel(message.fromJid, message.nick),
     peerJid: message.peerJid,
-    body: message.body,
+    body: message.body || attachmentPreviewLabel(message.sharedFiles),
     stanzaId: message.stanzaId,
     accountJid: deps.sessionJid,
     // A thread's root message carries its own id as the thread id.
