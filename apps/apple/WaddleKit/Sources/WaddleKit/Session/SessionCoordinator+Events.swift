@@ -20,6 +20,19 @@ extension SessionCoordinator {
         events.finish(failed: list == nil, isOwner: owner, at: now)
     }
 
+    /// Learns whether this account owns or administers `event`'s room, so
+    /// may cancel the event (#3612). Each room is asked once; a refused
+    /// list means not, as a room shows it to its owners and admins.
+    public func checkEventRoom(_ event: CommunityEvent) async {
+        guard !events.canChange(event), let room = event.workspaceRoom,
+              connection == .online, events.shouldAsk(about: room),
+              let members = try? await port.listMembers(of: room) else { return }
+        let administers = members.contains {
+            $0.jid == account.jid && ($0.affiliation == .owner || $0.affiliation == .admin)
+        }
+        if administers { events.noteAdministered(room) }
+    }
+
     /// Creates or edits an event and shows it as the server stored it.
     /// Throws `PortError`.
     @discardableResult

@@ -2,7 +2,8 @@ import SwiftUI
 import WaddleKit
 
 /// One event: when and where, replies, its linked planning overview, and
-/// Edit and Cancel for its organiser and for community owners.
+/// Edit and Cancel for its organiser and for community owners. The owners
+/// and admins of its room get Cancel alone (#3612).
 struct EventDetailSheet: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -69,31 +70,32 @@ struct EventDetailSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 EventReplyCard(event: event)
-                if session.events.canChange(event) {
-                    ownerActions(event)
+                if session.events.canCancel(event) {
+                    ownerActions(event, canEdit: session.events.canChange(event))
                 } else if PlanningSheet.isAvailable, let room = event.workspaceRoom {
                     planningEntry(room)
                 }
             }
             .padding(Theme.Spacing.l)
         }
+        .task(id: event.id) { await session.checkEventRoom(event) }
     }
 
-    private func ownerActions(_ event: CommunityEvent) -> some View {
+    private func ownerActions(_ event: CommunityEvent, canEdit: Bool) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
             if PlanningSheet.isAvailable, let room = event.workspaceRoom {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: Theme.Spacing.s) {
-                        editAndCancelButtons
+                        editAndCancelButtons(canEdit: canEdit)
                         planningEntry(room)
                     }
                     VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-                        editAndCancelButtons
+                        editAndCancelButtons(canEdit: canEdit)
                         planningEntry(room)
                     }
                 }
             } else {
-                editAndCancelButtons
+                editAndCancelButtons(canEdit: canEdit)
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
@@ -102,7 +104,7 @@ struct EventDetailSheet: View {
             }
         }
         .confirmationDialog("Cancel \(event.title)?", isPresented: $isConfirmingCancel, titleVisibility: .visible) {
-            if event.recurrence != nil, let occurrence = opened.occurrence, occurrence.recurrenceStart != nil {
+            if canEdit, event.recurrence != nil, let occurrence = opened.occurrence, occurrence.recurrenceStart != nil {
                 Button("This event only", role: .destructive) {
                     cancel { try await session.cancelOccurrence(occurrence) }
                 }
@@ -122,10 +124,12 @@ struct EventDetailSheet: View {
         }
     }
 
-    private var editAndCancelButtons: some View {
+    private func editAndCancelButtons(canEdit: Bool) -> some View {
         HStack(spacing: Theme.Spacing.s) {
-            Button("Edit") { isEditing = true }
-                .buttonStyle(.huddle())
+            if canEdit {
+                Button("Edit") { isEditing = true }
+                    .buttonStyle(.huddle())
+            }
             Button(isCancelling ? "Cancelling…" : "Cancel event") { isConfirmingCancel = true }
                 .buttonStyle(.huddle(.danger))
                 .disabled(isCancelling)

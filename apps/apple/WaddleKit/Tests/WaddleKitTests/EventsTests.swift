@@ -93,6 +93,38 @@ struct EventsTests {
         #expect(coordinator.events.canChange(noOne))
     }
 
+    // MARK: Who may cancel an event (#3612)
+
+    @Test func anOwnerOrAdminOfTheEventsRoomMayCancelButNotEditIt() async {
+        let (coordinator, port) = online()
+        let room = BareJID(localpart: "trip", domain: "muc.example.com")!
+        let bobs = CommunityEvent(id: "bobs", uid: "bobs", title: "Trip", organizer: bob, workspaceRoom: room)
+        port.calendar.list = .success([bobs])
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .admin)]
+        await coordinator.refreshEvents(at: now)
+        #expect(!coordinator.events.canCancel(bobs))
+
+        await coordinator.checkEventRoom(bobs)
+
+        #expect(coordinator.events.canCancel(bobs))
+        #expect(!coordinator.events.canChange(bobs))
+    }
+
+    @Test func aMemberOfTheEventsRoomMayNotCancelIt() async {
+        let (coordinator, port) = online()
+        let room = BareJID(localpart: "trip", domain: "muc.example.com")!
+        let bobs = CommunityEvent(id: "bobs", uid: "bobs", title: "Trip", organizer: bob, workspaceRoom: room)
+        let elsewhere = CommunityEvent(id: "other", uid: "other", title: "Other", organizer: bob)
+        port.calendar.list = .success([bobs, elsewhere])
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .member)]
+        await coordinator.refreshEvents(at: now)
+
+        await coordinator.checkEventRoom(bobs)
+
+        #expect(!coordinator.events.canCancel(bobs))
+        #expect(!coordinator.events.canCancel(elsewhere))
+    }
+
     @Test func aFailedRefreshKeepsTheEventsShown() async {
         let (coordinator, port) = online()
         port.calendar.list = .success([event("a")])
