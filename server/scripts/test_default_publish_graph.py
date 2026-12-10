@@ -12,8 +12,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/waddle-server-default.yml"
-RUNNER = "namespace-profile-linux-x86;container.privileged=true"
-# All six gates run immediately in parallel on the privileged profile runner.
+PRIVILEGED_RUNNER = "namespace-profile-linux-x86;container.privileged=true"
+FREE_RUNNER = "ubuntu-24.04"
+WARM_DEPS = "warmServerDeps"
+WARM_DEPENDENTS = {"mainClippy", "mainTest", "mainDoctest"}
 PUBLISH_GATES = {
     "mainChecks",
     "mainClippy",
@@ -25,6 +27,19 @@ PUBLISH_GATES = {
 PUBLISH = "publishContainerImage"
 # waddle-next follows the image publishContainerImage pushed.
 NEXT_PUBLISH = "publishWaddleNextServerImage"
+EXPECTED_RUNNERS = {
+    WARM_DEPS: PRIVILEGED_RUNNER,
+    "mainChecks": FREE_RUNNER,
+    "mainClippy": PRIVILEGED_RUNNER,
+    "mainTest": PRIVILEGED_RUNNER,
+    "mainDoctest": FREE_RUNNER,
+    "mainBuildImageStream": PRIVILEGED_RUNNER,
+    "mainBuildExtensionModules": FREE_RUNNER,
+    PUBLISH: PRIVILEGED_RUNNER,
+    NEXT_PUBLISH: PRIVILEGED_RUNNER,
+}
+SANDBOX_FLAGS = ["--option", "sandbox", "true", "--option", "sandbox-fallback", "false"]
+SANDBOXED_NIX_TASKS = ("nixClippy", "nixDoctest", "nixDefaultTest", "nixBuildImageStream")
 # The short gates that share the mainChecks job.
 BATCHED_CHECKS = [
     "nixFmt",
@@ -43,6 +58,11 @@ ALIASES = {
     "mainBuildExtensionModules": "nixBuildExtensionModules",
 }
 SHARDS = ["timeout", "--kill-after=2m", "55m", "bash", "scripts/run-nextest-shards.sh"]
+
+
+def has_subsequence(items, target):
+    width = len(target)
+    return any(items[i : i + width] == target for i in range(len(items) - width + 1))
 
 
 def cue_export(*arguments):
@@ -123,9 +143,17 @@ def validate(workflow, tasks, helper_script):
         return [task.get("command"), *task.get("args", [])]
 
     jobs = workflow.get("jobs", {})
-    require(set(jobs) == PUBLISH_GATES | {PUBLISH, NEXT_PUBLISH}, "unexpected job inventory")
+    require(
+        set(jobs) == {WARM_DEPS} | PUBLISH_GATES | {PUBLISH, NEXT_PUBLISH},
+        "unexpected job inventory",
+    )
+    require(not needs(jobs[WARM_DEPS]), f"{WARM_DEPS} unexpectedly has dependencies")
     for name in PUBLISH_GATES:
-        require(not needs(jobs[name]), f"gate unexpectedly has dependencies: {name}")
+        expected_needs = {WARM_DEPS} if name in WARM_DEPENDENTS else set()
+        require(
+            needs(jobs[name]) == expected_needs,
+            f"unexpected gate dependencies for {name}: {needs(jobs[name])}",
+        )
     require(
         needs(jobs[PUBLISH]) == PUBLISH_GATES,
         "publication must directly require every gate",
@@ -135,7 +163,7 @@ def validate(workflow, tasks, helper_script):
         "waddle-next must follow the published image",
     )
     for name, job in jobs.items():
-        require(job.get("runs-on") == RUNNER, f"unexpected runner selector: {name}")
+        require(job.get("runs-on") == EXPECTED_RUNNERS.get(name), f"unexpected runner selector: {name}")
         require("if" not in job, f"conditional can bypass dependency success: {name}")
         require(not job.get("continue-on-error", False), f"job tolerates errors: {name}")
         steps = job.get("steps", [])
@@ -148,13 +176,23 @@ def validate(workflow, tasks, helper_script):
             and not checkout[0].get("continue-on-error", False),
             f"checkout can skip or select a different revision: {name}",
         )
+        cachix = [step for step in steps if step.get("uses", "").startswith("cachix/cachix-action@")]
+        require(len(cachix) == 1, f"cachix setup missing or duplicated: {name}")
+        require(
+            "if" not in cachix[0] and not cachix[0].get("continue-on-error", False),
+            f"cachix setup can skip or tolerate failure: {name}",
+        )
         task_steps = [step for step in steps if step.get("name") == name]
         require(len(task_steps) == 1, f"task step missing or duplicated: {name}")
         step = task_steps[0]
-        # cuenv emits a task whose command is nix as that command line.
+        task = tasks.get(name, {})
+        is_direct = (
+            task.get("command") == "nix"
+            or task.get("ci", {}).get("github", {}).get("execution") == "direct"
+        )
         expected = (
             " ".join(command(name))
-            if tasks.get(name, {}).get("command") == "nix"
+            if is_direct
             else f"cuenv task {name} --skip-dependencies"
         )
         require(
@@ -177,6 +215,18 @@ def validate(workflow, tasks, helper_script):
         "waddle-next publication no longer waits for the operator",
     )
 
+    warm = tasks.get(WARM_DEPS, {})
+    require(
+        command(WARM_DEPS) == ["bash", "scripts/warm-server-deps.sh"]
+        and warm.get("hermetic") is False
+        and warm.get("ci", {}).get("github", {}).get("execution") == "direct",
+        "warmServerDeps no longer runs the direct Cachix check-deps warmup script",
+    )
+    for task_name in SANDBOXED_NIX_TASKS:
+        require(
+            has_subsequence(tasks.get(task_name, {}).get("args", []), SANDBOX_FLAGS),
+            f"task no longer enforces Nix sandboxing: {task_name}",
+        )
     require(
         command("ciHelperContracts") == ["bash", "scripts/check-ci-helper-contracts.sh"]
         and tasks["ciHelperContracts"].get("hermetic") is False,
@@ -267,9 +317,15 @@ class PublishGraphTests(unittest.TestCase):
     def test_missing_or_added_dependency_is_rejected(self):
         for source, target, add in (
             ("mainTest", "mainChecks", True),
+            ("mainClippy", WARM_DEPS, False),
+            ("mainTest", WARM_DEPS, False),
+            ("mainDoctest", WARM_DEPS, False),
+            ("mainChecks", WARM_DEPS, True),
+            (WARM_DEPS, "mainChecks", True),
             ("publishContainerImage", "mainChecks", False),
             ("publishContainerImage", "mainClippy", False),
             ("publishContainerImage", "mainTest", False),
+            ("publishContainerImage", WARM_DEPS, True),
             ("publishContainerImage", "nixTestLocal", True),
             ("publishWaddleNextServerImage", "publishContainerImage", False),
             ("publishWaddleNextServerImage", "mainTest", True),
@@ -299,9 +355,15 @@ class PublishGraphTests(unittest.TestCase):
         workflow["jobs"]["publishContainerImage"]["needs"].remove("mainChecks")
         with self.assertRaises(ValueError):
             self.check(workflow=workflow)
+        workflow = copy.deepcopy(self.workflow)
+        del workflow["jobs"][WARM_DEPS]
+        for dependent in WARM_DEPENDENTS:
+            workflow["jobs"][dependent]["needs"].remove(WARM_DEPS)
+        with self.assertRaises(ValueError):
+            self.check(workflow=workflow)
 
     def test_permissive_conditions_and_error_tolerance_are_rejected(self):
-        for name in ("mainChecks", "mainClippy", "mainTest", "publishContainerImage", "publishWaddleNextServerImage"):
+        for name in (WARM_DEPS, "mainChecks", "mainClippy", "mainTest", "mainDoctest", "publishContainerImage", "publishWaddleNextServerImage"):
             for field, value in (("if", "${{ always() }}"), ("continue-on-error", True)):
                 with self.subTest(name=name, field=field):
                     workflow = copy.deepcopy(self.workflow)
@@ -314,12 +376,32 @@ class PublishGraphTests(unittest.TestCase):
                 step["continue-on-error"] = True
                 with self.assertRaises(ValueError):
                     self.check(workflow=workflow)
+        for field, value in (("if", "false"), ("continue-on-error", True)):
+            with self.subTest(name=WARM_DEPS, field=f"cachix-{field}"):
+                workflow = copy.deepcopy(self.workflow)
+                cachix = next(s for s in workflow["jobs"][WARM_DEPS]["steps"] if s.get("name") == "Setup Cachix")
+                cachix[field] = value
+                with self.assertRaises(ValueError):
+                    self.check(workflow=workflow)
 
     def test_changed_runner_or_test_command_is_rejected(self):
-        workflow = copy.deepcopy(self.workflow)
-        workflow["jobs"]["mainTest"]["runs-on"] = "ubuntu-24.04"
-        with self.assertRaises(ValueError):
-            self.check(workflow=workflow)
+        for job_name, bad_runner in (
+            ("mainTest", FREE_RUNNER),
+            (WARM_DEPS, FREE_RUNNER),
+            ("mainChecks", PRIVILEGED_RUNNER),
+            ("mainDoctest", PRIVILEGED_RUNNER),
+        ):
+            with self.subTest(job=job_name, runner=bad_runner):
+                workflow = copy.deepcopy(self.workflow)
+                workflow["jobs"][job_name]["runs-on"] = bad_runner
+                with self.assertRaises(ValueError):
+                    self.check(workflow=workflow)
+        for task_name in SANDBOXED_NIX_TASKS:
+            with self.subTest(task=task_name):
+                tasks = copy.deepcopy(self.tasks)
+                tasks[task_name]["args"] = ["build", tasks[task_name]["args"][-1]]
+                with self.assertRaises(ValueError):
+                    self.check(tasks=tasks)
         for task, argument in (("nixTestLocal", "scripts/other.sh"), ("nixTestShards", "scripts/other.sh")):
             tasks = copy.deepcopy(self.tasks)
             tasks[task]["args"][-1] = argument
@@ -333,6 +415,68 @@ class PublishGraphTests(unittest.TestCase):
         tasks["mainTest"]["args"] = tasks["mainClippy"]["args"]
         with self.assertRaises(ValueError):
             self.check(tasks=tasks)
+        tasks = copy.deepcopy(self.tasks)
+        tasks[WARM_DEPS]["args"] = ["scripts/other.sh"]
+        with self.assertRaises(ValueError):
+            self.check(tasks=tasks)
+
+    def test_warm_server_deps_script_probes_cache_before_building(self):
+        script = ROOT / "server/scripts/warm-server-deps.sh"
+        store_path = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-waddle-server-deps-0.1.0"
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            calls = tmp / "calls"
+            nix_stub = tmp / "nix"
+            nix_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "nix %s\\n" "$*" >> "$CALLS"\n'
+                'if [[ "$1" == "eval" ]]; then\n'
+                '  printf "%s\\n" "$FAKE_EVAL_OUT"\n'
+                "fi\n"
+            )
+            nix_stub.chmod(0o755)
+            curl_stub = tmp / "curl"
+            curl_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "curl %s\\n" "$*" >> "$CALLS"\n'
+                'exit "${FAKE_CURL_STATUS:-0}"\n'
+            )
+            curl_stub.chmod(0o755)
+
+            def run_script(fake_eval, fake_curl):
+                calls.write_text("")
+                env = dict(os.environ)
+                env["PATH"] = f"{directory}{os.pathsep}{env['PATH']}"
+                env["CALLS"] = str(calls)
+                env["FAKE_EVAL_OUT"] = fake_eval
+                env["FAKE_CURL_STATUS"] = str(fake_curl)
+                result = subprocess.run(
+                    ["bash", str(script)],
+                    cwd=ROOT / "server",
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                return result, calls.read_text().splitlines()
+
+            result, trace = run_script(store_path, 0)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(2, len(trace), trace)
+            self.assertIn("eval --raw", trace[0])
+            self.assertIn("0123456789abcdfghijklmnpqrsvwxyz.narinfo", trace[1])
+
+            result, trace = run_script(store_path, 22)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(3, len(trace), trace)
+            self.assertIn(
+                "build --print-build-logs --print-out-paths --option sandbox true --option sandbox-fallback false",
+                trace[2],
+            )
+
+            result, trace = run_script("/tmp/not-a-nix-store-path", 0)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(1, len(trace), trace)
 
     def test_batched_checks_that_drop_or_tolerate_a_check_are_rejected(self):
         tasks = copy.deepcopy(self.tasks)

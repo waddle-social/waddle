@@ -26,7 +26,7 @@ def measurements():
             "tests": {"inventory_hash": "full", "skipped": 10}, "members": {"built": ["crates/waddle-server"]},
             "start": {
                 name: {"path": name, "present": layer_hit}
-                for name in ("dependencies", "base", "xmpp", "domain")
+                for name in ("dependencies", "base", "xmpp", "domain", "clients")
             },
             "plan": {"built": ["waddle-server-default-test-nextest-0.1.0.drv"]},
             "compiles_by_derivation": {},
@@ -53,7 +53,7 @@ class SuiteTests(unittest.TestCase):
                 data = measurements()
                 data["delayed"][key] = value
                 self.assertTrue(suite.validate(data))
-        for layer in ("base", "domain"):
+        for layer in ("base", "domain", "clients"):
             for field, value in [("path", "unrelated output"), ("present", False)]:
                 data = measurements()
                 data["delayed"]["start"][layer][field] = value

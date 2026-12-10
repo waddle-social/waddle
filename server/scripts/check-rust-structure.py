@@ -273,9 +273,9 @@ def doc_comment_blocks(source: str) -> list[list[tuple[int, str]]]:
 
 
 def doctest_violations(source: str) -> list[tuple[int, str]]:
-    """Reject runnable doctests (fenced or indented) where CI runs --exclude waddle-server."""
+    """Reject runnable doctests (fenced or indented) in crates/waddle-server/src, which Nix doctests stub out."""
     message = (
-        "runnable doctest in crates/waddle-server/src is skipped by CI (--exclude waddle-server); "
+        "runnable doctest in crates/waddle-server/src is skipped in Nix doctests (waddle-server is stubbed); "
         "mark fence with ignore/text or move the test to tests/it/"
     )
     failures: list[tuple[int, str]] = []
