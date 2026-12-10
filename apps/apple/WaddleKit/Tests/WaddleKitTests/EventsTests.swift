@@ -130,6 +130,37 @@ struct EventsTests {
         #expect(!coordinator.events.canCancel(bobs))
     }
 
+    @Test func aRoomLookupLostToAReconnectIsAskedAgain() async throws {
+        let port = FakePort()
+        let coordinator = SessionCoordinator(account: me, port: port)
+        coordinator.start()
+        port.emit(.connected)
+        await eventually { coordinator.isSendReady }
+        await coordinator.readyTask?.value
+        let room = BareJID(localpart: "trip", domain: "muc.example.com")!
+        let bobs = CommunityEvent(id: "bobs", uid: "bobs", title: "Trip", organizer: bob, workspaceRoom: room)
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .owner)]
+        port.heldDirectoryVerbs = ["listMembers"]
+        let lost = Task { await coordinator.learnEventRoomStanding(for: bobs) }
+        await eventually { port.heldDirectoryRequests.count == 1 }
+        try #require(port.heldDirectoryRequests.count == 1)
+
+        await eventually { port.connectCount == 1 }
+        port.emit(.disconnected)
+        await eventually { port.connectCount == 2 }
+        port.emit(.connected)
+        await eventually { coordinator.isSendReady }
+        await coordinator.readyTask?.value
+        let asked = Task { await coordinator.learnEventRoomStanding(for: bobs) }
+        await eventually { port.heldDirectoryRequests.count == 2 }
+        try #require(port.heldDirectoryRequests.count == 2, "the room is asked again")
+        port.releaseDirectoryRequests()
+        await lost.value
+        await asked.value
+
+        #expect(coordinator.events.canCancel(bobs))
+    }
+
     @Test func aMemberOfTheEventsRoomMayNotCancelIt() async {
         let (coordinator, port) = online()
         let room = BareJID(localpart: "trip", domain: "muc.example.com")!

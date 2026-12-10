@@ -21,12 +21,12 @@ extension SessionCoordinator {
     }
 
     /// Learns whether this account owns or administers `event`'s room, so
-    /// may cancel the event (#3612). A room's answer is kept for the
-    /// session; when its lists cannot be read it is asked again next time.
+    /// may cancel the event (#3612). A room is asked once per connection;
+    /// when its lists cannot be read it is asked again next time.
     public func learnEventRoomStanding(for event: CommunityEvent) async {
-        guard !events.canChange(event), let room = event.workspaceRoom,
-              connection == .online, events.shouldAsk(about: room) else { return }
         let epoch = connectionEpoch
+        guard !events.canChange(event), let room = event.workspaceRoom,
+              connection == .online, events.shouldAsk(about: room, onConnection: epoch) else { return }
         let members = try? await port.listMembers(of: room)
         // An answer from a stopped or replaced connection belongs to no session.
         guard !isStopped, epoch == connectionEpoch else { return }
