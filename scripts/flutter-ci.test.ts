@@ -281,12 +281,12 @@ describe("browser push account boundary", () => {
 describe("artifact and aggregate quality gates", () => {
   const rawWorkflow = readFileSync(join(root, ".github/workflows/waddle-flutter-apk.yml"), "utf8");
   const hasBunYaml = typeof (Bun as { YAML?: { parse?: (text: string) => unknown } }).YAML?.parse === "function";
-  test("workflow stays manual-only, targets Android and Linux/Wayland, and uploads under apps/flutter", () => {
+  test("workflow runs on push and workflow_dispatch without pull_request, targets Android and Linux/Wayland, and uploads under apps/flutter", () => {
     if (hasBunYaml) {
       const workflow = (Bun as unknown as { YAML: { parse: (text: string) => any } }).YAML.parse(rawWorkflow);
       const job = workflow.jobs.flutter;
       expect(job["runs-on"]).toBe("ubuntu-24.04");
-      expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+      expect(Object.keys(workflow.on).sort()).toEqual(["push", "workflow_dispatch"]);
       expect(workflow.permissions).toEqual({ contents: "read" });
       expect(job.steps.some((value: Record<string, unknown>) => value["continue-on-error"])).toBe(false);
       const uploads = job.steps.filter((value: { uses?: string }) => value.uses?.startsWith("actions/upload-artifact@"));
@@ -294,6 +294,7 @@ describe("artifact and aggregate quality gates", () => {
       expect(uploads.every((value: { with: { path: string } }) => value.with.path.startsWith("apps/flutter/"))).toBe(true);
     } else {
       expect(rawWorkflow).toMatch(/^on:\s*\n\s+workflow_dispatch:/m);
+      expect(rawWorkflow).toMatch(/^\s+push:/m);
       expect(rawWorkflow).not.toMatch(/^\s+pull_request:/m);
       expect(rawWorkflow).toContain("runs-on: ubuntu-24.04");
       expect(rawWorkflow).toMatch(/^permissions:\s*\n\s+contents:\s*read/m);

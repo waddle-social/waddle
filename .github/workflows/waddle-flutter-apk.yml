@@ -2,6 +2,13 @@ name: Independent Flutter Android and Wayland
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/waddle-flutter-apk.yml
+      - apps/flutter/**
+      - scripts/build-flutter-rust.sh
+      - scripts/flutter-*
+      - scripts/setup-flutter-android.sh
 
 permissions:
   contents: read
@@ -14,9 +21,23 @@ jobs:
   flutter:
     name: Flutter Android and Linux/Wayland
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure independent Android SDK and Gradle repositories
+        run: |
+          install -Dm644 scripts/flutter-ci.init.gradle "$RUNNER_TEMP/waddle-flutter-gradle/init.d/maven-central.gradle"
+          printf 'GRADLE_USER_HOME=%s/waddle-flutter-gradle\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'ANDROID_HOME=%s/waddle-flutter-sdk\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'ANDROID_SDK_ROOT=%s/waddle-flutter-sdk\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -34,24 +55,27 @@ jobs:
           components: clippy, rustfmt
           targets: aarch64-linux-android,x86_64-linux-android
 
-      - name: Setup Java 17
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Setup Flutter SDK
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: "3.50.0"
+          cache: true
 
       - name: Install Linux desktop dependencies and cargo-ndk
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config \
+            clang cmake ninja-build pkg-config patch ffmpeg \
             libgtk-3-dev liblzma-dev libwayland-dev \
+            libegl-dev libgbm-dev libdrm-dev libpipewire-0.3-dev \
+            libsecret-1-dev libjsoncpp-dev \
             libmpv-dev mpv
           cargo install cargo-ndk --locked
 
@@ -62,21 +86,21 @@ jobs:
           bash scripts/flutter-boundary-check.sh
           bash scripts/check-native-remote-telemetry.sh --all
 
-      - name: Run Rust workspace checks
-        run: bash scripts/flutter-ci.sh rust
+      - id: sdk
+        name: Setup Android SDK and NDK
+        run: bash scripts/setup-flutter-android.sh
 
       - id: pub
         name: Resolve Flutter packages
         working-directory: apps/flutter
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
+
+      - name: Run Rust workspace checks
+        run: bash scripts/flutter-ci.sh rust
 
       - id: analyze
         name: Check Dart formatting and analyze
-        working-directory: apps/flutter
-        run: |
-          dart format --output=none --set-exit-if-changed lib test
-          cd ../..
-          bash scripts/flutter-ci.sh analyze
+        run: bash scripts/flutter-ci.sh analyze
 
       - id: test
         name: Run Flutter unit and FFI bridge tests
@@ -88,19 +112,19 @@ jobs:
         run: flutter build linux --release --no-pub
 
       - name: Package Linux/Wayland bundle
+        if: ${{ !cancelled() && steps.linux.outcome == 'success' }}
         working-directory: apps/flutter/build/linux/x64/release
         run: tar -czf waddle-flutter-linux-x64.tar.gz bundle
 
       - id: linux_artifact
         name: Upload Linux/Wayland bundle
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.linux.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: waddle-flutter-linux-x64
           path: apps/flutter/build/linux/x64/release/waddle-flutter-linux-x64.tar.gz
-
-      - name: Setup Android SDK and NDK
-        run: bash scripts/setup-flutter-android.sh
+          if-no-files-found: error
+          retention-days: 7
 
       - id: apk
         name: Build Android profile APK
@@ -108,8 +132,17 @@ jobs:
 
       - id: apk_artifact
         name: Upload Android APK
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.apk.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: waddle-flutter-apk
           path: apps/flutter/build/artifacts/waddle-flutter.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Link standalone downloads in run summary
+        if: ${{ always() }}
+        env:
+          FLUTTER_LINUX_URL: ${{ steps.linux_artifact.outputs.artifact-url }}
+          FLUTTER_APK_URL: ${{ steps.apk_artifact.outputs.artifact-url }}
+        run: bash scripts/flutter-artifact-summary.sh
