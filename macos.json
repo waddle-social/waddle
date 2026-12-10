@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29948537,
+    "build": 29948610,
     "version": "0.1.0",
-    "length": 56780978,
-    "edSignature": "R8lI05ZV7gZhIKL1qSnHTC5cuo/0U8pN6BUJJQIpeJnOtu4BPhxZcMI26RQqP/FJKfjgiMmZtvvcsA291qcEBw==",
+    "length": 56786944,
+    "edSignature": "w+RP4uGdWZkz97Zsy2MwBmz+mRzFD0u4XaNAMLtgbIYJpXY3eZp6mq5bTy6HmAQCFnLZZvgM8yiAkr7GzNhABQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29948537-59cfcc1/waddle-macos.dmg",
-    "notes": "feat(server): members create events; the organiser or a community owner edits or cancels (#3607)",
-    "publishedAt": "2026-12-10T14:28:06.856Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29948610-c070572/waddle-macos.dmg",
+    "notes": "fix(chat): name cross-tenant room authors instead of their bare jid (#3623)",
+    "publishedAt": "2026-12-10T15:40:26.660Z"
   }
 }
