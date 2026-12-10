@@ -104,7 +104,7 @@ struct EventsTests {
         await coordinator.refreshEvents(at: now)
         #expect(!coordinator.events.canCancel(bobs))
 
-        await coordinator.checkEventRoom(bobs)
+        await coordinator.learnEventRoomStanding(for: bobs)
 
         #expect(coordinator.events.canCancel(bobs))
         #expect(!coordinator.events.canChange(bobs))
@@ -119,7 +119,7 @@ struct EventsTests {
         port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .member)]
         await coordinator.refreshEvents(at: now)
 
-        await coordinator.checkEventRoom(bobs)
+        await coordinator.learnEventRoomStanding(for: bobs)
 
         #expect(!coordinator.events.canCancel(bobs))
         #expect(!coordinator.events.canCancel(elsewhere))

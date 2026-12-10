@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.bareJidOfMentionUri
+import social.waddle.android.jid.bareJidOf
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleCalendarDate
 import social.waddle.client.ffi.WaddleEvent
@@ -164,9 +165,9 @@ internal fun mayChangeEvent(organizer: String?, selfJid: String, isCommunityOwne
  * affiliation list. They may delete the event too, but not edit it (#3612).
  */
 internal fun administersEventRoom(members: List<WaddleRoomMemberEntry>?, selfJid: String): Boolean {
-    val self = selfJid.substringBefore('/').lowercase()
+    val self = bareJidOf(selfJid).lowercase()
     return members.orEmpty().any {
-        it.jid.substringBefore('/').lowercase() == self &&
+        bareJidOf(it.jid).lowercase() == self &&
             it.affiliation in listOf(WaddleMucAffiliation.OWNER, WaddleMucAffiliation.ADMIN)
     }
 }

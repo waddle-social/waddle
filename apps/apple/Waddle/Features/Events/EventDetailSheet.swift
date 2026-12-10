@@ -78,7 +78,7 @@ struct EventDetailSheet: View {
             }
             .padding(Theme.Spacing.l)
         }
-        .task(id: event.id) { await session.checkEventRoom(event) }
+        .task(id: event.id) { await session.learnEventRoomStanding(for: event) }
     }
 
     private func ownerActions(_ event: CommunityEvent, canEdit: Bool) -> some View {

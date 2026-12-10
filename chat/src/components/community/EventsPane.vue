@@ -96,6 +96,13 @@ function mayCancel(event: CommunityEvent): boolean {
   return mayCancelEvent(event, selfBareJid.value, props.isCommunityOwner, administeredRooms.value);
 }
 
+// ─── Identity ────────────────────────────────────────────────────────────────
+
+const selfBareJid = computed(() => {
+  const raw = props.selfJid;
+  return raw ? barePeerJid(raw) : null;
+});
+
 /** Event rooms this account owns or administers, so may cancel their events (#3612). */
 const administeredRooms = ref<ReadonlySet<string>>(new Set());
 let askedRooms = new Set<string>();
@@ -118,18 +125,14 @@ watch(
         if (administers && client === props.client) {
           administeredRooms.value = new Set([...administeredRooms.value, room]);
         }
-      }, () => undefined);
+      }, () => {
+        // Not connected: ask again next time rather than remember a "no".
+        if (client === props.client) askedRooms.delete(room);
+      });
     }
   },
   { immediate: true },
 );
-
-// ─── Identity ────────────────────────────────────────────────────────────────
-
-const selfBareJid = computed(() => {
-  const raw = props.selfJid;
-  return raw ? barePeerJid(raw) : null;
-});
 
 function isSelfAttendee(uri: string): boolean {
   const self = selfBareJid.value;

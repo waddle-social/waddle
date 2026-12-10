@@ -83,6 +83,11 @@ public final class EventsStore {
         askedRooms.insert(room).inserted
     }
 
+    /// Asks `room` again next time: its lists could not be read.
+    func forgetAsked(_ room: BareJID) {
+        askedRooms.remove(room)
+    }
+
     func noteAdministered(_ room: BareJID) {
         administeredRooms.insert(room)
     }
