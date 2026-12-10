@@ -37,6 +37,21 @@ let _crdDrift = {
 	]
 }
 
+// rustup installs a missing toolchain lazily, on the first cargo call. When
+// tasks are restored from cache, several start together and each triggers that
+// install; concurrent installs of the same component fail with "could not
+// rename 'downloaded' file". Install the pinned toolchain once, before cuenv
+// runs anything in parallel.
+_rustupToolchain: schema.#Contributor & {
+	id: "rustup"
+	tasks: [{
+		id:       "rustup.install"
+		label:    "Install pinned Rust toolchain"
+		priority: 3
+		script:   "cd operator && rustup toolchain install"
+	}]
+}
+
 schema.#Project & {
 	name: "waddle-operator"
 
@@ -56,6 +71,7 @@ schema.#Project & {
 		wc.#Cachix,
 		wc.#CuenvRelease,
 		wc.#NamespaceBazelCache,
+		_rustupToolchain,
 	]
 
 	ci: provider: github: {
