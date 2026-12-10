@@ -79,6 +79,7 @@ const HOME_FEDERATION_FEATURE: &str = "urn:waddle:s2s:0";
 mod administered_tenant;
 mod archive_inbox_upload;
 pub(crate) mod blocking;
+mod calendar_authority;
 mod caps_result;
 mod commands;
 mod community_items;
@@ -223,9 +224,9 @@ use super::super::{
     stanza_to_xml, WebSocketState,
 };
 use super::presence::{
-    get_managed_channel_for_room, host_grant_read_still_admitted, resolve_muc_room_archive_access,
-    send_current_presence_from_user_to_jid, send_unavailable_presence_from_user_to_jid,
-    RoomArchiveAccess,
+    get_managed_channel_for_room, host_grant_read_still_admitted, managed_channel_standing,
+    resolve_muc_room_archive_access, send_current_presence_from_user_to_jid,
+    send_unavailable_presence_from_user_to_jid, RoomArchiveAccess,
 };
 use crate::auth::{local_account_exists, local_account_jid_exists, Session};
 use crate::db::actor::{DbExecute, DbQuery, DbQueryOne};

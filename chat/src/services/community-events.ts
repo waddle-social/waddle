@@ -56,6 +56,24 @@ export function mayChangeEvent(
   return isCommunityOwner || isEventOrganiser(event, selfJid);
 }
 
+/**
+ * Whether to offer Cancel on `event`: to whoever may change it, and to the
+ * owners and admins of the room it names, `administeredRooms` (#3612). They
+ * cancel the whole event only; editing, or cancelling one date, stays with
+ * the organiser and community owners.
+ */
+export function mayCancelEvent(
+  event: Pick<CommunityEvent, "organizer" | "workspaceRoom">,
+  selfJid: string | null,
+  isCommunityOwner: boolean,
+  administeredRooms: ReadonlySet<string>,
+): boolean {
+  return (
+    mayChangeEvent(event, selfJid, isCommunityOwner) ||
+    (!!event.workspaceRoom && administeredRooms.has(event.workspaceRoom))
+  );
+}
+
 export function useCommunityEvents(
   xmppClient: Ref<BrowserXmppClient | null>,
   options: {

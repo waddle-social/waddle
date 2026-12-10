@@ -1,10 +1,11 @@
+use super::calendar_authority::is_calendar_owner;
 use super::community_rsvp::{
     handle_community_rsvp_publish, is_rsvp_item_id, is_well_formed_rsvp_item,
 };
 use super::session_jid::session_bare_jid;
 use super::{
-    build_pubsub_error, build_pubsub_publish_result, iq_to_xml, spaces_node_mutation_allowed, warn,
-    BareJid, PubSubError, PubSubItem, Session, WebSocketState,
+    build_pubsub_error, build_pubsub_publish_result, iq_to_xml, warn, BareJid, PubSubError,
+    PubSubItem, Session, WebSocketState,
 };
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
@@ -206,7 +207,7 @@ async fn handle_community_non_bookmark_publish(
 /// only the event its id names ([`vevents_belong_to_item`]), so owning the
 /// item id is owning the event, its changed dates and its cancelled ones.
 /// Changing an existing event is for its organiser and for community owners
-/// (`spaces_node_mutation_allowed`); an owner's change keeps the organiser.
+/// ([`is_calendar_owner`]); an owner's change keeps the organiser.
 /// Either way the store checks the organiser in the same transaction as the
 /// write. Only an owner writes an item whose id has the shape of a reply
 /// (`<uid>-rsvp-<localpart>`) outside the reply carve-out, so a member cannot
@@ -224,26 +225,15 @@ async fn authorize_event_publish(
         return Err(PubSubError::BadRequest);
     };
     let is_reply_id = is_rsvp_item_id(item_id);
-    let is_owner = spaces_node_mutation_allowed(
-        state,
-        session.map(ResolvedPrincipal::from_authenticated_session),
-        node,
-    )
-    .await
-    .map_err(|error| {
-        warn!(node, error = %error, "Failed to authorize community owner event publish");
+    let Some(session) = session else {
+        return Err(PubSubError::Forbidden);
+    };
+    let sender = session_bare_jid(session).map_err(|_| {
+        warn!(node, "Invalid session JID for a calendar event publish");
         PubSubError::InternalServerError
     })?;
-    if is_owner {
-        let owner = session.ok_or(PubSubError::Forbidden).and_then(|session| {
-            session_bare_jid(session).map_err(|_| {
-                warn!(
-                    node,
-                    "Invalid session JID for a community owner event publish"
-                );
-                PubSubError::InternalServerError
-            })
-        })?;
+    if is_calendar_owner(state, community_jid, &sender).await {
+        let owner = sender;
         let existing =
             crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid)
                 .get_items(community_jid, node, None, &[item_id.to_owned()])
@@ -260,7 +250,7 @@ async fn authorize_event_publish(
             None => Some(owner),
         });
     }
-    let member = community_member_publisher(state, session, community_jid, node)
+    let member = community_member_publisher(state, Some(session), community_jid, node)
         .await
         .map_err(|error| {
             warn!(node, error = %error, "Failed to authorize community member event publish");

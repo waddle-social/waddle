@@ -20,6 +20,26 @@ extension SessionCoordinator {
         events.finish(failed: list == nil, isOwner: owner, at: now)
     }
 
+    /// Learns whether this account owns or administers `event`'s room, so
+    /// may cancel the event (#3612). A room is asked once per connection;
+    /// when its lists cannot be read it is asked again next time.
+    public func learnEventRoomStanding(for event: CommunityEvent) async {
+        let epoch = connectionEpoch
+        guard !events.canChange(event), let room = event.workspaceRoom,
+              connection == .online, events.shouldAsk(about: room, onConnection: epoch) else { return }
+        let members = try? await port.listMembers(of: room)
+        // An answer from a stopped or replaced connection belongs to no session.
+        guard !isStopped, epoch == connectionEpoch else { return }
+        guard let members else {
+            events.forgetAsked(room)
+            return
+        }
+        let administers = members.contains {
+            $0.jid == account.jid && ($0.affiliation == .owner || $0.affiliation == .admin)
+        }
+        if administers { events.noteAdministered(room) }
+    }
+
     /// Creates or edits an event and shows it as the server stored it.
     /// Throws `PortError`.
     @discardableResult

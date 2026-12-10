@@ -3662,6 +3662,8 @@ export class BrowserXmppClient {
     this.autoJoinRoomJids = [...autoJoinRooms.values()];
   }
   async listRoomMembers(channelId: string, options?: ListRoomMembersOptions): Promise<MemberSummary[]> { this.assertRoomIdAvailable(channelId); return this.mucAdmin.listRoomMembers(channelId, options); }
+  /** Whether this account is an owner or admin of `roomJid`. */
+  async administersRoom(roomJid: string): Promise<boolean> { return this.mucAdmin.administersRoom(roomJid, this.session.jid); }
   async listRoomBots(channelId: string, options?: ListRoomMembersOptions): Promise<RoomBotSummary[]> { this.assertRoomIdAvailable(channelId); return this.mucAdmin.listRoomBots(channelId, options); }
   async setRoomAffiliation(channelId: string, jid: string, affiliation: MemberSummary["affiliation"]): Promise<void> { return this.mucAdmin.setRoomAffiliation(channelId, jid, affiliation); }
   async isCommunityOwner(tenantDomain?: string | null): Promise<boolean> { return this.mucAdmin.isCommunityOwner(tenantDomain); }

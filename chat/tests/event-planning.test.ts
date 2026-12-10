@@ -127,6 +127,15 @@ describe("public calendar planning association", () => {
     expect(api.updateCommunityEvent).toHaveBeenCalledWith("community.example.com", "public-event", expect.objectContaining({ workspaceRoom: ROOM, rrule: event.rrule, exdates: event.exdates, dtstart: event.dtstart }));
     expect(api.publishEventPlanning).toHaveBeenCalledWith(ROOM, expect.objectContaining({ id: "event", title: "London", starts_at: "2027-02-12T09:00:00.000Z" }));
   });
+  test("offers Cancel, not Edit, to an owner or admin of the event's room (#3612)", async () => {
+    const api = { ...client(), administersRoom: mock(async (_room: string) => true) };
+    const event = { id: "bobs", uid: "bobs", summary: "London", organizer: "xmpp:bob@example.com", workspaceRoom: ROOM, dtstart: { kind: "date-time", ms: Date.parse("2027-02-12T09:00:00Z") } };
+    const state = await setupVueComponent("../src/components/community/EventsPane.vue", { client: api, events: [event], isLoading: false, isPosting: false, error: null, canPost: true, isCommunityOwner: false, selfJid: SELF, communityJid: "community.example.com", serverBaseUrl: "", sessionId: null, findMaster: () => event }, import.meta.url) as unknown as { mayChange: (event: unknown) => boolean; mayCancel: (event: unknown) => boolean };
+    await Promise.resolve();
+    expect(api.administersRoom).toHaveBeenCalledWith(ROOM);
+    expect(state.mayCancel(event)).toBe(true);
+    expect(state.mayChange(event)).toBe(false);
+  });
   test("translates typed workspace relations across the WASM boundary", async () => {
     const { eventFromWasm } = await import("../src/lib/xmpp/event-types");
     const { PubsubManager } = await import("../src/lib/xmpp/client-pubsub");

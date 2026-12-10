@@ -10,10 +10,13 @@ import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.bareJidOfMentionUri
+import social.waddle.android.jid.bareJidOf
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleCalendarDate
 import social.waddle.client.ffi.WaddleEvent
 import social.waddle.client.ffi.WaddleEventParticipation
+import social.waddle.client.ffi.WaddleMucAffiliation
+import social.waddle.client.ffi.WaddleRoomMemberEntry
 import java.time.LocalDate
 
 data class EventsState(
@@ -156,6 +159,18 @@ internal fun isEventOrganizer(organizer: String?, selfJid: String): Boolean =
  */
 internal fun mayChangeEvent(organizer: String?, selfJid: String, isCommunityOwner: Boolean): Boolean =
     isCommunityOwner || isEventOrganizer(organizer, selfJid)
+
+/**
+ * Whether `selfJid` is an owner or admin of an event's room, by `members`, the room's
+ * affiliation list. They may delete the event too, but not edit it (#3612).
+ */
+internal fun administersEventRoom(members: List<WaddleRoomMemberEntry>?, selfJid: String): Boolean {
+    val self = bareJidOf(selfJid).lowercase()
+    return members.orEmpty().any {
+        bareJidOf(it.jid).lowercase() == self &&
+            it.affiliation in listOf(WaddleMucAffiliation.OWNER, WaddleMucAffiliation.ADMIN)
+    }
+}
 
 /** Keep calendar dates as dates and timed entries as explicit instants. */
 internal fun parseEventDate(value: String): WaddleCalendarDate? {

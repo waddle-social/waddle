@@ -16,6 +16,9 @@ public final class EventsStore {
     public private(set) var failed = false
     /// The account is a community owner: it may edit and cancel any event.
     public private(set) var isOwner = false
+    /// Event rooms the account owns or administers: it may cancel their
+    /// events (#3612).
+    public private(set) var administeredRooms: Set<BareJID> = []
 
     @ObservationIgnored private let account: BareJID
     @ObservationIgnored private var serial = 0
@@ -35,6 +38,9 @@ public final class EventsStore {
     /// The newest reply write of each event; the next one waits for it.
     @ObservationIgnored private var replyWrites: [String: Task<Void, any Error>] = [:]
     @ObservationIgnored var homeEventSelection: HomeEvent.Selection?
+    /// Event rooms whose affiliation lists were asked for already, with the
+    /// connection each was asked on.
+    @ObservationIgnored private var askedRooms: [BareJID: Int] = [:]
 
     public init(account: BareJID) {
         self.account = account
@@ -64,6 +70,31 @@ public final class EventsStore {
     /// account it recorded as the event's creator.
     public func canChange(_ event: CommunityEvent) -> Bool {
         isOwner || event.organizer == account
+    }
+
+    /// Whether to offer Cancel on `event`: to whoever may change it, and to
+    /// the owners and admins of the room it names (#3612). They cancel the
+    /// whole event only; editing, or cancelling one date, is not theirs.
+    public func canCancel(_ event: CommunityEvent) -> Bool {
+        canChange(event) || event.workspaceRoom.map(administeredRooms.contains) == true
+    }
+
+    /// Whether to ask `room`'s affiliation lists: once per room and
+    /// connection. A question asked on an earlier connection may never be
+    /// answered, and its answer would be dropped.
+    func shouldAsk(about room: BareJID, onConnection epoch: Int) -> Bool {
+        guard askedRooms[room] != epoch else { return false }
+        askedRooms[room] = epoch
+        return true
+    }
+
+    /// Asks `room` again next time: its lists could not be read.
+    func forgetAsked(_ room: BareJID) {
+        askedRooms[room] = nil
+    }
+
+    func noteAdministered(_ room: BareJID) {
+        administeredRooms.insert(room)
     }
 
     /// Events not given a date yet, by title.
@@ -203,6 +234,8 @@ public final class EventsStore {
         serial += 1
         events = []
         homeEventSelection = nil
+        administeredRooms = []
+        askedRooms = [:]
         changedHere = []
         replyEdits = [:]
         unsentReplies = [:]
