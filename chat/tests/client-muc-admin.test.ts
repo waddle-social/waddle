@@ -143,6 +143,20 @@ describe("MucAdmin.administersRoom", () => {
     expect(await admin.administersRoom(ROOM, "ana@example.com/web")).toBe(false);
   });
 
+  test("a room that fails rather than refuses rejects, so the caller can ask again", async () => {
+    const broken = Object.assign(new Error("server returned a stanza error: wait: internal-server-error"), {
+      condition: "internal-server-error",
+      errorType: "wait",
+    });
+    const { admin } = createAdmin({
+      list_room_members: async () => {
+        throw broken;
+      },
+    });
+
+    await expect(admin.administersRoom(ROOM, "ana@example.com/web")).rejects.toBe(broken);
+  });
+
   test("a failure that is not the room's answer rejects, so the caller can ask again", async () => {
     const { admin } = createAdmin({
       list_room_members: async () => {
