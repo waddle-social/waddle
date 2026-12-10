@@ -299,9 +299,7 @@ pub async fn start_with_config(
                 ),
                 deployment_call_settings,
             );
-        for rejection in &rejected {
-            rejection.record();
-        }
+        super::tenant_routing::record_rejections(&rejected);
         // The default host (from WADDLE_BASE_URL) must be served by a tenant
         // manifest: otherwise it is routed with no corsOrigins of any tenant.
         let default_host_covered = resolver

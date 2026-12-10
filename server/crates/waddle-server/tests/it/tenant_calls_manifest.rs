@@ -16,7 +16,7 @@ use waddle_server::server::tenant_call_settings::{
 };
 use waddle_server::server::tenant_calls::InvalidTenantCalls;
 use waddle_server::server::tenant_routing::{
-    ResolvedTenant, TenantHostResolver, TenantRoutingError,
+    calls_off_summary, ResolvedTenant, TenantHostResolver, TenantRoutingError,
 };
 use waddle_server::server::tenant_sfu::TenantSfuEnvironment;
 use waddle_sfu::TenantCallsPolicy;
@@ -547,4 +547,40 @@ fn a_reload_changes_only_the_settings_whose_value_in_force_changed() {
         ]
     );
     assert!(after.changes_since(&after).is_empty());
+}
+
+#[test]
+fn one_line_names_every_tenant_whose_calls_a_bound_turned_off() {
+    let deployment =
+        deployment(&[("WADDLE_AUDIT_RETENTION_MIN_DAYS", "60")]).expect("deployment settings");
+    let (_, rejected) = TenantHostResolver::multi_tenant_isolated_in(
+        default_tenant(),
+        &[
+            manifest("short.example", Some(json!({"auditRetentionDays": 30}))),
+            manifest("fine.example", Some(json!({"auditRetentionDays": 90}))),
+            manifest("brief.example", Some(json!({"auditRetentionDays": 45}))),
+        ],
+        TenantSfuEnvironment::new(None),
+        deployment,
+    );
+
+    let summary = calls_off_summary(&rejected).expect("a summary");
+    assert!(summary.contains("short.example: "), "{summary}");
+    assert!(summary.contains("brief.example: "), "{summary}");
+    assert!(!summary.contains("fine.example"), "{summary}");
+    assert!(summary.contains("60"), "names the bound: {summary}");
+}
+
+#[test]
+fn no_summary_when_every_tenant_keeps_its_calls() {
+    let (_, rejected) = TenantHostResolver::multi_tenant_isolated_in(
+        default_tenant(),
+        &[manifest(
+            "fine.example",
+            Some(json!({"auditRetentionDays": 90})),
+        )],
+        TenantSfuEnvironment::new(None),
+        deployment(&[]).expect("deployment settings"),
+    );
+    assert_eq!(calls_off_summary(&rejected), None);
 }
