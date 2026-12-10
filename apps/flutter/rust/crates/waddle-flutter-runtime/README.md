@@ -46,13 +46,19 @@ Generation needs the repository's `rustfmt`. No protocol XML or behavior is
 generated. The opt-in `serde` feature on the existing facade adds only JSON I/O
 serialization; existing UniFFI clients build with their original feature set.
 
-From `server/`:
+From `apps/flutter/rust/`:
 
 ```sh
-cargo test -p waddle-flutter-runtime
-cargo clippy -p waddle-flutter-runtime --all-targets -- -D warnings
-cargo build -p waddle-flutter-runtime
+cargo test --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo build --locked -p waddle-flutter-runtime
 python3 crates/waddle-flutter-runtime/scripts/smoke_library.py target/debug/libwaddle_flutter_runtime.so
+```
+
+And from `server/`:
+
+```sh
+cargo test --locked -p waddle-xmpp-client-ffi --lib
 ```
 
 Call results/events may contain media join tokens or attachment encryption

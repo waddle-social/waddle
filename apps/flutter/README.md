@@ -1,7 +1,7 @@
 # Waddle Flutter
 
-An independent Flutter app backed directly by the shared Rust XMPP client. It runs on
-Wayland desktops, Android and the web. On Android it installs alongside the
+An independent Flutter app backed directly by the shared Rust XMPP client. It targets
+**Android** and **Linux / Wayland** (with clean web transport stubs preserved under analysis). On Android it installs alongside the
 Kotlin app in `apps/android`. This app uses `social.waddle.flutter`,
 its own credential namespace, storage, resource identity and push registration.
 
@@ -11,8 +11,8 @@ its own credential namespace, storage, resource identity and push registration.
 | Authentication, account lifecycle, reconnect, views and durable outbox | Dart application runtime |
 | XMPP authentication, protocol operations and signaling | Shared Rust XMPP client |
 | Message identity, archive authority, deduplication and mutations | Shared Rust timeline |
-| Android and Wayland protocol binding | Direct `dart:ffi` to `waddle-flutter-runtime` |
-| Browser protocol binding | Rust WASM, loaded through Dart JS interop |
+| Android and Wayland protocol binding | Direct `dart:ffi` to `waddle-flutter-runtime` (`apps/flutter/rust`) |
+| Browser protocol transport stubs | Stubbed/JS interop layer kept clean under analyzer |
 | Files, secure credentials, notifications and call media | Flutter platform plugins and Dart adapters |
 
 There is no dependency on the Kotlin application's AppGraph, stores, services,
@@ -30,12 +30,20 @@ text scaling, reduced animation, adaptive navigation and restored navigation are
 supported. Room chat uses compact sender groups and a bottom composer in both
 reading orders, with formatting, attachments and safety details on demand.
 
-The UI includes server selection, device-flow sign-in, rooms, DMs, nested threads,
-a searchable Threads view, the community feed, stories, calendar events, rich composition,
-mentions, reactions, message actions, moderation, encrypted attachments,
-GIFs/stickers, profiles/status, room/group administration and voice/video calls.
-Dart orchestrates these features through typed Rust operations; Rust remains the
-protocol authority. LiveKit's Flutter SDK owns media rendering and capture.
+The UI includes multi-account simultaneous `AccountPool` sessions (up to five live
+sessions with LRU parking), XEP-0156 domain/address sign-in, server selection and
+desktop `ServerRail` indicators, device-flow sign-in, Space artwork and remote room
+linking, room passwords and read-only voice notices, XEP-0191 blocking, XEP-0045
+mediated invitations, rooms, DMs, pinned DMs, nested threads (`urn:waddle:threads:0`),
+a searchable Threads view, the community feed, stories, calendar events (7-day agenda,
+presets, `webcal://` external links, attendance filters), rich composition, RFC 5122
+`xmpp:` mentions, reactions, message actions, moderation, encrypted attachments,
+remote-media trust controls, GIFs/stickers, profiles/status, delegated co-hosted
+tenant administration, and voice/video calls with XEP-0108 `"In a call"` activity,
+lifecycle reporting, dynamic room call mixer discovery, media issue recovery banners,
+and 2-second desktop overlay HUD auto-fade. Dart orchestrates these features through
+typed Rust operations; Rust remains the protocol authority. LiveKit's Flutter SDK
+owns media rendering and capture.
 
 The [feature coverage matrix](FEATURE_PARITY.md) describes the shared workflows and their platform verification.
 
@@ -77,9 +85,14 @@ ciphertext of the notification envelope.
 
 ## Live calendar subscriptions
 
-In Calendar, copy the private subscription URL and add it to a calendar app that supports iCalendar subscriptions. Revoke the link in Waddle to stop all readers using it. Copying the link again after revocation creates a new one.
+In Calendar, copy the private community calendar feed URL or launch it directly as
+a `webcal://` link in an external calendar application.
 
-The home server lists two single-stage XEP-0050 commands under its bare domain. Both take an IQ set with no input form. `urn:waddle:calendar:subscription:1:issue` returns a completed XEP-0004 result with a hidden `FORM_TYPE` equal to the command node and a text-single `url` field. `urn:waddle:calendar:subscription:1:revoke` completes without a form and invalidates the authenticated account’s current link. The external HTTP reader returns only the deployment’s open community calendar. The existing web client can obtain the same account-scoped URL through its authenticated HTTP endpoint.
+When signed in with an HTTP session, `calendar.issueSubscription` requests
+`GET /api/calendar/community-feed-url?community_jid=...` against the server origin,
+normalizes `http://` and `https://` feed links to `webcal://` for external handoff,
+and falls back cleanly when the deployment does not expose a feed endpoint. Revoking
+live feed tokens via `calendar.revokeSubscription` currently reports `unsupported`.
 
 ## Development
 
@@ -92,7 +105,7 @@ or newer. The SDK setup helper writes only this application's local configuratio
 cd apps/flutter
 flutter pub get --enforce-lockfile
 ../../scripts/build-flutter-rust.sh --host
-WADDLE_FLUTTER_RUNTIME_LIBRARY="$PWD/../../server/target/debug/libwaddle_flutter_runtime.so" flutter test
+WADDLE_FLUTTER_RUNTIME_LIBRARY="$PWD/rust/target/debug/libwaddle_flutter_runtime.so" flutter test
 ```
 
 For Wayland, start a desktop session with a Secret Service keyring for storing
