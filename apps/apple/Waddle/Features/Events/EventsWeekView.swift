@@ -54,11 +54,11 @@ struct EventsWeekView<InitialState: View>: View {
     }
 
     private var emptyWeek: some View {
-        let canManage = session.events.canManage
-        let copy = EventsWeek.emptyCopy(for: filter, canManage: canManage)
+        let canCreate = session.events.canCreate
+        let copy = EventsWeek.emptyCopy(for: filter, canCreate: canCreate)
         return VStack(spacing: Theme.Spacing.s) {
             EmptyStateView(title: copy.title, message: copy.message, symbol: "calendar")
-            if canManage {
+            if canCreate {
                 Button("New event", action: onAdd)
                     .buttonStyle(.huddle(.primary))
             }

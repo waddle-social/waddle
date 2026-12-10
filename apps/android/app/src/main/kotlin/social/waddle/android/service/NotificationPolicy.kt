@@ -7,9 +7,13 @@ import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.messageMentionsBareJid
 import social.waddle.android.client.normalizedBareJid
+import social.waddle.android.client.plainText
 import social.waddle.android.client.prefs.UserPrefs
+import social.waddle.android.client.richBlocksOf
 import social.waddle.android.client.store.isDirectChat
 import social.waddle.android.client.store.isTimelineMutation
+import social.waddle.android.client.stripReplyFallback
+import social.waddle.android.client.withMentionLabels
 import social.waddle.android.jid.bareJidOf
 import social.waddle.android.jid.localpartOf
 import social.waddle.android.jid.resourcepartOf
@@ -83,11 +87,29 @@ class NotificationPolicy(
             conversationJid = conversationJid,
             sender = sender,
             isGroupchat = isGroupchat,
-            body = body,
+            body = notificationTextOf(message, body),
             displayedTarget = displayedTargetOf(message, isGroupchat, conversationJid),
             isMention = isMention,
             senderKey = senderKey,
         )
+    }
+
+    /**
+     * What the notification reads: the body without its XEP-0428 reply
+     * quote, mentions labelled by who they name (#2917, as on the message
+     * row), as plain text.
+     */
+    private fun notificationTextOf(message: WaddleMessage, body: String): String {
+        val display = stripReplyFallback(body, message.replyFallbackStart, message.replyFallbackEnd)
+        val names = senders.names()
+        return richBlocksOf(
+            body = display,
+            markupSpans = message.markupSpans,
+            references = message.references,
+            fallbackStart = message.replyFallbackStart,
+            fallbackEnd = message.replyFallbackEnd,
+            broadcastSpans = message.broadcastSpans,
+        ).withMentionLabels(names::nameOfMentionUri).plainText().ifBlank { display }
     }
 
     /**

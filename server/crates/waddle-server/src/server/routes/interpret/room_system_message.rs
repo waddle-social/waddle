@@ -270,16 +270,7 @@ pub(super) async fn broadcast_room_system_message_with_identity(
         }
     };
 
-    // The audience was decided before the archive write. A revoke
-    // acknowledged meanwhile must keep its occupant from receiving the
-    // message, so the audience is decided again for the delivery, and each
-    // occupant is asked again before its copy is routed.
-    crate::permissions::host_grant::reach_checkpoint(
-        crate::permissions::host_grant::DecisionCheckpoint::SystemMessageArchived,
-        &room,
-    )
-    .await;
-    let mut audience = delivery_audience(deps, &room, &snapshot.occupants).await;
+    let audience = delivery_audience(deps, &room, &snapshot.occupants).await;
 
     // Fan out to every joined occupant. One `RouteToConnection`
     // per occupant full JID with the message's `to` set to that
@@ -288,10 +279,7 @@ pub(super) async fn broadcast_room_system_message_with_identity(
     // recipient-pass logic (incoming-blocking, archive, inbox) sees
     // a stanza addressed to the room bare JID and may misroute.
     let mut occupants = Vec::with_capacity(audience.occupants.len());
-    for occupant in std::mem::take(&mut audience.occupants) {
-        if !audience.still_reads(deps, &room, occupant).await {
-            continue;
-        }
+    for occupant in audience.occupants {
         let mut copy = (*message).clone();
         copy.to = Some(Jid::from(occupant.full_jid.clone()));
         route_to_connection(
@@ -330,73 +318,10 @@ pub(super) async fn broadcast_room_system_message_with_identity(
     Some(stanza_id)
 }
 
-/// The occupants a room's own message is delivered to, and the decision
-/// that named them in a managed room.
+/// The occupants a room's own message is delivered to.
 #[derive(Default)]
 struct SystemMessageAudience<'o> {
     occupants: Vec<&'o RoomChainOccupant>,
-    /// The managed room's decision, `None` for a room no scope manages.
-    decision: Option<crate::permissions::host_grant::ManagedRoomGrants>,
-}
-
-impl SystemMessageAudience<'_> {
-    /// Whether `occupant` still reads the room as its copy is about to be
-    /// routed: always in a room no scope manages; in a managed room, by the
-    /// audience's decision while its ticket is current, otherwise by a
-    /// decision read now, which then serves the remaining occupants.
-    async fn still_reads(
-        &mut self,
-        deps: &Deps<'_>,
-        room: &BareJid,
-        occupant: &RoomChainOccupant,
-    ) -> bool {
-        use crate::permissions::host_grant::RoomGate;
-        let Some(decision) = &self.decision else {
-            return true;
-        };
-        if !decision.fence.is_current() {
-            let Some(state) = deps.web_socket_state else {
-                return false;
-            };
-            match state.deps.app_state.host_grants.room(room).await {
-                RoomGate::Managed(now) => self.decision = Some(now),
-                RoomGate::Unmanaged | RoomGate::Unavailable => return false,
-            }
-        }
-        let Some(state) = deps.web_socket_state else {
-            return false;
-        };
-        self.decision
-            .as_ref()
-            .is_some_and(|decision| occupant_reads(state, decision, room, occupant))
-    }
-}
-
-/// Whether the managed room's grants let `occupant` read `room`. The
-/// occupant is named without a request of its own, so it is decided on the
-/// evidence of each seat it holds on this replica, and without stream
-/// evidence when it holds none: an occupant at another server reads the
-/// room only while every stream its seats were admitted on would admit it.
-fn occupant_reads(
-    state: &crate::server::routes::websocket::WebSocketState,
-    grants: &crate::permissions::host_grant::ManagedRoomGrants,
-    room: &BareJid,
-    occupant: &RoomChainOccupant,
-) -> bool {
-    let account = occupant.full_jid.to_bare();
-    state
-        .deps
-        .app_state
-        .host_grants
-        .named_evidence(room, &account)
-        .iter()
-        .all(|evidence| {
-            grants.allows_as(
-                &account,
-                evidence,
-                crate::permissions::host_grant::HostGrantAction::Read,
-            )
-        })
 }
 
 /// At most one warning a minute that a room's own message, already
@@ -409,10 +334,10 @@ static UNDELIVERED: crate::permissions::host_grant::RateLimitedWarning =
 /// it is delivered to no one.
 const DELIVERY_AUDIENCE_READS: usize = 2;
 
-/// The audience of a room's own message after its archive write. The message
-/// is already archived, so a read that cannot decide is made once more; when
-/// neither decides, the message is delivered to no occupant and a warning
-/// naming only the kind of the failure is logged at most once a minute.
+/// The audience of a room's own message after its archive write. When it
+/// cannot be decided it is read once more; when neither read decides, the
+/// message is delivered to no occupant and a warning naming only the kind of
+/// the failure is logged at most once a minute.
 async fn delivery_audience<'o>(
     deps: &Deps<'_>,
     room: &BareJid,
@@ -434,9 +359,7 @@ async fn delivery_audience<'o>(
 }
 
 /// The occupants a room's own message is delivered to: every seated
-/// occupant of a room no enrolled scope manages; in a managed room, those
-/// whose canonical grants allow `read`. `None` when a managed room's grants
-/// cannot be read, and when the interpreter holds no WebSocket state, whose
+/// occupant. `None` when the interpreter holds no WebSocket state, whose
 /// host-grant gate is the only way to tell whether a scope manages the room.
 async fn system_message_audience<'o>(
     deps: &Deps<'_>,
@@ -448,14 +371,6 @@ async fn system_message_audience<'o>(
     match state.deps.app_state.host_grants.room(room).await {
         RoomGate::Unmanaged => Some(SystemMessageAudience {
             occupants: occupants.iter().collect(),
-            decision: None,
-        }),
-        RoomGate::Managed(grants) => Some(SystemMessageAudience {
-            occupants: occupants
-                .iter()
-                .filter(|occupant| occupant_reads(state, &grants, room, occupant))
-                .collect(),
-            decision: Some(grants),
         }),
         RoomGate::Unavailable => None,
     }

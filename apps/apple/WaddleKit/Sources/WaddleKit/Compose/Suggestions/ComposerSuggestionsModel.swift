@@ -27,11 +27,15 @@ public struct ComposerSuggestionsModel: Sendable {
         let conversation: ConversationID
         let inChannel: Bool
         let account: AccountIdentity
+        /// Whether `@` may search the home user directory. Not in a room on
+        /// another server: the directory's people are not that room's.
+        let searchesDirectory: Bool
 
-        public init(conversation: ConversationID, inChannel: Bool, account: AccountIdentity) {
+        public init(conversation: ConversationID, inChannel: Bool, account: AccountIdentity, searchesDirectory: Bool = true) {
             self.conversation = conversation
             self.inChannel = inChannel
             self.account = account
+            self.searchesDirectory = searchesDirectory
         }
     }
 
@@ -102,9 +106,10 @@ public struct ComposerSuggestionsModel: Sendable {
         switch trigger.kind {
         case .mention:
             // A room offers its occupants and broadcasts; a 1:1 its peer.
-            // Both add the directory's people for a typed query.
+            // Both add the directory's people for a typed query, unless the
+            // room is on another server.
             let isRoom = place.conversation.isRoom
-            if !trigger.query.isEmpty {
+            if !trigger.query.isEmpty, place.searchesDirectory {
                 directoryQuery = DirectoryQuery(room: place.conversation.jid, text: trigger.query)
             }
             items = MentionCandidates.matching(

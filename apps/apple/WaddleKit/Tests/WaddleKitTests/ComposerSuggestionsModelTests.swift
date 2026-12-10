@@ -75,6 +75,19 @@ struct ComposerSuggestionsModelTests {
         #expect(present("/po").list.items == [.slash(.extension(poll))])
     }
 
+    /// #3105: the home directory's people are not a room on another
+    /// server's, so `@` there offers only the room's occupants.
+    @Test func aRoomOnAnotherServerDoesNotSearchTheHomeDirectory() {
+        let remote = ComposerSuggestionsModel.Place(
+            conversation: room, inChannel: true, account: account, searchesDirectory: false
+        )
+        let priya = occupant("Priya", jid: BareJID(parsing: "priya@other.example")!)
+        let presentation = present("@pri", place: remote, occupants: [priya])
+        #expect(presentation.directoryQuery == nil)
+        #expect(presentation.list.items.count == 1)
+        #expect(present("@pri").directoryQuery == .init(room: room.jid, text: "pri"))
+    }
+
     @Test func returnAcceptsTheCommandArrowedToAndRunsAnExactOneWhateverIsHighlighted() throws {
         let text = "/"
         let open = present(text)

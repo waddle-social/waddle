@@ -33,6 +33,51 @@ test("an empty conversation cannot send, edit, or load the previous channel", as
   expect(await actions.ensureActiveMessageLoaded("old-message")).toBe(false);
 });
 
+describe("send outcomes and GIF picks", () => {
+  function roomActions(sendMessage: (...args: unknown[]) => Promise<boolean>, editMessage = async () => true) {
+    const messaging = { sendMessage, editMessage };
+    return useSendOrchestration({
+      ui: { actionError: ref("upload refused") } as never,
+      xmppClient: computed(() => null),
+      waddles: {} as never,
+      messaging: messaging as never,
+      dmMessaging: {} as never,
+      isActiveDirectDmSurface: () => false,
+      activeTarget: computed(() => messaging as never),
+      activeDmPeer: computed(() => null),
+    });
+  }
+
+  test("a GIF is sent with no markup, so no composer draft is cleared", async () => {
+    const calls: unknown[][] = [];
+    const actions = roomActions(async (...args) => {
+      calls.push(args);
+      return true;
+    });
+    actions.sendGif("https://gif.example/a.gif");
+    actions.sendGif("https://gif.example/b.gif", { threadId: "thread-1" });
+    await flushMicrotasks();
+    expect(calls[0]?.slice(0, 2)).toEqual(["https://gif.example/a.gif", undefined]);
+    expect(calls[1]?.slice(0, 2)).toEqual(["https://gif.example/b.gif", undefined]);
+    expect(calls[1]?.[5]).toEqual({ threadId: "thread-1" });
+  });
+
+  test("the composer hears how its send went, with the reason when it failed", async () => {
+    const outcomes: unknown[][] = [];
+    const done = (...args: unknown[]) => void outcomes.push(args);
+    await roomActions(async () => true).sendActiveMessage("hi", [], [], undefined, undefined, undefined, undefined, done);
+    await roomActions(async () => false).sendThreadMessage("hi", [], [], undefined, undefined, { threadId: "t" }, undefined, done);
+    expect(outcomes).toEqual([[true, undefined], [false, "upload refused"]]);
+  });
+
+  test("an edit reports whether it was sent", async () => {
+    const outcomes: boolean[] = [];
+    roomActions(async () => true, async () => false).editActiveMessage("m1", "new", [], [], undefined, (ok) => outcomes.push(ok));
+    await flushMicrotasks();
+    expect(outcomes).toEqual([false]);
+  });
+});
+
 describe("retryActiveLoad", () => {
   test("explicit DM retry recovers a superseded session before reloading", async () => {
     const calls: string[] = [];

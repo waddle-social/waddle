@@ -38,6 +38,7 @@ import { isAllowedPlayerEmbedOrigin } from "@/lib/xmpp/player-embed-allowlist";
 import { useExtensionAnnotationActions } from "@/channels/extension-annotation-actions";
 import type { ExtensionCommandResult } from "@/lib/xmpp/extension-commands";
 import { css, cx } from "styled-system/css";
+import { btn } from "styled-system/recipes";
 import ImageLightbox from "@/components/ui/ImageLightbox.vue";
 import { remoteMediaPolicyKey } from "@/lib/remote-media";
 import { isMonoBandMeta } from "./message-system-band";
@@ -231,12 +232,22 @@ const withheldMedia = computed(() => {
 // edited `/me` message follows the same path.
 const isMeAction = computed(() => parseMeAction(displayBody.value) !== null);
 const roomLinks = inject(roomLinksKey);
+const emit = defineEmits<{
+  /** A mention of a known person was clicked: open their profile. */
+  mentionClick: [jid: string, label: string];
+}>();
 function onBodyClick(event: MouseEvent) {
-  if (!roomLinks || !(event.target instanceof Element)
+  if (!(event.target instanceof Element)
     || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const mention = event.target.closest<HTMLElement>(".rich-mention[data-mention-jid]");
+  if (mention?.dataset.mentionJid) {
+    event.stopPropagation();
+    emit("mentionClick", mention.dataset.mentionJid, (mention.textContent ?? "").replace(/^@/, ""));
+    return;
+  }
   const link = event.target.closest<HTMLAnchorElement>("a[data-room-jid]");
   const roomJid = link?.dataset.roomJid;
-  if (!roomJid) return;
+  if (!roomLinks || !roomJid) return;
   event.preventDefault();
   event.stopPropagation();
   roomLinks.open(roomJid);
@@ -247,7 +258,7 @@ const renderOptions = computed(() => ({
   // Received mentions render from their XEP-0372 reference ranges,
   // labelled with the mentioned account's current display name.
   mentionLabel: displayNameFor,
-  ...(props.message.broadcastMention ? { broadcastMention: props.message.broadcastMention } : {}),
+  ...(props.message.broadcastSpans ? { broadcastSpans: props.message.broadcastSpans } : {}),
 }));
 const styledHtml = computed(() =>
   isMeAction.value
@@ -266,7 +277,7 @@ const shouldRenderTextBody = computed(() =>
 const styledBodyRef = ref<HTMLDivElement | null>(null);
 
 watch(styledBodyRef, (body, _previous, onCleanup) => {
-  if (!body || !roomLinks) return;
+  if (!body) return;
   body.addEventListener("click", onBodyClick);
   onCleanup(() => body.removeEventListener("click", onBodyClick));
 });
@@ -288,7 +299,7 @@ watch(
 // --- Presentation (Polar Huddle). Rich text keeps the editor's rules
 // (paragraphs, code, quotes, lists, links) and renders mentions in gold.
 const c = {
-  stack: css({ display: "flex", width: "100%", minWidth: 0, flexDirection: "column", alignItems: "flex-start", gap: "1.5" }),
+  stack: css({ display: "flex", width: "100%", minWidth: 0, flexDirection: "column", alignItems: "flex-start", gap: "2" }),
   rich: css({
     color: "inherit",
     overflowWrap: "anywhere",
@@ -306,7 +317,7 @@ const c = {
     "& pre": {
       fontFamily: "mono",
       fontSize: "sm",
-      lineHeight: 1.5,
+      lineHeight: "sm",
       padding: "{spacing.2.5} {spacing.4}",
       my: "2",
       maxWidth: "100%",
@@ -336,6 +347,7 @@ const c = {
       _hover: { color: "fg", textDecorationColor: "currentColor" },
     },
     "& .rich-mention": { color: "gold.text", bg: "gold.subtle", fontWeight: 700, padding: "0 {spacing.1}", borderRadius: "tag" },
+    "& .rich-mention[data-mention-jid]": { cursor: "pointer" },
   }),
   text: css({ textStyle: "message" }),
   compact: css({ textStyle: "body", lineClamp: 3 }),
@@ -402,7 +414,7 @@ const c = {
     borderRadius: "sm",
     "& svg": { width: "14px", height: "14px" },
   }),
-  linkTitle: css({ fontSize: "sm", fontWeight: 700, color: "fg", textDecoration: "none", "a&:hover": { textDecoration: "underline" } }),
+  linkTitle: css({ fontSize: "sm", lineHeight: "sm", fontWeight: 700, color: "fg", textDecoration: "none", "a&:hover": { textDecoration: "underline" } }),
   linkDescription: css({ textStyle: "caption", color: "fg.muted", lineClamp: 2 }),
   media: css({
     position: "relative",
@@ -438,7 +450,7 @@ const c = {
     cursor: "zoom-in",
     transition: "opacity {durations.fast} {easings.out}",
     _hover: { opacity: 0.9 },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
   }),
   encryptedTag: css({
     display: "flex",
@@ -452,21 +464,9 @@ const c = {
     color: "fg.muted",
     "& svg": { width: "12px", height: "12px", color: "action.text" },
   }),
-  smallButton: css({
-    px: "2.5",
-    py: "1",
-    borderRadius: "sm",
-    border: "1px solid {colors.border}",
-    bg: "bg",
-    color: "fg",
-    textStyle: "caption",
-    cursor: "pointer",
-    transition: "background-color {durations.fast} {easings.out}",
-    _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
-  }),
+  smallButton: cx(btn({ size: "sm" }), css({ flex: "none" })),
   column: css({ display: "flex", flexDirection: "column", gap: "2" }),
-  columnTight: css({ display: "flex", flexDirection: "column", gap: "1.5" }),
+  columnTight: css({ display: "flex", flexDirection: "column", gap: "2" }),
   card: css({
     display: "flex",
     flexDirection: "column",
@@ -501,11 +501,11 @@ const c = {
     cursor: "pointer",
     transition: "background-color {durations.fast} {easings.out}, border-color {durations.fast} {easings.out}",
     _hover: { borderColor: "border" , bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+    _focusVisible: { outline: "focus", outlineOffset: "2px" },
     "& > svg": { width: "16px", height: "16px", flex: "none", color: "fg.muted" },
   }),
   fileInfo: css({ flex: 1, minWidth: 0 }),
-  fileName: css({ fontSize: "sm", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
+  fileName: css({ fontSize: "sm", lineHeight: "sm", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
   fileError: css({ textStyle: "caption", color: "danger.text" }),
   fileChip: css({
     display: "inline-flex",

@@ -3,8 +3,8 @@ use super::groupchat_ingress::GroupchatFixture;
 use crate::ingress::nested::{NestedContinuation, NestedOutcome};
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_uow::{
-    initialize_room_observations, CanonicalMessageRepository, CapturedRoomSource,
-    EffectIntentRepository, RoomObservationRepository,
+    initialize_room_observations, CapturedRoomSource, ObservationRepo as RoomObservationRepository,
+    ObservationTx,
 };
 use crate::server::routes::interpret::effects::room::ExternalRoomEffect;
 use crate::server::routes::interpret::effects::{
@@ -19,7 +19,7 @@ use waddle_extensions::{
     RoomObservationSubscription, Sha256Digest, XmlAttribute, XmlElement, XmlNode,
 };
 use waddle_xmpp::ingress::{
-    DigestContext, DigestInput, IngressEffectIntent, MessageKey, NormalizedTarget, SemanticDigest,
+    DigestContext, DigestInput, IngressEffectIntent, MessageKey, NormalizedTarget,
 };
 use waddle_xmpp::protocol::handlers::register_default_message_handlers;
 use waddle_xmpp::protocol::{StanzaDispatcher, XmppStateMachine};
@@ -119,16 +119,11 @@ async fn saved_publication(
         identity: configured.identity.clone(),
         correction_target: None,
     };
-    let mut tx = f.uow.begin().await.expect("source transaction");
-    CanonicalMessageRepository::record_message(
-        &mut tx,
-        key,
-        &SemanticDigest::from_storage(1, [7; 32]).expect("digest"),
-        None,
-    )
-    .await
-    .expect("canonical source");
-    EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
+    let mut tx = ObservationTx::begin(&f.uow)
+        .await
+        .expect("source transaction");
+    tx.record_message(key).await;
+    tx.reconcile(key, std::slice::from_ref(&intent))
         .await
         .expect("frozen observer intent");
     RoomObservationRepository::sync_configured(
@@ -154,7 +149,9 @@ async fn saved_publication(
     .await
     .expect("source capture");
     tx.commit().await.expect("source commit");
-    let mut tx = f.uow.begin().await.expect("claim transaction");
+    let mut tx = ObservationTx::begin(&f.uow)
+        .await
+        .expect("claim transaction");
     let work =
         RoomObservationRepository::claim(&mut tx, &subscription, Utc::now().timestamp_millis())
             .await
@@ -166,7 +163,9 @@ async fn saved_publication(
             .expect("start")
     );
     tx.commit().await.expect("claim commit");
-    let mut tx = f.uow.begin().await.expect("finish transaction");
+    let mut tx = ObservationTx::begin(&f.uow)
+        .await
+        .expect("finish transaction");
     let outcome = RoomObservationOutcome::Completed(RoomObservationResult {
         payloads: vec![score_payload()],
         usage: None,
@@ -180,7 +179,9 @@ async fn saved_publication(
     .await
     .expect("finish"));
     tx.commit().await.expect("finish commit");
-    let mut tx = f.uow.begin().await.expect("publication transaction");
+    let mut tx = ObservationTx::begin(&f.uow)
+        .await
+        .expect("publication transaction");
     let publication =
         RoomObservationRepository::publication(&mut tx, &subscription, crate::time::now_ms())
             .await
@@ -296,7 +297,9 @@ async fn result_archive_and_stale_gate(f: IngressFixture) {
     let stale = saved_publication(&f, &fixture.room, "later-source", "later-origin").await;
     let deps = build_interpret_deps(&fixture.adapter.state, None);
     let submission = plan_room_result(&deps, stale).await.expect("stale plan");
-    let mut tx = f.uow.begin().await.expect("retract transaction");
+    let mut tx = ObservationTx::begin(&f.uow)
+        .await
+        .expect("retract transaction");
     RoomObservationRepository::retract(
         &mut tx,
         &fixture.room,
@@ -344,7 +347,7 @@ async fn real_client_room_archive_captures_observer_source(f: IngressFixture) {
     f.uow.enable_room_observations();
     let fixture = GroupchatFixture::new(&f).await;
     let configured = observer(&fixture.room);
-    let mut tx = f.uow.begin().await.expect("observer config");
+    let mut tx = ObservationTx::begin(&f.uow).await.expect("observer config");
     RoomObservationRepository::sync_configured(
         &mut tx,
         &fixture.room.domain().to_owned(),
@@ -429,7 +432,7 @@ async fn real_client_room_archive_captures_observer_source(f: IngressFixture) {
     assert_eq!(f.count("mam_messages").await, 1);
     assert_eq!(f.count("extension_room_sources").await, 1);
     assert_eq!(f.count("extension_room_observation_work").await, 1);
-    let mut tx = f.uow.begin().await.expect("durable claim");
+    let mut tx = ObservationTx::begin(&f.uow).await.expect("durable claim");
     let work = RoomObservationRepository::claim(
         &mut tx,
         &subscription(&configured, &fixture.room),

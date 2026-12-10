@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
+import { directMentionCandidates } from "@/lib/mentions";
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
+import { composerAccountKey } from "@/components/chat/composer-drafts";
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
 import { useStore } from "@nanostores/vue";
 import {
@@ -13,10 +16,6 @@ import {
   mucCallParticipantCounts,
 } from "@/lib/calls/muc-call-presence";
 import { $dmCallActivities } from "@/lib/calls/dm-call-activity";
-import {
-  activeChannelRailCallCount,
-  activeDmRailCallCount,
-} from "@/lib/calls/call-rail-counts";
 import {
   answerIncomingDmCallActivity,
   endRecoveredDmCallAction,
@@ -44,7 +43,9 @@ import EventsPane from "@/components/community/EventsPane.vue";
 import ChatAppModals from "@/components/chat/ChatAppModals.vue";
 import ChatMobileDrawers from "@/components/chat/ChatMobileDrawers.vue";
 import ContentArea from "@/components/chat/ContentArea.vue";
-import SupersededRecoveryBanner from "@/components/chat/SupersededRecoveryBanner.vue";
+import ConnectionNotice from "@/components/chat/ConnectionNotice.vue";
+import { useConnectionNotice } from "@/components/chat/composables/use-connection-notice";
+import { canModerateMessages } from "@/components/chat/message-moderation";
 import ExtensionRouteRail from "@/components/chat/ExtensionRouteRail.vue";
 import ExtensionRouteView from "@/components/chat/ExtensionRouteView.vue";
 import ThreadPanel from "@/components/chat/ThreadPanel.vue";
@@ -55,7 +56,7 @@ import { toast } from "@/ui/toaster";
 import RoomsPage from "@/components/community/pages/RoomsPage.vue";
 import MembersPage from "@/components/community/pages/MembersPage.vue";
 import MemberProfileCard from "@/components/community/pages/MemberProfileCard.vue";
-import PeopleRail from "@/components/community/PeopleRail.vue";
+import { RefreshCw } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { btn, empty } from "styled-system/recipes";
 import spotEmpty from "@waddle/design/assets/spot-empty.svg?url";
@@ -67,7 +68,6 @@ import CallAudioPlaybackPrompt from "@/components/calls/CallAudioPlaybackPrompt.
 import CurrentCallPanel from "@/components/calls/CurrentCallPanel.vue";
 import { buildHref, navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
 import { buildHomeDashboardProps } from "@/home/dashboard-props";
-import type { MessageThreadEntry } from "@/channels/threads";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
 import { selfRoomNick } from "@/lib/avatars/author-jid";
@@ -77,10 +77,7 @@ import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
 import { isEventUpcomingOrOngoing, sortEventsUpcomingFirst, type CommunityEvent, type FeedPostInput, type StoryPostInput } from "@/lib/xmpp-client";
 import { eventBounds } from "@/lib/xmpp/event-calendar";
 import type { MemberCardModel } from "@/shell/controllers/use-people-rail";
-import type { ActivityPublication, MoodPublication, TunePublication } from "@/lib/xmpp/pep-types";
-import { setManualActivity } from "@/presence/self-activity";
 import { $ownNotificationsSuppressed } from "@/presence/presence-store";
-import type { VCard4Edit, VCard4Profile } from "@/lib/xmpp/vcard4-types";
 import { installMessageToolbarLifecycleSuppression } from "@/stores/message-toolbar";
 import { roomLocation } from "@/lib/channel-grouping";
 import {
@@ -97,6 +94,7 @@ const controller = props.controller;
 // Room composers (main, thread, call chat) report their `@query` here so
 // people without room presence can be mentioned via the user directory.
 provide(mentionDirectoryKey, controller.mentionDirectory);
+provide(composerAccountKey, () => (connectionStore.session ? sessionAccountKey(connectionStore.session) : ""));
 // Media in messages from other servers waits for the user to load it.
 provide(remoteMediaPolicyKey, (message) => {
   const accountDomain = controller.selfDomain.value;
@@ -173,12 +171,7 @@ const {
   handleToggleNotifications,
   handleToggleMessageSounds,
   openUserSettings,
-  openHome,
-  openDmList,
-  openThreads,
-  openUnread,
-  openRooms,
-  openMembers,
+  goBack,
   openCommunitySurface,
   closeUserSettings,
   handleLogout,
@@ -193,6 +186,7 @@ const {
   handleAddPeopleToDm,
   openCreateChannelDialog,
   openChannelEdit,
+  handleLeaveChannel,
   sendActiveMessage,
   sendThreadMessage,
   sendCallChatMessage,
@@ -208,6 +202,9 @@ const {
   notifyActiveComposing,
   editActiveMessage,
   retractActiveMessage,
+  retryActiveMessage,
+  discardActiveMessage,
+  moderateActiveMessage,
   reactActiveMessage,
   markActiveDisplayed,
   invokeActiveExtensionAction,
@@ -220,12 +217,13 @@ const {
   loadOlderThreadMessages,
   pinActiveMessage,
   unpinActiveMessage,
+  unpinActiveStanza,
   jumpToPinnedMessage,
 } = props.controller;
 
 /** Server and space of the open room, for the conversation header's breadcrumb and remote-room notice. */
 const activeRoomLocation = computed(() =>
-  roomLocation(activeRoomChannel.value, waddles.sortedSpaces.value, remoteCommunities.sidebarSpaces.value),
+  roomLocation(activeRoomChannel.value, waddles.sortedSpaces.value, remoteCommunities.sidebarSpaces.value, waddles.remoteRoomSuggestions.value),
 );
 
 /**
@@ -239,16 +237,9 @@ const mucCallParticipantsStore = useStore($mucCallParticipants);
 const mucCallTerminatePendingStore = useStore($mucCallTerminatePendingSessions);
 const mucCallMediaStore = useStore($mucCallMedia);
 const dmCallActivitiesStore = useStore($dmCallActivities);
-const callStateStore = useStore($callState);
 const activityGroupCallStarting = ref(false);
 const callParticipantCounts = computed<Record<string, number>>(() => {
   return mucCallParticipantCounts(retainedMucCallParticipantsStore.value);
-});
-const activeChannelCallCount = computed(() => {
-  return activeChannelRailCallCount(callParticipantCounts.value, callStateStore.value);
-});
-const activeDmCallCount = computed(() => {
-  return activeDmRailCallCount(dmCallActivitiesStore.value, callStateStore.value);
 });
 const managedMucDomain = computed(() =>
   normalizeMucServiceDomain(waddles.mucServiceJid.value) || (selfDomain.value ? `muc.${selfDomain.value}` : ""),
@@ -318,11 +309,11 @@ const contentPaneClass = computed(() => {
   }
   return "";
 });
-const activeDmThreadEntries = computed<MessageThreadEntry[]>(() => {
-  if (ui.sidebarMode.value !== "dms" || !activeDmPeer.value) return [];
-  return [...threads.index.value.values()].sort((left, right) => right.lastTs.localeCompare(left.lastTs));
-});
 const threadPanelIsDm = computed(() => ui.sidebarMode.value === "dms" && !!activeDmPeer.value);
+// A DM thread offers its peer, not the room's people or broadcasts.
+const threadMentionCandidates = computed(() =>
+  threadPanelIsDm.value && activeDmPeer.value ? directMentionCandidates(activeDmPeer.value.peerJid) : mentionCandidates.value,
+);
 const threadPanelConversationActive = computed(() =>
   (ui.sidebarMode.value === "channels" || ui.sidebarMode.value === "dms") &&
   activeRightPanel.value === "thread" &&
@@ -459,10 +450,6 @@ provide(roomLinksKey, {
   },
 });
 
-function onSelectCommunitySurface(surface: "feed" | "events") {
-  openCommunitySurface(surface);
-}
-
 function onSelectChannelFromSidebar(id: string | null, roomJid?: string) {
   if (id) {
     selectChannel(id, roomJid ? { roomJid } : undefined);
@@ -480,18 +467,6 @@ async function lookupActiveConversationLinkPreview(body: string) {
   return client.lookupLinkPreview(body, scope);
 }
 
-function requireFeedPepClient() {
-  const client = xmppClient.value;
-  if (!client) {
-    throw new Error("Reconnect before publishing this update.");
-  }
-  return client;
-}
-
-async function refreshFeedAfterPepPublish(): Promise<void> {
-  await socialFeed.refresh();
-}
-
 async function publishFeedPost(input: FeedPostInput): Promise<void> {
   const entry = await socialFeed.post(input);
   if (!entry) {
@@ -504,39 +479,6 @@ async function publishFeedStory(input: StoryPostInput): Promise<void> {
   if (!story) {
     throw new Error(stories.error.value ?? "Couldn't publish story.");
   }
-}
-
-async function publishFeedMood(input: MoodPublication): Promise<void> {
-  await requireFeedPepClient().publishMood(input);
-  await refreshFeedAfterPepPublish();
-}
-
-async function publishFeedActivity(input: ActivityPublication): Promise<void> {
-  // The activity node is owned by the ActivityCoordinator (so the in-call
-  // overlay and manual activity don't clobber each other); record the intent
-  // and the coordinator publishes synchronously before the feed refresh.
-  // `requireFeedPepClient` keeps the connected-guard error UX.
-  requireFeedPepClient();
-  setManualActivity(input);
-  await refreshFeedAfterPepPublish();
-}
-
-async function publishFeedTune(input: TunePublication): Promise<void> {
-  await requireFeedPepClient().publishTune(input);
-  await refreshFeedAfterPepPublish();
-}
-
-async function fetchFeedProfile(): Promise<VCard4Profile | null> {
-  const selfJid = connectionStore.session?.jid;
-  if (!selfJid) {
-    throw new Error("Reconnect before loading your profile.");
-  }
-  return requireFeedPepClient().fetchVCard4(selfJid);
-}
-
-async function publishFeedProfile(input: VCard4Edit): Promise<void> {
-  await requireFeedPepClient().publishVCard4(input);
-  await refreshFeedAfterPepPublish();
 }
 
 function getCallSender(): CallWireSender | null {
@@ -664,7 +606,7 @@ function onAdminNavigate(match: AdminMatch) {
   navigate(match);
 }
 function onAdminBack() {
-  openHome();
+  goBack();
 }
 function markInboxRead(roomJid: string, threadId?: string) {
   if (threadId) {
@@ -675,12 +617,50 @@ function markInboxRead(roomJid: string, threadId?: string) {
   }
 }
 
-/** A page header's sidebar button. On phones the sidebar is the home
- * screen (Mobile-Home board), so it goes back there; wider screens keep
- * the drawer, though their sidebar is always visible. */
-function openNav() {
-  if (window.matchMedia("(max-width: 767.98px)").matches) openHome();
-  else ui.showMobileNav.value = true;
+/** The room header's members button: the members dialog where there is room
+ * for it (lg and up), the Details drawer on smaller screens. */
+function openRoomDetails() {
+  if (window.matchMedia("(min-width: 64rem)").matches) ui.showMembers.value = true;
+  else ui.showMobileDetails.value = true;
+}
+
+/** Pinning in the open conversation: anyone in a DM; in a room, per its pin policy. */
+const activeCanPin = computed(() => {
+  if (ui.sidebarMode.value === "dms") return true;
+  const me = selfNickIn(activeChannelRoomJid.value);
+  if (!me || messaging.roomPresence.value[me] === undefined) return false;
+  if ((activeRoomChannel.value?.pinPermission ?? "admins-only") === "anyone") return true;
+  const affiliation = authorAuthorityByNick.value[me]?.affiliation ?? "none";
+  return affiliation === "owner" || affiliation === "admin";
+});
+/** Deleting other people's messages in a thread: rooms only, never a 1:1 or group DM. */
+const threadCanModerate = computed(() => {
+  if (threadPanelIsDm.value || waddles.currentChannel.value?.isGroupDm) return false;
+  const me = selfNickIn(activeChannelRoomJid.value);
+  return !!me && canModerateMessages(authorAuthorityByNick.value[me]);
+});
+/** XEP-0045 §7.5: a visitor in a moderated room has no voice (as ContentArea's `roomNoVoice`). */
+const threadNoVoice = computed(() => {
+  if (threadPanelIsDm.value || !waddles.currentChannel.value?.features?.includes("muc_moderated")) return false;
+  const me = selfNickIn(activeChannelRoomJid.value);
+  return !!me && authorAuthorityByNick.value[me]?.role === "visitor";
+});
+function addPeopleToRoom() {
+  ui.focusMemberSearch.value = true;
+  ui.showMembers.value = true;
+}
+
+// Connection and update notices show on every page, not only in a conversation.
+const { connectionNotice } = useConnectionNotice({
+  status: () => messaging.xmppStatus.value,
+  queuedMessageCount: () =>
+    activeMessages.value.filter((message) =>
+      message.isSelf && (message.deliveryStatus === "sending" || message.deliveryStatus === "failed"),
+    ).length,
+});
+async function onConnectionNoticeAction() {
+  if (connectionNotice.value?.actionKind !== "recover-superseded") return;
+  await xmppClient.value?.recoverSupersededSession();
 }
 let disconnectMessageToolbarLifecycle: (() => void) | null = null;
 
@@ -723,56 +703,26 @@ onUnmounted(() => {
   disconnectMessageToolbarLifecycle = null;
 });
 
-/**
- * Superseded recovery outside the conversation surface: `ContentArea` owns
- * the connection banner, but dashboard / feed / events / threads / unread /
- * settings are sibling branches that render no recovery affordance while the
- * sticky superseded latch rejects every automatic reconnect. Surface the
- * explicit Reconnect action at the shell level for exactly those branches.
- */
-const supersededOutsideConversation = computed(() => {
-  if (messaging.xmppStatus.value.kind !== "superseded") return false;
-  return (
-    ui.activePage.value === "dashboard"
-    || ui.activeCommunitySurface.value === "feed"
-    || ui.activeCommunitySurface.value === "events"
-    || ui.activePage.value === "threads"
-    || ui.activePage.value === "unread"
-    || ui.activePage.value === "rooms"
-    || ui.activePage.value === "members"
-    || ui.activePage.value === "settings"
-    || ui.activePage.value === "admin"
-  );
-});
-
-/**
- * Open right-side panels hide `ContentArea`'s own banner: ANY active right
- * panel (thread, pinned, extension) hides the content pane on mobile via
- * the desktop-split class, and a nested thread hides it entirely on both.
- * Whenever the desktop split still shows ContentArea, the shell banner is
- * `md:hidden` to avoid doubling it there.
- */
-const supersededThreadStackDepth = computed(() =>
-  activeRightPanel.value === "thread" ? activeThreadStack.value.length : 0,
-);
-const supersededContentPaneObscured = computed(() => activeRightPanel.value !== null);
-const supersededBannerVisible = computed(() =>
-  messaging.xmppStatus.value.kind === "superseded"
-  && (supersededOutsideConversation.value || supersededContentPaneObscured.value),
-);
-const supersededBannerClass = computed(() =>
-  !supersededOutsideConversation.value
-  && supersededContentPaneObscured.value
-  && supersededThreadStackDepth.value < 2
-    ? hiddenFromMdClass
-    : "",
-);
-
 const adminViewClass = css({ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 });
-const hiddenFromMdClass = css({ md: { display: "none" } });
 const phoneHomeClass = css({ display: "flex", flex: 1, minHeight: 0, md: { display: "none" } });
 const desktopHomeClass = css({ display: "none", md: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
-const supersededBannerFrameClass = css({ position: "absolute", insetInline: 0, top: 0, zIndex: "panel" });
+// "Update ready": a full-width row above the page, on every page.
+const updateNoticeClass = css({
+  flex: "none",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  px: "gutter",
+  py: "3",
+  borderBottom: "1px solid {colors.border.soft}",
+  bg: "action.subtle",
+  color: "fg",
+  textStyle: "caption",
+  sm: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  "& p": { margin: 0, color: "fg.muted" },
+  "& p:first-child": { fontWeight: 700, color: "fg", fontSize: "sm", lineHeight: "sm" },
+});
+const updateButtonClass = cx(btn({ variant: "primary", size: "sm" }), css({ flex: "none" }));
 // Collapsed right-hand panels: a slim vertical strip per inactive panel (lg and up).
 const accordionBarClass = css({
   display: "none",
@@ -780,7 +730,7 @@ const accordionBarClass = css({
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
-    width: "44px",
+    width: "target",
     minHeight: 0,
     flex: "none",
     pt: "5",
@@ -805,7 +755,7 @@ const accordionLabelClass = css({
 const contextColumnClass = css({ flex: 1, display: "flex", flexDirection: "column", gap: "3", padding: "4", minHeight: 0 });
 const contextCard = cardClasses("quiet");
 // ProfileCard board, empty state: centred in the panel.
-const noOnePickedClass = cx(empty(), css({ flex: 1, justifyContent: "center", "& h2": { margin: 0, font: "700 24px/1.25 {fonts.display}" } }));
+const noOnePickedClass = cx(empty(), css({ flex: 1, justifyContent: "center", "& h2": { margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}" } }));
 const seeEventsClass = cx(btn({ size: "sm" }), css({ alignSelf: "flex-start" }));
 
 /** Answer a password-protected room's `not-authorized` with the entered password, then load the room. */
@@ -817,30 +767,19 @@ async function joinActiveRoomWithPassword(password: string) {
   await client.joinRoomWithPassword(roomJid, password);
   await selectChannel(channel.id, { roomJid, intent: "explicit-navigation" });
 }
-
-async function recoverSupersededFromShell() {
-  await xmppClient.value?.recoverSupersededSession();
-}
 </script>
 
 <template>
   <div class="chat-app-shell">
     <CallAudioPlaybackPrompt />
-    <ChatMobileDrawers
-      :controller="controller"
-      :active-channel-call-count="activeChannelCallCount"
-      :active-dm-call-count="activeDmCallCount"
-      :call-participant-counts="callParticipantCounts"
-      :call-participants="retainedMucCallParticipantsStore"
-      :call-media-by-room="retainedMucCallMediaStore"
-    />
+    <ChatMobileDrawers :controller="controller" />
     <CurrentCallPanel
       class="current-call-panel--mobile"
       :channels="waddles.sortedChannels.value"
       :conversations="dmConversations.conversations.value"
-      :active-channel-id="waddles.activeChannelId.value"
+      :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
       :active-channel-room-jid="activeChannelRoomJid"
-      :active-peer-jid="dmConversations.activePeerJid.value"
+      :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
       @select-channel="onSelectChannelFromSidebar"
       @select-dm="selectDm"
     />
@@ -849,16 +788,15 @@ async function recoverSupersededFromShell() {
       :channels="waddles.sortedChannels.value"
       :group-dms="groupDmConversations"
       :conversations="dmConversations.conversations.value"
-      :active-channel-id="waddles.activeChannelId.value"
+      :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
       :active-channel-room-jid="activeChannelRoomJid"
-      :active-peer-jid="dmConversations.activePeerJid.value"
+      :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
       :sidebar-mode="ui.sidebarMode.value"
       :active-channel-jids="messaging.activeChannels.value"
       :call-participants="retainedMucCallParticipantsStore"
       :call-media-by-room="retainedMucCallMediaStore"
       :managed-muc-domain="managedMucDomain"
       :self-full-jid="selfFullJid"
-      hide-current-call
       @select-channel="onSelectChannelFromSidebar"
       @select-group-dm="selectGroupDm"
       @join-channel-call="joinChannelCallFromActivity"
@@ -872,18 +810,19 @@ async function recoverSupersededFromShell() {
 
     <!-- Community shell: sidebar + page + right-hand panel -->
     <CommunityShell :controller="controller">
-      <!-- Superseded recovery: the shell's main column is a flex column,
-           so an in-flow banner would push the active page down. Pin it
-           across the full column width instead; its own background/border
-           keep it readable over any surface. -->
-      <div
-        v-if="supersededBannerVisible"
-        :class="[supersededBannerFrameClass, supersededBannerClass]"
-      >
-        <SupersededRecoveryBanner
-          :detail="messaging.xmppStatus.value.detail"
-          @recover="recoverSupersededFromShell"
-        />
+      <!-- Connection state (offline, reconnecting, resumed in another tab) and
+           a ready update, above whichever page is open. The connection
+           notice floats over the page top instead of pushing it down. -->
+      <ConnectionNotice v-if="connectionNotice" :notice="connectionNotice" @action="onConnectionNoticeAction" />
+      <div v-if="appUpdate.updateAvailable.value" role="status" aria-live="polite" aria-atomic="true" :class="updateNoticeClass">
+        <div>
+          <p>Update ready</p>
+          <p>{{ appUpdate.isApplyingUpdate.value ? "Refreshing to load the latest version." : "A newer version is ready. Refresh to load it." }}</p>
+        </div>
+        <button type="button" :class="updateButtonClass" :disabled="appUpdate.isApplyingUpdate.value" @click="refreshAppUpdate">
+          <RefreshCw aria-hidden="true" />
+          <span>{{ appUpdate.isApplyingUpdate.value ? "Refreshing…" : "Refresh" }}</span>
+        </button>
       </div>
       <!-- Main content -->
       <!-- Admin sits in the same sidebar shell (App-Admin board). -->
@@ -913,7 +852,6 @@ async function recoverSupersededFromShell() {
             @select-contact="handleOpenDm"
             @reconnect-dm="reconnectDmFromDock"
             @end-dm="endRecoveredDmFromActivity"
-            @open-nav="openNav"
           />
         </div>
       </template>
@@ -935,15 +873,10 @@ async function recoverSupersededFromShell() {
         :initial-composer-mode="ui.feedDefaultComposerMode.value"
         :publish-post="publishFeedPost"
         :publish-story="publishFeedStory"
-        :publish-mood="publishFeedMood"
-        :publish-activity="publishFeedActivity"
-        :publish-tune="publishFeedTune"
-        :fetch-profile="fetchFeedProfile"
-        :publish-profile="publishFeedProfile"
         @refresh="socialFeed.refresh(); stories.refresh()"
         @story-selected="(id) => stories.markStoryRead(id)"
         @react="(id, emoji) => stories.toggleReaction(id, emoji)"
-        @open-nav="openNav"
+        @open-nav="goBack()"
       />
       <EventsPane
         v-else-if="ui.activeCommunitySurface.value === 'events'"
@@ -953,6 +886,7 @@ async function recoverSupersededFromShell() {
         :is-posting="communityEvents.isPosting.value"
         :error="communityEvents.error.value"
         :can-post="!!connectionStore.session"
+        :is-community-owner="communityEvents.isCommunityOwner.value"
         :self-jid="connectionStore.session?.jid ?? null"
         :community-jid="communityJid"
         :server-base-url="connectionStore.activeServerUrl"
@@ -965,7 +899,7 @@ async function recoverSupersededFromShell() {
         @cancel-series="(id) => communityEvents.cancel(id)"
         @cancel-instance="(uid, dtstart) => communityEvents.cancelInstance(uid, dtstart)"
         @rsvp="(event, partstat) => onCommunityRsvp(event, partstat)"
-        @open-nav="openNav"
+        @open-nav="goBack()"
       />
       <ThreadsView
         v-else-if="ui.activePage.value === 'threads'"
@@ -973,7 +907,7 @@ async function recoverSupersededFromShell() {
         :root-author-jid="threadsListRootAuthorJid"
         :on-select-thread-entry="onSelectThreadEntry"
         :on-join-channel-call="joinChannelCallFromActivity"
-        @open-nav="openNav"
+        @open-nav="goBack()"
       />
       <UnreadView
         v-else-if="ui.activePage.value === 'unread'"
@@ -982,8 +916,12 @@ async function recoverSupersededFromShell() {
         :on-select-channel="(id: string) => selectChannel(id)"
         :on-select-thread="onSelectThread"
         :on-refresh-inbox="channelUnread.hydrateFromInbox"
+        :dm-conversations="dmConversations.conversations.value"
+        :on-select-dm="(peerJid: string) => selectDm(peerJid)"
+        :on-select-group-dm="(roomJid: string) => selectGroupDm(roomJid)"
         @mark-read="markInboxRead"
-        @open-nav="openNav"
+        @mark-dm-read="(peerJid: string) => dmConversations.markRead(peerJid)"
+        @open-nav="goBack()"
       />
       <RoomsPage
         v-else-if="ui.activePage.value === 'rooms'"
@@ -992,31 +930,30 @@ async function recoverSupersededFromShell() {
         :call-participants="retainedMucCallParticipantsStore"
         :call-media-by-room="retainedMucCallMediaStore"
         :managed-muc-domain="managedMucDomain"
-        :self-full-jid="selfFullJid"
-        :dm-thread-entries="activeDmThreadEntries"
         :join-channel-call="joinChannelCallFromActivity"
-        :leave-channel-call="leaveRetainedChannelCall"
-        :answer-dm="answerDmFromActivity"
-        :reconnect-dm="reconnectDmFromDock"
-        :end-dm="endRecoveredDmFromActivity"
-        @open-nav="openNav"
+        @open-nav="goBack()"
       />
       <MembersPage
         v-else-if="ui.activePage.value === 'members'"
         :controller="controller"
-        :call-participants="retainedMucCallParticipantsStore"
         @select-member="onSelectMember"
-        @open-nav="openNav"
+        @open-nav="goBack()"
       />
       <UserSettingsPage
         v-else-if="ui.activePage.value === 'settings' && connectionStore.session"
         :session="connectionStore.session"
         :xmpp-client="xmppClient"
         :message-sounds-enabled="notifications.messageSoundsEnabled.value"
+        :notification-permission="notifications.permissionState.value"
+        :notifications-enabled="notifications.notificationsEnabled.value"
         :web-commit-sha="version.webCommitSha.value"
         :server-version="version.serverVersion.value"
+        :section="ui.settingsSection.value"
         @close="closeUserSettings"
         @toggle-message-sounds="handleToggleMessageSounds"
+        @request-notifications="handleRequestNotifications"
+        @toggle-notifications="handleToggleNotifications"
+        @logout="handleLogout"
       />
       <template v-else>
         <!--
@@ -1045,6 +982,7 @@ async function recoverSupersededFromShell() {
             ]"
           >
             <ContentArea
+              @open-settings="openUserSettings('profile')"
               :ref="setContentAreaRef"
               v-model:draft="activeDraft"
               v-model:forum-title="activeForumTitle"
@@ -1063,13 +1001,13 @@ async function recoverSupersededFromShell() {
               :channel-access-condition="activeRoomAccessRequirement?.condition ?? null"
               :join-with-password="joinActiveRoomWithPassword"
               :error-action-label="activeErrorActionLabel"
-              :update-available="appUpdate.updateAvailable.value"
-              :is-applying-update="appUpdate.isApplyingUpdate.value"
               :is-loading-messages="contentAreaIsLoadingMessages"
               :is-loading-older-messages="activeIsLoadingOlderMessages"
               :has-older-messages="activeHasOlderMessages"
               :is-sending="activeIsSending"
-              :can-manage-channels="waddles.canManageCurrentChannel.value"
+              :can-manage-channels="waddles.canOpenRoomSettings.value"
+              :can-add-people-to-room="waddles.canManageCurrentMembers.value"
+              :can-leave-room="waddles.canLeaveCurrentChannel.value"
               :member-count="displayedMemberCount"
               :member-state="displayedMemberState"
               :typing-users="activeTypingUsers"
@@ -1088,7 +1026,6 @@ async function recoverSupersededFromShell() {
               :upload-progress="activeUploadProgress"
               :thread-index="threads.index.value"
               :thread-unread-by-id="activeThreadUnreadById"
-              :right-panel-open="!!activeRightPanel"
               :xmpp-client="xmppClient"
               :notify-settings="notifySettings"
               :reaction-mode="reactionModeTarget === 'main' ? reactionModeState : null"
@@ -1099,6 +1036,12 @@ async function recoverSupersededFromShell() {
               @typing="notifyActiveComposing"
               @edit-message="editActiveMessage"
               @retract-message="retractActiveMessage"
+              @retry-message="retryActiveMessage"
+              @discard-message="discardActiveMessage"
+              @dismiss-error="ui.clearActionError()"
+              @add-people-to-room="addPeopleToRoom"
+              @leave-room="handleLeaveChannel"
+              @moderate-message="moderateActiveMessage"
               @react-message="reactActiveMessage"
               @pin-message="pinActiveMessage"
               @unpin-message="unpinActiveMessage"
@@ -1108,8 +1051,8 @@ async function recoverSupersededFromShell() {
               @load-older="loadOlderActiveMessages"
               @retry-load="retryActiveLoad"
               @edit-channel="openChannelEdit"
-              @open-nav="openNav"
-              @open-details="ui.showMobileDetails.value = true"
+              @open-nav="goBack()"
+              @open-details="openRoomDetails"
               @open-dm="handleOpenDm"
               @add-people-to-dm="handleAddPeopleToDm"
               @open-thread="openThread"
@@ -1119,7 +1062,6 @@ async function recoverSupersededFromShell() {
               @reconnect-dm="reconnectDmFromDock"
               @end-dm="endRecoveredDmFromActivity"
               :invoke-extension-action="invokeActiveExtensionAction"
-              @refresh-update="refreshAppUpdate"
             />
           </div>
 
@@ -1143,11 +1085,11 @@ async function recoverSupersededFromShell() {
             <button
               type="button"
               :class="accordionBarClass"
-              title="Back to channel"
+              :title="threadPanelIsDm ? 'Back to the conversation' : 'Back to the room'"
               @click="closeThreadPanel"
             >
               <span :class="accordionLabelClass">
-                {{ threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : 'Direct message') : (waddles.currentChannel.value?.name ?? 'Channel') }}
+                {{ threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : 'Direct message') : (waddles.currentChannel.value?.name ?? 'Room') }}
               </span>
             </button>
             <!-- Ancestor thread bars: levels older than the parent (skip last 2 = parent + active) -->
@@ -1172,7 +1114,7 @@ async function recoverSupersededFromShell() {
               && (activeChannelRoomJid || activeDmPeer?.peerJid)"
             type="button"
             :class="accordionBarClass"
-            title="Pinned messages"
+            title="Pinned"
             @click="activateRightPanel('pinned')"
           >
             <span :class="accordionLabelClass">
@@ -1211,7 +1153,7 @@ async function recoverSupersededFromShell() {
               :room-authority="authorAuthorityByNick"
               :room-presence="threadPanelIsDm ? {} : messaging.roomPresence.value"
               :room-last-seen="threadPanelIsDm ? {} : messaging.roomLastSeen.value"
-              :mention-candidates="mentionCandidates"
+              :mention-candidates="threadMentionCandidates"
               :slow-mode-cooldown="threadPanelIsDm ? 0 : messaging.slowModeCooldown.value"
               :is-sending="false"
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 2] ?? '')"
@@ -1222,13 +1164,17 @@ async function recoverSupersededFromShell() {
               :room-jid="threadPanelIsDm ? null : activeChannelRoomJid"
               :hide-composer="true"
               :reaction-mode="null"
+              :can-moderate="threadCanModerate"
               :link-preview-lookup="lookupActiveConversationLinkPreview"
               :link-preview-scope="threadPanelIsDm ? activeDmPeer?.peerJid ?? null : activeChannelRoomJid"
+              @moderate-message="moderateActiveMessage"
               @close="closeThreadPanel"
               @pop-to="popThreadTo"
               @push-thread="(threadId) => pushThreadFromStack(activeThreadStack.slice(0, -1), threadId)"
               @edit-message="editActiveMessage"
               @retract-message="retractActiveMessage"
+              @retry-message="retryActiveMessage"
+              @discard-message="discardActiveMessage"
               @react-message="reactActiveMessage"
               :invoke-extension-action="invokeActiveExtensionAction"
               @displayed="markActiveDisplayed"
@@ -1256,7 +1202,7 @@ async function recoverSupersededFromShell() {
               :room-presence="threadPanelIsDm ? {} : messaging.roomPresence.value"
               :room-last-seen="threadPanelIsDm ? {} : messaging.roomLastSeen.value"
               :typing-users="threadPanelIsDm ? [] : (messaging.typingByThread.value[activeThreadStack[activeThreadStack.length - 1] ?? ''] ?? [])"
-              :mention-candidates="mentionCandidates"
+              :mention-candidates="threadMentionCandidates"
               :slow-mode-cooldown="threadPanelIsDm ? 0 : messaging.slowModeCooldown.value"
               :is-sending="activeIsSending"
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 1] ?? '')"
@@ -1268,6 +1214,9 @@ async function recoverSupersededFromShell() {
               :reaction-mode="reactionModeTarget === 'thread' ? reactionModeState : null"
               :target-message-id="activeThreadTargetMessageId"
               :target-message-request-id="activeThreadTargetRequestId"
+              :can-moderate="threadCanModerate"
+              :no-voice="threadNoVoice"
+              @moderate-message="moderateActiveMessage"
               :link-preview-lookup="lookupActiveConversationLinkPreview"
               :link-preview-scope="threadPanelIsDm ? activeDmPeer?.peerJid ?? null : activeChannelRoomJid"
               @close="closeThreadPanel"
@@ -1276,6 +1225,8 @@ async function recoverSupersededFromShell() {
               @send="sendThreadMessage"
               @edit-message="editActiveMessage"
               @retract-message="retractActiveMessage"
+              @retry-message="retryActiveMessage"
+              @discard-message="discardActiveMessage"
               @react-message="reactActiveMessage"
               :invoke-extension-action="invokeActiveExtensionAction"
               @displayed="markActiveDisplayed"
@@ -1298,6 +1249,8 @@ async function recoverSupersededFromShell() {
               :room-jid="threadPanelIsDm ? activeDmPeer?.peerJid ?? '' : activeChannelRoomJid ?? ''"
               :channel-name="threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : 'Direct message') : waddles.currentChannel.value?.name ?? ''"
               :timeline-messages="activeMessages"
+              :can-pin="activeCanPin"
+              @unpin="unpinActiveStanza"
               @close="closePinnedPanel"
               @jump-to-message="(stanzaId: string) => jumpToPinnedMessage(stanzaId)"
             />
@@ -1317,7 +1270,6 @@ async function recoverSupersededFromShell() {
               :room-jid="activeChannelRoomJid"
               :xmpp-client="xmppClient"
               :action-error="activeActionError"
-              @open-nav="openNav"
               @close="closeExtensionRoutePanel"
               @invoke-action="invokeExtensionRouteAction"
             />
@@ -1343,12 +1295,11 @@ async function recoverSupersededFromShell() {
                 <span :class="contextCard.title">{{ nextEvent.summary }}</span>
                 <span :class="contextCard.body">{{ nextEventWhen }}</span>
                 <button type="button" :class="seeEventsClass" @click="openCommunitySurface('events')">
-                  See events
+                  Open calendar
                 </button>
               </template>
               <span v-else :class="contextCard.body">Nothing scheduled yet. Events you post show up here.</span>
             </div>
-            <PeopleRail :controller="controller" :call-participants="retainedMucCallParticipantsStore" />
           </template>
           <template v-else-if="ui.activePage.value === 'members'">
             <MemberProfileCard
@@ -1357,6 +1308,7 @@ async function recoverSupersededFromShell() {
               :xmpp-client="xmppClient"
               :is-self="!!connectionStore.session && barePeerJid(connectionStore.session.jid).toLowerCase() === selectedMember.jid"
               @message="handleOpenDm"
+              @edit-profile="openUserSettings('profile')"
               @close="selectedMember = null"
             />
             <div v-else :class="noOnePickedClass" role="status">
@@ -1374,9 +1326,9 @@ async function recoverSupersededFromShell() {
           :channels="waddles.sortedChannels.value"
           :group-dms="groupDmConversations"
           :conversations="dmConversations.conversations.value"
-          :active-channel-id="waddles.activeChannelId.value"
+          :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
           :active-channel-room-jid="activeChannelRoomJid"
-          :active-peer-jid="dmConversations.activePeerJid.value"
+          :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
           :sidebar-mode="ui.sidebarMode.value"
           :active-channel-jids="messaging.activeChannels.value"
           :call-participants="retainedMucCallParticipantsStore"
@@ -1384,7 +1336,6 @@ async function recoverSupersededFromShell() {
           :managed-muc-domain="managedMucDomain"
           :self-full-jid="selfFullJid"
           :show-dm-calls="ui.sidebarMode.value !== 'dms'"
-          hide-current-call
           @select-channel="onSelectChannelFromSidebar"
           @select-group-dm="selectGroupDm"
           @join-channel-call="joinChannelCallFromActivity"
@@ -1400,9 +1351,9 @@ async function recoverSupersededFromShell() {
         <CurrentCallPanel
           :channels="waddles.sortedChannels.value"
           :conversations="dmConversations.conversations.value"
-          :active-channel-id="waddles.activeChannelId.value"
+          :active-channel-id="conversationPageActive ? waddles.activeChannelId.value : null"
           :active-channel-room-jid="activeChannelRoomJid"
-          :active-peer-jid="dmConversations.activePeerJid.value"
+          :active-peer-jid="conversationPageActive ? dmConversations.activePeerJid.value : null"
           @select-channel="onSelectChannelFromSidebar"
           @select-dm="selectDm"
         />

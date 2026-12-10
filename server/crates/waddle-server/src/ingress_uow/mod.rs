@@ -15,7 +15,6 @@ mod carbon_receipts;
 pub(crate) use carbon_receipts::CarbonReceiptRepository;
 mod durable_more;
 mod effect_descendants;
-pub(crate) use effect_descendants::bound_raw_transaction;
 pub(crate) use effect_descendants::canonical_nowait_error;
 mod error;
 pub use effect_descendants::{EffectDeliveryBinding, EffectDescendantRepository};
@@ -26,6 +25,8 @@ pub use room_observation::{
     initialize_room_observations, CapturedRoomSource, ObservationWork, RoomObservationRepository,
 };
 pub use room_observation::{ObservationError, RoomPublication};
+#[cfg(any(test, feature = "test-support"))]
+pub use room_observation::{ObservationRepo, ObservationTx};
 mod pending_receipts;
 mod policy_discard;
 pub(crate) use policy_discard::PolicyDiscardReason;
@@ -46,10 +47,13 @@ pub(crate) use projections::ProjectionRepository;
 mod remote_recipients;
 pub(crate) use remote_recipients::{RecipientAssertion, RemoteRecipientRepository};
 mod settlement;
-pub(crate) use settlement::{settle_recorded, settle_recorded_in_write};
+#[cfg(test)]
+pub(crate) use settlement::settle_recorded;
+pub(crate) use settlement::settle_recorded_in_write;
 mod standalone_receipt_writer;
 pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
 mod write_command;
+pub(crate) use write_command::write_within;
 pub use write_command::{IngressWrite, Settle};
 
 pub use extension_grants::{
@@ -76,7 +80,6 @@ use crate::ingress_substrate::{
     IngressEntryTransaction,
 };
 use crate::notification_outbox::NotificationClass;
-pub(crate) use effect_descendants::begin_raw_ingress_writer;
 pub(crate) use error::display_chain;
 pub use error::IngressUowError;
 use waddle_db::TxSite;
@@ -118,19 +121,8 @@ impl IngressUnitOfWork {
         self.occupant_id_secret.get()
     }
 
-    /// Record that this replica verified its runtime role's privileges on
-    /// the host-grant store and its restore fence. Until then every
-    /// acceptance for a room an enrolled scope manages is refused. The first
-    /// attachment stays until the gate verifies a changed authority again;
-    /// the answer is whether this call set it.
-    pub fn attach_host_grants(
-        &self,
-        attachment: crate::permissions::host_grant::HostGrantAttachment,
-    ) -> bool {
-        self.host_grant_gate.attach(attachment)
-    }
-
-    /// The gate that holds this replica's host-grant attachment.
+    /// The gate that holds the stream evidence of the remote occupants this
+    /// replica seats.
     pub fn host_grant_gate(&self) -> Arc<crate::permissions::host_grant::HostGrantAttachmentGate> {
         Arc::clone(&self.host_grant_gate)
     }
@@ -140,6 +132,10 @@ impl IngressUnitOfWork {
     /// The epoch lock is deliberately the first locking statement. It remains
     /// held until commit or drop, making the installed GUC proof describe the
     /// exact live epoch observed by this transaction.
+    ///
+    /// Test and `test-support` builds only: production code writes through
+    /// `write_command*`, so it never holds the writer across an await.
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub fn begin(
         &self,
@@ -155,6 +151,7 @@ impl IngressUnitOfWork {
     /// Transaction acquisition, including pool checkout on both backends and
     /// SQLite's `BEGIN IMMEDIATE`, uses the lock bound. PostgreSQL's local
     /// timeouts apply only after checkout; acquisition expiry is also typed.
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub fn begin_with_timeouts(
         &self,
@@ -188,19 +185,13 @@ impl IngressUnitOfWork {
         )
     }
 
-    /// Fresh source rediscovery must see parents committed after an earlier
-    /// read, even when the pool/server defaults to repeatable-read isolation.
+    /// [`Self::begin_read_with_timeouts`] with no bound of its own, as
+    /// [`Self::begin`] has none: for a read that has no writer to wait for.
     #[track_caller]
-    pub(crate) fn begin_read_committed_with_timeouts(
+    pub fn begin_read(
         &self,
-        lock: Duration,
-        statement: Duration,
     ) -> impl Future<Output = Result<IngressUowTransaction<'_>, IngressUowError>> + '_ {
-        self.begin_inner(
-            TxSite::caller(),
-            Some((lock, statement)),
-            IngressEntryAcquisition::WriterDefault,
-        )
+        self.begin_inner(TxSite::caller(), None, IngressEntryAcquisition::Deferred)
     }
 
     /// `bounds` is `(lock, statement)`: the lock bound is also the deadline
@@ -380,9 +371,6 @@ mod tests;
 #[cfg(test)]
 mod lock_timeout_tests;
 
-#[cfg(test)]
-mod raw_writer_tests;
-
 /// Dialect-aware factory for ingress transactions bound to one lineage policy.
 #[derive(Clone)]
 pub struct IngressUnitOfWork {
@@ -392,12 +380,8 @@ pub struct IngressUnitOfWork {
     db: Arc<Database>,
     standalone_receipt_writer: StandaloneReceiptWriter,
     lineage: LineageConfig,
-    /// Set once a transaction has seen the host-grant relations on an
-    /// unattested PostgreSQL handle, so later transactions do not look for
-    /// them again. Shared by every clone.
-    /// What this replica established about the host-grant store; empty
-    /// until [`Self::attach_host_grants`]. A room an enrolled scope manages
-    /// is admitted only while it holds an attachment. Shared by every clone.
+    /// The stream evidence of the remote occupants this replica seats.
+    /// Shared by every clone.
     host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
     /// The deployment secret room-authored stanzas derive their XEP-0421
     /// occupant-id from. Bound once at boot; invitation reconstruction

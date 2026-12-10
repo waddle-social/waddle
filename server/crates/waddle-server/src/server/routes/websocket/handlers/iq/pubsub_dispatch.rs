@@ -89,41 +89,11 @@ pub(super) async fn handle_pubsub_iq(
 
         debug!(?request, "Handling PubSub request via WebSocket");
 
-        // Enrolled Spaces use the host-grant authority. Do not fall
-        // through to the generic PubSub stores for one of these nodes.
-        if target_jid.as_str() == spaces_domain {
-            let enrolled = match enrolled_scope_guarded_node(&request) {
-                Ok(Some(node)) => {
-                    state
-                        .deps
-                        .app_state
-                        .host_grants
-                        .space_enrolled_at(&target_jid, node)
-                        .await
-                }
-                Ok(None) => Ok(false),
-                Err(()) => Ok(true),
-            };
-            if enrolled != Ok(false) {
-                let response = match (enrolled, request) {
-                    (
-                        Ok(true),
-                        request @ (PubSubRequest::Publish { .. } | PubSubRequest::Retract { .. }),
-                    ) => {
-                        super::protected_space_bookmarks::write(
-                            iq,
-                            state,
-                            &target_jid,
-                            &user_jid,
-                            authenticated_session,
-                            request,
-                        )
-                        .await
-                    }
-                    _ => build_pubsub_error(iq, PubSubError::Forbidden),
-                };
-                return vec![iq_to_xml(response)];
-            }
+        // No Space is enrolled, so ordinary requests fall through to the
+        // generic stores. A request kind the Space service cannot classify
+        // by node stays refused.
+        if target_jid.as_str() == spaces_domain && space_request_is_unclassified(&request) {
+            return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
         }
 
         // The identity provider owns the account's name and picture
@@ -373,6 +343,21 @@ pub(super) async fn handle_pubsub_iq(
                             },
                         )
                         .await;
+                        // XEP-0490: the account displayed a chat through
+                        // the published stanza-id; the inbox read position
+                        // follows it like an XEP-0333 displayed marker.
+                        if is_pep
+                            && target_jid == user_jid
+                            && node == waddle_xmpp::xep::xep0490::PEP_NODE_MDS_DISPLAYED
+                        {
+                            sync_inbox_from_mds_publish(
+                                state,
+                                &user_jid,
+                                &publish_result.item_id,
+                                &item,
+                            )
+                            .await;
+                        }
                         // PEP → community feed bridge. Shadow-publish
                         // a typed feed entry on `community.<domain>`
                         // for mood / activity / tune / avatar /
@@ -818,29 +803,27 @@ pub(super) async fn handle_pubsub_iq(
     Vec::new()
 }
 
-/// The node a PubSub request on the Spaces service names, when the request
-/// must be refused for the Space node of an enrolled host-grant scope;
-/// `Ok(None)` for a request that is never refused for it, and `Err` for a
-/// request kind this build does not classify, which is refused.
-fn enrolled_scope_guarded_node(request: &PubSubRequest) -> Result<Option<&str>, ()> {
-    Ok(match request {
-        PubSubRequest::Unsupported { .. } => None,
-        PubSubRequest::Publish { node, .. }
-        | PubSubRequest::Retract { node, .. }
-        | PubSubRequest::Items { node, .. }
-        | PubSubRequest::CreateNode { node }
-        | PubSubRequest::ConfigureNode { node }
-        | PubSubRequest::DeleteNode { node }
-        | PubSubRequest::Subscribe { node, .. }
-        | PubSubRequest::Unsubscribe { node, .. }
-        | PubSubRequest::PurgeNode { node }
-        | PubSubRequest::ConfigureNodeSet { node, .. }
-        | PubSubRequest::AffiliationsGet { node }
-        | PubSubRequest::AffiliationsSet { node, .. }
-        | PubSubRequest::OwnerSubscriptionsGet { node }
-        | PubSubRequest::OwnerSubscriptionsSet { node, .. } => Some(node),
-        _ => return Err(()),
-    })
+/// A PubSub request kind this build does not classify, which the Spaces
+/// service refuses.
+fn space_request_is_unclassified(request: &PubSubRequest) -> bool {
+    !matches!(
+        request,
+        PubSubRequest::Unsupported { .. }
+            | PubSubRequest::Publish { .. }
+            | PubSubRequest::Retract { .. }
+            | PubSubRequest::Items { .. }
+            | PubSubRequest::CreateNode { .. }
+            | PubSubRequest::ConfigureNode { .. }
+            | PubSubRequest::DeleteNode { .. }
+            | PubSubRequest::Subscribe { .. }
+            | PubSubRequest::Unsubscribe { .. }
+            | PubSubRequest::PurgeNode { .. }
+            | PubSubRequest::ConfigureNodeSet { .. }
+            | PubSubRequest::AffiliationsGet { .. }
+            | PubSubRequest::AffiliationsSet { .. }
+            | PubSubRequest::OwnerSubscriptionsGet { .. }
+            | PubSubRequest::OwnerSubscriptionsSet { .. }
+    )
 }
 
 /// The item id of a bot's single-item vCard4 node, as on the vCard4 node
@@ -934,6 +917,31 @@ fn provider_owned_node_refusal(request: &PubSubRequest) -> Option<&'static str> 
 /// Reconcile a client's publish to its own vCard4 node against the
 /// stored item (`crate::profile::owned_fields`). Returns the item to
 /// store, or the serialized error response.
+/// XEP-0490: move the inbox read position of the chat an MDS item names.
+/// The item id is the chat's JID; an item that is not a well-formed
+/// `<displayed/>` for a bare-JID chat changes nothing here (the publish
+/// itself already succeeded, XEP-0490 §"Business Rules").
+async fn sync_inbox_from_mds_publish(
+    state: &WebSocketState,
+    owner: &BareJid,
+    item_id: &str,
+    item: &waddle_xmpp::pubsub::PubSubItem,
+) {
+    let Ok(chat) = item_id.parse::<BareJid>() else {
+        return;
+    };
+    let Some(Ok(displayed)) = item
+        .payload
+        .as_ref()
+        .map(waddle_xmpp::xep::xep0490::parse_displayed_element)
+    else {
+        return;
+    };
+    let deps = crate::server::routes::websocket::interpret_loop::build_interpret_deps(state, None);
+    crate::server::routes::interpret::mark_inbox_read_from_mds(&deps, owner, &chat, &displayed)
+        .await;
+}
+
 async fn reconcile_own_vcard4_publish(
     iq: &xmpp_parsers::iq::Iq,
     (response_from, response_to): (Option<&str>, Option<&str>),
@@ -1188,16 +1196,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsubscribe_uses_the_enrolled_space_guard() {
+    fn unsubscribe_is_a_classified_space_request() {
         let request = PubSubRequest::Unsubscribe {
             node: "engineering".to_owned(),
             jid: "alice@example.test".parse().expect("fixture JID"),
             subid: Some("subscription-id".to_owned()),
         };
 
-        assert_eq!(
-            enrolled_scope_guarded_node(&request),
-            Ok(Some("engineering"))
-        );
+        assert!(!space_request_is_unclassified(&request));
     }
 }

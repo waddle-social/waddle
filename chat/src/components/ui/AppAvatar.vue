@@ -4,7 +4,9 @@ import { Avatar } from "@ark-ui/vue/avatar";
 import { css, cx } from "styled-system/css";
 import { avatar, presence as presenceRecipe } from "styled-system/recipes";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
+import { timeAgo } from "@/channels/timeline";
 import { consistentColor } from "@/lib/chat-ui";
+import { presenceLabel } from "@/presence/presence-label";
 import { useConsistentColorPreference } from "@/preferences/consistent-color";
 import type { OccupantPresence } from "@/lib/xmpp-client";
 
@@ -113,31 +115,10 @@ const presenceState = computed(() => {
   }
 });
 
-function formatRelativeTime(timestamp: number): string {
-  const seconds = Math.floor((Date.now() - timestamp) / 1000);
-  if (seconds < 60) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes === 1) return "1 minute ago";
-  if (minutes < 60) return `${minutes} minutes ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours === 1) return "1 hour ago";
-  if (hours < 24) return `${hours} hours ago`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return "yesterday";
-  return `${days} days ago`;
-}
-
 const presenceTooltip = computed(() => {
-  switch (props.presence) {
-    case "online": return "Online";
-    case "away":   return "Away";
-    case "dnd":    return "Do not disturb";
-    case "offline":
-      return props.lastSeen
-        ? `Last seen ${formatRelativeTime(props.lastSeen)}`
-        : "Offline";
-    default:       return undefined;
-  }
+  if (!props.presence) return undefined;
+  if (props.presence === "offline" && props.lastSeen) return `Last seen ${timeAgo(props.lastSeen)}`;
+  return presenceLabel(props.presence);
 });
 
 const tooltipLabel = computed(() => {

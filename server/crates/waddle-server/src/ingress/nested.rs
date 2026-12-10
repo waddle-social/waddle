@@ -273,7 +273,8 @@ async fn consume_host_frames(
     let Some(key) = decision.message_key else {
         return Ok(());
     };
-    let mut tx = authority.uow.begin().await?;
+    // A read: it does not wait for the writer.
+    let mut tx = authority.uow.begin_read().await?;
     let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
         .await?
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;

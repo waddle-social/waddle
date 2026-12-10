@@ -58,7 +58,7 @@ const rootClass = css({
   height: "28px",
   borderRadius: "pill",
   color: "presence.available",
-  font: "600 13px/1 {fonts.body}",
+  font: "600 {fontSizes.xs}/1 {fonts.body}",
   whiteSpace: "nowrap",
 });
 const TONE = {

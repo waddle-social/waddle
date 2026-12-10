@@ -861,7 +861,6 @@ async fn assert_sources_survive_gc(fixture: &IngressFixture) {
             crate::ingress_substrate::AliasGcBudget {
                 deadline: tokio::time::Instant::now() + Duration::from_secs(5),
                 lock_timeout: Duration::from_millis(100),
-                statement_timeout: Duration::from_secs(2),
                 scan_timeout: Duration::from_secs(2),
                 progress: Default::default(),
             },

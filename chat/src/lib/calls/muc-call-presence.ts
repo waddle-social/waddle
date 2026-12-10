@@ -13,7 +13,7 @@ import type { CallMedia } from "./types";
  * room's group call.
  *
  * Drives the channel-header "N in call" indicator AND the per-row
- * sidebar badge in `TopicsPanel.vue`.
+ * sidebar badge in `AppSidebar.vue`.
  *
  * Updated by `applyMucCallPresence`, called from the chat-side
  * `set_on_presence` wrapper whenever an occupant's presence carries

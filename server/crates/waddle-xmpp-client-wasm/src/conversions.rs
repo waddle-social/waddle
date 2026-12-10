@@ -3,18 +3,18 @@
 use super::{
     discovery, encrypted_file_to_js, messaging, ArchivedMessage, InCallSignal, InboundCallEvent,
     InboundMessage, InboundPresence, MarkupSpanType, MdsCatchupEntry, MucAffiliation, MucRole,
-    PinEntry, PinEvent, PinEventAction, PinPreview, WaddleArchivedMessage, WaddleCallEvent,
-    WaddleCallMedia, WaddleCallThreadAnchor, WaddleCallThreadEnded, WaddleCarbonMarker,
-    WaddleEncryptedFileHash, WaddleExtensionEnrichment, WaddleExtensionEnvelope,
-    WaddleExtensionLaunch, WaddleExtensionLaunchContext, WaddleExtensionPayloadAttribute,
-    WaddleExtensionPayloadElement, WaddleExtensionSource, WaddleInCallSignal,
-    WaddleInboxConversation, WaddleInboxResult, WaddleLinkPreview, WaddleLinkPreviewImage,
-    WaddleLinkPreviewPlayer, WaddleLinkPreviewVideo, WaddleLiveKitJoin, WaddleMamPage,
-    WaddleMarkupSpan, WaddleMdsDisplayedEntry, WaddleMessage, WaddleMujiPresence, WaddlePinEntry,
-    WaddlePinEvent, WaddlePinPreview, WaddlePresence, WaddlePresenceHat, WaddlePubsubEvent,
-    WaddlePubsubEventItem, WaddlePubsubEventPayload, WaddlePubsubReactionSummary, WaddleReference,
-    WaddleSafetyScoresFastening, WaddleSharedFile, WaddleStanzaId, WaddleUploadHeader,
-    WaddleUploadSlot,
+    PinEntry, PinEvent, PinEventAction, PinPreview, WaddleArchivedMessage, WaddleBroadcastSpan,
+    WaddleCallEvent, WaddleCallMedia, WaddleCallThreadAnchor, WaddleCallThreadEnded,
+    WaddleCarbonMarker, WaddleEncryptedFileHash, WaddleExtensionEnrichment,
+    WaddleExtensionEnvelope, WaddleExtensionLaunch, WaddleExtensionLaunchContext,
+    WaddleExtensionPayloadAttribute, WaddleExtensionPayloadElement, WaddleExtensionSource,
+    WaddleInCallSignal, WaddleInboxConversation, WaddleInboxResult, WaddleLinkPreview,
+    WaddleLinkPreviewImage, WaddleLinkPreviewPlayer, WaddleLinkPreviewVideo, WaddleLiveKitJoin,
+    WaddleMamPage, WaddleMarkupSpan, WaddleMdsDisplayedEntry, WaddleMessage, WaddleMujiPresence,
+    WaddlePinEntry, WaddlePinEvent, WaddlePinPreview, WaddlePresence, WaddlePresenceHat,
+    WaddlePubsubEvent, WaddlePubsubEventItem, WaddlePubsubEventPayload,
+    WaddlePubsubReactionSummary, WaddleReference, WaddleSafetyScoresFastening, WaddleSharedFile,
+    WaddleStanzaId, WaddleUploadHeader, WaddleUploadSlot,
 };
 use crate::state::InboxPage;
 
@@ -52,6 +52,17 @@ pub(crate) fn markup_spans_to_js(spans: Vec<messaging::MarkupSpan>) -> Vec<Waddl
             start: span.start,
             end: span.end,
             uri: span.uri,
+        })
+        .collect()
+}
+
+fn broadcast_spans_to_js(spans: &[messaging::BroadcastSpan]) -> Vec<WaddleBroadcastSpan> {
+    spans
+        .iter()
+        .map(|span| WaddleBroadcastSpan {
+            kind: span.kind.label(),
+            begin: span.begin,
+            end: span.end,
         })
         .collect()
 }
@@ -264,6 +275,7 @@ pub(crate) fn inbound_to_js(message: InboundMessage) -> WaddleMessage {
         reply_fallback_start,
         reply_fallback_end,
         markup_spans: markup_spans_to_js(message.markup_spans),
+        broadcast_spans: broadcast_spans_to_js(&message.broadcast_spans),
         broadcast_mention: message.broadcast_mention,
         mention_uris: message.mention_uris,
         references: references_to_js(message.references),
@@ -405,6 +417,7 @@ pub(crate) fn inbox_push_to_js(
         reply_fallback_end: None,
         markup_spans: Vec::new(),
         broadcast_mention: None,
+        broadcast_spans: Vec::new(),
         mention_uris: Vec::new(),
         references: Vec::new(),
         forum_post_kind: None,
@@ -528,6 +541,9 @@ pub(crate) fn archived_to_js(archived: ArchivedMessage) -> Option<WaddleArchived
             .map(|message| markup_spans_to_js(message.markup_spans.clone()))
             .unwrap_or_default(),
         broadcast_mention: parsed.and_then(|message| message.broadcast_mention.clone()),
+        broadcast_spans: parsed
+            .map(|message| broadcast_spans_to_js(&message.broadcast_spans))
+            .unwrap_or_default(),
         mention_uris: parsed
             .map(|message| message.mention_uris.clone())
             .unwrap_or_default(),
@@ -561,6 +577,9 @@ pub(crate) fn archived_to_js(archived: ArchivedMessage) -> Option<WaddleArchived
         link_previews: parsed
             .map(|message| link_previews_to_js(message.link_previews.clone()))
             .unwrap_or_default(),
+        pin_event: parsed
+            .and_then(|message| message.pin_event.clone())
+            .map(pin_event_to_js),
         extension_envelope: parsed
             .and_then(|message| message.extension_envelope.clone())
             .map(extension_envelope_to_js),
@@ -1211,6 +1230,34 @@ mod inbound_to_js_tests {
         assert_eq!(anchor.media, vec!["audio".to_owned(), "video".to_owned()]);
         assert_eq!(anchor.initiator, "alice@waddle.test");
         assert_eq!(anchor.started, "2026-06-07T14:30:00+00:00");
+    }
+
+    #[test]
+    fn archived_to_js_preserves_pin_event_for_room_reload() {
+        let archived = parse_mam_archived(
+            "<message xmlns='jabber:client'>\
+               <result xmlns='urn:xmpp:mam:2' id='mam-pin' queryid='q1'>\
+                 <forwarded xmlns='urn:xmpp:forward:0'>\
+                   <delay xmlns='urn:xmpp:delay' stamp='2026-06-07T14:30:00Z'/>\
+                   <message xmlns='jabber:client' type='groupchat' id='pin-1' \
+                            from='general@muc.waddle.test' to='alice@waddle.test/web'>\
+                     <body>alice pinned a message</body>\
+                     <pin-event xmlns='urn:waddle:pin:0' action='pinned' \
+                                target='target-stanza-id' by='alice@waddle.test'/>\
+                   </message>\
+                 </forwarded>\
+               </result>\
+             </message>",
+        );
+
+        let js = archived_to_js(archived).expect("pin-event MAM row should convert");
+        let pin = js
+            .pin_event
+            .expect("pin-event should survive archive conversion");
+
+        assert_eq!(pin.action, "pinned");
+        assert_eq!(pin.target_stanza_id, "target-stanza-id");
+        assert_eq!(pin.by, "alice@waddle.test");
     }
 
     #[test]

@@ -429,16 +429,12 @@ async fn a_remote_direct_message_is_admitted_for_an_account_that_is_held_and_not
 }
 
 #[tokio::test]
-async fn a_closure_reads_the_host_grant_gate_and_the_observers_flag_of_its_unit_of_work() {
+async fn a_closure_reads_the_observers_flag_of_its_unit_of_work() {
     let fixture = IngressFixture::sqlite().await;
-    assert_eq!(
-        write_view_for_test(&fixture.uow).await.expect("view"),
-        (false, false)
-    );
+    assert!(!write_view_for_test(&fixture.uow).await.expect("view"));
     enable_room_observers_for_test(&fixture.uow);
-    assert_eq!(
+    assert!(
         write_view_for_test(&fixture.uow).await.expect("view"),
-        (false, true),
         "the flag is read from the unit of work when the closure runs"
     );
     fixture.close().await;

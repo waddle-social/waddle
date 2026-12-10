@@ -62,7 +62,7 @@ use chrono::Utc;
 use jid::BareJid;
 
 use super::directory::canonical_account_jid;
-use crate::db::{Database, DatabaseError, Transaction};
+use crate::db::{Database, DatabaseError, WriteTransaction};
 
 /// The condition a provisioning statement carries: the ledger does not hold
 /// the JID. Its one parameter is the JID's canonical form
@@ -146,50 +146,35 @@ pub async fn retire_account(
         .to_owned();
     let key = canonical.to_string();
 
-    let mut tx = db.begin_immediate().await?;
-    let outcome = retire_in(&mut tx, &canonical, &key, &localpart_key).await;
-    match outcome {
-        Ok(retirement) => {
-            tx.commit().await?;
-            Ok(retirement)
-        }
-        Err(error) => {
-            // The rollback's own failure changes nothing that was written.
-            let _ = tx.rollback().await;
-            Err(error.into())
-        }
-    }
+    db.write(move |tx| {
+        retire_in(tx, &canonical, &key, &localpart_key).map_err(RetireAccountError::from)
+    })
+    .await
 }
 
-async fn retire_in(
-    tx: &mut Transaction<'_>,
+fn retire_in(
+    tx: &mut WriteTransaction<'_, '_>,
     canonical: &BareJid,
     key: &str,
     localpart_key: &str,
 ) -> Result<AccountRetirement, DatabaseError> {
-    let recorded = tx
-        .execute(
-            "INSERT INTO retired_account_jids (jid_key, localpart_key, retired_at_ms) \
+    let recorded = tx.execute(
+        "INSERT INTO retired_account_jids (jid_key, localpart_key, retired_at_ms) \
              VALUES (?, ?, ?) ON CONFLICT (jid_key) DO NOTHING",
-            crate::db_params![key, localpart_key, Utc::now().timestamp_millis()],
-        )
-        .await?;
+        crate::db_params![key, localpart_key, Utc::now().timestamp_millis()],
+    )?;
 
     // Native accounts: by the lookup key, and the rows written without one.
-    let mut native_accounts = tx
-        .execute(
-            "DELETE FROM native_users WHERE jid_key = ?",
-            crate::db_params![key],
-        )
-        .await?;
+    let mut native_accounts = tx.execute(
+        "DELETE FROM native_users WHERE jid_key = ?",
+        crate::db_params![key],
+    )?;
     let mut unkeyed = Vec::new();
-    let mut rows = tx
-        .query(
-            "SELECT id, username, domain FROM native_users WHERE jid_key IS NULL",
-            (),
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
+    let mut rows = tx.query(
+        "SELECT id, username, domain FROM native_users WHERE jid_key IS NULL",
+        (),
+    )?;
+    while let Some(row) = rows.next_row() {
         let id: i64 = row.get(0)?;
         let username: String = row.get(1)?;
         let domain: String = row.get(2)?;
@@ -199,25 +184,21 @@ async fn retire_in(
     }
     drop(rows);
     for id in unkeyed {
-        native_accounts += tx
-            .execute(
-                "DELETE FROM native_users WHERE id = ?",
-                crate::db_params![id],
-            )
-            .await?;
+        native_accounts += tx.execute(
+            "DELETE FROM native_users WHERE id = ?",
+            crate::db_params![id],
+        )?;
     }
 
     // Account rows carry no domain column: a row is the account's when its
     // own JID has the retired JID's canonical form. Its identity-provider
     // links and its sessions go with it (`ON DELETE CASCADE`).
     let mut held = Vec::new();
-    let mut rows = tx
-        .query(
-            "SELECT jid FROM users WHERE localpart_key = ? OR localpart_key IS NULL",
-            crate::db_params![localpart_key],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
+    let mut rows = tx.query(
+        "SELECT jid FROM users WHERE localpart_key = ? OR localpart_key IS NULL",
+        crate::db_params![localpart_key],
+    )?;
+    while let Some(row) = rows.next_row() {
         let stored: String = row.get(0)?;
         let same_account = stored
             .parse::<BareJid>()
@@ -231,9 +212,7 @@ async fn retire_in(
     drop(rows);
     let mut accounts = 0;
     for stored in held {
-        accounts += tx
-            .execute("DELETE FROM users WHERE jid = ?", crate::db_params![stored])
-            .await?;
+        accounts += tx.execute("DELETE FROM users WHERE jid = ?", crate::db_params![stored])?;
     }
 
     // The account's offline store under its canonical JID: no session of
@@ -250,12 +229,10 @@ async fn retire_in(
     // after this commit: finding it means reading every recipient of the
     // store, which this transaction must not do while it holds the lock on
     // the account tables.
-    let offline_messages = tx
-        .execute(
-            "DELETE FROM pending_delivery WHERE recipient_jid = ?",
-            crate::db_params![canonical.as_str()],
-        )
-        .await?;
+    let offline_messages = tx.execute(
+        "DELETE FROM pending_delivery WHERE recipient_jid = ?",
+        crate::db_params![canonical.as_str()],
+    )?;
 
     // What remote senders left for the account (gate G18): their recorded
     // subscription requests, the account's records of remote PubSub
@@ -267,8 +244,7 @@ async fn retire_in(
         "DELETE FROM s2s_remote_offline_admissions WHERE account_jid = ?",
         "DELETE FROM account_last_activity WHERE account_jid = ?",
     ] {
-        tx.execute(statement, crate::db_params![canonical.as_str()])
-            .await?;
+        tx.execute(statement, crate::db_params![canonical.as_str()])?;
     }
 
     Ok(AccountRetirement {
@@ -307,38 +283,24 @@ pub async fn sweep_offline_spellings(
         .ok_or(OfflineSweepError::NotAnAccountJid)?;
     let key = canonical.to_string();
 
-    let mut tx = db.begin_immediate().await?;
-    let outcome = sweep_in(&mut tx, &canonical, &key).await;
-    match outcome {
-        Ok(removed) => {
-            tx.commit().await?;
-            Ok(removed)
-        }
-        Err(error) => {
-            // The rollback's own failure changes nothing that was written.
-            let _ = tx.rollback().await;
-            Err(error)
-        }
-    }
+    db.write(move |tx| sweep_in(tx, &canonical, &key)).await
 }
 
-async fn sweep_in(
-    tx: &mut Transaction<'_>,
+fn sweep_in(
+    tx: &mut WriteTransaction<'_, '_>,
     canonical: &BareJid,
     key: &str,
 ) -> Result<u64, OfflineSweepError> {
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM retired_account_jids WHERE jid_key = ?",
-            crate::db_params![key],
-        )
-        .await?;
-    let retired = rows.next().await?.is_some();
+    let mut rows = tx.query(
+        "SELECT 1 FROM retired_account_jids WHERE jid_key = ?",
+        crate::db_params![key],
+    )?;
+    let retired = rows.next_row().is_some();
     drop(rows);
     if !retired {
         return Err(OfflineSweepError::NotRetired);
     }
-    Ok(delete_offline_spellings(tx, canonical, key).await?)
+    Ok(delete_offline_spellings(tx, canonical, key)?)
 }
 
 /// Remove the rows of the account's offline store kept under a spelling of
@@ -350,8 +312,8 @@ async fn sweep_in(
 /// the canonical localpart, so the candidates are the recipients that start
 /// with it, compared without letter case, and the key decides. The read
 /// scans the store's recipients under the sweep's statement bound.
-async fn delete_offline_spellings(
-    tx: &mut Transaction<'_>,
+fn delete_offline_spellings(
+    tx: &mut WriteTransaction<'_, '_>,
     canonical: &BareJid,
     key: &str,
 ) -> Result<u64, DatabaseError> {
@@ -367,14 +329,12 @@ async fn delete_offline_spellings(
     }
     pattern.push_str("@%");
     let mut spellings = Vec::new();
-    let mut rows = tx
-        .query(
-            "SELECT DISTINCT recipient_jid FROM pending_delivery \
+    let mut rows = tx.query(
+        "SELECT DISTINCT recipient_jid FROM pending_delivery \
              WHERE lower(recipient_jid) LIKE ? ESCAPE '\\'",
-            crate::db_params![pattern],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
+        crate::db_params![pattern],
+    )?;
+    while let Some(row) = rows.next_row() {
         let stored: String = row.get(0)?;
         let same_account = stored != canonical.as_str()
             && stored
@@ -389,12 +349,10 @@ async fn delete_offline_spellings(
     drop(rows);
     let mut removed = 0;
     for stored in spellings {
-        removed += tx
-            .execute(
-                "DELETE FROM pending_delivery WHERE recipient_jid = ?",
-                crate::db_params![stored],
-            )
-            .await?;
+        removed += tx.execute(
+            "DELETE FROM pending_delivery WHERE recipient_jid = ?",
+            crate::db_params![stored],
+        )?;
     }
     Ok(removed)
 }

@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   buildActivityPublication,
   buildMoodPublication,
-  buildTunePublication,
   formatPepKeyword,
   normalizeActivitySpecific,
 } from "../src/lib/status-publication-ui";
@@ -50,59 +49,5 @@ describe("status publication UI helpers", () => {
 
     expect(result.publication).toBeNull();
     expect(result.errors.specific).toContain("letters or numbers");
-  });
-
-  test("buildTunePublication requires at least one detail", () => {
-    const result = buildTunePublication({
-      artist: "",
-      title: "",
-      source: "",
-      length: "",
-      rating: "",
-      track: "",
-      uri: "",
-    });
-
-    expect(result.publication).toBeNull();
-    expect(result.errors.form).toContain("Add at least one tune detail");
-  });
-
-  test("buildTunePublication parses numeric fields and accepts custom URIs", () => {
-    const result = buildTunePublication({
-      artist: "The Beatles",
-      title: "Come Together",
-      source: "Abbey Road",
-      length: "259",
-      rating: "9",
-      track: "1",
-      uri: "spotify:track:2EqlS6tkEnglzr7tkKAAYD",
-    });
-
-    expect(result.errors).toEqual({});
-    expect(result.publication).toEqual({
-      artist: "The Beatles",
-      title: "Come Together",
-      source: "Abbey Road",
-      length: 259,
-      rating: 9,
-      track: "1",
-      uri: "spotify:track:2EqlS6tkEnglzr7tkKAAYD",
-    });
-  });
-
-  test("buildTunePublication rejects invalid rating and URI values", () => {
-    const result = buildTunePublication({
-      artist: "",
-      title: "Song",
-      source: "",
-      length: "",
-      rating: "11",
-      track: "",
-      uri: "not a uri",
-    });
-
-    expect(result.publication).toBeNull();
-    expect(result.errors.rating).toContain("between 1 and 10");
-    expect(result.errors.uri).toContain("full URL or URI");
   });
 });

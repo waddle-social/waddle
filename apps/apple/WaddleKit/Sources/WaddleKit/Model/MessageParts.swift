@@ -156,12 +156,26 @@ public struct Reference: Hashable, Sendable, Codable {
         self.end = end
     }
 
-    /// The mentioned JID for an `xmpp:` mention URI.
+    /// The mentioned JID for an `xmpp:` mention URI. A raw `?` or `#` ends
+    /// the JID (RFC 5122 query / fragment); escapes are decoded after.
     public var mentionedJID: JID? {
         guard kind == .mention, uri.hasPrefix("xmpp:") else { return nil }
-        let raw = uri.dropFirst("xmpp:".count).split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+        let raw = uri.dropFirst("xmpp:".count).split(separator: /[?#]/, maxSplits: 1).first.map(String.init) ?? ""
         return JID(parsing: raw.removingPercentEncoding ?? raw)
     }
+
+    /// The XEP-0372 mention URI of `jid`, its localpart percent-encoded
+    /// (RFC 5122) so a `?` or `#` in it cannot end the JID.
+    public static func mentionURI(for jid: BareJID) -> String {
+        guard let localpart = jid.localpart else { return "xmpp:\(jid.domain)" }
+        let encoded = localpart.addingPercentEncoding(withAllowedCharacters: xmppURILocalpart) ?? localpart
+        return "xmpp:\(encoded)@\(jid.domain)"
+    }
+
+    /// Exactly the ASCII characters `encodeURIComponent` leaves unescaped.
+    static let xmppURILocalpart = CharacterSet(charactersIn:
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"
+    )
 }
 
 /// XEP-0448 encryption envelope of a shared file.

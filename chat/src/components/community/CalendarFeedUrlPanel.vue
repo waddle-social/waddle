@@ -20,16 +20,16 @@ function selectFeedUrl(event: FocusEvent) {
 const rootClass = css({
   display: "flex",
   flexDirection: "column",
-  gap: "2.5",
+  gap: "3",
   padding: "4",
-  borderRadius: "12px",
+  borderRadius: "panel",
   bg: "surface",
   border: "1px solid {colors.border.soft}",
 });
-const headClass = css({ display: "flex", alignItems: "center", gap: "2.5", flexWrap: "wrap" });
+const headClass = css({ display: "flex", alignItems: "center", gap: "2", flexWrap: "wrap" });
 const titleClass = cx(kicker(), css({ margin: 0, flex: 1 }));
-const linkClass = cx(btn({ size: "sm" }), css({ textDecoration: "none", _coarse: { minHeight: "44px" } }));
-const inputClass = cx(input(), css({ width: "100%", minWidth: 0, fontFamily: "mono", fontSize: "13px" }));
+const linkClass = cx(btn({ size: "sm" }), css({ textDecoration: "none", _coarse: { minHeight: "target" } }));
+const inputClass = cx(input(), css({ width: "100%", minWidth: 0, fontFamily: "mono", fontSize: "xs" }));
 </script>
 
 <template>

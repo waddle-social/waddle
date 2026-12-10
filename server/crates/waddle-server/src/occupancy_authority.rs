@@ -8,39 +8,50 @@
 use jid::FullJid;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
-use crate::db::{Database, DatabaseError};
+use crate::db::{Database, DatabaseError, WriteTransaction};
+
+const INSERT_SQL: &str =
+    "INSERT INTO xmpp_occupancy_authority (full_jid, generation) VALUES (?, ?) \
+     ON CONFLICT (full_jid) DO NOTHING";
+const SELECT_SQL: &str = "SELECT generation FROM xmpp_occupancy_authority WHERE full_jid = ?";
+
+fn current_generation(
+    tx: &mut WriteTransaction<'_, '_>,
+    jid: &FullJid,
+    context: &str,
+) -> Result<OccupancySessionGeneration, DatabaseError> {
+    let row = tx
+        .query_one(SELECT_SQL, crate::db_params![jid.to_string()])?
+        .ok_or_else(|| {
+            DatabaseError::QueryFailed(format!("occupancy authority disappeared during {context}"))
+        })?;
+    let current: String = row.get(0)?;
+    current.parse().map_err(|_| {
+        DatabaseError::QueryFailed("invalid persisted occupancy generation".to_owned())
+    })
+}
 
 pub async fn publish(
     db: &Database,
     jid: &FullJid,
     generation: OccupancySessionGeneration,
 ) -> Result<Option<OccupancySessionGeneration>, DatabaseError> {
-    let mut tx = db.begin_immediate().await?;
-    tx.execute(
-        "INSERT INTO xmpp_occupancy_authority (full_jid, generation) VALUES (?, ?) \
-         ON CONFLICT (full_jid) DO NOTHING",
-        crate::db_params![jid.to_string(), generation.to_string()],
-    )
-    .await?;
-    let sql = "SELECT generation FROM xmpp_occupancy_authority WHERE full_jid = ?";
-    let mut rows = tx.query(sql, crate::db_params![jid.to_string()]).await?;
-    let row = rows.next().await?.ok_or_else(|| {
-        DatabaseError::QueryFailed("occupancy authority disappeared during bind".to_owned())
-    })?;
-    let previous: String = row.get(0)?;
-    let previous: OccupancySessionGeneration = previous.parse().map_err(|_| {
-        DatabaseError::QueryFailed("invalid persisted occupancy generation".to_owned())
-    })?;
-    drop(rows);
-    if previous != generation {
+    let jid = jid.clone();
+    db.write(move |tx| {
         tx.execute(
-            "UPDATE xmpp_occupancy_authority SET generation = ? WHERE full_jid = ?",
-            crate::db_params![generation.to_string(), jid.to_string()],
-        )
-        .await?;
-    }
-    tx.commit().await?;
-    Ok((previous != generation).then_some(previous))
+            INSERT_SQL,
+            crate::db_params![jid.to_string(), generation.to_string()],
+        )?;
+        let previous = current_generation(tx, &jid, "bind")?;
+        if previous != generation {
+            tx.execute(
+                "UPDATE xmpp_occupancy_authority SET generation = ? WHERE full_jid = ?",
+                crate::db_params![generation.to_string(), jid.to_string()],
+            )?;
+        }
+        Ok((previous != generation).then_some(previous))
+    })
+    .await
 }
 
 /// Return the full JID's current generation, publishing `candidate` only when
@@ -51,29 +62,15 @@ pub async fn ensure(
     jid: &FullJid,
     candidate: OccupancySessionGeneration,
 ) -> Result<OccupancySessionGeneration, DatabaseError> {
-    let mut tx = db.begin_immediate().await?;
-    tx.execute(
-        "INSERT INTO xmpp_occupancy_authority (full_jid, generation) VALUES (?, ?) \
-         ON CONFLICT (full_jid) DO NOTHING",
-        crate::db_params![jid.to_string(), candidate.to_string()],
-    )
-    .await?;
-    let mut rows = tx
-        .query(
-            "SELECT generation FROM xmpp_occupancy_authority WHERE full_jid = ?",
-            crate::db_params![jid.to_string()],
-        )
-        .await?;
-    let row = rows.next().await?.ok_or_else(|| {
-        DatabaseError::QueryFailed("occupancy authority disappeared during ensure".to_owned())
-    })?;
-    let current: String = row.get(0)?;
-    let current = current.parse().map_err(|_| {
-        DatabaseError::QueryFailed("invalid persisted occupancy generation".to_owned())
-    })?;
-    drop(rows);
-    tx.commit().await?;
-    Ok(current)
+    let jid = jid.clone();
+    db.write(move |tx| {
+        tx.execute(
+            INSERT_SQL,
+            crate::db_params![jid.to_string(), candidate.to_string()],
+        )?;
+        current_generation(tx, &jid, "ensure")
+    })
+    .await
 }
 
 pub async fn is_current(

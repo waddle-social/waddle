@@ -1,9 +1,9 @@
-use super::Repo;
 use super::{
     capture, configured_observer, correction_intent, initialize_room_observations, intent, message,
     payload, record_message, room, sender, subscription, ConfiguredRoomObserver, Id,
     IngressFixture, MessageKey, RoomObservationOutcome, RoomObservationResult, Utc,
 };
+use super::{ObservationTx, Repo, RoomObservationRepository};
 use crate::ingress_uow::room_observation::ObservationWork;
 
 struct GenerationFixture {
@@ -20,7 +20,7 @@ async fn capture_started(
     now: chrono::DateTime<Utc>,
 ) -> ObservationWork {
     let key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("capture");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("capture");
     record_message(&mut tx, key).await;
     let mut source = message(stanza, stanza, Some(stanza), "question?");
     let frozen = if let Some(target) = correction {
@@ -55,7 +55,7 @@ async fn finish_completed(
     outputs: bool,
     now: i64,
 ) {
-    let mut tx = fixture.uow.begin().await.expect("finish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("finish");
     assert!(Repo::finish(
         &mut tx,
         work,
@@ -76,7 +76,7 @@ async fn seed(fixture: &IngressFixture) -> GenerationFixture {
         .expect("schema");
     let observer = configured_observer(1, 'a');
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("configure");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("configure");
     Repo::sync_configured(
         &mut tx,
         &super::muc(),
@@ -149,19 +149,25 @@ async fn assert_unsettled(fixture: &IngressFixture) {
 async fn generation_bump_skips_completed_history_and_settles_live_custody(fixture: IngressFixture) {
     let seeded = seed(&fixture).await;
     let newer = configured_observer(2, 'b');
-    let mut tx = fixture.uow.begin().await.expect("rollback bump");
-    Repo::sync_configured(
-        &mut tx,
-        &super::muc(),
-        std::slice::from_ref(&newer),
-        seeded.now + 1,
-    )
-    .await
-    .expect("completed history must not block generation change");
-    drop(tx);
+    let (rolled, at) = (newer.clone(), seeded.now + 1);
+    ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("rollback bump")
+        .rolled_back(move |tx| {
+            RoomObservationRepository::sync_configured_in_write(
+                tx,
+                &super::muc(),
+                std::slice::from_ref(&rolled),
+                at,
+            )
+            .expect("completed history must not block generation change");
+        })
+        .await;
     assert_unsettled(&fixture).await;
 
-    let mut tx = fixture.uow.begin().await.expect("committed bump");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("committed bump");
     Repo::sync_configured(&mut tx, &super::muc(), &[newer], seeded.now + 1)
         .await
         .expect("advance");
@@ -199,7 +205,9 @@ async fn generation_bump_skips_completed_history_and_settles_live_custody(fixtur
             .await,
         1
     );
-    let mut tx = fixture.uow.begin().await.expect("old result fence");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("old result fence");
     assert!(
         !Repo::validate_started(&mut tx, &seeded.active, seeded.now + 2)
             .await

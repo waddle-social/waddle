@@ -78,24 +78,17 @@ pub(crate) fn honoured_legacy_affiliation(
 pub(crate) struct ManagedChannelAffiliation {
     /// The affiliation the account enters with; `None` when it holds none.
     pub(crate) affiliation: Option<Affiliation>,
-    /// Whether the room requires membership. A room an enrolled host-grant
-    /// scope manages always does, whatever its stored configuration says.
+    /// Whether the room requires membership.
     pub(crate) members_only: bool,
-    /// Whether an enrolled host-grant scope manages the room, so that the
-    /// affiliation is its canonical standing and nothing else.
-    pub(crate) host_grant_managed: bool,
 }
 
-/// A managed channel's entry decision for `user_jid`, together with the
-/// revocation-fence ticket of the decision for a room an enrolled
-/// host-grant scope manages: the caller that goes on to seat the account
-/// acts on the decision only while the ticket is current.
+/// A managed channel's entry decision for `user_jid`.
 ///
 /// The account is decided on `evidence`, how its request reached the room:
 /// no stream for a session of this deployment, the inbound S2S stream for a
 /// remote principal. A remote principal's entry never repairs the
-/// permission graph, and a room no scope manages honours the affiliation
-/// its legacy stores give it as [`honoured_legacy_affiliation`] says.
+/// permission graph, and the room honours the affiliation its legacy stores
+/// give it as [`honoured_legacy_affiliation`] says.
 pub(crate) async fn resolve_managed_channel_admission(
     state: &WebSocketState,
     user_jid: &BareJid,
@@ -104,25 +97,8 @@ pub(crate) async fn resolve_managed_channel_admission(
     channel_id: &str,
     members_only: bool,
     allow_repairs: bool,
-) -> Result<
-    (
-        ManagedChannelAffiliation,
-        Option<crate::permissions::host_grant::FenceTicket>,
-    ),
-    (),
-> {
-    if let Some((affiliation, ticket)) =
-        host_grant_admission(state, user_jid, evidence, room_jid).await?
-    {
-        return Ok((
-            ManagedChannelAffiliation {
-                affiliation,
-                members_only: true,
-                host_grant_managed: true,
-            },
-            Some(ticket),
-        ));
-    }
+) -> Result<ManagedChannelAffiliation, ()> {
+    room_is_decidable(state, room_jid).await?;
     let remote = matches!(evidence, PrincipalEvidence::Stream(_));
     let affiliation = resolve_legacy_channel_affiliation(
         state,
@@ -134,67 +110,43 @@ pub(crate) async fn resolve_managed_channel_admission(
     )
     .await?;
     let affiliation = honoured_legacy_affiliation(state, room_jid, user_jid, evidence, affiliation);
-    Ok((
-        ManagedChannelAffiliation {
-            affiliation,
-            members_only,
-            host_grant_managed: false,
-        },
-        None,
-    ))
+    Ok(ManagedChannelAffiliation {
+        affiliation,
+        members_only,
+    })
 }
 
-/// The affiliation a room that an enrolled host-grant scope manages enters
-/// `user_jid` with, decided from the canonical grants alone: `Outcast` for a
-/// recorded or effective ban, the honoured standing of a grant that allows
-/// reading the room, and `None` otherwise (the room is members-only).
-/// `Ok(None)` when no scope manages the room; `Err` when that cannot be
-/// decided, which fails the caller closed.
-///
-/// Legacy channel tuples, Space membership, deployment roles and the room
-/// actor's affiliations are not consulted, and no Space-parent repair runs
-/// for such a room.
-pub(crate) async fn host_grant_affiliation(
+/// The affiliation `account` enters the managed channel `channel` with, read
+/// from the permission store without the room: the standing a join would
+/// give it, whether or not the room is open. Read-only; it never repairs
+/// the permission graph.
+pub(crate) async fn managed_channel_standing(
     state: &WebSocketState,
-    user_jid: &BareJid,
-    evidence: &PrincipalEvidence,
     room_jid: &BareJid,
-) -> Result<Option<Option<Affiliation>>, ()> {
-    host_grant_admission(state, user_jid, evidence, room_jid)
-        .await
-        .map(|admission| admission.map(|(affiliation, _)| affiliation))
+    account: &BareJid,
+    channel: &XmppChannelRecord,
+    members_only: bool,
+) -> Result<Option<Affiliation>, ()> {
+    resolve_managed_channel_admission(
+        state,
+        account,
+        &PrincipalEvidence::NoStream,
+        room_jid,
+        &channel.id,
+        members_only,
+        false,
+    )
+    .await
+    .map(|standing| standing.affiliation)
 }
 
-/// [`host_grant_affiliation`] together with the revocation-fence ticket the
-/// grants were read under. The standing is `None` once the ticket is no
-/// longer current, and a caller whose effect follows the decision later
-/// asks the ticket again where the effect happens.
-pub(crate) async fn host_grant_admission(
-    state: &WebSocketState,
-    user_jid: &BareJid,
-    evidence: &PrincipalEvidence,
-    room_jid: &BareJid,
-) -> Result<
-    Option<(
-        Option<Affiliation>,
-        crate::permissions::host_grant::FenceTicket,
-    )>,
-    (),
-> {
+/// `Err` when the gate cannot decide whether a scope manages the room,
+/// which fails the caller closed.
+async fn room_is_decidable(state: &WebSocketState, room_jid: &BareJid) -> Result<(), ()> {
     use crate::permissions::host_grant::RoomGate;
     match state.deps.app_state.host_grants.room(room_jid).await {
-        RoomGate::Unmanaged => Ok(None),
+        RoomGate::Unmanaged => Ok(()),
         RoomGate::Unavailable => Err(()),
-        RoomGate::Managed(room) => Ok(Some((
-            match room.standing_as(user_jid, evidence) {
-                RoomAffiliation::Outcast => Some(Affiliation::Outcast),
-                RoomAffiliation::None => None,
-                RoomAffiliation::Member => Some(Affiliation::Member),
-                RoomAffiliation::Admin => Some(Affiliation::Admin),
-                RoomAffiliation::Owner => Some(Affiliation::Owner),
-            },
-            room.fence,
-        ))),
     }
 }
 
@@ -317,13 +269,8 @@ pub async fn resolve_muc_room_archive_access_as(
         return RoomArchiveAccess::Denied;
     }
 
-    // A room an enrolled host-grant scope manages is decided from its
-    // canonical grants alone, whether or not it has a channel row or a live
-    // actor.
-    match host_grant_affiliation(state, requester, evidence, room_jid).await {
-        Ok(None) => {}
-        Ok(Some(affiliation)) => return host_grant_entry(affiliation),
-        Err(()) => return RoomArchiveAccess::Error,
+    if room_is_decidable(state, room_jid).await.is_err() {
+        return RoomArchiveAccess::Error;
     }
 
     let snapshot = match get_room_actor(state, room_jid).await {
@@ -448,7 +395,6 @@ async fn managed_channel_entry_access(
         false,
     )
     .await
-    .map(|(affiliation, _)| affiliation)
     {
         Ok(ManagedChannelAffiliation {
             affiliation: Some(Affiliation::Outcast),
@@ -472,11 +418,9 @@ async fn managed_channel_entry_access(
     }
 }
 
-/// Whether `requester` may still read a room an enrolled host-grant scope
-/// manages, decided again after a protected read of it: `None` for a room
-/// no scope manages, whose read keeps its single check. A response is sent
-/// only if this read is admitted, so a page read after a revoke that
-/// committed before this decision is never sent.
+/// Whether `requester` may still read a room, decided again after a read
+/// of it: `None` for a room whose read keeps its single check, `Some(false)`
+/// when the room cannot be decided now.
 pub async fn host_grant_read_still_admitted(
     state: &WebSocketState,
     room_jid: &BareJid,
@@ -492,28 +436,13 @@ pub async fn host_grant_read_still_admitted_as(
     state: &WebSocketState,
     room_jid: &BareJid,
     requester: Option<&BareJid>,
-    evidence: &PrincipalEvidence,
+    _evidence: &PrincipalEvidence,
 ) -> Option<bool> {
-    let requester = requester?;
-    match host_grant_affiliation(state, requester, evidence, room_jid).await {
-        Ok(None) => None,
-        Ok(Some(affiliation)) => Some(matches!(
-            host_grant_entry(affiliation),
-            RoomArchiveAccess::Allowed
-        )),
-        Err(()) => Some(false),
-    }
-}
-
-/// The right to enter a room an enrolled host-grant scope manages: a
-/// standing that allows reading it, never a ban and never mere presence.
-fn host_grant_entry(affiliation: Option<Affiliation>) -> RoomArchiveAccess {
-    match affiliation {
-        Some(Affiliation::Owner | Affiliation::Admin | Affiliation::Member) => {
-            RoomArchiveAccess::Allowed
-        }
-        Some(Affiliation::Outcast | Affiliation::None) | None => RoomArchiveAccess::Denied,
-    }
+    requester?;
+    room_is_decidable(state, room_jid)
+        .await
+        .err()
+        .map(|()| false)
 }
 
 async fn direct_channel_affiliation(

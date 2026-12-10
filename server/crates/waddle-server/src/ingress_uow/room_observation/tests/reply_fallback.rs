@@ -1,12 +1,12 @@
-use super::Repo;
+use super::{ObservationTx, Repo};
 use sha2::{Digest, Sha256};
 use waddle_xmpp::xep::xep0428::{build_fallback_element, FallbackIndication};
 use waddle_xmpp::xep::xep0461::{build_reply_element, ReplyReference, NS_REPLY};
 
 use super::{
     capture, configured_observer, correction_intent, initialize_room_observations, intent, message,
-    payload, record_message, room, sender, subscription, EffectReceiptRepository, IngressFixture,
-    Message, MessageKey, RoomObservationOutcome, RoomObservationResult, Sha256Digest, Utc,
+    payload, record_message, room, sender, subscription, IngressFixture, Message, MessageKey,
+    RoomObservationOutcome, RoomObservationResult, Sha256Digest, Utc,
 };
 
 fn with_reply(mut message: Message, quote_len: usize) -> Message {
@@ -40,7 +40,7 @@ async fn reply_inputs_preserve_raw_identity_and_correction_fences(fixture: Ingre
         message("wire-root", "room-root", Some("origin-root"), &raw_body),
         quote.chars().count(),
     );
-    let mut tx = fixture.uow.begin().await.expect("source");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("source");
     record_message(&mut tx, root_key).await;
     Repo::sync_configured(
         &mut tx,
@@ -63,7 +63,9 @@ async fn reply_inputs_preserve_raw_identity_and_correction_fences(fixture: Ingre
     .expect("capture");
     tx.commit().await.expect("source committed");
 
-    let mut tx = fixture.uow.begin().await.expect("claim source");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("claim source");
     let first = Repo::claim(&mut tx, &subscription, now.timestamp_millis())
         .await
         .expect("claim")
@@ -102,7 +104,9 @@ async fn reply_inputs_preserve_raw_identity_and_correction_fences(fixture: Ingre
             "wire-root",
         ));
     let edit_key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("correction");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("correction");
     record_message(&mut tx, edit_key).await;
     capture(
         &mut tx,
@@ -149,9 +153,7 @@ async fn reply_inputs_preserve_raw_identity_and_correction_fences(fixture: Ingre
             "wire-edit",
         ));
     let empty_key = MessageKey::new();
-    let mut tx = fixture
-        .uow
-        .begin()
+    let mut tx = ObservationTx::begin(&fixture.uow)
         .await
         .expect("empty authored correction");
     record_message(&mut tx, empty_key).await;
@@ -175,21 +177,16 @@ async fn reply_inputs_preserve_raw_identity_and_correction_fences(fixture: Ingre
             .await
             .expect("superseded correction rejected")
     );
-    let stored = super::super::sources::load_source(&mut tx, root_key)
+    let receipts = tx.receipt_keys(empty_key).await;
+    let stored = tx
+        .rolled_back(move |tx| super::super::sources_write::load_source_in_write(tx, root_key))
         .await
         .expect("source")
         .expect("tracked source");
     assert_eq!(stored.source.revision.get(), 2);
     assert_eq!(stored.source.revision_stanza_id.as_str(), "room-empty");
     assert_eq!(stored.source.body_digest, digest(only_quote));
-    assert_eq!(
-        EffectReceiptRepository::keys(&mut tx, empty_key)
-            .await
-            .expect("empty receipt")
-            .len(),
-        1
-    );
-    tx.commit().await.expect("empty correction committed");
+    assert_eq!(receipts.len(), 1);
     assert_eq!(fixture.count("extension_room_publications").await, 0);
     fixture.close().await;
 }
@@ -208,7 +205,7 @@ async fn invalid_reply_range_still_schedules_the_full_body(fixture: IngressFixtu
     let body = "> quote\n\nvisible authored text";
     let root = with_reply(message("wire", "room-stanza", Some("origin"), body), 999);
     let now = Utc::now();
-    let mut tx = fixture.uow.begin().await.expect("capture");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("capture");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -230,7 +227,7 @@ async fn invalid_reply_range_still_schedules_the_full_body(fixture: IngressFixtu
     .await
     .expect("capture malformed fallback");
     tx.commit().await.expect("commit");
-    let mut tx = fixture.uow.begin().await.expect("claim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claim");
     let work = Repo::claim(&mut tx, &subscription(&observer), now.timestamp_millis())
         .await
         .expect("claim")

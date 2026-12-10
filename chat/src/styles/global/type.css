@@ -84,15 +84,14 @@
   font-weight: 600;
 }
 
-/* Mono kicker — 11px system monospace, uppercase, tracked 0.08em. The
- * one voice for section labels, group headings and eyebrows. */
+/* Section labels and group headings: the preset `eyebrow` text style
+ * (body face, 13px, bold, sentence case). */
 .type-section-label {
-  font-family: var(--font-code);
-  font-size: var(--text-caption);
-  line-height: var(--leading-compact);
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-family: var(--font-ui);
+  font-size: var(--font-sizes-xs);
+  line-height: var(--line-heights-xs);
+  font-weight: 700;
+  letter-spacing: var(--letter-spacings-eyebrow);
   color: var(--muted-foreground);
 }
 

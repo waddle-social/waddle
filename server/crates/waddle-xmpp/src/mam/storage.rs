@@ -18,7 +18,9 @@ mod traits;
 mod tests;
 
 pub use error::MamStorageError;
-pub use executor::{MamRow, MamSql, MamSqlError, MamSqlExecutor, MamSqlSyncExecutor, MamValue};
+pub use executor::{
+    MamRow, MamSql, MamSqlError, MamSqlExecutor, MamSqlSyncExecutor, MamValue, TenantTxSync,
+};
 pub use in_memory::InMemoryMamStorage;
 pub use sql::executor_ops;
 pub use sql::{

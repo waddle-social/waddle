@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import social.waddle.android.AppGraph
+import social.waddle.android.client.MentionRef
 import social.waddle.android.client.MessageSendExtras
 import social.waddle.android.client.NotifySettingsResult
 import social.waddle.android.client.SendResult
@@ -48,7 +49,7 @@ class DmViewModel(
     // DM mentions carry XEP-0372 references too: the peer, plus anyone
     // the directory finds (#2917).
     mentionCandidates = sessionManager.displayNames.map { names -> dmMentionCandidatesOf(peerJid, names) },
-    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(peerJid, query) },
+    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(peerJid, query, isRoom = false) },
     notifyMode = sessionManager.notifySettingsStore.modeFlow(peerJid, ConversationKind.DIRECT_CHAT),
     timelineDirection = timelineDirection,
     uploader = uploader,
@@ -121,13 +122,19 @@ internal class DmIo(
     override suspend fun toggleReaction(targetId: String, emoji: String): VerbResult =
         sessionManager.toggleReaction(peerJid, isGroupchat = false, targetStanzaId = targetId, emoji = emoji)
 
-    override suspend fun sendCorrection(targetId: String, newBody: String, threadId: String?): VerbResult =
+    override suspend fun sendCorrection(
+        targetId: String,
+        newBody: String,
+        threadId: String?,
+        mentions: List<MentionRef>,
+    ): VerbResult =
         sessionManager.sendCorrection(
             peerJid,
             isGroupchat = false,
             targetId = targetId,
             newBody = newBody,
             threadId = threadId,
+            mentions = mentions,
         )
 
     override suspend fun sendRetraction(targetId: String): VerbResult =

@@ -6,7 +6,9 @@ use super::{
     Identity, LiveKitSfu, MediaCapabilities, RecordingAdmin, SessionBinding, SfuService,
     StdDuration, TeardownTargetLite,
 };
-use crate::{JoinToken, PendingMediaRetirement, TeardownFailureSink};
+use crate::{
+    JoinToken, MintGrant, PendingMediaRetirement, SessionPublication, TeardownFailureSink,
+};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 struct ReceiptFixture {
@@ -34,12 +36,13 @@ impl ReceiptFixture {
     fn publish(&self, generation: OccupancySessionGeneration) -> JoinToken {
         self.sfu
             .issue_join_token_with_session(
-                &self.call,
-                &self.identity,
+                &MintGrant::unchecked(&self.call, &self.identity),
                 MediaCapabilities::direct_call_peer(),
-                &SessionBinding::try_new("receipt-session").expect("session"),
-                generation,
-                captured_registration(&self.sfu, &self.call, &self.identity),
+                SessionPublication {
+                    session: &SessionBinding::try_new("receipt-session").expect("session"),
+                    occupant: generation,
+                    expected: captured_registration(&self.sfu, &self.call, &self.identity),
+                },
             )
             .expect("mint")
             .expect("publish")
@@ -262,12 +265,13 @@ fn failed_publication_cas_does_not_create_or_replace_receipts() {
     assert!(fixture
         .sfu
         .issue_join_token_with_session(
-            &fixture.call,
-            &fixture.identity,
+            &MintGrant::unchecked(&fixture.call, &fixture.identity),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("stale-session").expect("session"),
-            fixture_occupancy_session(),
-            stale,
+            SessionPublication {
+                session: &SessionBinding::try_new("stale-session").expect("session"),
+                occupant: fixture_occupancy_session(),
+                expected: stale,
+            },
         )
         .expect("conditional publication")
         .is_none());

@@ -32,6 +32,17 @@ class DisplayNamesTest {
     }
 
     @Test
+    fun `a bare-jid nick of another domain's account reads as its localpart`() {
+        val guest = roomRow("lobby@muc.waddle.test/rawkode@rawkode.academy", null)
+        assertEquals("rawkode", names.authorLabelOf(guest))
+        assertEquals("rawkode", names.labelOf(null, fallback = "rawkode@rawkode.academy"))
+        // A learned name or the message's stamp still wins.
+        val guestJid = "rawkode@rawkode.academy"
+        assertEquals("Rawkode", names.labelOf(guestJid, fallback = guestJid, stamped = "Rawkode"))
+        assertEquals("@", names.labelOf(null, fallback = "@"))
+    }
+
+    @Test
     fun `a mention uri resolves to its target's name`() {
         assertEquals("Alice Liddell", names.nameOfMentionUri("xmpp:Alice@Waddle.Test"))
         assertNull(names.nameOfMentionUri(BROADCAST_EVERYONE))

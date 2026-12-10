@@ -11,6 +11,7 @@ import {
   MessagesSquare,
   Search,
   Settings,
+  Shield,
   Users,
 } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -26,10 +27,6 @@ import {
   type QuickSwitcherEntry,
   type QuickSwitcherPage,
 } from "@/lib/quick-switcher";
-import { buildSidebarEntries } from "@/lib/channel-grouping";
-import { resolveActiveServer, serverDomainsOf } from "@/lib/servers-view-preference";
-import { serverDomainForHost } from "@/lib/xmpp/remote-address";
-import { useServersView } from "@/preferences/servers-view";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 
 /**
@@ -48,8 +45,6 @@ const {
   groupDmConversations,
   dmConversations,
   rosterContacts,
-  remoteCommunities,
-  selfDomain,
   selectChannel,
   selectGroupDm,
   selectDm,
@@ -60,6 +55,8 @@ const {
   openMembers,
   openCommunitySurface,
   openUserSettings,
+  openAdmin,
+  canAdmin,
 } = props.controller;
 
 const PAGES: Record<QuickSwitcherPage, { icon: Component; open: () => void }> = {
@@ -71,6 +68,7 @@ const PAGES: Record<QuickSwitcherPage, { icon: Component; open: () => void }> = 
   feed: { icon: MessageSquareText, open: () => openCommunitySurface("feed") },
   events: { icon: CalendarDays, open: () => openCommunitySurface("events") },
   settings: { icon: Settings, open: openUserSettings },
+  admin: { icon: Shield, open: () => openAdmin() },
 };
 
 const open = ui.showQuickSwitcher;
@@ -80,24 +78,8 @@ const listEl = ref<HTMLElement | null>(null);
 const titleId = useId();
 const listId = useId();
 
-const { view: serversView, activeServer } = useServersView();
-
-/**
- * Rooms are searched on the server the sidebar shows when the view is one
- * server at a time; people and pages are not tied to a server.
- */
-const channelsInScope = computed(() => {
-  const channels = waddles.sortedChannels.value;
-  if (serversView.value !== "isolated") return channels;
-  const listed = buildSidebarEntries(waddles.sortedSpaces.value, channels, remoteCommunities.sidebarSpaces.value);
-  const domains = serverDomainsOf(listed.map((entry) => entry.origin), selfDomain.value);
-  if (domains.length < 2) return channels;
-  const shown = resolveActiveServer(activeServer.value, domains, selfDomain.value);
-  return channels.filter((channel) => (channel.remoteHost ? serverDomainForHost(channel.remoteHost) : selfDomain.value) === shown);
-});
-
 const entries = computed(() => {
-  const channels = channelsInScope.value;
+  const channels = waddles.sortedChannels.value;
   return buildQuickSwitcherEntries({
     spaces: waddles.sortedSpaces.value,
     channels,
@@ -109,6 +91,7 @@ const entries = computed(() => {
     groupDms: groupDmConversations.value,
     conversations: dmConversations.conversations.value,
     contacts: rosterContacts.contacts.value,
+    canAdmin: canAdmin.value,
   });
 });
 const results = computed(() => rankQuickSwitcherEntries(entries.value, query.value));
@@ -116,11 +99,21 @@ const resultIds = computed(() => results.value.map((entry) => entry.id));
 const current = computed(() => resolveQuickSwitcherHighlight(highlighted.value, resultIds.value));
 const currentIndex = computed(() => (current.value === null ? -1 : resultIds.value.indexOf(current.value)));
 
+let chose = false;
 watch(open, (isOpen) => {
   if (!isOpen) return;
+  chose = false;
   query.value = "";
   highlighted.value = null;
 });
+/**
+ * After a pick the caret belongs in the conversation's composer, not back on
+ * whatever had focus before Cmd+K. Not on touch, where it raises the keyboard.
+ */
+function focusAfterClose(): HTMLElement | null {
+  if (!chose || !window.matchMedia?.("(pointer: fine)").matches) return null;
+  return document.querySelector<HTMLElement>('.chat-composer [contenteditable="true"]');
+}
 
 watch(query, () => {
   highlighted.value = null;
@@ -150,6 +143,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 function choose(entry: QuickSwitcherEntry) {
+  chose = true;
   open.value = false;
   const { target } = entry;
   switch (target.kind) {
@@ -192,31 +186,31 @@ function groupHeading(index: number): string | null {
 }
 
 const srOnly = css({ srOnly: true });
-const searchRow = css({ display: "flex", alignItems: "center", gap: "2.5", py: "4", px: "4", borderBottom: "1px solid {colors.border.soft}", "& > svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" } });
-const inputClass = css({ flex: 1, minWidth: 0, border: 0, bg: "transparent", color: "fg", font: "18px/1.4 {fonts.body}", outline: "none", _placeholder: { color: "fg.soft" }, _coarse: { fontSize: "base" } });
-const kbd = css({ font: "600 12px/1 {fonts.mono}", py: "1", px: "2", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted" });
+const searchRow = css({ display: "flex", alignItems: "center", gap: "3", py: "4", px: "4", borderBottom: "1px solid {colors.border.soft}", "& > svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" } });
+const inputClass = css({ flex: 1, minWidth: 0, border: 0, bg: "transparent", color: "fg", font: "400 {fontSizes.lg}/{lineHeights.lg} {fonts.body}", outline: "none", _placeholder: { color: "fg.soft" }, _coarse: { fontSize: "base" } });
+const kbd = css({ font: "600 {fontSizes.2xs}/1 {fonts.mono}", py: "1", px: "2", borderRadius: "tag", border: "1px solid {colors.border}", color: "fg.muted" });
 const list = css({ minHeight: 0, flex: 1, overflowY: "auto", margin: 0, listStyle: "none", pt: "1.5", px: "2", pb: "2.5" });
-const groupLabel = css({ margin: 0, pt: "2.5", px: "3", pb: "1", font: "700 13px/1.3 {fonts.body}", color: "fg.muted" });
+const groupLabel = css({ margin: 0, pt: "2", px: "3", pb: "1", textStyle: "eyebrow" });
 const optionClass = css({
   display: "flex",
   alignItems: "center",
   gap: "3",
-  minHeight: "44px",
+  minHeight: "target",
   px: "3",
   borderRadius: "control",
-  fontSize: "md",
+  textStyle: "sidebar",
   color: "fg",
   cursor: "pointer",
   "&[aria-selected=true]": { bg: "action.subtle" },
 });
-const iconClass = css({ display: "inline-flex", width: "28px", height: "28px", flex: "none", alignItems: "center", justifyContent: "center", color: "fg.muted", "& svg": { width: "18px", height: "18px" } });
+const iconClass = css({ display: "inline-flex", width: "28px", height: "28px", flex: "none", alignItems: "center", justifyContent: "center", color: "fg.muted", "& svg": { width: "20px", height: "20px" } });
 const textClass = css({ minWidth: 0, flex: 1, display: "flex", flexDirection: "column" });
 const titleClass = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const hintClass = css({ fontSize: "xs", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const hintClass = css({ textStyle: "caption", color: "fg.muted", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const unreadBadge = badge({ variant: "quiet" });
 const mentionBadge = badge();
-const empty = css({ margin: 0, py: "6", px: "4", textAlign: "center", fontSize: "sm", color: "fg.muted" });
-const footer = cx(css({ display: "flex", gap: "4", py: "2.5", px: "4", borderTop: "1px solid {colors.border.soft}", fontSize: "xs", color: "fg.muted" }), css({ _coarse: { display: "none" } }));
+const empty = css({ margin: 0, py: "6", px: "4", textAlign: "center", fontSize: "sm", lineHeight: "sm", color: "fg.muted" });
+const footer = cx(css({ display: "flex", gap: "4", py: "2.5", px: "4", borderTop: "1px solid {colors.border.soft}", textStyle: "caption", color: "fg.muted" }), css({ _coarse: { display: "none" } }));
 
 function badgeLabel(entry: QuickSwitcherEntry): string {
   const unread = entry.unread > 0 ? `${entry.unread} unread` : "";
@@ -225,7 +219,7 @@ function badgeLabel(entry: QuickSwitcherEntry): string {
 </script>
 
 <template>
-  <AppDialog v-model:open="open" :labelled-by="titleId" size="lg">
+  <AppDialog v-model:open="open" :labelled-by="titleId" size="lg" :final-focus="focusAfterClose">
     <h2 :id="titleId" :class="srOnly">Jump to a room, person or page</h2>
     <div :class="searchRow">
       <Search aria-hidden="true" />
@@ -238,7 +232,7 @@ function badgeLabel(entry: QuickSwitcherEntry): string {
         :aria-expanded="results.length > 0"
         :aria-controls="results.length > 0 ? listId : undefined"
         :aria-activedescendant="currentIndex >= 0 ? optionId(currentIndex) : undefined"
-        placeholder="Search or jump to…"
+        placeholder="Jump to…"
         autocomplete="off"
         spellcheck="false"
         :class="inputClass"

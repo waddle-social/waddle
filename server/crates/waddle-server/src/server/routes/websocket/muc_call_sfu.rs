@@ -698,21 +698,9 @@ pub(crate) async fn derive_current_voice(
     // does not keep or regain a media session after it. Grants that cannot
     // be read are a failed lookup, which changes nothing.
     {
-        use crate::permissions::host_grant::{HostGrantAction, RoomGate};
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .allows_as(
-                room_jid,
-                &full_jid.to_bare(),
-                &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-                HostGrantAction::SendMessage,
-            )
-            .await
-        {
-            RoomGate::Unmanaged | RoomGate::Managed(true) => {}
-            RoomGate::Managed(false) => return VoiceDerivation::NotOccupant,
+        use crate::permissions::host_grant::RoomGate;
+        match state.deps.app_state.host_grants.room(room_jid).await {
+            RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 tracing::warn!(
                     kind = "host_grants_unavailable",
@@ -1271,7 +1259,7 @@ mod tests {
             Some(&manager),
             state.deps.protocol.sfu.as_ref(),
             &room,
-            &[alice.clone()],
+            std::slice::from_ref(&alice),
             &[],
         )
         .await

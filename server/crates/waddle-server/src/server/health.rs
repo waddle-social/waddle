@@ -288,22 +288,8 @@ pub(crate) async fn readiness_handler(State(state): State<Arc<AppState>>) -> imp
 }
 
 /// Readiness of a replica whose database is healthy and whose lineage is
-/// attested, by what its host-grant gate says (see
-/// `permissions::host_grant::runtime_attach`, "Readiness").
-///
-/// Only a configured restore epoch below the one the database records,
-/// while an unretired scope is enrolled, takes the replica out of the
-/// endpoint set: that configuration is this replica's alone and predates a
-/// declared restore. Readiness never depends on SpiceDB or on a failure
-/// every replica shares (a refused authority, a configuration ahead of the
-/// owner phase, the runtime role's grants, verifications that cannot
-/// complete): failing it would take every replica out of the endpoint set,
-/// rooms no scope manages included, while managed rooms are refused either
-/// way. The replica stays ready and names the failure; the gate logs and
-/// counts it. A runtime role or network path wrong on this replica alone
-/// keeps it ready as well, with the `waddle.host_grant.authority.unverified`
-/// gauge as the signal. A deployment with no unretired scope reports
-/// `unmanaged`.
+/// attested. It depends on nothing else: no host-grant scope is ever
+/// enrolled, so the host-grant gate has nothing to report.
 pub(crate) fn attested_readiness_response() -> (StatusCode, Json<serde_json::Value>) {
     let body = json!({
         "status": "ready",

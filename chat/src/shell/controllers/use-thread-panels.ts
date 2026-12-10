@@ -9,6 +9,7 @@ import type { ChatShellState } from "@/shell/state";
 import { resolveThreadEntryTarget } from "@/lib/threads-view-target";
 import { nextThreadStack, sameThreadStack } from "@/lib/thread-stack";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
+import { useChatWindowVisibility } from "@/shell/window-visibility";
 
 export type ActiveRightPanel = "thread" | "pinned" | "extension";
 
@@ -28,8 +29,8 @@ interface ThreadPanelsDeps {
   activeThreadTargetRequestId: Ref<number>;
   activeRightPanel: Ref<ActiveRightPanel | null>;
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
-  roomJidForChannelId: (channelId: string) => string | null;
   selectChannel: (channelId: string, options?: { roomJid?: string; surface?: "channels" | "dms" }) => Promise<void>;
+  selectGroupDm: (roomJid: string) => Promise<unknown>;
   openDm: (peerJid: string) => Promise<void>;
   exitReactionMode: () => void;
   updateUrl: () => void;
@@ -58,8 +59,8 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
     activeThreadTargetRequestId,
     activeRightPanel,
     activeExtensionRouteKey,
-    roomJidForChannelId,
     selectChannel,
+    selectGroupDm,
     openDm,
     exitReactionMode,
     updateUrl,
@@ -139,15 +140,11 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
   }
 
   async function onSelectThread(channelId: string, threadId: string) {
-    // Navigate to the channel if not already there
-    if (waddles.activeChannelId.value !== channelId) {
-      await selectChannel(channelId);
-    }
-    // Mark thread as read
-    const roomJid = roomJidForChannelId(channelId);
-    if (roomJid) {
-      channelUnread.markThreadRead(roomJid, threadId);
-    }
+    // Always select: the room may already be active but behind a view (Inbox,
+    // Calendar, ...), and selecting it brings it back without a reload.
+    const channel = waddles.channels.value.find((candidate) => candidate.id === channelId);
+    if (channel?.isGroupDm && channel.jid) await selectGroupDm(channel.jid);
+    else await selectChannel(channelId);
     openThread(threadId);
   }
 
@@ -217,6 +214,28 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
       exitReactionMode();
       updateUrl();
     },
+  );
+
+  // A thread on screen is read, however it was opened (Inbox, reply link,
+  // search, deep link, notification) and as new replies land while it stays
+  // open. Clears the inbox row here and, via the server push, on every other
+  // session of the account.
+  const { isWindowFocused } = useChatWindowVisibility();
+  watch(
+    () => {
+      const threadId = activeThreadStack.value.at(-1);
+      const roomJid = activeChannelRoomJid.value;
+      if (!threadId || !roomJid || ui.activePage.value !== "chat" || !isWindowFocused.value) return null;
+      // Stacked behind the pinned or extension panel, the thread is only a collapsed bar.
+      if (activeRightPanel.value !== "thread") return null;
+      if (isActiveDirectDmSurface()) return null;
+      const unread = channelUnread.inboxState.value.threads.get(`${roomJid}::${threadId}`)?.unread ?? 0;
+      return unread > 0 ? { roomJid, threadId } : null;
+    },
+    (target) => {
+      if (target) channelUnread.markThreadRead(target.roomJid, target.threadId);
+    },
+    { immediate: true },
   );
 
   watch(activeThreadStack, () => {

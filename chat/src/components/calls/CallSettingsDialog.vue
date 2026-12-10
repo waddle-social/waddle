@@ -494,12 +494,12 @@ const sectionClass = css({
   gap: "2.5",
   padding: "{spacing.4} 0",
   borderTop: "1px solid {colors.border.soft}",
-  "& h3": { margin: 0, display: "flex", alignItems: "center", gap: "2", font: "600 15px/1.3 {fonts.display}" },
+  "& h3": { margin: 0, display: "flex", alignItems: "center", gap: "2", font: "700 {fontSizes.md}/{lineHeights.md} {fonts.display}" },
   "& h3 svg": { width: "16px", height: "16px", color: "fg.muted" },
 });
 const subheadClass = cx(kicker(), css({ margin: "{spacing.1} 0 0" }));
-const captionClass = css({ margin: 0, fontSize: "13px", lineHeight: "1.45", color: "fg.muted" });
-const errorClass = css({ margin: 0, fontSize: "13px", lineHeight: "1.45", color: "danger.text" });
+const captionClass = css({ margin: 0, fontSize: "xs", lineHeight: "xs", color: "fg.muted" });
+const errorClass = css({ margin: 0, fontSize: "xs", lineHeight: "xs", color: "danger.text" });
 const listClass = css({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "0.5" });
 const deviceRowClass = css({
   display: "flex",
@@ -507,13 +507,13 @@ const deviceRowClass = css({
   alignItems: "center",
   justifyContent: "space-between",
   gap: "3",
-  minHeight: "40px",
+  minHeight: "controlH",
   padding: "{spacing.2} {spacing.3}",
   border: "1px solid transparent",
   borderRadius: "control",
   bg: "transparent",
   color: "fg",
-  font: "400 14px/1.3 {fonts.body}",
+  font: "400 {fontSizes.sm}/{lineHeights.sm} {fonts.body}",
   textAlign: "start",
   cursor: "pointer",
   _hover: { bg: "state.hover" },
@@ -522,11 +522,11 @@ const deviceRowClass = css({
   "& > span": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   "& > svg": { width: "16px", height: "16px", flex: "none", color: "action.text" },
 });
-const optionCopyClass = css({ display: "flex", flexDirection: "column", gap: "0.5", minWidth: 0, "& > span:last-child": { fontSize: "12px", color: "fg.muted" } });
+const optionCopyClass = css({ display: "flex", flexDirection: "column", gap: "0.5", minWidth: 0, "& > span:last-child": { fontSize: "2xs", color: "fg.muted" } });
 const fieldsetClass = css({ border: 0, margin: 0, padding: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: "1", _disabled: { opacity: 0.6 } });
 const legendClass = cx(kicker(), css({ padding: 0, marginBottom: "1" }));
-const switchRowClass = css({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "3", minHeight: "40px", fontSize: "14px", cursor: "pointer" });
-const switchCopyClass = css({ display: "flex", flexDirection: "column", gap: "0.5", minWidth: 0, "& > span + span": { fontSize: "12px", color: "fg.muted" } });
+const switchRowClass = css({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "3", minHeight: "controlH", fontSize: "sm", cursor: "pointer" });
+const switchCopyClass = css({ display: "flex", flexDirection: "column", gap: "0.5", minWidth: 0, "& > span + span": { fontSize: "2xs", color: "fg.muted" } });
 // A native checkbox drawn as the preset switch (track + thumb).
 const switchClass = css({
   appearance: "none",
@@ -547,16 +547,16 @@ const switchClass = css({
     backgroundImage: "radial-gradient(circle at 30px 50%, {colors.action.fg} 9px, transparent 10px)",
   },
   _disabled: { opacity: 0.5, cursor: "not-allowed" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
   "@media (forced-colors: active)": { appearance: "auto" },
 });
 const processingListClass = css({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "2" });
-const processingRowClass = css({ display: "flex", flexDirection: "column", gap: "0.5", fontSize: "13px" });
+const processingRowClass = css({ display: "flex", flexDirection: "column", gap: "0.5", fontSize: "xs" });
 const processingHeadClass = css({ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "3" });
 const stateBadgeClass = css({
   borderRadius: "tag",
   padding: "1px {spacing.2}",
-  font: "600 12px/1.5 {fonts.body}",
+  font: "600 {fontSizes.2xs}/{lineHeights.2xs} {fonts.body}",
   whiteSpace: "nowrap",
   fontVariantNumeric: "tabular-nums",
   bg: "surface.2",
@@ -576,37 +576,37 @@ const tileClass = css({
   width: "64px",
   height: "44px",
   boxSizing: "border-box",
-  borderRadius: "10px",
+  borderRadius: "sm",
   border: "1px solid {colors.border}",
   bg: "surface.2",
   backgroundSize: "cover",
   backgroundPosition: "center",
   color: "fg.muted",
-  fontSize: "12px",
+  fontSize: "2xs",
   cursor: "pointer",
   overflow: "hidden",
   _disabled: { opacity: 0.6, cursor: "not-allowed" },
   '&:is([aria-checked="true"], [data-selected])': { boxShadow: "0 0 0 2px {colors.action}", color: "fg" },
-  "&:has(input:focus-visible)": { outline: "2px solid {colors.focus}", outlineOffset: "2px" },
+  "&:has(input:focus-visible)": { outline: "focus", outlineOffset: "2px" },
   "& svg": { width: "16px", height: "16px" },
 });
 const tileCheckClass = css({ position: "absolute", top: "2px", right: "2px", borderRadius: "pill", bg: "surface", color: "action.text", padding: "1px" });
 const srOnlyClass = css({ srOnly: true });
 const statsClass = css({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" });
 const statRowClass = css({ display: "flex", flexDirection: "column", gap: "1", padding: "{spacing.2} 0", borderTop: "1px solid {colors.border.soft}", _first: { borderTop: 0 } });
-const statHeadClass = css({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "3", fontSize: "13px" });
-const statMonoClass = css({ display: "flex", flexWrap: "wrap", gap: "{spacing.1} {spacing.3}", font: "400 13px/1.5 {fonts.mono}", fontVariantNumeric: "tabular-nums", color: "fg.muted" });
+const statHeadClass = css({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "3", fontSize: "xs" });
+const statMonoClass = css({ display: "flex", flexWrap: "wrap", gap: "{spacing.1} {spacing.3}", font: "400 {fontSizes.xs}/{lineHeights.xs} {fonts.mono}", fontVariantNumeric: "tabular-nums", color: "fg.muted" });
 const footClass = cx(dialogParts.foot, css({ paddingTop: "4", paddingBottom: "4", borderTop: "1px solid {colors.border.soft}" }));
 </script>
 
 <template>
   <AppDialog v-model:open="open" labelled-by="call-settings-title">
     <header :class="dialogParts.head">
-      <h2 id="call-settings-title">Call settings</h2>
+      <h2 id="call-settings-title">Voice &amp; video</h2>
       <button
         type="button"
         :class="iconbtn()"
-        aria-label="Close settings"
+        aria-label="Close"
         @click="close"
       >
         <X aria-hidden="true" />

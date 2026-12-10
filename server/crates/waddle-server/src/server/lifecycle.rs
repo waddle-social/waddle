@@ -172,6 +172,7 @@ pub async fn start_with_config(
         default_admins,
     )?
     .with_gif_proxy_origin(server_config.gif_proxy_origin.clone());
+    let deployment_call_settings = super::tenant_call_settings::DeploymentCallSettings::from_env()?;
     let manifest_set = match server_config.tenancy.tenants_dir.as_deref() {
         Some(dir) => {
             let set = super::tenancy_bootstrap::load_tenant_manifest_set(dir).await?;
@@ -201,6 +202,7 @@ pub async fn start_with_config(
                     super::tenant_sfu::TenantSfuEnvironment::new(
                         server_config.tenancy.tenant_secrets_dir.clone(),
                     ),
+                    deployment_call_settings.clone(),
                 );
             if let Some(file) = accepting.default_tenant_file_rejection(&set.rejected_files) {
                 return Err(anyhow::anyhow!(
@@ -214,7 +216,9 @@ pub async fn start_with_config(
                     rejection.error
                 ));
             }
-            for rejection in &rejected {
+            // A tenant that is served without a hostname or its calls is
+            // rejected again, and recorded, when the resolver is built below.
+            for rejection in rejected.iter().filter(|rejection| rejection.disabled) {
                 rejection.record();
             }
             (accepting.snapshot()?.accepted_manifests(), Some(accepting))
@@ -293,10 +297,9 @@ pub async fn start_with_config(
                 super::tenant_sfu::TenantSfuEnvironment::new(
                     server_config.tenancy.tenant_secrets_dir.clone(),
                 ),
+                deployment_call_settings,
             );
-        for rejection in &rejected {
-            rejection.record();
-        }
+        super::tenant_routing::record_rejections(&rejected);
         // The default host (from WADDLE_BASE_URL) must be served by a tenant
         // manifest: otherwise it is routed with no corsOrigins of any tenant.
         let default_host_covered = resolver
@@ -327,12 +330,10 @@ pub async fn start_with_config(
         Arc::new(resolver)
     } else {
         // The only tenant's `corsOrigins` are `WADDLE_CORS_ORIGINS`.
-        Arc::new(
-            super::tenant_routing::TenantHostResolver::single_tenant_trusting(
-                fallback_tenant,
-                &server_config.trusted_web_origins,
-            ),
-        )
+        Arc::new(super::tenant_routing::TenantHostResolver::single_tenant_in(
+            fallback_tenant.with_cors_origins(server_config.trusted_web_origins.extra_origins()),
+            deployment_call_settings,
+        ))
     };
     let permission_actor_impl =
         permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));
@@ -429,13 +430,8 @@ pub async fn start_with_config(
     // recipient set from the permission tuples, so offline channel
     // members keep receiving inbox rows / notification candidates
     // across deploys and actor respawns.
-    // Rooms that enrolled host-grant scopes manage hydrate from their
-    // canonical grants instead, and their actors keep a members-only
-    // configuration. The gate is the one the server state holds, so the
-    // attachment verified at startup reaches both.
     let tenant_membership_source = Arc::new(
-        durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone())
-            .with_host_grants(host_grants.clone()),
+        durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone()),
     );
     let durable_membership_source: Arc<dyn waddle_xmpp::muc::affiliation::DurableMembershipSource> =
         tenant_membership_source.clone();

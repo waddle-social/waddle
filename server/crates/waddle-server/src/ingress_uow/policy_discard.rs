@@ -44,23 +44,6 @@ impl EffectReceiptRepository {
         Ok(rows.next().await?.is_some())
     }
 
-    /// Caller holds canonical authority. An existing receipt always wins:
-    /// later policy cannot relabel an earlier completed/custodied obligation.
-    pub(crate) async fn record_policy_discard(
-        tx: &mut IngressUowTransaction<'_>,
-        key: MessageKey,
-        receipt: &EffectReceiptKey,
-        reason: PolicyDiscardReason,
-    ) -> Result<(), IngressUowError> {
-        tx.transaction_mut()
-            .execute(
-                POLICY_DISCARD_SQL,
-                policy_discard_params(key, receipt, reason),
-            )
-            .await?;
-        Ok(())
-    }
-
     /// Record a policy discard receipt inside a write closure.
     pub(crate) fn record_policy_discard_in_write(
         tx: &mut WriteTransaction<'_, '_>,

@@ -117,6 +117,8 @@ mod tests {
                 T::Conflict("snapshot".into()),
                 DbRetryClass::SqliteContention,
             ),
+            (T::BatchRolledBack, DbRetryClass::SqliteContention),
+            (T::CommitOutcomeUnknown, DbRetryClass::NotRetryable),
             (T::Constraint("unique".into()), DbRetryClass::NotRetryable),
             (T::Sql("syntax".into()), DbRetryClass::NotRetryable),
         ] {

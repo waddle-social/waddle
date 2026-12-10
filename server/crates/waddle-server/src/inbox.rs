@@ -3,6 +3,7 @@
 use crate::db::DatabaseError;
 use crate::db::Row;
 use crate::db::Rows;
+#[cfg(any(test, feature = "test-support"))]
 use crate::db::Transaction;
 use crate::db::Value;
 use std::path::Path;
@@ -45,8 +46,6 @@ pub(crate) use implementation::insert_groupchat_notification_recovery_in_transac
 pub(crate) use implementation::mark_read_through_in_transaction;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use implementation::upsert_in_prepared_transaction;
-#[cfg(test)]
-pub(crate) use implementation::upsert_in_transaction;
 pub use implementation::DatabaseInboxStorage;
 pub use implementation::InboxDecodeError;
 pub use implementation::InboxTxError;

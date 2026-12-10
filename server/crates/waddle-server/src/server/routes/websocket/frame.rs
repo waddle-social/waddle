@@ -27,9 +27,7 @@ use crate::ingress::ImmediateSink;
 use crate::ingress::IngressDecisionClass;
 use crate::ingress::IngressPrincipal;
 use crate::node_lifecycle::NodeAdmissionPermit;
-use crate::permissions::host_grant::{
-    LocalSpaceReplyGrant, SpaceReplyAuthority, UnmanagedSpaceReplyGuard,
-};
+use crate::permissions::host_grant::{SpaceReplyAuthority, UnmanagedSpaceReplyGuard};
 use crate::room_effect_outbox::drain::RoomEffectCompletion;
 use crate::server::routes::auth_telemetry::AuthFailure;
 use crate::server::routes::interpret::effects::{ClientRoomOrigin, IngressPlan};
@@ -95,28 +93,7 @@ pub(crate) struct ProtectedSpaceFrame {
     pub(super) grant: SpaceReplyAuthority,
 }
 
-impl ProtectedSpaceFrame {
-    pub(super) fn initial_deletion(&self) -> Option<&LocalSpaceReplyGrant> {
-        match &self.grant {
-            SpaceReplyAuthority::Managed(grant) if grant.requires_deletion_staging() => Some(grant),
-            _ => None,
-        }
-    }
-}
-
 impl ResponseFrame {
-    pub(super) fn protected_space_frame(
-        xml: String,
-        grant: LocalSpaceReplyGrant,
-    ) -> Result<Self, SmPersistenceError> {
-        let payload =
-            SmReplayPayload::from_protected_space_reply(xml, grant.replay_identity().clone())?;
-        Ok(Self::ProtectedSpace(Box::new(ProtectedSpaceFrame {
-            payload,
-            grant: SpaceReplyAuthority::Managed(Arc::new(grant)),
-        })))
-    }
-
     pub(super) fn unmanaged_space_frame(
         xml: String,
         guard: UnmanagedSpaceReplyGuard,

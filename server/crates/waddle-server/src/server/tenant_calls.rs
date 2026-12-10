@@ -1,16 +1,61 @@
 //! Per-tenant calls policy: what a tenant manifest's `calls` block allows.
 //!
-//! The policy is checked at every LiveKit join-token mint, against the SFU's
-//! live registry, so nothing here counts rooms or participants itself. See
-//! `docs/operations/tenant-calls.md`.
+//! Nothing here counts rooms or participants: the limits are enforced by the
+//! owning tenant's call binding store, with the deployment's defaults
+//! ([`calls_quota_defaults_from_env`]) for a limit the manifest leaves out.
+//! See `docs/operations/tenant-calls.md`.
 
 use chrono::Duration;
-use waddle_sfu::{TenantCallsPolicy, MAX_TOKEN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS};
+use waddle_sfu::{
+    CallsQuotaDefaults, TenantCallsPolicy, MAX_TOKEN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS,
+};
 
 use crate::server::tenancy_bootstrap::TenantCallsSpec;
 
-/// Why a manifest's `calls` block is refused. The tenant is disabled, as for
-/// any other invalid manifest value.
+const DEFAULT_MAX_CONCURRENT_ROOMS_ENV: &str = "WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_ROOMS";
+const DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV: &str =
+    "WADDLE_CALLS_DEFAULT_MAX_PARTICIPANTS_PER_ROOM";
+
+/// The deployment's calls quota for tenants that set none, from the
+/// environment. An unset variable leaves that limit off; a value a manifest
+/// could not carry fails startup.
+pub(crate) fn calls_quota_defaults_from_env() -> anyhow::Result<CallsQuotaDefaults> {
+    calls_quota_defaults(|name| std::env::var(name))
+}
+
+fn calls_quota_defaults(
+    var: impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> anyhow::Result<CallsQuotaDefaults> {
+    Ok(CallsQuotaDefaults {
+        max_concurrent_rooms: whole_number_var(&var, DEFAULT_MAX_CONCURRENT_ROOMS_ENV, 1)?,
+        max_participants_per_room: whole_number_var(
+            &var,
+            DEFAULT_MAX_PARTICIPANTS_PER_ROOM_ENV,
+            2,
+        )?,
+    })
+}
+
+/// The whole number of at least `least` that the variable `name` holds, or
+/// `None` when it is unset.
+pub(crate) fn whole_number_var(
+    var: &impl Fn(&str) -> Result<String, std::env::VarError>,
+    name: &str,
+    least: u32,
+) -> anyhow::Result<Option<u32>> {
+    match var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(value) => match value.parse::<u32>() {
+            Ok(number) if number >= least => Ok(Some(number)),
+            _ => anyhow::bail!("{name} must be a whole number of at least {least}"),
+        },
+        Err(_) => anyhow::bail!("{name} must be a whole number of at least {least}"),
+    }
+}
+
+/// Why a manifest's `calls` block is refused. A setting out of range turns
+/// off the tenant's calls and nothing else of the tenant; a dedicated SFU
+/// that cannot be built ([`Self::Sfu`]) disables the tenant.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidTenantCalls {
     #[error("calls.maxConcurrentRooms must be at least 1 (set calls.enabled to false to refuse every call)")]
@@ -19,6 +64,31 @@ pub enum InvalidTenantCalls {
     MaxParticipantsPerRoom,
     #[error("calls.tokenTtlSeconds must be {MIN_TENANT_TOKEN_TTL_SECONDS}..={MAX_TOKEN_TTL_SECONDS} seconds")]
     TokenTtlSeconds,
+    #[error("calls.auditRetentionDays must be at least 1")]
+    AuditRetentionDays,
+    #[error(
+        "calls.auditRetentionDays must not be below the deployment's minimum of {minimum} days"
+    )]
+    AuditRetentionBelowMinimum { minimum: u32 },
+    #[error("calls.recordingRetentionDays must be at least 1")]
+    RecordingRetentionDays,
+    #[error(
+        "calls.recordingRetentionDays must not be above the deployment's maximum of {maximum} days"
+    )]
+    RecordingRetentionAboveMaximum { maximum: u32 },
+    #[error("calls.defaultLanguage must be a language tag such as en or nb-NO")]
+    DefaultLanguage,
+    #[error("calls.maxConcurrentRecordings must be a whole number of at least 0")]
+    MaxConcurrentRecordings,
+    #[error("calls.maxConcurrentCaptionedCalls must be a whole number of at least 0")]
+    MaxConcurrentCaptionedCalls,
+    #[error(
+        "calls.maxGuestInvitationLifetimeSeconds must be at least {} seconds",
+        crate::server::tenant_call_settings::MIN_GUEST_INVITATION_LIFETIME_SECONDS
+    )]
+    GuestInvitationLifetime,
+    #[error("calls.maxGuestInvitationLifetimeSeconds must not be above the deployment's {maximum} seconds")]
+    GuestInvitationLifetimeAboveMaximum { maximum: u32 },
     #[error(transparent)]
     Sfu(#[from] crate::server::tenant_sfu::InvalidTenantSfu),
 }
@@ -115,6 +185,43 @@ mod tests {
         }
         for seconds in [30, 3600] {
             assert!(refused(serde_json::json!({"tokenTtlSeconds": seconds})).is_ok());
+        }
+    }
+
+    #[test]
+    fn deployment_defaults_are_off_when_unset_and_refuse_what_a_manifest_could_not_carry() {
+        let from = |rooms: Option<&str>, participants: Option<&str>| {
+            calls_quota_defaults(|name| {
+                match name {
+                    DEFAULT_MAX_CONCURRENT_ROOMS_ENV => rooms,
+                    _ => participants,
+                }
+                .map(str::to_owned)
+                .ok_or(std::env::VarError::NotPresent)
+            })
+        };
+        assert_eq!(
+            from(None, None).expect("unset"),
+            CallsQuotaDefaults::default()
+        );
+        assert_eq!(
+            from(Some("10"), Some("2")).expect("set"),
+            CallsQuotaDefaults {
+                max_concurrent_rooms: Some(10),
+                max_participants_per_room: Some(2),
+            }
+        );
+        for (rooms, participants) in [
+            (Some("0"), None),
+            (Some("many"), None),
+            (Some(""), None),
+            (None, Some("1")),
+            (None, Some("-3")),
+        ] {
+            assert!(
+                from(rooms, participants).is_err(),
+                "{rooms:?} {participants:?}"
+            );
         }
     }
 

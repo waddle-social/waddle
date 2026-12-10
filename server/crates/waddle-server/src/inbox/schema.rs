@@ -1,5 +1,5 @@
 use super::{info, InboxStorageError};
-use crate::db::{Database, IntoParams, Rows};
+use crate::db::{Database, DatabaseError, IntoParams, Rows};
 
 /// SQLite schema access retains the inbox store's existing per-call pool
 /// acquisition without constructing a live inbox storage object.
@@ -198,44 +198,34 @@ async fn migrate_recovery_message_key_column(
     storage: &OwnerSchemaDb<'_>,
 ) -> Result<(), InboxStorageError> {
     const COLUMN: &str = "message_key";
-    let mut tx = storage
-        .db
-        .begin_immediate()
-        .await
-        .map_err(|error| InboxStorageError::Other(error.to_string()))?;
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM pragma_table_info('groupchat_notification_recovery') WHERE name = ?",
-            crate::db_params![COLUMN],
-        )
-        .await
-        .map_err(|error| InboxStorageError::Other(error.to_string()))?;
-    let column_present = rows
-        .next()
-        .await
-        .map_err(|error| InboxStorageError::Other(error.to_string()))?
-        .is_some();
-    drop(rows);
-    if !column_present {
-        info!(
-            column = COLUMN,
-            "Discarding legacy groupchat notification recoveries before adding canonical message keys"
-        );
-        tx.execute("DELETE FROM groupchat_notification_recovery", ())
-            .await
-            .map_err(|error| InboxStorageError::Other(error.to_string()))?;
-        tx.execute(
-            "ALTER TABLE groupchat_notification_recovery \
-             ADD COLUMN message_key TEXT NOT NULL",
-            (),
-        )
-        .await
-        .map_err(|error| InboxStorageError::Other(error.to_string()))?;
+    fn to_error(error: DatabaseError) -> InboxStorageError {
+        InboxStorageError::Other(error.to_string())
     }
-    tx.commit()
+    waddle_db::settled::write_committed(storage.db, to_error, move |tx| {
+            let column_present = tx
+                .query_one(
+                    "SELECT 1 FROM pragma_table_info('groupchat_notification_recovery') WHERE name = ?",
+                    crate::db_params![COLUMN],
+                )
+                .map_err(to_error)?
+                .is_some();
+            if !column_present {
+                info!(
+                    column = COLUMN,
+                    "Discarding legacy groupchat notification recoveries before adding canonical message keys"
+                );
+                tx.execute("DELETE FROM groupchat_notification_recovery", ())
+                    .map_err(to_error)?;
+                tx.execute(
+                    "ALTER TABLE groupchat_notification_recovery \
+                     ADD COLUMN message_key TEXT NOT NULL",
+                    (),
+                )
+                .map_err(to_error)?;
+            }
+            Ok(())
+        })
         .await
-        .map_err(|error| InboxStorageError::Other(error.to_string()))?;
-    Ok(())
 }
 
 /// Adds the `sender_can_broadcast_channel_mention` column to existing

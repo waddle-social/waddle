@@ -22,6 +22,25 @@ export interface RemoteSpaceGrouping {
   bannerUrl?: string;
 }
 
+/**
+ * A home Space's item naming a room on another server. The Space's say-so
+ * joins nothing; a room the user joined themselves is listed in that Space.
+ */
+export interface SpaceRoomLink {
+  spaceId: string;
+  roomJid: string;
+  /** The name the Space gives the room. */
+  name?: string;
+}
+
+/** A room on another server a Space links and the user has not joined. */
+interface UnjoinedLink {
+  roomJid: string;
+  name: string;
+  /** The server hosting the room. */
+  host: string;
+}
+
 /** One top-level row of the sidebar's combined list. */
 export type SidebarEntry = {
   /** Stable id, shared with the Rooms page's collapse state for spaces. */
@@ -32,15 +51,15 @@ export type SidebarEntry = {
   /** Another top-level entry has the same name, so the origin must be shown. */
   ambiguous: boolean;
 } & (
-  | { kind: "space"; spaceId: string | null; channels: ChannelSummary[]; avatarUrl?: string; bannerUrl?: string }
+  | { kind: "space"; spaceId: string | null; channels: ChannelSummary[]; links: UnjoinedLink[]; avatarUrl?: string; bannerUrl?: string }
   | { kind: "room"; channel: ChannelSummary }
 );
 
 const REMOTE_SERVER_GROUP_PREFIX = "remote-server:";
-const REMOTE_OTHER_CHANNELS_NAME = "Channels";
+const REMOTE_OTHER_CHANNELS_NAME = "Rooms";
 
 export const STANDALONE_CHANNEL_GROUP_ID = "synthetic:standalone";
-export const STANDALONE_CHANNEL_GROUP_NAME = "Standalone channels";
+export const STANDALONE_CHANNEL_GROUP_NAME = "Other rooms";
 
 function sortChannels(items: ChannelSummary[]) {
   return [...items].sort(
@@ -148,15 +167,18 @@ export function groupChannelsBySpace(
 /**
  * The sidebar's combined list: local spaces, Spaces on other servers that list
  * a joined room, and rooms no Space lists, as siblings sorted by name. Rooms
- * inside a space keep their position order.
+ * inside a space keep their position order. A joined room on another server
+ * that a local space links sits in that space.
  */
 export function buildSidebarEntries(
   spaces: SpaceSummary[],
   channels: ChannelSummary[],
   remoteSpaces: readonly RemoteSpaceGrouping[] = [],
+  links: readonly SpaceRoomLink[] = [],
 ): SidebarEntry[] {
   const entries: SidebarEntry[] = [];
   const localSpaces = new Set(spaces.map((space) => space.id));
+  const linkedSpaceOf = linkedSpaces(spaces, links);
   const remoteSpaceOf = new Map<string, RemoteSpaceGrouping>();
   for (const space of remoteSpaces) {
     for (const jid of space.roomJids) if (!remoteSpaceOf.has(roomKey(jid))) remoteSpaceOf.set(roomKey(jid), space);
@@ -166,8 +188,10 @@ export function buildSidebarEntries(
   const add = (id: string, channel: ChannelSummary) => inSpace.set(id, [...(inSpace.get(id) ?? []), channel]);
   for (const channel of channels) {
     if (channel.isGroupDm) continue;
+    const linked = channel.remoteHost ? linkedSpaceOf.get(roomKey(channel.jid)) : undefined;
     const remote = channel.remoteHost ? remoteSpaceOf.get(roomKey(channel.jid)) : undefined;
-    if (remote) add(`remote-space:${remote.key}`, channel);
+    if (linked) add(`space:${linked}`, channel);
+    else if (remote) add(`remote-space:${remote.key}`, channel);
     else if (!channel.remoteHost && channel.spaceId && localSpaces.has(channel.spaceId)) add(`space:${channel.spaceId}`, channel);
     else {
       entries.push({
@@ -181,9 +205,21 @@ export function buildSidebarEntries(
     }
   }
 
+  // A link to a room the user has not joined is listed in its Space, to be
+  // looked up there: the Space's word never joins it.
+  const joined = new Set(channels.map((channel) => roomKey(channel.jid)));
+  const unjoined = new Map<string, UnjoinedLink[]>();
+  for (const link of links) {
+    const key = roomKey(link.roomJid);
+    if (joined.has(key) || !localSpaces.has(link.spaceId)) continue;
+    const host = serverDomainForHost(key.split("@")[1] ?? key);
+    unjoined.set(link.spaceId, [...(unjoined.get(link.spaceId) ?? []), { roomJid: link.roomJid, name: link.name?.trim() || link.roomJid, host }]);
+  }
+
   for (const space of spaces) {
     const id = `space:${space.id}`;
-    entries.push({ kind: "space", id, spaceId: space.id, name: space.name, origin: null, ambiguous: false, channels: sortChannels(inSpace.get(id) ?? []), ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}), ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}) });
+    const spaceLinks = (unjoined.get(space.id) ?? []).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    entries.push({ kind: "space", id, spaceId: space.id, name: space.name, origin: null, ambiguous: false, channels: sortChannels(inSpace.get(id) ?? []), links: spaceLinks, ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}), ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}) });
   }
   for (const space of remoteSpaces) {
     const id = `remote-space:${space.key}`;
@@ -191,7 +227,7 @@ export function buildSidebarEntries(
     if (!rooms) continue;
     inSpace.delete(id);
     const host = space.serviceJid ?? rooms[0]!.remoteHost!;
-    entries.push({ kind: "space", id, spaceId: null, name: space.name ?? space.node, origin: serverDomainForHost(host), ambiguous: false, channels: sortChannels(rooms), ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}), ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}) });
+    entries.push({ kind: "space", id, spaceId: null, name: space.name ?? space.node, origin: serverDomainForHost(host), ambiguous: false, channels: sortChannels(rooms), links: [], ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}), ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}) });
   }
 
   const names = new Map<string, number>();
@@ -199,6 +235,15 @@ export function buildSidebarEntries(
   return entries
     .map((entry) => ({ ...entry, ambiguous: (names.get(entry.name.toLowerCase()) ?? 0) > 1 }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || (a.origin ?? "").localeCompare(b.origin ?? ""));
+}
+
+function linkedSpaces(spaces: readonly SpaceSummary[], links: readonly SpaceRoomLink[]): Map<string, string> {
+  const local = new Set(spaces.map((space) => space.id));
+  const bySpace = new Map<string, string>();
+  for (const link of links) {
+    if (local.has(link.spaceId) && !bySpace.has(roomKey(link.roomJid))) bySpace.set(roomKey(link.roomJid), link.spaceId);
+  }
+  return bySpace;
 }
 
 /**
@@ -214,10 +259,13 @@ export function roomLocation(
   channel: ChannelSummary | null,
   spaces: readonly SpaceSummary[],
   remoteSpaces: readonly RemoteSpaceGrouping[],
+  links: readonly SpaceRoomLink[] = [],
 ): RoomLocation | null {
   if (!channel || channel.isGroupDm) return null;
   if (channel.remoteHost) {
     const key = roomKey(channel.jid);
+    const linked = linkedSpaces(spaces, links).get(key);
+    if (linked) return { space: spaces.find((space) => space.id === linked)?.name ?? null, remoteServer: serverDomainForHost(channel.remoteHost) };
     const space = remoteSpaces.find((candidate) => candidate.roomJids.some((jid) => roomKey(jid) === key));
     return { space: space ? (space.name ?? space.node) : null, remoteServer: serverDomainForHost(channel.remoteHost) };
   }

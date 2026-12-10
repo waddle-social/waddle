@@ -492,17 +492,11 @@ fn step_in_write(
     })
 }
 
-/// What a write closure reads of the unit of work's shared state: whether the
-/// host-grant gate holds an attachment and whether room observation is
-/// enabled.
-pub async fn write_view_for_test(uow: &IngressUnitOfWork) -> Result<(bool, bool), IngressUowError> {
-    uow.write_command_default(|write| {
-        Ok(Settle::Rollback((
-            write.host_grant_attachment().is_some(),
-            write.room_observers_enabled(),
-        )))
-    })
-    .await
+/// What a write closure reads of the unit of work's shared state: whether
+/// room observation is enabled.
+pub async fn write_view_for_test(uow: &IngressUnitOfWork) -> Result<bool, IngressUowError> {
+    uow.write_command_default(|write| Ok(Settle::Rollback(write.room_observers_enabled())))
+        .await
 }
 
 /// Enable room observation on `uow`, as binding the room observers does.

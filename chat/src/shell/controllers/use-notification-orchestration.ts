@@ -1,10 +1,13 @@
-import { type ComputedRef, type Ref, watch } from "vue";
-import type { usePushNotifications } from "@/shell/notifications";
+import { type ComputedRef, onScopeDispose, type Ref, watch } from "vue";
+import { listenForNotificationNavigation, type usePushNotifications } from "@/shell/notifications";
+import { matchLocation, navigate, type RouteMatch } from "@/router";
+import { splitAccountPath } from "@/accounts/account-route";
+import { sessionAccountKey } from "@/accounts/session-scope";
 import type { createBrowserMessageTonePlayer } from "@/shell/audio-alerts";
 import type { useDirectMessageConversations } from "@/dms/conversations";
 import type { useWaddleDirectory } from "@/waddles/directory";
 import type { ChatShellState } from "@/shell/state";
-import type { NotifySettingsStore } from "@/lib/notify-settings";
+import { roomConversationKind, type ConversationKind, type NotifySettingsStore } from "@/lib/notify-settings";
 import type { BrowserXmppClient, LiveDmMessage, RoomActivityEvent } from "@/lib/xmpp-client";
 import type { WaddleSession } from "@/lib/server-auth";
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
@@ -28,6 +31,10 @@ interface NotificationOrchestrationDeps {
   pendingNotificationActivities: Ref<RoomActivityEvent[]>;
   selectChannelByRoomJid: (roomJid: string) => Promise<void>;
   openDm: (peerJid: string) => Promise<void>;
+  /** True while that thread's panel is open; its replies are then on screen. */
+  isThreadOnScreen?: (threadId: string) => boolean;
+  /** Routes in-app; the router's `navigate` unless a test replaces it. */
+  navigateTo?: (match: RouteMatch) => void;
 }
 
 /**
@@ -51,7 +58,18 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
     pendingNotificationActivities,
     selectChannelByRoomJid,
     openDm,
+    isThreadOnScreen,
+    navigateTo = navigate,
   } = deps;
+
+  // A clicked push banner routes here instead of reloading the page. A URL
+  // naming another account is declined: the worker then navigates the tab.
+  onScopeDispose(listenForNotificationNavigation((url) => {
+    const target = splitAccountPath(url.pathname).accountKey;
+    if (target && (!session.value || target !== sessionAccountKey(session.value))) return false;
+    navigateTo(matchLocation(url.pathname, url.search));
+    return true;
+  }));
 
   function resolveChannelNameFromJid(roomJid: string): string | null {
     const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
@@ -59,10 +77,22 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
     return waddles.channels.value.find((channel) => channel.id === channelId)?.name ?? null;
   }
 
+  /** An unknown room keeps the conservative private-group default. */
+  function resolveChannelKindFromJid(roomJid: string): ConversationKind {
+    const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+    const channel = waddles.channels.value.find((candidate) => candidate.id === channelId);
+    return channel ? roomConversationKind(channel.features) : "private-group";
+  }
+
   watch(() => pendingNotificationActivities.value, (events) => {
     if (events.length === 0) return;
 
-    showForegroundNotificationsForChannelActivities(events, {
+    // Queued with the tab focused only for a thread-reply mention the feed
+    // hides; with that thread's panel open it is on screen after all.
+    const unseen = events.filter((event) =>
+      !(isWindowFocused.value && event.threadId && isThreadOnScreen?.(event.threadId)));
+
+    showForegroundNotificationsForChannelActivities(unseen, {
       notifySettings,
       notifications,
       messageSound,
@@ -72,9 +102,15 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
       isTabFocused: () => isWindowFocused.value,
       sessionJid: session.value?.jid,
       resolveChannelNameFromJid,
-      onNavigate: (roomJid) => {
+      resolveChannelKindFromJid,
+      onNavigate: (roomJid, threadId) => {
         const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
         if (channelId && xmppClient.value?.isRoomIdAmbiguous?.(channelId)) return;
+        // A thread reply opens its thread, by the route a push banner uses.
+        if (threadId) {
+          navigateTo({ id: "channel", params: { channelId: roomJid }, search: { thread: [threadId], pinned: false } });
+          return;
+        }
         void selectChannelByRoomJid(roomJid);
       },
     });
@@ -91,6 +127,8 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
     // message may already have been shown live before a reconnect, and
     // replaying a banner/sound per re-fetched row spams the user.
     if (msg.createdAtSource === "archive") return;
+    // XEP-0308/0424 revisions edit an earlier message; they are not news.
+    if (msg.replacesId || msg.retractsId) return;
     showForegroundNotificationForDmActivity(msg, {
       notifySettings,
       notifications,
@@ -100,8 +138,20 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
       isDoNotDisturb: isSelfDoNotDisturb,
       isTabFocused: () => isWindowFocused.value,
       sessionJid: session.value?.jid,
-      activePeerJid: ui.sidebarMode.value === "dms" ? dmConversations.activePeerJid.value : null,
-      onNavigate: (peerJid) => {
+      // A conversation behind a view (Inbox, Settings, ...) is not being looked at.
+      activePeerJid:
+        ui.sidebarMode.value === "dms" && ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null
+          ? dmConversations.activePeerJid.value
+          : null,
+      onNavigate: (peerJid, threadId) => {
+        if (threadId) {
+          navigateTo({
+            id: "dm",
+            params: { peerJid },
+            search: { thread: [threadId], pinned: false, ...(peerJid.includes("/") ? { scope: "occupant" as const } : {}) },
+          });
+          return;
+        }
         void openDm(peerJid);
       },
     });

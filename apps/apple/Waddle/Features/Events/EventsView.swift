@@ -44,7 +44,7 @@ struct EventsView: View {
             await session.refreshEvents()
         }
         .toolbar {
-            if session.events.canManage {
+            if session.events.canCreate {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         isAddingEvent = true
@@ -142,7 +142,7 @@ struct EventsView: View {
             if events.hasLoaded {
                 EmptyStateView(
                     title: "No events yet",
-                    message: events.canManage
+                    message: events.canCreate
                         ? "Plan the first one for your community with New event."
                         : "When something is planned for your community, it shows up here.",
                     symbol: "calendar"

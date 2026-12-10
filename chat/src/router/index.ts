@@ -1,5 +1,5 @@
 export { matchLocation } from "./match";
-export { buildHref, navigate, settleIslandMatch } from "./navigate";
+export { appHistoryDepth, buildHref, navigate, settleIslandMatch } from "./navigate";
 export {
   type RouteMatch,
   type AdminMatch,

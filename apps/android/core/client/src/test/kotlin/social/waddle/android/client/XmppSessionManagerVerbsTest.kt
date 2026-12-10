@@ -24,6 +24,8 @@ import social.waddle.client.ffi.WaddlePinAction
 import social.waddle.client.ffi.WaddlePinEntry
 import social.waddle.client.ffi.WaddlePinEvent
 import social.waddle.client.ffi.WaddlePinPreview
+import social.waddle.client.ffi.WaddleReference
+import social.waddle.client.ffi.WaddleReferenceType
 import social.waddle.client.ffi.WaddleSendMessageOutcome
 import social.waddle.client.ffi.WaddleSetDmNotificationModeOutcome
 import social.waddle.client.ffi.WaddleSetRoomNotificationModeOutcome
@@ -269,12 +271,18 @@ class XmppSessionManagerVerbsTest {
             "alice@waddle.test",
             isGroupchat = false,
             targetId = "orig-1",
-            newBody = "hello",
+            newBody = "hello @bob",
+            mentions = listOf(MentionRef(uri = "xmpp:bob@waddle.test", begin = 6u, end = 10u)),
         )
 
         assertEquals(VerbResult.Ok, result)
+        // The edit keeps who it names, exactly like a normal send.
+        assertEquals(
+            listOf(WaddleReference(WaddleReferenceType.Mention, "xmpp:bob@waddle.test", 6u, 10u, null)),
+            harness.client.correctionOptions.single()?.references,
+        )
         val item = harness.manager.timelineStore.timeline("alice@waddle.test").value.single()
-        assertEquals("hello", item.body)
+        assertEquals("hello @bob", item.body)
         assertTrue(item.edited)
         harness.manager.logout()
     }

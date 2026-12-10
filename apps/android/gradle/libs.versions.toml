@@ -20,8 +20,9 @@ coroutines = "1.11.0"
 okhttp = "5.4.0"
 turbine = "1.2.1"
 # @aar mandatory on Android (ships the JNA dispatcher .so); :core:client
-# requests the aar artifact type on the dependency block.
-jna = "5.19.0"
+# requests the aar artifact type on the dependency block. Match the
+# version required by LiveKit's FFI so both Rust bindings use one JNA.
+jna = "5.19.1"
 annotation = "1.10.0"
 junit = "4.13.2"
 # Navigation 3 stable line (1.1.4 is the latest 1.1.x stable).
@@ -45,10 +46,10 @@ detekt = "1.23.8"
 # JVM screenshot tests: Robolectric native graphics + Roborazzi capture.
 robolectric = "4.17"
 roborazzi = "1.76.0"
-# LiveKit media plane for A/V calls; 2.27.0 is the latest stable of the
-# 2.x line (Maven Central, 2026-07-13). Bundles libwebrtc — release
+# LiveKit media plane for A/V calls; 2.31.0 is the latest stable of the
+# 2.x line (Maven Central, 2026-12-09). Bundles libwebrtc and Rust FFI — release
 # builds stay arm64-only via the existing abiFilters.
-livekit = "2.27.0"
+livekit = "2.31.0"
 
 [libraries]
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "annotation" }

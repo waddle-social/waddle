@@ -5,8 +5,7 @@ use super::decode::decode_message_row;
 use super::schema::SELECT_COLUMNS;
 use super::write::{
     find_origin_tombstone_sqlite, find_origin_tombstone_sqlite_sync,
-    insert_sqlite_message_do_nothing_sync, insert_sqlite_message_on_connection, InsertConflict,
-    MessageInsert,
+    insert_sqlite_message_do_nothing, insert_sqlite_message_sync, InsertConflict, MessageInsert,
 };
 use crate::mam::storage::{
     MamRow, MamSql, MamSqlError, MamSqlExecutor, MamSqlSyncExecutor, MamStorageError,
@@ -321,10 +320,9 @@ pub async fn store_archived_message(
         }
         None => allocate_sqlite(conn, archive).await?,
     };
-    let stored = insert_sqlite_message_on_connection(
+    let stored = insert_sqlite_message_do_nothing(
         conn,
         message_insert(archive, &message, &columns, ordinal),
-        InsertConflict::DoNothing,
     )
     .await
     .map_err(|error| insert_error(error, &expectation, &stanza_id, ordinal))?;
@@ -356,9 +354,10 @@ pub fn store_archived_message_sync(
         }
         None => allocate_sqlite_sync(conn, archive)?,
     };
-    let stored = insert_sqlite_message_do_nothing_sync(
+    let stored = insert_sqlite_message_sync(
         conn,
         message_insert(archive, &message, &columns, ordinal),
+        InsertConflict::DoNothing,
     )
     .map_err(|error| insert_error(error, &expectation, &stanza_id, ordinal))?;
     inserted_outcome(stored, expectation, stanza_id, ordinal)

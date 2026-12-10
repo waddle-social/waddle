@@ -59,6 +59,19 @@ pub(super) async fn handle_spaces_publish(
     let Some(payload) = item.payload.as_ref() else {
         return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
     };
+    // A room off this tenant's MUC service is linked, not placed.
+    if super::spaces_links::is_link_id(item_id, muc_domain) {
+        return super::spaces_links::publish_space_link(
+            iq,
+            state,
+            &spaces_jid,
+            muc_domain,
+            node,
+            item_id,
+            payload,
+        )
+        .await;
+    }
     let bookmark = match waddle_xmpp::xep::xep0402::parse_bookmark(item_id, payload) {
         Ok(bookmark) => bookmark,
         Err(error) => {

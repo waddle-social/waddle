@@ -5,6 +5,7 @@ import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { QUICK_REACTION_EMOJIS } from "@/lib/reaction-mode";
 import type { Story, StoryReactionSummary } from "@/lib/xmpp-client";
 import { jidLocalpart } from "@/lib/xmpp/jid";
+import { timeAgo } from "@/channels/timeline";
 import { css } from "styled-system/css";
 import { btn, chip, iconbtn, scrim } from "styled-system/recipes";
 
@@ -38,7 +39,7 @@ const ui = {
     outline: "none",
   }),
   grabber: css({ display: { base: "block", md: "none" }, alignSelf: "center", mt: "2", width: "40px", height: "4px", borderRadius: "pill", bg: "border" }),
-  head: css({ display: "flex", alignItems: "center", gap: "2.5", padding: { base: "8px 12px 10px 16px", md: "14px 16px" } }),
+  head: css({ display: "flex", alignItems: "center", gap: "2.5", padding: { base: "{spacing.2} {spacing.3} {spacing.2.5} {spacing.4}", md: "{spacing.3} {spacing.4}" } }),
   who: css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", lineHeight: 1.3, "& b": { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }),
   caption: css({ textStyle: "caption", color: "fg.muted" }),
   close: iconbtn(),
@@ -50,33 +51,33 @@ const ui = {
     mx: { base: "3", md: "4" },
     height: { base: "380px", md: "420px" },
     maxHeight: "56dvh",
-    borderRadius: "14px",
+    borderRadius: "panel",
     overflow: "hidden",
     bg: "sea.shallow",
     "& img": { height: "92%", maxWidth: "92%", objectFit: "contain" },
     "& video": { width: "100%", height: "100%", bg: "sea.deep" },
   }),
-  body: css({ margin: { base: "12px 16px 0", md: "14px 18px 0" }, fontSize: "15px", lineHeight: 1.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }),
-  reactions: css({ display: "flex", flexDirection: "column", gap: "2", padding: { base: "12px 16px 4px", md: "14px 16px" } }),
+  body: css({ margin: "{spacing.3} {spacing.4} 0", fontSize: "md", lineHeight: "md", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }),
+  reactions: css({ display: "flex", flexDirection: "column", gap: "2", padding: { base: "{spacing.3} {spacing.4} {spacing.1}", md: "{spacing.3} {spacing.4}" } }),
   quick: css({ display: "flex", flexWrap: "wrap", gap: "2", justifyContent: { base: "space-between", md: "flex-start" } }),
   quickBtn: css({
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    width: "44px",
-    height: "44px",
+    width: "target",
+    height: "target",
     border: "1px solid {colors.border}",
     borderRadius: "pill",
     bg: "surface",
-    fontSize: "18px",
+    fontSize: "lg",
     cursor: "pointer",
     _hover: { borderColor: "border.strong", bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
     _pressed: { bg: "action.subtle", borderColor: "action" },
   }),
   summary: css({ display: "flex", flexWrap: "wrap", gap: "1" }),
   chip: chip(),
-  foot: css({ display: "flex", alignItems: "center", gap: "2", padding: { base: "10px 16px 28px", md: "12px 16px" }, borderTop: "1px solid {colors.border.soft}", "& .wd-btn": { height: { base: "44px", md: "40px" } } }),
-  counter: css({ flex: 1, textAlign: "center", font: "600 13px/1 {fonts.mono}", color: "fg.muted" }),
+  foot: css({ display: "flex", alignItems: "center", gap: "2", padding: { base: "{spacing.2.5} {spacing.4} {spacing.6}", md: "{spacing.3} {spacing.4}" }, borderTop: "1px solid {colors.border.soft}", "& .wd-btn": { height: { base: "target", md: "controlH" } } }),
+  counter: css({ flex: 1, textAlign: "center", font: "600 {fontSizes.xs}/1 {fonts.mono}", color: "fg.muted" }),
 };
 const navButton = btn();
 
@@ -122,17 +123,7 @@ watch(
 );
 
 function listedAgo(story: Story): string {
-  if (typeof story.postedMs !== "number") return "";
-  const delta = Math.max(0, Date.now() - story.postedMs);
-  if (delta < 60_000) return "just now";
-  if (delta < 3_600_000) return `${plural(Math.floor(delta / 60_000), "minute")} ago`;
-  if (delta < 86_400_000) return `${plural(Math.floor(delta / 3_600_000), "hour")} ago`;
-  if (delta < 604_800_000) return `${plural(Math.floor(delta / 86_400_000), "day")} ago`;
-  return new Date(story.postedMs).toLocaleDateString();
-}
-
-function plural(value: number, unit: string): string {
-  return `${value} ${unit}${value === 1 ? "" : "s"}`;
+  return typeof story.postedMs === "number" ? timeAgo(story.postedMs) : "";
 }
 
 function authorLabel(author: string | undefined): string {
@@ -226,7 +217,7 @@ function onKeydown(event: KeyboardEvent) {
           <button
             type="button"
             :class="ui.close"
-            aria-label="Close story"
+            aria-label="Close"
             @click="emit('close')"
           >
             <X aria-hidden="true" />

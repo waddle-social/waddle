@@ -14,14 +14,14 @@ const page = css({ minHeight: "100dvh", display: "flex", alignItems: "center", j
 const column = css({ width: "100%", maxWidth: "384px", display: "flex", flexDirection: "column", alignItems: "stretch", gap: "5", animation: "wd-rise {durations.slow} {easings.out} backwards" });
 const spotClass = css({ width: "120px", height: "120px", alignSelf: "center" });
 const heading = css({ display: "flex", flexDirection: "column", gap: "2", textAlign: "center" });
-const title = css({ margin: 0, font: "700 36px/1.1 {fonts.display}", letterSpacing: "-0.03em" });
+const title = css({ margin: 0, textStyle: "headline" });
 const lead = css({ margin: 0, fontSize: "base", color: "fg.muted" });
 const card = css({ display: "flex", flexDirection: "column", gap: "4", p: "5", borderRadius: "panel", bg: "surface", border: "1px solid {colors.border}", "--ring-bg": "{colors.surface}" });
 const row = css({ display: "flex", alignItems: "center", gap: "2" });
 const kickerClass = kicker();
 const grow = cx(kickerClass, css({ flex: 1 }));
 const editButton = btn({ size: "sm" });
-const serverLine = css({ display: "flex", alignItems: "center", gap: "2", mt: "-6px", font: "14px/1.3 {fonts.mono}" });
+const serverLine = css({ display: "flex", alignItems: "center", gap: "2", mt: "-1.5", font: "{fontSizes.sm}/{lineHeights.sm} {fonts.mono}" });
 const liveDotClass = css({ width: "8px", height: "8px", borderRadius: "pill", bg: "live", flex: "none" });
 const options = css({ display: "flex", flexDirection: "column", gap: "2" });
 const option = css({
@@ -38,7 +38,7 @@ const option = css({
   transition: "background-color {durations.fast} {easings.out}, border-color {durations.fast} {easings.out}",
   _hover: { bgImage: "linear-gradient({colors.state.hover}, {colors.state.hover})" },
   "&:has(> div > input:checked)": { borderColor: "action", bg: "action.subtle" },
-  "&:has(> div > input:focus-visible)": { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  "&:has(> div > input:focus-visible)": { outline: "focus", outlineOffset: "2px" },
   "& > div": { display: "flex", alignItems: "center", gap: "2.5" },
 });
 const dot = css({
@@ -52,10 +52,10 @@ const dot = css({
 });
 const srOnly = css({ srOnly: true });
 const mono = css({ flex: 1, fontFamily: "mono" });
-const urlInput = cx(input(), css({ width: "100%", font: "13px {fonts.mono}" }));
+const urlInput = cx(input(), css({ width: "100%", font: "{fontSizes.xs} {fonts.mono}" }));
 const divider = css({ height: "1px", bg: "border.soft" });
-const errorBox = css({ py: "2.5", px: "3", borderRadius: "10px", bg: "color-mix(in srgb, {colors.danger} 12%, transparent)", border: "1px solid {colors.danger}", color: "danger.text", fontSize: "xs" });
-const fullWidth = css({ width: "100%", height: "44px", justifyContent: "center" });
+const errorBox = css({ py: "2.5", px: "3", borderRadius: "control", bg: "color-mix(in srgb, {colors.danger} 12%, transparent)", border: "1px solid {colors.danger}", color: "danger.text", fontSize: "xs" });
+const fullWidth = css({ width: "100%", height: "target", justifyContent: "center" });
 const primaryButton = cx(btn({ variant: "primary" }), fullWidth);
 const secondaryButton = cx(btn(), fullWidth);
 
@@ -154,12 +154,12 @@ function handleLogin(providerId?: string) {
       <img :src="spot" :alt="brandName()" :class="spotClass" width="120" height="120" />
       <div :class="heading">
         <h1 :class="title">{{ cancelable ? "Add an account" : `Sign in to ${brandName()}` }}</h1>
-        <p :class="lead">Rooms, discussions, and the people in them.</p>
+        <p :class="lead">Rooms, threads, and the people in them.</p>
       </div>
 
       <div :class="card">
         <div :class="row">
-          <span :class="grow">Homeserver</span>
+          <span :class="grow">Server</span>
           <button
             v-if="!isHomeserverLocked()"
             :class="editButton"
@@ -178,7 +178,7 @@ function handleLogin(providerId?: string) {
           {{ activeServerDisplay }}
         </span>
 
-        <div v-else id="login-server-options" role="radiogroup" aria-label="Homeserver" :class="options">
+        <div v-else id="login-server-options" role="radiogroup" aria-label="Server" :class="options">
           <label :class="option">
             <div>
               <input type="radio" name="server" :checked="!useCustom" :class="srOnly" @change="selectDefault" />
@@ -203,7 +203,7 @@ function handleLogin(providerId?: string) {
             autocomplete="off"
             spellcheck="false"
             placeholder="example.com or you@example.com"
-            aria-label="Homeserver domain or your address"
+            aria-label="Server domain or your address"
             :class="urlInput"
             @focus="selectCustom"
           />

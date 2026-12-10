@@ -6,6 +6,7 @@ import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.MarkupRef
 import social.waddle.android.client.MentionRef
 import social.waddle.android.client.MessageSendExtras
+import social.waddle.android.client.mentionSpansIn
 import social.waddle.android.client.prefs.SharedFileRef
 import social.waddle.android.client.store.TimelineItem
 
@@ -58,10 +59,23 @@ class ComposerController(
     fun startEdit(item: TimelineItem) {
         if (!item.isMine || item.tombstone != null) return
         val target = correctionTargetIdOf(item) ?: return
+        val body = item.body
         _mode.value = ComposerMode.Editing(
             targetId = target,
-            originalBody = item.body,
+            originalBody = body,
             threadId = item.threadId,
+            mentions = mentionSpansIn(
+                body,
+                item.source.references,
+                item.source.replyFallbackStart,
+                item.source.replyFallbackEnd,
+            ).map { span ->
+                MentionRef(
+                    uri = span.uri,
+                    begin = body.codePointCount(0, span.startIndex).toUInt(),
+                    end = body.codePointCount(0, span.endIndex).toUInt(),
+                )
+            },
         )
     }
 
@@ -72,12 +86,16 @@ class ComposerController(
     /**
      * A correction failed (corrections are never queued — a replayed
      * edit could outrank a newer one): restore edit mode with the
-     * attempted text instead of silently discarding it. CAS: only when
+     * attempted text and its [mentions] instead of silently discarding it. CAS: only when
      * the composer is still Normal — the user may have started another
      * edit or a reply while the send was in flight, and clobbering that
      * state would destroy their newer intent.
      */
-    fun restoreFailedEdit(mode: ComposerMode.Editing, attemptedBody: String) {
+    fun restoreFailedEdit(
+        mode: ComposerMode.Editing,
+        attemptedBody: String,
+        mentions: List<MentionRef> = emptyList(),
+    ) {
         _mode.compareAndSet(
             ComposerMode.Normal,
             ComposerMode.Editing(
@@ -85,6 +103,7 @@ class ComposerController(
                 originalBody = attemptedBody,
                 threadId = mode.threadId,
                 attempt = mode.attempt + 1,
+                mentions = mentions,
             ),
         )
     }

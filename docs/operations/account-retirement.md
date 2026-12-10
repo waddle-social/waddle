@@ -85,19 +85,9 @@ It does not:
 
 ## Procedure
 
-1. **Revoke the account's grants in enrolled communities**, through the
-   revocation fence, as in steps 2 to 4 of the
-   [reassignment runbook](authz-host-grant-reassignment.md):
-
-   ```sh
-   waddle-server host-grant grants --subject user@example.com
-   waddle-server host-grant revoke-account --subject user@example.com \
-       --operation-id "$(uuidgen)" --account-domain "$WADDLE_XMPP_DOMAIN"
-   ```
-
-   An account that is a room's only owner is refused there (`last_owner`):
-   have another owner granted first. Revoke its standing in rooms no scope
-   enrolls through those rooms' own administration.
+1. **Revoke the account's standing in rooms** through those rooms' own
+   administration. No host-grant scope can be enrolled, so every room is
+   administered that way.
 
 2. **Retire the account** through the running server, with the XEP-0133
    "Delete User" ad-hoc command (XEP-0050) as a configured admin of the

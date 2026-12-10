@@ -37,7 +37,7 @@ public struct Occupant: Hashable, Sendable, Identifiable {
     /// How the occupant is shown: its display name, else its nick. The
     /// nick is the room's address for it, not a name to show when the
     /// room said one.
-    public var name: String { displayName ?? nick }
+    public var name: String { displayName ?? DisplayNames.handle(nick) }
 
     /// Extension bots wear the server-assigned bot hat; they refuse DMs.
     public var isBot: Bool {

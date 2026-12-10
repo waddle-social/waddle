@@ -22,7 +22,7 @@ function composerProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Slack-style composer layout", () => {
-  test("renders one card with the add, format, emoji, mention, command and send actions", async () => {
+  test("renders one card with the add, format, emoji, mention and send actions", async () => {
     const html = await renderVueComponent(
       "../src/components/chat/MessageComposer.vue",
       composerProps(),
@@ -31,15 +31,15 @@ describe("Slack-style composer layout", () => {
 
     expect(html).toContain("wd-composer");
     const order = [
-      'aria-label="Attach"',
+      'aria-label="Add"',
       'aria-label="Show formatting"',
       'aria-label="Emoji"',
       'aria-label="Mention someone"',
-      'aria-label="Run a command"',
-      'aria-label="Send message"',
+      'aria-label="Send"',
     ].map((label) => html.indexOf(label));
     for (const index of order) expect(index).toBeGreaterThan(-1);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html).not.toContain("Run a command");
   });
 
   test("keeps extensions inside the + menu instead of a standalone button", async () => {
@@ -75,7 +75,7 @@ const showExtensionsDefault = (MessageComposer as { props: Record<string, { defa
       import.meta.url,
     );
 
-    const send = html.slice(html.lastIndexOf("<button", html.indexOf('aria-label="Send message"')));
+    const send = html.slice(html.lastIndexOf("<button", html.indexOf('aria-label="Send"')));
     expect(send.slice(0, send.indexOf(">"))).toContain("disabled");
     expect(html).not.toContain("data-armed");
   });

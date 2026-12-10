@@ -125,6 +125,15 @@ extension SessionCoordinator {
         if profileEdits.tune == before.tune { status.tune = shared.tune }
     }
 
+    /// Learns the account's own name: the FN of its XEP-0292 vCard, which
+    /// its server sets from the identity provider. Nothing else names the
+    /// account in a room of another domain, which seats it under its bare
+    /// JID and passes on no XEP-0172 name for it. Best-effort.
+    func learnOwnName() async {
+        guard let details = try? await port.fetchOwnProfileDetails() else { return }
+        names.record(details.fullName, for: account.jid)
+    }
+
     /// The account's own XEP-0292 details; empty only when it is confirmed
     /// that none are published. A lookup that fails throws: saving replaces
     /// every field, so details that could not be read must not be edited.

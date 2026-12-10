@@ -430,7 +430,7 @@ describe("composer link preview state", () => {
     expect(source).toContain("prepareComposerSendEvent({");
     expect(source).toContain("linkPreviewForBody: linkPreview.sendPayloadFor");
     expect(source).toContain("prepared.linkPreview");
-    expect(source).toContain("if (action === \"cancel-reply\" && !isPreparingSend.value)");
+    expect(source).toContain("if (!isPreparingSend.value) emit(\"cancelReply\");");
     expect(source).toContain("function addAttachments(files: Array<File | Blob>) {\n  if (isPreparingSend.value) return;");
     expect(source).toContain("function onGifSelected(url: string) {\n  if (isPreparingSend.value) return;");
     expect(source).toContain("watch(isPreparingSend, (preparing) => {\n  if (preparing) showGifPicker.value = false;");
@@ -449,7 +449,7 @@ describe("composer link preview state", () => {
     // The card forwards its composer preview lookup into the edit form and
     // re-emits the saved payload with the message id.
     expect(cardSource).toContain(":link-preview-lookup=\"linkPreviewLookup\"");
-    expect(cardSource).toContain("emit(\"edit\", props.message.id, newBody, markup, references, linkPreview)");
+    expect(cardSource).toContain("emit(\"edit\", props.message.id, newBody, markup, references, linkPreview, (ok) => {");
 
     expect(editFormSource).toContain("useComposerLinkPreview(");
     expect(editFormSource).toContain("@update=\"updateEditDraft\"");

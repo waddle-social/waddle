@@ -33,7 +33,7 @@ use waddle_server::config::{
 use waddle_server::db::actor::DbActor;
 use waddle_server::db::Database;
 use waddle_server::permissions::host_grant::{
-    IssuancePolicy, PrincipalPolicy, RestoreEpoch, ServedAccountDomains,
+    IssuancePolicy, PrincipalPolicy, ServedAccountDomains,
 };
 use waddle_server::permissions::{
     CheckPermission, ForTenant, Object, ObjectType, Permission, PermissionActor, PermissionError,
@@ -152,7 +152,6 @@ fn make_openfga_server_config(
         trusted_web_origins: TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None)
             .expect("trusted origins"),
         gif_proxy_origin: None,
-        host_grant_restore_epoch: RestoreEpoch::INITIAL,
     }
 }
 

@@ -1,5 +1,10 @@
 import { sessionAccountKey } from "@/accounts/session-scope";
-import { computed, ref, watch } from "vue";
+import { buildRoomCycle, dmCycleKey, roomCycleKey } from "@/lib/room-cycle";
+import { buildSidebarEntries } from "@/lib/channel-grouping";
+import { computed, nextTick, ref, watch } from "vue";
+import { dmPeerLabel } from "@/lib/display-names";
+import { resolveRailTile, serverDomainsOf } from "@/lib/server-rail";
+import { useRailTile } from "@/preferences/server-rail";
 import { useWaddleDirectory } from "@/waddles/directory";
 import { useWaddleMembers } from "@/waddles/members";
 import { useRemoteCommunities } from "@/waddles/remote-communities";
@@ -95,6 +100,10 @@ export function useChatAppController() {
     ui.clearActionError,
   );
 
+  /** The conversation is what the page shows, not a view opened over it. */
+  const conversationOnScreen = computed(() =>
+    ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null);
+
   const memberJidByNick = ref<Record<string, string>>({});
   const mentionJidsByNickForSend = ref<Record<string, string>>({});
 
@@ -108,13 +117,17 @@ export function useChatAppController() {
     ui.actionError,
     ui.clearActionError,
     mentionJidsByNickForSend,
-    computed(() => ui.activePage.value === "chat" && ui.sidebarMode.value === "channels"),
+    // A room behind a view (Calendar, Feed) is not on screen: what arrives
+    // there merges into the timeline and counts as activity instead of as seen.
+    computed(() => ui.sidebarMode.value === "channels" || !!waddles.currentChannel.value?.isGroupDm),
+    conversationOnScreen,
   );
 
   const dmConversations = useDirectMessageConversations(
     session,
     xmppClient,
     computed(() => waddles.channels.value.flatMap((channel) => channel.jid ? [channel.jid] : [])),
+    conversationOnScreen,
   );
 
   const channelUnread = useChannelInbox(xmppClient);
@@ -158,6 +171,7 @@ export function useChatAppController() {
     ui.actionError,
     ui.clearActionError,
     dmConversations.activeConversationScope,
+    conversationOnScreen,
   );
 
   // --- Shared reactive state wired explicitly between the feature
@@ -224,11 +238,41 @@ export function useChatAppController() {
     selfJid: computed(() => session.value?.jid ?? null),
   });
 
+  /** What the tab is showing, ahead of the product name in its title. */
+  const pageTitle = computed<string | null>(() => {
+    if (ui.activeCommunitySurface.value === "events") return "Calendar";
+    if (ui.activeCommunitySurface.value === "feed") return "Feed";
+    switch (ui.activePage.value) {
+      case "unread":
+      case "threads": return "Inbox";
+      case "members": return "People";
+      case "rooms": return "Browse rooms";
+      case "settings": return "Settings";
+      case "admin": return "Server admin";
+      case "dashboard": return null;
+    }
+    if (conversation.isActiveDirectDmSurface()) {
+      return conversation.activeDmPeer.value ? dmPeerLabel(conversation.activeDmPeer.value) : null;
+    }
+    const channel = conversation.activeRoomChannel.value;
+    if (!channel) return null;
+    return channel.isGroupDm ? channel.name : `#${channel.name}`;
+  });
+
+  /** After the user picks a conversation, typing goes to it. Not on touch, where it would raise the keyboard. */
+  function focusComposer() {
+    if (typeof window === "undefined" || !window.matchMedia?.("(pointer: fine)").matches) return;
+    // Next tick: a conversation shown again from a view mounts first.
+    void nextTick(() => conversation.contentAreaRef.value?.focus());
+  }
+
   const { computedChannelUnreadMap, inboxUnreadCount } = useChatReadActivity({
     appReady: computed(() => connectionStore.appState === "ready"),
     session,
     xmppClient,
     activePage: ui.activePage,
+    conversationOnScreen,
+    pageTitle,
     sidebarMode: ui.sidebarMode,
     activeChannelId: waddles.activeChannelId,
     channels: waddles.channels,
@@ -276,6 +320,7 @@ export function useChatAppController() {
     activeExtensionRouteKey,
     cancelPendingRoute: () => routeSyncHandle?.cancelPendingRoute(),
     updateUrl,
+    focusComposer,
   });
 
   const remoteCommunities = useRemoteCommunities({
@@ -313,7 +358,11 @@ export function useChatAppController() {
     closeRoom: (roomJid) => {
       // Showing a room joins it, so a room the user left stops being shown.
       const active = roomSync.activeChannelRoomJid.value;
-      if (active && bareJidKey(active) === bareJidKey(roomJid)) pageNavigation.openRooms();
+      if (!active || bareJidKey(active) !== bareJidKey(roomJid)) return;
+      // Views keep the open room behind them; this one is gone.
+      waddles.activeChannelId.value = null;
+      messaging.clearMessages();
+      pageNavigation.openRooms();
     },
   });
 
@@ -345,6 +394,7 @@ export function useChatAppController() {
     updateUrl,
     clearPendingChannelRoomJidSelection: roomSync.clearPendingChannelRoomJidSelection,
     selectGroupDm: roomSync.selectGroupDm,
+    focusComposer,
   });
 
   const panels = useThreadPanels({
@@ -363,8 +413,8 @@ export function useChatAppController() {
     activeThreadTargetRequestId,
     activeRightPanel,
     activeExtensionRouteKey,
-    roomJidForChannelId: roomSync.roomJidForChannelId,
     selectChannel: roomSync.selectChannel,
+    selectGroupDm: roomSync.selectGroupDm,
     openDm: dmSync.handleOpenDm,
     exitReactionMode,
     updateUrl,
@@ -419,7 +469,43 @@ export function useChatAppController() {
     closeExtensionRoutePanel: panels.closeExtensionRoutePanel,
     closePinnedPanel: panels.closePinnedPanel,
     normalizeActiveRightPanel: panels.normalizeActiveRightPanel,
+    openSearch: () => conversation.contentAreaRef.value?.openSearch() ?? false,
     reactionMode,
+    roomCycle: {
+      targets: () => {
+        const entries = buildSidebarEntries(
+          waddles.sortedSpaces.value,
+          waddles.sortedChannels.value,
+          remoteCommunities.sidebarSpaces.value,
+          waddles.remoteRoomSuggestions.value,
+        );
+        // The same account key and tile the sidebar shows.
+        const stored = useRailTile(session.value ? sessionAccountKey(session.value) : selfDomain.value).tile.value;
+        return buildRoomCycle({
+        entries,
+        tile: resolveRailTile(stored, serverDomainsOf(entries.map((entry) => entry.origin), selfDomain.value)),
+        ownDomain: selfDomain.value,
+        groupDms: groupDmConversations.value,
+        dms: dmConversations.conversations.value,
+        roomUnread: (id) => {
+          const activity = computedChannelUnreadMap.value[id];
+          return (activity?.unread ?? 0) > 0 || (activity?.mentions ?? 0) > 0;
+        },
+        });
+      },
+      currentKey: () => {
+        if (!conversationOnScreen.value) return null;
+        if (ui.sidebarMode.value === "dms" && dmConversations.activePeerJid.value) {
+          return dmCycleKey(dmConversations.activePeerJid.value);
+        }
+        return waddles.activeChannelId.value ? roomCycleKey(waddles.activeChannelId.value) : null;
+      },
+      open: (target) => {
+        if (target.kind === "room") void roomSync.selectChannel(target.channelId);
+        else if (target.kind === "group-dm") void roomSync.selectGroupDm(target.roomJid);
+        else void dmSync.selectDm(target.peerJid);
+      },
+    },
   });
 
   const notificationOrchestration = useNotificationOrchestration({
@@ -437,6 +523,12 @@ export function useChatAppController() {
     pendingNotificationActivities: messaging.pendingNotificationActivities,
     selectChannelByRoomJid: roomSync.selectChannelByRoomJid,
     openDm: dmSync.handleOpenDm,
+    // routeSync is created below; banners are only clicked after setup.
+    navigateTo: (match) => routeSync.openRoute(match),
+    isThreadOnScreen: (threadId) =>
+      ui.activePage.value === "chat"
+      && activeRightPanel.value === "thread"
+      && activeThreadStack.value.at(-1) === threadId,
   });
 
   const pageNavigation = usePageNavigation({
@@ -464,6 +556,8 @@ export function useChatAppController() {
     messaging,
     members,
     activeExtensionRouteKey,
+    notifySettings,
+    openRooms: pageNavigation.openRooms,
   });
 
   const routeSync = useRouteSync({
@@ -480,6 +574,8 @@ export function useChatAppController() {
     activeExtensionRouteKey,
     clearPendingChannelRoomJidSelection: roomSync.clearPendingChannelRoomJidSelection,
     openDm: dmSync.handleOpenDm,
+    isRoomTimelineCurrent: roomSync.isRoomTimelineCurrent,
+    channelUnreadCount: (channelId) => computedChannelUnreadMap.value[channelId]?.unread ?? 0,
     selectGroupDm: roomSync.selectGroupDm,
     clearPendingChannelRoute,
   });
@@ -514,8 +610,6 @@ export function useChatAppController() {
     routeSync,
     refreshExtensionRoutes: extension.refreshExtensionRoutes,
     clearPendingChannelRoomJidSelection: roomSync.clearPendingChannelRoomJidSelection,
-    showFirstRunSetupIfNeeded: workspaceDialogs.showFirstRunSetupIfNeeded,
-    resetSetupPrompt: workspaceDialogs.resetSetupPrompt,
   });
   lifecycleHandle = lifecycle;
 
@@ -597,7 +691,7 @@ export function useChatAppController() {
     handleToggleMessageSounds: notificationOrchestration.handleToggleMessageSounds,
     openUserSettings: pageNavigation.openUserSettings,
     openHome: pageNavigation.openHome,
-    openDmList: pageNavigation.openDmList,
+    goBack: pageNavigation.goBack,
     openThreads: pageNavigation.openThreads,
     openUnread: pageNavigation.openUnread,
     openRooms: pageNavigation.openRooms,
@@ -623,14 +717,17 @@ export function useChatAppController() {
     handleCreateChannel: workspaceDialogs.handleCreateChannel,
     handleUpdateChannel: workspaceDialogs.handleUpdateChannel,
     handleDeleteChannel: workspaceDialogs.handleDeleteChannel,
-    handleMoveChannelToSpace: workspaceDialogs.handleMoveChannelToSpace,
     confirmDeleteChannel: workspaceDialogs.confirmDeleteChannel,
+    handleLeaveChannel: workspaceDialogs.handleLeaveChannel,
+    confirmLeaveChannel: workspaceDialogs.confirmLeaveChannel,
+    rejoinChannel: workspaceDialogs.rejoinChannel,
     handleUpdateWaddle: workspaceDialogs.handleUpdateWaddle,
     handleDeleteWaddle: workspaceDialogs.handleDeleteWaddle,
     confirmDeleteWaddle: workspaceDialogs.confirmDeleteWaddle,
     handleRemoveMember: workspaceDialogs.handleRemoveMember,
     confirmRemoveMember: workspaceDialogs.confirmRemoveMember,
     openChannelEdit: workspaceDialogs.openChannelEdit,
+    openSpaceSettings: workspaceDialogs.openSpaceSettings,
     sendActiveMessage: send.sendActiveMessage,
     sendThreadMessage: send.sendThreadMessage,
     sendCallChatMessage: send.sendCallChatMessage,
@@ -646,9 +743,13 @@ export function useChatAppController() {
     notifyActiveComposing: send.notifyActiveComposing,
     editActiveMessage: send.editActiveMessage,
     retractActiveMessage: send.retractActiveMessage,
+    retryActiveMessage: send.retryActiveMessage,
+    discardActiveMessage: send.discardActiveMessage,
+    moderateActiveMessage: send.moderateActiveMessage,
     reactActiveMessage: send.reactActiveMessage,
     pinActiveMessage: pinned.pinActiveMessage,
     unpinActiveMessage: pinned.unpinActiveMessage,
+    unpinActiveStanza: pinned.unpinActiveStanza,
     jumpToPinnedMessage: pinned.jumpToPinnedMessage,
     markActiveDisplayed: send.markActiveDisplayed,
     invokeActiveExtensionAction: send.invokeActiveExtensionAction,

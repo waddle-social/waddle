@@ -54,3 +54,25 @@ export function getComposerAutocompleteAction(state: {
 
   return "none";
 }
+
+/** The newest own message that can be edited, for ArrowUp in an empty composer. */
+export function lastOwnEditableMessageId(
+  messages: ReadonlyArray<{
+    id: string;
+    createdAt: string;
+    isSelf: boolean;
+    body: string;
+    isRetracted?: boolean;
+    isPinEvent?: boolean;
+    callThread?: unknown;
+    deliveryStatus?: string;
+  }>,
+): string | null {
+  let last: { id: string; createdAt: string } | null = null;
+  for (const message of messages) {
+    if (!message.isSelf || !message.body || message.isRetracted || message.isPinEvent || message.callThread) continue;
+    if (message.deliveryStatus && message.deliveryStatus !== "delivered") continue;
+    if (!last || message.createdAt >= last.createdAt) last = message;
+  }
+  return last?.id ?? null;
+}

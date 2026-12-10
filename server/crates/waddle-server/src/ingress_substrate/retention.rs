@@ -103,6 +103,7 @@ pub(crate) async fn refresh_retention_in_prepared_transaction(
     refresh_retention(tx, message_key, now).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn refresh_retention_with_db_clock(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
@@ -110,21 +111,38 @@ pub(crate) async fn refresh_retention_with_db_clock(
     refresh_retention_in_prepared_transaction_with_db_clock(tx, message_key).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn refresh_retention_in_prepared_transaction_with_db_clock(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
 ) -> Result<(), IngressSubstrateError> {
-    let query = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-    let mut rows = tx.query(query, ()).await.map_err(discard_database_error)?;
-    let row = rows
-        .next()
+    let mut rows = tx
+        .query(DB_CLOCK_SQL, ())
         .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::InvalidStoredTimestamp)?;
-    let value: String = row.get(0).map_err(discard_database_error)?;
-    let now = DateTime::parse_from_rfc3339(&value)
-        .map_err(|_| IngressSubstrateError::InvalidStoredTimestamp)?
-        .with_timezone(&Utc);
+        .map_err(discard_database_error)?;
+    let now = decode_db_clock(rows.next().await.map_err(discard_database_error)?)?;
     drop(rows);
     refresh_retention_in_prepared_transaction(tx, message_key, now).await
+}
+
+/// [`refresh_retention_with_db_clock`] inside a synchronous write closure.
+pub(crate) fn refresh_retention_with_db_clock_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    message_key: MessageKey,
+) -> Result<(), IngressSubstrateError> {
+    let now = decode_db_clock(
+        tx.query_one(DB_CLOCK_SQL, ())
+            .map_err(discard_database_error)?,
+    )?;
+    refresh_retention_in_write(tx, message_key, now)
+}
+
+const DB_CLOCK_SQL: &str = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+fn decode_db_clock(row: Option<crate::db::Row>) -> Result<DateTime<Utc>, IngressSubstrateError> {
+    let row = row.ok_or(IngressSubstrateError::InvalidStoredTimestamp)?;
+    let value: String = row.get(0).map_err(discard_database_error)?;
+    Ok(DateTime::parse_from_rfc3339(&value)
+        .map_err(|_| IngressSubstrateError::InvalidStoredTimestamp)?
+        .with_timezone(&Utc))
 }

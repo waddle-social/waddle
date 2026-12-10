@@ -5,9 +5,11 @@ import type { useWaddleMembers } from "@/waddles/members";
 import type { ChatShellState } from "@/shell/state";
 import type { connectionStore as ConnectionStore } from "@/lib/connection-store";
 import type { MemberSummary } from "@/lib/chat-types";
+import type { NotifySettingsStore } from "@/lib/notify-settings";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 import { jidDomainOrEmpty } from "@/lib/xmpp/jid";
 import { memberIdentityLabel } from "@/waddles/remote-community-presentation";
+import { toast } from "@/ui/toaster";
 
 interface WorkspaceDialogsDeps {
   ui: ChatShellState;
@@ -16,47 +18,16 @@ interface WorkspaceDialogsDeps {
   messaging: ReturnType<typeof useChannelMessages>;
   members: ReturnType<typeof useWaddleMembers>;
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
+  notifySettings: Pick<NotifySettingsStore, "setMembership">;
+  openRooms: () => void;
 }
 
 /**
- * Workspace management dialogs: first-run setup, create/edit/delete
- * channel and Waddle flows, and member-removal confirmation.
+ * Workspace management dialogs: create/edit/delete
+ * room and Space flows, and member-removal confirmation.
  */
 export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
-  const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey } = deps;
-
-  let setupPromptShown = false;
-
-  function showFirstRunSetupIfNeeded() {
-    if (
-      setupPromptShown ||
-      connectionStore.appState !== "ready" ||
-      ui.sidebarMode.value !== "channels" ||
-      ui.activePage.value !== "chat" ||
-      !waddles.canManageChannels.value ||
-      !waddles.isEmptyDeployment.value ||
-      waddles.isLoadingStructure.value
-    ) {
-      return;
-    }
-
-    setupPromptShown = true;
-    ui.createChannelContextSpaceId.value = null;
-    waddles.createChannelForm.value = {
-      intent: "space-with-muc",
-      space_name: "",
-      space_description: "",
-      muc_name: "general",
-      muc_description: "",
-      muc_type: "text",
-    };
-    ui.showCreateChannel.value = true;
-  }
-
-  /** Logout teardown: allow the first-run prompt again for the next account. */
-  function resetSetupPrompt() {
-    setupPromptShown = false;
-  }
+  const { ui, connectionStore, waddles, messaging, members, activeExtensionRouteKey, notifySettings, openRooms } = deps;
 
   function openCreateChannelDialog(spaceId: string | null = null) {
     ui.createChannelContextSpaceId.value = spaceId;
@@ -71,6 +42,7 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     ui.createChannelContextSpaceId.value = null;
     if (created.intent === "space") {
       // Space-only: topology reloaded, no room to load - leave channel unselected.
+      toast({ title: `${created.spaceName} created`, description: "Add its first room from the space's menu." });
       return;
     }
     // MUC was created (muc / space-muc / space-with-muc): select and load messages.
@@ -80,25 +52,23 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     await messaging.loadMessages(waddles.currentChannel.value?.spaceId ?? "", created.channelId);
   }
 
-  async function handleUpdateChannel() {
-    const ok = await waddles.updateChannel();
-    if (ok) ui.showEditChannel.value = false;
+  /** Save the room's edits, then move it to `targetSpaceId` when that is another Space. */
+  async function handleUpdateChannel(targetSpaceId?: string | null) {
+    const channel = waddles.currentChannel.value;
+    if (!(await waddles.updateChannel())) return;
+    if (channel && targetSpaceId && targetSpaceId !== channel.spaceId) {
+      if (!(await waddles.moveChannelToSpace(channel.id, targetSpaceId))) return;
+    }
+    ui.showEditChannel.value = false;
   }
 
   async function handleDeleteChannel() {
     ui.confirmDeleteChannel.value = true;
   }
 
-  async function handleMoveChannelToSpace(targetSpaceId: string) {
-    const channel = waddles.currentChannel.value;
-    if (!channel) return;
-    const ok = await waddles.moveChannelToSpace(channel.id, targetSpaceId);
-    if (ok) ui.showEditChannel.value = false;
-  }
-
   async function confirmDeleteChannel() {
     ui.confirmDeleteChannel.value = false;
-    await waddles.deleteChannel();
+    if (!(await waddles.deleteChannel())) return;
     ui.showEditChannel.value = false;
     if (waddles.activeChannelId.value) {
       messaging.clearMessages();
@@ -106,9 +76,37 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
     }
   }
 
+  function handleLeaveChannel() {
+    ui.confirmLeaveChannel.value = true;
+  }
+
+  async function confirmLeaveChannel() {
+    ui.confirmLeaveChannel.value = false;
+    const name = waddles.currentChannel.value?.name;
+    if (!(await waddles.leaveChannel(notifySettings))) return;
+    toast({ title: `You left ${name ?? "the room"}`, description: "Join it again from Browse rooms." });
+    messaging.clearMessages();
+    if (waddles.activeChannelId.value) {
+      await messaging.loadMessages(waddles.currentChannel.value?.spaceId ?? "", waddles.activeChannelId.value);
+    } else {
+      // That was the last room the user was in.
+      openRooms();
+    }
+  }
+
+  /** Join a room the user left again; the caller opens it. */
+  function rejoinChannel(channelId: string): Promise<boolean> {
+    return waddles.rejoinChannel(channelId, notifySettings);
+  }
+
+  /** Open the Space settings dialog for the Space `spaceId`. */
+  function openSpaceSettings(spaceId: string) {
+    waddles.settingsSpaceId.value = spaceId;
+    ui.showWaddleSettings.value = true;
+  }
+
   async function handleUpdateWaddle() {
-    await waddles.updateWaddle();
-    ui.showWaddleSettings.value = false;
+    if (await waddles.updateWaddle()) ui.showWaddleSettings.value = false;
   }
 
   async function handleDeleteWaddle() {
@@ -117,7 +115,7 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
 
   async function confirmDeleteWaddle() {
     ui.confirmDeleteWaddle.value = false;
-    await waddles.deleteWaddle();
+    if (!(await waddles.deleteWaddle())) return;
     ui.showWaddleSettings.value = false;
     if (waddles.activeChannelId.value) {
       messaging.clearMessages();
@@ -152,14 +150,15 @@ export function useWorkspaceDialogs(deps: WorkspaceDialogsDeps) {
   }
 
   return {
-    showFirstRunSetupIfNeeded,
-    resetSetupPrompt,
     openCreateChannelDialog,
     handleCreateChannel,
     handleUpdateChannel,
     handleDeleteChannel,
-    handleMoveChannelToSpace,
     confirmDeleteChannel,
+    handleLeaveChannel,
+    confirmLeaveChannel,
+    rejoinChannel,
+    openSpaceSettings,
     handleUpdateWaddle,
     handleDeleteWaddle,
     confirmDeleteWaddle,

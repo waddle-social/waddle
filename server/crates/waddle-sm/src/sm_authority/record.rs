@@ -18,7 +18,7 @@ use waddle_xmpp::stream_management::persistence::SmClaimFence;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::error::DurableSmError;
-use waddle_db::{Row, Transaction, Value};
+use waddle_db::{Database, Row, Rows, Transaction, Value, WriteTransaction};
 
 pub(super) const COLUMNS: &str = "session_id, full_jid, state, terminal_reason, generation, \
     binding, bare_jid, auth_context_id, auth_context_version, principal_auth_epoch, \
@@ -187,18 +187,55 @@ pub(super) fn decode(row: &Row) -> Result<DurableSessionRecord, DurableSmError> 
     })
 }
 
-/// Load a session without locking it.
+fn first_record(mut rows: Rows) -> Result<Option<DurableSessionRecord>, DurableSmError> {
+    rows.next_row().as_ref().map(decode).transpose()
+}
+
+fn load_sql() -> String {
+    format!("SELECT {COLUMNS} FROM sm_durable_sessions WHERE session_id = ?")
+}
+
+/// Load a session without locking it: one autocommit read.
 pub(super) async fn load(
-    tx: &mut Transaction<'_>,
+    db: &Database,
     session: SmSessionKey,
 ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-    let mut rows = tx
+    let rows = db
+        .guard()
+        .await?
         .query(
-            &format!("SELECT {COLUMNS} FROM sm_durable_sessions WHERE session_id = ?"),
+            &load_sql(),
             waddle_db::db_params![session.as_uuid().to_string()],
         )
         .await?;
-    rows.next().await?.as_ref().map(decode).transpose()
+    first_record(rows)
+}
+
+/// [`load`] inside a read snapshot that a caller holds for several reads.
+pub(super) async fn load_in_read(
+    tx: &mut Transaction<'_>,
+    session: SmSessionKey,
+) -> Result<Option<DurableSessionRecord>, DurableSmError> {
+    let rows = tx
+        .query(
+            &load_sql(),
+            waddle_db::db_params![session.as_uuid().to_string()],
+        )
+        .await?;
+    first_record(rows)
+}
+
+/// Load a session inside a writer command. SQLite's immediate transaction
+/// already excludes every other writer, so no row lock is taken.
+pub(super) fn load_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    session: SmSessionKey,
+) -> Result<Option<DurableSessionRecord>, DurableSmError> {
+    let rows = tx.query(
+        &load_sql(),
+        waddle_db::db_params![session.as_uuid().to_string()],
+    )?;
+    first_record(rows)
 }
 
 /// The `stream_id` under which a session's `sm_sessions` and `sm_unacked`
@@ -277,8 +314,8 @@ fn mutable_params(
 
 /// Insert a new session row. The unique digest index rejects a token that
 /// is already stored.
-pub(super) async fn insert(
-    tx: &mut Transaction<'_>,
+pub(super) fn insert_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stored: &DurableSessionRecord,
     digest: &SmResumeTokenDigest,
     now: DateTime<Utc>,
@@ -299,126 +336,119 @@ pub(super) async fn insert(
          max_resume_secs, detached_at_ms, last_operation, updated_at_ms, occupancy_session) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params,
-    )
-    .await?;
+    )?;
     Ok(())
 }
 
-pub(super) async fn token_exists(
-    tx: &mut Transaction<'_>,
+pub(super) fn token_exists_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     digest: &SmResumeTokenDigest,
 ) -> Result<bool, DurableSmError> {
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM sm_durable_sessions WHERE resume_token_sha256 = ?",
-            waddle_db::db_params![digest_column(digest)],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
+    let mut rows = tx.query(
+        "SELECT 1 FROM sm_durable_sessions WHERE resume_token_sha256 = ?",
+        waddle_db::db_params![digest_column(digest)],
+    )?;
+    Ok(rows.next_row().is_some())
 }
 
-/// Row lock suffix: PostgreSQL locks the selected row; SQLite's immediate
-/// transaction already excludes every other writer.
-fn for_update() -> &'static str {
-    ""
-}
-
-/// Load a session and lock its row for the rest of the transaction.
-pub(super) async fn load_for_update(
-    tx: &mut Transaction<'_>,
+/// Load a session and take its row for the rest of the transaction. SQLite's
+/// immediate transaction already excludes every other writer.
+pub(super) fn load_for_update_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     session: SmSessionKey,
 ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-    let lock = for_update();
-    let mut rows = tx
-        .query(
-            &format!("SELECT {COLUMNS} FROM sm_durable_sessions WHERE session_id = ?{lock}"),
-            waddle_db::db_params![session.as_uuid().to_string()],
-        )
-        .await?;
-    rows.next().await?.as_ref().map(decode).transpose()
+    load_in_write(tx, session)
 }
 
 /// Write every mutable column of a locked session row.
-pub(super) async fn update(
-    tx: &mut Transaction<'_>,
+pub(super) fn update_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     stored: &DurableSessionRecord,
     now: DateTime<Utc>,
 ) -> Result<(), DurableSmError> {
     let mut params = mutable_params(stored, now)?;
     params.push(Value::from(stored.session.as_uuid().to_string()));
-    let changed = tx
-        .execute(
-            "UPDATE sm_durable_sessions SET state = ?, terminal_reason = ?, generation = ?, \
+    let changed = tx.execute(
+        "UPDATE sm_durable_sessions SET state = ?, terminal_reason = ?, generation = ?, \
              binding = ?, bare_jid = ?, auth_context_id = ?, auth_context_version = ?, \
              principal_auth_epoch = ?, owner_node_id = ?, owner_node_epoch = ?, \
              claim_epoch = ?, inbound_handled = ?, outbound_acked = ?, \
              outbound_exposure_ceiling = ?, outbound_appended = ?, outbound_unacked_bytes = ?, \
              max_resume_secs = ?, detached_at_ms = ?, last_operation = ?, updated_at_ms = ?, \
              occupancy_session = ? WHERE session_id = ?",
-            params,
-        )
-        .await?;
+        params,
+    )?;
     if changed != 1 {
         return Err(corrupt("session row"));
     }
     Ok(())
 }
 
-/// Load the session a resume token digest names, optionally locking it.
+fn by_token_sql() -> String {
+    format!("SELECT {COLUMNS} FROM sm_durable_sessions WHERE resume_token_sha256 = ?")
+}
+
+/// The session a resume token digest names, as one autocommit read.
 pub(super) async fn load_by_token(
-    tx: &mut Transaction<'_>,
+    db: &Database,
     digest: &SmResumeTokenDigest,
-    lock: bool,
 ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-    let lock = if lock { for_update() } else { "" };
-    let mut rows = tx
+    let rows = db
+        .guard()
+        .await?
         .query(
-            &format!(
-                "SELECT {COLUMNS} FROM sm_durable_sessions WHERE resume_token_sha256 = ?{lock}"
-            ),
+            &by_token_sql(),
             waddle_db::db_params![digest_column(digest)],
         )
         .await?;
-    rows.next().await?.as_ref().map(decode).transpose()
+    first_record(rows)
 }
 
-/// Lock every session of one bound resource, in session-key order so two
-/// transactions take the row locks in the same order.
-pub(super) async fn load_resource_for_update(
-    tx: &mut Transaction<'_>,
-    resource: &FullJid,
-) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
-    let lock = for_update();
-    load_resource_with(tx, resource, lock).await
+/// Load the session a resume token digest names inside a writer command.
+pub(super) fn load_by_token_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    digest: &SmResumeTokenDigest,
+) -> Result<Option<DurableSessionRecord>, DurableSmError> {
+    let rows = tx.query(
+        &by_token_sql(),
+        waddle_db::db_params![digest_column(digest)],
+    )?;
+    first_record(rows)
 }
 
-/// Every session of `resource`, without locking the rows.
-pub(super) async fn load_resource(
-    tx: &mut Transaction<'_>,
-    resource: &FullJid,
-) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
-    load_resource_with(tx, resource, "").await
+fn resource_sql() -> String {
+    format!("SELECT {COLUMNS} FROM sm_durable_sessions WHERE full_jid = ? ORDER BY session_id")
 }
 
-async fn load_resource_with(
-    tx: &mut Transaction<'_>,
-    resource: &FullJid,
-    lock: &str,
-) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
-    let mut rows = tx
-        .query(
-            &format!(
-                "SELECT {COLUMNS} FROM sm_durable_sessions WHERE full_jid = ? \
-                 ORDER BY session_id{lock}"
-            ),
-            waddle_db::db_params![resource.to_string()],
-        )
-        .await?;
+fn records(mut rows: Rows) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
     let mut sessions = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         sessions.push(decode(&row)?);
     }
     Ok(sessions)
+}
+
+/// Every session of `resource`, without locking the rows: one autocommit read.
+pub(super) async fn load_resource(
+    db: &Database,
+    resource: &FullJid,
+) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
+    let rows = db
+        .guard()
+        .await?
+        .query(&resource_sql(), waddle_db::db_params![resource.to_string()])
+        .await?;
+    records(rows)
+}
+
+/// Every session of `resource` inside a writer command, in session-key order
+/// so two transactions meet their rows in the same order.
+pub(super) fn load_resource_for_update_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    resource: &FullJid,
+) -> Result<Vec<DurableSessionRecord>, DurableSmError> {
+    let rows = tx.query(&resource_sql(), waddle_db::db_params![resource.to_string()])?;
+    records(rows)
 }
 
 const COLUMNS_D: &str = "d.session_id, d.full_jid, d.state, d.terminal_reason, d.generation, \
@@ -479,28 +509,28 @@ pub(super) async fn load_awaiting_resume_account_with_snapshots(
 
 /// Move every `Live` or `TransferHydrating` session to `Detached`, keeping
 /// an existing detach time.
-pub(super) async fn detach_all_owned(
-    tx: &mut Transaction<'_>,
+pub(super) fn detach_all_owned_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     now: DateTime<Utc>,
 ) -> Result<u64, DurableSmError> {
     let now_ms = now.timestamp_millis();
-    Ok(tx
-        .execute(
-            "UPDATE sm_durable_sessions SET state = 2, \
+    Ok(tx.execute(
+        "UPDATE sm_durable_sessions SET state = 2, \
              detached_at_ms = COALESCE(detached_at_ms, ?), updated_at_ms = ? \
              WHERE state IN (1, 3)",
-            waddle_db::db_params![now_ms, now_ms],
-        )
-        .await?)
+        waddle_db::db_params![now_ms, now_ms],
+    )?)
 }
 
 /// Detached sessions whose resume window has elapsed, oldest first.
 pub(super) async fn due_for_expiry(
-    tx: &mut Transaction<'_>,
+    db: &Database,
     now: DateTime<Utc>,
     limit: u32,
 ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-    let mut rows = tx
+    let mut rows = db
+        .guard()
+        .await?
         .query(
             "SELECT session_id FROM sm_durable_sessions \
              WHERE state = 2 AND detached_at_ms IS NOT NULL \
@@ -510,7 +540,7 @@ pub(super) async fn due_for_expiry(
         )
         .await?;
     let mut due = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         due.push(SmSessionKey::from_uuid(uuid(
             &row.get::<String>(0)?,
             "session_id",
@@ -522,17 +552,19 @@ pub(super) async fn due_for_expiry(
 /// Terminal sessions that still hold custody: retained frames, a resource
 /// snapshot or operation outcomes. Oldest first.
 pub(super) async fn terminal_with_custody(
-    tx: &mut Transaction<'_>,
+    db: &Database,
     limit: u32,
 ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-    let mut rows = tx
+    let mut rows = db
+        .guard()
+        .await?
         .query(
             "SELECT s.session_id FROM sm_durable_sessions s              WHERE s.state = 4 AND (s.outbound_acked < s.outbound_appended                OR EXISTS (SELECT 1 FROM sm_sessions r WHERE r.stream_id = s.session_id)                OR EXISTS (SELECT 1 FROM sm_durable_operations o                           WHERE o.session_id = s.session_id))              ORDER BY s.updated_at_ms LIMIT ?",
             waddle_db::db_params![i64::from(limit)],
         )
         .await?;
     let mut sessions = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         sessions.push(SmSessionKey::from_uuid(uuid(
             &row.get::<String>(0)?,
             "session_id",
@@ -542,28 +574,27 @@ pub(super) async fn terminal_with_custody(
 }
 
 /// The stream id of every session the authority holds a row for.
-pub(super) async fn all_stream_ids(
-    tx: &mut Transaction<'_>,
-) -> Result<Vec<SmSessionId>, DurableSmError> {
-    let mut rows = tx
+pub(super) async fn all_stream_ids(db: &Database) -> Result<Vec<SmSessionId>, DurableSmError> {
+    let mut rows = db
+        .guard()
+        .await?
         .query("SELECT session_id FROM sm_durable_sessions", ())
         .await?;
     let mut ids = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         ids.push(SmSessionId::new(row.get::<String>(0)?));
     }
     Ok(ids)
 }
 
-pub(super) async fn delete_operations(
-    tx: &mut Transaction<'_>,
+pub(super) fn delete_operations_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     session: SmSessionKey,
 ) -> Result<(), DurableSmError> {
     tx.execute(
         "DELETE FROM sm_durable_operations WHERE session_id = ?",
         waddle_db::db_params![session.as_uuid().to_string()],
-    )
-    .await?;
+    )?;
     Ok(())
 }
 
@@ -571,11 +602,13 @@ pub(super) async fn delete_operations(
 /// `before`.
 /// Released terminal tombstones last updated before `before`, oldest first.
 pub(super) async fn released_terminal_before(
-    tx: &mut Transaction<'_>,
+    db: &Database,
     before: DateTime<Utc>,
     limit: u32,
 ) -> Result<Vec<SmSessionKey>, DurableSmError> {
-    let mut rows = tx
+    let mut rows = db
+        .guard()
+        .await?
         .query(
             "SELECT session_id FROM sm_durable_sessions \
              WHERE state = 4 AND outbound_acked = outbound_appended AND updated_at_ms < ? \
@@ -584,7 +617,7 @@ pub(super) async fn released_terminal_before(
         )
         .await?;
     let mut sessions = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         sessions.push(SmSessionKey::from_uuid(uuid(
             &row.get::<String>(0)?,
             "session_id",
@@ -594,47 +627,43 @@ pub(super) async fn released_terminal_before(
 }
 
 /// Delete one released terminal tombstone last updated before `before`.
-pub(super) async fn purge_released_terminal_session(
-    tx: &mut Transaction<'_>,
+pub(super) fn purge_released_terminal_session_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     session: SmSessionKey,
     before: DateTime<Utc>,
 ) -> Result<u64, DurableSmError> {
-    Ok(tx
-        .execute(
-            "DELETE FROM sm_durable_sessions \
+    Ok(tx.execute(
+        "DELETE FROM sm_durable_sessions \
              WHERE session_id = ? AND state = 4 AND outbound_acked = outbound_appended \
                AND updated_at_ms < ?",
-            waddle_db::db_params![session.as_uuid().to_string(), before.timestamp_millis()],
-        )
-        .await?)
+        waddle_db::db_params![session.as_uuid().to_string(), before.timestamp_millis()],
+    )?)
 }
 
 /// The stream id of every session that has not reached a terminal state.
-pub(super) async fn live_stream_ids(
-    tx: &mut Transaction<'_>,
-) -> Result<Vec<SmSessionId>, DurableSmError> {
-    let mut rows = tx
+pub(super) async fn live_stream_ids(db: &Database) -> Result<Vec<SmSessionId>, DurableSmError> {
+    let mut rows = db
+        .guard()
+        .await?
         .query(
             "SELECT session_id FROM sm_durable_sessions WHERE state <> 4",
             (),
         )
         .await?;
     let mut ids = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next_row() {
         ids.push(SmSessionId::new(row.get::<String>(0)?));
     }
     Ok(ids)
 }
 
-pub(super) async fn purge_released_terminal(
-    tx: &mut Transaction<'_>,
+pub(super) fn purge_released_terminal_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
     before: DateTime<Utc>,
 ) -> Result<u64, DurableSmError> {
-    Ok(tx
-        .execute(
-            "DELETE FROM sm_durable_sessions \
+    Ok(tx.execute(
+        "DELETE FROM sm_durable_sessions \
              WHERE state = 4 AND outbound_acked = outbound_appended AND updated_at_ms < ?",
-            waddle_db::db_params![before.timestamp_millis()],
-        )
-        .await?)
+        waddle_db::db_params![before.timestamp_millis()],
+    )?)
 }

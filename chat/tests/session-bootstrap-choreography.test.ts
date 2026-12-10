@@ -210,8 +210,6 @@ function makeHarness(options: {
     },
     refreshExtensionRoutes: mock(async () => {}),
     clearPendingChannelRoomJidSelection: mock(() => {}),
-    showFirstRunSetupIfNeeded: mock(() => {}),
-    resetSetupPrompt: mock(() => {}),
   };
 
   const scope = effectScope();

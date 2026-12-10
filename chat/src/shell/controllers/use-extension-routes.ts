@@ -94,7 +94,6 @@ export function useExtensionRoutes(deps: ExtensionRoutesDeps) {
     activeRightPanel.value = "extension";
     updateUrl();
     void waddles.reloadChannelMembers(channelId);
-    ui.showMobileNav.value = false;
   }
 
   return {

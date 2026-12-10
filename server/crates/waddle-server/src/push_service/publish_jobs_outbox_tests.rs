@@ -1,7 +1,7 @@
 use super::{
-    acknowledge_completed_outbox_tx, has_notification_outbox_frozen_schema_tx,
-    prune_publish_jobs_tx, BareJid, CanonicalNotificationTerminalProof, DatabasePushServiceStore,
-    Element, PUBLISH_JOB_STATUS_PUBLISHED,
+    acknowledge_completed_outbox_in_write, has_notification_outbox_frozen_schema_in_write,
+    prune_publish_jobs_in_write, write_committed, BareJid, CanonicalNotificationTerminalProof,
+    DatabasePushServiceStore, Element, PUBLISH_JOB_STATUS_PUBLISHED,
 };
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::{AliasGcBudget, AliasGcProgress};
@@ -135,7 +135,6 @@ async fn live_outbox_keeps_collected_parent_acceptance(
     let budget = AliasGcBudget {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         lock_timeout: std::time::Duration::from_secs(1),
-        statement_timeout: std::time::Duration::from_secs(2),
         scan_timeout: std::time::Duration::from_secs(2),
         progress: AliasGcProgress::default(),
     };
@@ -161,11 +160,12 @@ async fn live_outbox_keeps_collected_parent_acceptance(
         scenario,
         ProofScenario::Live | ProofScenario::Parked | ProofScenario::ProviderFirst
     ) {
-        let mut tx = push.db.begin_immediate().await.expect("quota prune");
-        prune_publish_jobs_tx(&mut tx, node.node(), 1)
-            .await
-            .expect("headroom");
-        tx.commit().await.expect("prune commit");
+        let node_name = node.node().to_owned();
+        write_committed(&push.db, move |tx| {
+            prune_publish_jobs_in_write(tx, &node_name, 1)
+        })
+        .await
+        .expect("headroom");
         assert_eq!(
             scalar_i64(
                 &push,
@@ -275,11 +275,12 @@ async fn live_outbox_keeps_collected_parent_acceptance(
             .await,
             1
         );
-        let mut tx = push.db.begin_immediate().await.expect("proof reclamation");
-        prune_publish_jobs_tx(&mut tx, node.node(), 0)
-            .await
-            .expect("acknowledged terminal proof can prune");
-        tx.commit().await.expect("proof prune commit");
+        let node_name = node.node().to_owned();
+        write_committed(&push.db, move |tx| {
+            prune_publish_jobs_in_write(tx, &node_name, 0)
+        })
+        .await
+        .expect("acknowledged terminal proof can prune");
         assert_eq!(
             scalar_i64(
                 &push,
@@ -453,15 +454,11 @@ async fn exact_canonical_terminal_proof(fixture: IngressFixture) {
         )
         .await
         .expect("foreign ACK is ignored");
-        let mut tx = fixture
+        fixture
             .db
-            .begin_immediate()
-            .await
-            .expect("local prune transfer");
-        acknowledge_completed_outbox_tx(&mut tx, &delivery.to_string())
+            .write(move |tx| acknowledge_completed_outbox_in_write(tx, &delivery.to_string()))
             .await
             .expect("foreign prune transfer ignored");
-        tx.commit().await.expect("transfer commit");
         assert_eq!(
             scalar_i64(
                 &push,
@@ -523,15 +520,11 @@ async fn push_boot_before_outbox_freeze_upgrade(fixture: IngressFixture, missing
             (),
         )
         .await;
-    let mut empty = fixture
-        .db
-        .begin_immediate()
-        .await
-        .expect("no outbox schema");
-    assert!(!has_notification_outbox_frozen_schema_tx(&mut empty)
-        .await
-        .expect("missing table is not readiness"));
-    empty.rollback().await.expect("end absent-table probe");
+    assert!(!write_committed(&fixture.db, |tx| {
+        has_notification_outbox_frozen_schema_in_write(tx)
+    })
+    .await
+    .expect("missing table is not readiness"));
     fixture
         .execute(
             "ALTER TABLE hidden_notification_outbox RENAME TO notification_outbox",

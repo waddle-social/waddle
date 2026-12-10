@@ -19,12 +19,7 @@ use async_trait::async_trait;
 use crate::lineage::LineageConfig;
 use crate::{Database, DatabaseError, Transaction};
 
-use super::engine::{
-    ensure_single_row, ensure_table_in_transaction, read_record, required_deployment_uuid,
-    update_record, verify_in_transaction,
-};
-use super::record::LineageRecord;
-use super::sql::LINEAGE_FORMAT;
+use super::engine::{adopt_in_write, required_deployment_uuid, verify_in_transaction};
 use super::{
     AdoptOutcome, AttestedLineage, DurableStore, LineageAction, LineageAttestor, LineageError,
     LineageRegistry, LineageRegistryBuilder, LineageUuid,
@@ -102,7 +97,7 @@ pub async fn enroll_if_never_activated(
     db: &Database,
     config: &LineageConfig,
 ) -> Result<bool, DatabaseError> {
-    let mut tx = db.begin().await?;
+    let mut tx = db.begin_read().await?;
     let mut rows = tx
         .query("SELECT epoch FROM ingress_protocol_epoch WHERE id = 1", ())
         .await?;
@@ -111,7 +106,7 @@ pub async fn enroll_if_never_activated(
         None => None,
     };
     drop(rows);
-    tx.commit().await?;
+    tx.rollback().await?;
     if epoch != Some(0) {
         return Ok(false);
     }
@@ -153,40 +148,18 @@ pub async fn adopt_tenant_if_matched(
     expected: &[LineageUuid],
 ) -> Result<AdoptOutcome, DatabaseError> {
     let deployment_uuid = required_deployment_uuid(config)?;
-    let mut tx = db.begin_immediate().await?;
-    ensure_table_in_transaction(&mut tx).await?;
-    ensure_single_row(&mut tx).await?;
-    let matched = read_record(&mut tx)
-        .await?
-        .map(|row| row.lineage_uuid)
-        .filter(|current| expected.contains(current));
-    let Some(matched) = matched else {
-        tx.commit().await?;
-        return Ok(AdoptOutcome::NotMatched);
-    };
-    let lineage_uuid = LineageUuid::new();
-    update_record(
-        &mut tx,
-        LineageRecord {
-            format: LINEAGE_FORMAT,
-            lineage_uuid,
-            deployment_uuid,
-        },
-    )
-    .await?;
-    tx.execute(
-        "UPDATE ingress_protocol_epoch SET lineage_uuid = ? WHERE id = 1 AND epoch > 0",
-        crate::db_params![lineage_uuid.to_string()],
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(AdoptOutcome::Adopted {
-        matched,
-        attested: AttestedLineage {
-            lineage_uuid,
-            deployment_uuid,
-        },
+    let expected = expected.to_vec();
+    db.write(move |tx| {
+        let outcome = adopt_in_write(tx, &expected, deployment_uuid)?;
+        if let AdoptOutcome::Adopted { attested, .. } = &outcome {
+            tx.execute(
+                "UPDATE ingress_protocol_epoch SET lineage_uuid = ? WHERE id = 1 AND epoch > 0",
+                crate::db_params![attested.lineage_uuid.to_string()],
+            )?;
+        }
+        Ok(outcome)
     })
+    .await
 }
 
 /// Readiness probe for one tenant's database.

@@ -10,10 +10,10 @@ use waddle_extensions::{
 use waddle_server::config::LineageConfig;
 use waddle_server::db::Database;
 use waddle_server::ingress_uow::{
-    initialize_room_observations, CanonicalMessageRepository, CapturedRoomSource,
-    EffectIntentRepository, IngressUnitOfWork, RoomObservationRepository,
+    initialize_room_observations, CapturedRoomSource, IngressUnitOfWork,
+    ObservationRepo as RoomObservationRepository, ObservationTx,
 };
-use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, SemanticDigest};
+use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
 use waddle_xmpp_core::xep0359::{add_origin_id, add_stanza_id, StanzaId};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
@@ -72,15 +72,8 @@ async fn attempt_one_unknown_after_send_quarantines_immediately_without_attempt_
             identity: obs.identity.clone(),
             correction_target: None,
         };
-        let mut tx = uow.begin().await.expect("seed");
-        CanonicalMessageRepository::record_message(
-            &mut tx,
-            key,
-            &SemanticDigest::from_storage(1, [u8::try_from(idx).expect("u8"); 32]).expect("digest"),
-            None,
-        )
-        .await
-        .expect("canonical");
+        let mut tx = ObservationTx::begin(&uow).await.expect("seed");
+        tx.record_message(key).await;
         RoomObservationRepository::sync_configured(
             &mut tx,
             &room().domain().to_owned(),
@@ -89,7 +82,7 @@ async fn attempt_one_unknown_after_send_quarantines_immediately_without_attempt_
         )
         .await
         .expect("sync");
-        EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
+        tx.reconcile(key, std::slice::from_ref(&intent))
             .await
             .expect("reconcile");
         RoomObservationRepository::capture(
@@ -108,7 +101,7 @@ async fn attempt_one_unknown_after_send_quarantines_immediately_without_attempt_
         .expect("capture");
         tx.commit().await.expect("commit");
 
-        let mut tx = uow.begin().await.expect("claim");
+        let mut tx = ObservationTx::begin(&uow).await.expect("claim");
         let work = RoomObservationRepository::claim(&mut tx, &sub, now)
             .await
             .expect("claim")
@@ -130,7 +123,7 @@ async fn attempt_one_unknown_after_send_quarantines_immediately_without_attempt_
         tx.commit().await.expect("commit started");
 
         // At now + 180_000, no retry attempt 2 may EVER be leased.
-        let mut tx = uow.begin().await.expect("after expiry");
+        let mut tx = ObservationTx::begin(&uow).await.expect("after expiry");
         assert!(
             RoomObservationRepository::claim(&mut tx, &sub, now + 180_000)
                 .await

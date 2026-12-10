@@ -120,11 +120,11 @@ function groupCallBanner(): BannerView | null {
 
   const participantCount = roomCall.participantCount.value;
   const participantNoun = participantCount === 1 ? "person" : "people";
-  const title = `${props.channelName || "This channel"} has a live call`;
+  const title = `${props.channelName || "This room"} has a live huddle`;
   const busy = isBusy(callState.value);
   const retainedLocalResource = roomCall.localResourceInCall.value && !localGroupCallInThisRoom.value;
   const media = roomCall.media.value;
-  const mediaLabel = media.video ? "Video call" : "Voice call";
+  const mediaLabel = media.video ? "Video huddle" : "Voice huddle";
 
   return {
     kind: "group",
@@ -132,22 +132,22 @@ function groupCallBanner(): BannerView | null {
     eyebrow: retainedLocalResource ? "Recovered after refresh" : "Live now",
     title,
     body: retainedLocalResource
-      ? "This browser is still listed in the call after reload. Rejoin media or leave to clear your call presence."
-      : `${participantCount} ${participantNoun} connected in this channel.`,
-    meta: retainedLocalResource ? [mediaLabel, "This browser"] : [mediaLabel, "Channel"],
+      ? "This browser is still listed in the huddle after reload. Rejoin, or leave to clear your place in it."
+      : `${participantCount} ${participantNoun} connected in this room.`,
+    meta: retainedLocalResource ? [mediaLabel, "This browser"] : [mediaLabel, "Room"],
     avatarLabels: roomParticipantLabels.value,
     action: busy ? "unavailable" : "join",
-    actionLabel: busy ? "In another call" : retainedLocalResource ? "Rejoin call" : "Join call",
+    actionLabel: busy ? "In another call" : retainedLocalResource ? "Rejoin" : "Join",
     ariaLabel: busy
       ? `${title}; already in another call`
       : retainedLocalResource
-        ? `Rejoin ${props.channelName || "channel"} call after refresh`
-        : `Join ${props.channelName || "channel"} call`,
+        ? `Rejoin ${props.channelName || "room"} huddle after refresh`
+        : `Join ${props.channelName || "room"} huddle`,
     disabled: busy,
     ...(retainedLocalResource ? {
       secondaryAction: "leave" as const,
-      secondaryActionLabel: "Leave call",
-      secondaryAriaLabel: `Leave ${props.channelName || "channel"} call after refresh`,
+      secondaryActionLabel: "Leave",
+      secondaryAriaLabel: `Leave ${props.channelName || "room"} huddle after refresh`,
     } : {}),
     icon: media.video ? Video : Phone,
     actionIcon: busy ? PhoneOff : media.video ? Video : Phone,
@@ -206,7 +206,7 @@ function dmBanner(): BannerView | null {
       eyebrow: canEndRecoveredCall ? "Recovered after refresh" : "Live now",
       title,
       body: canEndRecoveredCall
-        ? `The ${mediaLabel} is still live after reload. Rejoin media or end it from this tab.`
+        ? `The ${mediaLabel} is still live after reload. Rejoin, or hang up from this tab.`
         : `The ${mediaLabel} is still live.`,
       meta: [capitalizeLabel(mediaLabel), "1:1"],
       avatarLabels: [peerName],
@@ -216,8 +216,8 @@ function dmBanner(): BannerView | null {
       disabled: false,
       ...(canEndRecoveredCall ? {
         secondaryAction: "end-dm" as const,
-        secondaryActionLabel: "End call",
-        secondaryAriaLabel: `End ${peerName} ${mediaLabel} after refresh`,
+        secondaryActionLabel: "Hang up",
+        secondaryAriaLabel: `Hang up ${peerName} ${mediaLabel} after refresh`,
       } : {}),
       icon: media.video ? Video : Phone,
       actionIcon: media.video ? Video : Phone,
@@ -233,7 +233,7 @@ function dmBanner(): BannerView | null {
       tone: "syncing",
       eyebrow: "Recovered after refresh",
       title,
-      body: `The saved reconnect details for this ${mediaLabel} expired, but this tab can still end the call.`,
+      body: `The saved reconnect details for this ${mediaLabel} expired, but this tab can still hang up.`,
       meta: [capitalizeLabel(mediaLabel), "1:1"],
       avatarLabels: [peerName],
       action: "unavailable",
@@ -241,8 +241,8 @@ function dmBanner(): BannerView | null {
       ariaLabel: `${title}; reconnect details expired`,
       disabled: true,
       secondaryAction: "end-dm",
-      secondaryActionLabel: "End call",
-      secondaryAriaLabel: `End ${peerName} ${mediaLabel} after refresh`,
+      secondaryActionLabel: "Hang up",
+      secondaryAriaLabel: `Hang up ${peerName} ${mediaLabel} after refresh`,
       icon: media.video ? Video : Phone,
       actionIcon: PhoneOff,
       peerJid,
@@ -407,7 +407,7 @@ const cardClass = css({
   gap: "3",
   maxWidth: "read",
   padding: "4",
-  borderRadius: "16px",
+  borderRadius: "panel",
   bg: "surface",
   border: "1px solid {colors.border.soft}",
   color: "fg",
@@ -425,20 +425,20 @@ const iconClass = css({
   borderRadius: "pill",
   bg: "live.subtle",
   color: "live.text",
-  "& svg": { width: "18px", height: "18px" },
+  "& svg": { width: "20px", height: "20px" },
   "[data-tone=busy] &, [data-tone=syncing] &": { bg: "surface.2", color: "fg.muted" },
 });
 const iconDotClass = cx(liveDot(), css({ position: "absolute", top: 0, right: 0, width: "10px", height: "10px", boxShadow: "0 0 0 2px {colors.surface}", "[data-tone=busy] &, [data-tone=syncing] &": { display: "none" } }));
 const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", lineHeight: "1.35" });
 const eyebrowClass = css({ textStyle: "eyebrow", color: "live.text", "[data-tone=busy] &, [data-tone=syncing] &": { color: "fg.muted" } });
-const titleClass = css({ margin: 0, font: "700 15px/1.35 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const titleClass = css({ margin: 0, font: "700 {fontSizes.md}/{lineHeights.md} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const bodyClass = css({ margin: 0, textStyle: "caption", color: "fg.muted" });
 const metaClass = css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1.5", marginTop: "1" });
-const avatarsClass = css({ display: "inline-flex", "& > * + *": { marginLeft: "-6px" }, "& > *": { boxShadow: "0 0 0 2px {colors.surface}", borderRadius: "pill" } });
-const moreClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", height: "28px", minWidth: "28px", px: "1.5", borderRadius: "pill", bg: "surface.2", color: "fg.muted", font: "700 12px/1 {fonts.body}" });
+const avatarsClass = css({ display: "inline-flex", "& > * + *": { marginLeft: "-1.5" }, "& > *": { boxShadow: "0 0 0 2px {colors.surface}", borderRadius: "pill" } });
+const moreClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", height: "28px", minWidth: "28px", px: "1.5", borderRadius: "pill", bg: "surface.2", color: "fg.muted", font: "700 {fontSizes.2xs}/1 {fonts.body}" });
 const actionsClass = css({ display: "flex", flexWrap: "wrap", gap: "2", marginLeft: "auto" });
-const primaryClass = cx(btn({ variant: "live", size: "sm" }), css({ _coarse: { height: "44px" } }));
-const secondaryClass = cx(btn({ size: "sm" }), css({ _coarse: { height: "44px" } }));
+const primaryClass = cx(btn({ variant: "live", size: "sm" }), css({ _coarse: { height: "target" } }));
+const secondaryClass = cx(btn({ size: "sm" }), css({ _coarse: { height: "target" } }));
 </script>
 
 <template>

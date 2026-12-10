@@ -1,0 +1,42 @@
+[package]
+name = "waddle-writer-latency"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Manual benchmark of the per-tenant writer acknowledgement latency (not run in CI)"
+
+# Deliberately excluded from the production workspace, its CI lanes and its
+# release image (like the other crates in experiments/): a path dependency on
+# the real `waddle-tenancy`, with its own lockfile seeded from the server's so
+# turso and the shared dependencies stay at the shipped versions.
+[workspace]
+
+[[bin]]
+name = "writer-latency"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.52", features = ["full"] }
+waddle-tenancy = { path = "../../crates/waddle-tenancy" }
+
+[lints.clippy]
+ref_option = "warn"
+undocumented_unsafe_blocks = "warn"
+wildcard_imports = "warn"
+
+# The profile the server ships (server/Cargo.toml `[profile.release]`), repeated
+# because profiles are read only from a workspace root.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"
+
+# Same as `release` but optimised for speed, to show how much the size
+# optimisation costs: `cargo build --profile perf`.
+[profile.perf]
+inherits = "release"
+opt-level = 3

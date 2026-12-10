@@ -26,7 +26,7 @@ mod muc;
 mod server_info;
 mod services;
 mod spaces;
-pub(super) use spaces::{guard_unmanaged_space_info, local_protected_space_info};
+pub(super) use spaces::guard_unmanaged_space_info;
 
 #[derive(Clone, Copy)]
 struct DiscoInfoRequest<'a> {
@@ -35,10 +35,6 @@ struct DiscoInfoRequest<'a> {
     node: Option<&'a str>,
     target_to: Option<&'a str>,
     requester: Option<&'a FullJid>,
-    /// How the request reached this server: without an S2S stream for a
-    /// session of this deployment, or on the inbound stream that carried a
-    /// remote asker's request.
-    evidence: crate::permissions::host_grant::PrincipalEvidence,
     domain: &'a str,
     muc_domain: &'a str,
     upload_domain: &'a str,
@@ -97,8 +93,7 @@ fn disco_info_xml(response: DiscoInfoResponse<'_>) -> Vec<String> {
 }
 
 /// XEP-0030 `disco#info` of the MUC service or one of its rooms for an
-/// asker at another server (ADR-0020 D10), decided for `requester` on
-/// `evidence`, the inbound S2S stream that carried the request. The answer
+/// asker at another server (ADR-0020 D10), decided for `requester`. The answer
 /// is the one a session of this deployment receives, which the caller
 /// reduces to what remote askers are told. `None` when the address is not
 /// at the MUC service.
@@ -106,7 +101,6 @@ pub(crate) async fn muc_disco_info_for_remote(
     state: &WebSocketState,
     iq: &xmpp_parsers::iq::Iq,
     requester: Option<&FullJid>,
-    evidence: crate::permissions::host_grant::PrincipalEvidence,
 ) -> Option<Result<xmpp_parsers::iq::Iq, xmpp_parsers::stanza_error::StanzaError>> {
     let target = iq.to().map(ToString::to_string);
     let from = iq.from().map(ToString::to_string);
@@ -122,7 +116,6 @@ pub(crate) async fn muc_disco_info_for_remote(
         node: query.node.as_deref(),
         target_to: target.as_deref(),
         requester,
-        evidence,
         domain: tenant.domain(),
         muc_domain: service.muc.as_str(),
         upload_domain: service.upload.as_str(),
@@ -168,7 +161,6 @@ pub(super) async fn administered_tenant_disco_info(
         node: query.node.as_deref(),
         target_to: target.as_deref(),
         requester: phase.bound_jid(),
-        evidence: crate::permissions::host_grant::PrincipalEvidence::NoStream,
         domain: tenant.domain(),
         muc_domain: service.muc.as_str(),
         upload_domain: service.upload.as_str(),
@@ -237,7 +229,6 @@ pub(super) async fn handle_disco_info_iq(
         node: query.node.as_deref(),
         target_to: ctx.target_to,
         requester: phase.bound_jid(),
-        evidence: crate::permissions::host_grant::PrincipalEvidence::NoStream,
         domain: ctx.domain,
         muc_domain: ctx.muc_domain,
         upload_domain: ctx.upload_domain,
