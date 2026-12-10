@@ -249,12 +249,12 @@ pub async fn reconcile_tenant(
             &wt,
             &scope,
             TenantStatusFields::carried(existing),
-            "CallsInvalid",
+            "InvalidCalls",
             &msg,
             vec![
                 scope.spec_valid(),
                 scope.server_ready(server_name),
-                scope.cond("CallsValid", "False", "CallsInvalid", &msg),
+                scope.cond("CallsValid", "False", "InvalidCalls", &msg),
             ],
         )
         .await;
@@ -287,7 +287,7 @@ pub async fn reconcile_tenant(
     // itself overlaps another tenant's is withdrawn.
     let snapshot = ServerTenantSnapshot::load(&ctx.client, ns, server_name).await?;
     let holds_projection = snapshot.projection_of(&wt).is_some();
-    if let Some(conflict) = find_claim_conflict(&snapshot, &wt, Some(&ws.spec.calls)) {
+    if let Some(conflict) = find_claim_conflict(&snapshot, &wt) {
         let (reason, what) = if conflict.is_hostname {
             ("HostnameConflict", "Hostname")
         } else {

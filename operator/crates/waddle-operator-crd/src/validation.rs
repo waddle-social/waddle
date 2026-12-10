@@ -286,7 +286,7 @@ impl fmt::Display for ValidationViolation {
             ),
             Self::AuditRetentionMinimumAboveDefault { minimum, default } => write!(
                 f,
-                "spec.calls.minAuditRetentionDays ({minimum}) must not be above the default audit retention ({default})"
+                "the default audit retention ({default}) must not be below the minimum audit retention ({minimum}, spec.calls.minAuditRetentionDays or 30)"
             ),
             Self::ReservedExtraEnvKey { key } => write!(
                 f,
@@ -1089,38 +1089,37 @@ fn validate_calls(spec: &WaddleServerSpec, violations: &mut Vec<ValidationViolat
         }
     }
 
-    // Match DeploymentCallSettings::from_vars in waddle-server.
-    if let Some(maximum) = calls.max_recording_retention_days {
-        match call_retention_default(
-            spec,
-            DEFAULT_RECORDING_RETENTION_ENV,
-            ServerCallsSpec::BUILT_IN_DEFAULT_RECORDING_RETENTION_DAYS,
-        ) {
-            Ok(default) if default > maximum => {
-                violations.push(ValidationViolation::RecordingRetentionMaximumBelowDefault {
-                    maximum,
-                    default,
-                });
-            }
-            Err(violation) => violations.push(violation),
-            _ => {}
+    // Match DeploymentCallSettings::from_vars in waddle-server, which stops
+    // at startup on any of these: a default that is not a whole number of
+    // at least 1, an audit default below the minimum (30 when unset), and a
+    // recording default above the maximum when one is set.
+    let recording_default = call_retention_default(
+        spec,
+        DEFAULT_RECORDING_RETENTION_ENV,
+        ServerCallsSpec::BUILT_IN_DEFAULT_RECORDING_RETENTION_DAYS,
+    );
+    match (recording_default, calls.max_recording_retention_days) {
+        (Ok(default), Some(maximum)) if default > maximum => {
+            violations.push(ValidationViolation::RecordingRetentionMaximumBelowDefault {
+                maximum,
+                default,
+            });
         }
+        (Err(violation), _) => violations.push(violation),
+        _ => {}
     }
-    if let Some(minimum) = calls.min_audit_retention_days {
-        match call_retention_default(
-            spec,
-            DEFAULT_AUDIT_RETENTION_ENV,
-            ServerCallsSpec::BUILT_IN_DEFAULT_AUDIT_RETENTION_DAYS,
-        ) {
-            Ok(default) if default < minimum => {
-                violations.push(ValidationViolation::AuditRetentionMinimumAboveDefault {
-                    minimum,
-                    default,
-                });
-            }
-            Err(violation) => violations.push(violation),
-            _ => {}
+    let minimum = calls.effective_min_audit_retention_days();
+    match call_retention_default(
+        spec,
+        DEFAULT_AUDIT_RETENTION_ENV,
+        ServerCallsSpec::BUILT_IN_DEFAULT_AUDIT_RETENTION_DAYS,
+    ) {
+        Ok(default) if default < minimum => {
+            violations
+                .push(ValidationViolation::AuditRetentionMinimumAboveDefault { minimum, default });
         }
+        Err(violation) => violations.push(violation),
+        Ok(_) => {}
     }
 }
 
@@ -1815,6 +1814,27 @@ mod tests {
                     key: key.to_owned(),
                 }));
         }
+    }
+
+    #[test]
+    fn retention_defaults_the_server_would_refuse_are_refused_without_bounds() {
+        let mut spec = valid_postgres_eso_spec();
+        spec.extra_env
+            .insert(DEFAULT_AUDIT_RETENTION_ENV.to_owned(), "10".to_owned());
+        spec.extra_env
+            .insert(DEFAULT_RECORDING_RETENTION_ENV.to_owned(), "0".to_owned());
+        let report = validate_spec(&spec).expect_err("the server would not start");
+        assert!(report.violations().contains(
+            &ValidationViolation::AuditRetentionMinimumAboveDefault {
+                minimum: 30,
+                default: 10,
+            }
+        ));
+        assert!(report
+            .violations()
+            .contains(&ValidationViolation::InvalidCallRetentionDefault {
+                key: DEFAULT_RECORDING_RETENTION_ENV,
+            }));
     }
 
     #[test]

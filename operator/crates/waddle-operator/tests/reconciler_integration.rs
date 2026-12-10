@@ -2705,7 +2705,7 @@ async fn tenant_calls_outside_server_bounds_are_degraded_without_writing_the_edi
         assert_eq!(status.phase, WaddleTenantPhase::Degraded);
         assert!(status.conditions.iter().any(|c| c.type_ == "CallsValid"
             && c.status == "False"
-            && c.reason == "CallsInvalid"
+            && c.reason == "InvalidCalls"
             && c.message.contains("recordingRetentionDays")));
     };
 

@@ -202,9 +202,9 @@ replica must run with the same values.
 
 The operator reports a value outside the fixed ranges as an invalid spec
 (`SpecInvalid`) on the `WaddleTenant`, and one outside its server's bounds as
-`CallsInvalid`, and never writes the invalid value to the manifest. A valid
+`InvalidCalls`, and never writes the invalid value to the manifest. A valid
 last admitted manifest keeps serving. If a server's new bounds put an admitted
-manifest outside them, the operator keeps serving it and reports `CallsInvalid`;
+manifest outside them, the operator keeps serving it and reports `InvalidCalls`;
 the server turns off that tenant's calls. A value the server refuses turns off
 that tenant's calls, as above. Before raising the audit minimum or lowering the
 recording maximum or invitation lifetime, check the manifests first.
