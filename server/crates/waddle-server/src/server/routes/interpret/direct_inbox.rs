@@ -17,6 +17,21 @@ pub(super) async fn project_direct_inbox(
         );
         return;
     };
+    // A correction or retraction revises an earlier message: it replaces the
+    // preview of a row that still shows that message and is otherwise not
+    // projected (no unread bump, no new last message).
+    if let Some(revision) = waddle_xmpp::inbox::runtime::inbox_revision(&message) {
+        super::inbox_revision::project_direct_revision(
+            deps,
+            &owner,
+            &peer,
+            &message,
+            &archive_ref,
+            &revision,
+        )
+        .await;
+        return;
+    }
     // Build the inbox entry from the typed message, then
     // overwrite its stanza-id with the typed `archive_ref`
     // so the inbox row links to the canonicalized MAM

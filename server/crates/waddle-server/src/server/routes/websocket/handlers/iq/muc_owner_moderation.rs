@@ -253,6 +253,17 @@ async fn wipe_destroyed_room_durable_state(
     if !destroyed_lifecycle_is_current(state, room_jid, lifecycle).await? {
         return Ok(false);
     }
+    // XEP-0430: every account's rows for the room (channel and threads) go
+    // with it, or they keep counting towards unread totals for a
+    // conversation nobody can open. The rows are a projection, so a failed
+    // delete is logged and does not fail the destroy.
+    if let Err(error) =
+        crate::server::routes::websocket::handlers::tenant_stores::inbox(state, room_jid)
+            .delete_room(room_jid)
+            .await
+    {
+        warn!(room = %room_jid, %error, "Failed to delete inbox rows for destroyed room");
+    }
     if let (Some(channel_id), Some(catalog)) = (
         waddle_xmpp::parse_managed_room_jid(room_jid),
         state.deps.app_state.tenant_key_for_room(room_jid),
@@ -2122,6 +2133,13 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                         stanza_id: target_message_id.clone(),
                         room: room_jid.clone(),
                     };
+                    // A notification still pending for the moderated
+                    // message must not carry its text to a push provider.
+                    crate::server::routes::interpret::cancel_pending_notifications(
+                        state,
+                        &scrub_target,
+                    )
+                    .await;
                     match state
                         .deps
                         .protocol
@@ -2176,9 +2194,9 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             }
         }
 
-        // The moderated message may have notified mentioned non-members
-        // whose inbox rows still show its content; replace it there too.
-        crate::server::routes::interpret::mention_audience::project_moderation_to_mentioned_non_members(
+        // Inbox rows of durable members and mentioned non-members may still
+        // show the moderated content; remove it there too.
+        crate::server::routes::interpret::mention_audience::project_moderation_to_inbox_rows(
             state,
             &room_jid,
             &room_actor,

@@ -280,15 +280,22 @@ impl NotificationOutboxStore {
                 }
                 NotificationOutboxPublishOutcome::RetryScheduled { .. }
                 | NotificationOutboxPublishOutcome::Failed { .. } => {}
-                NotificationOutboxPublishOutcome::Suppressed { .. } => {
+                NotificationOutboxPublishOutcome::Suppressed {
+                    message_retracted, ..
+                } => {
+                    let reason = if *message_retracted {
+                        SuppressedReason::MessageRetracted
+                    } else {
+                        SuppressedReason::UnreadZeroAtPublish
+                    };
                     tracing::info!(
                         notification_class = job.class().as_db_value(),
                         push_stage = "suppressed",
-                        suppression_reason = SuppressedReason::UnreadZeroAtPublish.as_db_value(),
+                        suppression_reason = reason.as_db_value(),
                         "push pipeline transition"
                     );
                     waddle_xmpp::telemetry::reliability::increment_push_suppressed(
-                        SuppressedReason::UnreadZeroAtPublish.telemetry_reason(),
+                        reason.telemetry_reason(),
                     );
                 }
             }
@@ -509,6 +516,20 @@ impl NotificationOutboxStore {
             });
         }
 
+        // XEP-0424 / XEP-0425: every message this job would announce was
+        // retracted or moderated while it waited. Nothing reached the push
+        // service yet, so the job is dropped like a read conversation's.
+        if !job.queue_acceptance_may_exist && self.job_retracted_messages(job).await?.1 {
+            if self.suppress_claimed_job(job).await? {
+                return Ok(NotificationOutboxPublishOutcome::Suppressed {
+                    job_id: job.job_id.clone(),
+                    message_retracted: true,
+                });
+            }
+            return self
+                .retry_or_fail_outcome_for_claimed_job(job, PublishFailureClass::ClaimLost)
+                .await;
+        }
         let unread =
             if job.queue_acceptance_may_exist || job.class == super::NotificationClass::Call {
                 None
@@ -532,6 +553,7 @@ impl NotificationOutboxStore {
             if self.suppress_claimed_job(job).await? {
                 return Ok(NotificationOutboxPublishOutcome::Suppressed {
                     job_id: job.job_id.clone(),
+                    message_retracted: false,
                 });
             }
             return self
@@ -545,6 +567,15 @@ impl NotificationOutboxStore {
         let names = self
             .resolve_push_display_names(job, name_lookup_budget)
             .await;
+        // The job was loaded before the lookups above: a message retracted
+        // since then must not lend its text to the item built here.
+        let scrubbed;
+        let job = if self.job_retracted_messages(job).await?.0 {
+            scrubbed = job.without_retracted_text();
+            &scrubbed
+        } else {
+            job
+        };
         let item = job.to_xep0357_pubsub_item_with_count(message_count, names.as_ref());
         let Some((item, publish_options)) = self
             .freeze_approved_item(job, &item, registration.publish_options.as_ref())

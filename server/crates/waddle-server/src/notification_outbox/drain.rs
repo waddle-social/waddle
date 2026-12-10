@@ -22,6 +22,29 @@ use std::collections::BTreeMap;
 const MAX_CANDIDATE_POLICY_ATTEMPTS: i64 = 48;
 
 impl NotificationOutboxStore {
+    /// Position of the archived message in its archive (`<context seq/>`,
+    /// shipped as `PushEnvelope.seq`): the room archive for a room message,
+    /// the recipient's own archive for a 1:1 message. `None` when the archive
+    /// is not in this tenant's database or no longer holds the message; the
+    /// push then goes out without a position.
+    ///
+    /// ponytail: reads the MAM table directly, one indexed lookup per queued
+    /// candidate; carry the ordinal on the candidate if the archive ever
+    /// leaves the tenant database.
+    async fn archive_seq_of(&self, archive_stanza_id: &super::StanzaId) -> Option<i64> {
+        let mut rows = self
+            .query(
+                "SELECT archive_seq FROM mam_messages WHERE room_jid = ? AND id = ?",
+                crate::db_params![
+                    archive_stanza_id.by.to_string(),
+                    archive_stanza_id.id.clone()
+                ],
+            )
+            .await
+            .ok()?;
+        rows.next().await.ok()??.get::<i64>(0).ok()
+    }
+
     /// Placement-fenced drain: verifies the tenant's suspend-aware `BootInstant`
     /// [`waddle_tenancy::quiesce::LocalLeaseGuard`] before reading or dispatching
     /// push candidates so a suspended or deposed cell never sends APNs/FCM/WebPush.
@@ -277,7 +300,14 @@ impl NotificationOutboxStore {
                 }
                 continue;
             }
-            let context = build_waddle_context(&candidate, created_at_ms);
+            let mut context = build_waddle_context(&candidate, created_at_ms);
+            if let Some(seq) = self.archive_seq_of(&candidate.archive_stanza_id).await {
+                context.set_attr(
+                    minidom::rxml::Namespace::NONE,
+                    minidom::rxml::xml_ncname!("seq").to_owned(),
+                    seq.to_string(),
+                );
+            }
             let now_ms = crate::time::now_ms();
             if let Some(job_ids) = self
                 .persist_candidate_targets(&candidate, &targets, &context, &rich, now_ms)

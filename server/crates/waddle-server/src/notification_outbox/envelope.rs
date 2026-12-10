@@ -7,6 +7,7 @@ use super::summary_body::summary_body;
 use super::{NotificationCandidate, NotificationOutboxError, NotificationThreadId};
 use crate::notification_outbox::NotificationMessageHints;
 use jid::{BareJid, Jid};
+use waddle_xmpp::xep::xep0308::is_correction_message;
 use waddle_xmpp::xep::xep0421::OccupantIdSecret;
 use waddle_xmpp::xep::xep0424::is_retraction_message;
 use waddle_xmpp_core::xep0359::StanzaId;
@@ -29,6 +30,11 @@ pub fn candidate_from_envelope(
 ) -> Result<NotificationCandidate, NotificationOutboxError> {
     if is_retraction_message(message) {
         return Err(NotificationOutboxError::RetractionNotNotifiable);
+    }
+    // XEP-0308: a correction replaces a message that already notified; an
+    // edit is not a new message and must not push again.
+    if is_correction_message(message) {
+        return Err(NotificationOutboxError::CorrectionNotNotifiable);
     }
     let GroupchatCandidateIdentity {
         owner,

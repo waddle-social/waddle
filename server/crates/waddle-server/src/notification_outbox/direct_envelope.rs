@@ -6,6 +6,7 @@ use super::{
     NotificationOutboxError,
 };
 use jid::{BareJid, Jid};
+use waddle_xmpp::xep::xep0308::is_correction_message;
 use waddle_xmpp::xep::xep0424::is_retraction_message;
 use waddle_xmpp_core::xep0359::StanzaId;
 use xmpp_parsers::message::Message;
@@ -19,6 +20,11 @@ pub(crate) fn direct_candidate_from_envelope(
 ) -> Result<NotificationCandidate, NotificationOutboxError> {
     if is_retraction_message(message) {
         return Err(NotificationOutboxError::RetractionNotNotifiable);
+    }
+    // XEP-0308: a correction replaces a message that already notified; an
+    // edit is not a new message and must not push again.
+    if is_correction_message(message) {
+        return Err(NotificationOutboxError::CorrectionNotNotifiable);
     }
     // XEP-0203 `<delay/>` filter NOT applied here (Copilot review on
     // PR #738): see the matching comment in `groupchat_inbox.rs`'s

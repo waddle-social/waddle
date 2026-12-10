@@ -15,6 +15,12 @@ use super::{
 use crate::db::WriteTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 
+/// The columns [`decode_candidate`] reads, in its order, then `created_at_ms`.
+pub(super) const CANDIDATE_COLUMNS_SQL: &str = "recipient_bare_jid, conversation_jid, sender_jid, \
+     thread_id, stanza_id_by, stanza_id, class, reason, policy_error_count, noping, no_store, \
+     no_permanent_store, last_message_body, reaction, delivery_id, call_sid, call_video, \
+     created_at_ms";
+
 impl NotificationOutboxStore {
     pub(super) async fn persist_suppressed_candidate(
         &self,
@@ -173,40 +179,18 @@ impl NotificationOutboxStore {
         let batch_size = batch_size.clamp(1, 1_000);
         let mut rows = self
             .query(
-                r#"
-                SELECT recipient_bare_jid,
-                       conversation_jid,
-                       sender_jid,
-                       thread_id,
-                       stanza_id_by,
-                       stanza_id,
-                       class,
-                       reason,
-                       policy_error_count,
-                       noping,
-                       no_store,
-                       no_permanent_store,
-                       last_message_body,
-                       reaction,
-                       delivery_id,
-                       call_sid,
-                       call_video,
-                       created_at_ms
-                FROM notification_candidates
-                WHERE outboxed_at_ms IS NULL
-                  AND quarantined_at_ms IS NULL
-                  AND (next_attempt_at_ms IS NULL OR next_attempt_at_ms <= ?)
-                  AND (? = 1 OR class = ?)
-                ORDER BY created_at_ms ASC,
-                         recipient_bare_jid ASC,
-                         conversation_jid ASC,
-                         sender_jid ASC,
-                         thread_id ASC,
-                         stanza_id_by ASC,
-                         stanza_id ASC,
-                         class ASC
-                LIMIT ?
-                "#,
+                &format!(
+                    "SELECT {CANDIDATE_COLUMNS_SQL} \
+                     FROM notification_candidates \
+                     WHERE outboxed_at_ms IS NULL \
+                       AND quarantined_at_ms IS NULL \
+                       AND (next_attempt_at_ms IS NULL OR next_attempt_at_ms <= ?) \
+                       AND (? = 1 OR class = ?) \
+                     ORDER BY created_at_ms ASC, recipient_bare_jid ASC, conversation_jid ASC, \
+                              sender_jid ASC, thread_id ASC, stanza_id_by ASC, stanza_id ASC, \
+                              class ASC \
+                     LIMIT ?"
+                ),
                 crate::db_params![
                     crate::time::now_ms(),
                     scope == DrainScope::All,

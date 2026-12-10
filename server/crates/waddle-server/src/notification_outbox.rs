@@ -39,6 +39,7 @@ mod prune;
 mod publish;
 mod publisher_persistence;
 mod remote;
+mod retraction;
 mod schema;
 mod summary_body;
 pub(crate) use summary_body::selected_message_body;

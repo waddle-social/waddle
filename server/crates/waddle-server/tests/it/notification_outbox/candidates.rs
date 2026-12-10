@@ -140,6 +140,23 @@ mod envelopes {
     }
 
     #[test]
+    fn xep0308_correction_creates_no_candidate() {
+        let mut message = message_with_body("fixed typo", &[]);
+        message
+            .payloads
+            .push(waddle_xmpp::xep::xep0308::build_replace_element("original"));
+        for result in candidates(&message) {
+            assert!(
+                matches!(
+                    result,
+                    Err(NotificationOutboxError::CorrectionNotNotifiable)
+                ),
+                "expected correction rejection, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
     fn xep0334_no_store_drops_even_the_visible_reply_text() {
         let mut reply = message_with_body(
             "> quote\nPrivate reply",
@@ -347,4 +364,97 @@ async fn missed_call_round_trips_sid_without_video_and_deduplicates_across_retra
     let row = raw.next().await.expect("read").expect("row");
     assert_eq!(row.get::<String>(0).expect("sid"), "session");
     assert!(row.get::<Option<i64>>(1).expect("video").is_none());
+}
+
+/// XEP-0424 / XEP-0425: a notification still pending for a retracted or
+/// moderated message is closed with the typed reason and loses its text;
+/// other messages keep theirs.
+#[tokio::test]
+async fn retracted_message_cancels_its_pending_candidate() {
+    let store = store().await;
+    let recipient = bare("alice@example.com");
+    let conversation = bare("bob@example.com");
+    for id in ["retracted", "kept"] {
+        store
+            .insert_candidate(&candidate(id).with_last_message_body(Some("secret".to_owned())))
+            .await
+            .expect("insert");
+    }
+    store
+        .cancel_retracted_message(
+            &conversation,
+            &StanzaId::new("retracted", Jid::from(recipient.clone())),
+        )
+        .await
+        .expect("cancel");
+    let mut rows = store
+        .query(
+            "SELECT stanza_id, last_message_body, suppressed_reason, outboxed_at_ms IS NOT NULL \
+             FROM notification_candidates ORDER BY stanza_id",
+            (),
+        )
+        .await
+        .expect("rows");
+    let mut seen = Vec::new();
+    while let Some(row) = rows.next().await.expect("row") {
+        seen.push((
+            row.get::<String>(0).expect("id"),
+            row.get::<Option<String>>(1).expect("body"),
+            row.get::<Option<String>>(2).expect("reason"),
+            row.get::<bool>(3).expect("closed"),
+        ));
+    }
+    assert_eq!(
+        seen,
+        vec![
+            ("kept".to_owned(), Some("secret".to_owned()), None, false),
+            (
+                "retracted".to_owned(),
+                None,
+                Some("message_retracted".to_owned()),
+                true
+            ),
+        ]
+    );
+    let pending = store.pending_candidates(16).await.expect("pending");
+    assert_eq!(pending.len(), 1, "only the live message is still drained");
+}
+
+/// A candidate already suppressed for another reason keeps that reason when
+/// its message is retracted; it still loses its text and is marked.
+#[tokio::test]
+async fn retraction_keeps_an_earlier_suppressed_reason() {
+    let store = store().await;
+    let recipient = bare("alice@example.com");
+    store
+        .insert_candidate(&candidate("muted").with_last_message_body(Some("secret".to_owned())))
+        .await
+        .expect("insert");
+    store
+        .execute(
+            "UPDATE notification_candidates SET suppressed_reason = 'waddle_dnd', \
+             outboxed_at_ms = 1",
+            (),
+        )
+        .await
+        .expect("suppressed earlier");
+    store
+        .cancel_retracted_message(
+            &bare("bob@example.com"),
+            &StanzaId::new("muted", Jid::from(recipient)),
+        )
+        .await
+        .expect("cancel");
+    let mut rows = store
+        .query(
+            "SELECT suppressed_reason, last_message_body, retracted_at_ms IS NOT NULL \
+             FROM notification_candidates",
+            (),
+        )
+        .await
+        .expect("rows");
+    let row = rows.next().await.expect("row").expect("candidate");
+    assert_eq!(row.get::<String>(0).expect("reason"), "waddle_dnd");
+    assert!(row.get::<Option<String>>(1).expect("body").is_none());
+    assert!(row.get::<bool>(2).expect("marked"));
 }

@@ -483,7 +483,7 @@ pub(in crate::server::routes::interpret) async fn interpret_with_depth(
                     )
                     .await
                 } else {
-                    apply_groupchat_retraction_tombstone_outcome(
+                    let outcome = apply_groupchat_retraction_tombstone_outcome(
                         &mam_storage,
                         deps.sm_session_registry,
                         deps.pending_of(&room).as_ref(),
@@ -491,7 +491,18 @@ pub(in crate::server::routes::interpret) async fn interpret_with_depth(
                         &target_message_id,
                         &retraction_message,
                     )
-                    .await
+                    .await;
+                    if let (true, Some(state)) = (outcome.tombstoned(), deps.web_socket_state) {
+                        super::inbox_revision::cancel_pending_notifications(
+                            state,
+                            &waddle_xmpp::tombstone::TombstoneTarget::Groupchat {
+                                stanza_id: target_message_id.clone(),
+                                room: room.clone(),
+                            },
+                        )
+                        .await;
+                    }
+                    outcome
                 };
                 if tombstone_outcome == GroupchatRetractionTombstoneOutcome::Replaced {
                     if let Some(retraction_stanza_id) =

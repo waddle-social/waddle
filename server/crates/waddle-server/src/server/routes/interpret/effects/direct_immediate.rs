@@ -136,6 +136,9 @@ pub(super) async fn execute_external(
                 }) if recipient == &owner
                     && fanout.iter().all(|resource| resource.to_bare() == owner) =>
                 {
+                    if let Some(state) = deps.web_socket_state {
+                        super::super::groupchat_archive::clear_read_banners(state, &owner, entry);
+                    }
                     super::super::groupchat_archive::push_inbox_update_to(
                         deps.connection_registry,
                         fanout,
@@ -155,6 +158,9 @@ pub(super) async fn execute_external(
             EffectOutcome::InboxPush(resources)
         }
         ExternalDirectEffect::ScrubReplayForTombstone { target } => {
+            if let Some(state) = deps.web_socket_state {
+                super::super::inbox_revision::cancel_pending_notifications(state, &target).await;
+            }
             if super::super::groupchat_archive::scrub_unacked_for_tombstone(
                 deps.sm_session_registry,
                 deps.pending_of(target.archive_jid()).as_ref(),

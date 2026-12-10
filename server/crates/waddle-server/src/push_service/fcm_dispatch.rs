@@ -322,6 +322,7 @@ pub(super) async fn dispatch_fcm_device(
             parsed.message_count,
             job.recipient,
         )
+        .with_seq(parsed.seq)
         .to_plaintext(),
     );
     let payload = match encrypt::encrypt(&target.keys, &plaintext, policy.bucket_size()) {
@@ -403,6 +404,51 @@ pub(super) async fn dispatch_fcm_device(
         record_outcome(&outcome, parsed);
     }
     attempt_for_outcome(&outcome)
+}
+
+/// Send one read-clear message to one Android device: the same encrypted,
+/// data-only v1 envelope as a notification, with `class: "read"`. Returns
+/// whether FCM accepted it.
+///
+/// ponytail: one try, no access-token refresh on `UNAUTHENTICATED`.
+pub(super) async fn send_fcm_read_clear(
+    device: &SealedActiveDevice,
+    envelope: &[u8],
+    app_id: &str,
+    class: waddle_xmpp::push::envelope::PushClass,
+    provider: &FcmProvider,
+    secrets: &PushSecretCipher,
+) -> bool {
+    if !provider.serves_app_id(app_id) {
+        return false;
+    }
+    let Ok(target) = FcmTarget::try_from_sealed(device, secrets) else {
+        return false;
+    };
+    let Ok(payload) = encrypt::encrypt(&target.keys, envelope, class.bucket_size()) else {
+        return false;
+    };
+    let (Ok(message), Ok(token)) = (
+        FcmMessage::new(
+            target.token,
+            &payload,
+            priority_for(class.urgency()),
+            FcmTtl::new(Duration::from_secs(u64::from(class.ttl()))),
+        )
+        .encode(),
+        provider.tokens.current().await,
+    ) else {
+        return false;
+    };
+    let outcome = provider
+        .sender
+        .send(FcmRequest {
+            project_id: &provider.project_id,
+            access_token: &token,
+            message: &message,
+        })
+        .await;
+    matches!(provider.settle(outcome), FcmOutcome::Sent)
 }
 
 fn record_outcome(outcome: &FcmOutcome, parsed: &ParsedPushPayload) {

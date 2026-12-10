@@ -853,6 +853,63 @@ async fn recover_admin_result_after_actor_failure(
     (AdminReconciliationOutcome::Inconclusive, false)
 }
 
+/// Delete the inbox rows (channel and threads) of accounts an affiliation
+/// change removed from the room's durable recipients, so a conversation the
+/// account can no longer read stops counting towards its unread totals.
+/// XEP-0430 has no "conversation removed" push, so a live resource drops the
+/// row on its next inbox query.
+///
+/// A ban always removes them. A demotion to `none` removes them only when
+/// the room no longer lists the account as a durable recipient: a
+/// space-level relation can keep it one. A failed delete leaves a stale row
+/// behind; it never fails the committed affiliation change.
+pub(crate) async fn prune_inbox_rows_of_removed_members(
+    app_state: &crate::server::AppState,
+    room_jid: &BareJid,
+    room_actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
+    writes: &[(BareJid, Affiliation)],
+) {
+    let demoted = writes
+        .iter()
+        .any(|(_, affiliation)| *affiliation == Affiliation::None);
+    // The snapshot's sender fields are unused here; any address serves.
+    let durable = match (demoted, room_jid.with_resource_str("inbox")) {
+        (true, Ok(asker)) => match room_actor
+            .ask(waddle_xmpp::muc::room_actor::GetRoomSnapshot { sender_jid: asker })
+            .await
+        {
+            Ok(snapshot) => Some(snapshot.durable_recipient_bare_jids),
+            Err(error) => {
+                warn!(room = %room_jid, ?error, "inbox prune: room snapshot failed; demoted members keep their rows");
+                None
+            }
+        },
+        _ => None,
+    };
+    for (jid, affiliation) in writes {
+        let removed = match affiliation {
+            Affiliation::Outcast => true,
+            Affiliation::None => durable
+                .as_ref()
+                .is_some_and(|durable| !durable.contains(jid)),
+            Affiliation::Owner | Affiliation::Admin | Affiliation::Member => false,
+        };
+        let Some(runtime) = removed
+            .then(|| app_state.tenant_runtime_for_account(jid))
+            .flatten()
+        else {
+            continue;
+        };
+        if let Err(error) = runtime
+            .inbox_storage
+            .delete_conversation(jid, room_jid)
+            .await
+        {
+            warn!(room = %room_jid, account = %jid, %error, "inbox prune: rows of a removed member were not deleted");
+        }
+    }
+}
+
 fn all_room_sessions(room: &waddle_xmpp::muc::MucRoom) -> Vec<FullJid> {
     room.occupants
         .values()
@@ -2124,6 +2181,13 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
             }
         }
     };
+    prune_inbox_rows_of_removed_members(
+        &state.deps.app_state,
+        &room_jid,
+        &room_actor,
+        &final_affiliation_writes(&affiliation_updates),
+    )
+    .await;
     // XEP-0045 §8.2/§9.1 stanza ordering (#1265 item 6): the kicked/
     // banned occupant's unavailable presence goes out first, then the
     // moderator's IQ result, then the broadcast to remaining occupants.

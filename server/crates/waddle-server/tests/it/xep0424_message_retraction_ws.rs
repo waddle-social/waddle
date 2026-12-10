@@ -312,8 +312,8 @@ async fn offline_dm_retraction_is_archived_without_push() {
         .collect();
     assert_eq!(
         candidate_bodies,
-        [Some("retract this offline message".to_owned())],
-        "only the original offline message should create a candidate"
+        [None],
+        "only the original offline message creates a candidate, and the retraction removes its text"
     );
     let outbox_rows: i64 = server
         .sql_query(

@@ -722,23 +722,11 @@ pub(super) async fn current_unread_count_for_job(
     job: &NotificationOutboxJob,
     inbox_storage: &dyn InboxStorage,
 ) -> Result<Option<u32>, NotificationOutboxError> {
-    let entries = if job.thread_id.as_str().is_empty() {
-        inbox_storage
-            .list(job.recipient_bare_jid())
-            .await
-            .map_err(|error| NotificationOutboxError::Inbox(error.to_string()))?
-    } else {
-        inbox_storage
-            .list_threads(job.recipient_bare_jid(), job.conversation_jid())
-            .await
-            .map_err(|error| NotificationOutboxError::Inbox(error.to_string()))?
-    };
-    Ok(entries
-        .into_iter()
-        .find(|entry| {
-            entry.partner == *job.conversation_jid()
-                && entry.thread_id.as_deref().unwrap_or("") == job.thread_id.as_str()
-        })
+    let thread = Some(job.thread_id.as_str()).filter(|thread| !thread.is_empty());
+    Ok(inbox_storage
+        .get(job.recipient_bare_jid(), job.conversation_jid(), thread)
+        .await
+        .map_err(|error| NotificationOutboxError::Inbox(error.to_string()))?
         .map(|entry| entry.unread))
 }
 

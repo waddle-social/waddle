@@ -610,6 +610,54 @@ impl DatabasePushServiceStore {
                 attempted_devices: 0,
             }));
         }
+        // XEP-0424 / XEP-0425: the job was accepted, and its payload frozen,
+        // before now. A message retracted or moderated since then must not
+        // reach a provider: nothing is sent when every message of the job is
+        // retracted, and no body is sent when only some are.
+        let mut parsed = parsed;
+        let (any_retracted, all_retracted) = self.job_retracted_messages(&job).await?;
+        if all_retracted {
+            self.finish_pre_dispatch_job(
+                &job,
+                PUBLISH_JOB_STATUS_PUBLISHED,
+                "not-applicable: message retracted before provider dispatch",
+                now_ms,
+            )
+            .await?;
+            return Ok(Some(PushFanoutResult {
+                item_id: job.item_id().to_string(),
+                attempted_devices: 0,
+            }));
+        }
+        if any_retracted {
+            if let Some(content) = parsed.as_mut().and_then(|parsed| parsed.content.as_mut()) {
+                content.body = None;
+            }
+        }
+        if let Some(parsed) = parsed
+            .as_ref()
+            .filter(|parsed| parsed.class != NotificationClass::Call)
+        {
+            // Before the send, so a read that races it still finds the mark.
+            // Losing the mark only costs the later read-clear push.
+            let device_ids = sealed_devices
+                .iter()
+                .map(|device| device.device_id.clone())
+                .collect();
+            if let Err(error) = self
+                .mark_banners(
+                    job.owner_bare_jid(),
+                    job.node(),
+                    device_ids,
+                    &parsed.conversation,
+                    parsed.thread.as_deref(),
+                    parsed.seq,
+                )
+                .await
+            {
+                tracing::warn!(%error, "banner was not marked for read-clear");
+            }
+        }
         let attempts = self
             .dispatch_devices(
                 &sealed_devices,
@@ -687,6 +735,46 @@ impl DatabasePushServiceStore {
 
     /// Applicability and a call's receipt-time expiry authoritatively settle custody.
     /// Neither disposition can initiate a provider request, even after an uncertain claim.
+    /// Whether any, and whether every, message behind `job` was retracted
+    /// (`notification_candidates.retracted_at_ms`), read through the outbox
+    /// job that published it. A job from another server, or one without
+    /// lineage, has none.
+    ///
+    /// ponytail: read once per job, right before its device fan-out, not per
+    /// device; the stored `payload_xml` keeps the text until the job is
+    /// pruned.
+    async fn job_retracted_messages(
+        &self,
+        job: &PushPublishJob,
+    ) -> Result<(bool, bool), XmppError> {
+        let Some(outbox_job) = job.ancestry_job_id else {
+            return Ok((false, false));
+        };
+        write_committed(&self.db, move |tx| {
+            if !super::publish_jobs::has_notification_lineage_in_write(tx)? {
+                return Ok((false, false));
+            }
+            let row = tx
+                .query_one(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN c.retracted_at_ms IS NOT NULL \
+                         THEN 1 ELSE 0 END), 0) \
+                     FROM notification_outbox_lineage l \
+                     LEFT JOIN notification_candidates c \
+                       ON c.delivery_id = l.candidate_delivery_id \
+                     WHERE l.job_id = ?",
+                    crate::db_params![outbox_job.to_string()],
+                )
+                .map_err(database_error)?;
+            let Some(row) = row else {
+                return Ok((false, false));
+            };
+            let total: i64 = row.get(0).map_err(database_error)?;
+            let retracted: i64 = row.get(1).map_err(database_error)?;
+            Ok((retracted > 0, total > 0 && total == retracted))
+        })
+        .await
+    }
+
     async fn finish_pre_dispatch_job(
         &self,
         job: &PushPublishJob,

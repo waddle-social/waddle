@@ -559,6 +559,24 @@ impl DatabasePushServiceStore {
         )?;
         tx.execute(&format!("CREATE TABLE IF NOT EXISTS push_publication_orders (node TEXT PRIMARY KEY, next_order {i64_type} NOT NULL)"), ()).map_err(|error| XmppError::internal(error.to_string()))?;
         Self::add_column_if_missing_in_write(tx, "push_delivery_attempts", "publish_job_id TEXT")?;
+        // Read-clear pushes: the highest archive position (`seq`) of a banner
+        // sent to a device for a conversation or thread, until it is read.
+        tx.execute(
+            &format!(
+                "CREATE TABLE IF NOT EXISTS push_banner_marks (\
+                     owner_bare_jid TEXT NOT NULL, \
+                     conversation TEXT NOT NULL, \
+                     thread TEXT NOT NULL DEFAULT '', \
+                     node TEXT NOT NULL, \
+                     device_id TEXT NOT NULL, \
+                     seq {i64_type}, \
+                     PRIMARY KEY (owner_bare_jid, conversation, thread, node, device_id), \
+                     FOREIGN KEY (node, device_id) REFERENCES push_devices(node, device_id) ON DELETE CASCADE\
+                 )"
+            ),
+            (),
+        )
+        .map_err(|error| XmppError::internal(error.to_string()))?;
         Self::add_column_if_missing_in_write(
             tx,
             "push_publish_jobs",
