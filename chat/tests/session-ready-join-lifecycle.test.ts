@@ -270,3 +270,19 @@ describe("#1221 fresh session-ready still rejoins", () => {
     await ready;
   });
 });
+
+describe("the account's own name", () => {
+  test("a fresh session learns it from the account's vCard4 FN", async () => {
+    const { client, state, xmpp } = connectedClient();
+    const fetchVcard4 = mock(async () => ({ fn: "Alice Liddell" }));
+    Object.assign(xmpp, { fetch_vcard4: fetchVcard4 });
+    const learned: Array<[string, string]> = [];
+    client.addDisplayNameHandler((jid, name) => learned.push([jid, name]));
+
+    await state.runSessionReady(xmpp, { type: "fresh" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(fetchVcard4).toHaveBeenCalledWith("alice@example.com");
+    expect(learned).toContainEqual(["alice@example.com", "Alice Liddell"]);
+  });
+});
