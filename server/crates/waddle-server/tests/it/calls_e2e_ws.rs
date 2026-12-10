@@ -459,6 +459,98 @@ async fn session_initiate_rewrites_empty_waddle_transport() {
     );
 }
 
+fn session_initiate_xml(sid: &str, from: &str, to: &str) -> String {
+    format!(
+        r#"<iq xmlns="jabber:client" type="set" id="ji-{sid}" to="{to}">
+             <jingle xmlns="urn:xmpp:jingle:1" action="session-initiate"
+                     initiator="{from}" sid="{sid}">
+               <content creator="initiator" name="audio">
+                 <description xmlns="urn:xmpp:jingle:apps:rtp:1" media="audio">
+                   <payload-type id="111" name="opus" clockrate="48000" channels="2"/>
+                 </description>
+                 <transport xmlns="urn:waddle:transports:livekit:0"/>
+               </content>
+             </jingle>
+           </iq>"#
+    )
+}
+
+/// ADR-0023 decision 8: a tenant whose manifest sets no calls quota gets the
+/// deployment's. A start beyond the room limit is refused `wait`
+/// `resource-constraint`, and the participant limit is the cap of the room
+/// on the SFU.
+#[tokio::test]
+async fn the_deployment_default_quota_refuses_a_second_call_and_caps_the_first_room() {
+    let admin = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&admin)
+        .await;
+    let ws_url = admin.uri().replacen("http://", "ws://", 1);
+    let mut envs = livekit_test_envs(&ws_url);
+    envs.push(("WADDLE_CALLS_DEFAULT_MAX_CONCURRENT_ROOMS", "1"));
+    envs.push(("WADDLE_CALLS_DEFAULT_MAX_PARTICIPANTS_PER_ROOM", "2"));
+    let server = TestServer::start_with_extra_envs(&[(ALICE, ALICE_PW), (BOB, BOB_PW)], &envs);
+    let mut alice = WsXmppClient::connect_and_auth(&server.ws_url(), DOMAIN, ALICE, ALICE_PW, "ax")
+        .await
+        .expect("alice connect");
+    let mut bob = WsXmppClient::connect_and_auth(&server.ws_url(), DOMAIN, BOB, BOB_PW, "bx")
+        .await
+        .expect("bob connect");
+    let alice_full = alice.full_jid.clone().expect("alice bound");
+    let bob_full = bob.full_jid.clone().expect("bob bound");
+
+    alice
+        .send(&session_initiate_xml("quota-1", &alice_full, &bob_full))
+        .await
+        .expect("first session-initiate");
+    let forwarded: Element = bob
+        .recv_matching(|frame| frame.contains("quota-1") && frame.contains("url="))
+        .await
+        .expect("bob receives the first call")
+        .parse()
+        .expect("forwarded IQ XML");
+    let token = forwarded
+        .children()
+        .find(|child| child.name() == "jingle")
+        .and_then(|jingle| jingle.children().find(|child| child.name() == "content"))
+        .and_then(|content| content.children().find(|child| child.name() == "transport"))
+        .and_then(|transport| transport.children().find(|child| child.name() == "token"))
+        .expect("join token")
+        .text();
+    let claims = token.split('.').nth(1).expect("JWT payload");
+    let claims: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(claims)
+            .expect("base64url payload"),
+    )
+    .expect("JWT claims");
+    assert_eq!(claims["roomConfig"], json!({"maxParticipants": 2}));
+
+    // The tenant's one call is in progress: a second is refused, from
+    // either party.
+    for (caller, from, to, sid) in [
+        (&mut alice, &alice_full, &bob_full, "quota-2"),
+        (&mut bob, &bob_full, &alice_full, "quota-3"),
+    ] {
+        caller
+            .send(&session_initiate_xml(sid, from, to))
+            .await
+            .expect("further session-initiate");
+        let refusal: Element = caller
+            .recv_matching(|frame| frame_has_iq_id(frame, &format!("ji-{sid}")))
+            .await
+            .expect("answer to the further call")
+            .parse()
+            .expect("refusal XML");
+        let error = refusal
+            .get_child("error", NS_JABBER_CLIENT)
+            .unwrap_or_else(|| panic!("expected an error, got {refusal:?}"));
+        assert_eq!(error.attr("type"), Some("wait"));
+        assert!(error.has_child("resource-constraint", xmpp_parsers::ns::XMPP_STANZAS));
+    }
+}
+
 // ── XEP-0272 §Joining: sibling-resource Muji reflection ───────────────────
 
 /// Send a XEP-0045 join presence to `room/nick` and drain frames until

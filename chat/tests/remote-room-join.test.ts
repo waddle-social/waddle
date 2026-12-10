@@ -55,6 +55,7 @@ type PrivateState = {
   handleDisconnected: (xmpp: unknown, error?: Error) => void;
   runSessionReady: (xmpp: unknown, lifecycle: { type: "fresh" | "resumed" }) => Promise<void>;
   fanOutJoinableRooms: () => void;
+  leaveRoomsLeftElsewhere: (rooms: Array<{ id: string; name: string; jid: string; hasLeft?: boolean }>) => void;
   roomJoinRetry: { pending: (key: string) => Promise<void> | undefined };
 };
 
@@ -180,7 +181,7 @@ describe("rooms on other servers", () => {
     const join = client.ensureJoined("general@muc.example.com");
     await Promise.resolve();
     deliver({ from: "general@muc.example.com/alice", presence_type: "error", error_type: "cancel", error_condition: "item-not-found" });
-    await expect(join).rejects.toThrow("Channel presence was rejected. Try again in a moment.");
+    await expect(join).rejects.toThrow("Room presence was rejected. Try again in a moment.");
   });
 
   test("a denial of a room on another server is asked again in the next epoch, and a join clears it", async () => {
@@ -356,6 +357,29 @@ describe("rooms on other servers", () => {
     deliver({ from: `${REMOTE_ROOM}/alice`, presence_type: "unavailable", muc_destroyed: true });
     expect(departures).toEqual([true]);
     expect(state.retainedJoinedRoomJids.has(REMOTE_ROOM)).toBe(false);
+  });
+
+  test("a home room left on another device is left here and not joined again", async () => {
+    const { client, state, leaveRoom, deliver } = connectedClient();
+    const LEFT = "random@muc.example.com";
+    const RETAINED = "old@muc.example.com";
+    const join = client.ensureJoined(LEFT);
+    await Promise.resolve();
+    deliver({ from: `${LEFT}/alice`, presence_type: "available", muc_status_codes: [110] });
+    await join;
+    state.retainedJoinedRoomJids.add(RETAINED);
+
+    state.leaveRoomsLeftElsewhere([
+      { id: "random", name: "random", jid: LEFT, hasLeft: true },
+      { id: "old", name: "old", jid: RETAINED, hasLeft: true },
+      { id: "general", name: "general", jid: "general@muc.example.com" },
+    ]);
+    await Promise.resolve();
+
+    expect(leaveRoom).toHaveBeenCalledWith(LEFT, "alice");
+    expect(leaveRoom).toHaveBeenCalledTimes(1);
+    expect(state.retainedJoinedRoomJids.has(LEFT)).toBe(false);
+    expect(state.retainedJoinedRoomJids.has(RETAINED)).toBe(false);
   });
 
   test("background joins after a lost stream put this deployment's rooms first", async () => {

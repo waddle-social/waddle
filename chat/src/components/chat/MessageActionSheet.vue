@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
+import { Copy, MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
 import EmojiPicker from "@/components/chat/EmojiPicker.vue";
 import { QUICK_REACTION_EMOJIS } from "@/lib/reaction-mode";
 import { css } from "styled-system/css";
@@ -13,6 +13,9 @@ const props = defineProps<{
   canPin: boolean;
   isPinned: boolean;
   isSelf: boolean;
+  hideThreadAction?: boolean;
+  /** Own message, or someone else's where the user moderates. */
+  canDelete: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -22,6 +25,7 @@ const emit = defineEmits<{
   togglePin: [];
   edit: [];
   retract: [];
+  copyText: [];
   close: [];
 }>();
 
@@ -48,13 +52,14 @@ const c = {
     animation: "wd-rise {durations.slow} {easings.spring.snappy} backwards",
     sm: { maxWidth: "384px", borderRadius: "sheet" },
   }),
-  handle: css({ display: "flex", justifyContent: "center", pb: "1", sm: { display: "none" }, "& > div": { width: "40px", height: "4px", borderRadius: "pill", bg: "border.strong" } }),
+  rule: css({ width: "100%", height: "1px", my: "1", border: 0, bg: "border.soft" }),
+  handle: css({ display: "flex", justifyContent: "center", pb: "1", sm: { display: "none" }, "& > div": { width: "{spacing.10}", height: "{spacing.1}", borderRadius: "pill", bg: "border.strong" } }),
   reactions: css({ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: "1", pb: "1" }),
   reaction: css({
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    height: "48px",
+    height: "{spacing.12}",
     border: 0,
     borderRadius: "control",
     bg: "transparent",
@@ -65,7 +70,7 @@ const c = {
     transition: "background-color {durations.fast} {easings.out}",
     _hover: { bg: "state.hover", color: "fg" },
     _active: { bg: "state.press" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
     "& svg": { width: "20px", height: "20px" },
   }),
   row: css({
@@ -73,19 +78,19 @@ const c = {
     alignItems: "center",
     gap: "3",
     width: "100%",
-    height: "48px",
+    height: "{spacing.12}",
     px: "3",
     border: 0,
     borderRadius: "control",
     bg: "transparent",
     color: "fg",
-    font: "500 15px/1.25 {fonts.body}",
+    font: "500 {fontSizes.md}/{lineHeights.md} {fonts.body}",
     textAlign: "left",
     cursor: "pointer",
     transition: "background-color {durations.fast} {easings.out}",
     _hover: { bg: "state.hover" },
     _active: { bg: "state.press" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "-3px" },
+    _focusVisible: { outline: "focus", outlineOffset: "-3px" },
     "& svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" },
     "&[data-tone=danger], &[data-tone=danger] svg": { color: "danger.text" },
     "&[data-tone=danger]:hover": { bg: "danger.subtle" },
@@ -160,6 +165,7 @@ watch(
             <span>Reply</span>
           </button>
           <button
+            v-if="!hideThreadAction"
             type="button"
             :class="c.row"
             @click="emit('replyInThread')"
@@ -168,33 +174,42 @@ watch(
             <span>{{ threadReplyCount > 0 ? "Open thread" : "Reply in thread" }}</span>
           </button>
           <button
+            v-if="isSelf"
+            type="button"
+            :class="c.row"
+            @click="emit('edit')"
+          >
+            <Pencil aria-hidden="true" />
+            <span>Edit</span>
+          </button>
+          <button
             v-if="canPin"
             type="button"
             :class="c.row"
             @click="emit('togglePin')"
           >
             <component :is="isPinned ? PinOff : Pin" aria-hidden="true" />
-            <span>{{ isPinned ? "Unpin from channel" : "Pin to channel" }}</span>
+            <span>{{ isPinned ? "Unpin" : "Pin" }}</span>
           </button>
-          <template v-if="isSelf">
-            <button
-              type="button"
-              :class="c.row"
-              @click="emit('edit')"
-            >
-              <Pencil aria-hidden="true" />
-              <span>Edit</span>
-            </button>
-            <button
-              type="button"
-              :class="c.row"
-              data-tone="danger"
-              @click="emit('retract')"
-            >
-              <Trash2 aria-hidden="true" />
-              <span>Delete</span>
-            </button>
-          </template>
+          <button
+            type="button"
+            :class="c.row"
+            @click="emit('copyText')"
+          >
+            <Copy aria-hidden="true" />
+            <span>Copy text</span>
+          </button>
+          <hr v-if="canDelete" :class="c.rule" />
+          <button
+            v-if="canDelete"
+            type="button"
+            :class="c.row"
+            data-tone="danger"
+            @click="emit('retract')"
+          >
+            <Trash2 aria-hidden="true" />
+            <span>Delete</span>
+          </button>
           <button
             type="button"
             :class="c.row"

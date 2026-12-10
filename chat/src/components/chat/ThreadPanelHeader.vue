@@ -40,10 +40,10 @@ const emit = defineEmits<{
 // ThreadPanel board: one header bar (back when nested, title, close), then a
 // caption line with who started it, the reply count, recency and faces.
 // The `chat-thread-header__*` names are unstyled hooks the tests read.
-const rootClass = css({ display: "flex", flexDirection: "column", gap: "2", flex: "none", padding: "{spacing.2.5} {spacing.3} {spacing.3} {spacing.4}", borderBottom: "1px solid {colors.border.soft}" });
-const topClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0, minHeight: "40px" });
-const titleClass = css({ flex: 1, minWidth: 0, margin: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
-const crumbsClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "1", overflow: "hidden", fontSize: "13px", color: "fg.muted", "& > svg": { width: "14px", height: "14px", flex: "none", color: "fg.soft" } });
+const rootClass = css({ display: "flex", flexDirection: "column", gap: "2", flex: "none", padding: "{spacing.2} {spacing.4} {spacing.3}", borderBottom: "1px solid {colors.border.soft}" });
+const topClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0 });
+const titleClass = css({ flex: 1, minWidth: 0, margin: 0, font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}", color: "fg", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const crumbsClass = css({ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "1", overflow: "hidden", fontSize: "xs", color: "fg.muted", "& > svg": { width: "14px", height: "14px", flex: "none", color: "fg.soft" } });
 const crumbLabelClass = css({ flex: "none", fontWeight: 600 });
 const crumbClass = css({
   minWidth: 0,
@@ -59,19 +59,22 @@ const crumbClass = css({
   font: "inherit",
   cursor: "pointer",
   _hover: { bg: "state.hover", color: "fg" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+  _focusVisible: { outline: "focus", outlineOffset: "1px" },
 });
-const crumbActiveClass = cx(crumbClass, css({ color: "fg", fontFamily: "display", fontWeight: 700, fontSize: "15px" }));
-const actionsClass = css({ display: "flex", alignItems: "center", gap: "0.5", flex: "none", ml: "auto" });
+const crumbActiveClass = cx(crumbClass, css({ color: "fg", fontFamily: "display", fontWeight: 700, fontSize: "md" }));
+const actionsClass = css({ display: "flex", alignItems: "center", gap: "1", flex: "none", ml: "auto" });
 const iconClass = iconbtn();
+// Phones: a lone thread closes with Back on the left, not the X on the right.
+const backOnlyNarrowClass = cx(iconClass, css({ display: "none", _narrow: { display: "inline-flex" } }));
+const closeClass = cx(iconClass, css({ "&[data-root]": { _narrow: { display: "none" } } }));
 const metaRowClass = css({ display: "flex", alignItems: "center", gap: "3", minWidth: 0 });
-const metaClass = css({ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", rowGap: "1", fontSize: "13px", color: "fg.muted" });
+const metaClass = css({ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", rowGap: "1", fontSize: "xs", color: "fg.muted" });
 const metaItemClass = css({ display: "inline-flex", alignItems: "center", gap: "1.5", "& + &::before": { content: '"·"', mx: "1.5", color: "fg.soft" }, "& strong": { color: "fg", fontWeight: 600, fontVariantNumeric: "tabular-nums" } });
 const metaValueClass = css({ color: "fg" });
 const pulseClass = css({ width: "8px", height: "8px", borderRadius: "pill", bg: "live", flex: "none" });
 const facesClass = css({ display: "flex", alignItems: "center", gap: "1.5", flex: "none" });
-const faceStackClass = css({ display: "flex", "& > span": { ml: "-6px", borderRadius: "pill", boxShadow: "0 0 0 2px {colors.bg.rail}" }, "& > span:first-child": { ml: 0 } });
-const overflowClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: "24px", height: "24px", px: "1.5", borderRadius: "pill", border: "1px solid {colors.border}", bg: "surface.2", fontSize: "11px", fontWeight: 600, color: "fg.muted", fontVariantNumeric: "tabular-nums" });
+const faceStackClass = css({ display: "flex", "& > span": { ml: "-1.5", borderRadius: "pill", boxShadow: "0 0 0 2px {colors.bg.rail}" }, "& > span:first-child": { ml: 0 } });
+const overflowClass = css({ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: "24px", height: "24px", px: "1.5", borderRadius: "pill", border: "1px solid {colors.border}", bg: "surface.2", fontSize: "2xs", fontWeight: 600, color: "fg.muted", fontVariantNumeric: "tabular-nums" });
 
 const visibleParticipants = computed(() => visibleThreadParticipants(props.participants));
 const overflowParticipants = computed(() => overflowThreadParticipantCount(props.participants));
@@ -90,6 +93,15 @@ const overflowParticipants = computed(() => overflowThreadParticipantCount(props
           <ChevronLeft aria-hidden="true" />
         </button>
       </AppTooltip>
+      <button
+        v-else
+        type="button"
+        :class="backOnlyNarrowClass"
+        aria-label="Back"
+        @click="emit('close')"
+      >
+        <ChevronLeft aria-hidden="true" />
+      </button>
       <template v-if="breadcrumbLabels.length > 1">
         <div class="chat-thread-header__breadcrumb" :class="crumbsClass">
           <span :class="crumbLabelClass">Threads</span>
@@ -119,8 +131,9 @@ const overflowParticipants = computed(() => overflowThreadParticipantCount(props
         <AppTooltip label="Close thread" placement="bottom">
           <button
             type="button"
-            :class="iconClass"
-            aria-label="Close thread"
+            :class="closeClass"
+            :data-root="breadcrumbLabels.length > 1 ? undefined : ''"
+            aria-label="Close"
             @click="emit('close')"
           >
             <X aria-hidden="true" />

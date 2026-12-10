@@ -6,7 +6,7 @@ import { useChatStatePreference } from "@/preferences/chat-states";
 const { mode, setChatStatePreference } = useChatStatePreference();
 
 const rowClass = css({ display: "flex", alignItems: "center", gap: "3" });
-const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", fontSize: "15px" });
+const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", fontSize: "md" });
 const captionClass = css({ textStyle: "caption", color: "fg.muted" });
 const switchClass = toggle();
 

@@ -6,8 +6,7 @@ use super::{
     MediaCapabilities, RecordingAdmin, Semaphore, SessionBinding, SfuService, StdDuration,
     TeardownExecution, TeardownTargetLite, UnboundOccupantPolicy,
 };
-use crate::JoinToken;
-use crate::SfuReconciler;
+use crate::{JoinToken, MintGrant, SessionPublication, SfuReconciler};
 
 mod leave_guard;
 
@@ -137,12 +136,13 @@ fn takeover_persists_retirement_before_the_displaced_sid_is_known() {
     let displaced = fixture_occupancy_session();
     let publish = |generation| {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("session").expect("session"),
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("session").expect("session"),
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish")
@@ -239,12 +239,13 @@ fn restored_media_is_retired_without_promoting_its_generation_to_muc_authority()
     );
     let token = sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("successor").expect("session"),
-            successor,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("successor").expect("session"),
+                occupant: successor,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish");
@@ -289,12 +290,13 @@ fn restored_matching_generation_preserves_genuine_resume() {
     let before = reported.lock().expect("intents").len();
     let token = sfu
         .issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("resumed").expect("session"),
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("resumed").expect("session"),
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish");
@@ -324,12 +326,13 @@ fn matching_generation_reconnects_have_no_permanent_retired_sid_mode() {
     let alice = fixture_identity("alice");
     let publish = |generation| {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("session").expect("session"),
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("session").expect("session"),
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish")
@@ -372,12 +375,13 @@ fn three_generations_cannot_restore_a_forgotten_participant_sid_from_an_unordere
     let alice = fixture_identity("alice");
     let publish = |generation| {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("session").expect("session"),
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("session").expect("session"),
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish")
@@ -416,12 +420,13 @@ fn occupancy_replacement_collects_expired_revocation_entries() {
     let alice = fixture_identity("alice");
     for _ in 0..3 {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("session").expect("session"),
-            fixture_occupancy_session(),
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("session").expect("session"),
+                occupant: fixture_occupancy_session(),
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish");
@@ -454,12 +459,13 @@ impl RetirementFixture {
         let old_generation = fixture_occupancy_session();
         let old_session = SessionBinding::try_new("old-session").expect("session");
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &old_session,
-            old_generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &old_session,
+                occupant: old_generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("old mint")
         .expect("old publication");
@@ -469,12 +475,13 @@ impl RetirementFixture {
         let successor_generation = fixture_occupancy_session();
         let successor_token = sfu
             .issue_join_token_with_session(
-                &call,
-                &alice,
+                &MintGrant::unchecked(&call, &alice),
                 MediaCapabilities::direct_call_peer(),
-                &SessionBinding::try_new("new-session").expect("session"),
-                successor_generation,
-                captured_registration(&sfu, &call, &alice),
+                SessionPublication {
+                    session: &SessionBinding::try_new("new-session").expect("session"),
+                    occupant: successor_generation,
+                    expected: captured_registration(&sfu, &call, &alice),
+                },
             )
             .expect("successor mint")
             .expect("successor publication");
@@ -807,12 +814,13 @@ fn takeover_revokes_displaced_tokens_beyond_the_active_history_cap() {
     let second = fixture_occupancy_session();
     let publish = |generation| {
         sfu.issue_join_token_with_session(
-            &call,
-            &alice,
+            &MintGrant::unchecked(&call, &alice),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("session").expect("session"),
-            generation,
-            captured_registration(&sfu, &call, &alice),
+            SessionPublication {
+                session: &SessionBinding::try_new("session").expect("session"),
+                occupant: generation,
+                expected: captured_registration(&sfu, &call, &alice),
+            },
         )
         .expect("mint")
         .expect("publish")
@@ -871,18 +879,22 @@ fn minting_after_history_overflow_sweeps_expired_revocations() {
         let mint = || {
             if bound_generation {
                 sfu.issue_join_token_with_session(
-                    &call,
-                    &alice,
+                    &MintGrant::unchecked(&call, &alice),
                     MediaCapabilities::direct_call_peer(),
-                    &SessionBinding::try_new("same-session").expect("session"),
-                    generation,
-                    captured_registration(&sfu, &call, &alice),
+                    SessionPublication {
+                        session: &SessionBinding::try_new("same-session").expect("session"),
+                        occupant: generation,
+                        expected: captured_registration(&sfu, &call, &alice),
+                    },
                 )
                 .expect("mint")
                 .expect("publish")
             } else {
-                sfu.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
-                    .expect("direct mint")
+                sfu.issue_join_token(
+                    &MintGrant::unchecked(&call, &alice),
+                    MediaCapabilities::direct_call_peer(),
+                )
+                .expect("direct mint")
             }
         };
         let tokens: Vec<_> = (0..(super::MAX_ISSUED_PER_PARTICIPANT + 3))

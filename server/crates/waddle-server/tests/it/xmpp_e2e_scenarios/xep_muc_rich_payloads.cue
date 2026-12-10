@@ -533,6 +533,11 @@ scenario: #Scenario & {
 			target:   adminPhone
 			contains: ["urn:xmpp:inbox:1", "cue-reply"]
 		},
+		// Moderation scrubs the preview from the admin's inbox row too.
+		#DrainFrames & {
+			target:   adminPhone
+			contains: ["urn:xmpp:inbox:1", "cue-moderate-original"]
+		},
 		#DrainFrames & {
 			target:   bobPhone
 			contains: ["<presence", "from='\(roomJid)/admin'"]
@@ -541,11 +546,13 @@ scenario: #Scenario & {
 			target:   bobPhone
 			contains: ["from='\(roomJid)'", "<subject></subject>"]
 		},
+		// The original message, its thread revision, and the retraction
+		// scrubbing the preview each revise bob's inbox row.
 		#DrainFrames & {
 			target:   bobPhone
 			contains: ["urn:xmpp:inbox:1", "cue-rich-original"]
-			min:      2
-			max:      2
+			min:      3
+			max:      3
 		},
 		#DrainFrames & {
 			target:   bobPhone
@@ -555,17 +562,23 @@ scenario: #Scenario & {
 			target:   bobPhone
 			contains: ["cue-reply"]
 		},
+		// A retraction is not a new message: it never becomes the row's entry.
 		#DrainFrames & {
 			target:   bobPhone
 			contains: ["urn:xmpp:inbox:1", "cue-retract"]
+			min:      0
+			max:      0
 		},
 		#DrainFrames & {
 			target:   bobPhone
 			contains: ["id='cue-retract'", "urn:xmpp:message-retract:1"]
 		},
+		// The message, then the moderation scrubbing its preview.
 		#DrainFrames & {
 			target:   bobPhone
 			contains: ["urn:xmpp:inbox:1", "cue-moderate-original"]
+			min:      2
+			max:      2
 		},
 		#DrainFrames & {
 			target:   bobPhone

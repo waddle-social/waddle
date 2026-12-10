@@ -10,6 +10,7 @@ import type {
   PresenceUpdateEvent,
 } from "@/lib/xmpp-client";
 import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp-client";
+import { attachmentPreviewLabel } from "@/lib/message-media";
 
 function peerUsername(peerJid: string): string {
   return jidLocalpart(peerJid);
@@ -55,6 +56,8 @@ export function useDirectMessageConversations(
   session: Ref<WaddleSession | null>,
   xmppClient: Ref<BrowserXmppClient | null>,
   roomJids: Readonly<Ref<readonly string[]>>,
+  /** False while a view covers the conversation: arrivals there count as unread. */
+  isConversationOnScreen: Readonly<Ref<boolean>> = ref(true),
 ) {
   const conversations = ref<DmConversation[]>([]);
   const activePeerJid = ref<string | null>(null);
@@ -209,10 +212,11 @@ export function useDirectMessageConversations(
 
   function rememberRead(peerJid: string, lastMessageAt?: string) {
     const bare = barePeerJid(peerJid);
-    const readAt = Math.max(
-      Math.floor(Date.now() / 1000),
-      Math.floor(conversationTimestamp(lastMessageAt) / 1000),
-    );
+    // Read through the last message shown, not "now": the server stamps
+    // inbox rows with its clock, so a client clock ahead of it would zero a
+    // newer message's unread. "Now" only when there's no message time.
+    const lastShownAt = Math.floor(conversationTimestamp(lastMessageAt) / 1000);
+    const readAt = lastShownAt > 0 ? lastShownAt : Math.floor(Date.now() / 1000);
     localReadAtByJid.value = { ...localReadAtByJid.value, [bare]: readAt };
   }
 
@@ -262,7 +266,9 @@ export function useDirectMessageConversations(
     const useServerPreview = serverTimestamp >= existingTimestamp;
     const localReadAt = localReadAtByJid.value[bare] ?? 0;
     const lastMessageBody = useServerPreview
-      ? entry.preview ?? existing?.lastMessageBody
+      // A newer server row without a preview (attachment-only) must not
+      // keep the older message's text as the "last message".
+      ? entry.preview ?? (serverTimestamp === existingTimestamp ? existing?.lastMessageBody : undefined)
       : existing?.lastMessageBody;
     const lastMessageAt = useServerPreview
       ? serverLastMessageAt ?? existing?.lastMessageAt
@@ -275,7 +281,10 @@ export function useDirectMessageConversations(
       ...(lastMessageAt ? { lastMessageAt } : {}),
       unreadCount: localReadAt >= entry.lastUpdated
         ? 0
-        : existingTimestamp >= serverTimestamp
+        // Same second (server rows are whole seconds, live messages carry ms):
+        // the server row is newer state for the same last message (e.g. read on
+        // another device), so it wins.
+        : Math.floor(existingTimestamp / 1000) > Math.floor(serverTimestamp / 1000)
           ? Math.max(existing?.unreadCount ?? 0, entry.unread)
           : entry.unread,
       presenceShow: presenceByJid.value[bare] ?? existing?.presenceShow ?? "offline",
@@ -426,6 +435,9 @@ export function useDirectMessageConversations(
     // already-rendered row's timestamp — the direct copy already
     // updated the conversation and unread count.
     if (msg.timestampRefreshOnly) return;
+    // XEP-0308/0424 revisions are not new messages: like the server inbox,
+    // they never count as unread or become the conversation's last message.
+    if (msg.replacesId || msg.retractsId) return;
     // XEP-0045 §7.5 (#1256): MUC PMs file under the full occupant JID —
     // never the room bare JID, where a reply would broadcast. The
     // displayed name carries room provenance ("nick (room)") so a room
@@ -436,7 +448,7 @@ export function useDirectMessageConversations(
     const mucPmUsername = msg.mucPm ? mucPmDisplayName(msg.peerJid) : undefined;
     const existing = ensureConversation(bare, mucPmUsername, msg.mucPm ? barePeerJid(msg.peerJid) : undefined);
     const isSelfMessage = barePeerJid(msg.fromJid) === selfBareJid.value;
-    const isActiveConversation = activePeerJid.value === bare;
+    const isActiveConversation = activePeerJid.value === bare && isConversationOnScreen.value;
     // Archive-decoded arrivals are MAM catch-up re-emissions: the message
     // may already have been counted live before a reconnect, and
     // genuinely-missed messages are accounted by the server inbox
@@ -457,7 +469,7 @@ export function useDirectMessageConversations(
       return {
         ...c,
         peerUsername: existing.peerUsername || peerUsername(bare),
-        ...(isNewestMessage ? { lastMessageBody: msg.body, lastMessageAt: msg.createdAt } : {}),
+        ...(isNewestMessage ? { lastMessageBody: msg.body || attachmentPreviewLabel(msg.sharedFiles), lastMessageAt: msg.createdAt } : {}),
         unreadCount: shouldIncrementUnread ? c.unreadCount + 1 : c.unreadCount,
         presenceShow: presenceByJid.value[bare] ?? c.presenceShow,
         presenceIdleSince: presenceIdleByJid.value[bare] ?? c.presenceIdleSince,

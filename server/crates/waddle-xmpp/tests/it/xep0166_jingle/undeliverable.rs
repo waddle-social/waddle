@@ -5,7 +5,7 @@
 //! server-issued LiveKit transport.
 
 use jid::FullJid;
-use waddle_sfu::{Identity, SfuService};
+use waddle_sfu::{Identity, MintGrant, SfuService};
 use waddle_xmpp::protocol::event::OutboundEvent;
 use waddle_xmpp::protocol::handlers::jingle::JingleHandler;
 use waddle_xmpp::protocol::traits::IqHandler;
@@ -56,8 +56,7 @@ fn undeliverable_initiate_rollback_targets_only_the_minted_issuance() {
     // An independent, successful issuance for the same pair.
     let independent = sfu
         .issue_join_token(
-            &call,
-            &bob_identity,
+            &MintGrant::unchecked(&call, &bob_identity),
             waddle_sfu::MediaCapabilities::direct_call_peer(),
         )
         .expect("independent mint");

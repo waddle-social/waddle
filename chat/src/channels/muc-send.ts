@@ -19,6 +19,7 @@ import { resolveRoomMessageTarget } from "@/lib/messaging/room-message-target";
 import { findMessageById } from "@/lib/message-ids";
 import { applyForumContext } from "@/channels/timeline";
 import { applyDeliveryEventById } from "@/lib/timeline-state";
+import { removeQueuedMessage } from "@/lib/outbound-queue-store";
 import { useChatStatePreference } from "@/preferences/chat-states";
 
 // Derived from the wasm client's return shape — `OutboundSendResult | null`
@@ -91,7 +92,9 @@ export function useMucSend(deps: UseMucSendDeps) {
     replyTo?: { id: string; author: string; body?: string },
     forumTitleOrThreadOverride?: string | { threadId: string; parentThreadId?: string },
     linkPreview?: ComposerLinkPreviewSendPayload,
-  ) {
+    /** A re-send of an unsent row: not what the composer holds, so the draft stays. */
+    keepDraft = false,
+  ): Promise<boolean> {
     const bodyText = body ?? draft.value;
     // markup !== undefined means this came from the rich editor (composer send)
     // undefined means it came from a programmatic send (GIF, etc.)
@@ -111,18 +114,18 @@ export function useMucSend(deps: UseMucSendDeps) {
     const resolvedForumTitle = (forumTitle ?? forumPostTitle.value).trim();
     const hasThreadMetadataIntent = !!threadOverride?.threadId.trim();
     const hasForumMetadataIntent = (isForumPost && !!resolvedForumTitle) || (channelIsForum && !!replyTo);
-    if (!client || !channelId) return;
-    if (!bodyText.trim() && !hasFiles && !hasThreadMetadataIntent && !hasForumMetadataIntent) return;
+    if (!client || !channelId) return false;
+    if (!bodyText.trim() && !hasFiles && !hasThreadMetadataIntent && !hasForumMetadataIntent) return false;
     if (isForumPost && !resolvedForumTitle) {
       actionError.value = "Add a title before posting to this forum.";
-      return;
+      return false;
     }
 
     if (hasFiles) {
       for (const f of files!) {
         if (f.size > MAX_FILE_UPLOAD_BYTES) {
           actionError.value = `File too large (${(f.size / 1024 / 1024).toFixed(1)} MB). Maximum upload size is 10 MB.`;
-          return;
+          return false;
         }
       }
     }
@@ -150,9 +153,9 @@ export function useMucSend(deps: UseMucSendDeps) {
       // replied to"; refuse the send rather than leak a non-conformant id.
       if (replyTo && parent && !parent.replyableId) {
         actionError.value =
-          "This message can't be replied to (no room stanza-id). Try reloading the channel.";
+          "This message can't be replied to (no room stanza-id). Try reloading the room.";
         isSending.value = false;
-        return;
+        return false;
       }
       const wireReplyTo = replyTo && parent && parent.replyableId
         ? {
@@ -250,11 +253,14 @@ export function useMucSend(deps: UseMucSendDeps) {
         }
         if (result?.state !== "rejected") pendingEchoClientIds.add(msgId);
         messages.value = applyForumContext([...messages.value, optimistic]);
-        void scrollToPinnedEdgeAndPin();
+        // A thread reply lands in the thread panel; the room stays where it is.
+        if (!threadOverride) void scrollToPinnedEdgeAndPin();
       }
 
-      // Clear draft on successful send (triggers ChatEditor clear via watcher)
-      if (fromComposer && isStillCurrentChannel) {
+      // Clear the room draft on a successful send from the room composer
+      // (triggers ChatEditor clear via watcher). Thread and call-chat sends
+      // have their own composers and leave it alone.
+      if (fromComposer && !keepDraft && !threadOverride && isStillCurrentChannel) {
         draft.value = "";
         if (threadCreate) forumPostTitle.value = "";
       }
@@ -266,26 +272,75 @@ export function useMucSend(deps: UseMucSendDeps) {
       } catch (callbackError) {
         console.warn("useMucSend onSendComplete callback threw", callbackError);
       }
+      return true;
     } catch (e) {
       actionError.value = normalizeError(e);
+      return false;
     } finally {
       isSending.value = false;
       uploadProgress.value = { uploading: false, progress: 0, filename: "" };
     }
   }
 
+  /** Our own row the server never took: delivery gave up or was refused. */
+  function unsentMessage(messageId: string): TimelineMessage | undefined {
+    return findMessageById(
+      messages.value,
+      messageId,
+      (m) => m.isSelf && (m.deliveryStatus === "failed" || m.deliveryStatus === "rejected"),
+    );
+  }
+
+  /** Drop an unsent row for good: off the timeline and out of the outbox, so a reconnect cannot send it. */
+  function discardFailedMessage(messageId: string): void {
+    const message = unsentMessage(messageId);
+    if (!message) return;
+    pendingEchoClientIds.delete(message.id);
+    if (xmppClient.value) removeQueuedMessage(xmppClient.value.accountKey, message.id);
+    messages.value = messages.value.filter((m) => m !== message);
+  }
+
+  /**
+   * Send an unsent row's text again as a new message (same reply target and
+   * thread); the old row goes once the new one is out, so a refused retry
+   * loses nothing. Not a composer send: the room draft stays.
+   */
+  async function retryFailedMessage(messageId: string): Promise<boolean> {
+    const message = unsentMessage(messageId);
+    if (!message) return false;
+    const replyTo = message.replyTo
+      ? { id: message.replyTo.id, author: message.replyTo.author ?? "", ...(message.replyTo.preview ? { body: message.replyTo.preview } : {}) }
+      : undefined;
+    const thread = message.threadId && message.threadId !== message.id
+      ? { threadId: message.threadId, ...(message.parentThreadId ? { parentThreadId: message.parentThreadId } : {}) }
+      : undefined;
+    const ok = await sendMessage(
+      message.body,
+      message.markup,
+      message.references,
+      undefined,
+      replyTo,
+      thread ?? (message.forumPostKind === "topic" ? message.forumTitle : undefined),
+      undefined,
+      true,
+    );
+    if (ok) discardFailedMessage(messageId);
+    return ok;
+  }
+
+  /** Resolves `true` once the correction was sent, `false` when it was refused. */
   async function editMessage(
     messageId: string,
     newBody: string,
     markup?: MarkupSpan[],
     references?: MessageReference[],
     linkPreview?: ComposerLinkPreviewSendPayload,
-  ) {
-    if (!xmppClient.value || !activeChannelId.value || !newBody.trim()) return;
+  ): Promise<boolean> {
+    if (!xmppClient.value || !activeChannelId.value || !newBody.trim()) return false;
     const resolution = resolveRoomMessageTarget(messages.value, messageId, { preferCanonical: false });
     if (resolution.ambiguous) {
       actionError.value = "This message has an ambiguous identifier and cannot be edited.";
-      return;
+      return false;
     }
     const message = resolution.message;
     const targetId = message?.correctionTargetId ?? messageId;
@@ -313,8 +368,10 @@ export function useMucSend(deps: UseMucSendDeps) {
         thread,
         correctionExtras(freshLinkPreview, mentionJidsByNick?.value),
       );
+      return true;
     } catch (e) {
       actionError.value = normalizeError(e);
+      return false;
     }
   }
 
@@ -340,6 +397,8 @@ export function useMucSend(deps: UseMucSendDeps) {
     uploadProgress,
     pendingEchoClientIds,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     editMessage,
     onMessageAck,
     onMessageQueueStatus,

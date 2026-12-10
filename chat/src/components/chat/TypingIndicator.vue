@@ -21,7 +21,7 @@ const names = computed(() => props.typingUsers.map((nick) => personLabel(props.a
 // The faces sit in the message avatar column so the waddle lines up with bodies.
 const rowClass = css({ flex: "none", display: "flex", alignItems: "center", gap: "3", px: "6", py: "1" });
 const socialClass = css({ borderBottom: "1px solid {colors.border.soft}", py: "2" });
-const facesClass = css({ display: "flex", justifyContent: "flex-end", width: "msgAvatar", flex: "none", "& > * + *": { ml: "-6px" } });
+const facesClass = css({ display: "flex", justifyContent: "flex-end", width: "msgAvatar", flex: "none", "& > * + *": { ml: "-1.5" } });
 </script>
 
 <template>

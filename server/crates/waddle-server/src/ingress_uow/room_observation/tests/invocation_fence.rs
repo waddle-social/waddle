@@ -1,9 +1,9 @@
-use super::Repo;
 use super::{
     capture, configured_observer, initialize_room_observations, intent, message, payload,
     record_message, room, sender, subscription, ConfiguredRoomObserver, IngressFixture, MessageKey,
     RoomObservationOutcome, RoomObservationResult, RoomObservationScope, Utc,
 };
+use super::{ObservationTx, Repo, RoomObservationRepository};
 use waddle_extensions::{ObservationFailure, ObservationSkip};
 
 async fn seed(fixture: &IngressFixture) -> (ConfiguredRoomObserver, i64) {
@@ -17,7 +17,7 @@ async fn seed_with_stanza(fixture: &IngressFixture, stanza: &str) -> (Configured
     let observer = configured_observer(1, 'a');
     let now = Utc::now();
     let key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("seed");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("seed");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -49,7 +49,9 @@ async fn terminal_outcome_cannot_erase_prior_uncertainty(
 ) {
     let (observer, now) = seed(&fixture).await;
     let subscription = subscription(&observer);
-    let mut tx = fixture.uow.begin().await.expect("started invocation");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("started invocation");
     let first = Repo::claim(&mut tx, &subscription, now)
         .await
         .expect("claim")
@@ -63,9 +65,7 @@ async fn terminal_outcome_cannot_erase_prior_uncertainty(
     // Once the started lease expires, claim() immediately quarantines the work
     // as terminal `unknown_after_send` instead of re-dispatching it.
     let at = now + 180_000;
-    let mut tx = fixture
-        .uow
-        .begin()
+    let mut tx = ObservationTx::begin(&fixture.uow)
         .await
         .expect("expired invocation quarantine");
     assert!(Repo::claim(&mut tx, &subscription, at)
@@ -132,7 +132,9 @@ async fn known_terminal_observer_outcomes_still_settle(fixture: IngressFixture) 
     {
         let (observer, now) = seed_with_stanza(&fixture, stanza).await;
         let subscription = subscription(&observer);
-        let mut tx = fixture.uow.begin().await.expect("known first invocation");
+        let mut tx = ObservationTx::begin(&fixture.uow)
+            .await
+            .expect("known first invocation");
         let work = Repo::claim(&mut tx, &subscription, now)
             .await
             .expect("claim")
@@ -178,7 +180,7 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
     //    lease token, fences the stale token, and commits publication + receipt atomically.
     let (observer, now) = seed(&fixture).await;
     let subscription = subscription(&observer);
-    let mut tx = fixture.uow.begin().await.expect("claim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claim");
     let first = Repo::claim(&mut tx, &subscription, now)
         .await
         .expect("claim")
@@ -188,7 +190,9 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
         payloads: vec![payload()],
         usage: None,
     });
-    let mut tx = fixture.uow.begin().await.expect("before expiry");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("before expiry");
     assert!(!Repo::finish(&mut tx, &first, &result, now)
         .await
         .expect("must start first"));
@@ -207,7 +211,9 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
     );
     tx.commit().await.expect("before expiry commit");
 
-    let mut tx = fixture.uow.begin().await.expect("expired recovery");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("expired recovery");
     assert_eq!(
         Repo::due_rooms(&mut tx, &super::muc(), &observer, None, now + 180_000, 10)
             .await
@@ -243,14 +249,21 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
     tx.commit().await.expect("retry commit");
 
     // Publication and receipt still share one transaction.
-    let mut tx = fixture.uow.begin().await.expect("finish rollback");
-    assert!(Repo::finish(&mut tx, &retry, &result, now + 180_001)
+    let rolled = (retry.clone(), result.clone());
+    ObservationTx::begin(&fixture.uow)
         .await
-        .expect("finish"));
-    drop(tx);
+        .expect("finish rollback")
+        .rolled_back(move |tx| {
+            let (retry, result) = rolled;
+            assert!(
+                RoomObservationRepository::finish_in_write(tx, &retry, &result, now + 180_001)
+                    .expect("finish")
+            );
+        })
+        .await;
     assert_eq!(fixture.count("extension_room_publications").await, 0);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
-    let mut tx = fixture.uow.begin().await.expect("finish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("finish");
     assert!(Repo::finish(&mut tx, &retry, &result, now + 180_002)
         .await
         .expect("finish"));
@@ -270,7 +283,9 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
     ] {
         let (observer, at) = seed_with_stanza(&fixture, stanza).await;
         let sub = super::subscription(&observer);
-        let mut tx = fixture.uow.begin().await.expect("unresolved claim");
+        let mut tx = ObservationTx::begin(&fixture.uow)
+            .await
+            .expect("unresolved claim");
         let started = Repo::claim(&mut tx, &sub, at)
             .await
             .expect("claim")
@@ -312,14 +327,16 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
 async fn not_invoked_retries_before_ambiguous_lease_expiry(fixture: IngressFixture) {
     let (observer, now) = seed(&fixture).await;
     let subscription = subscription(&observer);
-    let mut tx = fixture.uow.begin().await.expect("claim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claim");
     let first = Repo::claim(&mut tx, &subscription, now)
         .await
         .expect("claim")
         .expect("work");
     assert!(Repo::start(&mut tx, &first, now).await.expect("start"));
     tx.commit().await.expect("start commit");
-    let mut tx = fixture.uow.begin().await.expect("not invoked");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("not invoked");
     assert!(
         Repo::finish(&mut tx, &first, &RoomObservationOutcome::NotInvoked, now)
             .await
@@ -342,7 +359,7 @@ async fn not_invoked_retries_before_ambiguous_lease_expiry(fixture: IngressFixtu
         .expect("new token"));
     tx.commit().await.expect("retry commit");
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
-    let mut tx = fixture.uow.begin().await.expect("revoke");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("revoke");
     Repo::sync_configured(
         &mut tx,
         &super::muc(),
@@ -381,7 +398,7 @@ async fn not_invoked_retries_before_ambiguous_lease_expiry_sqlite() {
 async fn unknown_started_outcome_remains_retryable_after_twenty_attempts(fixture: IngressFixture) {
     let (observer, now) = seed(&fixture).await;
     let subscription = subscription(&observer);
-    let mut tx = fixture.uow.begin().await.expect("attempt");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("attempt");
     let first = Repo::claim(&mut tx, &subscription, now)
         .await
         .expect("claim")
@@ -392,7 +409,9 @@ async fn unknown_started_outcome_remains_retryable_after_twenty_attempts(fixture
 
     // Once a started attempt expires with an unknown outcome, claim() immediately
     // quarantines it as terminal `unknown_after_send` instead of re-dispatching.
-    let mut tx = fixture.uow.begin().await.expect("quarantine recovery");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("quarantine recovery");
     assert!(Repo::claim(&mut tx, &subscription, now + 180_000)
         .await
         .expect("quarantine expired started work")
@@ -442,7 +461,7 @@ async fn unknown_started_outcome_remains_retryable_after_twenty_attempts_sqlite(
 async fn started_delivery_authority_expires_before_reclaim(fixture: IngressFixture) {
     let (observer, now) = seed(&fixture).await;
     let subscription = subscription(&observer);
-    let mut tx = fixture.uow.begin().await.expect("claim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claim");
     let work = Repo::claim(&mut tx, &subscription, now)
         .await
         .expect("claim")

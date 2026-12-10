@@ -79,6 +79,7 @@ const HOME_FEDERATION_FEATURE: &str = "urn:waddle:s2s:0";
 mod administered_tenant;
 mod archive_inbox_upload;
 pub(crate) mod blocking;
+mod calendar_authority;
 mod caps_result;
 mod commands;
 mod community_items;
@@ -109,6 +110,7 @@ mod muc_avatar;
 // XEP-0045 §7.8.2 (#1248): the members-only mediated-invite auto-add in
 // `handlers::message::muc_invite` persists the granted membership with
 // the exact same tuple write the admin affiliation path uses.
+pub(crate) use muc_admin::prune_inbox_rows_of_removed_members;
 pub(in crate::server::routes::websocket::handlers) use muc_admin::{
     managed_affiliation_target_allowed, persist_managed_channel_affiliation,
 };
@@ -126,20 +128,18 @@ mod muji_preparation_tests;
 mod pep_addressing;
 mod permissions;
 mod pin_query;
-mod protected_space_bookmarks;
-mod protected_space_contents;
-mod protected_space_subscriptions;
 mod pubsub_admin;
 mod pubsub_dispatch;
-mod pubsub_space_membership;
 mod push;
 pub(crate) mod roster;
 mod sans_io;
 mod search;
 mod session_jid;
+mod space_labels;
 mod spaces_bookmark_cleanup;
 mod spaces_discovery;
 mod spaces_items;
+mod spaces_links;
 mod spaces_publish;
 mod spaces_remote;
 mod spaces_retract;
@@ -224,9 +224,9 @@ use super::super::{
     stanza_to_xml, WebSocketState,
 };
 use super::presence::{
-    get_managed_channel_for_room, host_grant_read_still_admitted, resolve_muc_room_archive_access,
-    send_current_presence_from_user_to_jid, send_unavailable_presence_from_user_to_jid,
-    RoomArchiveAccess,
+    get_managed_channel_for_room, host_grant_read_still_admitted, managed_channel_standing,
+    resolve_muc_room_archive_access, send_current_presence_from_user_to_jid,
+    send_unavailable_presence_from_user_to_jid, RoomArchiveAccess,
 };
 use crate::auth::{local_account_exists, local_account_jid_exists, Session};
 use crate::db::actor::{DbExecute, DbQuery, DbQueryOne};

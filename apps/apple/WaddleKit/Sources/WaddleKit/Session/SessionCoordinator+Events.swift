@@ -1,8 +1,8 @@
 import Foundation
 
 extension SessionCoordinator {
-    /// Reloads the community's events and whether this account may manage
-    /// them. A failed fetch keeps what was shown.
+    /// Reloads the community's events and whether this account is a
+    /// community owner. A failed fetch keeps what was shown.
     public func refreshEvents(at now: Date = Date()) async {
         let refresh = events.begin()
         guard !isStopped, connection == .online else {
@@ -12,12 +12,32 @@ extension SessionCoordinator {
         let port = self.port
         async let fetched = Self.attempt { try await port.fetchEvents() }
         async let isOwner = port.isCommunityOwner()
-        let (list, canManage) = await (fetched, isOwner)
+        let (list, owner) = await (fetched, isOwner)
         guard events.isCurrent(refresh) else { return }
         if let list { events.publish(events: list, refresh: refresh) }
         // The same question the admin console's entry asks once connected.
-        if canManage { isCommunityOwner = true }
-        events.finish(failed: list == nil, canManage: canManage, at: now)
+        if owner { isCommunityOwner = true }
+        events.finish(failed: list == nil, isOwner: owner, at: now)
+    }
+
+    /// Learns whether this account owns or administers `event`'s room, so
+    /// may cancel the event (#3612). A room is asked once per connection;
+    /// when its lists cannot be read it is asked again next time.
+    public func learnEventRoomStanding(for event: CommunityEvent) async {
+        let epoch = connectionEpoch
+        guard !events.canChange(event), let room = event.workspaceRoom,
+              connection == .online, events.shouldAsk(about: room, onConnection: epoch) else { return }
+        let members = try? await port.listMembers(of: room)
+        // An answer from a stopped or replaced connection belongs to no session.
+        guard !isStopped, epoch == connectionEpoch else { return }
+        guard let members else {
+            events.forgetAsked(room)
+            return
+        }
+        let administers = members.contains {
+            $0.jid == account.jid && ($0.affiliation == .owner || $0.affiliation == .admin)
+        }
+        if administers { events.noteAdministered(room) }
     }
 
     /// Creates or edits an event and shows it as the server stored it.

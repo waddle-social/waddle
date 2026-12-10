@@ -54,13 +54,9 @@ public enum RoomLinks {
         !channel.isGroupDM && !channel.hasLeft
     }
 
-    // Exactly the ASCII characters encodeURIComponent leaves unescaped.
-    private static let uriLocalpart = CharacterSet(charactersIn:
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"
-    )
     public static func joinURI(for room: BareJID) -> String? {
         guard let localpart = joinableLocalpart(of: room),
-              let encoded = localpart.addingPercentEncoding(withAllowedCharacters: uriLocalpart)
+              let encoded = localpart.addingPercentEncoding(withAllowedCharacters: Reference.xmppURILocalpart)
         else { return nil }
         return "xmpp:\(encoded)@\(room.domain)?join"
     }

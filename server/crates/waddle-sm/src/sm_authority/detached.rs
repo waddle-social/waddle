@@ -112,9 +112,7 @@ impl DurableSmStore {
         resource: &FullJid,
         now: DateTime<Utc>,
     ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-        let mut tx = self.db.begin_read().await?;
-        let sessions = record::load_resource(&mut tx, resource).await?;
-        tx.rollback().await?;
+        let sessions = record::load_resource(&self.db, resource).await?;
         Ok(sessions
             .into_iter()
             .filter(|stored| awaits_resume(stored.state) && resumable_at(stored, now))

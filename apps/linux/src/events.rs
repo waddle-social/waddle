@@ -17,11 +17,13 @@ use chrono::{
     DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone,
     Weekday as ChronoWeekday,
 };
+use jid::BareJid;
 use waddle_xmpp_client_ffi::{
     expand_community_event, WaddleCalendarDate, WaddleError, WaddleEvent, WaddleEventAttendee,
     WaddleEventParticipation, WaddlePlanningItem, WaddlePlanningKind, WaddlePlanningStatus,
     WaddleRecurrence, WaddleRecurrenceEnd, WaddleRecurrenceFrequency, WaddleWeekday,
 };
+use waddle_xmpp_core::xmpp_uri::{bare_jid_of_xmpp_uri, xmpp_uri};
 
 use crate::runtime;
 use crate::session::Session;
@@ -509,10 +511,14 @@ impl Counts {
     }
 }
 
-/// The bare JID an attendee URI names (`xmpp:` is dropped).
+/// The bare JID an attendee's `xmpp:` URI names, its localpart decoded.
 #[must_use]
-pub fn attendee_jid(uri: &str) -> &str {
-    uri.strip_prefix("xmpp:").unwrap_or(uri)
+pub fn attendee_jid(uri: &str) -> Option<String> {
+    bare_jid_of_xmpp_uri(uri).map(|jid| jid.to_string())
+}
+
+fn is_me(attendee: &WaddleEventAttendee, me: &str) -> bool {
+    attendee_jid(&attendee.uri).is_some_and(|jid| jid.eq_ignore_ascii_case(me))
 }
 
 /// The account's own answer, if it has given one.
@@ -520,7 +526,7 @@ pub fn attendee_jid(uri: &str) -> &str {
 pub fn my_reply(attendees: &[WaddleEventAttendee], me: &str) -> Option<Rsvp> {
     attendees
         .iter()
-        .find(|attendee| attendee_jid(&attendee.uri).eq_ignore_ascii_case(me))
+        .find(|attendee| is_me(attendee, me))
         .and_then(|attendee| Rsvp::from_wire(attendee.status))
 }
 
@@ -529,11 +535,13 @@ pub fn apply_reply(event: &mut WaddleEvent, me: &str, reply: Rsvp) {
     let own = event
         .attendees
         .iter_mut()
-        .find(|attendee| attendee_jid(&attendee.uri).eq_ignore_ascii_case(me));
+        .find(|attendee| is_me(attendee, me));
     match own {
         Some(attendee) => attendee.status = reply.to_wire(),
         None => event.attendees.push(WaddleEventAttendee {
-            uri: format!("xmpp:{me}"),
+            uri: me
+                .parse::<BareJid>()
+                .map_or_else(|_| format!("xmpp:{me}"), |jid| xmpp_uri(&jid)),
             status: reply.to_wire(),
         }),
     }
@@ -546,7 +554,7 @@ pub fn replies(attendees: &[WaddleEventAttendee], me: &str) -> Vec<(String, Rsvp
         .iter()
         .filter_map(|attendee| {
             Some((
-                attendee_jid(&attendee.uri).to_string(),
+                attendee_jid(&attendee.uri)?,
                 Rsvp::from_wire(attendee.status)?,
             ))
         })
@@ -1317,9 +1325,19 @@ mod tests {
 
     fn attendee(jid: &str, status: WaddleEventParticipation) -> WaddleEventAttendee {
         WaddleEventAttendee {
-            uri: format!("xmpp:{jid}"),
+            uri: xmpp_uri(&jid.parse().expect("bare jid")),
             status,
         }
+    }
+
+    #[test]
+    fn an_attendee_with_uri_delimiters_in_the_localpart_round_trips() {
+        let me = "issue#42@x.test";
+        let mut event = event("e", "Game night");
+        apply_reply(&mut event, me, Rsvp::Going);
+        assert_eq!(event.attendees[0].uri, "xmpp:issue%2342@x.test");
+        assert_eq!(my_reply(&event.attendees, me), Some(Rsvp::Going));
+        assert_eq!(replies(&event.attendees, me)[0].0, me);
     }
 
     #[test]

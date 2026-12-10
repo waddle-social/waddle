@@ -467,8 +467,17 @@ internal class RoomAdminVerbs(
      * [dmMentionDirectory]). The write is generation-gated: an answer
      * arriving after a relogin must not seed the successor's store.
      * `null` offline/failed.
+     *
+     * The search covers the home directory only, so a room ([isRoom]) on
+     * another server or a group DM (whose members are its occupants)
+     * gets no hits and records nothing (#3105).
      */
-    suspend fun searchMentionUsers(conversationJid: String, query: String): List<WaddleUserSearchEntry>? {
+    suspend fun searchMentionUsers(
+        conversationJid: String,
+        query: String,
+        isRoom: Boolean,
+    ): List<WaddleUserSearchEntry>? {
+        if (isRoom && !searchesHomeDirectory(conversationJid)) return emptyList()
         val lease = activeSession.captureOwnerLease() ?: return null
         val results = activeSession.fetchIfCurrent(lease) { it.searchUsers(query) } ?: return null
         val recorded = activeSession.applyIfCurrent(lease) {
@@ -476,6 +485,14 @@ internal class RoomAdminVerbs(
             stores.recordSearchNames(results)
         }
         return results.takeIf { recorded }
+    }
+
+    /** Whether [roomJid] is a home-server room that is not a group DM. */
+    private fun searchesHomeDirectory(roomJid: String): Boolean {
+        val room = normalizedBareJid(roomJid)
+        if (stores.roomStore.groupDms.value.any { normalizedBareJid(it.roomJid) == room }) return false
+        val homeServices = stores.roomStore.topology.value.spaces.map { it.serviceJid }
+        return remoteRoomServerOf(room, activeSession.ownBareJid?.substringAfter('@'), homeServices) == null
     }
 
     /**

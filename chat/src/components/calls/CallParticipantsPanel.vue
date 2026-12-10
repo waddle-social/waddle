@@ -85,7 +85,7 @@ const rowClass = css({
   _hover: { bg: "state.hover" },
 });
 const nameCellClass = css({ display: "flex", alignItems: "center", gap: "1.5", minWidth: 0 });
-const nameClass = css({ minWidth: 0, font: "700 14px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const nameClass = css({ minWidth: 0, font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const mediaClass = css({ display: "inline-flex", alignItems: "center", gap: "1.5", color: "fg.muted", "& svg": { width: "16px", height: "16px", flex: "none" } });
 const handClass = css({ color: "gold.text" });
 const offClass = css({ color: "danger.text" });
@@ -95,7 +95,7 @@ const controlClass = css({
   alignItems: "center",
   gap: "2",
   minWidth: 0,
-  fontSize: "12px",
+  fontSize: "2xs",
   color: "fg.muted",
   "&[data-disabled]": { opacity: 0.58 },
   "& > svg": { width: "16px", height: "16px", flex: "none" },

@@ -7577,7 +7577,6 @@ dependencies = [
  "waddle-permissions",
  "waddle-s2s",
  "waddle-xmpp",
- "waddle-xmpp-core",
  "xmpp-parsers",
  "zeroize",
 ]
@@ -7776,6 +7775,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "turso",
  "waddle-broker-core",
  "x509-parser",
@@ -7940,6 +7940,7 @@ dependencies = [
  "chrono-tz",
  "jid",
  "minidom",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha1 0.11.0",

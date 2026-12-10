@@ -1,12 +1,12 @@
 //! Bounded retention of settled observer history (#1901).
 
-use super::Repo;
 use super::{
     capture, configured_observer, correction_intent, initialize_room_observations, intent, message,
     payload, record_message, room, sender, subscription, CanonicalMessageRepository,
-    ConfiguredRoomObserver, EffectReceiptRepository, ExtensionPayload, IngressFixture, MessageKey,
-    RoomObservationOutcome, RoomObservationResult, RoomObservationSubscription, StanzaId, Utc,
+    ConfiguredRoomObserver, ExtensionPayload, IngressFixture, MessageKey, RoomObservationOutcome,
+    RoomObservationResult, RoomObservationSubscription, StanzaId, Utc,
 };
+use super::{ObservationTx, Repo, RoomObservationRepository};
 use crate::ingress::gc::RetentionGcBudget;
 use crate::ingress::maintenance::{
     collect_observer_history, run_maintenance_pass, MaintenanceBudget, MaintenanceOutcome,
@@ -30,12 +30,11 @@ fn horizon(at: DateTime<Utc>) -> i64 {
 }
 
 async fn collect(fixture: &IngressFixture, now_ms: i64, limit: u32) -> ObserverRetentionBatch {
-    let mut tx = fixture.db.begin_immediate().await.expect("retention tx");
-    let batch = Repo::collect_expired(&mut tx, now_ms, limit)
+    fixture
+        .db
+        .write(move |tx| RoomObservationRepository::collect_expired(tx, now_ms, limit))
         .await
-        .expect("collect expired history");
-    tx.commit().await.expect("retention commit");
-    batch
+        .expect("collect expired history")
 }
 
 async fn seed(
@@ -45,7 +44,7 @@ async fn seed(
     at: DateTime<Utc>,
 ) -> MessageKey {
     let key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("seed");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("seed");
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
@@ -81,16 +80,16 @@ async fn settle(
     at_ms: i64,
     outcome: RoomObservationOutcome,
 ) {
-    let mut tx = fixture.uow.begin().await.expect("claim");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("claim");
     let work = Repo::claim(&mut tx, subscription, at_ms)
         .await
         .expect("claim")
         .expect("due work");
     tx.commit().await.expect("lease");
-    let mut tx = fixture.uow.begin().await.expect("start");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("start");
     assert!(Repo::start(&mut tx, &work, at_ms).await.expect("start"));
     tx.commit().await.expect("started");
-    let mut tx = fixture.uow.begin().await.expect("finish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("finish");
     assert!(Repo::finish(&mut tx, &work, &outcome, at_ms)
         .await
         .expect("finish"));
@@ -109,7 +108,7 @@ fn failed() -> RoomObservationOutcome {
 }
 
 async fn retract(fixture: &IngressFixture, stanza: &str, at_ms: i64) {
-    let mut tx = fixture.uow.begin().await.expect("retract");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("retract");
     Repo::retract(
         &mut tx,
         &room(),
@@ -122,7 +121,7 @@ async fn retract(fixture: &IngressFixture, stanza: &str, at_ms: i64) {
 }
 
 async fn publish(fixture: &IngressFixture, subscription: &RoomObservationSubscription, at_ms: i64) {
-    let mut tx = fixture.uow.begin().await.expect("publish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("publish");
     let publication = Repo::publication(&mut tx, subscription, at_ms)
         .await
         .expect("publication")
@@ -178,7 +177,7 @@ async fn active_work_is_never_collected(fixture: IngressFixture) {
     for stanza in ["active-1", "active-2", "active-3"] {
         keys.push(seed(&fixture, &observer, stanza, t0).await);
     }
-    let mut tx = fixture.uow.begin().await.expect("lease two");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("lease two");
     let started = Repo::claim(&mut tx, &subscription, ms(t0))
         .await
         .expect("claim")
@@ -533,7 +532,9 @@ async fn retracted_source_with_oversized_revision_chain_drains_within_budget(
 
     // A correction aimed at the retracted chain never resurrects it.
     let edit_key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("late correction");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("late correction");
     record_message(&mut tx, edit_key).await;
     let mut edit = message(
         "wire-chain-late",
@@ -706,7 +707,9 @@ async fn aged_nonretracted_source_still_resolves_a_valid_correction(fixture: Ing
     assert_eq!(fixture.count("extension_room_source_revisions").await, 1);
 
     let edit_key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("aged correction");
+    let mut tx = ObservationTx::begin(&fixture.uow)
+        .await
+        .expect("aged correction");
     record_message(&mut tx, edit_key).await;
     let mut edit = message(
         "wire-aged-edit",
@@ -889,12 +892,8 @@ async fn operator_disposition_terminalizes_and_then_ages_out(fixture: IngressFix
             .await,
         2
     );
-    let mut tx = fixture.uow.begin().await.expect("receipts");
-    assert!(EffectReceiptRepository::keys(&mut tx, unsupported)
-        .await
-        .expect("receipts")
-        .contains(&receipt));
-    drop(tx);
+    let tx = ObservationTx::begin(&fixture.uow).await.expect("receipts");
+    assert!(tx.receipt_keys(unsupported).await.contains(&receipt));
     assert_eq!(fixture.count("extension_room_observation_work").await, 2);
 
     // The documented disposition stamps the database clock.
@@ -943,7 +942,6 @@ async fn pending_publication_holds_canonical_gc_until_its_own_tail(fixture: Ingr
     let budget = || crate::ingress_substrate::AliasGcBudget {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         lock_timeout: std::time::Duration::from_secs(1),
-        statement_timeout: std::time::Duration::from_secs(2),
         scan_timeout: std::time::Duration::from_secs(2),
         progress: crate::ingress_substrate::AliasGcProgress::default(),
     };
@@ -956,24 +954,25 @@ async fn pending_publication_holds_canonical_gc_until_its_own_tail(fixture: Ingr
         "observer receipt and an old parent terminal clock do not settle pending publication"
     );
     let published_at = t0 + Duration::days(9);
-    let mut tx = fixture
-        .uow
-        .begin()
+    let (rolled, at_ms) = (subscription.clone(), ms(published_at));
+    let publication = ObservationTx::begin(&fixture.uow)
         .await
-        .expect("publication settlement rollback");
-    let publication = Repo::publication(&mut tx, &subscription, ms(published_at))
-        .await
-        .expect("load")
-        .expect("publication");
-    assert!(Repo::assert_publication(&mut tx, &publication)
-        .await
-        .expect("approved payload"));
-    assert!(
-        Repo::mark_published(&mut tx, &publication.id, ms(published_at))
-            .await
-            .expect("durable publication")
-    );
-    drop(tx);
+        .expect("publication settlement rollback")
+        .rolled_back(move |tx| {
+            let publication = RoomObservationRepository::publication_in_write(tx, &rolled, at_ms)
+                .expect("load")
+                .expect("publication");
+            assert!(
+                RoomObservationRepository::assert_publication_in_write(tx, &publication)
+                    .expect("approved payload")
+            );
+            assert!(
+                RoomObservationRepository::mark_published_in_write(tx, &publication.id, at_ms)
+                    .expect("durable publication")
+            );
+            publication
+        })
+        .await;
     assert_eq!(
         fixture
             .count("ingress_effect_descendants WHERE settled_at IS NULL")
@@ -981,7 +980,7 @@ async fn pending_publication_holds_canonical_gc_until_its_own_tail(fixture: Ingr
         1,
         "publication and descendant settlement rollback together"
     );
-    let mut tx = fixture.uow.begin().await.expect("publish");
+    let mut tx = ObservationTx::begin(&fixture.uow).await.expect("publish");
     assert!(Repo::assert_publication(&mut tx, &publication)
         .await
         .expect("approved payload"));

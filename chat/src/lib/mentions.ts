@@ -2,6 +2,7 @@ import type { MemberSummary } from "@/lib/chat-types";
 import { BOT_HAT_URI, type RoomHats } from "@/lib/xmpp/types";
 import type { TimelineMessage } from "@/lib/chat-ui";
 import { displayNameFor } from "@/lib/display-names";
+import { bareJidKey, barePeerJid, jidLocalpart, resourceOf } from "@/lib/xmpp/jid";
 
 const BROADCAST_MENTION_SET = new Set(["everyone", "here"]);
 const MENTIONABLE_MEMBER_AFFILIATIONS = new Set<MemberSummary["affiliation"]>(["owner", "admin", "member"]);
@@ -81,18 +82,45 @@ export function mentionInsertionLabel(candidate: MentionCandidate, candidates: r
   return shared ? candidate.username : label;
 }
 
+/**
+ * The `xmpp:` URI of a bare JID, its localpart encoded as
+ * `encodeURIComponent` does (waddle-xmpp-core's `xmpp_uri`), so a `?`,
+ * `#` or `%` in it never reads as a query, fragment or escape.
+ */
+export function xmppUri(bareJid: string): string {
+  const at = bareJid.lastIndexOf("@");
+  if (at < 0) return `xmpp:${bareJid}`;
+  return `xmpp:${encodeURIComponent(bareJid.slice(0, at))}${bareJid.slice(at)}`;
+}
+
+/**
+ * The lowercased bare JID an XEP-0372 mention URI names, or null. Like
+ * waddle-xmpp-core's `bare_jid_of_xmpp_uri`: strip `xmpp:`, cut at the
+ * first raw `?` or `#`, then percent-decode (a localpart may hold them,
+ * encoded as `encodeURIComponent` does) and drop any `/resource`.
+ */
+export function mentionUriJid(uri: string): string | null {
+  const trimmed = uri.trim();
+  if (!/^xmpp:/i.test(trimmed)) return null;
+  const raw = trimmed.slice("xmpp:".length).split(/[?#]/, 1)[0]?.trim() ?? "";
+  if (!raw) return null;
+  try {
+    return decodeURIComponent(raw).split("/", 1)[0]?.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** A mention URI's bare JID, else a typed label or JID without its `@`. */
 function canonicalMentionIdentifier(value: string): string {
-  return value.trim().replace(/^xmpp:/i, "").replace(/^@+/, "").split(/[?#]/)[0]?.toLowerCase() ?? "";
+  const trimmed = value.trim();
+  if (/^xmpp:/i.test(trimmed)) return mentionUriJid(trimmed) ?? "";
+  return trimmed.replace(/^@+/, "").toLowerCase();
 }
 
 function bareJid(value?: string | null): string | null {
   if (!value || !value.includes("@")) return null;
   return value.split("/")[0] || null;
-}
-
-export function mentionMatchesUsername(mention: string, username?: string | null): boolean {
-  if (!username) return false;
-  return canonicalMentionIdentifier(mention).split("@")[0] === canonicalMentionIdentifier(username);
 }
 
 export function mentionMatchesBareJid(mention: string, jid?: string | null): boolean {
@@ -101,29 +129,15 @@ export function mentionMatchesBareJid(mention: string, jid?: string | null): boo
   return !!mentionedBareJid && !!targetBareJid && mentionedBareJid === targetBareJid;
 }
 
+/** Whether a message mentions `jid`; one's own messages never do. */
 export function messageMentionsBareJid(
-  message: Pick<TimelineMessage, "broadcastMention" | "mentions">,
+  message: Pick<TimelineMessage, "broadcastMention" | "mentions" | "isSelf">,
   jid?: string | null,
 ): boolean {
+  if (message.isSelf) return false;
   if (message.broadcastMention) return true;
   if (!jid || !message.mentions) return false;
   return message.mentions.some((mention) => mentionMatchesBareJid(mention, jid));
-}
-
-/**
- * Returns a deduplicated, display-ordered name list for mention autocomplete.
- * Broadcast mentions (`everyone`, `here`) are always listed first; member
- * names that collide with broadcast identifiers are filtered out.
- */
-export function mentionAutocompleteNames(memberNames: readonly string[]): string[] {
-  const filtered = memberNames.filter(
-    (name) => !BROADCAST_MENTION_SET.has(canonicalMentionIdentifier(name)),
-  );
-  return [...BROADCAST_MENTIONS, ...filtered];
-}
-
-function bareJidKey(jid: string): string {
-  return jid.split("/")[0]?.trim().toLowerCase() ?? "";
 }
 
 /**
@@ -173,6 +187,17 @@ export function mentionAutocompleteCandidates(
       ? { ...candidate, labelShared: true }
       : candidate,
   );
+}
+
+/**
+ * A 1:1 chat's picker: only the peer account, never a broadcast. A MUC
+ * private-message peer (`room@service/nick`) is an occupant, not an
+ * account, so it offers nobody. Matches `directMentionDirectory`.
+ */
+export function directMentionCandidates(peerJid: string): MentionCandidate[] {
+  const peer = barePeerJid(peerJid);
+  if (resourceOf(peerJid) || !peer.includes("@")) return [];
+  return [{ username: jidLocalpart(peer), jid: bareJidKey(peer), kind: "member" }];
 }
 
 /** Directory users as candidates, skipping labels and JIDs already listed. */

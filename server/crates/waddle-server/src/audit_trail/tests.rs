@@ -5,9 +5,9 @@ use waddle_sfu::CallId;
 use waddle_xmpp::xep::xep0421::OccupantId;
 
 use super::{
-    AccountSubject, AuditActor, AuditRecord, AuditResult, AuditTrailStore, CallAuditEvent,
-    CallParticipant, ModerationActor, ModerationAuditEvent, ModerationAuditRecord, RoomOccupant,
-    SfuId,
+    AccountSubject, AuditActor, AuditRecord, AuditResult, AuditTrailError, AuditTrailStore,
+    CallAuditEvent, CallParticipant, ModerationActor, ModerationAuditEvent, ModerationAuditRecord,
+    RoomOccupant, SfuId,
 };
 use crate::db::Database;
 
@@ -88,18 +88,25 @@ async fn retention_deletes_old_records_of_both_kinds_but_never_the_cutoff() {
     );
     other_space.actor = ModerationActor::Automod;
     other_space.subject = None;
-    let mut tx = db.begin().await.expect("tx");
-    for record in [&old_call, &retained_call] {
-        AuditTrailStore::append(&mut tx, record)
-            .await
-            .expect("append");
-    }
-    for record in [&old_moderation, &retained_moderation, &other_space] {
-        AuditTrailStore::append_moderation(&mut tx, record)
-            .await
-            .expect("append");
-    }
-    tx.commit().await.expect("commit");
+    let (calls, moderations) = (
+        [old_call.clone(), retained_call.clone()],
+        [
+            old_moderation.clone(),
+            retained_moderation.clone(),
+            other_space.clone(),
+        ],
+    );
+    db.write(move |tx| {
+        for record in &calls {
+            AuditTrailStore::append(tx, record)?;
+        }
+        for record in &moderations {
+            AuditTrailStore::append_moderation(tx, record)?;
+        }
+        Ok::<_, AuditTrailError>(())
+    })
+    .await
+    .expect("append");
     assert_eq!(
         store.read_call_lifecycle(10).await.expect("read"),
         vec![retained_call.clone(), old_call]

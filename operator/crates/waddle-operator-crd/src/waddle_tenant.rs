@@ -14,7 +14,7 @@ use crate::canonical::{
 use crate::dependencies::LocalObjectRef;
 use crate::identifiers::{ResourceName, XmppDomain};
 use crate::server_config::IngressSpec;
-use crate::waddle_server::conditions_schema;
+use crate::waddle_server::{conditions_schema, ServerCallsSpec};
 
 /// Always-enforced built-in reserved single-label subdomains under `managedBaseDomain`.
 pub const BUILTIN_RESERVED_SUBDOMAINS: &[&str] = &[
@@ -348,6 +348,54 @@ pub struct TenantCallsSpec {
     #[schemars(range(min = 30, max = 3600))]
     #[x_kube(validation = "self >= 30 && self <= 3600")]
     pub token_ttl_seconds: Option<u32>,
+    /// Calls of this tenant may be recorded. This and the settings below take the
+    /// deployment's value when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_enabled: Option<bool>,
+    /// Days a recording is kept. At least 1; the operator and the server refuse a
+    /// value above the server's `maxRecordingRetentionDays`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[x_kube(validation = "self >= 1")]
+    pub recording_retention_days: Option<u32>,
+    /// Calls of this tenant may be captioned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions_enabled: Option<bool>,
+    /// Language tag (`en`, `nb-NO`) of readable notice text and of captions when a call
+    /// starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 2, max = 35))]
+    #[x_kube(
+        validation = r#"self.size() <= 35 && self.matches('^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$')"#
+    )]
+    pub default_language: Option<String>,
+    /// Guests may join this tenant's calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guests_enabled: Option<bool>,
+    /// Accounts of other tenants may join this tenant's calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitors_enabled: Option<bool>,
+    /// Days this tenant's audit trail is kept. At least 1; the operator and the server
+    /// refuse a value below the server's `minAuditRetentionDays`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[x_kube(validation = "self >= 1")]
+    pub audit_retention_days: Option<u32>,
+    /// Longest lifetime of an ad hoc guest invitation, in seconds. At least 60; the
+    /// operator and the server refuse a value above the server's
+    /// `maxGuestInvitationLifetimeSeconds`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 60))]
+    #[x_kube(validation = "self >= 60")]
+    pub max_guest_invitation_lifetime_seconds: Option<u32>,
+    /// Most recordings of this tenant running at once. 0 allows none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0))]
+    pub max_concurrent_recordings: Option<u32>,
+    /// Most captioned calls of this tenant at once. 0 allows none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0))]
+    pub max_concurrent_captioned_calls: Option<u32>,
     /// A LiveKit SFU of this tenant's own. Without it the tenant's calls run on the
     /// deployment's shared SFU.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +409,16 @@ impl Default for TenantCallsSpec {
             max_concurrent_rooms: None,
             max_participants_per_room: None,
             token_ttl_seconds: None,
+            recording_enabled: None,
+            recording_retention_days: None,
+            captions_enabled: None,
+            default_language: None,
+            guests_enabled: None,
+            visitors_enabled: None,
+            audit_retention_days: None,
+            max_guest_invitation_lifetime_seconds: None,
+            max_concurrent_recordings: None,
+            max_concurrent_captioned_calls: None,
             sfu: None,
         }
     }
@@ -425,7 +483,9 @@ fn is_plain_secret_file_name(name: &str) -> bool {
 }
 
 impl TenantCallsSpec {
-    /// Whether every value satisfies the server's rules for the `calls` block.
+    /// Whether every value satisfies the server's fixed rules for the `calls` block. The
+    /// bounds a deployment sets are checked separately by
+    /// [`Self::validate_against_server`].
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.max_concurrent_rooms.is_none_or(|n| n >= 1)
@@ -433,8 +493,57 @@ impl TenantCallsSpec {
             && self
                 .token_ttl_seconds
                 .is_none_or(|s| (30..=3600).contains(&s))
+            && self.recording_retention_days.is_none_or(|days| days >= 1)
+            && self.audit_retention_days.is_none_or(|days| days >= 1)
+            && self
+                .max_guest_invitation_lifetime_seconds
+                .is_none_or(|seconds| seconds >= 60)
+            && self.default_language.as_deref().is_none_or(is_language_tag)
             && self.sfu.as_ref().is_none_or(TenantSfuSpec::is_valid)
     }
+
+    /// Check the explicit tenant settings against the deployment's call bounds.
+    ///
+    /// # Errors
+    /// Returns [`TenantCallsError`] if a value exceeds a maximum or falls below
+    /// the minimum.
+    pub fn validate_against_server(
+        &self,
+        server_calls: &ServerCallsSpec,
+    ) -> Result<(), TenantCallsError> {
+        if let Some(maximum) = server_calls.max_recording_retention_days {
+            if self
+                .recording_retention_days
+                .is_some_and(|days| days > maximum)
+            {
+                return Err(TenantCallsError::RecordingRetentionAboveMaximum { maximum });
+            }
+        }
+        let minimum = server_calls.effective_min_audit_retention_days();
+        if self.audit_retention_days.is_some_and(|days| days < minimum) {
+            return Err(TenantCallsError::AuditRetentionBelowMinimum { minimum });
+        }
+        let maximum = server_calls.effective_max_guest_invitation_lifetime_seconds();
+        if self
+            .max_guest_invitation_lifetime_seconds
+            .is_some_and(|seconds| seconds > maximum)
+        {
+            return Err(TenantCallsError::GuestInvitationLifetimeAboveMaximum { maximum });
+        }
+        Ok(())
+    }
+}
+
+/// The server's shape of a language tag: a primary subtag of two to eight letters, then
+/// subtags of one to eight letters or digits, 35 characters at most.
+fn is_language_tag(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    tag.len() <= 35
+        && subtags.next().is_some_and(|s| {
+            (2..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic())
+        })
+        && subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 impl TenantSfuSpec {
@@ -1186,8 +1295,11 @@ impl fmt::Display for TenantValidationViolation {
             Self::InvalidCalls => write!(
                 f,
                 "spec.calls needs maxConcurrentRooms of at least 1, maxParticipantsPerRoom of at \
-                 least 2, tokenTtlSeconds from 30 to 3600, and an sfu with a wss:// wsUrl, \
-                 non-empty apiKey and turnHost, and plain secret file names"
+                 least 2, tokenTtlSeconds from 30 to 3600, recordingRetentionDays and \
+                 auditRetentionDays of at least 1, maxGuestInvitationLifetimeSeconds of at \
+                 least 60, a defaultLanguage that is a language tag such as en or nb-NO, and \
+                 an sfu with a wss:// wsUrl, non-empty apiKey and turnHost, and plain secret \
+                 file names"
             ),
             Self::InvalidSecretRef => write!(
                 f,
@@ -1450,6 +1562,48 @@ fn is_bare_http_origin(entry: &str) -> bool {
             && url.username().is_empty()
             && url.password().is_none()
     })
+}
+
+/// Validation failure when a tenant's call settings violate its hosting
+/// `WaddleServer`'s bounds.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TenantCallsError {
+    /// Recording retention exceeds the deployment maximum.
+    #[error(
+        "spec.calls.recordingRetentionDays must not exceed the server maximum of {maximum} days"
+    )]
+    RecordingRetentionAboveMaximum {
+        /// Effective server maximum.
+        maximum: u32,
+    },
+    /// Audit retention falls below the deployment minimum.
+    #[error("spec.calls.auditRetentionDays must be at least the server minimum of {minimum} days")]
+    AuditRetentionBelowMinimum {
+        /// Effective server minimum.
+        minimum: u32,
+    },
+    /// Guest invitation lifetime exceeds the deployment maximum.
+    #[error("spec.calls.maxGuestInvitationLifetimeSeconds must not exceed the server maximum of {maximum} seconds")]
+    GuestInvitationLifetimeAboveMaximum {
+        /// Effective server maximum.
+        maximum: u32,
+    },
+}
+
+/// Validates the tenant's explicit call settings against the hosting `WaddleServer`'s
+/// bounds. Omitted settings inherit the deployment's defaults.
+///
+/// # Errors
+/// Returns [`TenantCallsError`] if a tenant setting is outside its effective server bound.
+pub fn validate_tenant_calls_against_server(
+    spec: &WaddleTenantSpec,
+    server_calls: &ServerCallsSpec,
+) -> Result<(), TenantCallsError> {
+    match &spec.calls {
+        None => Ok(()),
+        Some(calls) => calls.validate_against_server(server_calls),
+    }
 }
 
 /// Validates and resolves a tenant's ingress mode and hostnames against its hosting
@@ -2124,10 +2278,165 @@ mod tests {
             .violations()
             .contains(&TenantValidationViolation::InvalidCalls));
 
-        let mut bad = spec;
+        let mut bad = spec.clone();
         bad.calls.as_mut().expect("calls").max_participants_per_room = Some(1);
         assert!(validate_tenant_spec(&bad).is_err());
         assert!(WaddleTenant::new("t", bad).validate_cel().is_err());
+
+        type Edit = fn(&mut TenantCallsSpec);
+        let settings: [(&str, Edit, bool); 9] = [
+            (
+                "no recording days",
+                |c| c.recording_retention_days = Some(0),
+                false,
+            ),
+            ("no audit days", |c| c.audit_retention_days = Some(0), false),
+            (
+                "short invitation",
+                |c| c.max_guest_invitation_lifetime_seconds = Some(59),
+                false,
+            ),
+            (
+                "language in words",
+                |c| c.default_language = Some("english, please".to_owned()),
+                false,
+            ),
+            (
+                "long language",
+                |c| c.default_language = Some(format!("en{}", "-abcdefgh".repeat(4))),
+                false,
+            ),
+            (
+                "one day of each",
+                |c| {
+                    c.recording_retention_days = Some(1);
+                    c.audit_retention_days = Some(1);
+                },
+                true,
+            ),
+            (
+                "a minute's invitation",
+                |c| c.max_guest_invitation_lifetime_seconds = Some(60),
+                true,
+            ),
+            (
+                "language",
+                |c| c.default_language = Some("zh-Hant-TW".to_owned()),
+                true,
+            ),
+            (
+                "no recordings or captions",
+                |c| {
+                    c.max_concurrent_recordings = Some(0);
+                    c.max_concurrent_captioned_calls = Some(0);
+                },
+                true,
+            ),
+        ];
+        for (name, edit, accepted) in settings {
+            let mut edited = spec.clone();
+            edit(edited.calls.as_mut().expect("calls"));
+            assert_eq!(validate_tenant_spec(&edited).is_ok(), accepted, "{name}");
+            assert_eq!(
+                WaddleTenant::new("t", edited).validate_cel().is_ok(),
+                accepted,
+                "{name}: CEL"
+            );
+        }
+    }
+
+    #[test]
+    fn tenant_calls_validation_enforces_server_bounds() {
+        let server = ServerCallsSpec {
+            max_recording_retention_days: Some(90),
+            min_audit_retention_days: Some(60),
+            max_guest_invitation_lifetime_seconds: Some(3600),
+        };
+        let calls = TenantCallsSpec {
+            recording_retention_days: Some(90),
+            audit_retention_days: Some(60),
+            max_guest_invitation_lifetime_seconds: Some(3600),
+            ..TenantCallsSpec::default()
+        };
+        let mut spec = sample_tenant_spec();
+        spec.calls = Some(calls.clone());
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+
+        type Edit = fn(&mut TenantCallsSpec);
+        let cases: [(Edit, TenantCallsError); 3] = [
+            (
+                |c| c.recording_retention_days = Some(91),
+                TenantCallsError::RecordingRetentionAboveMaximum { maximum: 90 },
+            ),
+            (
+                |c| c.audit_retention_days = Some(59),
+                TenantCallsError::AuditRetentionBelowMinimum { minimum: 60 },
+            ),
+            (
+                |c| c.max_guest_invitation_lifetime_seconds = Some(3601),
+                TenantCallsError::GuestInvitationLifetimeAboveMaximum { maximum: 3600 },
+            ),
+        ];
+        for (edit, expected) in cases {
+            let mut edited = calls.clone();
+            edit(&mut edited);
+            spec.calls = Some(edited);
+            assert!(validate_tenant_spec(&spec).is_ok());
+            assert_eq!(
+                validate_tenant_calls_against_server(&spec, &server),
+                Err(expected)
+            );
+        }
+
+        spec.calls = Some(TenantCallsSpec::default());
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+        spec.calls = None;
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+    }
+
+    #[test]
+    fn tenant_calls_validation_uses_server_built_in_bounds_when_unset() {
+        let server = ServerCallsSpec::default();
+        let mut spec = sample_tenant_spec();
+        let mut calls = TenantCallsSpec {
+            recording_retention_days: Some(u32::MAX),
+            audit_retention_days: Some(30),
+            max_guest_invitation_lifetime_seconds: Some(604_800),
+            ..TenantCallsSpec::default()
+        };
+        spec.calls = Some(calls.clone());
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
+
+        calls.audit_retention_days = Some(29);
+        spec.calls = Some(calls.clone());
+        assert_eq!(
+            validate_tenant_calls_against_server(&spec, &server),
+            Err(TenantCallsError::AuditRetentionBelowMinimum { minimum: 30 })
+        );
+
+        calls.audit_retention_days = Some(30);
+        calls.max_guest_invitation_lifetime_seconds = Some(604_801);
+        spec.calls = Some(calls);
+        assert_eq!(
+            validate_tenant_calls_against_server(&spec, &server),
+            Err(TenantCallsError::GuestInvitationLifetimeAboveMaximum { maximum: 604_800 })
+        );
+    }
+
+    #[test]
+    fn tenant_calls_validation_allows_server_bounds_looser_than_built_in() {
+        let server = ServerCallsSpec {
+            min_audit_retention_days: Some(1),
+            max_guest_invitation_lifetime_seconds: Some(604_801),
+            ..ServerCallsSpec::default()
+        };
+        let mut spec = sample_tenant_spec();
+        spec.calls = Some(TenantCallsSpec {
+            audit_retention_days: Some(1),
+            max_guest_invitation_lifetime_seconds: Some(604_801),
+            ..TenantCallsSpec::default()
+        });
+        assert_eq!(validate_tenant_calls_against_server(&spec, &server), Ok(()));
     }
 
     #[test]

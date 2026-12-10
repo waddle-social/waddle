@@ -15,14 +15,15 @@ use waddle_xmpp::stream_management::SmResumed;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::custody::{
-    load_frames, release_acknowledged, OwnerError, OwnerRejection, RetainedFrame,
+    load_frames_in_write, release_acknowledged_in_write, OwnerError, OwnerRejection, RetainedFrame,
 };
 use super::error::DurableSmError;
 use super::operations::{self, OperationKind, OperationOutcome};
 use super::record::{self, DurableSessionRecord, RecordedClaim};
-use super::store::DurableSmStore;
+use super::store::{claim_is_held_in_write, DurableSmStore, WriteFailure};
 use crate::sm_persistence::durable_rows;
-use waddle_db::Transaction;
+use crate::writer::Settle;
+use waddle_db::{DatabaseError, WriteTransaction};
 
 /// Identity of one resume attempt: the operation id and the token the
 /// client presented. Minted before the commit and kept until its outcome is
@@ -262,9 +263,7 @@ impl DurableSmStore {
         &self,
         operation: &ResumeOperation,
     ) -> Result<Option<ResumeCandidate>, DurableSmError> {
-        let mut tx = self.db.begin_read().await?;
-        let stored = record::load_by_token(&mut tx, &operation.token.digest(), false).await?;
-        tx.rollback().await?;
+        let stored = record::load_by_token(&self.db, &operation.token.digest()).await?;
         Ok(stored.map(|stored| ResumeCandidate {
             session: stored.session,
             full_jid: stored.full_jid,
@@ -289,114 +288,10 @@ impl DurableSmStore {
         operation: &ResumeOperation,
         request: ResumeRequest<'_>,
     ) -> Result<ResumedCommit, ResumeError> {
-        let claim = self
-            .write_claim(request.claim)
-            .map_err(ResumeRejection::new)?;
-        let mut tx = self.begin_write().await.map_err(ResumeRejection::new)?;
-        let mut stored = record::load_by_token(&mut tx, &operation.token.digest(), true)
+        let claim = self.write_claim(request.claim);
+        let (operation, request) = (operation.clone(), OwnedResume::new(&request));
+        self.write(move |tx| resume_in_write(tx, claim.as_ref(), &operation, &request))
             .await
-            .map_err(ResumeRejection::new)?
-            .ok_or_else(|| ResumeRejection::new(ResumeRejectionReason::UnknownSession))?;
-        if let Some(claim) = claim {
-            if !self
-                .claim_is_held(&mut tx, stored.session, claim)
-                .await
-                .map_err(|error| ResumeRejection::for_session(error, &stored))?
-            {
-                return Err(ResumeRejection::for_session(
-                    ResumeRejectionReason::ClaimFenceMissing,
-                    &stored,
-                )
-                .into());
-            }
-        }
-        if let Some(existing) = operations::find(&mut tx, operation.id)
-            .await
-            .map_err(|error| ResumeRejection::for_session(error, &stored))?
-        {
-            let outcome = committed_resume(&mut tx, existing, &stored, operation, request.binding)
-                .await
-                .map_err(|error| ResumeRejection::for_session(error, &stored))?;
-            tx.rollback().await.map_err(|error| {
-                ResumeRejection::for_session(DurableSmError::from(error), &stored)
-            })?;
-            return match outcome {
-                ResumeResolution::Committed(witness) => Ok(*witness),
-                ResumeResolution::Rejected(rejection) => Err(rejection.into()),
-            };
-        }
-        if *request.resolved != stored.principal {
-            return Err(ResumeRejection::for_session(
-                ResumeRejectionReason::PrincipalChanged,
-                &stored,
-            )
-            .into());
-        }
-        let grant = authorize_resume(
-            &DurableSessionView {
-                state: stored.state,
-                generation: stored.generation,
-                principal: &stored.principal,
-                window: stored.window,
-                detached_at: stored.detached_at,
-                max_resume: stored.max_resume,
-            },
-            &ResumeAttempt {
-                presented: request.presented,
-                stored_standing: request.standing,
-                h: request.h,
-                now: request.now,
-            },
-        )
-        .map_err(|denial| ResumeRejection::for_session(denial, &stored))?;
-
-        if let HandledDecision::Advanced { through, .. } = grant.handled {
-            release_acknowledged(&mut tx, &mut stored, grant.window, through)
-                .await
-                .map_err(|error| ResumeRejection::for_session(error, &stored))?;
-        }
-        let superseded = stored.state.has_owner().then(|| stored.binding.clone());
-        stored.state = grant.state;
-        stored.generation = grant.generation;
-        stored.binding = request.binding.clone();
-        stored.principal = request.presented.clone();
-        stored.claim = claim.map(RecordedClaim::from_fence);
-        // A session taken from a live owner had no detach time. Recording one
-        // lets a hydration that is never completed expire like any other
-        // detached session.
-        stored.detached_at.get_or_insert(request.now);
-        stored.last_operation = operation.id;
-        let hydration = async {
-            record::update(&mut tx, &stored, request.now).await?;
-            operations::record_committed(
-                &mut tx,
-                operation.id,
-                stored.session,
-                OperationKind::Resume,
-                stored.generation,
-                request.now,
-            )
-            .await?;
-            hydrate(&mut tx, &stored).await
-        };
-        let (replay, resource) = hydration
-            .await
-            .map_err(|error| ResumeRejection::for_session(error, &stored))?;
-        match tx.commit().await {
-            Ok(()) => Ok(ResumedCommit {
-                fence: stored.fence(),
-                token: operation.token.clone(),
-                full_jid: stored.full_jid,
-                inbound_handled: stored.inbound_handled,
-                handled: grant.handled,
-                replay,
-                replay_through: stored.window.appended(),
-                resource,
-                occupancy_session: stored.occupancy_session,
-                superseded,
-            }),
-            Err(cause) => Err(ResumeError::Indeterminate(cause.into())),
-        }
     }
 
     /// Settle a resume whose commit outcome is unknown, by the same
@@ -409,29 +304,29 @@ impl DurableSmStore {
         binding: &BindingRef,
         now: DateTime<Utc>,
     ) -> Result<ResumeResolution, DurableSmError> {
-        let mut tx = self.begin_write().await?;
-        let Some(stored) = record::load_by_token(&mut tx, &operation.token.digest(), true).await?
-        else {
-            // A resume commits only against a stored session, and a session
-            // row outlives every operation that names it.
-            tx.rollback().await?;
-            return Ok(ResumeResolution::Rejected(ResumeRejection::new(
-                ResumeRejectionReason::UnknownSession,
-            )));
-        };
-        let row = operations::abandon(
-            &mut tx,
-            operation.id,
-            stored.session,
-            OperationKind::Resume,
-            stored.generation,
-            now,
-        )
-        .await?;
-        let resolution = committed_resume(&mut tx, row, &stored, operation, binding).await?;
-        // The marker must be durable before a rejection is reported.
-        tx.commit().await?;
-        Ok(resolution)
+        let (operation, binding) = (operation.clone(), binding.clone());
+        self.write(move |tx| {
+            let Some(stored) = record::load_by_token_in_write(tx, &operation.token.digest())?
+            else {
+                // A resume commits only against a stored session, and a session
+                // row outlives every operation that names it.
+                return Ok(Settle::Rollback(ResumeResolution::Rejected(
+                    ResumeRejection::new(ResumeRejectionReason::UnknownSession),
+                )));
+            };
+            let row = operations::abandon_in_write(
+                tx,
+                operation.id,
+                stored.session,
+                OperationKind::Resume,
+                stored.generation,
+                now,
+            )?;
+            let resolution = committed_resume(tx, row, &stored, &operation, &binding)?;
+            // The marker must be durable before a rejection is reported.
+            Ok(Settle::Commit(resolution))
+        })
+        .await
     }
 
     /// Publish the resumed session as `Live`.
@@ -447,56 +342,182 @@ impl DurableSmStore {
         claim: Option<&SmClaimFence>,
         now: DateTime<Utc>,
     ) -> Result<HydrationTail, OwnerError> {
-        let (mut tx, mut stored) = self.lock_owned(&resumed.fence, claim).await?;
-        let tail = async {
-            let frames = load_frames(&mut tx, stored.session, stored.window.replay()).await?;
-            Ok::<_, DurableSmError>(
-                frames
-                    .into_iter()
-                    .filter(|frame| frame.ordinal > resumed.replay_through)
-                    .collect::<Vec<_>>(),
-            )
-        }
+        let replay_through = resumed.replay_through;
+        self.write_owned(&resumed.fence, claim, move |tx, mut stored| {
+            let frames = load_frames_in_write(tx, stored.session, stored.window.replay())?
+                .into_iter()
+                .filter(|frame| frame.ordinal > replay_through)
+                .collect::<Vec<_>>();
+            if stored.state == DurableSmState::Live {
+                // A repeated completion after an unknown commit.
+                return Ok(Settle::Rollback(HydrationTail { frames }));
+            }
+            stored.state = transition(stored.state, DurableSmEvent::ResumeCompleted)
+                .map_err(|_| OwnerRejection::NotOwned(stored.state))?;
+            stored.window = stored.window.expose_all();
+            stored.detached_at = None;
+            durable_rows::delete_resource_snapshot_in_write(tx, &record::stream_id(stored.session))
+                .map_err(DurableSmError::from)?;
+            record::update_in_write(tx, &stored, now)?;
+            Ok(Settle::Commit(HydrationTail { frames }))
+        })
         .await
-        .map_err(OwnerRejection::from)?;
-        if stored.state == DurableSmState::Live {
-            // A repeated completion after an unknown commit.
-            tx.rollback()
-                .await
-                .map_err(|error| OwnerRejection::Store(error.into()))?;
-            return Ok(HydrationTail { frames: tail });
+    }
+}
+
+/// What a resuming connection presents, copied out of its borrows for a
+/// writer command.
+struct OwnedResume {
+    binding: BindingRef,
+    presented: AuthenticatedPrincipalRef,
+    resolved: AuthenticatedPrincipalRef,
+    standing: PrincipalStanding,
+    h: u32,
+    now: DateTime<Utc>,
+}
+
+impl OwnedResume {
+    fn new(request: &ResumeRequest<'_>) -> Self {
+        Self {
+            binding: request.binding.clone(),
+            presented: request.presented.clone(),
+            resolved: request.resolved.clone(),
+            standing: request.standing,
+            h: request.h,
+            now: request.now,
         }
-        stored.state = transition(stored.state, DurableSmEvent::ResumeCompleted)
-            .map_err(|_| OwnerRejection::NotOwned(stored.state))?;
-        stored.window = stored.window.expose_all();
-        stored.detached_at = None;
-        let publish = async {
-            durable_rows::delete_resource_snapshot(&mut tx, &record::stream_id(stored.session))
-                .await?;
-            record::update(&mut tx, &stored, now).await
+    }
+}
+
+fn resume_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    claim: Option<&SmClaimFence>,
+    operation: &ResumeOperation,
+    request: &OwnedResume,
+) -> Result<Settle<ResumedCommit>, ResumeError> {
+    let mut stored = record::load_by_token_in_write(tx, &operation.token.digest())
+        .map_err(ResumeRejection::new)?
+        .ok_or_else(|| ResumeRejection::new(ResumeRejectionReason::UnknownSession))?;
+    if let Some(claim) = claim {
+        if !claim_is_held_in_write(tx, stored.session, claim)
+            .map_err(|error| ResumeRejection::for_session(error, &stored))?
+        {
+            return Err(ResumeRejection::for_session(
+                ResumeRejectionReason::ClaimFenceMissing,
+                &stored,
+            )
+            .into());
+        }
+    }
+    if let Some(existing) = operations::find_in_write(tx, operation.id)
+        .map_err(|error| ResumeRejection::for_session(error, &stored))?
+    {
+        let outcome = committed_resume(tx, existing, &stored, operation, &request.binding)
+            .map_err(|error| ResumeRejection::for_session(error, &stored))?;
+        return match outcome {
+            ResumeResolution::Committed(witness) => Ok(Settle::Rollback(*witness)),
+            ResumeResolution::Rejected(rejection) => Err(rejection.into()),
         };
-        publish.await.map_err(OwnerRejection::from)?;
-        tx.commit()
-            .await
-            .map_err(|error| OwnerError::Indeterminate(error.into()))?;
-        Ok(HydrationTail { frames: tail })
+    }
+    if request.resolved != stored.principal {
+        return Err(
+            ResumeRejection::for_session(ResumeRejectionReason::PrincipalChanged, &stored).into(),
+        );
+    }
+    let grant = authorize_resume(
+        &DurableSessionView {
+            state: stored.state,
+            generation: stored.generation,
+            principal: &stored.principal,
+            window: stored.window,
+            detached_at: stored.detached_at,
+            max_resume: stored.max_resume,
+        },
+        &ResumeAttempt {
+            presented: &request.presented,
+            stored_standing: request.standing,
+            h: request.h,
+            now: request.now,
+        },
+    )
+    .map_err(|denial| ResumeRejection::for_session(denial, &stored))?;
+
+    if let HandledDecision::Advanced { through, .. } = grant.handled {
+        release_acknowledged_in_write(tx, &mut stored, grant.window, through)
+            .map_err(|error| ResumeRejection::for_session(error, &stored))?;
+    }
+    let superseded = stored.state.has_owner().then(|| stored.binding.clone());
+    stored.state = grant.state;
+    stored.generation = grant.generation;
+    stored.binding = request.binding.clone();
+    stored.principal = request.presented.clone();
+    stored.claim = claim.map(RecordedClaim::from_fence);
+    // A session taken from a live owner had no detach time. Recording one
+    // lets a hydration that is never completed expire like any other
+    // detached session.
+    stored.detached_at.get_or_insert(request.now);
+    stored.last_operation = operation.id;
+    let hydrated = write_hydrated(tx, operation, request.now, &stored)
+        .map_err(|error| ResumeRejection::for_session(error, &stored))?;
+    let (replay, resource) = hydrated;
+    Ok(Settle::Commit(ResumedCommit {
+        fence: stored.fence(),
+        token: operation.token.clone(),
+        full_jid: stored.full_jid,
+        inbound_handled: stored.inbound_handled,
+        handled: grant.handled,
+        replay,
+        replay_through: stored.window.appended(),
+        resource,
+        occupancy_session: stored.occupancy_session,
+        superseded,
+    }))
+}
+
+/// Store the new generation and its operation outcome, then read what the
+/// new owner hydrates from.
+fn write_hydrated(
+    tx: &mut WriteTransaction<'_, '_>,
+    operation: &ResumeOperation,
+    now: DateTime<Utc>,
+    stored: &DurableSessionRecord,
+) -> Result<(Vec<RetainedFrame>, Option<PersistedSession>), DurableSmError> {
+    record::update_in_write(tx, stored, now)?;
+    operations::record_committed_in_write(
+        tx,
+        operation.id,
+        stored.session,
+        OperationKind::Resume,
+        stored.generation,
+        now,
+    )?;
+    hydrate(tx, stored)
+}
+
+impl WriteFailure for ResumeError {
+    fn not_begun(error: DatabaseError) -> Self {
+        ResumeRejection::new(DurableSmError::Database(error)).into()
+    }
+
+    fn unconfirmed(error: DatabaseError) -> Self {
+        Self::Indeterminate(error.into())
     }
 }
 
 /// The replay frames and the detached resource snapshot of a session.
-async fn hydrate(
-    tx: &mut Transaction<'_>,
+fn hydrate(
+    tx: &mut WriteTransaction<'_, '_>,
     stored: &DurableSessionRecord,
 ) -> Result<(Vec<RetainedFrame>, Option<PersistedSession>), DurableSmError> {
-    let replay = load_frames(tx, stored.session, stored.window.replay()).await?;
+    let replay = load_frames_in_write(tx, stored.session, stored.window.replay())?;
     let resource =
-        durable_rows::load_resource_snapshot(tx, &record::stream_id(stored.session)).await?;
+        durable_rows::load_resource_snapshot_in_write(tx, &record::stream_id(stored.session))?;
     Ok((replay, resource))
 }
 
 /// Interpret an operation row for a resume by `binding`.
-async fn committed_resume(
-    tx: &mut Transaction<'_>,
+fn committed_resume(
+    tx: &mut WriteTransaction<'_, '_>,
     row: operations::OperationRow,
     stored: &DurableSessionRecord,
     operation: &ResumeOperation,
@@ -523,7 +544,7 @@ async fn committed_resume(
             stored,
         )));
     }
-    let (replay, resource) = hydrate(tx, stored).await?;
+    let (replay, resource) = hydrate(tx, stored)?;
     Ok(ResumeResolution::Committed(Box::new(ResumedCommit {
         fence: stored.fence(),
         token: operation.token.clone(),

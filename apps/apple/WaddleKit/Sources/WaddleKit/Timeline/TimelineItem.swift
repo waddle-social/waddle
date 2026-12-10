@@ -136,7 +136,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     public var authorLabel: String {
         guard let from = message.from else { return "" }
         if conversation.isRoom {
-            return from.resource ?? from.bare.localpart ?? from.bare.domain
+            return from.resource.map(DisplayNames.handle) ?? from.bare.localpart ?? from.bare.domain
         }
         return from.bare.localpart ?? from.bare.domain
     }

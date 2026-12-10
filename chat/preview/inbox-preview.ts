@@ -49,6 +49,8 @@ function fakeClient(screen: string): BrowserXmppClient {
         : [live(room("releases"), "r1", "jo", "@ada can you check MUC history on Android before we tag?", 12),
            live(room("releases"), "r2", "mika", "Server tests are green on main. Tagging the RC after the huddle.", 8)],
     }),
+    // The Inbox also reads each unread DM's latest page.
+    queryPersonalMamPage: async () => ({ complete: true, messages: [] }),
     queryMamThreadPage: async () => ({
       complete: true,
       messages: [live(room("releases"), "tr1", "ana", "Fixed locally, opening a PR. Safe to tag after it lands.", 3, "t1")],

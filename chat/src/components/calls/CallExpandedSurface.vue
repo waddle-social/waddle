@@ -95,6 +95,7 @@ import CallTileGrid from "./CallTileGrid.vue";
 import CallStageHeader from "./CallStageHeader.vue";
 import CallControls from "./CallControls.vue";
 import CallSettingsDialog from "./CallSettingsDialog.vue";
+import { callNoun } from "@/lib/calls/call-noun";
 import CallMediaNotice from "./CallMediaNotice.vue";
 import CallSelfShareNotice from "./CallSelfShareNotice.vue";
 import CallPictureInPicturePanel from "./CallPictureInPicturePanel.vue";
@@ -260,7 +261,7 @@ const subline = computed(() => {
     const others = remoteParticipantCount.value;
     return others === 0
       ? "Waiting for others to join…"
-      : `${others} other${others === 1 ? "" : "s"} in call`;
+      : `${others} other${others === 1 ? "" : "s"} in the huddle`;
   }
   return state.value.media.video ? "Video call" : "Voice call";
 });
@@ -747,11 +748,11 @@ const footerHiddenClass = css({ transform: "translateY(8px)" });
 const errorClass = css({
   margin: "0 {spacing.4} {spacing.2.5}",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "color-mix(in srgb, {colors.danger} 14%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.danger} 40%, transparent)",
   color: "danger.text",
-  fontSize: "13px",
+  fontSize: "xs",
 });
 const mainClass = css({ flex: "1 1 0%", minHeight: 0, display: "flex", gap: "3", overflow: "hidden", "@media (max-width: 760px)": { flexDirection: "column" } });
 const mainImmersiveClass = css({ position: "absolute", inset: 0, zIndex: 0 });
@@ -777,22 +778,22 @@ const pipClass = css({
   gap: "3",
   padding: "4",
   textAlign: "center",
-  borderRadius: "12px",
+  borderRadius: "control",
   border: "1px dashed {colors.border}",
   "& > svg": { width: "40px", height: "40px", color: "fg.muted", strokeWidth: 1.5 },
-  "& b": { font: "700 17px/1.3 {fonts.display}" },
-  "& span": { color: "fg.muted", fontSize: "14px" },
+  "& b": { font: "700 {fontSizes.lg}/{lineHeights.lg} {fonts.display}" },
+  "& span": { color: "fg.muted", fontSize: "sm" },
 });
 const pipButtonClass = btn({ variant: "primary" });
 const dockClass = css({ display: "contents" });
 const dockImmersiveClass = css({
   position: "absolute",
   insetBlock: "72px 80px",
-  insetInlineEnd: "16px",
+  insetInlineEnd: "4",
   zIndex: 2,
   display: "flex",
   maxWidth: "min(384px, calc(100vw - 32px))",
-  "@media (max-width: 760px)": { insetBlock: "auto 80px", insetInline: "12px", maxWidth: "none" },
+  "@media (max-width: 760px)": { insetBlock: "auto 80px", insetInline: "3", maxWidth: "none" },
 });
 const footerClass = css({ display: "flex", alignItems: "center", justifyContent: "center", padding: "{spacing.3} {spacing.4} {spacing.4}", _narrow: { padding: "{spacing.3} {spacing.3} {spacing.5}" } });
 const parkingClass = css({ display: "none" });
@@ -805,7 +806,7 @@ const parkingClass = css({ display: "none" });
     :class="['call-expanded', rootClass, isImmersive && ['call-expanded--immersive', immersiveClass]]"
     data-theme="night"
     role="region"
-    :aria-label="isImmersive ? 'Active call (immersive)' : 'Active call (expanded)'"
+    :aria-label="`Active ${callNoun(isMucCall)} (${isImmersive ? 'immersive' : 'expanded'})`"
     tabindex="-1"
     @focusin="revealImmersiveChrome"
     @keydown="revealImmersiveChrome"
@@ -840,14 +841,14 @@ const parkingClass = css({ display: "none" });
           :class="pipClass"
         >
           <PictureInPicture2 aria-hidden="true" />
-          <b>The {{ isMucCall ? "huddle" : "call" }} is in Picture-in-Picture</b>
+          <b>The {{ callNoun(isMucCall) }} is in Picture-in-Picture</b>
           <span>Keep chatting while it floats above your other windows.</span>
           <button
             type="button"
             :class="pipButtonClass"
             @click="togglePictureInPicture"
           >
-            Return to call
+            Return to {{ callNoun(isMucCall) }}
           </button>
         </div>
         <CallTileGrid
@@ -932,6 +933,7 @@ const parkingClass = css({ display: "none" });
         :picture-in-picture-supported="pictureInPictureSupported"
         :picture-in-picture-active="pictureInPictureActive"
         :raised-hand-available="isMucCall"
+        :huddle="isMucCall"
         :raised-hand-active="selfHandRaised"
         @toggle-mic="toggleMic"
         @toggle-cam="toggleCam"
@@ -958,6 +960,7 @@ const parkingClass = css({ display: "none" });
           :cam-enabled="camEnabled"
           @toggle-mic="toggleMic"
           @toggle-cam="toggleCam"
+          :huddle="isMucCall"
           @return-to-call="togglePictureInPicture"
           @hangup="onHangup"
         />

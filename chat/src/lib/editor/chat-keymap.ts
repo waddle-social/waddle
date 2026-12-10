@@ -35,7 +35,12 @@ export const ChatKeymap = Keymap.extend<ChatKeymapOptions>({
             if (event.isComposing || isLegacyCompositionKey(event) || view.composing) return false;
             if (!this.editor.isEditable) return false;
 
-            if (this.editor.isEmpty) return true;
+            // An empty editor has nothing to split; the owner decides what an
+            // empty submit means (nothing in the composer, delete in an edit).
+            if (this.editor.isEmpty) {
+              this.options.onSubmit(this.editor.getJSON());
+              return true;
+            }
 
             return this.editor.commands.first(({ commands }) => [
               () => commands.command(exitCodeBlockFromBlankLine),
@@ -52,18 +57,14 @@ export const ChatKeymap = Keymap.extend<ChatKeymapOptions>({
   },
 });
 
+/**
+ * Enter sends from anywhere in a plain top-level paragraph, as Slack and
+ * Discord do; lists, quotes and code blocks keep Enter for their own lines.
+ */
 export function isChatSubmitBoundary(editor: Editor): boolean {
-  const { selection } = editor.state;
-  const { $to } = selection;
-
-  if ($to.parent.isTextblock) {
-    if ($to.parentOffset !== $to.parent.content.size) return false;
-    if ($to.depth !== 1 || $to.parent.type.name !== "paragraph") return false;
-  } else if ($to.depth > 0) {
-    return false;
-  }
-
-  return hasOnlyEmptyTopLevelParagraphsAfter(editor);
+  const { $to } = editor.state.selection;
+  if ($to.parent.isTextblock) return $to.depth === 1 && $to.parent.type.name === "paragraph";
+  return $to.depth === 0;
 }
 
 function submitAtChatBoundary(editor: Editor, onSubmit: ChatKeymapOptions["onSubmit"]): boolean {
@@ -105,17 +106,4 @@ function isPlainEnter(event: KeyboardEvent): boolean {
 
 function isLegacyCompositionKey(event: KeyboardEvent): boolean {
   return Reflect.get(event, "keyCode") === 229;
-}
-
-function hasOnlyEmptyTopLevelParagraphsAfter(editor: Editor): boolean {
-  const { doc, selection } = editor.state;
-  const { $to } = selection;
-  const nextTopLevelIndex = $to.depth === 0 ? $to.indexAfter(0) : $to.indexAfter(0);
-
-  for (let index = nextTopLevelIndex; index < doc.childCount; index += 1) {
-    const node = doc.child(index);
-    if (node.type.name !== "paragraph" || node.content.size > 0) return false;
-  }
-
-  return true;
 }

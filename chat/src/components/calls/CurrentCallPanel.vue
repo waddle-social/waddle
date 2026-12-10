@@ -34,6 +34,7 @@ import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import type { ChannelSummary } from "@/lib/chat-types";
 import type { DmConversation } from "@/lib/xmpp-client";
 import CallSettingsDialog from "./CallSettingsDialog.vue";
+import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
 
 const props = defineProps<{
   channels: Pick<ChannelSummary, "id" | "name" | "jid">[];
@@ -134,17 +135,19 @@ const stageOnScreen = computed(() => {
   return current.kind === "dm" || selfInCall.value;
 });
 
+const noun = computed(() => callNoun(panel.value?.kind === "muc"));
+const endLabel = computed(() => callEndVerb(panel.value?.kind === "muc"));
 const isConnected = computed(() => panel.value?.connected === true && !connecting.value);
 const callTypeLabel = computed(() => {
   const current = panel.value;
   if (!current) return "";
-  if (current.kind === "muc") return "Group call";
+  if (current.kind === "muc") return "Huddle";
   return current.media.video ? "Video call" : "Voice call";
 });
 const statusLabel = computed(() => {
   const current = panel.value;
   if (!current) return "";
-  if (!current.connected) return "Starting call";
+  if (!current.connected) return `Starting ${noun.value}`;
   if (connecting.value) return "Connecting...";
   return "Connected";
 });
@@ -155,8 +158,8 @@ const participantLabel = computed(() => {
   const preview = mucCallParticipantPreview(current.participantLabels);
   if (preview) return preview;
   const count = current.participantCount;
-  if (count <= 0) return "Group";
-  return `${count} in call`;
+  if (count <= 0) return "Room";
+  return `${count} in the huddle`;
 });
 const returnLabel = computed(() => {
   const current = panel.value;
@@ -196,7 +199,7 @@ const rootClass = css({
   flexDirection: "column",
   gap: "2",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "14px",
+  borderRadius: "panel",
   border: "1px solid {colors.live}",
   bg: "live.subtle",
   color: "fg",
@@ -210,14 +213,14 @@ const rootClass = css({
 const summaryClass = css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0 });
 const dotClass = cx(liveDot(), css({ "&[data-connecting=true]": { bg: "fg.soft", animation: "none" } }));
 const copyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", lineHeight: "1.3" });
-const titleClass = css({ font: "700 14px/1.3 {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const titleClass = css({ font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const statusClass = css({ textStyle: "caption", color: "live.text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const returnClass = cx(btn({ size: "sm" }), css({ flex: "none", _disabled: { opacity: 1, cursor: "default", bg: "transparent", borderColor: "transparent", color: "live.text" } }));
 const controlsClass = css({ display: "flex", alignItems: "center", gap: "1.5" });
 const controlClass = cx(iconbtn({ size: "sm" }), css({
   bg: "surface",
   color: "fg",
-  _coarse: { width: "44px", height: "44px" },
+  _coarse: { width: "target", height: "target" },
   "&[data-off=true]": { bg: "color-mix(in srgb, {colors.danger} 18%, transparent)", color: "danger.text" },
   _disabled: { opacity: 0.5, cursor: "not-allowed" },
 }));
@@ -226,7 +229,7 @@ const hangupClass = cx(iconbtn({ size: "sm" }), css({
   bg: "danger",
   color: "danger.fg",
   _hover: { bg: "danger.hover", color: "danger.fg" },
-  _coarse: { width: "44px", height: "44px" },
+  _coarse: { width: "target", height: "target" },
 }));
 </script>
 
@@ -234,7 +237,7 @@ const hangupClass = cx(iconbtn({ size: "sm" }), css({
   <aside
     v-if="panel && !stageOnScreen"
     :class="rootClass"
-    aria-label="Current call"
+    :aria-label="`Current ${noun}`"
   >
     <div :class="summaryClass">
       <span :class="dotClass" :data-connecting="!isConnected" aria-hidden="true" />
@@ -246,14 +249,14 @@ const hangupClass = cx(iconbtn({ size: "sm" }), css({
         type="button"
         :class="returnClass"
         :disabled="panel.viewing"
-        :aria-label="`${returnLabel} ${panel.title} call`"
+        :aria-label="`${returnLabel} ${panel.title} ${noun}`"
         @click="returnToCall"
       >
         <span>{{ returnLabel }}</span>
       </button>
     </div>
 
-    <div :class="controlsClass" aria-label="Current call controls">
+    <div :class="controlsClass" :aria-label="`Current ${noun} controls`">
       <AppTooltip :label="micEnabled ? 'Mute' : 'Unmute'">
         <button
           type="button"
@@ -267,45 +270,46 @@ const hangupClass = cx(iconbtn({ size: "sm" }), css({
           <MicOff v-else aria-hidden="true" />
         </button>
       </AppTooltip>
-      <AppTooltip :label="camEnabled ? 'Camera off' : 'Camera on'">
+      <AppTooltip :label="camEnabled ? 'Stop video' : 'Start video'">
         <button
           type="button"
           :class="controlClass"
+          :data-off="!camEnabled"
           :disabled="controlsDisabled"
-          :aria-label="camEnabled ? 'Turn camera off' : 'Turn camera on'"
+          :aria-label="camEnabled ? 'Stop video' : 'Start video'"
           @click="toggleCam"
         >
           <Video v-if="camEnabled" aria-hidden="true" />
           <VideoOff v-else aria-hidden="true" />
         </button>
       </AppTooltip>
-      <AppTooltip label="Expand call">
+      <AppTooltip :label="`Expand ${noun}`">
         <button
           type="button"
           :class="controlClass"
           :disabled="controlsDisabled"
-          aria-label="Expand current call"
+          :aria-label="`Expand current ${noun}`"
           @click="expandCall"
         >
           <Maximize2 aria-hidden="true" />
         </button>
       </AppTooltip>
-      <AppTooltip label="Call settings">
+      <AppTooltip label="Voice & video settings">
         <button
           type="button"
           :class="controlClass"
           :disabled="controlsDisabled"
-          aria-label="Open call settings"
+          aria-label="Open voice and video settings"
           @click="settingsOpen = true"
         >
           <Settings aria-hidden="true" />
         </button>
       </AppTooltip>
-      <AppTooltip label="Hang up">
+      <AppTooltip :label="endLabel">
         <button
           type="button"
           :class="hangupClass"
-          aria-label="Hang up current call"
+          :aria-label="`${endLabel} current ${noun}`"
           @click="hangupActiveCall"
         >
           <PhoneOff aria-hidden="true" />

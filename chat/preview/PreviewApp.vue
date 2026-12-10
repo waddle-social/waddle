@@ -26,10 +26,10 @@ import NotifyPreview from "./NotifyPreview.vue";
 /**
  * Scenario switch for /_preview. `screen` picks the state:
  *   signin-one | signin-many | signin-none | checking | unavailable
- *   home (default) | jump | drawer-nav | drawer-details
+ *   home (default) | jump | drawer-details
  *   offline | reconnecting | error | reconnected | superseded
  *   room | room-pinned | room-loading | room-quiet | room-forum
- *   room-unavailable | room-pick | dm | dm-group | dm-quiet | dms
+ *   room-unavailable | room-pick | dm | dm-group | dm-quiet
  *   huddle-* | call-* (see call-fixtures.ts)
  * The account menu and the homeserver editor are opened by clicking.
  */
@@ -105,7 +105,6 @@ function seed(c: ChatAppController) {
   seedFeed(c, screen);
   seedPeople(c, screen);
   if (screen === "jump") c.ui.showQuickSwitcher.value = true;
-  if (screen === "drawer-nav") c.ui.showMobileNav.value = true;
   if (screen === "drawer-details") c.ui.showMobileDetails.value = true;
   if (screen === "superseded") $xmppStatus.set({ state: "offline", detail: "", kind: "superseded" });
   else if (["offline", "reconnecting", "error"].includes(screen)) {
@@ -200,7 +199,6 @@ function seedRoom(c: ChatAppController) {
 }
 
 function seedDm(c: ChatAppController) {
-  if (screen === "dms") { c.openDmList(); return; }
   if (screen === "dm-group") {
     c.waddles.groupDms.value = [{ id: "g1", roomJid: room("g1"), name: "Kim, Sam, Noor" }];
     c.waddles.channels.value = [...c.waddles.channels.value, { id: "g1", name: "Kim, Sam, Noor", jid: room("g1"), isGroupDm: true } as never];

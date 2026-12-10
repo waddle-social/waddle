@@ -46,7 +46,7 @@ const rootClass = css({
   _before: { content: '""', position: "absolute", inset: "-6px 0" },
   "& svg": { width: "24px", height: "12px", pointerEvents: "none" },
   _hover: { bg: "state.hover", color: "fg" },
-  _focusVisible: { outline: "2px solid {colors.focus}", outlineOffset: "-2px", color: "fg" },
+  _focusVisible: { outline: "focus", outlineOffset: "-2px", color: "fg" },
 });
 const draggingClass = css({ bg: "action.subtle", color: "action.text", _hover: { bg: "action.subtle", color: "action.text" } });
 </script>

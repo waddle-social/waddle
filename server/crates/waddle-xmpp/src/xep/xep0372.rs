@@ -142,39 +142,11 @@ impl Reference {
         self.ref_type == ReferenceType::Mention
     }
 
-    /// Extract the bare JID referenced by this `<reference/>` URI.
-    ///
-    /// Per RFC 5122 / RFC 3986 an XMPP URI of the form `xmpp:<jid>`
-    /// may carry:
-    ///
-    /// - an authority resource (`xmpp:alice@example.com/web`);
-    /// - a query component introduced by `?` whose key/value pairs
-    ///   are separated by `;` (RFC 5122 §2.7.1, e.g.
-    ///   `xmpp:room@muc?join` or `xmpp:room@muc?message;subject=foo`);
-    /// - a fragment component introduced by `#` (RFC 3986 §3.5).
-    ///
-    /// The XEP-0372 §3.2 (Mentions) semantics target the
-    /// user's bare JID, so strip the resource component and any
-    /// trailing query (`?`) or fragment (`#`) before returning.
-    /// `;` does NOT delimit the start of the query — it separates
-    /// keys WITHIN the query — but the per-key parser doesn't run
-    /// here; we only need the JID prefix, so splitting on `?` and
-    /// `#` is sufficient and correct (Copilot review on PR #738).
-    /// Returns `None` for unparseable URIs.
+    /// The bare JID this `<reference/>` URI names: RFC 5122, resource,
+    /// query and fragment ignored, the localpart percent-decoded. XEP-0372
+    /// §3.2 mentions target the bare JID. `None` for an unparseable URI.
     pub fn bare_jid(&self) -> Option<jid::BareJid> {
-        let jid_part = self
-            .uri
-            .strip_prefix("xmpp:")?
-            .split(['?', '#'])
-            .next()?
-            .trim();
-        if jid_part.is_empty() {
-            return None;
-        }
-        jid_part
-            .parse::<jid::Jid>()
-            .ok()
-            .map(|parsed| parsed.to_bare())
+        waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(&self.uri)
     }
 }
 
@@ -193,10 +165,12 @@ pub trait ReferenceCarrier {
 
     /// Returns `true` if this carrier mentions a specific JID.
     fn mentions_jid(&self, jid: &str) -> bool {
-        let xmpp_uri = format!("xmpp:{jid}");
+        let Ok(jid) = jid.parse::<jid::BareJid>() else {
+            return false;
+        };
         self.references()
             .iter()
-            .any(|r| r.is_mention() && r.uri == xmpp_uri)
+            .any(|r| r.is_mention() && r.bare_jid().as_ref() == Some(&jid))
     }
 
     /// Returns `true` if this carrier has any references.

@@ -6,7 +6,7 @@ const ATTRIBUTE_NODE = 6;
 const DIRECTIVE_NODE = 7;
 
 describe("ChatHeader notification settings routing", () => {
-  test("routes room notification settings as private groups before direct chats", async () => {
+  test("routes room notification settings by the room's kind before direct chats", async () => {
     const source = await Bun.file(new URL("../src/components/chat/ChatHeader.vue", import.meta.url)).text();
     const { descriptor } = parse(source);
     const buttons = findElements(descriptor.template?.ast, "NotifyModeButton");
@@ -17,7 +17,7 @@ describe("ChatHeader notification settings routing", () => {
     for (const [roomButton, dmButton] of [buttons.slice(0, 2), buttons.slice(2, 4)]) {
       expect(directiveExp(roomButton, "if")).toBe("channel?.jid");
       expect(bindExp(roomButton, "room-jid")).toBe("channel.jid");
-      expect(attributeValue(roomButton, "conversation-kind")).toBe("private-group");
+      expect(bindExp(roomButton, "conversation-kind")).toBe("roomConversationKind(channel.features)");
 
       expect(directiveExp(dmButton, "else-if")).toBe("dmPeer?.peerJid");
       expect(bindExp(dmButton, "room-jid")).toBe("dmPeer.peerJid");

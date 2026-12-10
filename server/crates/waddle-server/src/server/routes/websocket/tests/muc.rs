@@ -5580,8 +5580,7 @@ impl RecordingSfu {
 impl waddle_sfu::SfuService for RecordingSfu {
     fn issue_join_token(
         &self,
-        _: &waddle_sfu::CallId,
-        _: &waddle_sfu::Identity,
+        _: &waddle_sfu::MintGrant,
         _: waddle_sfu::MediaCapabilities,
     ) -> Result<waddle_sfu::JoinToken, waddle_sfu::SfuError> {
         unimplemented!("not exercised by this test")

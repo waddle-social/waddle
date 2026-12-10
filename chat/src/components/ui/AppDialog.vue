@@ -22,8 +22,10 @@ const props = withDefaults(
     labelledBy?: string;
     role?: "dialog" | "alertdialog";
     size?: "sm" | "md" | "lg";
+    /** Where focus goes on close; `null` returns it to what had it before. */
+    finalFocus?: () => HTMLElement | null;
   }>(),
-  { labelledBy: undefined, role: "dialog", size: "md" },
+  { labelledBy: undefined, role: "dialog", size: "md", finalFocus: undefined },
 );
 
 const positionerClass = css({
@@ -56,7 +58,7 @@ function onOpenChange(details: DialogOpenChangeDetails) {
 </script>
 
 <template>
-  <Dialog.Root :open="open" :role="role" lazy-mount unmount-on-exit @open-change="onOpenChange">
+  <Dialog.Root :open="open" :role="role" :final-focus-el="finalFocus" lazy-mount unmount-on-exit @open-change="onOpenChange">
     <Teleport to="body">
       <Dialog.Backdrop :class="scrim()" />
       <Dialog.Positioner :class="positionerClass">

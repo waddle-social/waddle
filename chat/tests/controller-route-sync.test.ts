@@ -48,6 +48,12 @@ describe("applyMatchToShellState", () => {
     expect(ui.activePage.value).toBe("chat");
     expect(ui.sidebarMode.value).toBe("dms");
     expect(ui.showPinnedPanel.value).toBe(true);
+
+    // A view opens over the direct message and leaves its kind alone.
+    applyMatchToShellState(ui, { id: "unread" } as RouteMatch);
+    expect(ui.sidebarMode.value).toBe("dms");
+    applyMatchToShellState(ui, { id: "home" } as RouteMatch);
+    expect(ui.sidebarMode.value).toBe("channels");
   });
 
   test("stories resolves to the feed surface with story composer intent", () => {
@@ -83,6 +89,7 @@ function makeHarness(overrides: {
   openDm?: (peerJid: string) => Promise<void>;
   loadMessages?: () => Promise<void>;
   selectGroupDm?: () => Promise<boolean>;
+  isRoomTimelineCurrent?: (channelId: string) => boolean;
 } = {}) {
   const ui = useChatShellState();
   const activeThreadStack = ref<string[]>([]);
@@ -149,6 +156,8 @@ function makeHarness(overrides: {
       activeExtensionRouteKey,
       clearPendingChannelRoomJidSelection,
       openDm,
+      isRoomTimelineCurrent: overrides.isRoomTimelineCurrent ?? (() => false),
+      channelUnreadCount: (channelId) => (channelId === "general" ? 4 : 0),
       selectGroupDm,
       clearPendingChannelRoute,
     }),
@@ -253,7 +262,7 @@ describe("useRouteSync applyRouteTarget", () => {
     h.scope.stop();
   });
 
-  test.each(["rooms", "members"] as const)("%s route drops the conversation target without clearing the timeline", async (id) => {
+  test.each(["rooms", "members", "feed", "events", "unread"] as const)("%s route keeps the conversation loaded behind the view", async (id) => {
     const h = makeHarness();
     h.activeChannelId.value = "general";
     h.activeThreadStack.value = ["t1"];
@@ -262,14 +271,26 @@ describe("useRouteSync applyRouteTarget", () => {
 
     await h.routeSync.applyRouteTarget({ id } as RouteMatch, h.routeSync.beginRouteRequest());
 
-    expect(h.ui.activePage.value).toBe(id);
-    expect(h.closeDm).toHaveBeenCalledTimes(1);
-    expect(h.activeChannelId.value).toBeNull();
+    expect(h.ui.activePage.value).toBe(id === "feed" || id === "events" ? "chat" : id);
+    expect(h.closeDm).not.toHaveBeenCalled();
+    expect(h.activeChannelId.value).toBe("general");
     expect(h.activeExtensionRouteKey.value).toBeNull();
-    expect(h.activeRightPanel.value).toBeNull();
     expect(h.activeThreadStack.value).toEqual([]);
     expect(h.clearMessages).not.toHaveBeenCalled();
     h.scope.stop();
+  });
+
+  test("Back into the room that is still loaded keeps its timeline; a fresh load carries the unread count", async () => {
+    const kept = makeHarness({ isRoomTimelineCurrent: (id) => id === "general" });
+    const match = { id: "channel", params: { channelId: "general" }, search: { thread: ["t1"], pinned: false } } as RouteMatch;
+    await kept.routeSync.applyRouteTarget(match, kept.routeSync.beginRouteRequest(), { intent: "explicit-navigation" });
+    expect(kept.clearMessages).not.toHaveBeenCalled();
+    expect(kept.loadMessages).not.toHaveBeenCalled();
+    expect(kept.activeThreadStack.value).toEqual(["t1"]);
+    // Connection bootstrap is a catch-up and always loads.
+    await kept.routeSync.applyRouteTarget(match, kept.routeSync.beginRouteRequest());
+    expect(kept.loadMessages).toHaveBeenCalledWith("space-1", "general", 4, [], { intent: "automatic" });
+    kept.scope.stop();
   });
 
   test("dm route opens the exact peer and restores panels", async () => {
@@ -280,7 +301,7 @@ describe("useRouteSync applyRouteTarget", () => {
       search: { thread: ["t1", "t2", "t1"], pinned: false },
     } as RouteMatch, h.routeSync.beginRouteRequest());
 
-    expect(h.openDm).toHaveBeenCalledWith("bob@example.com", { intent: "automatic" });
+    expect(h.openDm).toHaveBeenCalledWith("bob@example.com", { intent: "automatic", keepIfOpen: false });
     expect(h.activeThreadStack.value).toEqual(["t1", "t2", "t1"]);
     expect(h.activeRightPanel.value).toBe("thread");
     // Dedup: the stack repeats t1 but each thread backfills once.
@@ -297,7 +318,7 @@ describe("useRouteSync applyRouteTarget", () => {
     await h.routeSync.applyRouteTarget({
       id: "dm", params: { peerJid }, search: { thread: [], pinned: false },
     }, h.routeSync.beginRouteRequest());
-    expect(h.openDm).toHaveBeenCalledWith(peerJid, { intent: "automatic" });
+    expect(h.openDm).toHaveBeenCalledWith(peerJid, { intent: "automatic", keepIfOpen: false });
     expect(h.forgetPeer).not.toHaveBeenCalled();
     expect(h.selectGroupDm).not.toHaveBeenCalled();
     expect(h.loadMessages).not.toHaveBeenCalled();
@@ -311,7 +332,7 @@ describe("useRouteSync applyRouteTarget", () => {
     await h.routeSync.applyRouteTarget({
       id: "dm", params: { peerJid: "chat@example.com" }, search: { thread: [], pinned: false },
     }, h.routeSync.beginRouteRequest());
-    expect(h.openDm).toHaveBeenCalledWith("chat@example.com", { intent: "automatic" });
+    expect(h.openDm).toHaveBeenCalledWith("chat@example.com", { intent: "automatic", keepIfOpen: false });
     expect(h.forgetPeer).not.toHaveBeenCalled();
     h.scope.stop();
   });
@@ -368,7 +389,7 @@ describe("useRouteSync applyRouteTarget", () => {
     expect(h.loadMessages).toHaveBeenCalledWith(
       "space-1",
       "general",
-      0,
+      4, // the room's unread count, for the unread divider
       [],
       { intent: "automatic" },
     );
@@ -392,7 +413,7 @@ describe("useRouteSync applyRouteTarget", () => {
     expect(h.loadMessages).toHaveBeenCalledWith(
       "space-1",
       "general",
-      0,
+      4,
       [],
       { intent: "explicit-navigation" },
     );

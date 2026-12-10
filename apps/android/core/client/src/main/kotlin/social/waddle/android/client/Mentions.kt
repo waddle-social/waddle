@@ -28,8 +28,17 @@ val BROADCAST_MENTIONS: Map<String, String> = mapOf(
     BROADCAST_HERE to BROADCAST_HERE,
 )
 
-/** The XEP-0372 mention URI of [bareJid] (`xmpp:` + canonical bare JID). */
-fun mentionUriFor(bareJid: String): String = "xmpp:${canonicalMentionIdentifier(bareJid)}"
+/**
+ * The XEP-0372 mention URI of [bareJid]: `xmpp:` + the canonical bare JID
+ * with its localpart percent-encoded like `encodeURIComponent`, so a `?`,
+ * `#` or `%` in it never reads as a query, fragment or escape (the shared
+ * convention of the server's `xmpp_uri` and every client).
+ */
+fun mentionUriFor(bareJid: String): String {
+    val jid = canonicalMentionIdentifier(bareJid)
+    val at = jid.lastIndexOf('@')
+    return if (at < 0) "xmpp:$jid" else "xmpp:${encodeUriComponent(jid.substring(0, at))}${jid.substring(at)}"
+}
 
 /**
  * The canonical bare JID a mention URI targets, or `null` when the URI
@@ -284,19 +293,63 @@ data class MentionRef(
 )
 
 /**
- * Web `canonicalMentionIdentifier` parity: trim, drop an `xmpp:` scheme,
- * drop leading `@`s, cut at the first `?`/`#`, lowercase.
+ * Web `canonicalMentionIdentifier` parity. An `xmpp:` URI (scheme matched
+ * case-insensitively) is cut at its first raw `?`/`#`, THEN percent-decoded
+ * as UTF-8 (`""` when that fails), and loses any `/resource`. Anything else
+ * (a JID or typed label) is only trimmed of leading `@`s. Both lowercase.
  */
 private fun canonicalMentionIdentifier(value: String): String {
     val trimmed = value.trim()
-    val noScheme = if (trimmed.startsWith("xmpp:", ignoreCase = true)) {
-        trimmed.substring("xmpp:".length)
-    } else {
-        trimmed
+    if (!trimmed.startsWith(XMPP_URI_SCHEME, ignoreCase = true)) {
+        return trimmed.dropWhile { it == '@' }.lowercase()
     }
-    return noScheme
-        .dropWhile { it == '@' }
-        .substringBefore('?')
-        .substringBefore('#')
-        .lowercase()
+    val raw = trimmed.substring(XMPP_URI_SCHEME.length).substringBefore('?').substringBefore('#')
+    val decoded = percentDecodeUtf8(raw) ?: return ""
+    return decoded.substringBefore('/').lowercase()
 }
+
+private const val XMPP_URI_SCHEME = "xmpp:"
+
+/** `encodeURIComponent`: keep `A-Z a-z 0-9 - _ . ! ~ * ' ( )`, else UTF-8 `%XX`. */
+private fun encodeUriComponent(value: String): String = buildString {
+    for (byte in value.toByteArray(Charsets.UTF_8)) {
+        val unit = byte.toInt() and BYTE_MASK
+        val char = unit.toChar()
+        if (unit < ASCII_LIMIT && (char.isLetterOrDigit() || char in URI_COMPONENT_MARKS)) {
+            append(char)
+        } else {
+            append('%').append("%02X".format(unit))
+        }
+    }
+}
+
+/**
+ * Percent-decode [value] as UTF-8; a `%` not followed by two hex digits
+ * stays literal. `null` when the bytes are not UTF-8.
+ */
+private fun percentDecodeUtf8(value: String): String? {
+    if ('%' !in value) return value
+    val bytes = value.toByteArray(Charsets.UTF_8)
+    val out = java.io.ByteArrayOutputStream(bytes.size)
+    var index = 0
+    while (index < bytes.size) {
+        val high = bytes.getOrNull(index + 1)?.let { Character.digit(it.toInt(), HEX_RADIX) } ?: -1
+        val low = bytes.getOrNull(index + 2)?.let { Character.digit(it.toInt(), HEX_RADIX) } ?: -1
+        if (bytes[index] == '%'.code.toByte() && high >= 0 && low >= 0) {
+            out.write(high * HEX_RADIX + low)
+            index += PERCENT_ESCAPE_LENGTH
+        } else {
+            out.write(bytes[index].toInt())
+            index++
+        }
+    }
+    return runCatching {
+        Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+    }.getOrNull()
+}
+
+private const val URI_COMPONENT_MARKS = "-_.!~*'()"
+private const val BYTE_MASK = 0xFF
+private const val ASCII_LIMIT = 0x80
+private const val HEX_RADIX = 16
+private const val PERCENT_ESCAPE_LENGTH = 3

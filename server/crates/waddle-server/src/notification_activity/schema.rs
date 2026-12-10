@@ -226,22 +226,22 @@ impl NotificationActivityStore {
             return Ok(());
         }
 
-        let mut tx = self.db.begin().await?;
+        let i64_type = i64_type.to_owned();
+        self.db
+            .write(move |tx| {
+                let i64_type = i64_type.as_str();
         tx.execute(
             "DROP INDEX IF EXISTS idx_notification_activity_conversation_active",
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             "ALTER TABLE notification_activity RENAME TO notification_activity_old_chat_state_check",
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             &notification_activity_table_sql(i64_type, false, "notification_activity"),
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             r#"
             INSERT INTO notification_activity (
@@ -266,12 +266,11 @@ impl NotificationActivityStore {
             FROM notification_activity_old_chat_state_check
             "#,
             (),
-        )
-        .await?;
-        tx.execute("DROP TABLE notification_activity_old_chat_state_check", ())
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        )?;
+        tx.execute("DROP TABLE notification_activity_old_chat_state_check", ())?;
+                Ok(())
+            })
+            .await
     }
     async fn sqlite_last_chat_state_constraint_is_stale(
         &self,
@@ -297,22 +296,22 @@ impl NotificationActivityStore {
             return Ok(());
         }
 
-        let mut tx = self.db.begin().await?;
+        let i64_type = i64_type.to_owned();
+        self.db
+            .write(move |tx| {
+                let i64_type = i64_type.as_str();
         tx.execute(
             "DROP INDEX IF EXISTS idx_notification_activity_conversation_active",
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             "ALTER TABLE notification_activity RENAME TO notification_activity_old_presence_show_check",
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             &notification_activity_table_sql(i64_type, false, "notification_activity"),
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             r#"
             INSERT INTO notification_activity (
@@ -337,15 +336,14 @@ impl NotificationActivityStore {
             FROM notification_activity_old_presence_show_check
             "#,
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             "DROP TABLE notification_activity_old_presence_show_check",
             (),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
+        )?;
+                Ok(())
+            })
+            .await
     }
 
     async fn sqlite_presence_show_constraint_is_stale(

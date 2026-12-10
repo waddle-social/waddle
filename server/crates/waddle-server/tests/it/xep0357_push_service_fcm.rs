@@ -278,6 +278,22 @@ fn data_form_field(var: &str, value: &str) -> Element {
 /// XEP-0357 §4 notification with the summary form (carrying
 /// `last-message-sender` / `last-message-body`, which XEP-0357 allows)
 /// and the Waddle routing context.
+/// The item with `<context seq/>`: the message's archive position.
+fn with_seq(mut item: PubSubItem, seq: u64) -> PubSubItem {
+    if let Some(context) = item
+        .payload
+        .as_mut()
+        .and_then(|payload| payload.get_child_mut("context", "urn:waddle:push:context:0"))
+    {
+        context.set_attr(
+            minidom::rxml::Namespace::NONE,
+            minidom::rxml::xml_ncname!("seq").to_owned(),
+            seq.to_string(),
+        );
+    }
+    item
+}
+
 fn notification_item(item_id: &str, class: &str, message_count: u32) -> PubSubItem {
     let summary = Element::builder("x", NS_DATA_FORMS)
         .append(data_form_field("FORM_TYPE", "urn:xmpp:push:summary"))
@@ -1265,4 +1281,64 @@ async fn persistent_pre_send_token_failure_stops_at_budget_without_contacting_pr
         assert!(sender.calls().is_empty());
         assert_eq!(attempt_statuses(&store, &node).await.len(), 24);
     }
+}
+
+/// Read-clear: a conversation read elsewhere sends the Android devices that
+/// were sent its banner one data-only message whose encrypted v1 envelope
+/// has `class: "read"` and no item. Google still sees ciphertext only.
+#[tokio::test]
+async fn read_clear_sends_one_encrypted_read_envelope_to_bannered_android_devices() {
+    let sender = FakeFcmSender::default();
+    let store = store_with_fcm(sender.clone(), CountingTokens::new()).await;
+    let owner = owner();
+    let peer: BareJid = "bob@example.com".parse().expect("peer");
+    let phone = AndroidDevice::new("fcm-token-phone");
+    let node = android_node(&store, &owner, APP_ID, &[("phone", &phone)]).await;
+
+    let clear = |through: Option<u64>| {
+        let (store, owner, peer) = (store.clone(), owner.clone(), peer.clone());
+        async move {
+            store
+                .send_read_clear(&owner, &peer, None, through)
+                .await
+                .expect("clear")
+        }
+    };
+    assert_eq!(clear(Some(7)).await, 0, "no banner was sent: no push");
+    publish(
+        &store,
+        &owner,
+        &node,
+        with_seq(notification_item("banner-1", "dm", 1), 7),
+    )
+    .await;
+    let calls = sender.calls();
+    assert_eq!(calls.len(), 1, "the banner");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&phone.decrypt(&calls[0].ciphertext()))
+            .expect("banner envelope")["seq"],
+        7
+    );
+
+    assert_eq!(clear(Some(6)).await, 0, "the read stops before the banner");
+    assert_eq!(clear(Some(7)).await, 1);
+    let calls = sender.calls();
+    let clear_call = calls.last().expect("read-clear request");
+    assert_eq!(
+        clear_call.body["message"]["android"],
+        serde_json::json!({ "priority": "NORMAL", "ttl": "600s" })
+    );
+    assert!(!clear_call.raw_body.contains("bob@example.com"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&phone.decrypt(&clear_call.ciphertext()))
+            .expect("envelope"),
+        serde_json::json!({
+            "v": 1,
+            "class": "read",
+            "conversation": "bob@example.com",
+            "seq": 7,
+            "to": owner.to_string(),
+        })
+    );
+    assert_eq!(clear(Some(7)).await, 0, "cleared once per read");
 }

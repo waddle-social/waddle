@@ -372,8 +372,9 @@ pub(super) async fn release_transient_reflection(
     let key = decision
         .message_key
         .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+    // A read: it does not wait for the writer.
     let mut tx = uow
-        .begin_with_timeouts(PROBE_TIMEOUT, PROBE_TIMEOUT)
+        .begin_read_with_timeouts(PROBE_TIMEOUT, PROBE_TIMEOUT)
         .await?;
     let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)
         .await?

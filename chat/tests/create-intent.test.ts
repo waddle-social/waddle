@@ -132,3 +132,38 @@ describe("create intent form model", () => {
     });
   });
 });
+
+describe("create dialog modes", () => {
+  async function render(form: CreateFormData, defaultSpaceNode: string | null): Promise<string> {
+    const { renderVueComponentWithTeleports } = await import("./helpers/render-vue-sfc");
+    const { html, teleports } = await renderVueComponentWithTeleports(
+      "../src/components/modals/CreateChannelDialog.vue",
+      { open: true, form, isSubmitting: false, spaces: [{ node: "eng", name: "Engineering" }], defaultSpaceNode },
+      import.meta.url,
+    );
+    return html + Object.values(teleports).join("");
+  }
+
+  it("offers Room and Space, with the room's Space as a choice", async () => {
+    const html = await render(defaultCreateForm(), null);
+    expect(html).toContain("What to create");
+    expect(html).toContain("New room");
+    expect(html).toContain("No space");
+  });
+
+  it("opened from a Space, has no mode switch and the Space preselected", async () => {
+    const html = await render(defaultCreateFormForContext("eng"), "eng");
+    expect(html).not.toContain("What to create");
+    expect(html).toContain("Engineering");
+  });
+
+  it("shows the first-run preset as a Space with its first room", async () => {
+    const html = await render(
+      { intent: "space-with-muc", space_name: "", space_description: "", muc_name: "general", muc_description: "", muc_type: "text" },
+      null,
+    );
+    expect(html).toContain("New space");
+    expect(html).toContain("First room (optional)");
+    expect(html).toContain('value="general"');
+  });
+});

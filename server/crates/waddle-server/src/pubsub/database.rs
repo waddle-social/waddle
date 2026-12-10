@@ -1,10 +1,46 @@
-use crate::db::Rows;
+use std::future::Future;
+
+use crate::db::{DatabaseError, IntoParams, Rows, WriteTransaction};
+use waddle_db::TxSite;
 use waddle_xmpp::XmppError;
 
 use super::DatabasePubSubStorage;
-use crate::db::IntoParams;
+
+/// Why a pubsub writer command failed. A database failure while the
+/// transaction begins, runs or commits surfaces as an internal error, as the
+/// awaited transaction's did.
+pub(super) struct PubSubWriteError(pub(super) XmppError);
+
+impl From<DatabaseError> for PubSubWriteError {
+    fn from(error: DatabaseError) -> Self {
+        Self(XmppError::internal(error.to_string()))
+    }
+}
+
+impl From<XmppError> for PubSubWriteError {
+    fn from(error: XmppError) -> Self {
+        Self(error)
+    }
+}
 
 impl DatabasePubSubStorage {
+    /// Run `command` as one write transaction on the tenant writer. Not an
+    /// `async fn`: the transaction is attributed to the caller's site.
+    #[track_caller]
+    pub(super) fn write<T, F>(&self, command: F) -> impl Future<Output = Result<T, XmppError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, PubSubWriteError> + Send + 'static,
+    {
+        let site = TxSite::caller();
+        async move {
+            self.db
+                .write_at(site, command)
+                .await
+                .map_err(|PubSubWriteError(error)| error)
+        }
+    }
+
     pub(super) async fn query(
         &self,
         sql: &str,

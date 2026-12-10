@@ -16,8 +16,8 @@ import type { XmppStatusSnapshot } from "@/lib/xmpp-client";
 const RECONNECTING_NOTICE_DELAY_MS = 3000;
 
 /**
- * The notice card (Connection-Notices board), shared by ContentArea's
- * banner and SupersededRecoveryBanner. `connectionToneClasses[tone].banner` adds the
+ * The notice card (Connection-Notices board) the app shell shows above every
+ * page. `connectionToneClasses[tone].banner` adds the
  * state's border colour.
  */
 export const connectionNoticeClasses = {

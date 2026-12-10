@@ -216,11 +216,12 @@ mod tests {
         let mut context = ctx(&jid);
         context.participant_registration = None;
         let iq = muji_session_initiate_iq("general@muc.waddle.test");
-        let BindingDispatchOutcome::Admit(prepared) = handler.handle_for_binding(&iq, &context)
+        let BindingDispatchOutcome::Admit(mut prepared) = handler.handle_for_binding(&iq, &context)
         else {
             panic!("authorized Muji request must pause before any SFU work");
         };
         assert!(sfu.active_calls().is_empty());
+        assert_eq!(prepared.admit(&context, false), Ok(()));
         let call = prepared.call_id().clone();
         let binding = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
         sfu.project_call_binding(&call, binding);
@@ -236,6 +237,39 @@ mod tests {
     }
 
     #[test]
+    fn a_prepared_join_resumed_without_tenant_admission_mints_nothing() {
+        use crate::protocol::traits::BindingDispatchOutcome;
+        let sfu = fixture_livekit_sfu();
+        let handler = JingleHandler::new(sfu.clone());
+        let jid = test_ctx_jid();
+        let mut context = ctx(&jid);
+        context.participant_registration = None;
+        let iq = muji_session_initiate_iq("general@muc.waddle.test");
+        let BindingDispatchOutcome::Admit(prepared) = handler.handle_for_binding(&iq, &context)
+        else {
+            panic!("authorized Muji request must pause before any SFU work");
+        };
+        let call = prepared.call_id().clone();
+        let binding = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+        sfu.project_call_binding(&call, binding);
+        context.participant_registration =
+            sfu.participant_registration_expectation(&call, &Identity::from_jid(jid.clone()));
+
+        // The tenant check never ran, so there is no grant to mint for.
+        let publication = prepared.resume(&context, binding, sfu.clone());
+
+        let [OutboundEvent::SendStanza(reply)] = publication.events.as_slice() else {
+            panic!("expected one refusal: {:?}", publication.events);
+        };
+        assert!(
+            matches!(&**reply, Stanza::Iq(iq) if matches!(**iq, Iq::Error { .. })),
+            "{reply:?}"
+        );
+        assert!(publication.muji_completion.is_none());
+        assert!(!sfu.has_call_participant(&call, &Identity::from_jid(jid)));
+    }
+
+    #[test]
     fn deferred_direct_accept_is_fenced_to_the_invites_binding_and_retryable() {
         use crate::protocol::traits::BindingDispatchOutcome;
         let sfu = fixture_livekit_sfu();
@@ -243,12 +277,13 @@ mod tests {
         let alice = test_ctx_jid();
         let bob: FullJid = "bob@waddle.test/phone".parse().expect("peer JID");
         let initiate = session_initiate_iq(alice.as_str(), bob.as_str(), "prepared-direct");
-        let BindingDispatchOutcome::Admit(prepared) =
+        let BindingDispatchOutcome::Admit(mut prepared) =
             handler.handle_for_binding(&initiate, &ctx(&alice))
         else {
             panic!("valid direct invite must defer admission");
         };
         assert!(sfu.active_calls().is_empty());
+        assert_eq!(prepared.admit(&ctx(&alice), false), Ok(()));
         let call = prepared.call_id().clone();
         let binding = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
         sfu.project_call_binding(&call, binding);
@@ -277,22 +312,26 @@ mod tests {
         assert!(!prepared.allow_new());
         assert_eq!(prepared.expected_accept_binding(), Some(binding));
         prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
-        let BindingDispatchOutcome::Admit(retry) = handler.handle_for_binding(&accept, &ctx(&bob))
+        let BindingDispatchOutcome::Admit(mut retry) =
+            handler.handle_for_binding(&accept, &ctx(&bob))
         else {
             panic!("failed durable acceptance restores the claimed invite");
         };
         assert_eq!(retry.expected_accept_binding(), Some(binding));
+        assert_eq!(retry.admit(&ctx(&bob), true), Ok(()));
         let held_accept = retry.resume(&ctx(&bob), binding, sfu.clone());
         assert!(matches!(
             held_accept.events.as_slice(),
             [OutboundEvent::RouteToConnection { .. }]
         ));
         drop(held_accept); // Simulate a failed durable publication commit.
-        let BindingDispatchOutcome::Admit(retry) = handler.handle_for_binding(&accept, &ctx(&bob))
+        let BindingDispatchOutcome::Admit(mut retry) =
+            handler.handle_for_binding(&accept, &ctx(&bob))
         else {
             panic!("an uncommitted acceptance restores the claimed invite");
         };
         let successor = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+        assert_eq!(retry.admit(&ctx(&bob), true), Ok(()));
         let publication = retry.resume(&ctx(&bob), successor, sfu);
         assert!(
             matches!(publication.events.as_slice(), [OutboundEvent::SendStanza(stanza)] if matches!(stanza.as_ref(), Stanza::Iq(iq) if matches!(iq.as_ref(), Iq::Error { .. })))

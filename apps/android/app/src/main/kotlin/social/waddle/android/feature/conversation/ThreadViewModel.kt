@@ -52,7 +52,9 @@ class ThreadViewModel(
     } else {
         sessionManager.displayNames.map { names -> dmMentionCandidatesOf(conversationJid, names) }
     },
-    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(conversationJid, query) },
+    mentionDirectorySearch = { query ->
+        sessionManager.searchMentionUsers(conversationJid, query, isRoom = isGroupchat)
+    },
     occupantPresence = if (isGroupchat) {
         sessionManager.presenceStore.occupants
             .map { rooms -> rooms[conversationJid].orEmpty() }

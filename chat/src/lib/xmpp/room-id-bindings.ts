@@ -3,7 +3,7 @@ import { bareJidKey, barePeerJid } from "./jid";
 export class AmbiguousRoomIdError extends Error {
 	constructor() {
 		super(
-			"This channel has conflicting room addresses. Reload after correcting the room directory.",
+			"This room has conflicting room addresses. Reload after correcting the room directory.",
 		);
 		this.name = "AmbiguousRoomIdError";
 	}

@@ -15,9 +15,11 @@ pub use maintenance::{
     receipt_complete_nonterminal_keys, recovery_evidence_pooled,
     unreceipted_nonterminal_candidates, RecoveryCandidate, RecoveryEvidence,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use retention::refresh_retention_with_db_clock;
 pub(crate) use retention::{
     invalidate_retention, invalidate_retention_in_write, refresh_retention,
-    refresh_retention_in_write, refresh_retention_with_db_clock,
+    refresh_retention_in_write, refresh_retention_with_db_clock_in_write,
 };
 #[cfg(test)]
 mod authority_tests;
@@ -150,10 +152,10 @@ pub(crate) use waddle_db::ingress_epoch::{
 pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer;
+#[cfg(test)]
+pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer_at;
 pub use waddle_db::typed_entry::EnteredTransaction;
 pub(crate) use waddle_db::typed_entry::{
-    begin_guarded_store_writer_at, begin_ingress_entry_at, begin_unattested_raw_writer_at,
-    begin_unattested_receipt_writer, enter_ingress_write_transaction, open_unattested_gc_writer,
-    record_entry_outcome, GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError,
-    IngressEntryRequest, IngressEntryTransaction,
+    begin_ingress_entry_at, enter_ingress_write_transaction, record_entry_outcome,
+    IngressEntryAcquisition, IngressEntryError, IngressEntryRequest, IngressEntryTransaction,
 };

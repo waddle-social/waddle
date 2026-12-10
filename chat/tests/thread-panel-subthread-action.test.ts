@@ -235,6 +235,9 @@ describe("ThreadPanel desktop sub-thread action", () => {
     );
     expect(swipeAction).toContain('emit("openThread", threadActionTargetId.value)');
     expect(swipeAction).not.toContain("props.message.threadId ?? props.message.id");
+    expect(swipeAction).toContain("if (threadActionHidden.value || isUnsent.value) return;");
+    expect(toolbarWiring).toContain(':hide-thread-action="threadActionHidden"');
+    expect(actionSheetWiring).toContain(':hide-thread-action="threadActionHidden"');
   });
 
   test("ThreadPanel targets a reply row's own child thread", () => {
@@ -245,6 +248,8 @@ describe("ThreadPanel desktop sub-thread action", () => {
     );
     expect(rootCard).toContain(':thread-action-thread-id="activeThreadId ?? message.id"');
     expect(rootCard).not.toContain(':thread-action-thread-id="message.id"');
+    // The open thread's own root row offers no thread action.
+    expect(rootCard).toContain("hide-thread-action");
 
     const replyCard = sourceBlockAfter(
       threadPanelSource,
@@ -253,6 +258,8 @@ describe("ThreadPanel desktop sub-thread action", () => {
       '<div v-if="replyChildHasNestedThread(message)"',
     );
     expect(replyCard).toContain(':thread-action-thread-id="replyChildThreadId(message)"');
+    // A reply offers the thread action only once it has a sub-thread to open.
+    expect(replyCard).toContain(':hide-thread-action="!replyChildHasNestedThread(message)"');
     expect(replyCard).toContain(":thread-reply-count=\"callThreadAnchorReplyCount(message, threadIndex) ?? replyChildThreadCount(message)\"");
 
     const childThreadAction = sourceBlock(

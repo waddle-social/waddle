@@ -26,11 +26,11 @@ const rootClass = css({
   flexWrap: "wrap",
   margin: "{spacing.2} {spacing.4}",
   padding: "{spacing.2.5} {spacing.3}",
-  borderRadius: "12px",
+  borderRadius: "control",
   bg: "surface",
   border: "1px solid {colors.border}",
   color: "fg",
-  fontSize: "13px",
+  fontSize: "xs",
   "& > svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" },
 });
 const messageClass = css({ flex: "1 1 240px", minWidth: 0 });

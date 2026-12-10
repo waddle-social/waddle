@@ -6,7 +6,7 @@
  * spaces, and channels.
  */
 import type { MemberSummary, RoomBotSummary } from "../chat-types";
-import { jidLocalpart } from "./jid";
+import { barePeerJid, jidLocalpart } from "./jid";
 import { stanzaErrorContext } from "./stanza-error-context";
 import type { ListRoomMembersOptions, XmppErrorEvent } from "./types";
 import type {
@@ -142,6 +142,30 @@ export class MucAdmin {
       throw new RoomMemberListUnavailableError();
     }
     return members;
+  }
+
+  /**
+   * Whether `selfJid` is an owner or admin of `roomJid`, read from the room's
+   * owner and admin lists (XEP-0045 §9.5, §10.5). A list the room refuses
+   * with `<forbidden/>` means not on it; any other failure rejects.
+   */
+  async administersRoom(roomJid: string, selfJid: string): Promise<boolean> {
+    const xmpp = await this.deps.requireConnectedXmpp();
+    const self = barePeerJid(selfJid).toLowerCase();
+    for (const affiliation of ["owner", "admin"] as const) {
+      let items: WasmRoomMember[] | null | undefined;
+      try {
+        items = await xmpp.list_room_members?.(roomJid, affiliation);
+      } catch (error) {
+        // XEP-0045 refuses a list to an occupant without the standing to
+        // read it with <forbidden/>: not on that list. Any other failure says
+        // nothing, so the caller may ask again.
+        if (stanzaErrorContext(error).condition !== "forbidden") throw error;
+        continue;
+      }
+      if ((items ?? []).some((item) => item.jid && barePeerJid(item.jid).toLowerCase() === self)) return true;
+    }
+    return false;
   }
 
   /** The bots the server declares for a room; they hold no affiliation, so `listRoomMembers` never returns them. */

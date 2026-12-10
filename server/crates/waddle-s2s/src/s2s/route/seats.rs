@@ -33,7 +33,10 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 use super::evidence::{SeatEvidence, StreamEvidence};
 use crate::s2s::conn::AuthenticationStrength;
 use crate::s2s::verify::TrustProfileKind;
-use waddle_db::{Database, Row};
+use waddle_db::settled::{write_settled, Settle};
+use waddle_db::{Database, Row, WriteTransaction};
+
+use super::bounded::count_bounded;
 
 /// The longest room or occupant address, or nickname, a seat stores, in
 /// bytes. Two such addresses keep the primary key below PostgreSQL's
@@ -339,25 +342,13 @@ fn decode(row: &Row) -> Result<Seat, SeatStoreError> {
 
 /// The seats matching `clause`, counted through no more than `bound` rows:
 /// a count at the bound means "at least the bound".
-async fn count_where(
-    transaction: &mut waddle_db::Transaction<'_>,
+fn count_where(
+    transaction: &mut WriteTransaction<'_, '_>,
     clause: &str,
-    mut params: Vec<waddle_db::Value>,
+    params: Vec<waddle_db::Value>,
     bound: usize,
 ) -> Result<usize, SeatStoreError> {
-    let sql = [
-        "SELECT COUNT(*) FROM (SELECT 1 FROM s2s_local_room_seats",
-        clause,
-        " LIMIT ?) AS bounded",
-    ]
-    .concat();
-    params.push(bound.into());
-    let mut rows = transaction.query(&sql, params).await.map_err(storage)?;
-    let count: i64 = match rows.next().await.map_err(storage)? {
-        Some(row) => row.get(0).map_err(storage)?,
-        None => 0,
-    };
-    Ok(usize::try_from(count).unwrap_or(usize::MAX))
+    count_bounded(transaction, "s2s_local_room_seats", clause, params, bound).map_err(storage)
 }
 
 #[async_trait]
@@ -367,7 +358,6 @@ impl SeatStore for SqlSeatStore {
             return Err(SeatStoreError::TooLong);
         }
         let account = seat.occupant.to_bare();
-        let peer = seat.occupant.domain().as_str();
         // The deployment's total is read from the last count, outside the
         // transaction: counting it for every join would read the whole
         // table under the join's lock.
@@ -382,85 +372,84 @@ impl SeatStore for SqlSeatStore {
         // of different peers run concurrently, so a room's bound can be
         // exceeded briefly by the joins of other peers in flight at once.
         // Each count reads at most its bound's rows through an index.
-        let mut transaction = self.db.begin_immediate().await.map_err(storage)?;
-        // A seat that exists is the caller's to take over or to leave: it
-        // is answered before any bound, which its own row would otherwise
-        // count against.
-        let existing = count_where(
-            &mut transaction,
-            " WHERE room_jid = ? AND occupant_jid = ?",
-            key_params(&seat.room, &seat.occupant),
-            1,
-        )
-        .await?;
-        if existing > 0 {
-            transaction.rollback().await.map_err(storage)?;
-            return Ok(SeatInsert::Exists);
-        }
-        let in_room = count_where(
-            &mut transaction,
-            " WHERE room_jid = ?",
-            waddle_db::db_params![seat.room.as_str()],
-            limits.per_room,
-        )
-        .await?;
-        let of_peer = count_where(
-            &mut transaction,
-            " WHERE occupant_domain = ?",
-            waddle_db::db_params![peer],
-            limits.per_peer,
-        )
-        .await?;
-        let of_account = count_where(
-            &mut transaction,
-            " WHERE account_jid = ?",
-            waddle_db::db_params![account.as_str()],
-            limits.per_account,
-        )
-        .await?;
-        if in_room >= limits.per_room
-            || of_peer >= limits.per_peer
-            || of_account >= limits.per_account
-            || total >= limits.total
-        {
-            transaction.rollback().await.map_err(storage)?;
-            return Ok(SeatInsert::Bounds);
-        }
-        // No other join can insert this key between the check and here:
-        // the key names an occupant of this peer, whose joins wait for the
-        // lock above. The conflict clause is a guard against a second row,
-        // not a path that is expected to be taken.
-        let inserted = transaction
-            .execute(
-                "INSERT INTO s2s_local_room_seats \
-                 (room_jid, occupant_jid, account_jid, room_domain, occupant_domain, nick, \
-                 session_id, strength, trust_profile, snapshot_generation, owner_id, \
-                 lost_at_ms, updated_at_ms) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT DO NOTHING",
-                waddle_db::db_params![
-                    seat.room.as_str(),
-                    seat.occupant.as_str(),
-                    account.as_str(),
-                    seat.room.domain().as_str(),
-                    peer,
-                    seat.nick.as_str(),
-                    seat.session.to_string(),
-                    strength_code(seat.evidence.strength()),
-                    seat.evidence.trust_profile().map(trust_profile_code),
-                    seat.snapshot.to_string(),
-                    seat.owner.as_str(),
-                    seat.updated_at_ms,
-                ],
-            )
-            .await
-            .map_err(storage)?;
-        transaction.commit().await.map_err(storage)?;
-        Ok(if inserted == 1 {
-            self.adjust_total(1);
-            SeatInsert::Inserted
-        } else {
-            SeatInsert::Exists
+        let (seat, limits) = (seat.clone(), *limits);
+        let inserted = write_settled(&self.db, storage, move |transaction| {
+            let peer = seat.occupant.domain().as_str();
+            // A seat that exists is the caller's to take over or to leave: it
+            // is answered before any bound, which its own row would otherwise
+            // count against.
+            let existing = count_where(
+                transaction,
+                " WHERE room_jid = ? AND occupant_jid = ?",
+                key_params(&seat.room, &seat.occupant),
+                1,
+            )?;
+            if existing > 0 {
+                return Ok(Settle::Rollback(SeatInsert::Exists));
+            }
+            let in_room = count_where(
+                transaction,
+                " WHERE room_jid = ?",
+                waddle_db::db_params![seat.room.as_str()],
+                limits.per_room,
+            )?;
+            let of_peer = count_where(
+                transaction,
+                " WHERE occupant_domain = ?",
+                waddle_db::db_params![peer],
+                limits.per_peer,
+            )?;
+            let of_account = count_where(
+                transaction,
+                " WHERE account_jid = ?",
+                waddle_db::db_params![account.as_str()],
+                limits.per_account,
+            )?;
+            if in_room >= limits.per_room
+                || of_peer >= limits.per_peer
+                || of_account >= limits.per_account
+                || total >= limits.total
+            {
+                return Ok(Settle::Rollback(SeatInsert::Bounds));
+            }
+            // No other join can insert this key between the check and here:
+            // the key names an occupant of this peer, whose joins wait for the
+            // lock above. The conflict clause is a guard against a second row,
+            // not a path that is expected to be taken.
+            let inserted = transaction
+                .execute(
+                    "INSERT INTO s2s_local_room_seats \
+                     (room_jid, occupant_jid, account_jid, room_domain, occupant_domain, nick, \
+                     session_id, strength, trust_profile, snapshot_generation, owner_id, \
+                     lost_at_ms, updated_at_ms) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) ON CONFLICT DO NOTHING",
+                    waddle_db::db_params![
+                        seat.room.as_str(),
+                        seat.occupant.as_str(),
+                        account.as_str(),
+                        seat.room.domain().as_str(),
+                        peer,
+                        seat.nick.as_str(),
+                        seat.session.to_string(),
+                        strength_code(seat.evidence.strength()),
+                        seat.evidence.trust_profile().map(trust_profile_code),
+                        seat.snapshot.to_string(),
+                        seat.owner.as_str(),
+                        seat.updated_at_ms,
+                    ],
+                )
+                .map_err(storage)?;
+            Ok(Settle::Commit(if inserted == 1 {
+                SeatInsert::Inserted
+            } else {
+                SeatInsert::Exists
+            }))
         })
+        .await?;
+        if inserted == SeatInsert::Inserted {
+            self.adjust_total(1);
+        }
+        Ok(inserted)
     }
 
     async fn get(

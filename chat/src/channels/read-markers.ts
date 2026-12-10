@@ -7,6 +7,7 @@ import { roomKey, setLastSeen } from "@/lib/last-seen-store";
 import { latestRemoteMessageIdFor } from "@/lib/timeline-state";
 import { useReadReceiptPreference } from "@/preferences/read-receipts";
 import { reportDisplayedMarkerFailure } from "@/lib/telemetry";
+import { isFeedTimelineMessage } from "@/channels/timeline";
 
 const NS_STANZA_ID = "urn:xmpp:sid:0";
 
@@ -40,8 +41,11 @@ export function useChannelReadMarkers(deps: UseChannelReadMarkersDeps) {
 
   const firstUnseenId = ref<string | null>(null);
   const { sendDisplayedMarkers } = useReadReceiptPreference();
+  // Only what the channel feed shows: thread replies are hidden there, and
+  // anchoring a channel read on one would mark that thread read (here and,
+  // via the server, on every device) without it ever being on screen.
   const latestRemoteMessageId: ComputedRef<string | null> = computed(() =>
-    latestRemoteMessageIdFor(messages.value),
+    latestRemoteMessageIdFor(messages.value.filter(isFeedTimelineMessage)),
   );
 
   /**

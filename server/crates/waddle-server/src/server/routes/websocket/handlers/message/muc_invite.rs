@@ -253,16 +253,6 @@ pub(super) async fn handle_muc_mediated_invite(
         use crate::permissions::host_grant::RoomGate;
         match state.deps.app_state.host_grants.room(&room_jid).await {
             RoomGate::Unmanaged => {}
-            RoomGate::Managed(_) => {
-                return Some(vec![error_frame(
-                    incoming,
-                    bound_jid,
-                    deps,
-                    ErrorType::Cancel,
-                    DefinedCondition::NotAllowed,
-                    "Membership of this room is granted by its administrators.",
-                )]);
-            }
             RoomGate::Unavailable => {
                 return Some(vec![error_frame(
                     incoming,
@@ -641,9 +631,6 @@ pub(crate) async fn execute_muc_membership(
         use crate::permissions::host_grant::RoomGate;
         match state.deps.app_state.host_grants.room(&room_jid).await {
             RoomGate::Unmanaged => {}
-            RoomGate::Managed(_) => {
-                return EffectOutcome::Membership(MembershipOutcome::Preserved);
-            }
             RoomGate::Unavailable => return EffectOutcome::Unavailable,
         }
     }

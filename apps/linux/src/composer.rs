@@ -129,25 +129,38 @@ pub fn command_action(body: &str) -> Option<(Command, CommandAction)> {
     Some((command, command.action(trailing)))
 }
 
-/// Someone a room message can mention.
+/// Someone a message can mention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mentionable {
-    /// What is typed after `@`: the room nick of an occupant, or the
-    /// username of someone found in the XEP-0055 user directory.
+    /// What is typed after `@`: the room nick of an occupant, the
+    /// username of someone found in the XEP-0055 user directory, or a DM
+    /// peer's localpart.
     pub nick: String,
     /// The real bare JID.
     pub jid: String,
-    /// A directory entry's display name, shown beside the JID.
+    /// The account's display name: what the picker shows and inserts.
     pub display_name: Option<String>,
 }
 
-/// Whom an `@` in a room can name.
+impl Mentionable {
+    /// The name people are shown by: the display name, else the nick.
+    fn shown(&self) -> &str {
+        match self.display_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => name,
+            _ => &self.nick,
+        }
+    }
+}
+
+/// Whom an `@` in a conversation can name.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RoomPeople<'a> {
-    /// Present occupants with a known real JID.
+    /// Present occupants with a known real JID, or a DM's peer.
     pub occupants: &'a [Mentionable],
     /// XEP-0055 directory results for the query being typed.
     pub directory: &'a [Mentionable],
+    /// A room: room commands and `@everyone` / `@here` are offered.
+    pub in_room: bool,
 }
 
 /// One row in the suggestion popover.
@@ -163,8 +176,8 @@ pub struct Suggestion {
 
 /// Suggestions for the token being typed at `cursor` (in characters):
 /// commands (the built-ins, then the server's extension commands) while
-/// the first word starts with `/`, and in a room, the occupants,
-/// directory users and broadcasts an `@word` could name.
+/// the first word starts with `/`, and the occupants, directory users and
+/// (in a room) broadcasts an `@word` could name.
 pub fn suggestions_with(
     text: &str,
     cursor: usize,
@@ -177,7 +190,8 @@ pub fn suggestions_with(
     }
     if before.first() == Some(&'/') && !before.iter().any(|c| c.is_whitespace()) {
         let query: String = before[1..].iter().collect();
-        return command_suggestions(&query.to_lowercase(), cursor, extensions, room.is_some());
+        let in_room = room.is_some_and(|people| people.in_room);
+        return command_suggestions(&query.to_lowercase(), cursor, extensions, in_room);
     }
     let Some(people) = room else {
         return Vec::new();
@@ -238,29 +252,35 @@ fn command_suggestions(
 }
 
 /// Matching occupants, then directory users not already listed, then
-/// broadcasts.
+/// broadcasts. People show by display name, and picking one inserts it
+/// when no one else here goes by that name (the send resolves
+/// `@Display Name`), else the unambiguous nick.
 fn mention_suggestions(
     query: &str,
     people: RoomPeople<'_>,
     start: usize,
     end: usize,
 ) -> Vec<Suggestion> {
-    let mention = |label: &str, subtitle: &str| Suggestion {
-        title: format!("@{label}"),
+    let mention = |title: &str, label: &str, subtitle: &str| Suggestion {
+        title: format!("@{title}"),
         subtitle: subtitle.to_string(),
         replacement: format!("@{label} "),
         start,
         end,
     };
+    let matches = |person: &Mentionable| {
+        person.nick.to_lowercase().contains(query) || person.shown().to_lowercase().contains(query)
+    };
     let mut occupants: Vec<&Mentionable> = people
         .occupants
         .iter()
-        .filter(|person| person.nick.to_lowercase().contains(query))
+        .filter(|person| matches(person))
         .collect();
     // Prefix matches first, then alphabetical.
     occupants.sort_by_key(|person| {
-        let nick = person.nick.to_lowercase();
-        (!nick.starts_with(query), nick)
+        let name = person.shown().to_lowercase();
+        let prefix = name.starts_with(query) || person.nick.to_lowercase().starts_with(query);
+        (!prefix, name)
     });
     // The directory matched the query itself; keep its order. A directory
     // user whose label an occupant already holds is left out: picking it
@@ -278,25 +298,36 @@ fn mention_suggestions(
         listed.push(jid);
         new
     });
+    let pool: Vec<&Mentionable> = people.occupants.iter().chain(people.directory).collect();
+    let label = |person: &Mentionable| -> String {
+        let name = person.shown().to_lowercase();
+        let taken = BROADCASTS.iter().any(|(label, _)| *label == name)
+            || pool.iter().any(|other| {
+                !other.jid.eq_ignore_ascii_case(&person.jid)
+                    && (other.nick.trim().to_lowercase() == name
+                        || other.shown().to_lowercase() == name)
+            });
+        if taken { &person.nick } else { person.shown() }.to_string()
+    };
     let broadcasts = BROADCASTS
         .into_iter()
-        .filter(|(label, _)| label.starts_with(query))
-        .map(|(label, subtitle)| mention(label, subtitle));
+        .filter(|(label, _)| people.in_room && label.starts_with(query))
+        .map(|(label, subtitle)| mention(label, label, subtitle));
     occupants
         .into_iter()
         .chain(directory)
-        .map(|person| mention(&person.nick, &person_subtitle(person)))
+        .map(|person| mention(person.shown(), &label(person), &person_subtitle(person)))
         .chain(broadcasts)
         .take(MAX_SUGGESTIONS)
         .collect()
 }
 
+/// Under the display name: the nick and JID it stands for.
 fn person_subtitle(person: &Mentionable) -> String {
-    match person.display_name.as_deref().map(str::trim) {
-        Some(name) if !name.is_empty() && name != person.nick => {
-            format!("{name} · {}", person.jid)
-        }
-        _ => person.jid.clone(),
+    if person.shown() == person.nick {
+        person.jid.clone()
+    } else {
+        format!("{} · {}", person.nick, person.jid)
     }
 }
 
@@ -365,6 +396,7 @@ mod tests {
         Some(RoomPeople {
             occupants,
             directory: &[],
+            in_room: true,
         })
     }
 
@@ -445,20 +477,22 @@ mod tests {
         let room = Some(RoomPeople {
             occupants: &people,
             directory: &directory,
+            in_room: true,
         });
         let found = suggestions("hi @an", 6, room);
-        assert_eq!(titles(&found), ["@Ann", "@annette", "@anna"]);
-        assert_eq!(found[2].subtitle, "Anna Lee · anna@waddle.social");
-        assert_eq!(found[2].replacement, "@anna ");
+        assert_eq!(titles(&found), ["@Ann", "@annette", "@Anna Lee"]);
+        assert_eq!(found[2].subtitle, "anna · anna@waddle.social");
+        assert_eq!(found[2].replacement, "@Anna Lee ");
         assert_eq!(
             titles(&suggestions("@e", 2, room)),
-            ["@annette", "@anna", "@everyone"],
+            ["@annette", "@Anna Lee", "@everyone"],
             "the server matched the query; one entry per JID and per occupant label"
         );
         let clash = [user("ann", "other@waddle.social", None)];
         let clashing = Some(RoomPeople {
             occupants: &people,
             directory: &clash,
+            in_room: true,
         });
         assert_eq!(
             titles(&suggestions("@an", 3, clashing)),
@@ -471,8 +505,42 @@ mod tests {
         let crowded = Some(RoomPeople {
             occupants: &people,
             directory: &many,
+            in_room: true,
         });
         assert_eq!(suggestions("@e", 2, crowded).len(), MAX_SUGGESTIONS);
+    }
+
+    #[test]
+    fn people_show_by_display_name_and_insert_a_unique_label() {
+        let occupants = [
+            user("al", "al@waddle.social", Some("Al Smith")),
+            user("al2", "al2@waddle.social", Some("Al Smith")),
+            user("bo", "bo@waddle.social", Some("Bo Ray")),
+        ];
+        let found = suggestions("@b", 2, room(&occupants));
+        assert_eq!(titles(&found), ["@Bo Ray"]);
+        assert_eq!(found[0].subtitle, "bo · bo@waddle.social");
+        assert_eq!(found[0].replacement, "@Bo Ray ");
+        let found = suggestions("@smi", 4, room(&occupants));
+        assert_eq!(titles(&found), ["@Al Smith", "@Al Smith"]);
+        let inserted: Vec<&str> = found.iter().map(|s| s.replacement.as_str()).collect();
+        assert_eq!(
+            inserted,
+            ["@al ", "@al2 "],
+            "a shared name inserts the nick"
+        );
+    }
+
+    #[test]
+    fn a_dm_offers_its_peer_but_no_broadcasts_or_room_commands() {
+        let peer = [user("ann", "ann@waddle.social", Some("Ann Lee"))];
+        let direct = Some(RoomPeople {
+            occupants: &peer,
+            directory: &[],
+            in_room: false,
+        });
+        assert_eq!(titles(&suggestions("@", 1, direct)), ["@Ann Lee"]);
+        assert!(suggestions("@ev", 3, direct).is_empty());
     }
 
     #[test]

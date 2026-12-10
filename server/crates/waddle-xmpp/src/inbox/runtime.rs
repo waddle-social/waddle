@@ -7,12 +7,13 @@ use xmpp_parsers::message::Message;
 
 use super::{ConversationKind, InboxEntry};
 use crate::mam::STANZA_ID_NS;
+use crate::xep::xep0308::{extract_correction_from_message, Correction};
 use crate::xep::xep0424::extract_retraction_from_message;
+use crate::xep::xep0424::Retraction;
+use crate::xep::xep0425::{extract_moderation_result, ModerationResult};
 use crate::xep::xep0430::InboxQuery;
-use crate::xep::{
-    has_file_sharing, is_moderation_result_message, is_reaction_message, is_sticker_message,
-    should_skip_storage,
-};
+use crate::xep::xep0444::is_reaction_only_message;
+use crate::xep::{has_file_sharing, is_sticker_message, should_skip_storage};
 
 /// Longest preview, thread title or author label an inbox row carries, in
 /// characters.
@@ -32,8 +33,50 @@ pub fn bounded_label(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// A message that revises an earlier one instead of adding to the
+/// conversation.
+///
+/// A revision never counts as unread and never becomes the row's last
+/// message: it only replaces the preview of a row whose last message is the
+/// one it revises.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxRevision {
+    /// XEP-0308 correction: the preview becomes the corrected text.
+    Correction(Correction),
+    /// XEP-0424 retraction request: the preview is cleared.
+    Retraction(Retraction),
+    /// XEP-0425 moderation result: the preview is cleared.
+    Moderation(ModerationResult),
+}
+
+/// Classify `msg` as a revision of an earlier message, if it is one.
+pub fn inbox_revision(msg: &Message) -> Option<InboxRevision> {
+    // A moderation result carries its own `<retract/>`, so it is checked
+    // before the plain retraction request.
+    if let Some(moderation) = extract_moderation_result(msg) {
+        return Some(InboxRevision::Moderation(moderation));
+    }
+    if let Some(crate::xep::RetractionKind::Request(retraction)) =
+        extract_retraction_from_message(msg)
+    {
+        return Some(InboxRevision::Retraction(retraction));
+    }
+    extract_correction_from_message(msg).map(InboxRevision::Correction)
+}
+
+/// Whether a projected message is a new conversation message: one that bumps
+/// the recipient's unread count and becomes the row's last message.
+pub fn counts_as_unread(msg: &Message) -> bool {
+    inbox_revision(msg).is_none()
+}
+
 pub fn should_project_message(msg: &Message) -> bool {
     if should_skip_storage(msg) {
+        return false;
+    }
+    // XEP-0444: a reaction is not a conversation message. It neither counts
+    // as unread nor replaces the row's last message.
+    if is_reaction_only_message(msg) {
         return false;
     }
 
@@ -41,14 +84,7 @@ pub fn should_project_message(msg: &Message) -> bool {
         return true;
     }
 
-    is_reaction_message(msg)
-        || matches!(
-            extract_retraction_from_message(msg),
-            Some(crate::xep::RetractionKind::Request(_))
-        )
-        || is_moderation_result_message(msg)
-        || has_file_sharing(msg)
-        || is_sticker_message(msg)
+    inbox_revision(msg).is_some() || has_file_sharing(msg) || is_sticker_message(msg)
 }
 
 pub fn preview_text(msg: &Message) -> Option<String> {
@@ -220,6 +256,41 @@ mod tests {
             let label = label.expect("label is projected");
             assert_eq!(label.chars().count(), MAX_INBOX_LABEL_CHARS);
         }
+    }
+
+    #[test]
+    fn runtime_does_not_project_reaction_only_messages() {
+        let mut msg = Message::new(Some(jid::Jid::from(jid("bob@example.com"))));
+        crate::xep::xep0444::set_reactions(&mut msg, "m1", &["👍"]);
+        assert!(!should_project_message(&msg));
+    }
+
+    #[test]
+    fn runtime_classifies_revisions_as_not_unread() {
+        let body = |msg: &mut Message| {
+            msg.bodies
+                .insert(xmpp_parsers::message::Lang::new(), "text".to_owned());
+        };
+        let mut plain = Message::new(Some(jid::Jid::from(jid("bob@example.com"))));
+        body(&mut plain);
+        assert!(counts_as_unread(&plain));
+
+        let mut correction = plain.clone();
+        crate::xep::xep0308::set_correction(&mut correction, "m1");
+        assert!(should_project_message(&correction));
+        assert!(matches!(
+            inbox_revision(&correction),
+            Some(InboxRevision::Correction(c)) if c.replaces_id == "m1"
+        ));
+        assert!(!counts_as_unread(&correction));
+
+        let mut retraction = plain.clone();
+        crate::xep::xep0424::set_retraction(&mut retraction, "m1");
+        assert!(matches!(
+            inbox_revision(&retraction),
+            Some(InboxRevision::Retraction(r)) if r.retracts_id == "m1"
+        ));
+        assert!(!counts_as_unread(&retraction));
     }
 
     #[test]

@@ -52,6 +52,13 @@ scenario: #Scenario & {
 				#MessageCorrection & {id: "cue-edit-original"},
 			]
 		},
+		// The correction revises the preview of bob's inbox row, so the
+		// server pushes the changed XEP-0430 entry to bob's resources.
+		#ExpectMessage & {
+			target:     bobPhone
+			bodyAbsent: true
+			contains:   ["urn:waddle:inbox:0", "urn:xmpp:inbox:1", "unread='1'", "preview='hello from cue'"]
+		},
 		#QueryMam & {
 			actor:   alicePhone
 			archive: alicePhone.bareJid

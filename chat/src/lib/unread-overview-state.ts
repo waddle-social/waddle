@@ -1,5 +1,5 @@
-import { onScopeDispose, ref, watch, type Ref } from "vue";
-import type { BrowserXmppClient, LiveRoomMessage } from "@/lib/xmpp-client";
+import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
+import type { BrowserXmppClient, DmConversation, LiveRoomMessage } from "@/lib/xmpp-client";
 import { barePeerJid } from "@/lib/xmpp-client";
 import type { ChannelSummary } from "@/lib/chat-types";
 import { isForumChannel } from "@/lib/channel-types";
@@ -20,6 +20,8 @@ import {
   isValidMucRetractionTarget,
   mucCorrectionSender,
 } from "@/channels/message-timeline-state";
+import { buildDmTimelineFromMamResults } from "@/dms/message-timeline-state";
+import { dmPeerLabel } from "@/lib/display-names";
 import { resolveChannelIdForRoomJid } from "@/lib/threads-channel-resolve";
 import { threadDisplayTitle } from "@/lib/threads-view-filters";
 
@@ -56,15 +58,14 @@ interface UnreadRoomCandidate {
 }
 
 /**
- * Derive the set of MUC rooms that carry any unread — either channel-level
- * unread or unread threads — and have a channel the user can open.
- * Sorted most-recently-active first.
+ * Derive the set of MUC rooms (group DMs included) that carry any unread —
+ * either channel-level unread or unread threads — and have a channel the
+ * user can open. Sorted most-recently-active first.
  */
 export function selectUnreadRoomCandidates(
   state: InboxState,
   channels: readonly ChannelSummary[],
 ): UnreadRoomCandidate[] {
-  const inboxChannels = channels.filter((channel) => !channel.isGroupDm);
   const roomJids = new Set<string>();
   for (const entry of state.channels.values()) {
     if (entry.kind === "muc" && entry.unread > 0) roomJids.add(entry.partner);
@@ -75,7 +76,7 @@ export function selectUnreadRoomCandidates(
 
   const candidates: UnreadRoomCandidate[] = [];
   for (const roomJid of roomJids) {
-    const channel = findChannelForRoomJid(roomJid, inboxChannels);
+    const channel = findChannelForRoomJid(roomJid, channels);
     if (!channel) continue;
     const channelEntry = state.channels.get(roomJid);
     const channelUnread =
@@ -102,6 +103,27 @@ export function selectUnreadRoomCandidates(
 
   candidates.sort((left, right) => right.lastUpdated - left.lastUpdated);
   return candidates;
+}
+
+/** Inbox stamps come in seconds or milliseconds; DM stamps are ISO. Compare in ms. */
+function epochMs(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value > 1_000_000_000_000 ? value : value * 1000;
+}
+
+/**
+ * 1:1 conversations with unread messages, from the same list the Home tile
+ * counts. Sorted most-recently-active first.
+ */
+export function selectUnreadDmCandidates(conversations: readonly DmConversation[]): DmConversation[] {
+  return conversations
+    .filter((conversation) => conversation.unreadCount > 0)
+    .sort((left, right) => dmLastUpdated(right) - dmLastUpdated(left));
+}
+
+function dmLastUpdated(conversation: DmConversation): number {
+  const parsed = conversation.lastMessageAt ? Date.parse(conversation.lastMessageAt) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /**
@@ -275,7 +297,12 @@ interface UnreadThreadGroup {
   messages: TimelineMessage[];
 }
 
+/**
+ * One Inbox card. A direct message reuses the room shape: `roomJid` is the
+ * peer JID, `channelId` is empty and it has no threads.
+ */
 interface UnreadChannelGroup {
+  kind: "room" | "group-dm" | "dm";
   channelId: string;
   channelName: string;
   roomJid: string;
@@ -289,6 +316,7 @@ interface UnreadOverviewClient {
   queryMamPage: BrowserXmppClient["queryMamPage"];
   queryMamThreadPage: BrowserXmppClient["queryMamThreadPage"];
   fetchRoomMessagesByStanzaIds?: BrowserXmppClient["fetchRoomMessagesByStanzaIds"];
+  queryPersonalMamPage?: BrowserXmppClient["queryPersonalMamPage"];
 }
 
 export function useUnreadOverview(deps: {
@@ -296,6 +324,7 @@ export function useUnreadOverview(deps: {
   session: Readonly<Ref<WaddleSession | null>>;
   channels: Readonly<Ref<readonly ChannelSummary[]>>;
   inboxState: Readonly<Ref<InboxState>>;
+  dmConversations?: Readonly<Ref<readonly DmConversation[]>>;
 }) {
   const groups = ref<UnreadChannelGroup[]>([]);
   const isLoading = ref(false);
@@ -407,15 +436,52 @@ export function useUnreadOverview(deps: {
     );
 
     return {
+      kind: channel.isGroupDm ? "group-dm" : "room",
       channelId,
       channelName: channel.name || channelId,
       roomJid: candidate.roomJid,
       channelUnreadCount: candidate.channelUnread,
       channelMessages,
       threads,
-      lastUpdated: candidate.lastUpdated,
+      lastUpdated: epochMs(candidate.lastUpdated),
     };
   }
+
+  // The same latest-page archive query the conversation view makes.
+  async function buildDmGroup(
+    client: UnreadOverviewClient,
+    session: WaddleSession,
+    conversation: DmConversation,
+    serial: number,
+  ): Promise<UnreadChannelGroup | null> {
+    if (serial !== requestSerial) return null;
+    const page = await client.queryPersonalMamPage?.(
+      conversation.peerJid,
+      fetchSize(conversation.unreadCount),
+      { type: "latest" },
+      conversation.mucPm ? "muc-occupant" : "account",
+    ).catch(() => null);
+    return {
+      kind: "dm",
+      channelId: "",
+      channelName: dmPeerLabel(conversation),
+      roomJid: conversation.peerJid,
+      channelUnreadCount: conversation.unreadCount,
+      channelMessages: page
+        ? lastThreadUnread(
+          buildDmTimelineFromMamResults({ session, mamResults: page.messages }).filter((message) => !message.isSelf),
+          conversation.unreadCount,
+        )
+        : [],
+      threads: [],
+      lastUpdated: dmLastUpdated(conversation),
+    };
+  }
+
+  // Presence updates replace the conversation list; only unread changes refetch.
+  const dmCandidates = computed(() => selectUnreadDmCandidates(deps.dmConversations?.value ?? []));
+  const dmCandidatesKey = computed(() =>
+    dmCandidates.value.map((c) => `${c.peerJid}\u0000${c.unreadCount}\u0000${c.lastMessageAt ?? ""}`).join("\u0001"));
 
   async function refresh(): Promise<void> {
     if (disposed) return;
@@ -428,15 +494,19 @@ export function useUnreadOverview(deps: {
       return;
     }
 
-    const candidates = selectUnreadRoomCandidates(deps.inboxState.value, deps.channels.value);
+    const candidates: (() => Promise<UnreadChannelGroup | null>)[] = [
+      ...selectUnreadRoomCandidates(deps.inboxState.value, deps.channels.value)
+        .map((candidate) => () => buildGroup(client, session, candidate, serial)),
+      ...dmCandidates.value.map((conversation) => () => buildDmGroup(client, session, conversation, serial)),
+    ];
     isLoading.value = true;
     error.value = null;
     try {
-      const built = await runWithConcurrency(candidates, ROOM_FETCH_CONCURRENCY, (candidate) =>
-        buildGroup(client, session, candidate, serial),
-      );
+      const built = await runWithConcurrency(candidates, ROOM_FETCH_CONCURRENCY, (build) => build());
       if (serial !== requestSerial) return;
-      groups.value = built.filter((group): group is UnreadChannelGroup => group !== null);
+      groups.value = built
+        .filter((group): group is UnreadChannelGroup => group !== null)
+        .sort((left, right) => right.lastUpdated - left.lastUpdated);
     } catch (err) {
       if (serial !== requestSerial) return;
       error.value = err instanceof Error ? err.message : String(err);
@@ -446,7 +516,7 @@ export function useUnreadOverview(deps: {
   }
 
   watch(
-    [deps.inboxState, deps.xmppClient, deps.session, deps.channels],
+    [deps.inboxState, deps.xmppClient, deps.session, deps.channels, dmCandidatesKey],
     () => {
       void refresh();
     },

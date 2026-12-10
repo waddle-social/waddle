@@ -21,6 +21,7 @@ import { applyPinEvent } from "@/stores/pinned-messages";
 import { hydrateSinglePinnedBody } from "@/services/pinned-message-bodies";
 import { trustedLinkPreviewMediaOrigin } from "@/lib/xmpp/link-preview";
 import { roomMessageFromArchived } from "@/lib/xmpp/wasm-message-codecs";
+import { isRoomActivityMessage, roomActivityEventFromMessage } from "@/lib/xmpp/client-mam";
 import {
   type TimelineMessage,
 } from "@/lib/chat-ui";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/displayed-state";
 import { getMdsDisplayed, mdsChatKey, type MdsDisplayedState } from "@/lib/last-seen-store";
 import { findMessageById } from "@/lib/message-ids";
+import { timelineRowKey } from "@/lib/timeline-row-key";
 import { mergeQueuedIntoTimeline } from "@/lib/timeline-queue-merge";
 import { findMessageElementByRowKey } from "@/lib/message-targeting";
 import { isTopPinnedScrollDirection, type ScrollDirectionMode } from "@/lib/scroll-direction";
@@ -74,7 +76,10 @@ export function useChannelMessages(
   actionError: Ref<string>,
   clearActionError: () => void,
   mentionJidsByNick?: Ref<Record<string, string>>,
+  /** The selected room is the conversation; its timeline takes live merges. */
   isChannelTimelineActive: Ref<boolean> = computed(() => true),
+  /** False while a view covers the room: arrivals merge but count as activity, not as seen. */
+  isChannelOnScreen: Ref<boolean> = computed(() => true),
 ) {
   const { mode: scrollDirection } = useScrollDirectionPreference();
   // xmppStatus is owned by $xmppStatus (written from XmppProvider, which is
@@ -199,6 +204,13 @@ export function useChannelMessages(
     return mergeQueuedIntoTimeline(timeline, queuedMessagesForRoom(roomJid), applyForumContext);
   }
 
+  // Sync: read the edge state before the covered timeline unmounts.
+  let hiddenArrivalStartsUnread = false;
+  watch(isChannelOnScreen, (onScreen) => {
+    hiddenArrivalStartsUnread =
+      !onScreen && (firstUnseenId.value === null || pinnedEdgeScroller.isPinnedAtEdge.value);
+  }, { flush: "sync" });
+
   watch(xmppClient, (client) => {
     if (client) {
       client.setMessageHandler((msg) => {
@@ -206,32 +218,21 @@ export function useChannelMessages(
         // (channel-list unread badge, etc.) and do not route to the
         // in-room live-merge path. Retractions / corrections targeting
         // other rooms are silently ignored.
-        if (
-          (!activeTimelineRoomJid.value || msg.roomJid !== activeTimelineRoomJid.value) &&
-          msg.type === "message" &&
-          msg.body &&
-          !msg.replacesId &&
-          !msg.retractsId
-        ) {
-          recordRoomActivity({
-            roomJid: msg.roomJid,
-            nick: msg.nick,
-            ...(msg.authorRealJid ? { authorRealJid: msg.authorRealJid } : {}),
-            ...(msg.senderDisplayName ? { senderName: msg.senderDisplayName } : {}),
-            body: msg.body,
-            ...(msg.stanzaId ? { stanzaId: msg.stanzaId } : {}),
-            ...(msg.mentions ? { mentions: msg.mentions } : {}),
-            ...(msg.broadcastMention ? { broadcastMention: msg.broadcastMention } : {}),
-            ...(msg.createdAtSource === "archive" ? { fromArchive: true } : {}),
-          });
+        const isTimelineRoom =
+          !!activeTimelineRoomJid.value && msg.roomJid === activeTimelineRoomJid.value;
+        const isSeen = isTimelineRoom && isChannelOnScreen.value;
+        if (!isSeen && isRoomActivityMessage(msg)) {
+          recordRoomActivity(roomActivityEventFromMessage(msg));
+        }
+        // The selected room keeps its timeline whole behind a view: messages,
+        // corrections and retractions still merge there.
+        if (!isTimelineRoom || msg.type === "subject") return;
+        // #414 pin/unpin system rows render live like after a reload, but
+        // stay out of typing, unread and notification handling.
+        if (msg.type === "pin-event") {
+          liveMerge.handleRoomMessage(msg);
           return;
         }
-        if (
-          !activeTimelineRoomJid.value ||
-          msg.roomJid !== activeTimelineRoomJid.value ||
-          msg.type !== "message"
-        )
-          return;
         // When a user sends a real message, clear their typing state
         removeTypingUser(msg.nick);
 
@@ -244,21 +245,28 @@ export function useChannelMessages(
         // it depends on cross-room session state and the tab-visibility
         // signal, both of which are out of scope for live-merge.
         if (classified.kind !== "live") return;
+        if (!isSeen) {
+          // Recorded as activity above. The first arrival after the reader
+          // had caught up starts the unread run the divider marks.
+          const row = hiddenArrivalStartsUnread && isFeedVisibleRoomMessage(msg)
+            ? findMessageById(messages.value, msg.id)
+            : undefined;
+          if (row && !row.isSelf) {
+            firstUnseenId.value = timelineRowKey(row);
+            hiddenArrivalStartsUnread = false;
+          }
+          return;
+        }
         const isMentioned =
           !!msg.broadcastMention ||
           msg.mentions?.some(isSessionMention);
-        if (!isOwnRoomOccupant(msg.roomJid, msg.nick, session.value?.jid, msg.authorRealJid) && isTabHidden()) {
-          const activity: RoomActivityEvent = {
-            roomJid: msg.roomJid,
-            nick: msg.nick,
-            ...(msg.authorRealJid ? { authorRealJid: msg.authorRealJid } : {}),
-            ...(msg.senderDisplayName ? { senderName: msg.senderDisplayName } : {}),
-            body: msg.body,
-          };
-          if (msg.stanzaId) activity.stanzaId = msg.stanzaId;
-          if (msg.mentions) activity.mentions = msg.mentions;
-          if (msg.broadcastMention) activity.broadcastMention = msg.broadcastMention;
-          if (msg.createdAtSource === "archive") activity.fromArchive = true;
+        const isOwn = isOwnRoomOccupant(msg.roomJid, msg.nick, session.value?.jid, msg.authorRealJid);
+        // The feed hides thread replies, so a mention in one is missed
+        // even with the channel on screen and the tab focused: it alerts
+        // and records like a hidden-tab arrival.
+        const isHiddenThreadMention = !!isMentioned && !isFeedVisibleRoomMessage(msg);
+        if (!isOwn && (isTabHidden() || isHiddenThreadMention)) {
+          const activity = roomActivityEventFromMessage(msg);
           // Same policy as `recordRoomActivity`: archive decodes (MAM
           // catch-up re-emissions) never notify, but a genuinely-missed
           // mention still records — idempotent by stanza-id.
@@ -557,6 +565,8 @@ export function useChannelMessages(
     uploadProgress,
     pendingEchoClientIds,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     editMessage,
     onMessageAck,
     onMessageQueueStatus,
@@ -619,6 +629,7 @@ export function useChannelMessages(
   });
   const {
     isLoadingMessages,
+    isTimelineLoaded,
     isLoadingOlderMessages,
     hasOlderMessages,
     loadingOlderThreadIds,
@@ -763,12 +774,14 @@ export function useChannelMessages(
 
   function recordRoomActivity(event: RoomActivityEvent) {
     const roomJid = barePeerJid(event.roomJid);
-    activeChannels.value = new Set([...activeChannels.value, roomJid]);
-    // MAM catch-up re-emissions never notify: a replayed banner for a
-    // message the user may already have seen is spam, and the push
-    // pipeline covers the disconnected window.
-    if (!event.fromArchive && !isOwnActivity(event) && isTabHidden()) {
-      enqueueNotificationActivity(event);
+    // Our own message (sent from another device) and MAM catch-up
+    // re-emissions are not new activity: neither marks the room active
+    // nor notifies. A replayed banner for a message the user may already
+    // have seen is spam, and the push pipeline covers the disconnected
+    // window; the server inbox is the authority for offline unread.
+    if (!event.fromArchive && !isOwnActivity(event)) {
+      activeChannels.value = new Set([...activeChannels.value, roomJid]);
+      if (isTabHidden()) enqueueNotificationActivity(event);
     }
     // Mentions DO record from catch-up — the server inbox tracks unread
     // only, not mentions, so a mention missed while disconnected has no
@@ -846,9 +859,15 @@ export function useChannelMessages(
       const requestId = paging.currentRequestId();
       const spaceId = activeSpaceId.value ?? "";
       const channelId = activeChannelId.value;
-      const pinned = await scrollToPinnedEdgeAndPin();
+      // Back from a view: messages that arrived behind it start at their
+      // divider and stay unread; otherwise the timeline opens at its edge.
+      // ponytail: a reader who had scrolled up lands at the edge again; keep
+      // the scroll offset per conversation if that should survive a view.
+      const unseen = firstUnseenId.value !== null;
+      if (unseen) await alignTimelineToPreference();
+      const aligned = unseen || await scrollToPinnedEdgeAndPin();
       if (
-        pinned &&
+        aligned &&
         requestId === paging.currentRequestId() &&
         (activeSpaceId.value ?? "") === spaceId &&
         activeChannelId.value === channelId &&
@@ -856,7 +875,7 @@ export function useChannelMessages(
       ) {
         paging.markInitialLatestPagePinned();
         const newest = [...messages.value].reverse().find(isFeedVisible);
-        if (channelId && newest) persistLastSeen(channelId, newest.id);
+        if (!unseen && channelId && newest) persistLastSeen(channelId, newest.id);
       }
     },
     { flush: "post" },
@@ -869,6 +888,7 @@ export function useChannelMessages(
     draft,
     forumPostTitle,
     isLoadingMessages,
+    isTimelineLoaded,
     isLoadingOlderMessages,
     hasOlderMessages,
     isSending,
@@ -893,6 +913,8 @@ export function useChannelMessages(
     threadHasOlder,
     selectChannel,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     uploadProgress,
     editMessage,
     retractMessage,
@@ -914,7 +936,7 @@ export function useChannelMessages(
     clearSearch,
     clearChannelActivity,
     scrollToPinnedEdge,
-    isPinnedAtEdge: pinnedEdgeScroller.isPinnedAtEdge,
+    isPinnedAtEdge: pinnedEdgeScroller.isShowingEdge,
     latestRemoteMessageId,
     lastMentionActivity,
     pendingNotificationActivities,

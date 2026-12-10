@@ -476,7 +476,7 @@ async fn verify_room_membership(
         // into the LiveKit token. `GetOccupantVoice` resolves role and
         // room moderation in one round-trip so the answer is a single
         // consistent snapshot.
-        Ok(Some(voice)) => match host_grant_call_participation(state, full_jid, room_jid).await {
+        Ok(Some(voice)) => match host_grant_call_participation(state, room_jid).await {
             Ok(()) => GateOutcome::Allow {
                 media_capabilities: Some(MediaCapabilities::from_muc_voice(voice)),
             },
@@ -546,29 +546,11 @@ struct HostGrantCallDenial {
 /// follow occupancy and voice only; they do not pass here.
 async fn host_grant_call_participation(
     state: &WebSocketState,
-    full_jid: &FullJid,
     room_jid: &BareJid,
 ) -> Result<(), HostGrantCallDenial> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .allows_as(
-            room_jid,
-            &full_jid.to_bare(),
-            &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-            HostGrantAction::SendMessage,
-        )
-        .await
-    {
-        RoomGate::Unmanaged | RoomGate::Managed(true) => Ok(()),
-        RoomGate::Managed(false) => Err(HostGrantCallDenial {
-            reason: SfuDenialReason::MembershipDenied,
-            error: Box::new(forbidden_iq_error(
-                "not an occupant of the requested room — join the MUC first",
-            )),
-        }),
+    use crate::permissions::host_grant::RoomGate;
+    match state.deps.app_state.host_grants.room(room_jid).await {
+        RoomGate::Unmanaged => Ok(()),
         RoomGate::Unavailable => Err(HostGrantCallDenial {
             reason: SfuDenialReason::InternalError,
             error: Box::new(internal_server_error_iq_error(

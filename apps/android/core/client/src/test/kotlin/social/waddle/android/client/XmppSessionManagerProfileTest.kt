@@ -41,6 +41,8 @@ class XmppSessionManagerProfileTest {
             scope.runCurrent()
             factory.emit(WaddleClientEvent.Connected)
             scope.runCurrent()
+            // Session ready fetched the account's own vCard for its name.
+            client.fetchVcard4Calls.clear()
         }
 
         val client get() = factory.clients.last()
@@ -69,6 +71,20 @@ class XmppSessionManagerProfileTest {
         assertEquals("happy", harness.manager.profileStore.selfMood.value?.kind)
         assertEquals("Come Together", harness.manager.profileStore.selfTune.value?.title)
         assertEquals("id-1", harness.manager.profileStore.avatars.value[own]?.id)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a fresh session learns the account's own name from its vcard`() = runTest {
+        val harness = Harness(this)
+        harness.manager.login(testSessionInfo())
+        runCurrent()
+        harness.client.vcard4 = testVcard4(fullName = "Ice Puma")
+        harness.factory.emit(WaddleClientEvent.Connected)
+        runCurrent()
+
+        assertEquals(listOf(own), harness.client.fetchVcard4Calls)
+        assertEquals("Ice Puma", harness.manager.displayNames.value.nameOf(own))
         harness.manager.logout()
     }
 

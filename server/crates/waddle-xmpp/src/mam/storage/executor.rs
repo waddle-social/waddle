@@ -6,7 +6,7 @@
 //! positional `?`.
 
 use async_trait::async_trait;
-use waddle_tenancy::tenant_db::TenantTxHandle;
+use waddle_tenancy::tenant_db::{TenantTxHandle, Tx};
 use waddle_tenancy::{TenantDbError, TenantRow, TenantValue};
 
 /// A bindable or decoded SQL value.
@@ -190,6 +190,32 @@ pub trait MamSqlSyncExecutor {
         params: Vec<MamValue>,
     ) -> Result<Option<MamRow>, MamSqlError> {
         Ok(self.fetch_all(sql, params)?.into_iter().next())
+    }
+}
+
+/// A per-tenant database transaction closure
+/// ([`TenantDb::transaction`](waddle_tenancy::TenantDb::transaction)) runs MAM
+/// statements on the owner thread without an await.
+pub struct TenantTxSync<'a, 'b>(pub &'a mut Tx<'b>);
+
+impl MamSqlSyncExecutor for TenantTxSync<'_, '_> {
+    fn in_transaction(&self) -> bool {
+        true
+    }
+
+    fn execute(&mut self, sql: &str, params: Vec<MamValue>) -> Result<u64, MamSqlError> {
+        let params: Vec<TenantValue> = params.into_iter().map(to_tenant_value).collect();
+        Ok(self.0.execute(sql, params)?)
+    }
+
+    fn fetch_all(&mut self, sql: &str, params: Vec<MamValue>) -> Result<Vec<MamRow>, MamSqlError> {
+        let params: Vec<TenantValue> = params.into_iter().map(to_tenant_value).collect();
+        Ok(self
+            .0
+            .query(sql, params)?
+            .into_iter()
+            .map(from_tenant_row)
+            .collect())
     }
 }
 

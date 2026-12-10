@@ -29,7 +29,7 @@ async function onSubmit() {
 }
 
 const formClass = css({ display: "flex", flexDirection: "column", gap: "3", width: "100%", maxWidth: "320px", mx: "auto", mt: "4" });
-const alertClass = css({ margin: 0, font: "400 13px/1.4 {fonts.body}", color: "danger.text" });
+const alertClass = css({ margin: 0, textStyle: "caption", color: "danger.text" });
 </script>
 
 <template>

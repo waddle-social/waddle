@@ -7,6 +7,9 @@ import type { CommunityFormData, CreateFormData, ChannelEditFormData, CreateChan
 import { defaultCreateForm, defaultCreateFormForContext } from "@/lib/chat-ui";
 import {
   configureMucRoom,
+  configureSpaceNode,
+  deleteSpaceNode,
+  destroyMucRoom,
   fetchMucRoomAccess,
   createMucRoom,
   createSpaceNode,
@@ -15,11 +18,15 @@ import {
   createMucInSpace,
   createSpaceWithMuc,
   moveMucToSpace,
+  publishSpaceLink,
+  retractSpaceLink,
 } from "@/lib/xmpp/protocol-helpers";
+import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
 import { mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
+import { roomConversationKind, type NotifySettingsStore } from "@/lib/notify-settings";
 
 interface LoadSpaceOptions {
   loadStructure?: boolean;
@@ -117,7 +124,7 @@ export function useWaddleDirectory(
       botRequestId++;
       members.value = [];
       memberLoadState.value = "idle";
-      actionError.value = "This channel has conflicting room addresses. Reload after correcting the room directory.";
+      actionError.value = "This room has conflicting addresses. Reload after correcting the room directory.";
     }
   }
 
@@ -127,6 +134,9 @@ export function useWaddleDirectory(
     is_public: true,
   });
 
+  /** The Space the settings dialog is open for; the current Space when unset (preview). */
+  const settingsSpaceId = ref<string | null>(null);
+
   const createChannelForm = ref<CreateFormData>(defaultCreateForm());
 
   const editChannelForm = ref<ChannelEditFormData>({
@@ -134,6 +144,8 @@ export function useWaddleDirectory(
     description: "",
     position: 0,
   });
+  /** Why the open room's access settings are not shown; empty once they loaded. */
+  const channelAccessError = ref("");
 
   const currentChannel = computed(
     () => channels.value.find((c) => c.id === activeChannelId.value) ?? null,
@@ -151,10 +163,11 @@ export function useWaddleDirectory(
   const roomBots = computed(() => botsByChannelId.value[activeChannelId.value ?? ""] ?? []);
 
   const currentRole = computed(() => {
-    if (!session.value || !currentSpace.value) return null;
+    // A room outside any space has roles too: the account's own affiliation in it.
+    if (!session.value) return null;
     return (
       members.value.find((m) => m.jid === barePeerJid(session.value!.jid))?.affiliation ??
-      currentSpace.value.role ??
+      currentSpace.value?.role ??
       null
     );
   });
@@ -166,15 +179,34 @@ export function useWaddleDirectory(
     ),
   );
 
+  const byPosition = (a: ChannelSummary, b: ChannelSummary) =>
+    (a.position ?? 0) - (b.position ?? 0) ||
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+
+  /** The rooms the user is in: everything that lists rooms but Browse rooms. */
   const sortedChannels = computed(() =>
-    [...channels.value]
-      .filter((channel) => !channel.isGroupDm)
-      .sort(
-      (a, b) =>
-        (a.position ?? 0) - (b.position ?? 0) ||
-        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-    ),
+    channels.value.filter((channel) => !channel.isGroupDm && !channel.hasLeft).sort(byPosition),
   );
+
+  /** A room on the home server the user is in; rooms elsewhere are left from the remote dialog. */
+  const canLeaveCurrentChannel = computed(() => {
+    const channel = currentChannel.value;
+    return !!channel?.jid && !channel.remoteHost && !channel.isGroupDm;
+  });
+
+  /** Home rooms the user left, which Browse rooms offers to join again. */
+  const leftChannels = computed(() =>
+    channels.value.filter((channel) => !channel.isGroupDm && channel.hasLeft).sort(byPosition),
+  );
+
+  function markChannelLeft(channelId: string, left: boolean) {
+    channels.value = channels.value.map((channel) =>
+      channel.id !== channelId
+        ? channel
+        : left
+          ? { ...channel, hasLeft: true }
+          : (({ hasLeft: _left, ...rest }) => rest)(channel));
+  }
 
   const sortedMembers = computed(() => {
     const order = { owner: 0, admin: 1, member: 2, outcast: 3, none: 4 } as const;
@@ -190,12 +222,13 @@ export function useWaddleDirectory(
     ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? ""),
   );
 
-  const canManageChannels = computed(() =>
-    homeHostsRooms.value && (
-      ["owner"].includes(serverRole.value ?? "") ||
-      ["owner"].includes(currentSpaceRole.value ?? currentRole.value ?? "")
-    ),
-  );
+  /**
+   * Whether the account may create rooms here. The server grants room
+   * creation (`create_muc`) to its owner only, in or outside a space, so a
+   * space owner is not offered an action the server would refuse. It does
+   * not depend on what is selected.
+   */
+  const canManageChannels = computed(() => homeHostsRooms.value && serverRole.value === "owner");
 
   /** Whether the account may create rooms in one space, judged by that space's own role rather than the current one. */
   function canManageChannelsIn(spaceId: string): boolean {
@@ -204,15 +237,45 @@ export function useWaddleDirectory(
   }
 
   /**
+   * Whether the account may create spaces, and rooms outside any space: the
+   * server grants both (`create_space`, `create_muc`) to its owner only.
+   */
+  const canCreateSpaces = computed(() => homeHostsRooms.value && serverRole.value === "owner");
+
+  /** The spaces the create dialog offers: every space for the server owner, the only account that may create rooms. */
+  const creatableSpaces = computed(() => (canManageChannels.value ? sortedSpaces.value : []));
+
+  /**
    * Whether the selected room is hosted by another server, as discovery
    * placed it. Its settings belong to that server: a role on this
    * deployment, or on one of its Spaces, is no standing in it.
    */
   const currentChannelIsRemote = computed(() => !!currentChannel.value?.remoteHost);
 
-  /** Room settings for the selected room: a channel manager, in a room of this deployment. */
+  /** Whether the account owns the selected room, the standing XEP-0045 asks for to destroy it. */
+  const canDeleteCurrentChannel = computed(() =>
+    !currentChannelIsRemote.value &&
+    !!session.value &&
+    members.value.find((m) => m.jid === barePeerJid(session.value!.jid))?.affiliation === "owner",
+  );
+
+  /**
+   * Editing and moving the selected room: the server's owner, or the owner
+   * of the room's space (of the room itself when it is in none), in a room
+   * of this deployment.
+   */
   const canManageCurrentChannel = computed(() =>
-    canManageChannels.value && !currentChannelIsRemote.value,
+    homeHostsRooms.value &&
+    !currentChannelIsRemote.value &&
+    !!currentChannel.value && (
+      serverRole.value === "owner" ||
+      (currentSpaceRole.value ?? currentRole.value) === "owner"
+    ),
+  );
+
+  /** Whether Room settings has anything for the account: editing the room, or deleting it. */
+  const canOpenRoomSettings = computed(() =>
+    canManageCurrentChannel.value || canDeleteCurrentChannel.value,
   );
 
   const canManageMembers = computed(() =>
@@ -228,7 +291,22 @@ export function useWaddleDirectory(
     canManageMembers.value && !currentChannelIsRemote.value,
   );
 
-  watch(currentSpace, (w) => {
+  /**
+   * The Space whose settings are open: the one `settingsSpaceId` names, or
+   * the selected one when no id was given. A named Space that is gone is
+   * null, never another Space, so Save and Delete cannot retarget.
+   */
+  const settingsSpace = computed(() =>
+    settingsSpaceId.value
+      ? (waddles.value.find((w) => w.id === settingsSpaceId.value) ?? null)
+      : currentSpace.value,
+  );
+
+  // Seeded when the settings target changes — the dialog opening for a Space,
+  // or closing (the id clears), which drops a cancelled edit — not on every
+  // structure reload, which would wipe unsaved typing.
+  watch([settingsSpaceId, () => settingsSpace.value?.id], () => {
+    const w = settingsSpace.value;
     if (w) {
       editWaddleForm.value = {
         name: w.name,
@@ -320,7 +398,11 @@ export function useWaddleDirectory(
   }
 
   function prepareCreateChannelForContext(spaceId: string | null = currentSpace.value?.id ?? null) {
-    createChannelForm.value = defaultCreateFormForContext(spaceId);
+    // Without a space to start from, an account that may not create a room
+    // outside one starts in the first space it may create rooms in.
+    createChannelForm.value = defaultCreateFormForContext(
+      spaceId ?? (canCreateSpaces.value ? null : creatableSpaces.value[0]?.id ?? null),
+    );
   }
 
   async function loadStructure(preferredChannelId?: string | null, opts?: LoadStructureOptions): Promise<string | null> {
@@ -353,6 +435,7 @@ export function useWaddleDirectory(
         id: space.id,
         ...(space.serviceJid ? { serviceJid: space.serviceJid } : {}),
         name: space.name,
+        ...(space.description ? { description: space.description } : {}),
         role: space.role ?? null,
         ...(space.avatarUrl ? { avatarUrl: space.avatarUrl } : {}),
         ...(space.bannerUrl ? { bannerUrl: space.bannerUrl } : {}),
@@ -375,6 +458,7 @@ export function useWaddleDirectory(
         // affiliation.
         ...(c.pinPermission ? { pinPermission: c.pinPermission } : {}),
         ...(c.remoteHost ? { remoteHost: c.remoteHost } : {}),
+        ...(c.hasLeft ? { hasLeft: true } : {}),
       }));
 
       const channelList = allRooms.filter((channel) => !channel.isGroupDm);
@@ -404,12 +488,15 @@ export function useWaddleDirectory(
         return null;
       }
 
+      // A room the user left is opened only by joining it again.
+      const openable = allRooms.filter((c) => !c.hasLeft);
       const nextChannelId =
-        preferredChannelId && allRooms.some((c) => c.id === preferredChannelId)
+        preferredChannelId && openable.some((c) => c.id === preferredChannelId)
           ? preferredChannelId
-          : activeChannelId.value && allRooms.some((c) => c.id === activeChannelId.value)
+          : activeChannelId.value && openable.some((c) => c.id === activeChannelId.value)
             ? activeChannelId.value
-            : channelList.find((c) => c.id === "chat" || c.name.toLowerCase() === "chat")?.id ?? channelList[0]?.id ?? null;
+            : channelList.find((c) => !c.hasLeft && (c.id === "chat" || c.name.toLowerCase() === "chat"))?.id
+              ?? channelList.find((c) => !c.hasLeft)?.id ?? null;
 
       activeChannelId.value = nextChannelId;
       const nextChannel = allRooms.find((channel) => channel.id === nextChannelId);
@@ -482,19 +569,57 @@ export function useWaddleDirectory(
     }
   }
 
-  async function updateWaddle() {
-    actionError.value = "Space settings are managed by the server configuration.";
+  /** An owner request on the Space whose settings are open; resolves to whether it went through. */
+  async function runSpaceOwnerRequest(
+    request: (agent: NonNullable<BrowserXmppClient["agent"]>, spacesService: string, space: SpaceSummary) => Promise<void>,
+  ): Promise<boolean> {
+    const generation = clientGeneration;
+    const agent = xmppClient.value?.agent;
+    const sess = session.value;
+    const space = settingsSpace.value;
+    if (!agent || !sess || !space) {
+      actionError.value = "XMPP session is not ready.";
+      return false;
+    }
+    isSubmitting.value = true;
+    clearActionError();
+    try {
+      await request(agent, space.serviceJid ?? spacesServiceJid.value ?? spacesServiceDomain(sess.jid), space);
+      if (generation !== clientGeneration) return false;
+      await loadStructure();
+      return generation === clientGeneration;
+    } catch (error) {
+      if (generation === clientGeneration) actionError.value = normalizeError(error);
+      return false;
+    } finally {
+      if (generation === clientGeneration) isSubmitting.value = false;
+    }
+  }
+
+  /** Save the Space's name and description; only what changed is sent. */
+  async function updateWaddle(): Promise<boolean> {
+    const title = editWaddleForm.value.name.trim();
+    const description = editWaddleForm.value.description.trim();
+    const space = settingsSpace.value;
+    if (!title || !space) return false;
+    const changes = {
+      ...(title !== space.name ? { title } : {}),
+      ...(description !== (space.description ?? "") ? { description } : {}),
+    };
+    if (Object.keys(changes).length === 0) return true;
+    return runSpaceOwnerRequest((agent, service, target) => configureSpaceNode(agent, service, target.id, changes));
   }
 
   /**
-   * Publish the current Space's avatar or banner: upload the image to the
-   * home server, then publish its XEP-0503 item. `file` null retracts it.
+   * Publish the avatar or banner of the Space whose settings are open:
+   * upload the image to the home server, then publish its XEP-0503 item.
+   * `file` null retracts it.
    */
   async function setSpaceImage(kind: SpaceImageKind, file: File | null): Promise<boolean> {
     const generation = clientGeneration;
     const client = xmppClient.value;
     const sess = session.value;
-    const space = currentSpace.value;
+    const space = settingsSpace.value;
     if (!client?.agent || !sess || !space) {
       actionError.value = "XMPP session is not ready.";
       return false;
@@ -530,8 +655,9 @@ export function useWaddleDirectory(
     }
   }
 
-  async function deleteWaddle() {
-    actionError.value = "Deleting the configured space is not available in the XMPP-only client.";
+  /** Delete the Space whose settings are open. Its rooms are the server's to keep or drop. */
+  async function deleteWaddle(): Promise<boolean> {
+    return runSpaceOwnerRequest((agent, service, target) => deleteSpaceNode(agent, service, target.id));
   }
 
   async function createChannel(): Promise<CreateChannelResult | undefined> {
@@ -675,7 +801,7 @@ export function useWaddleDirectory(
     const generation = clientGeneration;
     const channel = currentChannel.value;
     if (!channel?.jid) {
-      actionError.value = "Cannot edit a channel without a known room JID.";
+      actionError.value = "This room can't be edited: its address is unknown.";
       return false;
     }
     const client = xmppClient.value;
@@ -742,6 +868,7 @@ export function useWaddleDirectory(
     const generation = clientGeneration;
     const channel = currentChannel.value;
     const client = xmppClient.value;
+    channelAccessError.value = "";
     if (!channel?.jid || !client) return;
     try {
       const access = await fetchMucRoomAccess(client, channel.jid);
@@ -755,13 +882,96 @@ export function useWaddleDirectory(
         password: "",
         remove_password: false,
       };
-    } catch {
-      // Not an owner: the form is unavailable, so access stays read-only.
+    } catch (error) {
+      if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
+      // The owner form is the room owner's alone; anything else is a failed load.
+      const refused = ["forbidden", "not-allowed"].includes(stanzaErrorContext(error).condition ?? "");
+      channelAccessError.value = refused
+        ? "Only the room's owner can change who can join."
+        : "Couldn't load access settings. Close and reopen Room settings to try again.";
     }
   }
 
-  async function deleteChannel() {
-    actionError.value = "Channel deletion is not available until the XMPP command exists.";
+  /** Destroy the selected room, then reload the structure so the selection moves off it. */
+  async function deleteChannel(): Promise<boolean> {
+    const generation = clientGeneration;
+    const channel = currentChannel.value;
+    const client = xmppClient.value;
+    if (!channel?.jid || !client?.agent) {
+      actionError.value = "XMPP session is not ready.";
+      return false;
+    }
+    isSubmitting.value = true;
+    clearActionError();
+    try {
+      client.assertRoomIdAvailable?.(channel.id);
+      await destroyMucRoom(client.agent, channel.jid);
+      if (generation !== clientGeneration) return false;
+      channels.value = channels.value.filter((c) => c.id !== channel.id);
+      await loadStructure();
+      return generation === clientGeneration;
+    } catch (error) {
+      if (generation === clientGeneration) actionError.value = normalizeError(error);
+      return false;
+    } finally {
+      if (generation === clientGeneration) isSubmitting.value = false;
+    }
+  }
+
+  /**
+   * Leave the current room on the home server, as Slack's "Leave channel":
+   * the user's XEP-0402 bookmark records it (autojoin off, notifications
+   * off) for every device, then the occupancy ends (XEP-0045 §7.14). The
+   * room leaves the sidebar and stays in Browse rooms. Another room is
+   * opened in its place. Returns `true` on success.
+   */
+  async function leaveChannel(store: Pick<NotifySettingsStore, "setMembership">): Promise<boolean> {
+    const generation = clientGeneration;
+    const channel = currentChannel.value;
+    const client = xmppClient.value;
+    if (!channel?.jid || channel.remoteHost || channel.isGroupDm || !client) return false;
+    isSubmitting.value = true;
+    clearActionError();
+    try {
+      const published = await store.setMembership(client, { roomJid: channel.jid, left: true, kind: roomConversationKind(channel.features), name: channel.name });
+      if (generation !== clientGeneration) return false;
+      if (published !== "ok") {
+        actionError.value = "Couldn't leave the room. Try again.";
+        return false;
+      }
+      // The bookmark already keeps every device out; a room whose
+      // occupancy already ended has nothing more to leave.
+      await client.leaveRoom(channel.jid).catch(() => undefined);
+      if (generation !== clientGeneration) return false;
+      markChannelLeft(channel.id, true);
+      await loadStructure();
+      return generation === clientGeneration;
+    } finally {
+      if (generation === clientGeneration) isSubmitting.value = false;
+    }
+  }
+
+  /**
+   * Join a home room the user left again: the bookmark joins it on every
+   * device from now on. The caller opens the room, which joins it here.
+   */
+  async function rejoinChannel(
+    channelId: string,
+    store: Pick<NotifySettingsStore, "setMembership">,
+  ): Promise<boolean> {
+    const generation = clientGeneration;
+    const channel = channels.value.find((c) => c.id === channelId);
+    const client = xmppClient.value;
+    if (!channel?.jid || !client) return false;
+    clearActionError();
+    const published = await store.setMembership(client, { roomJid: channel.jid, left: false, kind: roomConversationKind(channel.features), name: channel.name });
+    if (generation !== clientGeneration) return false;
+    if (published !== "ok") {
+      actionError.value = "Couldn't join the room. Try again.";
+      return false;
+    }
+    markChannelLeft(channelId, false);
+    return true;
   }
 
   /**
@@ -783,7 +993,7 @@ export function useWaddleDirectory(
     const generation = clientGeneration;
     const channel = channels.value.find((c) => c.id === channelId);
     if (!channel?.jid) {
-      actionError.value = "Cannot move a channel without a known room JID.";
+      actionError.value = "This room can't be moved: its address is unknown.";
       return false;
     }
     if (channel.spaceId === targetSpaceId) {
@@ -822,6 +1032,26 @@ export function useWaddleDirectory(
     }
   }
 
+  /**
+   * Link the room `roomJid` on another server into the Space `spaceId`, or
+   * (with `name` null) take it out. Returns why it failed, or null.
+   */
+  async function setSpaceLink(spaceId: string, roomJid: string, name: string | null): Promise<string | null> {
+    const generation = clientGeneration;
+    const agent = xmppClient.value?.agent;
+    const sess = session.value;
+    if (!agent || !sess) return "You're not connected right now.";
+    const spacesService = spacesServiceJid.value ?? spacesServiceDomain(sess.jid);
+    try {
+      if (name === null) await retractSpaceLink(agent, spacesService, spaceId, roomJid);
+      else await publishSpaceLink(agent, spacesService, spaceId, roomJid, name);
+      if (generation === clientGeneration) await loadStructure();
+      return null;
+    } catch (error) {
+      return spaceLinkError(error);
+    }
+  }
+
   function clearData() {
     clientGeneration++;
     selectionRequestId++;
@@ -851,6 +1081,7 @@ export function useWaddleDirectory(
     isSubmitting.value = false;
     actionError.value = "";
     editWaddleForm.value = { name: "", description: "", is_public: true };
+    settingsSpaceId.value = null;
     editChannelForm.value = { name: "", description: "", position: 0 };
     resetForms();
   }
@@ -876,21 +1107,32 @@ export function useWaddleDirectory(
     hasLoadedStructure,
     isSubmitting,
     editWaddleForm,
+    settingsSpaceId,
+    settingsSpace,
     createChannelForm,
     editChannelForm,
     loadChannelAccessSettings,
+    channelAccessError,
     currentSpace,
     isEmptyDeployment,
     currentChannel,
     currentRole,
     sortedSpaces,
     sortedChannels,
+    leftChannels,
+    leaveChannel,
+    rejoinChannel,
+    canLeaveCurrentChannel,
     sortedMembers,
     canManageCommunity,
     canManageChannels,
     canManageChannelsIn,
+    canCreateSpaces,
+    creatableSpaces,
     homeHostsRooms,
     canManageCurrentChannel,
+    canDeleteCurrentChannel,
+    canOpenRoomSettings,
     currentChannelIsRemote,
     canManageMembers,
     canManageCurrentMembers,
@@ -907,7 +1149,24 @@ export function useWaddleDirectory(
     updateChannel,
     deleteChannel,
     moveChannelToSpace,
+    setSpaceLink,
     clearData,
     resetForms,
   };
+}
+
+/** What a refused link means to whoever tried it. */
+function spaceLinkError(error: unknown): string {
+  switch (stanzaErrorContext(error).condition) {
+    case "not-acceptable":
+      return "This server can't link that room. Only rooms on servers it reaches can be linked, and a space holds up to 100 of them.";
+    case "bad-request":
+      return "That isn't a room address.";
+    case "forbidden":
+      return "Only the space's admins can change its rooms.";
+    case "item-not-found":
+      return "The space no longer lists that room.";
+    default:
+      return "The space couldn't be changed. Try again.";
+  }
 }
