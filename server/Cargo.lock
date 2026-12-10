@@ -7896,17 +7896,20 @@ dependencies = [
 name = "waddle-xmpp-client-ffi"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "jid",
  "minidom",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uniffi",
  "url",
  "uuid",
  "waddle-xmpp-client",
  "waddle-xmpp-core",
  "xmpp-parsers",
+ "zeroize",
 ]
 
 [[package]]
@@ -7935,6 +7938,7 @@ dependencies = [
 name = "waddle-xmpp-core"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
@@ -7950,6 +7954,7 @@ dependencies = [
  "url",
  "uuid",
  "xmpp-parsers",
+ "zeroize",
 ]
 
 [[package]]

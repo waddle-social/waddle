@@ -274,7 +274,7 @@ pub fn build_s2s_certificate_manifest(
             "dnsNames": s2s_dns_names(tenant_id, identity_only),
             "privateKey": {
                 "algorithm": "ECDSA",
-                "size": 256,
+                "size": 384,
                 "rotationPolicy": "Always",
             },
             "usages": ["digital signature", "key encipherment", "server auth", "client auth"],
@@ -562,6 +562,8 @@ mod tests {
         assert!(names
             .iter()
             .all(|n| !n.as_str().expect("name").contains('*')));
+        assert_eq!(manifest["spec"]["privateKey"]["algorithm"], "ECDSA");
+        assert_eq!(manifest["spec"]["privateKey"]["size"], 384);
         assert_eq!(manifest["spec"]["privateKey"]["rotationPolicy"], "Always");
     }
 

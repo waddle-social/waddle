@@ -1279,13 +1279,12 @@ pub enum WaddlePushDeviceCredentials {
     Apns {
         device_token: String,
     },
-    /// `p256dh` / `auth` are the device's RFC 8291 envelope-encryption
-    /// keys (base64url, no padding); the Push Service encrypts every FCM
-    /// message to them.
+    /// `seal_key` is the device's base64url X-Wing public key (from
+    /// `push_seal_generate`); the Push Service seals every FCM message
+    /// to it with post-quantum hybrid HPKE.
     Fcm {
         registration_token: String,
-        p256dh: String,
-        auth: String,
+        seal_key: String,
     },
 }
 
@@ -1304,12 +1303,10 @@ impl From<WaddlePushDeviceCredentials> for waddle_xmpp_client::push::PushDeviceC
             WaddlePushDeviceCredentials::Apns { device_token } => Self::Apns { device_token },
             WaddlePushDeviceCredentials::Fcm {
                 registration_token,
-                p256dh,
-                auth,
+                seal_key,
             } => Self::Fcm {
                 registration_token,
-                p256dh,
-                auth,
+                seal_key,
             },
         }
     }

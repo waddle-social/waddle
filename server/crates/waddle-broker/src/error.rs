@@ -105,7 +105,7 @@ pub enum SealError {
     SubkeyEpochRollback { seen: u64, got: u64 },
     #[error("subkey bundle root signature verification failed")]
     InvalidRootSignature,
-    #[error("invalid P-256 public key encoding")]
+    #[error("invalid broker public key encoding")]
     InvalidPublicKey,
     #[error("unknown or destroyed broker encryption subkey: {0}")]
     UnknownSubkey(Uuid),

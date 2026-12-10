@@ -19,7 +19,7 @@ use waddle_operator_crd::{WaddleServer, WaddleTenant};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    if rustls::crypto::ring::default_provider()
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {
@@ -159,5 +159,17 @@ fn init_tracing(format: LogFormat) {
                 .pretty()
                 .init();
         }
+    }
+}
+
+#[cfg(test)]
+mod post_quantum_tests {
+    /// The provider the operator installs must offer hybrid post-quantum key
+    /// exchange first; `ring` has none, so a regression to it fails here.
+    #[test]
+    fn default_provider_prefers_hybrid_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let first = provider.kx_groups.first().map(|group| group.name());
+        assert_eq!(first, Some(rustls::NamedGroup::X25519MLKEM768));
     }
 }

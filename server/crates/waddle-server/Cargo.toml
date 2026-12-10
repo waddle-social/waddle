@@ -31,7 +31,7 @@ waddle-permissions = { path = "../waddle-permissions" }
 waddle-s2s = { path = "../waddle-s2s" }
 waddle-sm = { path = "../waddle-sm" }
 waddle-xmpp = { path = "../waddle-xmpp" }
-waddle-xmpp-core = { path = "../waddle-xmpp-core" }
+waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["push-seal"] }
 waddle-broker = { path = "../waddle-broker" }
 waddle-sfu = { path = "../waddle-sfu" }
 waddle-extensions = { path = "../waddle-extensions" }
@@ -158,7 +158,7 @@ tempfile = "3.27"
 # `[dependencies]` above) does NOT activate this feature, so production
 # builds of `waddle-server` do not pull in the test-only helpers.
 waddle-xmpp = { path = "../waddle-xmpp", features = ["test-utils"] }
-waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["test-utils"] }
+waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["push-seal", "test-utils"] }
 
 [features]
 test-support = ["waddle-xmpp/test-utils", "waddle-s2s/test-support", "waddle-permissions/test-support"]

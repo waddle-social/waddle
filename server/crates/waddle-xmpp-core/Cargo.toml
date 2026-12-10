@@ -23,12 +23,19 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 xmpp-parsers = { workspace = true }
+# `push-seal` only: X-Wing HPKE for native push. aws-lc-rs does not build
+# for wasm32, so only native leaf crates (server, FFI) enable it, never
+# `waddle-xmpp-client`, which the wasm client also depends on.
+aws-lc-rs = { version = "1.17", optional = true }
+zeroize = { workspace = true, optional = true }
 
 [features]
 # Exposes `ArchivedMessage::for_test` (and other test-only fixture
 # constructors) to cross-crate tests. Production builds MUST NOT enable
 # this feature; downstream crates enable it via `[dev-dependencies]` only.
 test-utils = []
+# Post-quantum sealing of native push envelopes (`push_seal`).
+push-seal = ["dep:aws-lc-rs", "dep:zeroize"]
 
 [lints]
 workspace = true
