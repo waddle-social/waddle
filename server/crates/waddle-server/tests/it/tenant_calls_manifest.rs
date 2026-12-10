@@ -569,6 +569,10 @@ fn one_line_names_every_tenant_whose_calls_a_bound_turned_off() {
     assert!(summary.contains("brief.example: "), "{summary}");
     assert!(!summary.contains("fine.example"), "{summary}");
     assert!(summary.contains("60"), "names the bound: {summary}");
+    assert!(
+        summary.starts_with("brief.example: "),
+        "in tenant order, whatever order the manifests came in: {summary}"
+    );
 }
 
 #[test]

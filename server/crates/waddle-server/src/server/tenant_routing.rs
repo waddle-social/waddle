@@ -407,15 +407,19 @@ pub fn record_rejections(rejected: &[RejectedTenant]) {
 /// The tenants served with their calls off and the setting refused for each,
 /// as `tenant: reason` joined by `; `, or `None` when there are none.
 pub fn calls_off_summary(rejected: &[RejectedTenant]) -> Option<String> {
-    let lines: Vec<String> = rejected
+    let mut off: Vec<_> = rejected
         .iter()
         .filter(|rejection| !rejection.disabled)
         .filter_map(|rejection| match &rejection.error {
-            TenantRoutingError::InvalidCalls { tenant_id, source } => {
-                Some(format!("{tenant_id}: {source}"))
-            }
+            TenantRoutingError::InvalidCalls { tenant_id, source } => Some((tenant_id, source)),
             _ => None,
         })
+        .collect();
+    // Tenant order, so a reload names them as startup did.
+    off.sort_unstable_by_key(|(tenant_id, _)| *tenant_id);
+    let lines: Vec<String> = off
+        .into_iter()
+        .map(|(tenant_id, source)| format!("{tenant_id}: {source}"))
         .collect();
     (!lines.is_empty()).then(|| lines.join("; "))
 }
