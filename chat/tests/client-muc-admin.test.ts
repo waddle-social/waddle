@@ -117,6 +117,43 @@ describe("MucAdmin.listRoomMembers", () => {
   });
 });
 
+describe("MucAdmin.administersRoom", () => {
+  const ROOM = "planning@muc.example.com";
+  const refused = () =>
+    Object.assign(new Error("server returned a stanza error: auth: forbidden"), { condition: "forbidden", errorType: "auth" });
+
+  test("an account the room refuses its owner list still finds itself on the admin list", async () => {
+    const { admin } = createAdmin({
+      list_room_members: async (_roomJid, affiliation) => {
+        if (affiliation === "owner") throw refused();
+        return affiliation === "admin" ? [{ jid: "ana@example.com" }] : [];
+      },
+    });
+
+    expect(await admin.administersRoom(ROOM, "ana@example.com/web")).toBe(true);
+  });
+
+  test("an account refused both lists administers nothing", async () => {
+    const { admin } = createAdmin({
+      list_room_members: async () => {
+        throw refused();
+      },
+    });
+
+    expect(await admin.administersRoom(ROOM, "ana@example.com/web")).toBe(false);
+  });
+
+  test("a failure that is not the room's answer rejects, so the caller can ask again", async () => {
+    const { admin } = createAdmin({
+      list_room_members: async () => {
+        throw new Error("disconnected");
+      },
+    });
+
+    await expect(admin.administersRoom(ROOM, "ana@example.com/web")).rejects.toThrow("disconnected");
+  });
+});
+
 describe("MucAdmin.listRoomBots", () => {
   test("lists the server-declared bots by JID and name, falling back to the localpart", async () => {
     const rooms: string[] = [];

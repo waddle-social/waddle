@@ -1417,7 +1417,8 @@ function isMine(event: CommunityEvent): boolean {
         <h2 id="events-cancel-title" :class="ui.sheetTitle">
           Cancel “{{ cancelTarget.summary }}”
         </h2>
-        <p :class="ui.sheetBody">This event repeats. Choose what to cancel:</p>
+        <p v-if="mayChange(cancelTarget)" :class="ui.sheetBody">This event repeats. Choose what to cancel:</p>
+        <p v-else :class="ui.sheetBody">This event repeats. Cancelling it cancels every occurrence.</p>
         <button v-if="mayChange(cancelTarget)" type="button" :class="ui.option" @click="confirmCancelInstance">
           <span>Just this occurrence</span>
           <span>{{ formatStart(cancelTarget) }}</span>

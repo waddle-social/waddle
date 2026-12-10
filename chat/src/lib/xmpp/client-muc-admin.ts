@@ -146,8 +146,8 @@ export class MucAdmin {
 
   /**
    * Whether `selfJid` is an owner or admin of `roomJid`, read from the room's
-   * owner and admin lists (XEP-0045 §9.5, §10.5). A refused list means not:
-   * a room shows them to its owners and admins.
+   * owner and admin lists (XEP-0045 §9.5, §10.5). A list the room refuses
+   * means not on it; a failure that is not a stanza error rejects.
    */
   async administersRoom(roomJid: string, selfJid: string): Promise<boolean> {
     const xmpp = await this.deps.requireConnectedXmpp();
@@ -156,8 +156,11 @@ export class MucAdmin {
       let items: WasmRoomMember[] | null | undefined;
       try {
         items = await xmpp.list_room_members?.(roomJid, affiliation);
-      } catch {
-        return false;
+      } catch (error) {
+        // The room refusing one list is its answer: not on that list. Any
+        // other failure says nothing, so the caller may ask again.
+        if (!stanzaErrorContext(error).condition) throw error;
+        continue;
       }
       if ((items ?? []).some((item) => item.jid && barePeerJid(item.jid).toLowerCase() === self)) return true;
     }
