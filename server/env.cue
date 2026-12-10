@@ -45,6 +45,7 @@ let _namespaceRustTaskInputs = list.Concat([_rustInputs, [
 		"namespace.cue",
 		"ci/contributors/cache.cue",
 		"ci/contributors/cuenv.cue",
+		"ci/contributors/infisical.cue",
 		"ci/contributors/nix.cue",
 		"infrastructure/waddle.cloud/env.cue",
 		"infrastructure/waddle.cloud/rules/mimir/waddle-reliability.yaml",
@@ -465,6 +466,7 @@ schema.#Project & {
 					".github/workflows/hestia-cache-gc.yml",
 					"ci/contributors/cache.cue",
 					"ci/contributors/cuenv.cue",
+					"ci/contributors/infisical.cue",
 					"ci/contributors/nix.cue",
 					"scripts/integration-ci-project.py",
 					"scripts/integration-ci.test.ts",
@@ -545,6 +547,7 @@ schema.#Project & {
 					".gitignore",
 					"ci/contributors/cache.cue",
 					"ci/contributors/cuenv.cue",
+					"ci/contributors/infisical.cue",
 					"ci/contributors/nix.cue",
 				]},
 			]

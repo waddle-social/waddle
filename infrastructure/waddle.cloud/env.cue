@@ -24,15 +24,20 @@ schema.#Project & {
 	// from Infisical project waddle-ci, folder /grafana-cloud, on main-push CI (the Infisical
 	// contributors + pipeline environment), mirroring chat's Cloudflare/Faro
 	// pattern. See rules/README.md.
+	// cuenv resolves an environment secret for every task that runs unless a
+	// policy withholds it, so without these each pipeline task read all seven
+	// from Infisical and the burst hit its rate limit (HTTP 429).
+	let _rulesSyncOnly = [{allowTasks: ["rulesSync"]}]
+	let _dashboardTasksOnly = [{allowTasks: ["dashboardsSync", "deployAnnotation"]}]
 	env: {
 		environment: production: {
-			GRAFANA_CLOUD_MIMIR_ADDRESS: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "MIMIR_ADDRESS"}
-			GRAFANA_CLOUD_MIMIR_TENANT_ID: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "MIMIR_TENANT_ID"}
-			GRAFANA_CLOUD_LOKI_ADDRESS: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "LOKI_ADDRESS"}
-			GRAFANA_CLOUD_LOKI_TENANT_ID: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "LOKI_TENANT_ID"}
-			GRAFANA_CLOUD_RULER_TOKEN: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "RULER_TOKEN"}
-			GRAFANA_CLOUD_URL: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "URL"}
-			GRAFANA_CLOUD_DASHBOARDS_TOKEN: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "DASHBOARDS_TOKEN"}
+			GRAFANA_CLOUD_MIMIR_ADDRESS: {value: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "MIMIR_ADDRESS"}, policies: _rulesSyncOnly}
+			GRAFANA_CLOUD_MIMIR_TENANT_ID: {value: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "MIMIR_TENANT_ID"}, policies: _rulesSyncOnly}
+			GRAFANA_CLOUD_LOKI_ADDRESS: {value: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "LOKI_ADDRESS"}, policies: _rulesSyncOnly}
+			GRAFANA_CLOUD_LOKI_TENANT_ID: {value: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "LOKI_TENANT_ID"}, policies: _rulesSyncOnly}
+			GRAFANA_CLOUD_RULER_TOKEN: {value: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "RULER_TOKEN"}, policies: _rulesSyncOnly}
+			GRAFANA_CLOUD_URL: {value: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "URL"}, policies: _dashboardTasksOnly}
+			GRAFANA_CLOUD_DASHBOARDS_TOKEN: {value: wc.#InfisicalSecret & {secretPath: "/grafana-cloud", secretName: "DASHBOARDS_TOKEN"}, policies: _dashboardTasksOnly}
 		}
 	}
 
