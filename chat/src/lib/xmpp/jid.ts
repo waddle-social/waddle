@@ -40,6 +40,17 @@ export function jidLocalpart(jid: string): string {
   return barePeerJid(jid).split("@")[0] ?? "";
 }
 
+/**
+ * A person's handle as the signed-in account `selfJid` sees it: the localpart
+ * for an account of its own domain, else the bare JID. Two tenants' `bob`s
+ * never share a handle.
+ */
+export function accountHandle(jid: string, selfJid: string): string {
+  const bare = barePeerJid(jid);
+  const sameDomain = jidDomainOrEmpty(bareJidKey(bare)) === jidDomainOrEmpty(bareJidKey(selfJid));
+  return sameDomain ? jidLocalpart(bare) : bare;
+}
+
 /** Domain part of a JID, or `""` when the bare JID contains no `@`. */
 export function jidDomainOrEmpty(jid: string): string {
   return barePeerJid(jid).split("@")[1] ?? "";

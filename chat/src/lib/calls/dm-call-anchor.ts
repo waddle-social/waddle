@@ -1,6 +1,6 @@
 import { atom } from "nanostores";
 import type { CallThreadAnchor, TimelineMessage } from "@/lib/chat-ui";
-import { barePeerJid, jidLocalpart } from "../xmpp/jid";
+import { accountHandle, barePeerJid } from "../xmpp/jid";
 import type { CallMedia, CallState } from "./types";
 
 /**
@@ -80,7 +80,7 @@ export function buildDmCallStartedAnchor(
   };
   return {
     id: dmCallAnchorId(anchor.sid),
-    author: jidLocalpart(initiatorBare),
+    author: accountHandle(initiatorBare, selfJid),
     authorJid: anchor.initiator,
     body: "",
     createdAt: anchor.started,
@@ -104,7 +104,7 @@ export function buildDmCallOutcomeAnchor(
   const isSelfInitiated = !!initiator && initiator === selfBare;
   return {
     id: dmCallOutcomeAnchorId(anchor.sid, anchor.outcome),
-    author: isSelfInitiated ? jidLocalpart(selfBare) : jidLocalpart(anchor.peerBareJid),
+    author: accountHandle(isSelfInitiated ? selfBare : anchor.peerBareJid, selfBare),
     authorJid: isSelfInitiated ? selfJid : anchor.peerBareJid,
     body: "",
     createdAt: anchor.ended,
