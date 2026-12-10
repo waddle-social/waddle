@@ -4,7 +4,6 @@ resources:
   - kustomization-openebs-core.yaml
   - kustomization-openebs-postinstall.yaml
   - kustomization-infra-external-secrets.yaml
-  - kustomization-infra-onepassword-connect.yaml
   - kustomization-infra-infisical.yaml
   - kustomization-infra-cert-manager.yaml
   - kustomization-infra-external-dns.yaml

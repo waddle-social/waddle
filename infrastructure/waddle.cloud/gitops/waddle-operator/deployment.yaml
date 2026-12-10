@@ -39,7 +39,7 @@ spec:
             - --leader-election=true
             - --metrics-bind=0.0.0.0:8080
             - --log-format=json
-            - --allowed-cluster-secret-stores=onepassword,infisical
+            - --allowed-cluster-secret-stores=infisical
           env:
             - name: POD_NAME
               valueFrom:

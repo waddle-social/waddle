@@ -73,8 +73,7 @@ kubectl -n waddle-next get waddleserver waddle -o jsonpath='{.spec.image.digest}
 
 Every ExternalSecret reads from the `infisical` `ClusterSecretStore`:
 Infisical Cloud EU, project `waddle-cloud` (slug `waddle-cloud-v-jld`),
-environment `prod`. Reference keys by folder (`key: livekit/API_KEY`). The
-`onepassword` store stays deployed until 1Password Connect is removed.
+environment `prod`. Reference keys by folder (`key: livekit/API_KEY`).
 
 Infisical uses one project per audience. Each machine identity is a member of
 exactly one project, so a leaked credential never reaches another project's
