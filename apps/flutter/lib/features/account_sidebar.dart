@@ -501,7 +501,10 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                           icon: const Icon(Icons.settings_outlined, size: 19),
                           onPressed: () => select('settings'),
                         ),
-                        if (bridge.home['isCommunityOwner'] == true)
+                        if (bridge.home['isCommunityOwner'] == true ||
+                            (bridge.home['administeredTenants'] as List? ??
+                                    const [])
+                                .isNotEmpty)
                           IconButton(
                             tooltip: 'Community administration',
                             icon: const Icon(

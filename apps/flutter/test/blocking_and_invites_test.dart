@@ -1067,5 +1067,132 @@ void main() {
         expect(always, isTrue);
       },
     );
+
+    test(
+      'SessionRuntime preserves continuation Map, unwraps link.preview DTO, and routes file pickers to platform',
+      () async {
+        final storage = _MemStorage();
+        await storage.write('serverOrigin', 'https://example.test');
+        await storage.write('server:https://example.test:session', 'tok-1');
+        final transport = _FakeTransport();
+        final platformCalls = <(String, Map<String, dynamic>)>[];
+        transport.handler = (method, args) async {
+          switch (method) {
+            case 'discover_topology':
+              return {
+                'spaces': const <Map<String, dynamic>>[],
+                'channels': const <Map<String, dynamic>>[],
+              };
+            case 'administered_tenants':
+              return ['tenant.example'];
+            case 'admin_users_list':
+              return {
+                'entries': const <Map<String, dynamic>>[],
+                'next_cursor': null,
+              };
+            case 'is_community_owner':
+              return false;
+            case 'lookup_link_preview':
+              return {
+                'status': 'ready',
+                'preview': {
+                  'token': 'prev-tok',
+                  'original_url': 'https://waddle.social',
+                  'normalized_url': 'https://waddle.social/',
+                  'expires_at': '2026-12-31T00:00:00Z',
+                  'title': 'Waddle',
+                  'description': 'XMPP Chat',
+                  'image': {
+                    'url': 'https://waddle.social/card.png',
+                    'media_type': 'image/png',
+                  },
+                },
+              };
+            default:
+              return null;
+          }
+        };
+        final auth = _FakeAuth({
+          'session_id': 'tok-1',
+          'jid': 'alice@example.test',
+          'username': 'alice',
+          'xmpp_localpart': 'alice',
+          'xmpp_websocket_url': 'wss://example.test/ws',
+        });
+        final homeEvents = <Map<String, dynamic>>[];
+        final runtime = SessionRuntime(
+          storage: storage,
+          auth: auth,
+          authForServer: (_) => auth,
+          initialServer: Uri.parse('https://example.test'),
+          transportFactory: () async => transport,
+          platformInvoker: (method, args) async {
+            platformCalls.add((method, args));
+            return {'url': 'https://upload.example/pic.png'};
+          },
+        );
+        addTearDown(runtime.dispose);
+        final sub = runtime.events.listen((e) {
+          if (e['topic'] == 'home') {
+            homeEvents.add(Map<String, dynamic>.from(e['data'] as Map));
+          }
+        });
+        addTearDown(sub.cancel);
+
+        await runtime.start();
+        await _pumpMicrotasks();
+
+        final adminUsers = runtimeMap(
+          await runtime.invoke('admin.users', {
+            'tenantDomain': 'tenant.example',
+          }),
+        );
+        expect(adminUsers['users'], isEmpty);
+
+        transport.push({
+          'type': 'mucInvitation',
+          'data': {
+            'event': {
+              'type': 'invited',
+              'invitation': {
+                'room': 'thread-room@muc.example.test',
+                'inviter': 'bob@example.test',
+                'continuation': {'thread': 't-99'},
+              },
+            },
+          },
+        });
+        await _pumpMicrotasks();
+
+        final invites = (homeEvents.last['invitations'] as List).cast<Map>();
+        expect(invites.single['continuation'], isTrue);
+        expect(invites.single['continuationThread'], 't-99');
+
+        final preview = runtimeMap(
+          await runtime.invoke('link.preview', {
+            'scopeJid': 'general@muc.example.test',
+            'url': 'https://waddle.social',
+          }),
+        );
+        expect(preview, {
+          'status': 'ready',
+          'token': 'prev-tok',
+          'url': 'https://waddle.social/',
+          'title': 'Waddle',
+          'description': 'XMPP Chat',
+          'imageUrl': 'https://waddle.social/card.png',
+        });
+
+        await runtime.invoke('file.pickFeedPicture', const <String, Object?>{});
+        await runtime.invoke(
+          'file.pickCameraBackground',
+          const <String, Object?>{},
+        );
+        expect(
+          platformCalls.map((e) => e.$1).toList(),
+          containsAll(['file.pickFeedPicture', 'file.pickCameraBackground']),
+        );
+      },
+    );
   });
 }

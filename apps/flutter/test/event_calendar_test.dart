@@ -374,4 +374,64 @@ void main() {
       expect(launched, [Uri.parse('webcal://cal.example/private.ics')]);
     },
   );
+  testWidgets(
+    'canceling a single occurrence calls community.cancelEvent with occurrence',
+    (tester) async {
+      final date = calendarDayString(DateTime.now());
+      final commands = <Map<String, dynamic>>[];
+      final bridge =
+          WaddleBridge(
+            events: const Stream.empty(),
+            commandInvoker: (method, args) async {
+              if (method == 'community.events') {
+                return [
+                  {
+                    'id': 'one',
+                    'uid': 'one',
+                    'summary': 'Meet',
+                    'organizer': 'xmpp:alice@example.test',
+                    'dtstart': {'kind': 'date', 'date': date},
+                    'rrule': {'freq': 'DAILY', 'count': 2},
+                  },
+                ];
+              }
+              commands.add({'method': method, 'args': args});
+              return null;
+            },
+          )..acceptEvent({
+            'topic': 'session',
+            'generation': 1,
+            'data': {'jid': 'alice@example.test'},
+          });
+      addTearDown(bridge.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CommunityScreen(
+            bridge: bridge,
+            section: CommunitySection.events,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Meet').first);
+      await tester.tap(find.text('Meet').first);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -450));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Cancel occurrence'));
+      await tester.tap(find.text('Cancel occurrence'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm cancellation'));
+      await tester.pumpAndSettle();
+      expect(commands, [
+        {
+          'method': 'community.cancelEvent',
+          'args': {
+            'id': 'one',
+            'occurrence': {'kind': 'date', 'date': date},
+          },
+        },
+      ]);
+    },
+  );
 }

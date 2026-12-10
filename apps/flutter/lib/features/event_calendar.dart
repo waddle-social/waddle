@@ -82,16 +82,10 @@ class _EventCalendarState extends State<EventCalendar> {
       ),
     );
     if (!mounted || confirmed != true) return;
-    await widget.bridge.invokeQuiet(
-      occurrence ? 'community.editEvent' : 'community.cancelEvent',
-      {
-        'id': row['id'],
-        if (occurrence) ...{
-          'occurrence': row['instance'],
-          'fields': <String>[],
-        },
-      },
-    );
+    await widget.bridge.invokeQuiet('community.cancelEvent', {
+      'id': row['id'],
+      if (occurrence) 'occurrence': row['instance'],
+    });
   }
 
   String _time(dynamic value) {

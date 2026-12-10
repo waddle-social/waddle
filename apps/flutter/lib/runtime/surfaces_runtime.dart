@@ -557,10 +557,42 @@ class SurfaceRuntime {
         await _refreshHome();
         return {'jid': roomJid};
       case 'link.preview':
-        return _rpc('lookup_link_preview', {
+        final targetUrl = _required(args, 'url');
+        final raw = await _rpc('lookup_link_preview', {
           'scope_jid': bareJid(_required(args, 'scopeJid')),
-          'url': _required(args, 'url'),
+          'url': targetUrl,
         });
+        if (raw is! Map) return null;
+        final outer = runtimeMap(raw);
+        if (outer['preview'] is Map) {
+          final preview = runtimeMap(outer['preview']);
+          if (preview.isEmpty) {
+            return {if (outer['status'] != null) 'status': outer['status']};
+          }
+          final imageMap = runtimeMap(preview['image']);
+          final imageUrl =
+              preview['imageUrl'] ?? preview['image_url'] ?? imageMap['url'];
+          final siteName = preview['siteName'] ?? preview['site_name'];
+          return {
+            if (outer['status'] != null) 'status': outer['status'],
+            if (preview['token'] != null) 'token': preview['token'],
+            'url':
+                preview['normalized_url'] ??
+                preview['normalizedUrl'] ??
+                preview['original_url'] ??
+                preview['url'] ??
+                targetUrl,
+            if (preview['title'] != null) 'title': preview['title'],
+            if (preview['description'] != null)
+              'description': preview['description'],
+            'imageUrl': ?imageUrl,
+            'siteName': ?siteName,
+          };
+        }
+        final imageMap = runtimeMap(outer['image']);
+        final imageUrl =
+            outer['imageUrl'] ?? outer['image_url'] ?? imageMap['url'];
+        return {...outer, 'imageUrl': ?imageUrl};
       case 'slash.submit':
         return _submitCommand(args);
       case 'gif.search':
@@ -830,7 +862,16 @@ class SurfaceRuntime {
                   (entry) => {
                     'index': entry.$1,
                     ...entry.$2,
-                    'url': (entry.$2['sources'] as List?)?.firstOrNull,
+                    'url': (entry.$2['sources'] as List? ?? const [])
+                        .whereType<String>()
+                        .where((raw) {
+                          final uri = Uri.tryParse(raw.trim());
+                          return uri != null &&
+                              uri.scheme == 'https' &&
+                              uri.host.isNotEmpty &&
+                              uri.userInfo.isEmpty;
+                        })
+                        .firstOrNull,
                   },
                 )
                 .toList(),

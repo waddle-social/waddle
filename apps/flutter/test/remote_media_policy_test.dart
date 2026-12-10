@@ -1,4 +1,9 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:waddle_flutter/bridge.dart';
+import 'package:waddle_flutter/features/conversation.dart';
+import 'package:waddle_flutter/features/message_media.dart';
 import 'package:waddle_flutter/runtime/remote_media_policy.dart';
 
 void main() {
@@ -206,6 +211,90 @@ void main() {
           ),
           isFalse,
         );
+      },
+    );
+  });
+
+  group('URL safety and inline media guards', () {
+    test(
+      'isSafeHttpsUrl enforces https, non-empty host, and empty userInfo',
+      () {
+        expect(isSafeHttpsUrl('https://cdn.example.org/pic.png'), isTrue);
+        expect(isSafeHttpsUrl('http://cdn.example.org/pic.png'), isFalse);
+        expect(isSafeHttpsUrl('file:///etc/passwd'), isFalse);
+        expect(
+          isSafeHttpsUrl('https://alice:secret@cdn.example.org/pic.png'),
+          isFalse,
+        );
+        expect(isSafeHttpsUrl('https:///pic.png'), isFalse);
+        expect(isSafeHttpsUrl(''), isFalse);
+      },
+    );
+
+    testWidgets(
+      'foreign inline image URL paired with non-media attachment or unsafe preview image never creates Image.network',
+      (tester) async {
+        final bridge =
+            WaddleBridge(
+                events: const Stream.empty(),
+                commandInvoker: (_, _) async => null,
+              )
+              ..acceptEvent({
+                'topic': 'session',
+                'data': {'jid': 'alice@waddle.social'},
+              })
+              ..acceptEvent({
+                'topic': 'conversation',
+                'data': {
+                  'jid': 'stranger@other.chat',
+                  'group': false,
+                  'messages': [
+                    {
+                      'id': 'm1',
+                      'from': 'stranger@other.chat/phone',
+                      'authorJid': 'stranger@other.chat/phone',
+                      'sender': 'Stranger',
+                      'body': 'https://tracker.evil/pixel.png',
+                      'files': [
+                        {
+                          'name': 'report.pdf',
+                          'mimeType': 'application/pdf',
+                          'url': 'https://files.other.chat/report.pdf',
+                        },
+                      ],
+                      'linkPreviews': [
+                        {
+                          'url': 'https://other.chat/post',
+                          'title': 'Post',
+                          'imageUrl': 'http://insecure.evil/thumb.png',
+                        },
+                        {
+                          'url': 'https://other.chat/post2',
+                          'title': 'Post 2',
+                          'imageUrl': 'https://user:pass@other.chat/thumb.png',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              });
+        addTearDown(bridge.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ConversationScreen(
+              bridge: bridge,
+              jid: 'stranger@other.chat',
+              title: 'Stranger',
+              group: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(Image), findsNothing);
+        expect(find.text('https://tracker.evil/pixel.png'), findsOneWidget);
+        expect(find.text('report.pdf'), findsOneWidget);
       },
     );
   });

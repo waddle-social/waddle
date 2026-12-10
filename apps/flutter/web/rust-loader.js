@@ -3,6 +3,7 @@
 (() => {
   "use strict";
   const signatures = {
+  "account_services": [],
   "admin_channels_affiliations": [
     "args"
   ],
@@ -48,8 +49,10 @@
   "admin_users_list": [
     "prefix",
     "page_size",
-    "after_cursor"
+    "after_cursor",
+    "tenant_domain"
   ],
+  "administered_tenants": [],
   "cancel_raw_iq": [
     "id"
   ],
@@ -189,10 +192,13 @@
     "jid"
   ],
   "get_server_version": [],
-  "is_community_owner": [],
+  "is_community_owner": [
+    "tenant_domain"
+  ],
   "join_room": [
     "room_jid",
-    "nick"
+    "nick",
+    "password"
   ],
   "leave_room": [
     "room_jid",
@@ -261,6 +267,9 @@
   "retract_activity": [],
   "retract_mood": [],
   "retract_tune": [],
+  "room_call_service": [
+    "room_jid"
+  ],
   "search_dm_history": [
     "peer_jid",
     "query",

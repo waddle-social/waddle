@@ -927,4 +927,66 @@ void main() {
       await service.dispose();
     },
   );
+
+  test(
+    'notifyBackgroundMessage stamps matching instance so switching accounts delivers notification action',
+    () async {
+      final context = FakeNotificationContext();
+      final backend = FakeNotificationBackend();
+      final replies = <String>[];
+      late final NotificationService service;
+      service = NotificationService(
+        context,
+        backend: backend,
+        isConnected: () => true,
+        onSwitchAccount: (accountId) async {
+          expect(accountId, 'https://bg.example|bob@bg.example');
+          context.jid = 'bob@bg.example';
+          context.session = {
+            'state': 'ready',
+            'jid': 'bob@bg.example',
+            'serverOrigin': 'https://bg.example',
+          };
+          context.generation = 2;
+          service.onAccountChanged();
+        },
+        reply: ({required jid, required group, required body, threadId}) async {
+          replies.add('$jid:$body');
+        },
+      );
+      await service.initialize();
+      await service.idle;
+
+      await service.notifyBackgroundMessage(
+        accountId: 'https://bg.example|bob@bg.example',
+        accountJid: 'bob@bg.example',
+        serverOrigin: 'https://bg.example',
+        rawEvent: {
+          'type': 'message',
+          'data': {
+            'from': 'carol@bg.example/mobile',
+            'message_type': 'chat',
+            'stanza_id': 'bg-msg-1',
+            'body': 'secret body',
+          },
+        },
+      );
+      expect(backend.notices, hasLength(1));
+      final noticePayload = backend.notices.single.payload;
+      expect(noticePayload['instance'], isA<String>());
+      expect((noticePayload['instance'] as String), isNotEmpty);
+
+      await service.handleOwnerEvent({
+        'type': 'action',
+        'action': 'reply',
+        'input': 'Pong!',
+        'payload': noticePayload,
+      });
+      await service.idle;
+
+      expect(replies, ['carol@bg.example:Pong!']);
+      expect(context.calls.map((c) => c.$1), contains('fetch_user_bookmarks'));
+      await service.dispose();
+    },
+  );
 }

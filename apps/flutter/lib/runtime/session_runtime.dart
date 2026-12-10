@@ -144,6 +144,7 @@ class SessionRuntime implements RuntimeContext {
   String _resource = '';
 
   Stream<Map<String, dynamic>> get events => _events.stream;
+  bool get isConnected => _connected;
   @override
   RustTransport? get transport => _transport;
   @override
@@ -894,6 +895,7 @@ class SessionRuntime implements RuntimeContext {
             final roomRow = _channels
                 .where((c) => bareJid('${c['room_jid'] ?? ''}') == room)
                 .firstOrNull;
+            final continuation = inv['continuation'];
             _invitations.add({
               'room': room,
               'inviter': inviter,
@@ -904,7 +906,12 @@ class SessionRuntime implements RuntimeContext {
               if (inv['password'] is String &&
                   (inv['password'] as String).isNotEmpty)
                 'password': inv['password'],
-              if (inv['continuation'] == true) 'continuation': true,
+              if (continuation == true || continuation is Map)
+                'continuation': true,
+              if (continuation is Map &&
+                  continuation['thread'] is String &&
+                  (continuation['thread'] as String).isNotEmpty)
+                'continuationThread': continuation['thread'],
             });
             _emitHome();
           }
@@ -2100,7 +2107,8 @@ class SessionRuntime implements RuntimeContext {
         if (jid == null || _credentials == null) {
           throw StateError('Sign in first.');
         }
-        if (method.startsWith('admin.') && (!_connected || !_canManage)) {
+        if (method.startsWith('admin.') &&
+            (!_connected || (!_canManage && _administeredTenants.isEmpty))) {
           throw StateError('Community owner access is required.');
         }
         if (method == 'threads.list') {
@@ -2127,7 +2135,10 @@ class SessionRuntime implements RuntimeContext {
         if (method.startsWith('conversation.')) {
           return conversations.invoke(method, args);
         }
-        if (method.startsWith('call.') || method.startsWith('push.')) {
+        if (method.startsWith('call.') ||
+            method.startsWith('push.') ||
+            method == 'file.pickFeedPicture' ||
+            method == 'file.pickCameraBackground') {
           return platform(method, args);
         }
         return surfaces.invoke(method, args);

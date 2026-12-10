@@ -625,7 +625,9 @@ class SettingsScreen extends StatelessWidget {
                     Navigator.of(context).restorablePushNamed('profile'),
               ),
               if (prefs['isCommunityOwner'] == true ||
-                  bridge.home['isCommunityOwner'] == true)
+                  bridge.home['isCommunityOwner'] == true ||
+                  (bridge.home['administeredTenants'] as List? ?? const [])
+                      .isNotEmpty)
                 ListTile(
                   leading: const Icon(Icons.admin_panel_settings_outlined),
                   title: const Text('Community users'),

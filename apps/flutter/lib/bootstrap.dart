@@ -221,7 +221,13 @@ Future<void> bootWaddle({
               }
             }),
           );
-          slotSubs.add(notifications.events.listen(slotEvents.add));
+          slotSubs.add(
+            notifications.events.listen((event) {
+              if (identical(runtime, pool.activeRuntime)) {
+                slotEvents.add(event);
+              }
+            }),
+          );
           runtime.attachPlatformEvents(slotEvents.stream);
 
           return AccountPoolSlot(
@@ -245,6 +251,7 @@ Future<void> bootWaddle({
     initiallyVisible:
         !headless ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+    isConnected: () => pool.activeRuntime?.isConnected == true,
     onSwitchAccount: (accountId) => pool.switchAccount(accountId),
     callAction: (action, sid) {
       final rt = pool.activeRuntime;

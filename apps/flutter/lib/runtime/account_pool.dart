@@ -126,7 +126,7 @@ class AccountPool {
   final StreamController<Map<String, dynamic>> _events =
       StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<void> _activeRuntimeChanges =
-      StreamController<void>.broadcast();
+      StreamController<void>.broadcast(sync: true);
 
   _ManagedSlot? _staging;
   String? _activeId;

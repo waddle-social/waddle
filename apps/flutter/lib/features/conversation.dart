@@ -512,15 +512,36 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (result is! Map) {
         return;
       }
-      final map = Map<String, dynamic>.from(result);
+      final raw = Map<String, dynamic>.from(result);
+      final map = raw['preview'] is Map
+          ? Map<String, dynamic>.from(raw['preview'] as Map)
+          : raw;
+      final imageMap = map['image'] is Map
+          ? Map<String, dynamic>.from(map['image'] as Map)
+          : const <String, dynamic>{};
+      final imageUrl = _str(
+        map['imageUrl'],
+        _str(map['image_url'], _str(imageMap['url'])),
+      );
+      final title = _str(map['title']);
+      final description = _str(map['description']);
+      final siteName = _str(map['siteName'], _str(map['site_name']));
       final hasMeta =
-          _str(map['title']).isNotEmpty ||
-          _str(map['description']).isNotEmpty ||
-          _str(map['imageUrl']).isNotEmpty ||
-          _str(map['siteName']).isNotEmpty;
+          title.isNotEmpty ||
+          description.isNotEmpty ||
+          imageUrl.isNotEmpty ||
+          siteName.isNotEmpty;
       if (hasMeta) {
         setState(
-          () => _composerPreview = {...map, 'url': _str(map['url'], url)},
+          () => _composerPreview = {
+            ...map,
+            if (imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+            if (siteName.isNotEmpty) 'siteName': siteName,
+            'url': _str(
+              map['normalized_url'],
+              _str(map['original_url'], _str(map['url'], url)),
+            ),
+          },
         );
       }
     });
@@ -2379,17 +2400,18 @@ class _ConversationScreenState extends State<ConversationScreen>
     final imageUrl = allowMedia
         ? _str(preview['imageUrl'], _str(preview['image_url'])).trim()
         : '';
+    final safeImageUrl = isSafeHttpsUrl(imageUrl) ? imageUrl : '';
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Card.filled(
         margin: EdgeInsets.zero,
         child: ListTile(
-          leading: imageUrl.isEmpty
+          leading: safeImageUrl.isEmpty
               ? null
               : ClipRRect(
                   borderRadius: BorderRadius.circular(8),
                   child: Image.network(
-                    imageUrl,
+                    safeImageUrl,
                     width: 48,
                     height: 48,
                     fit: BoxFit.cover,
@@ -2466,8 +2488,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   }) {
     final body = _str(message['body']);
     final spans = _maps(message['markup']);
+    final files = _maps(message['files']);
     if (spans.isEmpty) {
-      if (allowInlineMedia && isInlineImageUrl(body)) {
+      if (files.isEmpty && allowInlineMedia && isInlineImageUrl(body)) {
         return InkWell(
           onTap: () => _command('link.open', {'url': body.trim()}),
           child: ClipRRect(
@@ -2971,11 +2994,15 @@ class _ConversationScreenState extends State<ConversationScreen>
                             key: const ValueKey('composer-link-preview'),
                             dense: true,
                             leading:
-                                _str(_composerPreview!['imageUrl']).isNotEmpty
+                                isSafeHttpsUrl(
+                                  _str(_composerPreview!['imageUrl']),
+                                )
                                 ? ClipRRect(
                                     borderRadius: BorderRadius.circular(6),
                                     child: Image.network(
-                                      _str(_composerPreview!['imageUrl']),
+                                      _str(
+                                        _composerPreview!['imageUrl'],
+                                      ).trim(),
                                       width: 40,
                                       height: 40,
                                       fit: BoxFit.cover,
@@ -4420,10 +4447,10 @@ class _ConversationScreenState extends State<ConversationScreen>
                             child: SizedBox(
                               width: 80,
                               height: 80,
-                              child: item['url'] == null
+                              child: !isSafeHttpsUrl(_str(item['url']))
                                   ? const Icon(Icons.emoji_emotions_outlined)
                                   : Image.network(
-                                      _str(item['url']),
+                                      _str(item['url']).trim(),
                                       semanticLabel: _str(item['desc']),
                                       errorBuilder: (_, error, stack) =>
                                           const Icon(

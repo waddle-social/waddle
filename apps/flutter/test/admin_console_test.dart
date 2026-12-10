@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:waddle_flutter/app.dart';
 import 'package:waddle_flutter/bridge.dart';
 import 'package:waddle_flutter/features/surfaces.dart';
 import 'package:waddle_flutter/runtime/surfaces_runtime.dart';
@@ -392,6 +393,68 @@ void main() {
       expect(find.text('bob@tenant.example'), findsOneWidget);
       expect(recorded.last['method'], 'admin.users');
       expect(recorded.last['args']['tenantDomain'], 'tenant.example');
+    },
+  );
+  testWidgets(
+    'SettingsScreen shows Community users tile for delegated tenant admins',
+    (tester) async {
+      final bridge = WaddleBridge(
+        commandInvoker: (_, _) async => null,
+        events: const Stream.empty(),
+      );
+      addTearDown(bridge.dispose);
+      bridge.acceptEvent({
+        'topic': 'session',
+        'generation': 1,
+        'data': {'jid': account},
+      });
+      bridge.acceptEvent({
+        'topic': 'home',
+        'generation': 1,
+        'data': {
+          'isCommunityOwner': false,
+          'administeredTenants': ['tenant.example'],
+        },
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: SettingsScreen(bridge: bridge)),
+      );
+      await tester.scrollUntilVisible(find.text('Community users'), 250);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Community users'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'WaddleShell sidebar shows Community administration button for delegated tenant admins',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1440, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final bridge = WaddleBridge(
+        commandInvoker: (_, _) async => <dynamic>[],
+        events: const Stream.empty(),
+      );
+      addTearDown(bridge.dispose);
+      bridge.acceptEvent({
+        'topic': 'session',
+        'generation': 1,
+        'data': {'state': 'ready', 'jid': account},
+      });
+      bridge.acceptEvent({
+        'topic': 'home',
+        'generation': 1,
+        'data': {
+          'settled': true,
+          'isCommunityOwner': false,
+          'administeredTenants': ['tenant.example'],
+        },
+      });
+      await tester.pumpWidget(MaterialApp(home: WaddleShell(bridge: bridge)));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Community administration'), findsOneWidget);
     },
   );
 }

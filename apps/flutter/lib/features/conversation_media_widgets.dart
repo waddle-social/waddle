@@ -117,7 +117,10 @@ class _InlineVideoCardState extends State<InlineVideoCard> {
       return;
     }
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https') {
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
       widget.onOpenExternal();
       return;
     }
@@ -296,7 +299,10 @@ class _InlineAudioCardState extends State<InlineAudioCard> {
       return;
     }
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https') {
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
       widget.onOpenExternal();
       return;
     }

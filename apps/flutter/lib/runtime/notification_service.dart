@@ -109,6 +109,7 @@ class NotificationService {
     this.reply,
     this.callAction,
     this.onSwitchAccount,
+    this.isConnected,
     this.initiallyVisible = false,
     this.liveGrace = const Duration(seconds: 5),
     Future<void> Function(Duration)? delay,
@@ -121,6 +122,7 @@ class NotificationService {
   final NotificationReply? reply;
   final NotificationCallAction? callAction;
   final Future<void> Function(String accountId)? onSwitchAccount;
+  final bool Function()? isConnected;
   final bool initiallyVisible;
   final Duration liveGrace;
   final Future<void> Function(Duration) _delay;
@@ -234,7 +236,7 @@ class NotificationService {
     _epoch++;
     _owner = context.jid;
     _instance = null;
-    _connected = false;
+    _connected = isConnected?.call() ?? false;
     _resolved = false;
     _permissionGranted = false;
     _seen.clear();
@@ -277,7 +279,10 @@ class NotificationService {
             sound: context.preferences['messageSoundsEnabled'] != false,
           );
           await _ensurePermission();
-          if (_connected) await _reconcile();
+          if (_connected) {
+            await _loadModes();
+            await _reconcile();
+          }
           await _flushPending();
         }),
       );
@@ -476,6 +481,11 @@ class NotificationService {
       item: item.isEmpty ? 'bg-${DateTime.now().millisecondsSinceEpoch}' : item,
       thread: msg['thread'] as String?,
     );
+    final owner = bareJid(accountJid);
+    final instance = await _accountInstance(
+      owner,
+      serverOrigin: serverOrigin.isEmpty ? null : serverOrigin,
+    );
     await _backend.show(
       NotificationNotice(
         id: _noticeId('$accountId|$conversation'),
@@ -483,8 +493,9 @@ class NotificationService {
         body: mention ? 'Mentioned you' : 'New message',
         payload: {
           'accountId': accountId,
-          'owner': bareJid(accountJid),
+          'owner': owner,
           'origin': serverOrigin,
+          'instance': instance,
           ...envelope.toJson(),
         },
         sound: context.preferences['messageSoundsEnabled'] != false,
@@ -604,8 +615,8 @@ class NotificationService {
     }
   }
 
-  Future<String> _accountInstance(String owner) async {
-    final origin = context.session['serverOrigin'];
+  Future<String> _accountInstance(String owner, {String? serverOrigin}) async {
+    final origin = serverOrigin ?? context.session['serverOrigin']?.toString();
     // Keep the default deployment's existing registrations on upgrade.
     final identity =
         origin == null || origin == HttpAuthGateway.defaultBaseUri.origin
