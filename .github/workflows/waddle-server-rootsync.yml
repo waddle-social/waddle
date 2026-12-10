@@ -53,6 +53,8 @@ on:
     - ci/contributors/cache.cue/**
     - ci/contributors/cuenv.cue
     - ci/contributors/cuenv.cue/**
+    - ci/contributors/infisical.cue
+    - ci/contributors/infisical.cue/**
     - ci/contributors/nix.cue
     - ci/contributors/nix.cue/**
     - ci/runner-benchmark/**
