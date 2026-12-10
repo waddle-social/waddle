@@ -145,6 +145,7 @@ class _RemoteCommunitiesState extends State<RemoteCommunitiesScreen> {
     final result = _result;
     final address = result?['address'] as String? ?? '';
     final space = result?['kind'] == 'space';
+    final server = result?['kind'] == 'server';
     final room = result?['kind'] == 'room';
     final saved = _saved
         .where((entry) => entry['address'] == address)
@@ -187,22 +188,96 @@ class _RemoteCommunitiesState extends State<RemoteCommunitiesScreen> {
               ),
             for (final flag in result['flags'] as List? ?? [])
               Chip(label: Text('$flag')),
+            if (server) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run('addEverything', address),
+                    child: const Text('Add everything'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run('removeServer', address),
+                    child: const Text('Remove server'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              for (final sp in runtimeRows(result['spaces']))
+                ListTile(
+                  title: Text('${sp['name'] ?? sp['address']}'),
+                  subtitle: Text('${sp['address']}'),
+                  trailing: Wrap(
+                    spacing: 4,
+                    children: [
+                      TextButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _run('addSpace', '${sp['address']}'),
+                        child: const Text('Add Space'),
+                      ),
+                      TextButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _run('followSpace', '${sp['address']}'),
+                        child: const Text('Follow'),
+                      ),
+                      IconButton(
+                        tooltip: 'Sync Space',
+                        icon: const Icon(Icons.sync),
+                        onPressed: _busy
+                            ? null
+                            : () => _run('syncSpace', '${sp['address']}'),
+                      ),
+                    ],
+                  ),
+                ),
+              for (final lr in runtimeRows(result['loose_rooms']))
+                ListTile(
+                  title: Text('${lr['name'] ?? lr['jid']}'),
+                  subtitle: Text('${lr['jid']}'),
+                  trailing: TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run('addChannel', '${lr['jid']}'),
+                    child: const Text('Add room'),
+                  ),
+                ),
+            ],
             if (space) ...[
               const Text(
                 'Following this Space subscribes to updates. Each room decides who can join.',
               ),
-              FilledButton(
-                onPressed: _busy
-                    ? null
-                    : () => _run(
-                        saved?['follow'] == true ? 'unsubscribe' : 'follow',
-                        address,
-                      ),
-                child: Text(
-                  saved?['follow'] == true
-                      ? 'Unsubscribe from Space'
-                      : 'Follow Space',
-                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run(
+                            saved?['follow'] == true ? 'unsubscribe' : 'follow',
+                            address,
+                          ),
+                    child: Text(
+                      saved?['follow'] == true
+                          ? 'Unsubscribe from Space'
+                          : 'Follow Space',
+                    ),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _run('addSpace', address),
+                    child: const Text('Add Space'),
+                  ),
+                  TextButton(
+                    onPressed: _busy ? null : () => _run('syncSpace', address),
+                    child: const Text('Sync'),
+                  ),
+                ],
               ),
               if (saved?['unsaved'] == true)
                 TextButton(

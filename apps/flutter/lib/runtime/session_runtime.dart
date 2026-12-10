@@ -109,7 +109,12 @@ class SessionRuntime implements RuntimeContext {
     'stayConnected': null,
   };
   final _channels = <Map<String, dynamic>>[];
+  final _spaces = <Map<String, dynamic>>[];
+  final _spaceImages = <String, Map<String, String?>>{};
   final _spaceNames = <String, String>{};
+  final _followedSpaces = <Map<String, dynamic>>[];
+  final _serverDisplayNames = <String, String>{};
+  final _unreachableServers = <String>{};
   final _inbox = <String, Map<String, dynamic>>{};
   final _presence = <String, Map<String, dynamic>>{};
   final _notify = <String, String>{};
@@ -766,7 +771,10 @@ class SessionRuntime implements RuntimeContext {
         _requireEventOwner(captured, source, epoch);
         final joins =
             _channels
-                .where((room) => room['autojoin'] != false)
+                .where(
+                  (room) =>
+                      room['autojoin'] != false && room['has_left'] != true,
+                )
                 .map((room) => '${room['room_jid']}')
                 .toSet()
               ..addAll(
@@ -1015,6 +1023,9 @@ class SessionRuntime implements RuntimeContext {
           '${b['name']}'.toLowerCase(),
         ),
       );
+    _spaces
+      ..clear()
+      ..addAll(spaces);
     _spaceNames.clear();
     for (final space in spaces) {
       if (space case {
@@ -1023,10 +1034,82 @@ class SessionRuntime implements RuntimeContext {
       } when name.trim().isNotEmpty) {
         _spaceNames[id] = name;
       }
+      final service = space['service_jid'];
+      final id = space['id'];
+      if (service is String && id is String) {
+        final key = '$service|$id';
+        final avatar = space['avatar_url'] as String?;
+        final banner = space['banner_url'] as String?;
+        if (avatar != null || banner != null) {
+          _spaceImages[key] = {'avatarUrl': avatar, 'bannerUrl': banner};
+        } else if (!_spaceImages.containsKey(key)) {
+          try {
+            final imgs = runtimeMap(
+              await rpc('space_images', {'service': service, 'node': id}),
+            );
+            requireGeneration(this, captured);
+            _spaceImages[key] = {
+              'avatarUrl': imgs['avatar_url'] as String?,
+              'bannerUrl': imgs['banner_url'] as String?,
+            };
+          } on AccountChanged {
+            rethrow;
+          } catch (_) {
+            /* Absent space media metadata falls back cleanly. */
+          }
+        }
+      }
+    }
+    try {
+      final followed = runtimeRows(await rpc('followed_spaces'));
+      requireGeneration(this, captured);
+      _followedSpaces
+        ..clear()
+        ..addAll(followed);
+    } on AccountChanged {
+      rethrow;
+    } catch (_) {
+      /* Followed spaces lookup is best-effort. */
     }
     _channels
       ..clear()
       ..addAll(runtimeRows(topology['channels']));
+    final domainsToResolve = <String>{};
+    if (jid != null && jid!.contains('@')) {
+      domainsToResolve.add(jid!.split('@').last.toLowerCase());
+    }
+    for (final s in _spaces) {
+      final svc = s['service_jid'] as String?;
+      if (svc != null && svc.isNotEmpty) {
+        domainsToResolve.add(_domainFromHost(svc));
+      }
+    }
+    for (final fs in _followedSpaces) {
+      final svc = runtimeMap(fs['address'])['service'] as String?;
+      if (svc != null && svc.isNotEmpty) {
+        domainsToResolve.add(_domainFromHost(svc));
+      }
+    }
+    for (final ch in _channels) {
+      final room = '${ch['room_jid'] ?? ''}';
+      if (room.contains('@')) {
+        domainsToResolve.add(_domainFromHost(room.split('@').last));
+      }
+    }
+    for (final domain in domainsToResolve) {
+      if (_serverDisplayNames.containsKey(domain)) continue;
+      try {
+        final name = await rpc('server_display_name', {'domain': domain});
+        requireGeneration(this, captured);
+        if (name is String && name.trim().isNotEmpty) {
+          _serverDisplayNames[domain] = name.trim();
+        }
+      } on AccountChanged {
+        rethrow;
+      } catch (_) {
+        /* Server display name falls back to domain. */
+      }
+    }
     final rediscovered = previouslyDeleted.intersection(
       _channels.map((row) => bareJid('${row['room_jid']}')).toSet(),
     );
@@ -1154,6 +1237,25 @@ class SessionRuntime implements RuntimeContext {
     }
   }
 
+  static String _domainFromHost(String host) {
+    final lower = host.trim().toLowerCase();
+    for (final prefix in const ['spaces.', 'muc.', 'conference.', 'rooms.']) {
+      if (lower.startsWith(prefix)) {
+        final rest = lower.substring(prefix.length);
+        if (rest.contains('.')) return rest;
+      }
+    }
+    return lower;
+  }
+
+  void setServerUnreachable(String domain, bool unreachable) {
+    final normalized = _domainFromHost(domain);
+    final changed = unreachable
+        ? _unreachableServers.add(normalized)
+        : _unreachableServers.remove(normalized);
+    if (changed) _emitHome();
+  }
+
   void _emitHome() {
     final peopleByJid = <String, Map<String, dynamic>>{};
     final occupants = <String, List<Map<String, dynamic>>>{};
@@ -1200,8 +1302,14 @@ class SessionRuntime implements RuntimeContext {
           '${b['name']}'.toLowerCase(),
         ),
       );
+    final homeDomain = jid != null && jid!.contains('@')
+        ? jid!.split('@').last.toLowerCase()
+        : null;
     Map<String, dynamic> row(Map<String, dynamic> channel) {
       final room = bareJid('${channel['room_jid']}');
+      final domain = room.contains('@')
+          ? _domainFromHost(room.split('@').last)
+          : homeDomain;
       final inbox = _inbox['$room\u0000'] ?? {};
       final members = occupants[room] ?? [];
       final huddle = members
@@ -1219,6 +1327,11 @@ class SessionRuntime implements RuntimeContext {
             room.split('@').first,
         'description': channel['description'],
         'communityName': ?_spaceNames[channel['space_id']],
+        'spaceId': ?channel['space_id'],
+        'domain': ?domain,
+        'hasLeft': channel['has_left'] == true,
+        'membersOnly': channel['members_only'],
+        'pinPermission': channel['pin_permission'],
         'groupDm': channel['is_group_dm'] == true,
         'forum': channel['channel_type'] == 'forum',
         'unread': inbox['unread'] ?? 0,
@@ -1255,6 +1368,125 @@ class SessionRuntime implements RuntimeContext {
       };
     }
 
+    final activeChannels = _channels.where((c) => c['has_left'] != true);
+    final leftChannels = _channels.where((c) => c['has_left'] == true);
+    final activeRooms = activeChannels.map(row).toList();
+    final leftRooms = leftChannels.map(row).toList();
+
+    final seenSpaceKeys = <String>{};
+    final spaceRows = <Map<String, dynamic>>[];
+    void addSpace({
+      required String id,
+      required String serviceJid,
+      required String name,
+      String? description,
+      String? avatarUrl,
+      String? bannerUrl,
+      List<String> followedRoomJids = const [],
+    }) {
+      final key = '$serviceJid|$id';
+      if (!seenSpaceKeys.add(key)) return;
+      final domain = _domainFromHost(serviceJid);
+      final cached = _spaceImages[key];
+      final roomJids = <String>{
+        for (final r in activeRooms)
+          if (r['spaceId'] == id &&
+              (r['domain'] == null || r['domain'] == domain))
+            r['jid'] as String,
+        ...followedRoomJids,
+      }.toList();
+      final unread = activeRooms
+          .where((r) => roomJids.contains(r['jid']))
+          .fold<int>(
+            0,
+            (sum, r) =>
+                sum +
+                ((r['unread'] as num?)?.toInt() ?? 0) +
+                ((r['threadUnread'] as num?)?.toInt() ?? 0),
+          );
+      spaceRows.add({
+        'id': id,
+        'serviceJid': serviceJid,
+        'domain': domain,
+        'name': name,
+        'description': ?description,
+        'avatarUrl': cached?['avatarUrl'] ?? avatarUrl,
+        'bannerUrl': cached?['bannerUrl'] ?? bannerUrl,
+        'remote': homeDomain != null && domain != homeDomain,
+        'isOwner': _canManage && (homeDomain == null || domain == homeDomain),
+        'roomJids': roomJids,
+        'unread': unread,
+      });
+    }
+
+    for (final s in _spaces) {
+      final id = s['id'];
+      final svc = s['service_jid'];
+      final name = s['name'];
+      if (id is String && svc is String && name is String) {
+        addSpace(
+          id: id,
+          serviceJid: svc,
+          name: name,
+          description: s['description'] as String?,
+          avatarUrl: s['avatar_url'] as String?,
+          bannerUrl: s['banner_url'] as String?,
+        );
+      }
+    }
+    for (final fs in _followedSpaces) {
+      final addr = runtimeMap(fs['address']);
+      final svc = addr['service'];
+      final node = addr['node'];
+      if (svc is String && node is String) {
+        final roomJids = [
+          for (final r in runtimeRows(fs['rooms']))
+            if (r['jid'] is String) bareJid(r['jid'] as String),
+        ];
+        addSpace(
+          id: node,
+          serviceJid: svc,
+          name: '${fs['name'] ?? node}',
+          followedRoomJids: roomJids,
+        );
+      }
+    }
+
+    final domainSet = <String>{
+      ?homeDomain,
+      for (final s in spaceRows) s['domain'] as String,
+      for (final r in activeRooms)
+        if (r['domain'] is String && r['groupDm'] != true)
+          r['domain'] as String,
+      ..._unreachableServers,
+    };
+    final orderedDomains = <String>[
+      ?homeDomain,
+      ...domainSet.where((d) => d != homeDomain).toList()..sort(),
+    ];
+    final servers = [
+      for (final domain in orderedDomains)
+        {
+          'domain': domain,
+          'name':
+              _serverDisplayNames[domain] ??
+              (domain == homeDomain
+                  ? (_spaceNames.values.firstOrNull ?? domain)
+                  : domain),
+          'isHome': domain == homeDomain,
+          'unreachable': _unreachableServers.contains(domain),
+          'unread': activeRooms
+              .where((r) => r['domain'] == domain)
+              .fold<int>(
+                0,
+                (sum, r) =>
+                    sum +
+                    ((r['unread'] as num?)?.toInt() ?? 0) +
+                    ((r['threadUnread'] as num?)?.toInt() ?? 0),
+              ),
+        },
+    ];
+
     final dmPeers =
         (_persistent['directPeers'] as List? ?? [])
             .cast<String>()
@@ -1279,10 +1511,14 @@ class SessionRuntime implements RuntimeContext {
           );
     emit('home', {
       'communityName': ?_spaceNames.values.firstOrNull,
+      'homeDomain': ?homeDomain,
       'settled': _settled,
       'canCreate': _canManage,
       'isCommunityOwner': _canManage,
-      'rooms': _channels.map(row).toList(),
+      'servers': servers,
+      'spaces': spaceRows,
+      'rooms': activeRooms,
+      'leftRooms': leftRooms,
       'confirmedRooms': confirmedRooms.toList(),
       'people': people,
       'dmPeers': dmPeers,
@@ -1685,6 +1921,30 @@ class SessionRuntime implements RuntimeContext {
     }
   }
 
+  void cacheSpaceImages(
+    String service,
+    String node, {
+    String? avatarUrl,
+    String? bannerUrl,
+    bool clearAvatar = false,
+    bool clearBanner = false,
+  }) {
+    final key = '$service|$node';
+    final existing = Map<String, String?>.of(_spaceImages[key] ?? const {});
+    if (clearAvatar) {
+      existing['avatarUrl'] = null;
+    } else if (avatarUrl != null) {
+      existing['avatarUrl'] = avatarUrl;
+    }
+    if (clearBanner) {
+      existing['bannerUrl'] = null;
+    } else if (bannerUrl != null) {
+      existing['bannerUrl'] = bannerUrl;
+    }
+    _spaceImages[key] = existing;
+    _emitHome();
+  }
+
   void _clearAccountProjections() {
     _accountPresence.clear();
     _deliveryResolved = false;
@@ -1693,7 +1953,12 @@ class SessionRuntime implements RuntimeContext {
     _callDemand = false;
     _disconnectNotified = true;
     _channels.clear();
+    _spaces.clear();
+    _spaceImages.clear();
     _spaceNames.clear();
+    _followedSpaces.clear();
+    _serverDisplayNames.clear();
+    _unreachableServers.clear();
     _inbox.clear();
     _presence.clear();
     _notify.clear();

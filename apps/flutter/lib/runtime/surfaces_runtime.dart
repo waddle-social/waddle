@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import 'context.dart';
+import 'session_runtime.dart';
 
 part 'admin_runtime.dart';
 part 'community_runtime.dart';
@@ -384,6 +386,102 @@ class SurfaceRuntime {
           service,
           node,
         );
+      case 'space.publishImage':
+        final service = _required(args, 'service');
+        final node = _required(args, 'node');
+        final kind = _required(args, 'kind');
+        final image = runtimeMap(args['image']);
+        final url = '${image['url'] ?? ''}'.trim();
+        if (url.isEmpty) throw ArgumentError('Missing image url');
+        final mimeType =
+            '${image['content_type'] ?? image['mimeType'] ?? 'image/png'}';
+        final bytes = (image['bytes'] as num?)?.toInt() ?? 0;
+        final id =
+            '${image['id'] ?? crypto.sha256.convert(utf8.encode(url)).toString().substring(0, 16)}';
+        await _rpc('publish_space_image', {
+          'service': service,
+          'node': node,
+          'kind': kind,
+          'image': {
+            'url': url,
+            'content_type': mimeType,
+            'bytes': bytes,
+            'id': id,
+          },
+        });
+        await _refreshHome();
+        if (context case final SessionRuntime session) {
+          session.cacheSpaceImages(
+            service,
+            node,
+            avatarUrl: kind == 'avatar' ? url : null,
+            bannerUrl: kind == 'banner' ? url : null,
+          );
+        }
+        return {'url': url, 'id': id};
+      case 'space.retractImage':
+        final service = _required(args, 'service');
+        final node = _required(args, 'node');
+        final kind = _required(args, 'kind');
+        await _rpc('retract_space_image', {
+          'service': service,
+          'node': node,
+          'kind': kind,
+        });
+        await _refreshHome();
+        if (context case final SessionRuntime session) {
+          session.cacheSpaceImages(
+            service,
+            node,
+            clearAvatar: kind == 'avatar',
+            clearBanner: kind == 'banner',
+          );
+        }
+        return null;
+      case 'space.linkRoom':
+        await _rpc('publish_space_link', {
+          'spaces_service_jid': _required(args, 'spacesServiceJid'),
+          'space_node': _required(args, 'spaceNode'),
+          'room_jid': bareJid(_required(args, 'roomJid')),
+          'name': _required(args, 'name'),
+        });
+        await _refreshHome();
+        return null;
+      case 'space.unlinkRoom':
+        await _rpc('retract_space_link', {
+          'spaces_service_jid': _required(args, 'spacesServiceJid'),
+          'space_node': _required(args, 'spaceNode'),
+          'room_jid': bareJid(_required(args, 'roomJid')),
+        });
+        await _refreshHome();
+        return null;
+      case 'room.leaveHome':
+        final roomJid = bareJid(_required(args, 'jid'));
+        final name = _optional(args['name']);
+        await _rpc('set_room_membership', {
+          'room_jid': roomJid,
+          'name': ?name,
+          'membership': {'type': 'left'},
+        });
+        try {
+          await _rpc('leave_room', {'room_jid': roomJid, 'nick': _nick});
+        } catch (_) {
+          // Membership state update holds even if room wasn't currently joined.
+        }
+        await _refreshHome();
+        return {'left': true};
+      case 'room.rejoinHome':
+        final roomJid = bareJid(_required(args, 'jid'));
+        final name = _optional(args['name']);
+        final notifyMode = _optional(args['notifyMode']) ?? 'on_mention';
+        await _rpc('set_room_membership', {
+          'room_jid': roomJid,
+          'name': ?name,
+          'membership': {'type': 'joined', 'notify_mode': notifyMode},
+        });
+        await _rpc('join_room', {'room_jid': roomJid, 'nick': _nick});
+        await _refreshHome();
+        return {'left': false};
       case 'slash.submit':
         return _submitCommand(args);
       case 'gif.search':

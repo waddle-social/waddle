@@ -10,7 +10,9 @@ import 'design.dart';
 import 'features/account_rail.dart';
 import 'features/conversation.dart';
 import 'features/login.dart';
+import 'features/server_rail.dart';
 import 'features/session_landing.dart';
+import 'features/space_image_editor.dart';
 import 'features/surfaces.dart';
 import 'features/threads.dart';
 import 'features/presence_input.dart';
@@ -88,8 +90,14 @@ class _AccountNavigator extends StatefulWidget {
 class _AccountNavigatorState extends State<_AccountNavigator> {
   static final _routesByBridge =
       Expando<Map<String, ({String name, Object? arguments})>>();
+  static final _serversByBridge = Expando<Map<String, String?>>();
   Map<String, ({String name, Object? arguments})> get _lastRoutes =>
       _routesByBridge[widget.bridge] ??= {};
+  Map<String, String?> get _lastServers =>
+      _serversByBridge[widget.bridge] ??= {};
+  String? get _selectedServer => _lastServers[_accountScope(widget.bridge)];
+  void _selectServer(String domain) =>
+      setState(() => _lastServers[_accountScope(widget.bridge)] = domain);
   final _navigator = GlobalKey<NavigatorState>();
   late var _photos = _AccountPhotos(widget.bridge);
   bool _wasOffline = false;
@@ -292,6 +300,8 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
     bridge: widget.bridge,
     page: _page,
     jid: _selectedJid,
+    selectedServer: _selectedServer,
+    onSelectServer: _selectServer,
     select: _select,
     open: _selectEntry,
     jump: _jump,
@@ -470,6 +480,12 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
                     children: [
                       if (wide && _page != 'call') ...[
                         AccountRail(bridge: widget.bridge),
+                        ServerRail(
+                          bridge: widget.bridge,
+                          selectedDomain: _selectedServer,
+                          onSelectServer: _selectServer,
+                          onBrowseRemote: () => _select('remote'),
+                        ),
                         SizedBox(width: 280, child: _sidebar()),
                         const VerticalDivider(width: 1, thickness: 1),
                       ],

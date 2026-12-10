@@ -37,13 +37,15 @@ IconData _roomIcon(Map row) => row['groupDm'] == true
     ? Icons.group_outlined
     : row['forum'] == true
     ? Icons.forum_outlined
-    : Icons.tag;
+    : Icons.chat_bubble_outline_rounded;
 
-class _AccountSidebar extends StatelessWidget {
+class _AccountSidebar extends StatefulWidget {
   const _AccountSidebar({
     required this.bridge,
     required this.page,
     this.jid,
+    this.selectedServer,
+    this.onSelectServer,
     required this.select,
     required this.open,
     required this.jump,
@@ -51,12 +53,28 @@ class _AccountSidebar extends StatelessWidget {
   final WaddleBridge bridge;
   final String page;
   final String? jid;
+  final String? selectedServer;
+  final ValueChanged<String>? onSelectServer;
   final ValueChanged<String> select;
   final _OpenEntry open;
   final VoidCallback jump;
 
   @override
+  State<_AccountSidebar> createState() => _AccountSidebarState();
+}
+
+class _AccountSidebarState extends State<_AccountSidebar> {
+  final Set<String> _collapsedSpaces = {};
+  bool _showLeftRooms = false;
+
+  @override
   Widget build(BuildContext context) {
+    final bridge = widget.bridge;
+    final page = widget.page;
+    final jid = widget.jid;
+    final select = widget.select;
+    final open = widget.open;
+    final jump = widget.jump;
     final desktop = MediaQuery.sizeOf(context).width >= _sidebarBreakpoint;
     final theme = Theme.of(context);
     return Theme(
@@ -70,11 +88,22 @@ class _AccountSidebar extends StatelessWidget {
             final colors = Theme.of(context).colorScheme;
             final type = Theme.of(context).textTheme;
             final rooms = records(bridge.home['rooms']);
+            final allLeftRooms = records(bridge.home['leftRooms']);
+            final allSpaces = records(bridge.home['spaces']);
+            final servers = records(bridge.home['servers']);
+            final activeServer =
+                widget.selectedServer ??
+                bridge.home['homeDomain'] as String? ??
+                servers.firstOrNull?['domain'] as String?;
+            final selectedServerRow = activeServer == null
+                ? null
+                : servers.where((s) => s['domain'] == activeServer).firstOrNull;
             final currentRoom = rooms
                 .where((row) => row['jid'] == jid)
                 .firstOrNull;
             final community =
                 currentRoom?['communityName'] ??
+                selectedServerRow?['name'] ??
                 bridge.home['communityName'] ??
                 'Waddle';
             final peers = records(bridge.home['dmPeers']);
@@ -84,7 +113,33 @@ class _AccountSidebar extends StatelessWidget {
             );
             final name =
                 '${bridge.session['username'] ?? bridge.session['jid']?.toString().split('@').first ?? 'You'}';
-            final roomRows = rooms.where((r) => r['groupDm'] != true);
+            final roomRows = rooms
+                .where((r) => r['groupDm'] != true)
+                .where(
+                  (r) =>
+                      servers.length < 2 ||
+                      activeServer == null ||
+                      r['domain'] == null ||
+                      r['domain'] == activeServer,
+                )
+                .toList();
+            final leftRooms = allLeftRooms
+                .where(
+                  (r) =>
+                      servers.length < 2 ||
+                      activeServer == null ||
+                      r['domain'] == null ||
+                      r['domain'] == activeServer,
+                )
+                .toList();
+            final spaces = allSpaces
+                .where(
+                  (s) =>
+                      servers.length < 2 ||
+                      activeServer == null ||
+                      s['domain'] == activeServer,
+                )
+                .toList();
             final direct = [
               ...rooms.where((r) => r['groupDm'] == true),
               ...peers,
@@ -107,6 +162,13 @@ class _AccountSidebar extends StatelessWidget {
               selected: r['jid'] == jid,
               onTap: () => open(r, group),
             );
+            final assignedRoomJids = <String>{
+              for (final sp in spaces)
+                for (final rj in (sp['roomJids'] as List? ?? const [])) '$rj',
+            };
+            final ungroupedRooms = roomRows
+                .where((r) => !assignedRoomJids.contains(r['jid']))
+                .toList();
             return Material(
               color: colors.surfaceContainerLow,
               child: Column(
@@ -169,6 +231,12 @@ class _AccountSidebar extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (!desktop && widget.onSelectServer != null)
+                    CompactServerSwitcher(
+                      servers: servers,
+                      selectedDomain: activeServer,
+                      onSelectServer: widget.onSelectServer!,
+                    ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                     child: OutlinedButton(
@@ -227,13 +295,164 @@ class _AccountSidebar extends StatelessWidget {
                             onPressed: () => select('rooms'),
                           ),
                         ),
-                        if (roomRows.isEmpty)
+                        if (roomRows.isEmpty && spaces.isEmpty)
                           _SideNote(
                             bridge.home['settled'] == true
                                 ? 'No rooms yet. Browse to create the first one.'
                                 : 'Loading rooms…',
                           ),
-                        for (final r in roomRows) row(r, true),
+                        for (final space in spaces) ...[
+                          Builder(
+                            builder: (context) {
+                              final key =
+                                  '${space['serviceJid'] ?? ''}|${space['id'] ?? ''}';
+                              final collapsed = _collapsedSpaces.contains(key);
+                              final spaceUnread = _count(space, 'unread');
+                              final spRoomJids = Set<String>.from(
+                                (space['roomJids'] as List? ?? const []).map(
+                                  (e) => '$e',
+                                ),
+                              );
+                              final spRooms = roomRows
+                                  .where((r) => spRoomJids.contains(r['jid']))
+                                  .toList();
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  InkWell(
+                                    onTap: () => setState(() {
+                                      if (!_collapsedSpaces.add(key)) {
+                                        _collapsedSpaces.remove(key);
+                                      }
+                                    }),
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        8,
+                                        6,
+                                        4,
+                                        6,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          WaddleAvatar(
+                                            name: '${space['name']}',
+                                            size: 22,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              '${space['name']}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: type.labelLarge?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          if (collapsed && spaceUnread > 0)
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                right: 4,
+                                              ),
+                                              child: Badge(
+                                                label: Text('$spaceUnread'),
+                                                backgroundColor:
+                                                    colors.secondaryContainer,
+                                                textColor:
+                                                    colors.onSecondaryContainer,
+                                              ),
+                                            ),
+                                          if (space['isOwner'] == true)
+                                            IconButton(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              tooltip: 'Customize Space',
+                                              icon: const Icon(
+                                                Icons.edit_outlined,
+                                                size: 16,
+                                              ),
+                                              onPressed: () =>
+                                                  showSpaceImageEditor(
+                                                    context,
+                                                    bridge: bridge,
+                                                    space: space,
+                                                  ),
+                                            ),
+                                          Icon(
+                                            collapsed
+                                                ? Icons.chevron_right
+                                                : Icons.expand_more,
+                                            size: 18,
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  if (!collapsed)
+                                    for (final r in spRooms) row(r, true),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                        for (final r in ungroupedRooms) row(r, true),
+                        if (leftRooms.isNotEmpty) ...[
+                          InkWell(
+                            onTap: () => setState(
+                              () => _showLeftRooms = !_showLeftRooms,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 8, 6, 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'Rooms you left (${leftRooms.length})',
+                                      style: type.labelSmall?.copyWith(
+                                        color: colors.onSurfaceVariant,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    _showLeftRooms
+                                        ? Icons.expand_less
+                                        : Icons.expand_more,
+                                    size: 16,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (_showLeftRooms)
+                            for (final lr in leftRooms)
+                              ListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                leading: Icon(_roomIcon(lr), size: 18),
+                                title: Text(
+                                  _entryName(lr),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: TextButton(
+                                  onPressed: () => perform(
+                                    context,
+                                    () => bridge.invoke('room.rejoinHome', {
+                                      'jid': lr['jid'],
+                                      'name': lr['name'],
+                                    }),
+                                  ),
+                                  child: const Text('Rejoin'),
+                                ),
+                              ),
+                        ],
                         const _SideHeading('Direct messages'),
                         if (direct.isEmpty)
                           const _SideNote('No conversations yet.'),

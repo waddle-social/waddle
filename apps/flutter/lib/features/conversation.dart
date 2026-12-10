@@ -783,6 +783,8 @@ class _ConversationScreenState extends State<ConversationScreen>
                     'Invite to group',
                     Icons.person_add_alt_1_outlined,
                   ),
+                if (widget.group && !_isGroupDm)
+                  _menuItem('leaveHome', 'Leave room', Icons.logout_outlined),
                 if (_isGroupDm)
                   _menuItem('leave', 'Leave group', Icons.logout_rounded),
                 if (_roomCallState['canLeaveRetained'] == true)
@@ -1074,7 +1076,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                       ? Icons.forum_outlined
                       : _isGroupDm
                       ? Icons.group_outlined
-                      : Icons.tag_rounded,
+                      : Icons.chat_bubble_outline_rounded,
                   size: 22,
                   color: colors.onSurfaceVariant,
                 ),
@@ -2730,6 +2732,17 @@ class _ConversationScreenState extends State<ConversationScreen>
         await _renameGroup();
       case 'invite':
         await _inviteGroup();
+      case 'leaveHome':
+        if (await _confirm(
+          'Leave this room?',
+          'You can rejoin later from Rooms you left.',
+          action: 'Leave',
+        )) {
+          await _command('room.leaveHome', {'name': widget.title});
+          if (mounted && _error == null) {
+            Navigator.of(context).pop();
+          }
+        }
       case 'leave':
         if (await _confirm(
           'Leave this group?',

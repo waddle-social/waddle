@@ -140,7 +140,7 @@ class _ConversationEmptyState extends StatelessWidget {
                 thread
                     ? 'No replies yet'
                     : room
-                    ? "It’s quiet in #$title"
+                    ? "It’s quiet in $title"
                     : 'Just you and $title',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.headlineMedium,

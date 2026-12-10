@@ -72,15 +72,30 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
     };
   }
 
+  Future<dynamic> _browseServerRpc(String domain) async {
+    try {
+      final result = await _rpc('browse_server', {'domain': domain});
+      if (context case final SessionRuntime session) {
+        session.setServerUnreachable(domain, false);
+      }
+      return result;
+    } on AccountChanged {
+      rethrow;
+    } catch (_) {
+      if (context case final SessionRuntime session) {
+        session.setServerUnreachable(domain, true);
+      }
+      rethrow;
+    }
+  }
+
   Future<Map<String, dynamic>> _lookupAddress(String rawAddress) async {
     final address = rawAddress.trim();
     final spaceAddr = parseSpaceAddress(address);
     if (spaceAddr != null) {
       final canonical = formatSpaceAddress(spaceAddr);
       final domain = serverDomainFromHost(spaceAddr['service']!);
-      final listing = runtimeMap(
-        await _rpc('browse_server', {'domain': domain}),
-      );
+      final listing = runtimeMap(await _browseServerRpc(domain));
       final matched = runtimeRows(listing['spaces']).where((space) {
         final addr = runtimeMap(space['address']);
         return addr['service'] == spaceAddr['service'] &&
@@ -103,9 +118,7 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
       final roomJid = bareJid(address);
       final host = roomJid.split('@').last;
       final domain = serverDomainFromHost(host);
-      final listing = runtimeMap(
-        await _rpc('browse_server', {'domain': domain}),
-      );
+      final listing = runtimeMap(await _browseServerRpc(domain));
       Map<String, dynamic>? found;
       for (final room in runtimeRows(listing['loose_rooms'])) {
         if (bareJid('${room['jid'] ?? ''}') == roomJid) {
@@ -129,7 +142,7 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
     }
 
     final domain = serverDomainFromHost(address);
-    final listing = runtimeMap(await _rpc('browse_server', {'domain': domain}));
+    final listing = runtimeMap(await _browseServerRpc(domain));
     final serverDomain = '${listing['domain'] ?? domain}';
     final displayName = await _rpc('server_display_name', {
       'domain': serverDomain,
@@ -185,7 +198,8 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
       return _lookupAddress(address);
     }
     if (method == 'remote.browseServer') {
-      return _rpc('browse_server', {'domain': serverDomainFromHost(address)});
+      final domain = serverDomainFromHost(address);
+      return _browseServerRpc(domain);
     }
     if (_remoteBusy.containsKey(address)) {
       throw StateError('A request for this address is already in progress.');
@@ -197,13 +211,27 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
       requireGeneration(context, _owner);
       final offer = _remoteOffers[address];
       if (method == 'remote.addEverything') {
-        final outcome = runtimeMap(
-          await _rpc('add_everything', {
-            'domain': serverDomainFromHost(address),
-          }),
-        );
-        await _refreshHome();
-        return {...outcome, 'message': 'Added rooms and Spaces from $address.'};
+        final domain = serverDomainFromHost(address);
+        try {
+          final outcome = runtimeMap(
+            await _rpc('add_everything', {'domain': domain}),
+          );
+          if (context case final SessionRuntime session) {
+            session.setServerUnreachable(domain, false);
+          }
+          await _refreshHome();
+          return {
+            ...outcome,
+            'message': 'Added rooms and Spaces from $address.',
+          };
+        } on AccountChanged {
+          rethrow;
+        } catch (_) {
+          if (context case final SessionRuntime session) {
+            session.setServerUnreachable(domain, true);
+          }
+          rethrow;
+        }
       }
       if (method == 'remote.removeServer') {
         final outcome = runtimeMap(
@@ -219,21 +247,47 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
             'remote.join',
             'remote.leave',
             'remote.saveRoom',
+            'remote.addChannel',
             'remote.forgetRoom',
+            'remote.removeChannel',
           }.contains(method)) {
-        return await _changeRemoteRoom(method, address, offer ?? const {});
+        return await _changeRemoteRoom(
+          method == 'remote.addChannel'
+              ? 'remote.saveRoom'
+              : method == 'remote.removeChannel'
+              ? 'remote.forgetRoom'
+              : method,
+          address,
+          offer ?? {'name': args['name']},
+        );
       }
 
-      final space = runtimeMap(offer?['space']).isNotEmpty
+      final space = args['space'] is Map
+          ? runtimeMap(args['space'])
+          : runtimeMap(offer?['space']).isNotEmpty
           ? runtimeMap(offer?['space'])
           : parseSpaceAddress(address);
       if (method == 'remote.syncSpace') {
         if (space == null) throw ArgumentError('Invalid Space address.');
-        final events = await _rpc('sync_space', {'space': space});
-        await _refreshHome();
-        return {'events': events};
+        final service = '${space['service'] ?? ''}';
+        final domain = service.isEmpty ? '' : serverDomainFromHost(service);
+        try {
+          final events = await _rpc('sync_space', {'space': space});
+          if (domain.isNotEmpty && context is SessionRuntime) {
+            (context as SessionRuntime).setServerUnreachable(domain, false);
+          }
+          await _refreshHome();
+          return {'events': events};
+        } on AccountChanged {
+          rethrow;
+        } catch (_) {
+          if (domain.isNotEmpty && context is SessionRuntime) {
+            (context as SessionRuntime).setServerUnreachable(domain, true);
+          }
+          rethrow;
+        }
       }
-      if (method == 'remote.forget') {
+      if (method == 'remote.forget' || method == 'remote.removeSpace') {
         if (space == null) throw ArgumentError('Invalid Space address.');
         final outcome = runtimeMap(
           await _rpc('remove_space', {'space': space}),
@@ -245,8 +299,16 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
         await _refreshHome();
         return {...outcome, 'message': 'Space removed from your saved list.'};
       }
-      if (method == 'remote.unsubscribe') {
+      if (method == 'remote.unsubscribe' || method == 'remote.unfollowSpace') {
         if (space == null) throw ArgumentError('Invalid Space address.');
+        if (method == 'remote.unfollowSpace') {
+          final outcome = runtimeMap(
+            await _rpc('unfollow_space', {'space': space}),
+          );
+          _remoteRenewalStatus.remove(address);
+          await _refreshHome();
+          return {...outcome, 'message': 'Unfollowed Space.'};
+        }
         final existing = (await _savedSpaces())
             .where((r) => r['address'] == address)
             .firstOrNull;
@@ -262,7 +324,9 @@ extension RemoteCommunitiesRuntime on SurfaceRuntime {
         await _refreshHome();
         return {'message': message};
       }
-      if (method == 'remote.follow' || method == 'remote.addSpace') {
+      if (method == 'remote.follow' ||
+          method == 'remote.followSpace' ||
+          method == 'remote.addSpace') {
         if (offer?['kind'] != 'space' && space == null) {
           throw StateError('Look up the Space before following it.');
         }
