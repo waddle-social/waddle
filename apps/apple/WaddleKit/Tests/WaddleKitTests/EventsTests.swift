@@ -110,6 +110,26 @@ struct EventsTests {
         #expect(!coordinator.events.canChange(bobs))
     }
 
+    /// A lookup answered after the session stopped belongs to no session.
+    @Test func aRoomLookupAnsweredAfterStopIsDropped() async throws {
+        let (coordinator, port) = online()
+        let room = BareJID(localpart: "trip", domain: "muc.example.com")!
+        let bobs = CommunityEvent(id: "bobs", uid: "bobs", title: "Trip", organizer: bob, workspaceRoom: room)
+        port.calendar.list = .success([bobs])
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .owner)]
+        await coordinator.refreshEvents(at: now)
+        port.heldDirectoryVerbs = ["listMembers"]
+        let lookup = Task { await coordinator.learnEventRoomStanding(for: bobs) }
+        await eventually { port.heldDirectoryRequests.count == 1 }
+        try #require(port.heldDirectoryRequests.count == 1)
+
+        await coordinator.stop()
+        port.releaseDirectoryRequests()
+        await lookup.value
+
+        #expect(!coordinator.events.canCancel(bobs))
+    }
+
     @Test func aMemberOfTheEventsRoomMayNotCancelIt() async {
         let (coordinator, port) = online()
         let room = BareJID(localpart: "trip", domain: "muc.example.com")!

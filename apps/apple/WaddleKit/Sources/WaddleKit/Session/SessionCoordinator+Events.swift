@@ -26,7 +26,11 @@ extension SessionCoordinator {
     public func learnEventRoomStanding(for event: CommunityEvent) async {
         guard !events.canChange(event), let room = event.workspaceRoom,
               connection == .online, events.shouldAsk(about: room) else { return }
-        guard let members = try? await port.listMembers(of: room) else {
+        let epoch = connectionEpoch
+        let members = try? await port.listMembers(of: room)
+        // An answer from a stopped or replaced connection belongs to no session.
+        guard !isStopped, epoch == connectionEpoch else { return }
+        guard let members else {
             events.forgetAsked(room)
             return
         }
