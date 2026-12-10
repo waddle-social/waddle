@@ -10,9 +10,11 @@ import 'package:flutter/services.dart';
 import '../bridge.dart';
 import '../design.dart';
 import '../page_coverage_observer.dart';
+import '../runtime/name_cache.dart';
 import 'composer_emoji_picker.dart';
 import 'gif_picker.dart';
 import 'message_media.dart';
+import 'remote_host_badge.dart';
 import 'trip_plan.dart';
 import 'room_extensions.dart';
 import 'verified_image.dart';
@@ -394,7 +396,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final caret = _draft.selection.baseOffset;
     final before = text.substring(0, caret.clamp(0, text.length).toInt());
     final match = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(before);
-    final query = widget.group ? match?.group(1) : null;
+    final query = match?.group(1);
     if (query == _mentionQuery) {
       return;
     }
@@ -410,13 +412,15 @@ class _ConversationScreenState extends State<ConversationScreen>
         'query': query,
       });
       if (mounted && generation == _mentionGeneration) {
+        final rows = _maps(result);
         setState(
-          () => _mentions = [
-            for (final name in ['everyone', 'here'])
-              if (name.startsWith(query.toLowerCase()))
-                {'name': name, 'username': name, 'uri': 'xmpp:@$name'},
-            ..._maps(result),
-          ],
+          () => _mentions = rows.isNotEmpty || !widget.group
+              ? rows
+              : [
+                  for (final name in ['everyone', 'here'])
+                    if (name.startsWith(query.toLowerCase()))
+                      {'name': name, 'username': name, 'special': true},
+                ],
         );
       }
     });
@@ -431,8 +435,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       return;
     }
     final name = _str(
-      person['username'],
-      _str(person['name'], _str(person['jid']).split('@').first),
+      person['name'],
+      _str(person['username'], _str(person['jid']).split('@').first),
     );
     final replacement = '@$name ';
     _draft.value = TextEditingValue(
@@ -442,7 +446,9 @@ class _ConversationScreenState extends State<ConversationScreen>
       ),
     );
     final jid = _str(person['jid']);
-    final uri = person['uri'] ?? (jid.isEmpty ? null : 'xmpp:$jid');
+    final uri = person['special'] == true
+        ? null
+        : person['uri'] ?? (jid.isEmpty ? null : 'xmpp:$jid');
     if (uri != null) {
       _mentionRefs.add({
         'start': match.start,
@@ -1011,14 +1017,35 @@ class _ConversationScreenState extends State<ConversationScreen>
         : online
         ? 'Online now'
         : widget.jid;
-    final title = Text(
-      widget.threadId == null ? widget.title : 'Thread',
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: theme.textTheme.titleMedium?.copyWith(
-        fontWeight: FontWeight.w700,
-        fontSize: wide ? 18 : 16,
-      ),
+    final isRemotePeer =
+        !widget.group &&
+        widget.threadId == null &&
+        DisplayNameResolver.isRemoteJid(
+          widget.jid,
+          widget.bridge.session['jid'] as String?,
+        );
+    final remotePeerHost = isRemotePeer
+        ? DisplayNameResolver.hostOf(widget.jid)
+        : null;
+    final title = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            widget.threadId == null ? widget.title : 'Thread',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontSize: wide ? 18 : 16,
+            ),
+          ),
+        ),
+        if (remotePeerHost != null) ...[
+          const SizedBox(width: 6),
+          RemoteHostBadge(host: remotePeerHost, compact: true),
+        ],
+      ],
     );
     final caption = Text(
       subline,
@@ -1301,6 +1328,12 @@ class _ConversationScreenState extends State<ConversationScreen>
                               ),
                             ),
                           ),
+                          if (message['isRemoteAuthor'] == true &&
+                              message['authorHost'] is String)
+                            RemoteHostBadge(
+                              host: message['authorHost'] as String,
+                              compact: true,
+                            ),
                           if (time.isNotEmpty)
                             Text(
                               time,

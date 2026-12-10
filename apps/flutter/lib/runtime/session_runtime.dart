@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:http/http.dart' as http;
+
 import '../transport/transport.dart';
 import 'context.dart';
 import 'conversation_runtime.dart';
+import 'name_cache.dart';
 import 'session_auth.dart';
 import 'storage.dart';
 import 'account_presence.dart';
@@ -27,17 +30,30 @@ class SessionRuntime implements RuntimeContext {
     required PlatformInvoker platformInvoker,
     this.rawEventObserver,
     this.accountChangedObserver,
+    http.Client? discoveryClient,
+    this.followedSpacesPathForAccount,
+    Uri? initialServer,
     bool initiallyVisible = true,
     Duration Function(int attempt)? reconnectDelay,
     Future<void> Function(Duration duration)? delay,
     DateTime Function()? now,
   }) : _auth = auth,
+       _discoveryClient = discoveryClient,
+       _server = initialServer ?? HttpAuthGateway.defaultBaseUri,
        _visible = initiallyVisible,
        _platformInvoker = platformInvoker,
        _reconnectDelay = reconnectDelay ?? _backoff,
        _delay = delay ?? Future<void>.delayed,
        _now = now ?? DateTime.now {
-    conversations = ConversationRuntime(this);
+    nameResolver = DisplayNameResolver(
+      this,
+      onUpdated: () {
+        conversations.refreshDisplayNames();
+        _emitHome();
+      },
+      now: _now,
+    );
+    conversations = ConversationRuntime(this, names: nameResolver);
     surfaces = SurfaceRuntime(
       this,
       readSessionId: () => _credentials?['session_id'] as String?,
@@ -45,10 +61,13 @@ class SessionRuntime implements RuntimeContext {
   }
   final Future<RustTransport> Function() transportFactory;
   final RuntimeStorage storage;
+  final http.Client? _discoveryClient;
+  final Future<String?> Function(String serverOrigin, String bareJid)?
+  followedSpacesPathForAccount;
   AuthGateway _auth;
   AuthGateway get auth => _auth;
   final AuthGateway Function(Uri)? authForServer;
-  Uri _server = HttpAuthGateway.defaultBaseUri;
+  Uri _server;
   String _serverKey(String key) => _server == HttpAuthGateway.defaultBaseUri
       ? key
       : 'server:${_server.origin}:$key';
@@ -59,6 +78,7 @@ class SessionRuntime implements RuntimeContext {
   final Duration Function(int) _reconnectDelay;
   final Future<void> Function(Duration) _delay;
   final DateTime Function() _now;
+  late final DisplayNameResolver nameResolver;
   late final ConversationRuntime conversations;
   late final SurfaceRuntime surfaces;
   final _events = StreamController<Map<String, dynamic>>.broadcast();
@@ -72,7 +92,9 @@ class SessionRuntime implements RuntimeContext {
       _deliveryResolved = false,
       _pushEnabled = false,
       _backgroundDemand = false,
-      _callDemand = false;
+      _callDemand = false,
+      _poolKeepAlive = false,
+      _poolPaused = false;
   final _demandLeases = <Object, int>{};
   Map<String, dynamic>? _credentials;
   Map<String, dynamic> _session = {'state': 'loading'};
@@ -94,7 +116,10 @@ class SessionRuntime implements RuntimeContext {
   final _joined = <String>{};
   final _joinRequests = <String, Future<dynamic>>{};
   List<Map<String, dynamic>> _providers = [];
-  Future<void>? _startFuture, _restoreFuture, _refreshFuture;
+  Future<void>? _startFuture,
+      _restoreFuture,
+      _refreshFuture,
+      _discoveryTransportLock;
   Future<void> _storageTail = Future<void>.value();
   Future<void> _lifecycleTail = Future<void>.value();
   Timer? _reconnect, _connectTimeout, _ping;
@@ -138,6 +163,47 @@ class SessionRuntime implements RuntimeContext {
     changed: (value) => emit('presence', value),
   );
 
+  String get serverOrigin => _server.origin;
+  bool get isSignedIn => _session['state'] == 'ready' && jid != null;
+  String get connectionState =>
+      _snapshots['connection']?['state'] as String? ?? 'idle';
+  bool get hasActiveCall => _callDemand;
+  String? get activeCallState => _snapshots['call']?['state'] as String?;
+  Map<String, Map<String, dynamic>> get snapshots => {
+    for (final entry in _snapshots.entries) entry.key: Map.of(entry.value),
+  };
+
+  int get totalUnread {
+    final home = _snapshots['home'];
+    if (home == null) return 0;
+    var total = 0;
+    for (final listKey in const ['rooms', 'dmPeers']) {
+      for (final row in runtimeRows(home[listKey])) {
+        total += (row['unread'] as num?)?.toInt() ?? 0;
+        total += (row['threadUnread'] as num?)?.toInt() ?? 0;
+      }
+    }
+    return total;
+  }
+
+  Future<void> suspendConnection() {
+    _poolKeepAlive = false;
+    _poolPaused = true;
+    return _applyDemand();
+  }
+
+  Future<void> resumeConnection({bool keepAlive = false}) {
+    _poolPaused = false;
+    _poolKeepAlive = keepAlive;
+    return _applyDemand();
+  }
+
+  void setPoolKeepAlive(bool keepAlive) {
+    _poolKeepAlive = keepAlive;
+    if (keepAlive) _poolPaused = false;
+    _queueDemand();
+  }
+
   void attachPlatformEvents(Stream<Map<String, dynamic>> events) {
     unawaited(_platformEvents?.cancel());
     _platformEvents = events.listen(
@@ -179,12 +245,14 @@ class SessionRuntime implements RuntimeContext {
   }
 
   bool get connectionWanted =>
-      _visible ||
-      !_deliveryResolved ||
-      !_pushEnabled ||
-      _backgroundDemand ||
-      _callDemand ||
-      _demandLeases.containsValue(generation);
+      !_poolPaused &&
+      (_visible ||
+          _poolKeepAlive ||
+          !_deliveryResolved ||
+          !_pushEnabled ||
+          _backgroundDemand ||
+          _callDemand ||
+          _demandLeases.containsValue(generation));
 
   Future<void> onVisibility(bool visible) {
     if (visible && !_visible) _accountPresence.interaction();
@@ -533,12 +601,24 @@ class SessionRuntime implements RuntimeContext {
         onDone: () => _scheduleReconnect(captured, epoch, source: next),
       );
       final credential = _credentials!;
+      final spacesPath = await followedSpacesPathForAccount?.call(
+        _server.origin,
+        bareJid('${credential['jid']}'),
+      );
+      if (_disposed ||
+          generation != captured ||
+          epoch != _connectionEpoch ||
+          !identical(next, _transport)) {
+        return;
+      }
       await next.rpc('connect', {
         'server_url': credential['xmpp_websocket_url'],
         'jid': credential['jid'],
         'access_token': credential['session_id'],
         'resource': _resource,
         'resumable': false,
+        if (spacesPath != null && spacesPath.isNotEmpty)
+          'followed_spaces_path': spacesPath,
       });
       if (!_connected && captured == generation && epoch == _connectionEpoch) {
         _connectTimeout?.cancel();
@@ -1408,6 +1488,78 @@ class SessionRuntime implements RuntimeContext {
 
   void _emitPreferences() => emit('preferences', {..._preferences});
 
+  Future<T> _withPreConnectTransport<T>(
+    Future<T> Function(RustTransport transport) fn,
+  ) async {
+    if (_transport != null) {
+      return fn(_transport!);
+    }
+    final previous = _discoveryTransportLock ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = previous.catchError((Object _) {}).then((_) async {
+      RustTransport? temp;
+      try {
+        temp = await transportFactory();
+        completer.complete(await fn(temp));
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      } finally {
+        if (temp != null) {
+          await temp.close().catchError((Object _) {});
+        }
+      }
+    });
+    _discoveryTransportLock = next;
+    return completer.future;
+  }
+
+  Future<Map<String, dynamic>> _discoverServer(
+    String rawInput, {
+    bool apply = true,
+  }) async {
+    final input = rawInput.trim();
+    if (input.isEmpty) {
+      throw ArgumentError('Enter a server address or Waddle handle.');
+    }
+    return _withPreConnectTransport((transport) async {
+      final start = runtimeMap(
+        await transport.rpc('home_server_lookup_start', {'input': input}),
+      );
+      final jsonUrl = Uri.tryParse('${start['host_meta_json_url'] ?? ''}');
+      final xrdUrl = Uri.tryParse('${start['host_meta_xrd_url'] ?? ''}');
+      final ownsClient = _discoveryClient == null;
+      final client = _discoveryClient;
+      final results = await Future.wait<String?>([
+        if (jsonUrl != null)
+          fetchHostMetaDocument(jsonUrl, client: client)
+        else
+          Future<String?>.value(null),
+        if (xrdUrl != null)
+          fetchHostMetaDocument(xrdUrl, client: client)
+        else
+          Future<String?>.value(null),
+      ]);
+      if (ownsClient && client != null) {
+        client.close();
+      }
+      final resolved = runtimeMap(
+        await transport.rpc('home_server_lookup_resolve', {
+          'input': input,
+          if (results[0] != null) 'host_meta_json': results[0],
+          if (results[1] != null) 'host_meta_xrd': results[1],
+        }),
+      );
+      final origin = resolved['origin'];
+      if (origin is String && apply && session['state'] == 'signedOut') {
+        await _changeServer(origin);
+      }
+      return {
+        ...resolved,
+        if (start['domain'] != null) 'domain': start['domain'],
+      };
+    });
+  }
+
   Future<dynamic> invoke(String method, Map<String, dynamic> args) async {
     if (_disposed || _closing) {
       throw StateError('This application runtime is closed.');
@@ -1415,10 +1567,16 @@ class SessionRuntime implements RuntimeContext {
     if (_accountTransition != null &&
         (method.startsWith('login.') ||
             method == 'session.logout' ||
-            method == 'session.retry')) {
+            method == 'session.retry' ||
+            method == 'session.discoverServer')) {
       return null;
     }
     switch (method) {
+      case 'session.discoverServer':
+        return _discoverServer(
+          args['input'] as String,
+          apply: args['apply'] != false,
+        );
       case 'session.accounts':
         final saved = await _savedAccounts();
         if (session['state'] == 'signedOut') emit('accounts', {'saved': saved});

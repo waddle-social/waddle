@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 
 import '../bridge.dart';
 import '../design.dart';
+import '../runtime/name_cache.dart';
+import 'remote_host_badge.dart';
 import 'surfaces_vocabulary.dart';
 import 'call_quality_sheet.dart';
 
@@ -322,11 +324,13 @@ class _DirectoryRow extends StatelessWidget {
   const _DirectoryRow({
     required this.name,
     required this.detail,
+    this.remoteHost,
     this.trailing,
     this.onTap,
     this.online = false,
   });
   final String name, detail;
+  final String? remoteHost;
   final Widget? trailing;
   final VoidCallback? onTap;
   final bool online;
@@ -344,11 +348,19 @@ class _DirectoryRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  name,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  children: [
+                    Text(
+                      name,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (remoteHost != null)
+                      RemoteHostBadge(host: remoteHost!, compact: true),
+                  ],
                 ),
                 if (detail.isNotEmpty) ...[
                   const SizedBox(height: 5),
@@ -594,6 +606,64 @@ class SettingsScreen extends StatelessWidget {
                       Navigator.of(context).popUntil((route) => route.isFirst);
                     }
                   },
+                ),
+              ListTile(
+                leading: const Icon(Icons.person_add_alt_1_outlined),
+                title: const Text('Add account'),
+                onTap: () async {
+                  await _command(context, bridge, 'account.add');
+                  if (context.mounted) {
+                    Navigator.of(context).popUntil((route) => route.isFirst);
+                  }
+                },
+              ),
+              for (final account in _rows(bridge.topic('accounts')['accounts']))
+                ListTile(
+                  leading: WaddleAvatar(
+                    name: _text(account['name'], _text(account['jid'])),
+                    size: 32,
+                    online: account['connected'] == true,
+                  ),
+                  title: Text(_text(account['name'], _text(account['jid']))),
+                  subtitle: Text(
+                    [
+                      _text(account['jid']),
+                      if (account['active'] == true) 'Active',
+                      if (account['paused'] == true) 'Paused',
+                    ].where((s) => s.isNotEmpty).join(' · '),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (((account['unread'] as num?)?.toInt() ?? 0) > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Badge(label: Text('${account['unread']}')),
+                        ),
+                      IconButton(
+                        tooltip: 'Remove account',
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () => _command(
+                          context,
+                          bridge,
+                          'account.remove',
+                          {'id': account['id']},
+                        ),
+                      ),
+                    ],
+                  ),
+                  onTap: account['active'] == true
+                      ? null
+                      : () async {
+                          await _command(context, bridge, 'account.switch', {
+                            'id': account['id'],
+                          });
+                          if (context.mounted) {
+                            Navigator.of(
+                              context,
+                            ).popUntil((route) => route.isFirst);
+                          }
+                        },
                 ),
               ListTile(
                 leading: Icon(
@@ -900,6 +970,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ).colorScheme.onPrimaryContainer,
                         ),
                       ),
+                      if (_profile['isRemote'] == true &&
+                          _profile['host'] is String) ...[
+                        const SizedBox(height: 6),
+                        RemoteHostBadge(
+                          host: _profile['host'] as String,
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.onPrimaryContainer,
+                        ),
+                      ],
                       if (_self) ...[
                         const SizedBox(height: 18),
                         Wrap(
@@ -956,7 +1036,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     padding: const EdgeInsets.only(bottom: 16),
                     child: TextFormField(
                       controller: _fields[spec.$1],
-                      readOnly: !_self,
+                      readOnly: !_self || spec.$1 == 'fullName',
                       maxLength: spec.$3,
                       maxLines: spec.$1 == 'note' ? 3 : 1,
                       keyboardType: spec.$1 == 'url'
@@ -964,6 +1044,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           : TextInputType.text,
                       decoration: InputDecoration(
                         labelText: spec.$2,
+                        helperText: _self && spec.$1 == 'fullName'
+                            ? 'Managed by your sign-in provider'
+                            : null,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(18),
                         ),
@@ -1412,6 +1495,11 @@ class _PeopleScreenState extends State<PeopleScreen> {
                       itemBuilder: (context, index) {
                         final person = people[index];
                         final jid = _text(person['jid'] ?? person['bareJid']);
+                        final ownJid = widget.bridge.session['jid'] as String?;
+                        final remoteHost =
+                            DisplayNameResolver.isRemoteJid(jid, ownJid)
+                            ? DisplayNameResolver.hostOf(jid)
+                            : null;
                         final name = _text(
                           person['name'] ??
                               person['displayName'] ??
@@ -1420,6 +1508,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                         );
                         return _DirectoryRow(
                           name: name,
+                          remoteHost: remoteHost,
                           detail: person['inHuddle'] == true
                               ? 'In a call'
                               : _text(person['show'], jid),

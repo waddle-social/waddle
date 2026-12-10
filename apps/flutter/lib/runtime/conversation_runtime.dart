@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 
 import 'context.dart';
+import 'name_cache.dart';
 
 part 'conversation_model.dart';
 part 'conversation_projection.dart';
@@ -18,9 +19,14 @@ class ConversationRuntime {
   ConversationRuntime(
     this.context, {
     this.notificationSendDeadline = const Duration(seconds: 20),
-  });
+    DisplayNameResolver? names,
+  }) {
+    _names =
+        names ?? DisplayNameResolver(context, onUpdated: refreshDisplayNames);
+  }
   final RuntimeContext context;
   final Duration notificationSendDeadline;
+  late final DisplayNameResolver _names;
   final _deliveryWaiters = <String, Completer<void>>{};
   final _views = <String, _View>{};
   final _snapshots = <String, List<Map<String, dynamic>>>{};
@@ -47,6 +53,14 @@ class ConversationRuntime {
   bool _disposed = false;
   bool? _mdsSupported;
   int _loadedGeneration = -1;
+
+  void refreshDisplayNames() {
+    if (_disposed) return;
+    final view = _views[_active];
+    if (view != null) {
+      _emit(view);
+    }
+  }
 
   Future<void> notificationReply({
     required String jid,
@@ -1557,38 +1571,95 @@ class ConversationRuntime {
         .toList();
   }
 
+  Future<String> _xmppUri(String bare) async {
+    try {
+      final res = await _rpc('xmpp_uri', {'jid': bare});
+      if (res is String && res.startsWith('xmpp:')) {
+        return res;
+      }
+    } catch (_) {
+      // Fall back when running against minimal unit test RPC doubles.
+    }
+    final at = bare.indexOf('@');
+    if (at <= 0 || at + 1 >= bare.length) return 'xmpp:$bare';
+    final local = bare.substring(0, at);
+    final domain = bare.substring(at + 1);
+    return 'xmpp:${Uri.encodeComponent(local)}@$domain';
+  }
+
   Future<List<Map<String, dynamic>>> _mentionSearch(
     _View view,
     String query,
   ) async {
-    if (!view.group) {
-      return [];
-    }
+    final lower = query.toLowerCase();
     final hits = <String, Map<String, dynamic>>{};
-    for (final row in (_occupants[view.jid] ?? {}).values) {
-      final jid = _optional(row['muc_jid']);
-      final name = _resource(_string(row['from']));
-      if (jid != null &&
-          name.toLowerCase().contains(query.toLowerCase()) &&
-          bareJid(jid) != bareJid(context.jid!)) {
-        hits['xmpp:${bareJid(jid)}'] = {
-          'jid': bareJid(jid),
-          'name': name,
-          'uri': 'xmpp:${bareJid(jid)}',
+    final own = bareJid(context.jid!);
+
+    if (!view.group) {
+      final peer = bareJid(view.jid);
+      final name = _names.peek(peer) ?? _localName(peer);
+      if (lower.isEmpty ||
+          name.toLowerCase().contains(lower) ||
+          _localName(peer).toLowerCase().contains(lower)) {
+        final uri = await _xmppUri(peer);
+        hits[uri] = {'jid': peer, 'name': name, 'uri': uri};
+      }
+      return hits.values.toList();
+    }
+
+    for (final special in const [
+      ('everyone', 'Notify everyone in this room'),
+      ('here', 'Notify active people in this room'),
+    ]) {
+      if (lower.isEmpty || special.$1.startsWith(lower)) {
+        hits['special:${special.$1}'] = {
+          'jid': '',
+          'name': special.$1,
+          'username': special.$1,
+          'detail': special.$2,
+          'special': true,
         };
       }
     }
-    if (query.isNotEmpty) {
+
+    final selfNick = _selfNicks[view.jid];
+    for (final row in (_occupants[view.jid] ?? {}).values) {
+      final jid = _optional(row['muc_jid']);
+      final nick = _resource(_string(row['from']));
+      if (jid == null) continue;
+      final bare = bareJid(jid);
+      if (bare == own || (selfNick != null && nick == selfNick)) continue;
+      final displayName = _names.peek(bare) ?? nick;
+      if (lower.isEmpty ||
+          nick.toLowerCase().contains(lower) ||
+          displayName.toLowerCase().contains(lower)) {
+        final uri = await _xmppUri(bare);
+        hits[uri] = {
+          'jid': bare,
+          'name': displayName,
+          'username': nick,
+          'uri': uri,
+        };
+      }
+    }
+
+    final ownHost = own.split('@').last.toLowerCase();
+    final roomHost = view.jid.split('@').last.toLowerCase();
+    final isHomeRoom = roomHost == ownHost || roomHost.endsWith('.$ownHost');
+    if (query.isNotEmpty && isHomeRoom) {
       final result = await _rpc('search_users', {'query': query});
       for (final row in runtimeRows(
         result is Map ? result['entries'] ?? result['users'] : result,
       )) {
         final jid = _optional(row['jid']);
-        if (jid != null && bareJid(jid) != bareJid(context.jid!)) {
-          hits['xmpp:${bareJid(jid)}'] = {
-            'jid': bareJid(jid),
-            'name': row['username'] ?? row['display_name'] ?? _localName(jid),
-            'uri': 'xmpp:${bareJid(jid)}',
+        if (jid != null && bareJid(jid) != own) {
+          final bare = bareJid(jid);
+          final uri = await _xmppUri(bare);
+          hits[uri] = {
+            'jid': bare,
+            'name': row['display_name'] ?? row['username'] ?? _localName(bare),
+            'username': row['username'],
+            'uri': uri,
           };
         }
       }
@@ -2371,8 +2442,58 @@ class ConversationRuntime {
         );
       }
     }
+    final selfNick = view.group ? _selfNicks[view.jid] : null;
+    final ownBare = context.jid == null ? null : bareJid(context.jid!);
     for (final row in rows) {
       row['unreadDivider'] = row['id'] == view.unreadAnchor;
+      if (row['pending'] == true) continue;
+      if (view.group && selfNick != null && selfNick.isNotEmpty) {
+        final senderId = _string(row['senderId']);
+        final senderNick = _resource(senderId);
+        if (senderNick.isNotEmpty) {
+          if (senderNick == selfNick) {
+            row['mine'] = true;
+            row['author'] = 'You';
+            if (ownBare != null) row['authorJid'] = ownBare;
+          } else {
+            final authorBare = bareJid(_string(row['authorJid']));
+            if (row['mine'] == true &&
+                (authorBare.isEmpty || authorBare != ownBare)) {
+              row['mine'] = false;
+              row['author'] = senderNick;
+            }
+          }
+        }
+      }
+      if (row['mine'] != true) {
+        final authorJid = _optional(row['authorJid']);
+        final disclosedReal =
+            authorJid != null &&
+            authorJid.contains('@') &&
+            (!view.group || bareJid(authorJid) != view.jid);
+        final authorHost = disclosedReal
+            ? DisplayNameResolver.hostOf(authorJid)
+            : null;
+        final isRemote =
+            disclosedReal &&
+            DisplayNameResolver.isRemoteJid(authorJid, ownBare);
+        if (authorHost != null) {
+          row['authorHost'] = authorHost;
+        }
+        row['isRemoteAuthor'] = isRemote;
+        if (disclosedReal) {
+          final resolved = _names.peek(authorJid);
+          if (resolved != null && (!view.group || resolved.isNotEmpty)) {
+            row['author'] = resolved;
+          } else if (isRemote) {
+            unawaited(
+              _names.resolve(authorJid, roomJid: view.group ? view.jid : null),
+            );
+          }
+        }
+      } else {
+        row['isRemoteAuthor'] = false;
+      }
     }
     context.emit('conversation', {
       'jid': view.jid,

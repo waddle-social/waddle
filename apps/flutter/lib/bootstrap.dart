@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show Platform;
 
+import 'package:crypto/crypto.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
 import 'main.dart';
+import 'runtime/account_pool.dart';
 import 'runtime/context.dart';
 import 'runtime/notification_owner.dart';
 import 'runtime/notification_service.dart';
@@ -14,6 +19,73 @@ import 'runtime/secure_storage.dart';
 import 'runtime/session_auth.dart';
 import 'runtime/session_runtime.dart';
 import 'transport/transport.dart';
+
+Future<String?> _followedSpacesPath(String serverOrigin, String bareJid) async {
+  try {
+    final dir = await getApplicationSupportDirectory();
+    final digest = sha256
+        .convert(utf8.encode('$serverOrigin|$bareJid'))
+        .toString()
+        .substring(0, 24);
+    final sep = Platform.pathSeparator;
+    return '${dir.path}${sep}followed_spaces_$digest.json';
+  } catch (_) {
+    return null;
+  }
+}
+
+class _PooledRuntimeContext implements RuntimeContext {
+  _PooledRuntimeContext(this.pool);
+  final AccountPool pool;
+
+  SessionRuntime? get _active => pool.activeRuntime;
+
+  @override
+  RustTransport? get transport => _active?.transport;
+
+  @override
+  String? get jid => _active?.jid;
+
+  @override
+  int get generation => _active?.generation ?? 0;
+
+  @override
+  Map<String, dynamic> get preferences => _active?.preferences ?? const {};
+
+  @override
+  Map<String, dynamic> get session =>
+      _active?.session ?? const {'state': 'loading'};
+
+  @override
+  Map<String, dynamic> get persistent => _active?.persistent ?? {};
+
+  @override
+  void emit(String topic, Map<String, dynamic> data) =>
+      _active?.emit(topic, data);
+
+  @override
+  Future<dynamic> rpc(String method, [Map<String, dynamic> args = const {}]) {
+    final rt = _active;
+    if (rt == null) throw StateError('Sign in first.');
+    return rt.rpc(method, args);
+  }
+
+  @override
+  Future<dynamic> platform(
+    String method, [
+    Map<String, dynamic> args = const {},
+  ]) {
+    final rt = _active;
+    if (rt == null) throw StateError('Sign in first.');
+    return rt.platform(method, args);
+  }
+
+  @override
+  Future<void> persist() => _active?.persist() ?? Future<void>.value();
+
+  @override
+  Future<void> refreshHome() => _active?.refreshHome() ?? Future<void>.value();
+}
 
 /// The OS starts this entry point for a notification action when the UI isolate
 /// does not exist. Ownership is acquired before restoring an account or socket.
@@ -27,11 +99,10 @@ Future<void> bootWaddle({
   bool headless = false,
   Map<String, dynamic>? initialEvent,
 }) async {
-  late final SessionRuntime runtime;
-  late final PlatformServices platform;
+  late final AccountPool pool;
   late final NotificationService notifications;
   final platformEvents = StreamController<Map<String, dynamic>>.broadcast();
-  final subscriptions = <StreamSubscription<Map<String, dynamic>>>[];
+  final subscriptions = <StreamSubscription<dynamic>>[];
   final navigator = GlobalKey<NavigatorState>();
   Future<void>? closing;
   var ownsRuntime = false;
@@ -40,7 +111,9 @@ Future<void> bootWaddle({
   void effect(FutureOr<void> Function() action) {
     unawaited(
       Future<void>.sync(action).catchError((Object error) {
-        runtime.emit('error', {'message': WaddleBridge.describeError(error)});
+        pool.activeRuntime?.emit('error', {
+          'message': WaddleBridge.describeError(error),
+        });
       }),
     );
   }
@@ -49,8 +122,7 @@ Future<void> bootWaddle({
     final current = closing;
     if (current != null) return current;
     final attempt = () async {
-      await runtime.dispose();
-      await platform.dispose();
+      await pool.dispose();
       await notifications.dispose();
       for (final subscription in subscriptions) {
         await subscription.cancel();
@@ -72,62 +144,139 @@ Future<void> bootWaddle({
     );
   }
 
-  runtime = SessionRuntime(
-    transportFactory: createRustTransport,
+  pool = AccountPool(
+    rootStorage: const SecureRuntimeStorage(),
     initiallyVisible: !headless,
-    storage: const SecureRuntimeStorage(),
-    auth: HttpAuthGateway(baseUri: HttpAuthGateway.defaultBaseUri),
-    authForServer: (uri) => HttpAuthGateway(baseUri: uri),
-    platformInvoker: (method, args) =>
-        method.startsWith('push.') || method == 'app.visibility'
-        ? notifications.invoke(method, args)
-        : platform.invoke(method, args),
-    rawEventObserver: (event) {
-      effect(() => platform.onEvent(event));
-      effect(() => notifications.onEvent(event));
+    onBackgroundMessage: (accountId, accountJid, origin, event) {
+      effect(
+        () => notifications.notifyBackgroundMessage(
+          accountId: accountId,
+          accountJid: accountJid,
+          serverOrigin: origin,
+          rawEvent: event,
+        ),
+      );
     },
-    accountChangedObserver: () {
-      effect(platform.onAccountChanged);
-      effect(notifications.onAccountChanged);
-    },
+    createSlot:
+        ({
+          required storage,
+          required initiallyVisible,
+          initialServer,
+          onRawEvent,
+        }) async {
+          late final SessionRuntime runtime;
+          late final PlatformServices platform;
+          final slotEvents = StreamController<Map<String, dynamic>>.broadcast();
+          final slotSubs = <StreamSubscription<Map<String, dynamic>>>[];
+
+          runtime = SessionRuntime(
+            transportFactory: createRustTransport,
+            initiallyVisible: initiallyVisible,
+            storage: storage,
+            auth: HttpAuthGateway(
+              baseUri: initialServer ?? HttpAuthGateway.defaultBaseUri,
+            ),
+            authForServer: (uri) => HttpAuthGateway(baseUri: uri),
+            initialServer: initialServer,
+            followedSpacesPathForAccount: _followedSpacesPath,
+            platformInvoker: (method, args) =>
+                method.startsWith('push.') || method == 'app.visibility'
+                ? notifications.invoke(method, args)
+                : platform.invoke(method, args),
+            rawEventObserver: (event) {
+              onRawEvent?.call(event);
+              effect(() => platform.onEvent(event));
+              if (identical(runtime, pool.activeRuntime)) {
+                effect(() => notifications.onEvent(event));
+              }
+            },
+            accountChangedObserver: () {
+              effect(platform.onAccountChanged);
+              if (identical(runtime, pool.activeRuntime)) {
+                effect(notifications.onAccountChanged);
+              }
+            },
+          );
+          platform = PlatformServices(
+            runtime,
+            callForeground: (active, video, sid) async {
+              await notifications.invoke('push.callForeground', {
+                'active': active,
+                'video': video,
+                'sid': sid,
+              });
+            },
+          );
+          slotSubs.add(
+            platform.events.listen((event) {
+              slotEvents.add(event);
+              if (event['topic'] == 'call' &&
+                  identical(runtime, pool.activeRuntime)) {
+                effect(
+                  () => notifications.invoke('push.callState', {
+                    ...runtimeMap(event['data']),
+                    'generation': event['generation'],
+                  }),
+                );
+              }
+            }),
+          );
+          slotSubs.add(notifications.events.listen(slotEvents.add));
+          runtime.attachPlatformEvents(slotEvents.stream);
+
+          return AccountPoolSlot(
+            runtime: runtime,
+            buildCallVideo: (context, local) =>
+                platform.buildCallVideo(context, local: local),
+            disposeExtra: () async {
+              for (final sub in slotSubs) {
+                await sub.cancel();
+              }
+              await platform.dispose();
+              await slotEvents.close();
+            },
+          );
+        },
   );
-  platform = PlatformServices(
-    runtime,
-    callForeground: (active, video, sid) async {
-      await notifications.invoke('push.callForeground', {
-        'active': active,
-        'video': video,
-        'sid': sid,
-      });
-    },
-  );
+
+  final notificationContext = _PooledRuntimeContext(pool);
   notifications = NotificationService(
-    runtime,
+    notificationContext,
     initiallyVisible:
         !headless ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
-    callAction: (action, sid) => runtime.withConnectionDemand(() async {
-      await platform.invoke(
-        action == 'answer' ? 'call.accept' : 'call.decline',
-        {'expectedSid': sid},
+    onSwitchAccount: (accountId) => pool.switchAccount(accountId),
+    callAction: (action, sid) {
+      final rt = pool.activeRuntime;
+      if (rt == null) return Future<void>.value();
+      return rt.withConnectionDemand(
+        () => rt.platform(action == 'answer' ? 'call.accept' : 'call.decline', {
+          'expectedSid': sid,
+        }),
       );
-    }),
+    },
     reply:
         ({
           required String jid,
           required bool group,
           required String body,
           String? threadId,
-        }) => runtime.withConnectionDemand(
-          () => runtime.conversations.notificationReply(
-            jid: jid,
-            group: group,
-            body: body,
-            threadId: threadId,
-            waitForConnection: true,
-          ),
-          waitForConnection: false,
-        ),
+        }) {
+          final rt = pool.activeRuntime;
+          if (rt == null) {
+            return Future<void>.error(StateError('Sign in first.'));
+          }
+          return rt.withConnectionDemand(
+            () => rt.conversations.notificationReply(
+              jid: jid,
+              group: group,
+              body: body,
+              threadId: threadId,
+              waitForConnection: true,
+            ),
+            waitForConnection: false,
+          );
+        },
     selectDistributor: (choices) async {
       final context = navigator.currentContext;
       if (context == null) return null;
@@ -175,24 +324,19 @@ Future<void> bootWaddle({
     await Future<void>.sync(
       () => NotificationOwner.configureBootstrap(notificationBootstrap),
     );
+    subscriptions.add(notifications.events.listen(platformEvents.add));
     subscriptions.add(
-      platform.events.listen((event) {
-        platformEvents.add(event);
-        if (event['topic'] == 'call') {
-          effect(
-            () => notifications.invoke('push.callState', {
-              ...runtimeMap(event['data']),
-              'generation': event['generation'],
-            }),
-          );
-        }
+      pool.activeRuntimeChanges.listen((_) {
+        notifications.onAccountChanged();
       }),
     );
-    subscriptions.add(notifications.events.listen(platformEvents.add));
-    runtime.attachPlatformEvents(platformEvents.stream);
     bridge = WaddleBridge(
       commandInvoker: (method, args) async {
-        if (method == 'session.logout' || method == 'session.park') {
+        final runtime = pool.activeRuntime;
+        if ((method == 'session.logout' ||
+                method == 'session.park' ||
+                method == 'account.remove') &&
+            runtime != null) {
           final captured = runtime.generation;
           // Retire the old endpoint before the transport releases its account.
           try {
@@ -202,9 +346,13 @@ Future<void> bootWaddle({
           } catch (_) {
             // Account generation invalidation also rejects any late callback.
           }
-          requireGeneration(runtime, captured);
+          if (pool.activeRuntime != null &&
+              pool.activeRuntime!.generation != captured &&
+              method != 'account.remove') {
+            return null;
+          }
         }
-        final result = await runtime.invoke(method, args);
+        final result = await pool.invoke(method, args);
         if (method == 'preferences.set' &&
             {
               'notificationsEnabled',
@@ -215,10 +363,10 @@ Future<void> bootWaddle({
         }
         return result;
       },
-      events: runtime.events,
+      events: pool.events,
       onDispose: () => effect(close),
       callVideoBuilder: (context, local) =>
-          platform.buildCallVideo(context, local: local),
+          pool.buildCallVideo(context, local: local),
     );
 
     await notifications.initialize();
@@ -232,7 +380,7 @@ Future<void> bootWaddle({
           final notice = notifications.invoke('app.visibility', {
             'visible': visible,
           });
-          final demand = runtime.onVisibility(visible);
+          final demand = pool.onVisibility(visible);
           await Future.wait<dynamic>([notice, demand]);
         }),
         child: DynamicColorBuilder(
@@ -246,7 +394,7 @@ Future<void> bootWaddle({
       ),
     );
     if (headless) {
-      await runtime.start();
+      await pool.start();
       if (initialEvent != null) {
         await notifications.handleOwnerEvent(initialEvent);
       }

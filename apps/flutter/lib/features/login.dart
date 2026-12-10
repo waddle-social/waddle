@@ -22,6 +22,8 @@ class _LoginState extends State<LoginScreen> {
   bool _other = false;
   String? _error;
   String? _pendingServer;
+  String? _discoveredInput;
+  String? _discoveredOrigin;
   int _revision = 0;
   int _request = 0;
 
@@ -33,6 +35,9 @@ class _LoginState extends State<LoginScreen> {
   bool get _currentServer {
     if (_pendingServer != null) return false;
     if (!_editing) return true;
+    if (_other && _discoveredInput == _draft && _discoveredOrigin == _active) {
+      return true;
+    }
     try {
       return HttpAuthGateway.serverOrigin(_draft).origin == _active;
     } on FormatException {
@@ -84,14 +89,36 @@ class _LoginState extends State<LoginScreen> {
     _debounce?.cancel();
     final revision = ++_revision;
     try {
-      final address = HttpAuthGateway.serverOrigin(_draft).origin;
-      if (address == _pendingServer ||
-          (address == _active && _pendingServer == null)) {
-        return;
-      }
+      final raw = _draft;
+      if (raw.isEmpty) return;
+      final previousPending = _pendingServer;
       final request = ++_request;
-      setState(() => _pendingServer = address);
+      setState(() => _pendingServer = raw);
       try {
+        if (_other) {
+          try {
+            final discovered = await widget.bridge.invokeQuiet(
+              'session.discoverServer',
+              {'input': raw},
+            );
+            if (discovered is Map && discovered['origin'] is String) {
+              if (mounted && revision == _revision) {
+                setState(() {
+                  _discoveredInput = raw;
+                  _discoveredOrigin = discovered['origin'] as String;
+                });
+              }
+              return;
+            }
+          } on UnsupportedError {
+            // Test bridges that only implement login.server fall through below.
+          }
+        }
+        final address = HttpAuthGateway.serverOrigin(raw).origin;
+        if (address == previousPending ||
+            (address == _active && previousPending == null)) {
+          return;
+        }
         await widget.bridge.invoke('login.server', {'address': address});
       } finally {
         if (mounted && request == _request) {
@@ -245,6 +272,16 @@ class _LoginState extends State<LoginScreen> {
                 ),
               ),
             ..._actions(login, providers, label),
+            if (widget.bridge.topic('accounts')['adding'] == true) ...[
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: () => perform(
+                  context,
+                  () => widget.bridge.invoke('account.cancelAdd'),
+                ),
+                child: const Text('Back to active account'),
+              ),
+            ],
             if (accounts.isNotEmpty && !locked) ...[
               const SizedBox(height: 16),
               Text('Saved accounts', style: label),
@@ -358,8 +395,8 @@ class _LoginState extends State<LoginScreen> {
           enableSuggestions: false,
           style: hostStyle,
           decoration: const InputDecoration(
-            labelText: 'Custom homeserver URL',
-            hintText: 'https://server.example.com',
+            labelText: 'Homeserver or Waddle address',
+            hintText: 'user@domain or https://server.example.com',
           ),
           onChanged: _editAddress,
           onSubmitted: (_) => _applyAddress(),

@@ -87,12 +87,16 @@ class WaddleBridge extends ChangeNotifier {
       if (generation > _generation) {
         final appearance = _topics['preferences'];
         final palette = _topics['palette'];
+        final accounts = _topics['accounts'];
         _topics.clear();
         if (appearance != null) {
           _topics['preferences'] = appearance;
         }
         if (palette != null) {
           _topics['palette'] = palette;
+        }
+        if (accounts != null) {
+          _topics['accounts'] = accounts;
         }
         _conversations.clear();
         _generation = generation;
@@ -109,12 +113,16 @@ class WaddleBridge extends ChangeNotifier {
     if (name == 'session' && data['state'] == 'signedOut') {
       final appearance = _topics['preferences'];
       final palette = _topics['palette'];
+      final accounts = _topics['accounts'];
       _topics.clear();
       if (appearance != null) {
         _topics['preferences'] = appearance;
       }
       if (palette != null) {
         _topics['palette'] = palette;
+      }
+      if (accounts != null) {
+        _topics['accounts'] = accounts;
       }
       _conversations.clear();
       _error = null;

@@ -37,7 +37,7 @@ class SurfaceRuntime {
   final Uri _webUri;
   final String? Function()? _readSessionId;
   Map<String, dynamic> _profile = {};
-  bool _profileLoaded = false, _disposed = false;
+  bool _profileLoaded = false, _ownFullNameLocked = false, _disposed = false;
   final _avatars = <String, Map<String, Uint8List>>{};
   final _avatarCurrent = <String, String>{};
   final _forms = <String, Set<String>>{};
@@ -395,11 +395,49 @@ class SurfaceRuntime {
 
   Future<Map<String, dynamic>> _loadProfile(String? requested) async {
     final owner = bareJid(requested ?? _self);
-    if (owner != _self) {
-      final card = runtimeMap(await _rpc('fetch_vcard4', {'jid': owner}));
+    final isSelf = owner == _self;
+    final isRemote =
+        owner.split('@').last.toLowerCase() !=
+        _self.split('@').last.toLowerCase();
+    Map<String, dynamic> card = const {};
+    var ownVcardLoaded = false;
+    if (isSelf) {
+      try {
+        final own = await _rpc('fetch_own_vcard4');
+        if (own is Map) {
+          card = runtimeMap(own);
+          ownVcardLoaded = true;
+        }
+      } on AccountChanged {
+        rethrow;
+      } on UnsupportedError {
+        /* Fallback for test contexts that only mock fetch_vcard4. */
+      }
+      if (!ownVcardLoaded) {
+        card = runtimeMap(await _rpc('fetch_vcard4', {'jid': owner}));
+      }
+    } else if (isRemote) {
+      try {
+        final remote = await _rpc('fetch_remote_vcard4', {'jid': owner});
+        if (remote is Map) {
+          card = runtimeMap(remote);
+        } else {
+          card = runtimeMap(await _rpc('fetch_vcard4', {'jid': owner}));
+        }
+      } on AccountChanged {
+        rethrow;
+      } catch (_) {
+        card = runtimeMap(await _rpc('fetch_vcard4', {'jid': owner}));
+      }
+    } else {
+      card = runtimeMap(await _rpc('fetch_vcard4', {'jid': owner}));
+    }
+    if (!isSelf) {
       final avatar = await _avatar(owner);
       return {
         'jid': owner,
+        'host': owner.split('@').last.toLowerCase(),
+        'isRemote': isRemote,
         'fullName': card['full_name'] ?? owner.split('@').first,
         'nickname': card['nickname'],
         'pronouns': card['pronouns'],
@@ -408,10 +446,13 @@ class SurfaceRuntime {
         'avatar': avatar,
       };
     }
-    final card = runtimeMap(await _rpc('fetch_vcard4', {'jid': owner}));
+    _ownFullNameLocked = ownVcardLoaded;
     final value = <String, dynamic>{
       'jid': owner,
+      'host': owner.split('@').last.toLowerCase(),
+      'isRemote': false,
       'fullName': card['full_name'],
+      'fullNameManaged': ownVcardLoaded,
       'nickname': card['nickname'],
       'pronouns': card['pronouns'],
       'note': card['note'],
@@ -494,6 +535,10 @@ class SurfaceRuntime {
       ('note', 500),
       ('url', 240),
     ]) {
+      if (key == 'fullName' && _ownFullNameLocked) {
+        fields['fullName'] = previous['fullName'];
+        continue;
+      }
       final value = _optional(args[key]);
       fields[key] = value?.substring(
         0,
@@ -505,7 +550,9 @@ class SurfaceRuntime {
     try {
       await _rpc('publish_vcard4', {
         'vcard': {
-          'full_name': fields['fullName'],
+          'full_name': _ownFullNameLocked
+              ? previous['fullName']
+              : fields['fullName'],
           'nickname': fields['nickname'],
           'pronouns': fields['pronouns'],
           'note': fields['note'],
@@ -911,6 +958,7 @@ class SurfaceRuntime {
     _remoteBusy.clear();
     _profile = {};
     _profileLoaded = false;
+    _ownFullNameLocked = false;
     _avatars.clear();
     _avatarCurrent.clear();
     _forms.clear();

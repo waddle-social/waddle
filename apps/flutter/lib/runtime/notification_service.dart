@@ -108,6 +108,7 @@ class NotificationService {
     this.selectDistributor,
     this.reply,
     this.callAction,
+    this.onSwitchAccount,
     this.initiallyVisible = false,
     this.liveGrace = const Duration(seconds: 5),
     Future<void> Function(Duration)? delay,
@@ -119,6 +120,7 @@ class NotificationService {
   final Future<String?> Function(List<String>)? selectDistributor;
   final NotificationReply? reply;
   final NotificationCallAction? callAction;
+  final Future<void> Function(String accountId)? onSwitchAccount;
   final bool initiallyVisible;
   final Duration liveGrace;
   final Future<void> Function(Duration) _delay;
@@ -417,6 +419,77 @@ class NotificationService {
     _remember(_seen, item);
     context.persistent['pushAnnouncedItems'] = _seen.toList();
     await context.persist();
+  }
+
+  /// Displays a local notification for an inactive account in the multi-account pool.
+  Future<void> notifyBackgroundMessage({
+    required String accountId,
+    required String accountJid,
+    required String serverOrigin,
+    required Map<String, dynamic> rawEvent,
+  }) async {
+    if (_disposed || context.preferences['notificationsEnabled'] == false) {
+      return;
+    }
+    final data = runtimeMap(rawEvent['data']);
+    final wrapped = runtimeMap(data['message']);
+    final msg = wrapped.isNotEmpty ? wrapped : data;
+    if (msg['body'] is! String ||
+        (msg['body'] as String).isEmpty ||
+        msg['carbon'] == 'sent' ||
+        msg['is_retracted'] == true) {
+      return;
+    }
+    if ([
+      'replaces_id',
+      'reaction_target_id',
+      'retracts_id',
+      'retraction_id',
+      'moderation_target_id',
+      'pin_event',
+      'call_thread_ended',
+      'safety_scores',
+    ].any((key) => msg[key] != null)) {
+      return;
+    }
+    final group = msg['message_type'] == 'groupchat' || msg['is_muc'] == true;
+    final from = '${msg['from'] ?? ''}';
+    final conversation = from.split('/').first;
+    if (!NotificationEnvelope.plausibleJid(conversation) ||
+        (!group && conversation == bareJid(accountJid))) {
+      return;
+    }
+    final item = '${msg['stanza_id'] ?? msg['id'] ?? ''}';
+    if (item.isNotEmpty && _seen.contains(item)) return;
+    if (item.isNotEmpty) _remember(_seen, item);
+    final mention =
+        msg['broadcast_mention'] != null ||
+        (msg['mention_uris'] as List? ?? const []).any((value) {
+          final uri = Uri.tryParse('$value');
+          return uri?.scheme == 'xmpp' && uri?.path == bareJid(accountJid);
+        });
+    final envelope = NotificationEnvelope(
+      kind: group
+          ? (mention ? 'personal_mention' : 'notify_all')
+          : (mention ? 'dm_mention' : 'dm'),
+      conversation: conversation,
+      item: item.isEmpty ? 'bg-${DateTime.now().millisecondsSinceEpoch}' : item,
+      thread: msg['thread'] as String?,
+    );
+    await _backend.show(
+      NotificationNotice(
+        id: _noticeId('$accountId|$conversation'),
+        title: '$conversation ($accountJid)',
+        body: mention ? 'Mentioned you' : 'New message',
+        payload: {
+          'accountId': accountId,
+          'owner': bareJid(accountJid),
+          'origin': serverOrigin,
+          ...envelope.toJson(),
+        },
+        sound: context.preferences['messageSoundsEnabled'] != false,
+      ),
+    );
   }
 
   Future<dynamic> invoke(
@@ -824,7 +897,14 @@ class NotificationService {
     }
   }
 
-  Future<void> handleOwnerEvent(Map<String, dynamic> event) {
+  Future<void> handleOwnerEvent(Map<String, dynamic> event) async {
+    final payload = runtimeMap(event['payload']);
+    final accountId = payload['accountId'] ?? event['accountId'];
+    if (accountId is String &&
+        accountId.isNotEmpty &&
+        onSwitchAccount != null) {
+      await onSwitchAccount!(accountId);
+    }
     if (event['type'] == 'action' &&
         runtimeMap(event['payload'])['kind'] == 'call') {
       return _handleCallAction(event);

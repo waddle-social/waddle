@@ -111,7 +111,7 @@ void main() {
       final context = _Context();
       final fetch = Completer<dynamic>();
       context.handler = (method, _) async =>
-          method == 'fetch_vcard4' ? fetch.future : null;
+          method == 'fetch_own_vcard4' ? fetch.future : null;
       final surface = SurfaceRuntime(context);
       addTearDown(surface.dispose);
       final pending = surface.invoke('profile.load', {});
@@ -207,6 +207,30 @@ void main() {
         ),
         isEmpty,
       );
+    },
+  );
+
+  test(
+    'own profile prefers fetch_own_vcard4 and preserves IdP-owned fullName',
+    () async {
+      final context = _Context()
+        ..responses['fetch_own_vcard4'] = {
+          'full_name': 'IdP Full Name',
+          'nickname': 'OldNick',
+          'photo_uri': 'xmpp:avatar',
+        };
+      final surface = SurfaceRuntime(context);
+      addTearDown(surface.dispose);
+      final loaded = await surface.invoke('profile.load', {});
+      expect(loaded['fullNameManaged'], true);
+      await surface.invoke('profile.save', {
+        'fullName': 'Tampered Name',
+        'nickname': 'NewNick',
+      });
+      final published = context.calls.last.$2['vcard'] as Map;
+      expect(published['full_name'], 'IdP Full Name');
+      expect(published['nickname'], 'NewNick');
+      expect(context.snapshots['profile']?['fullName'], 'IdP Full Name');
     },
   );
 }

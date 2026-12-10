@@ -145,3 +145,32 @@ class HttpAuthGateway implements AuthGateway, ClosableAuthGateway {
   @override
   void close() => _client.close();
 }
+
+/// Fetches a XEP-0156 `.well-known/host-meta` JSON or XRD document cleanly.
+Future<String?> fetchHostMetaDocument(
+  Uri uri, {
+  http.Client? client,
+  Duration timeout = const Duration(seconds: 8),
+}) async {
+  if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+  final isHttps = uri.scheme == 'https';
+  final isLoopbackHttp =
+      uri.scheme == 'http' &&
+      const {'localhost', '127.0.0.1', '::1'}.contains(uri.host);
+  if (!isHttps && !isLoopbackHttp) return null;
+  final ownsClient = client == null;
+  final activeClient = client ?? http.Client();
+  try {
+    final response = await activeClient.get(uri).timeout(timeout);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return response.body;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  } finally {
+    if (ownsClient) {
+      activeClient.close();
+    }
+  }
+}

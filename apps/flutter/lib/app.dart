@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'bridge.dart';
 import 'design.dart';
+import 'features/account_rail.dart';
 import 'features/conversation.dart';
 import 'features/login.dart';
 import 'features/session_landing.dart';
@@ -84,6 +86,10 @@ class _AccountNavigator extends StatefulWidget {
 }
 
 class _AccountNavigatorState extends State<_AccountNavigator> {
+  static final _routesByBridge =
+      Expando<Map<String, ({String name, Object? arguments})>>();
+  Map<String, ({String name, Object? arguments})> get _lastRoutes =>
+      _routesByBridge[widget.bridge] ??= {};
   final _navigator = GlobalKey<NavigatorState>();
   late var _photos = _AccountPhotos(widget.bridge);
   bool _wasOffline = false;
@@ -99,9 +105,21 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
     super.initState();
     widget.bridge.addListener(_checkCall);
     _navigation = widget.bridge.navigation.listen(_notification);
+    final savedRoute = _lastRoutes[_accountScope(widget.bridge)];
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _notification(widget.bridge.topic('navigate'));
+      if (!mounted) return;
+      final navEvent = widget.bridge.topic('navigate');
+      final currentPage = _observer.page?.settings.name ?? '/';
+      if (navEvent['jid'] is String) {
+        _notification(navEvent);
+      } else if (savedRoute != null &&
+          savedRoute.name != '/' &&
+          savedRoute.name != 'call' &&
+          currentPage == '/') {
+        _navigator.currentState?.restorablePushNamed(
+          savedRoute.name,
+          arguments: savedRoute.arguments,
+        );
       }
     });
     _checkCall();
@@ -209,6 +227,12 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
       final route = _observer.page;
       final name = route?.settings.name ?? '/';
       final args = route?.settings.arguments;
+      if (name != 'call') {
+        _lastRoutes[_accountScope(widget.bridge)] = (
+          name: name,
+          arguments: args,
+        );
+      }
       final jid = name == 'conversation' && args is Map
           ? args['jid'] as String?
           : null;
@@ -341,12 +365,64 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
       _photos = _AccountPhotos(widget.bridge);
     }
     _wasOffline = connection != null && connection != 'ready';
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    void switchIndex(int index) {
+      final list = records(widget.bridge.topic('accounts')['accounts']);
+      if (index < 0 || index >= list.length) return;
+      final id = list[index]['id'] as String?;
+      if (id != null) {
+        unawaited(
+          perform(
+            context,
+            () => widget.bridge.invoke('account.switch', {'id': id}),
+          ),
+        );
+      }
+    }
+
+    void cycleAccount(int delta) {
+      final list = records(widget.bridge.topic('accounts')['accounts']);
+      if (list.length < 2) return;
+      final current = list.indexWhere((row) => row['active'] == true);
+      final base = current < 0 ? 0 : current;
+      final next = (base + delta + list.length) % list.length;
+      switchIndex(next);
+    }
+
+    const digits = [
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+      LogicalKeyboardKey.digit5,
+      LogicalKeyboardKey.digit6,
+      LogicalKeyboardKey.digit7,
+      LogicalKeyboardKey.digit8,
+      LogicalKeyboardKey.digit9,
+    ];
     return _PhotoScope(
       photos: _photos,
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.keyK, control: true): _jump,
           const SingleActivator(LogicalKeyboardKey.keyK, meta: true): _jump,
+          for (var i = 0; i < digits.length; i++)
+            SingleActivator(digits[i], control: !mac, meta: mac): () =>
+                switchIndex(i),
+          SingleActivator(
+            LogicalKeyboardKey.bracketRight,
+            control: !mac,
+            meta: mac,
+            shift: true,
+          ): () =>
+              cycleAccount(1),
+          SingleActivator(
+            LogicalKeyboardKey.bracketLeft,
+            control: !mac,
+            meta: mac,
+            shift: true,
+          ): () =>
+              cycleAccount(-1),
         },
         child: Scaffold(
           body: SafeArea(
@@ -371,10 +447,29 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
                       ),
                     ],
                   ),
+                if (widget.bridge.topic('accounts')['otherAccountCall']
+                    case final Map otherCall)
+                  MaterialBanner(
+                    content: Text(
+                      'Active call on ${otherCall['jid'] ?? 'another account'}',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => perform(
+                          context,
+                          () => widget.bridge.invoke('account.switch', {
+                            'id': otherCall['id'],
+                          }),
+                        ),
+                        child: const Text('Switch'),
+                      ),
+                    ],
+                  ),
                 Expanded(
                   child: Row(
                     children: [
                       if (wide && _page != 'call') ...[
+                        AccountRail(bridge: widget.bridge),
                         SizedBox(width: 280, child: _sidebar()),
                         const VerticalDivider(width: 1, thickness: 1),
                       ],
