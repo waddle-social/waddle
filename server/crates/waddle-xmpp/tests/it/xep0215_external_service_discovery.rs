@@ -354,18 +354,23 @@ fn xep0215_a_tenant_without_an_sfu_discovers_no_service() {
     let handler = ExtDiscoHandler::new(Arc::new(router));
     let jid = session_jid();
     let ctx = stanza_ctx(&jid);
-    for request in [
-        typed_get("retired-services", "services", None),
-        typed_get("retired-stun", "services", Some("stun")),
-        credentials_get(
-            "retired-credentials",
-            &[("turn.waddle.social", "turn", None)],
-        ),
-    ] {
-        assert_eq!(
-            error_condition(reply_with_handler(&handler, &request, &ctx)),
-            DefinedCondition::ServiceUnavailable
-        );
+    // Well past the default TURN credential budget: a tenant without an SFU
+    // is never charged it, so the answer never turns into policy-violation.
+    for round in 0..15 {
+        for request in [
+            typed_get(&format!("no-sfu-services-{round}"), "services", None),
+            typed_get(&format!("no-sfu-stun-{round}"), "services", Some("stun")),
+            credentials_get(
+                &format!("no-sfu-credentials-{round}"),
+                &[("turn.waddle.social", "turn", None)],
+            ),
+        ] {
+            assert_eq!(
+                error_condition(reply_with_handler(&handler, &request, &ctx)),
+                DefinedCondition::ServiceUnavailable,
+                "round {round}"
+            );
+        }
     }
 }
 

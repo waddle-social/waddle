@@ -82,8 +82,8 @@ pub fn register_call_handlers(
     // token and replies with a session-accept + COIN isfocus
     // marker.
     dispatcher.register_iq(Arc::new(jingle::JingleHandler::new(sfu.clone())));
-    dispatcher.register_iq(Arc::new(extdisco::ExtDiscoHandler::new(sfu)));
-    dispatcher.register_iq(Arc::new(call_lifecycle::CallLifecycleHandler::new()));
+    dispatcher.register_iq(Arc::new(extdisco::ExtDiscoHandler::new(sfu.clone())));
+    dispatcher.register_iq(Arc::new(call_lifecycle::CallLifecycleHandler::new(sfu)));
 }
 
 /// Register the full message-pipeline handler chain in the order

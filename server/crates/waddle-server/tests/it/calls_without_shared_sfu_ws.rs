@@ -266,12 +266,11 @@ async fn a_tenant_with_calls_off_offers_no_call_service_even_with_its_own_sfu() 
     let (mut alice, bob) = pair(&deployment.server).await;
     assert_no_call_service(&mut alice, &bob).await;
 
-    // XEP-0215 refuses a tenant whose calls are off as a policy decision.
     let services = iq(&mut alice, "get", DOMAIN, "services", services_query()).await;
     assert_eq!(
         condition(&services).as_deref(),
-        Some("forbidden"),
-        "{services:?}"
+        Some("service-unavailable"),
+        "calls off, no TURN: {services:?}"
     );
 }
 

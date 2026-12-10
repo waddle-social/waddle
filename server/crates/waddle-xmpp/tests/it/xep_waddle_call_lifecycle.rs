@@ -32,6 +32,48 @@ fn report(setup_outcome: CallSetupOutcome) -> CallLifecycleReport {
     }
 }
 
+/// A single SFU: it serves every account.
+fn serving_sfu() -> Arc<dyn waddle_sfu::SfuService> {
+    let secret = waddle_sfu::ApiSecret::from_text("api-secret-meets-min-length-32!!")
+        .expect("test secret meets min length");
+    Arc::new(
+        waddle_sfu::LiveKitSfu::try_new(waddle_sfu::SfuConfig {
+            api_key: waddle_sfu::ApiKey::new("APIlifecycle"),
+            api_secret: secret.clone(),
+            webhook_secret: secret,
+            ws_url: waddle_sfu::WebsocketUrl::try_new(
+                "wss://livekit.test/".parse().expect("valid url"),
+            )
+            .expect("valid ws url"),
+            turn_host: waddle_sfu::TurnHost::new("turn.waddle.test"),
+            turn_tls_port: 443,
+            turn_udp_port: 3478,
+            turn_shared_secret: waddle_sfu::TurnSharedSecret::from_text("turn-secret"),
+            token_ttl: chrono::Duration::seconds(3600),
+            turn_ttl: chrono::Duration::seconds(3600),
+        })
+        .expect("LiveKitSfu init in test"),
+    )
+}
+
+/// No tenant SFU and no shared one.
+struct NoDedicatedSfu;
+
+impl waddle_sfu::DedicatedSfus for NoDedicatedSfu {
+    fn for_room(
+        &self,
+        _: Option<&waddle_sfu::CallRoomOwner>,
+    ) -> Option<Arc<waddle_sfu::TenantSfu>> {
+        None
+    }
+    fn for_account(&self, _: &jid::BareJid) -> Option<Arc<waddle_sfu::TenantSfu>> {
+        None
+    }
+    fn all(&self) -> Vec<Arc<waddle_sfu::TenantSfu>> {
+        Vec::new()
+    }
+}
+
 fn session_jid() -> FullJid {
     "alice@waddle.test/phone".parse().unwrap()
 }
@@ -88,7 +130,7 @@ fn assert_error(events: Vec<OutboundEvent>, condition: DefinedCondition) {
 async fn absent_and_server_domain_destinations_receive_empty_result() {
     // Counting binds the process-wide instruments; hold the reader first.
     let _metrics = test_support::acquire().await;
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let jid = session_jid();
     assert_eq!(handler.namespace(), NS_WADDLE_CALL_LIFECYCLE);
     let mut dispatcher = StanzaDispatcher::new();
@@ -101,7 +143,7 @@ async fn absent_and_server_domain_destinations_receive_empty_result() {
 
 #[test]
 fn other_destinations_that_reach_handler_are_unavailable() {
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let jid = session_jid();
     for to in [
         "foreign.test",
@@ -119,7 +161,7 @@ fn other_destinations_that_reach_handler_are_unavailable() {
 
 #[test]
 fn get_is_bad_request() {
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let jid = session_jid();
     let iq = Iq::Get {
         from: Some(jid.clone().into()),
@@ -135,7 +177,7 @@ fn get_is_bad_request() {
 
 #[test]
 fn each_missing_or_unknown_attribute_is_bad_request() {
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let jid = session_jid();
     for attribute in [
         xml_ncname!("kind"),
@@ -164,7 +206,7 @@ fn each_missing_or_unknown_attribute_is_bad_request() {
 async fn unknown_extensions_are_ignored_but_wrong_roots_rejected() {
     // Counting binds the process-wide instruments; hold the reader first.
     let _metrics = test_support::acquire().await;
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let jid = session_jid();
     let mut payload = report(CallSetupOutcome::Accepted).build_element();
     payload.set_attr(
@@ -189,7 +231,7 @@ async fn unknown_extensions_are_ignored_but_wrong_roots_rejected() {
 #[tokio::test(flavor = "current_thread")]
 async fn thirteenth_report_is_limited_across_resources_but_another_account_is_unaffected() {
     let metrics = test_support::acquire().await;
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let alice = session_jid();
     // A forged from must neither select the limiter bucket nor change the reporter.
     let mut iq = report_iq(report(CallSetupOutcome::Accepted).build_element(), None);
@@ -223,7 +265,7 @@ async fn thirteenth_report_is_limited_across_resources_but_another_account_is_un
 #[tokio::test(flavor = "current_thread")]
 async fn setup_and_kind_count_every_outcome_end_only_counts_connected_media() {
     let metrics = test_support::acquire().await;
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let jid = session_jid();
     for setup_outcome in CallSetupOutcome::ALL {
         let iq = report_iq(report(setup_outcome).build_element(), None);
@@ -273,10 +315,10 @@ async fn setup_and_kind_count_every_outcome_end_only_counts_connected_media() {
 #[tokio::test(flavor = "current_thread")]
 async fn rejected_reports_emit_no_client_metrics_and_do_not_consume_budget() {
     let metrics = test_support::acquire().await;
-    let handler = CallLifecycleHandler::with_rate_limit(Arc::new(CallLifecycleRateLimit::new(
-        1,
-        Duration::from_secs(600),
-    )));
+    let handler = CallLifecycleHandler::with_rate_limit(
+        serving_sfu(),
+        Arc::new(CallLifecycleRateLimit::new(1, Duration::from_secs(600))),
+    );
     let jid = session_jid();
     let malformed = report_iq(
         Element::builder("report", NS_WADDLE_CALL_LIFECYCLE).build(),
@@ -349,7 +391,7 @@ async fn counted_report_logs_all_fields_and_authenticated_bare_jid_once() {
             .with_writer(CaptureWriter(buffer.clone()))
             .finish(),
     );
-    let handler = CallLifecycleHandler::new();
+    let handler = CallLifecycleHandler::new(serving_sfu());
     let jid = session_jid();
     let mut iq = report_iq(report(CallSetupOutcome::Accepted).build_element(), None);
     *iq.from_mut() = Some("forged@waddle.test/other".parse().unwrap());
@@ -370,4 +412,22 @@ async fn counted_report_logs_all_fields_and_authenticated_bare_jid_once() {
     ] {
         assert_eq!(fields[key], value, "{key}: {logs}");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_reporter_whose_tenant_offers_no_calls_is_refused_and_not_counted() {
+    let metrics = test_support::acquire().await;
+    let router = waddle_sfu::SfuRouter::new(None, Arc::new(NoDedicatedSfu));
+    let handler = CallLifecycleHandler::new(Arc::new(router));
+    let jid = session_jid();
+    let iq = report_iq(report(CallSetupOutcome::Accepted).build_element(), None);
+    assert_error(
+        handler.handle(&iq, &ctx(&jid)),
+        DefinedCondition::ServiceUnavailable,
+    );
+    assert_eq!(
+        metrics.counter_sum("waddle.call.client.setup", &[]),
+        None,
+        "a refused report is not counted"
+    );
 }

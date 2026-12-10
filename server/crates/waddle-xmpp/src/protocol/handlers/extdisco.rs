@@ -302,8 +302,17 @@ impl IqHandler for ExtDiscoHandler {
                 "expected <services/> or <credentials/> in urn:xmpp:extdisco:2",
             );
         }
-        if !ctx.calls.enabled && matches!(query.name(), "services" | "credentials") {
-            return error_reply(iq, DefinedCondition::Forbidden, "calls disabled for tenant");
+        if matches!(query.name(), "services" | "credentials") {
+            // The SFU answers from the tenant's current policy and provider:
+            // a tenant that offers no calls (no SFU to use, or calls off) has
+            // no TURN service, before any rate limit is charged or a failed
+            // mint is counted.
+            if !self.sfu.serves_calls(&ctx.full_jid.to_bare()) {
+                return unavailable_reply(iq);
+            }
+            if !ctx.calls.enabled {
+                return error_reply(iq, DefinedCondition::Forbidden, "calls disabled for tenant");
+            }
         }
         match query.name() {
             "services" => self.handle_services(iq, query, ctx),

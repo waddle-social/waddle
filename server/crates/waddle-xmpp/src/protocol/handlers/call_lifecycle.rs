@@ -7,11 +7,15 @@
 //! counters, a structured log, and an acknowledgement; they do not control calls.
 //! Unbound requests are rejected by the WebSocket sans-I/O adapter before
 //! dispatch, so the handler always receives an authenticated, bound context.
+//! A reporter whose tenant offers no calls, and so does not advertise this
+//! namespace, is answered `service-unavailable`.
 
 use std::sync::Arc;
 
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
+
+use waddle_sfu::SfuService;
 
 use crate::protocol::event::{OutboundEvent, StanzaContext};
 use crate::protocol::handlers::empty_iq_result;
@@ -22,25 +26,31 @@ use crate::telemetry::call::{increment_call_control_rate_limited, record_call_cl
 use crate::xep::{CallLifecycleReport, NS_WADDLE_CALL_LIFECYCLE};
 use crate::Stanza;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CallLifecycleHandler {
+    sfu: Arc<dyn SfuService>,
     rate_limit: Arc<CallLifecycleRateLimit>,
 }
 
-impl Default for CallLifecycleHandler {
-    fn default() -> Self {
-        Self::new()
+impl std::fmt::Debug for CallLifecycleHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallLifecycleHandler")
+            .finish_non_exhaustive()
     }
 }
 
 impl CallLifecycleHandler {
-    pub fn new() -> Self {
-        Self::with_rate_limit(Arc::new(CallLifecycleRateLimit::with_defaults()))
+    /// `sfu` says whose tenant offers calls.
+    pub fn new(sfu: Arc<dyn SfuService>) -> Self {
+        Self::with_rate_limit(sfu, Arc::new(CallLifecycleRateLimit::with_defaults()))
     }
 
     /// Inject a limiter to exercise the same policy with a controlled budget.
-    pub fn with_rate_limit(rate_limit: Arc<CallLifecycleRateLimit>) -> Self {
-        Self { rate_limit }
+    pub fn with_rate_limit(
+        sfu: Arc<dyn SfuService>,
+        rate_limit: Arc<CallLifecycleRateLimit>,
+    ) -> Self {
+        Self { sfu, rate_limit }
     }
 }
 
@@ -55,6 +65,13 @@ impl IqHandler for CallLifecycleHandler {
                 iq,
                 DefinedCondition::ServiceUnavailable,
                 "Call lifecycle reports must be addressed to this server.",
+            );
+        }
+        if !self.sfu.serves_calls(&ctx.full_jid.to_bare()) {
+            return error_reply(
+                iq,
+                DefinedCondition::ServiceUnavailable,
+                "Calls are not available on this server.",
             );
         }
         let Iq::Set { payload, .. } = iq else {

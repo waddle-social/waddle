@@ -113,8 +113,10 @@ call service: a tenant with `calls.sfu` calls on its own SFU, and a tenant
 without one has no SFU to use. Each tenant offers calls only when calls are on
 for it and it has an SFU. Otherwise its server lists no `calls.<domain>` mixer
 in service discovery, the mixer answers `item-not-found`, the server advertises
-no call features, and call requests and XEP-0215 TURN requests are answered
-`service-unavailable`.
+no call features, and call requests, XEP-0215 TURN requests and call
+lifecycle reports are answered `service-unavailable`. A connection reads its
+tenant's calls policy when it binds: after a reload turns calls on, its TURN
+requests are refused until it reconnects.
 
 ## Call settings
 
