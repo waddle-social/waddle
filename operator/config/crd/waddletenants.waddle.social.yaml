@@ -174,8 +174,8 @@ spec:
                 properties:
                   auditRetentionDays:
                     description: |-
-                      Days this tenant's audit trail is kept. At least 1; the server refuses a value
-                      below the deployment's minimum.
+                      Days this tenant's audit trail is kept. At least 1; the operator and the server
+                      refuse a value below the server's `minAuditRetentionDays`.
                     format: uint32
                     minimum: 1.0
                     nullable: true
@@ -229,7 +229,8 @@ spec:
                   maxGuestInvitationLifetimeSeconds:
                     description: |-
                       Longest lifetime of an ad hoc guest invitation, in seconds. At least 60; the
-                      server refuses a value above the deployment's.
+                      operator and the server refuse a value above the server's
+                      `maxGuestInvitationLifetimeSeconds`.
                     format: uint32
                     minimum: 60.0
                     nullable: true
@@ -252,8 +253,8 @@ spec:
                     type: boolean
                   recordingRetentionDays:
                     description: |-
-                      Days a recording is kept. At least 1; the server refuses a value above the
-                      deployment's maximum.
+                      Days a recording is kept. At least 1; the operator and the server refuse a
+                      value above the server's `maxRecordingRetentionDays`.
                     format: uint32
                     minimum: 1.0
                     nullable: true

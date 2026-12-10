@@ -726,6 +726,7 @@ pub async fn delete_projection_config_map(
 mod tests {
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
     use serde_json::json;
+    use waddle_operator_crd::{validate_tenant_calls_against_server, ServerCallsSpec};
 
     use super::*;
 
@@ -872,6 +873,52 @@ mod tests {
             served: BTreeMap::new(),
         };
         assert_eq!(find_claim_conflict(&snapshot, &newcomer), None);
+    }
+
+    #[test]
+    fn legacy_served_manifests_with_out_of_bounds_calls_are_kept() {
+        let mut invalid_spec = spec("waddle.social", &[]);
+        invalid_spec["calls"] = json!({ "auditRetentionDays": 29 });
+        let mut wt = tenant("legacy", "uid-a", "2026-01-01T00:00:00Z", invalid_spec);
+        assert!(
+            validate_tenant_calls_against_server(&wt.spec, &ServerCallsSpec::default()).is_err()
+        );
+        wt.status = Some(waddle_operator_crd::WaddleTenantStatus {
+            lease_epoch: Some(1),
+            ..waddle_operator_crd::WaddleTenantStatus::default()
+        });
+        // This manifest can be read by the server, but misses fields the operator's
+        // current TenantProjectionSpec requires.
+        let manifest = json!({
+            "tenantId": wt.spec.tenant_id,
+            "admins": wt.spec.admins,
+            "calls": { "auditRetentionDays": 29 }
+        });
+        let key = manifest_key(&wt.spec.tenant_id);
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![wt],
+            served: BTreeMap::from([(key, manifest.to_string())]),
+            ..ServerTenantSnapshot::default()
+        };
+        assert!(serde_json::from_value::<TenantProjectionSpec>(manifest.clone()).is_err());
+        let tombstones = BTreeMap::from([(
+            "waddle.social".to_owned(),
+            TenantTombstone {
+                tenant_id: "waddle.social".to_owned(),
+                server_name: "waddle".to_owned(),
+                tenant_name: "previous".to_owned(),
+                tenant_uid: "uid-previous".to_owned(),
+                deletion_policy: TenantDeletionPolicy::Purge,
+                deleted_at: "2025-11-28T00:00:00Z".to_owned(),
+                openfga_store_id: None,
+                openfga_store_deleted: true,
+            },
+        )]);
+        assert_eq!(
+            desired_server_tenants_data(&snapshot, &tombstones, "waddle"),
+            snapshot.served,
+            "a live legacy manifest keeps serving and is not replaced by a purge request"
+        );
     }
 
     #[test]

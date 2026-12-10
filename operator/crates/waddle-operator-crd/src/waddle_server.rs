@@ -141,6 +141,10 @@ pub struct WaddleServerSpec {
     #[serde(default)]
     pub ingress: IngressSpec,
 
+    /// Deployment-wide bounds on tenant call settings.
+    #[serde(default)]
+    pub calls: ServerCallsSpec,
+
     /// Rust `tracing` log filter (`RUST_LOG`).
     #[serde(default = "default_rust_log")]
     pub rust_log: String,
@@ -191,6 +195,57 @@ impl WaddleServerSpec {
     #[must_use]
     pub fn effective_replicas(&self) -> i32 {
         self.replicas.unwrap_or(1)
+    }
+}
+
+/// Bounds on tenant call settings, leaving unset fields to the server's built-in values.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerCallsSpec {
+    /// Maximum recording retention in days (`WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS`).
+    /// Unset means no maximum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[x_kube(validation = "self >= 1")]
+    pub max_recording_retention_days: Option<u32>,
+    /// Minimum audit retention in days (`WADDLE_AUDIT_RETENTION_MIN_DAYS`).
+    /// Defaults to 30 in the server when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[x_kube(validation = "self >= 1")]
+    pub min_audit_retention_days: Option<u32>,
+    /// Default and maximum guest invitation lifetime in seconds
+    /// (`WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS`).
+    /// Defaults to 604800 in the server when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 60))]
+    #[x_kube(validation = "self >= 60")]
+    pub max_guest_invitation_lifetime_seconds: Option<u32>,
+}
+
+impl ServerCallsSpec {
+    /// The server's minimum audit retention when the spec sets none
+    /// (`DeploymentCallSettings` in `waddle-server`).
+    pub const BUILT_IN_MIN_AUDIT_RETENTION_DAYS: u32 = 30;
+    /// The server's guest invitation lifetime when the spec sets none.
+    pub const BUILT_IN_MAX_GUEST_INVITATION_LIFETIME_SECONDS: u32 = 604_800;
+    /// The server's default audit retention when `extraEnv` sets none.
+    pub const BUILT_IN_DEFAULT_AUDIT_RETENTION_DAYS: u32 = 365;
+    /// The server's default recording retention when `extraEnv` sets none.
+    pub const BUILT_IN_DEFAULT_RECORDING_RETENTION_DAYS: u32 = 90;
+
+    /// The minimum audit retention the server enforces.
+    #[must_use]
+    pub fn effective_min_audit_retention_days(&self) -> u32 {
+        self.min_audit_retention_days
+            .unwrap_or(Self::BUILT_IN_MIN_AUDIT_RETENTION_DAYS)
+    }
+
+    /// The maximum guest invitation lifetime the server enforces.
+    #[must_use]
+    pub fn effective_max_guest_invitation_lifetime_seconds(&self) -> u32 {
+        self.max_guest_invitation_lifetime_seconds
+            .unwrap_or(Self::BUILT_IN_MAX_GUEST_INVITATION_LIFETIME_SECONDS)
     }
 }
 

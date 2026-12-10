@@ -20,7 +20,7 @@ use waddle_operator::tenant_secrets::{TenantSecretMount, ANNOTATION_TENANT_SECRE
 use waddle_operator::yolo::{
     generate_base64_secret_48, generate_ed25519_seed_base64, validate_keypair_pool, RedactedSecret,
 };
-use waddle_operator_crd::{validate_spec, ContentDigest, WaddleServer};
+use waddle_operator_crd::{validate_spec, ContentDigest, ServerCallsSpec, WaddleServer};
 
 const EXTENSION_DIGEST: &str =
     "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -799,6 +799,60 @@ fn extension_catalog(ws: &WaddleServer) -> Option<serde_json::Value> {
         .as_ref()
         .and_then(|data| data.get("WADDLE_EXTENSIONS_JSON"))
         .map(|raw| serde_json::from_str(raw).expect("catalog is JSON"))
+}
+
+/// A Secret in `extraSecretRefs` (or the runtime Secret) is an `envFrom`
+/// source, and a later `envFrom` source overrides the ConfigMap. Only the
+/// container's own `env` outranks every `envFrom` source, so the call bounds
+/// the operator validates tenants against are pinned there, always.
+#[test]
+fn calls_bounds_are_pinned_in_the_container_env_over_any_secret() {
+    let mut ws = sample_eso_clustered_server();
+    let validated = validate_spec(&ws.spec).expect("spec must validate");
+    let mut bindings = extensions_bindings();
+    bindings.extra_secret_refs = vec!["operator-supplied-env".to_owned()];
+    let keys = [
+        "WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS",
+        "WADDLE_AUDIT_RETENTION_MIN_DAYS",
+        "WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS",
+    ];
+    for (calls, expected) in [
+        (ServerCallsSpec::default(), ["4294967295", "30", "604800"]),
+        (
+            ServerCallsSpec {
+                max_recording_retention_days: Some(120),
+                min_audit_retention_days: Some(45),
+                max_guest_invitation_lifetime_seconds: Some(900),
+            },
+            ["120", "45", "900"],
+        ),
+    ] {
+        ws.spec.calls = calls;
+        let cm = build_config_map(&ws, &bindings).expect("configmap");
+        let data = cm.data.as_ref().expect("configmap data");
+        let digest = config_map_digest(&cm).expect("digest");
+        let dep = build_deployment(&ws, &validated, &bindings, &digest).expect("deployment");
+        let container = &dep
+            .spec
+            .expect("dep spec")
+            .template
+            .spec
+            .expect("pod spec")
+            .containers[0];
+        let env = container.env.as_deref().unwrap_or(&[]);
+        for (key, expected) in keys.into_iter().zip(expected) {
+            assert!(
+                !data.contains_key(key),
+                "{key} has one source: the container env"
+            );
+            let pinned = env.iter().find(|ev| ev.name == key);
+            assert_eq!(
+                pinned.and_then(|ev| ev.value.as_deref()),
+                Some(expected),
+                "{key}"
+            );
+        }
+    }
 }
 
 #[test]
