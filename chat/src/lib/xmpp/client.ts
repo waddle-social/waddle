@@ -240,6 +240,27 @@ type InboundWasmMessage = WasmMessage & {
   restampOnly?: true;
 };
 
+/**
+ * Whether the stanza carries anything besides a chat state. XEP-0085
+ * puts `<active/>` on content messages, and an attachment-only message has
+ * an empty body, so "no body" alone does not make it a bare chat state.
+ */
+function hasMessageContent(message: WasmMessage): boolean {
+  return !!message.body
+    || !!message.subject
+    || !!message.shared_files?.length
+    || !!message.link_previews?.length
+    || !!message.extension_envelope
+    || !!message.retracts_id
+    || !!message.reaction_target_id
+    || !!message.moderation_target_id
+    || !!message.displayed_marker_id
+    || !!message.pin_event
+    || !!message.safety_scores
+    || !!message.in_call
+    || !!message.call_thread_ended;
+}
+
 // Safety-net ceiling for a MUC join. XEP-0045 §7.2.2 has the service
 // send the self-presence (status 110) only AFTER every existing
 // occupant's presence, so a busy room or a slow link can legitimately
@@ -4307,7 +4328,7 @@ export class BrowserXmppClient {
       // (Cross-device read sync travels via XEP-0490 MDS instead.)
       // Dropped BEFORE any dedupe bookkeeping so a typing burst can't
       // flood the bounded set and evict ids still guarding real rows.
-      if (message.carbon.sent && ((message.chat_state && !message.body) || message.displayed_marker_id)) return;
+      if (message.carbon.sent && ((message.chat_state && !hasMessageContent(message)) || message.displayed_marker_id)) return;
       // A verified sent carbon is outbound evidence from another device.
       // Its later received error must fail that self row on this device too.
       if (message.carbon.sent && message.id && message.to
@@ -4370,12 +4391,12 @@ export class BrowserXmppClient {
     // XEP-0085 §5.1: a content message carrying a chat state shows the
     // sender supports the protocol. The message itself continues down the
     // normal path.
-    if (message.chat_state && message.body && !message.is_muc && !message.carbon?.sent
+    if (message.chat_state && hasMessageContent(message) && !message.is_muc && !message.carbon?.sent
       && bareJidKey(message.from ?? "") !== bareJidKey(this.session.jid)) {
       const occupant = this.mucPmOccupant(message);
       this.events.emit("dmChatState", { peerJid: occupant?.occupantJid ?? barePeerJid(message.from ?? message.to ?? ""), state: message.chat_state as ChatStateType });
     }
-    if (message.chat_state && !message.body) {
+    if (message.chat_state && !hasMessageContent(message)) {
       if (message.is_muc) {
         const roomJid = barePeerJid(message.from ?? message.to ?? "");
         const nick = (message.from ?? "").includes("/") ? resourceOf(message.from ?? "") : "unknown";
@@ -4511,7 +4532,7 @@ export class BrowserXmppClient {
    */
   private carbonDedupKey(message: InboundWasmMessage): string | undefined {
     if (message.is_muc || !message.id) return undefined;
-    if (message.chat_state && !message.body) return undefined;
+    if (message.chat_state && !hasMessageContent(message)) return undefined;
     // Sender scope keeps the folded bare (case-insensitive per RFC 7622)
     // but preserves the resource verbatim: MUC-PM senders are occupant
     // JIDs, and two occupants of the same room must never share a key —

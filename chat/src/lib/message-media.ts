@@ -16,6 +16,12 @@ export function isImageUrl(body: string): boolean {
   return IMAGE_URL_RE.test(trimmed) || GIPHY_URL_RE.test(trimmed);
 }
 
+/** Preview text for a message with no text body: "Photo", "Attachment" or "". */
+export function attachmentPreviewLabel(files: ReadonlyArray<{ mediaType?: string; url: string }> | undefined): string {
+  if (!files?.length) return "";
+  return files.some((file) => isImageFile(file.mediaType, file.url)) ? "Photo" : "Attachment";
+}
+
 export function isImageFile(mediaType?: string, url?: string): boolean {
   if (mediaType && IMAGE_MEDIA_TYPE_RE.test(mediaType)) return true;
   if (!url) return false;

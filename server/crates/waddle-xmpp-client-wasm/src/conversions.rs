@@ -577,6 +577,9 @@ pub(crate) fn archived_to_js(archived: ArchivedMessage) -> Option<WaddleArchived
         link_previews: parsed
             .map(|message| link_previews_to_js(message.link_previews.clone()))
             .unwrap_or_default(),
+        pin_event: parsed
+            .and_then(|message| message.pin_event.clone())
+            .map(pin_event_to_js),
         extension_envelope: parsed
             .and_then(|message| message.extension_envelope.clone())
             .map(extension_envelope_to_js),
@@ -1227,6 +1230,34 @@ mod inbound_to_js_tests {
         assert_eq!(anchor.media, vec!["audio".to_owned(), "video".to_owned()]);
         assert_eq!(anchor.initiator, "alice@waddle.test");
         assert_eq!(anchor.started, "2026-06-07T14:30:00+00:00");
+    }
+
+    #[test]
+    fn archived_to_js_preserves_pin_event_for_room_reload() {
+        let archived = parse_mam_archived(
+            "<message xmlns='jabber:client'>\
+               <result xmlns='urn:xmpp:mam:2' id='mam-pin' queryid='q1'>\
+                 <forwarded xmlns='urn:xmpp:forward:0'>\
+                   <delay xmlns='urn:xmpp:delay' stamp='2026-06-07T14:30:00Z'/>\
+                   <message xmlns='jabber:client' type='groupchat' id='pin-1' \
+                            from='general@muc.waddle.test' to='alice@waddle.test/web'>\
+                     <body>alice pinned a message</body>\
+                     <pin-event xmlns='urn:waddle:pin:0' action='pinned' \
+                                target='target-stanza-id' by='alice@waddle.test'/>\
+                   </message>\
+                 </forwarded>\
+               </result>\
+             </message>",
+        );
+
+        let js = archived_to_js(archived).expect("pin-event MAM row should convert");
+        let pin = js
+            .pin_event
+            .expect("pin-event should survive archive conversion");
+
+        assert_eq!(pin.action, "pinned");
+        assert_eq!(pin.target_stanza_id, "target-stanza-id");
+        assert_eq!(pin.by, "alice@waddle.test");
     }
 
     #[test]

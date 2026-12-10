@@ -365,7 +365,7 @@ export function buildChannelTimelineFromMamResults(params: {
       callThreadEndedUpdates.push(msg.callThreadEnded);
     } else if (msg.safetyScoresFastening) {
       safetyScoresUpdates.push({ fastening: msg.safetyScoresFastening, at: msg.createdAt });
-    } else if (
+    } else if (msg.type !== "subject" && (
       msg.body
       || msg.isRetracted
       || (msg.sharedFiles && msg.sharedFiles.length > 0)
@@ -374,7 +374,8 @@ export function buildChannelTimelineFromMamResults(params: {
       || msg.replyTo
       || msg.forumPostKind
       || (msg.extensionAnnotations && msg.extensionAnnotations.length > 0)
-    ) {
+    )) {
+      // A subject change (XEP-0045 §8.1) is room state, never a chat row.
       // NB: `msg.threadId` is intentionally absent from this gate.
       // XEP-0201 `<thread/>` is scope metadata, not content — see
       // `wasm-message-codecs.ts` (`roomMessageFromArchived`) and

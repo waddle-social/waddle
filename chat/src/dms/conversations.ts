@@ -10,6 +10,7 @@ import type {
   PresenceUpdateEvent,
 } from "@/lib/xmpp-client";
 import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp-client";
+import { attachmentPreviewLabel } from "@/lib/message-media";
 
 function peerUsername(peerJid: string): string {
   return jidLocalpart(peerJid);
@@ -265,7 +266,9 @@ export function useDirectMessageConversations(
     const useServerPreview = serverTimestamp >= existingTimestamp;
     const localReadAt = localReadAtByJid.value[bare] ?? 0;
     const lastMessageBody = useServerPreview
-      ? entry.preview ?? existing?.lastMessageBody
+      // A newer server row without a preview (attachment-only) must not
+      // keep the older message's text as the "last message".
+      ? entry.preview ?? (serverTimestamp === existingTimestamp ? existing?.lastMessageBody : undefined)
       : existing?.lastMessageBody;
     const lastMessageAt = useServerPreview
       ? serverLastMessageAt ?? existing?.lastMessageAt
@@ -432,6 +435,9 @@ export function useDirectMessageConversations(
     // already-rendered row's timestamp — the direct copy already
     // updated the conversation and unread count.
     if (msg.timestampRefreshOnly) return;
+    // XEP-0308/0424 revisions are not new messages: like the server inbox,
+    // they never count as unread or become the conversation's last message.
+    if (msg.replacesId || msg.retractsId) return;
     // XEP-0045 §7.5 (#1256): MUC PMs file under the full occupant JID —
     // never the room bare JID, where a reply would broadcast. The
     // displayed name carries room provenance ("nick (room)") so a room
@@ -463,7 +469,7 @@ export function useDirectMessageConversations(
       return {
         ...c,
         peerUsername: existing.peerUsername || peerUsername(bare),
-        ...(isNewestMessage ? { lastMessageBody: msg.body, lastMessageAt: msg.createdAt } : {}),
+        ...(isNewestMessage ? { lastMessageBody: msg.body || attachmentPreviewLabel(msg.sharedFiles), lastMessageAt: msg.createdAt } : {}),
         unreadCount: shouldIncrementUnread ? c.unreadCount + 1 : c.unreadCount,
         presenceShow: presenceByJid.value[bare] ?? c.presenceShow,
         presenceIdleSince: presenceIdleByJid.value[bare] ?? c.presenceIdleSince,
