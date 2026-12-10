@@ -27,13 +27,6 @@ const routes: DiscoveredExtensionRoute[] = [
 ];
 
 describe("extension route rail UI contract", () => {
-  test("keeps extension routes out of the channel list", () => {
-    const topicsPanel = readFileSync(new URL("../src/components/chat/TopicsPanel.vue", import.meta.url), "utf8");
-
-    expect(topicsPanel).not.toContain("channelExtensionRoutes");
-    expect(topicsPanel).not.toContain("selectExtensionRoute");
-    expect(topicsPanel).not.toContain("extension route");
-  });
 
   test("builds rail button state from discovered extension routes", () => {
     const items = extensionRouteRailItems(routes, { pluginId: "polls", routeId: "active-polls" }, true);

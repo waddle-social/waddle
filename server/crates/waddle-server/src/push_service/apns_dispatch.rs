@@ -208,6 +208,7 @@ pub(super) async fn dispatch_apns_device(
             item,
             node: job.node,
             call,
+            seq: parsed.seq,
         })
         .encode()
     } else {
@@ -224,6 +225,7 @@ pub(super) async fn dispatch_apns_device(
                 sender_name: content.names.sender.as_ref(),
                 room_name: content.names.room.as_ref(),
             }),
+            seq: parsed.seq,
         })
         .and_then(|payload| payload.encode())
     } {
@@ -301,6 +303,49 @@ pub(super) async fn dispatch_apns_device(
         record_outcome(&outcome, parsed);
     }
     attempt_for_outcome(&outcome)
+}
+
+/// Send one silent read-clear push to one Apple device. `collapse_id` lets a
+/// newer read-clear of the same conversation replace a queued older one, so
+/// repeated reads do not spend the app's background-push budget. Returns
+/// whether Apple accepted it.
+///
+/// ponytail: one try, no provider-token refresh; the next alert push
+/// refreshes the token and corrects the badge.
+pub(super) async fn send_apns_read_clear(
+    device: &SealedActiveDevice,
+    payload: &waddle_xmpp::push::apns::EncodedApnsPayload,
+    app_id: &str,
+    ttl: Duration,
+    collapse_id: Option<&ApnsCollapseId>,
+    provider: &ApnsProvider,
+    secrets: &PushSecretCipher,
+) -> bool {
+    // Never a PushKit node, and never another app's registration.
+    if provider.topic.as_str() != app_id {
+        return false;
+    }
+    let (Ok(target), Ok(jwt)) = (
+        ApnsTarget::try_from_sealed(device, secrets),
+        provider.tokens.current(),
+    ) else {
+        return false;
+    };
+    let outcome = provider
+        .sender
+        .send(ApnsRequest {
+            environment: target.environment,
+            device_token: &target.token,
+            topic: &provider.topic,
+            provider_token: &jwt,
+            payload,
+            push_type: ApnsPushType::Background,
+            priority: ApnsPriority::PowerConsiderate,
+            expiration: ApnsExpiration::after(now_unix_seconds(), ttl),
+            collapse_id,
+        })
+        .await;
+    matches!(outcome, ApnsOutcome::Sent { .. })
 }
 
 fn record_outcome(outcome: &ApnsOutcome, parsed: &ParsedPushPayload) {

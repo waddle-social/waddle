@@ -170,6 +170,8 @@ pub struct SpaceListEntry {
     pub description: Option<String>,
     pub icon_url: Option<String>,
     pub channel_count: u32,
+    /// Links to rooms on other servers, which are no Channels.
+    pub link_count: u32,
     pub member_count: u32,
 }
 
@@ -621,7 +623,7 @@ pub fn parse_set_role_args(form: Option<&DataForm>) -> Result<SpacesSetRoleArgs,
     })
 }
 
-fn validate_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_name(name: &str) -> Result<(), String> {
     let len = name.chars().count();
     if len == 0 {
         return Err("name must be at least 1 character".to_string());
@@ -715,6 +717,7 @@ async fn run_list(
                 description: metadata.and_then(|row| row.description.clone()),
                 icon_url: metadata.and_then(|row| row.icon_url.clone()),
                 channel_count: 0,
+                link_count: 0,
                 member_count: 0,
             })
         })
@@ -727,15 +730,6 @@ async fn run_list(
     // The Space of an enrolled host-grant scope is left out: no grant of the
     // scope is a Space's, so no caller holds canonical standing on it, and
     // its counts would come from PubSub state the scope does not consult.
-    if state
-        .host_grants
-        .enrolled()
-        .settled_snapshot()
-        .await
-        .is_none()
-    {
-        return Err(internal_err("the host-grant authority is unavailable"));
-    }
     // Keyed by this tenant's Spaces service: another tenant's Space of the
     // same name is not this one's, and a Space whose enrollment cannot be
     // told is left out as well.
@@ -749,10 +743,10 @@ async fn run_list(
     let mut entries = Vec::with_capacity(limit.min(total));
 
     for mut row in rows.into_iter().take(limit) {
-        let (channel_count, member_count) =
-            counts_for_space(&runtime, scope, &row.space_node).await?;
-        row.channel_count = channel_count;
-        row.member_count = member_count;
+        let counts = counts_for_space(&runtime, scope, &row.space_node).await?;
+        row.channel_count = counts.channels;
+        row.link_count = counts.links;
+        row.member_count = counts.members;
         entries.push(row);
     }
 
@@ -767,11 +761,18 @@ async fn run_list(
     })
 }
 
+/// What a Space holds, as `spaces:list` reports it.
+struct SpaceCounts {
+    channels: u32,
+    links: u32,
+    members: u32,
+}
+
 async fn counts_for_space(
     runtime: &TenantRuntime,
     scope: &TenantScope,
     node: &SpaceNode,
-) -> Result<(u32, u32), AdminErr> {
+) -> Result<SpaceCounts, AdminErr> {
     let items = runtime
         .pubsub_storage
         .get_items(&scope.spaces_jid, node, None, &[])
@@ -782,22 +783,29 @@ async fn counts_for_space(
         .list_node_affiliations(&scope.spaces_jid, node)
         .await
         .map_err(|e| internal_err(format!("pubsub list_node_affiliations failed: {e}")))?;
-    // A Space's items are its Channels' bookmarks and, at the reserved
-    // XEP-0503 image ids, its avatar and banner metadata, which are not
-    // Channels.
-    let channels = items
+    // A Space's items are its Channels' bookmarks, its links to rooms on
+    // other servers and, at the reserved XEP-0503 image ids, its avatar and
+    // banner metadata. Only the first are Channels.
+    let (links, channels): (Vec<_>, Vec<_>) = items
         .iter()
         .filter(|item| SpaceImage::from_item_id(&item.id).is_none())
-        .count();
-    let channel_count = u32::try_from(channels).unwrap_or(u32::MAX);
-    let member_count = u32::try_from(
+        .partition(|item| {
+            item.id
+                .parse::<BareJid>()
+                .is_ok_and(|room| room.domain().as_str() != scope.muc_domain.as_str())
+        });
+    let members = u32::try_from(
         affiliations
             .iter()
             .filter(|(_, aff)| !matches!(aff, PubSubAffiliation::Outcast | PubSubAffiliation::None))
             .count(),
     )
     .unwrap_or(u32::MAX);
-    Ok((channel_count, member_count))
+    Ok(SpaceCounts {
+        channels: u32::try_from(channels.len()).unwrap_or(u32::MAX),
+        links: u32::try_from(links.len()).unwrap_or(u32::MAX),
+        members,
+    })
 }
 
 /// Whether the Space `space_node` is the parent of the channel of the room
@@ -1243,52 +1251,90 @@ async fn run_update(
                 format!("no space '{}'", args.space_jid),
             ))))
         })?;
-    let existing = runtime
-        .spaces_metadata_store
-        .get_by_node(&scope.spaces_jid, &node_name)
-        .await
-        .map_err(map_metadata_err)?;
-
-    let fallback_name = default_space_name(&node_name);
-    let updated_name = args
-        .name
-        .clone()
-        .or_else(|| existing.as_ref().map(|row| row.name.clone()))
-        .unwrap_or(fallback_name);
-    let updated_description = args
-        .description
-        .clone()
-        .or_else(|| existing.as_ref().and_then(|row| row.description.clone()));
-    let updated_icon_url = args
-        .icon_url
-        .clone()
-        .or_else(|| existing.as_ref().and_then(|row| row.icon_url.clone()));
-
-    let metadata = SpaceMetadata {
-        space_jid: space_jid.clone(),
-        space_node: node_name.clone(),
-        name: updated_name.clone(),
-        description: updated_description.clone(),
-        icon_url: updated_icon_url.clone(),
-        created_at: existing
-            .as_ref()
-            .map(|row| row.created_at)
-            .unwrap_or_else(|| space_node.created_at.timestamp()),
-        updated_at: now_unix_seconds(),
-    };
-    runtime
-        .spaces_metadata_store
-        .upsert(&metadata)
-        .await
-        .map_err(map_metadata_err)?;
+    let (metadata, _) = write_space_labels(
+        runtime.spaces_metadata_store.as_ref(),
+        &space_jid,
+        &node_name,
+        space_node.created_at.timestamp(),
+        SpaceLabelWrite {
+            name: args.name.clone(),
+            description: args.description.clone().map(Some),
+            icon_url: args.icon_url.clone(),
+        },
+    )
+    .await
+    .map_err(map_metadata_err)?;
 
     Ok(SpaceRef {
         space_jid,
         space_node: node_name,
-        name: updated_name,
-        description: updated_description,
-        icon_url: updated_icon_url,
+        name: metadata.name,
+        description: metadata.description,
+        icon_url: metadata.icon_url,
     })
+}
+
+/// What a write of a Space's metadata changes. A `None` keeps what is
+/// stored; a description of `Some(None)` clears it.
+#[derive(Debug, Default)]
+pub(crate) struct SpaceLabelWrite {
+    pub(crate) name: Option<String>,
+    pub(crate) description: Option<Option<String>>,
+    pub(crate) icon_url: Option<String>,
+}
+
+/// Write the name, description and icon URL of the Space `node` at
+/// `space_jid` to its metadata row, which every reader of a Space's name
+/// reads. Returns the row written and whether it differs from the one
+/// stored before. A Space without a row yet gets one, created when its node
+/// was (`node_created_at`, Unix seconds).
+pub(crate) async fn write_space_labels(
+    store: &dyn crate::spaces_metadata::SpacesMetadataStore,
+    space_jid: &BareJid,
+    node: &SpaceNode,
+    node_created_at: i64,
+    write: SpaceLabelWrite,
+) -> Result<(SpaceMetadata, bool), SpacesMetadataError> {
+    let service = crate::spaces_metadata::space_service_jid(space_jid);
+    let existing = store.get_by_node(&service, node).await?;
+    let stored = existing.as_ref();
+    let metadata = SpaceMetadata {
+        space_jid: space_jid.clone(),
+        space_node: node.clone(),
+        name: write
+            .name
+            .or_else(|| stored.map(|row| row.name.clone()))
+            .unwrap_or_else(|| default_space_name(node)),
+        description: write
+            .description
+            .unwrap_or_else(|| stored.and_then(|row| row.description.clone())),
+        icon_url: write
+            .icon_url
+            .or_else(|| stored.and_then(|row| row.icon_url.clone())),
+        created_at: stored.map_or(node_created_at, |row| row.created_at),
+        updated_at: now_unix_seconds(),
+    };
+    let changed = stored.is_none_or(|row| {
+        row.name != metadata.name
+            || row.description != metadata.description
+            || row.icon_url != metadata.icon_url
+    });
+    store.upsert(&metadata).await?;
+    Ok((metadata, changed))
+}
+
+/// The name and description of the Space `node` on the Spaces service
+/// `service`: those of its metadata row, or the name a Space without one
+/// goes by.
+pub(crate) async fn read_space_labels(
+    store: &dyn crate::spaces_metadata::SpacesMetadataStore,
+    service: &BareJid,
+    node: &SpaceNode,
+) -> Result<(String, Option<String>), SpacesMetadataError> {
+    Ok(store.get_by_node(service, node).await?.map_or_else(
+        || (default_space_name(node), None),
+        |row| (row.name, row.description),
+    ))
 }
 
 /// `spaces:delete`: the Space is deleted and the rooms it holds are
@@ -1371,6 +1417,17 @@ impl<'a> SpaceService<'a> {
         domain == self.account_domain
             || domain == self.muc_domain
             || domain == self.spaces_jid.domain().as_str()
+    }
+
+    /// The room a Space item `id` names, when it is a room of this tenant's
+    /// MUC service: only such a room's channel relations, link and catalog
+    /// row belong with this Space. An item naming a room anywhere else, on
+    /// another server or another tenant's MUC service, is an entry of the
+    /// node and nothing more; its relations live in another store, or none.
+    fn own_room(&self, id: &str) -> Option<BareJid> {
+        id.parse::<BareJid>()
+            .ok()
+            .filter(|room| room.domain().as_str() == self.muc_domain)
     }
 }
 
@@ -1502,11 +1559,12 @@ pub(crate) async fn unlink_space_rooms(
             .get_items(service.spaces_jid, node, None, &[])
             .await
             .map_err(|e| internal_err(format!("pubsub get_items failed: {e}")))?;
-        // The Space's avatar and banner items name no room.
+        // The Space's avatar and banner items name no room, and an item
+        // naming a room elsewhere holds nothing to unlink here.
         let rooms: BTreeSet<BareJid> = items
             .iter()
             .filter(|stored| SpaceImage::from_item_id(&stored.id).is_none())
-            .filter_map(|stored| stored.id.parse::<BareJid>().ok())
+            .filter_map(|stored| service.own_room(&stored.id))
             .collect();
         for room_jid in &rooms {
             super::refuse_host_grant_room(state, room_jid).await?;
@@ -1638,11 +1696,13 @@ async fn cascade_delete(
         .await
         .map_err(|e| internal_err(format!("pubsub get_items failed: {e}")))?;
     for stored in &items {
-        // The Space's avatar and banner items name no room.
+        // The Space's avatar and banner items name no room. An item naming
+        // a room elsewhere is retracted with the others below, and nothing
+        // else: its relations are not this tenant's to change.
         if SpaceImage::from_item_id(&stored.id).is_some() {
             continue;
         }
-        if let Ok(room_jid) = stored.id.parse::<BareJid>() {
+        if let Some(room_jid) = service.own_room(&stored.id) {
             targets.insert(room_jid);
         }
     }
@@ -2135,6 +2195,7 @@ pub fn build_list_form(result: &SpacesListResult) -> DataForm {
         .add_reported(Field::new("description", FieldType::TextSingle).with_label("Description"))
         .add_reported(Field::new("icon_url", FieldType::TextSingle).with_label("Icon URL"))
         .add_reported(Field::new("channel_count", FieldType::TextSingle).with_label("Channels"))
+        .add_reported(Field::new("link_count", FieldType::TextSingle).with_label("Links"))
         .add_reported(Field::new("member_count", FieldType::TextSingle).with_label("Members"));
     for entry in &result.entries {
         let row = vec![
@@ -2148,6 +2209,8 @@ pub fn build_list_form(result: &SpacesListResult) -> DataForm {
                 .with_value(entry.icon_url.clone().unwrap_or_default()),
             Field::new("channel_count", FieldType::TextSingle)
                 .with_value(entry.channel_count.to_string()),
+            Field::new("link_count", FieldType::TextSingle)
+                .with_value(entry.link_count.to_string()),
             Field::new("member_count", FieldType::TextSingle)
                 .with_value(entry.member_count.to_string()),
         ];
@@ -2329,13 +2392,14 @@ mod tests {
                 description: Some("Hack".to_string()),
                 icon_url: None,
                 channel_count: 3,
+                link_count: 2,
                 member_count: 5,
             }],
             next_cursor: Some("eng".to_string()),
         };
         let form = build_list_form(&result);
         assert!(matches!(form.form_type, FormType::Result));
-        assert_eq!(form.reported.len(), 7);
+        assert_eq!(form.reported.len(), 8);
         assert_eq!(form.items.len(), 1);
         assert!(
             form.fields.is_empty(),

@@ -72,8 +72,6 @@ pub(crate) mod interpret_loop;
 pub(crate) mod link_preview_refs;
 pub(crate) mod link_preview_telemetry;
 mod local_departures;
-pub(crate) mod local_space_deletion;
-pub(crate) mod local_space_events;
 pub(crate) mod muc_call_sfu;
 pub(crate) mod muc_invites;
 mod outbound;

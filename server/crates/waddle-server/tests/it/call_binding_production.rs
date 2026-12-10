@@ -1,6 +1,8 @@
 //! Production WebSocket Jingle gate, continuation and durable binding manager.
 #![cfg(feature = "test-support")]
 
+mod shared_sfu_tenant_contracts;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -51,9 +53,23 @@ struct CountingAdmin {
     room_lists: AtomicUsize,
     room_lookups: AtomicUsize,
     occupancy_probes: AtomicUsize,
+    /// What the provider lists; empty unless a test sets it.
+    rooms: std::sync::Mutex<Vec<ListedRoom>>,
+    live: std::sync::Mutex<std::collections::HashMap<CallId, Vec<waddle_sfu::LiveParticipant>>>,
 }
 
 impl CountingAdmin {
+    fn list(&self, rooms: Vec<ListedRoom>) {
+        *self.rooms.lock().expect("rooms") = rooms;
+    }
+
+    fn set_live(&self, call: &CallId, participants: Vec<waddle_sfu::LiveParticipant>) {
+        self.live
+            .lock()
+            .expect("live")
+            .insert(call.clone(), participants);
+    }
+
     fn counts(&self) -> [usize; 3] {
         [
             self.room_lists.load(Ordering::SeqCst),
@@ -67,7 +83,7 @@ impl LiveKitAdmin for CountingAdmin {
     fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
         Box::pin(async {
             self.room_lists.fetch_add(1, Ordering::SeqCst);
-            Ok(Vec::new())
+            Ok(self.rooms.lock().expect("rooms").clone())
         })
     }
 
@@ -95,11 +111,17 @@ impl LiveKitAdmin for CountingAdmin {
         Box::pin(async { Ok(()) })
     }
 
-    fn room_occupancy<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
-        Box::pin(async {
+    fn room_occupancy<'a>(&'a self, call: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
+        Box::pin(async move {
             self.occupancy_probes.fetch_add(1, Ordering::SeqCst);
             Ok(RoomOccupancy {
-                waddle: Vec::new(),
+                waddle: self
+                    .live
+                    .lock()
+                    .expect("live")
+                    .get(call)
+                    .cloned()
+                    .unwrap_or_default(),
                 foreign: 0,
             })
         })

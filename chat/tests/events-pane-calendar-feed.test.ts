@@ -37,6 +37,7 @@ function findMaster() {
     :is-posting="false"
     :error="null"
     :can-post="true"
+    :is-community-owner="false"
     self-jid="alice@example.com"
     :community-jid="communityJid"
     server-base-url=""
@@ -53,6 +54,7 @@ function props(overrides: Record<string, unknown> = {}) {
     isPosting: false,
     error: null,
     canPost: false,
+    isCommunityOwner: false,
     selfJid: null,
     communityJid: "community.example.com",
     serverBaseUrl: "https://server.example.com",
@@ -255,5 +257,45 @@ describe("EventsPane calendar feed control", () => {
 
     expect(html).toContain("continues Overnight Window");
     expect(html).toContain("Overnight Window");
+  });
+});
+
+describe("EventsPane edit and cancel (#2932)", () => {
+  async function render(overrides: Record<string, unknown>): Promise<string> {
+    const startMs = Date.now() + 60 * 60 * 1000;
+    return renderVueComponent(
+      "../src/components/community/EventsPane.vue",
+      props({
+        events: [{
+          id: "picnic",
+          uid: "picnic",
+          summary: "Picnic",
+          organizer: "xmpp:bob@example.com",
+          dtstart: dateTimeValue(startMs),
+          dtend: dateTimeValue(startMs + 60 * 60 * 1000),
+        }],
+        ...overrides,
+      }),
+      import.meta.url,
+    );
+  }
+
+  test("the organiser is offered both", async () => {
+    const html = await render({ selfJid: "bob@example.com/web" });
+    expect(html).toContain('aria-label="Edit event"');
+    expect(html).toContain('aria-label="Cancel event"');
+  });
+
+  test("a community owner is offered both on someone else's event", async () => {
+    const html = await render({ selfJid: "admin@example.com/web", isCommunityOwner: true });
+    expect(html).toContain('aria-label="Edit event"');
+    expect(html).toContain('aria-label="Cancel event"');
+  });
+
+  test("another member is offered neither", async () => {
+    const html = await render({ selfJid: "carol@example.com/web" });
+    expect(html).toContain("Picnic");
+    expect(html).not.toContain('aria-label="Edit event"');
+    expect(html).not.toContain('aria-label="Cancel event"');
   });
 });

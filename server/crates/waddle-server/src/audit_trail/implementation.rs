@@ -9,7 +9,7 @@ use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner};
 use waddle_xmpp::xep::xep0421::OccupantId;
 
 use crate::call_binding::{BindingId, CallBinding};
-use crate::db::{Database, DatabaseError, Row, Transaction};
+use crate::db::{Database, DatabaseError, Row, WriteTransaction};
 
 /// The active trace, if this action has one.
 pub fn current_trace_id() -> Option<TraceId> {
@@ -115,6 +115,9 @@ pub enum AuditService {
     SfuReconciliation,
     SfuDrain,
     SignalingCleanup,
+    /// The tenant's manifest or the deployment's configuration, which name
+    /// no person.
+    TenantConfiguration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,7 +414,7 @@ struct ModerationPayload<E> {
 /// through a different store handle than their action's transaction.
 #[derive(Clone)]
 pub struct AuditTrailStore {
-    db: Database,
+    pub(super) db: Database,
 }
 
 impl AuditTrailStore {
@@ -419,8 +422,8 @@ impl AuditTrailStore {
         Self { db }
     }
 
-    pub async fn append(
-        tx: &mut Transaction<'_>,
+    pub fn append(
+        tx: &mut WriteTransaction<'_, '_>,
         record: &AuditRecord,
     ) -> Result<(), AuditTrailError> {
         insert_record(
@@ -439,11 +442,10 @@ impl AuditTrailStore {
                 trace_id: record.trace_id,
             },
         )
-        .await
     }
 
-    pub async fn append_moderation<E: ModerationAuditEvent>(
-        tx: &mut Transaction<'_>,
+    pub fn append_moderation<E: ModerationAuditEvent>(
+        tx: &mut WriteTransaction<'_, '_>,
         record: &ModerationAuditRecord<E>,
     ) -> Result<(), AuditTrailError> {
         validate_moderation_scope(
@@ -474,7 +476,6 @@ impl AuditTrailStore {
                 trace_id: record.trace_id.filter(|id| *id != TraceId::INVALID),
             },
         )
-        .await
     }
 
     /// Caller must already be authorized to read the tenant's call trail.
@@ -537,10 +538,10 @@ impl AuditTrailStore {
     }
 }
 
-const MAX_READ_PAGE: u32 = 1000;
+pub(super) const MAX_READ_PAGE: u32 = 1000;
 
 #[derive(Debug, Clone, Copy)]
-enum AuditKind {
+pub(super) enum AuditKind {
     Call,
     Moderation,
 }
@@ -555,22 +556,22 @@ impl AuditKind {
 }
 
 /// SQL-encoded record fields never escape the persistence boundary.
-struct InsertRecord<'a> {
-    record_id: Uuid,
-    occurred_at_ms: i64,
-    kind: AuditKind,
-    event_type: &'static str,
-    room: Option<&'a BareJid>,
-    space: Option<&'a BareJid>,
-    call_id: Option<&'a CallId>,
-    binding_id: Option<BindingId>,
-    payload_json: String,
-    correlation_id: String,
-    trace_id: Option<TraceId>,
+pub(super) struct InsertRecord<'a> {
+    pub(super) record_id: Uuid,
+    pub(super) occurred_at_ms: i64,
+    pub(super) kind: AuditKind,
+    pub(super) event_type: &'static str,
+    pub(super) room: Option<&'a BareJid>,
+    pub(super) space: Option<&'a BareJid>,
+    pub(super) call_id: Option<&'a CallId>,
+    pub(super) binding_id: Option<BindingId>,
+    pub(super) payload_json: String,
+    pub(super) correlation_id: String,
+    pub(super) trace_id: Option<TraceId>,
 }
 
-async fn insert_record(
-    tx: &mut Transaction<'_>,
+pub(super) fn insert_record(
+    tx: &mut WriteTransaction<'_, '_>,
     record: InsertRecord<'_>,
 ) -> Result<(), AuditTrailError> {
     if record.event_type.trim().is_empty() {
@@ -582,11 +583,11 @@ async fn insert_record(
         crate::db_params![record.record_id.to_string(), record.occurred_at_ms, record.kind.as_str(), record.event_type,
             record.room.map(ToString::to_string), record.space.map(ToString::to_string), record.call_id.map(CallId::as_str), record.payload_json,
             record.correlation_id, record.trace_id.map(|id| id.to_string()), record.binding_id.map(|id| id.to_string())],
-    ).await?;
+    )?;
     Ok(())
 }
 
-fn decode_uuid(text: &str) -> Result<Uuid, AuditTrailError> {
+pub(super) fn decode_uuid(text: &str) -> Result<Uuid, AuditTrailError> {
     Uuid::parse_str(text).map_err(|_| AuditTrailError::InvalidRecord)
 }
 

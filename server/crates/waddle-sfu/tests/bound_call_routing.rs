@@ -9,10 +9,10 @@ use jid::BareJid;
 use tokio::sync::Notify;
 use waddle_sfu::{
     ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, DedicatedSfus, Identity, ListedRoom,
-    ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant, MediaCapabilities, ObservedCallSids,
-    RoomOccupancy, SessionBinding, SessionScopedTeardown, SfuConfig, SfuError, SfuReconciler,
-    SfuRouter, SfuService, SidObservationDisposition, TeardownDisposition, TenantSfu, TurnHost,
-    TurnSharedSecret, WebsocketUrl,
+    ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant, MediaCapabilities, MintGrant,
+    ObservedCallSids, RoomOccupancy, SessionBinding, SessionPublication, SessionScopedTeardown,
+    SfuConfig, SfuError, SfuReconciler, SfuRouter, SfuService, SidObservationDisposition,
+    TeardownDisposition, TenantCallsPolicy, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp_core::OccupancySessionGeneration;
 
@@ -260,7 +260,10 @@ fn production_router_refuses_unbound_calls_and_nonaccepting_shared_turn() {
     let call = call("durable-room");
     let alice = identity("alice");
     assert!(matches!(
-        router.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer()),
+        router.issue_join_token(
+            &grant(&router, &call, &alice),
+            MediaCapabilities::direct_call_peer()
+        ),
         Err(SfuError::BindingUnavailable)
     ));
     assert!(router.teardown_executors().for_call(&call).is_none());
@@ -271,7 +274,10 @@ fn production_router_refuses_unbound_calls_and_nonaccepting_shared_turn() {
         .expect("bind");
     let token = router
         .with_binding_service(&call, id, |sfu| {
-            sfu.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+            sfu.issue_join_token(
+                &grant(sfu.as_ref(), &call, &alice),
+                MediaCapabilities::direct_call_peer(),
+            )
         })
         .expect("exact route")
         .expect("token");
@@ -281,7 +287,10 @@ fn production_router_refuses_unbound_calls_and_nonaccepting_shared_turn() {
         .is_none());
     assert!(router.release_binding(&call, id));
     assert!(matches!(
-        router.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer()),
+        router.issue_join_token(
+            &grant(&router, &call, &alice),
+            MediaCapabilities::direct_call_peer()
+        ),
         Err(SfuError::BindingUnavailable)
     ));
     router.set_shared_accepting(false);
@@ -289,6 +298,12 @@ fn production_router_refuses_unbound_calls_and_nonaccepting_shared_turn() {
         router.issue_turn_credentials(&alice),
         Err(SfuError::BindingUnavailable)
     ));
+}
+
+fn grant(sfu: &dyn SfuService, call: &CallId, identity: &Identity) -> MintGrant {
+    TenantCallsPolicy::UNRESTRICTED
+        .authorize(sfu, "tenant.test", call, identity)
+        .expect("test call admitted")
 }
 
 fn identity(localpart: &str) -> Identity {
@@ -362,12 +377,18 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
     dedicated.set(Some(new.clone()));
 
     let token = router
-        .issue_join_token(&bound, &alice, MediaCapabilities::direct_call_peer())
+        .issue_join_token(
+            &grant(&router, &bound, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
         .expect("bound mint");
     assert_eq!(token.url.as_str(), "wss://old.test/");
     assert_eq!(
         router
-            .issue_join_token(&fresh, &bob, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &grant(&router, &fresh, &bob),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("fresh mint")
             .url
             .as_str(),
@@ -427,7 +448,10 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
     dedicated.set(None);
     assert_eq!(
         router
-            .issue_join_token(&bound, &alice, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &grant(&router, &bound, &alice),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("bound mint after removal")
             .url
             .as_str(),
@@ -435,7 +459,10 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
     );
     assert_eq!(
         router
-            .issue_join_token(&fresh, &bob, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &grant(&router, &fresh, &bob),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("unbound mint after removal")
             .url
             .as_str(),
@@ -461,7 +488,10 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
     assert!(executor.for_binding(&bound, id).is_none());
     assert_eq!(
         router
-            .issue_join_token(&bound, &bob, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &grant(&router, &bound, &bob),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("successor mint")
             .url
             .as_str(),
@@ -486,7 +516,10 @@ async fn unavailable_binding_never_falls_back_and_only_exact_resolution_unblocks
     assert_eq!(router.binding_id(&call), Some(id));
     assert!(router.bound_sfu(&call, id).is_none());
     assert!(matches!(
-        router.issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer()),
+        router.issue_join_token(
+            &grant(&router, &call, &alice),
+            MediaCapabilities::direct_call_peer()
+        ),
         Err(SfuError::BindingUnavailable)
     ));
     router.register_call_participant(&call, &alice);
@@ -512,7 +545,10 @@ async fn unavailable_binding_never_falls_back_and_only_exact_resolution_unblocks
         .expect("repeat unavailable observation");
     assert_eq!(
         router
-            .issue_join_token(&call, &alice, MediaCapabilities::direct_call_peer())
+            .issue_join_token(
+                &grant(&router, &call, &alice),
+                MediaCapabilities::direct_call_peer()
+            )
             .expect("restored binding")
             .url
             .as_str(),
@@ -545,12 +581,13 @@ async fn an_absent_participant_expectation_cannot_publish_into_a_new_binding() {
     let occupant = OccupancySessionGeneration::mint();
     assert!(router
         .issue_join_token_with_session(
-            &room,
-            &alice,
+            &grant(&router, &room, &alice),
             MediaCapabilities::direct_call_peer(),
-            &session,
-            occupant,
-            stale
+            SessionPublication {
+                session: &session,
+                occupant,
+                expected: stale,
+            },
         )
         .expect("stale expected binding fails without minting")
         .is_none());
@@ -561,12 +598,13 @@ async fn an_absent_participant_expectation_cannot_publish_into_a_new_binding() {
         .expect("fresh registration context");
     assert!(router
         .issue_join_token_with_session(
-            &room,
-            &alice,
+            &grant(&router, &room, &alice),
             MediaCapabilities::direct_call_peer(),
-            &session,
-            occupant,
-            fresh
+            SessionPublication {
+                session: &session,
+                occupant,
+                expected: fresh,
+            },
         )
         .expect("fresh binding")
         .is_some());

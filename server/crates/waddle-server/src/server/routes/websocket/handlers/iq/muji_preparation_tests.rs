@@ -7,11 +7,11 @@ use jid::{BareJid, FullJid};
 use tokio::sync::Notify;
 use waddle_sfu::{
     ApiKey, ApiSecret, CallId, Identity, JoinToken, Jti, ListedRoom, LiveKitAdmin, LiveKitSfu,
-    MediaCapabilities, ObservedCallSids, ParticipantPreparationFuture,
+    MediaCapabilities, MintGrant, ObservedCallSids, ParticipantPreparationFuture,
     ParticipantRegistrationExpectation, PendingMediaRetirement, RoomOccupancy, SessionBinding,
-    SessionScopedTeardown, SfuConfig, SfuError, SfuService, SidObservationDirection,
-    SidObservationDisposition, TeardownDisposition, TurnCredential, TurnHost, TurnSharedSecret,
-    WebsocketUrl,
+    SessionPublication, SessionScopedTeardown, SfuConfig, SfuError, SfuService,
+    SidObservationDirection, SidObservationDisposition, TeardownDisposition, TurnCredential,
+    TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::muc::room_actor::{
     ConfigEffectPlan, GetConfig, GetOccupantVoice, GetSnapshot, Join, UpdateConfig,
@@ -136,11 +136,10 @@ impl SfuService for PausedPreparationSfu {
     }
     fn issue_join_token(
         &self,
-        call: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         caps: MediaCapabilities,
     ) -> Result<JoinToken, SfuError> {
-        self.inner.issue_join_token(call, identity, caps)
+        self.inner.issue_join_token(grant, caps)
     }
     fn participant_registration_expectation(
         &self,
@@ -174,16 +173,13 @@ impl SfuService for PausedPreparationSfu {
     }
     fn issue_join_token_with_session(
         &self,
-        call: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         caps: MediaCapabilities,
-        session: &SessionBinding,
-        occupant: OccupancySessionGeneration,
-        expected: ParticipantRegistrationExpectation,
+        publication: SessionPublication<'_>,
     ) -> Result<Option<JoinToken>, SfuError> {
         let token = self
             .inner
-            .issue_join_token_with_session(call, identity, caps, session, occupant, expected)?;
+            .issue_join_token_with_session(grant, caps, publication)?;
         if let Some(token) = &token {
             self.published
                 .lock()
@@ -625,14 +621,16 @@ impl PublicationFixture {
         let identity = Identity::from_jid(sender.clone());
         sfu.inner
             .issue_join_token_with_session(
-                &call,
-                &identity,
+                &MintGrant::unchecked(&call, &identity),
                 MediaCapabilities::direct_call_peer(),
-                &SessionBinding::try_new("displaced-session").expect("session"),
-                displaced,
-                sfu.inner
-                    .participant_registration_expectation(&call, &identity)
-                    .expect("old expectation"),
+                SessionPublication {
+                    session: &SessionBinding::try_new("displaced-session").expect("session"),
+                    occupant: displaced,
+                    expected: sfu
+                        .inner
+                        .participant_registration_expectation(&call, &identity)
+                        .expect("old expectation"),
+                },
             )
             .expect("old mint")
             .expect("old publication");

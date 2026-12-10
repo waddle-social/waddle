@@ -10,6 +10,18 @@ use crate::tenant_schema::{TenantMigration, TENANT_MIGRATIONS};
 /// Default cap on simultaneously open tenant databases.
 pub const DEFAULT_MAX_OPEN: usize = 1024;
 
+/// Default cap on write commands committed together. The J0 benchmark found
+/// caps of 4, 16 and 64 equal in throughput and 256 worse in tail latency.
+pub const DEFAULT_GROUP_COMMIT_MAX: usize = 16;
+
+/// Default execution budget of one group commit. Every command of a batch is
+/// acknowledged only after the whole batch commits. The budget is checked only
+/// before a further command is admitted, never during one, so it does not
+/// bound the latency batching adds to the first command: the worst case is
+/// just under the budget plus the full runtime of the last admitted command
+/// plus the `COMMIT`.
+pub const DEFAULT_GROUP_COMMIT_BUDGET: Duration = Duration::from_millis(10);
+
 /// A shared counter bounding how many tenant databases may be open at once.
 /// Clones share the same budget, so one `OpenLimit` cloned into many
 /// [`TenantDbOptions`] bounds a whole process (or pool).
@@ -101,6 +113,14 @@ pub struct TenantDbOptions {
     /// autocommit `query` and `TxMode::Read` transactions. 0 sends all reads
     /// through the writer thread.
     pub read_connections: usize,
+    /// Most queued write-transaction commands the writer runs in one
+    /// transaction with one `COMMIT` (group commit). 1 gives every command its
+    /// own transaction. Values below 1 are treated as 1.
+    pub group_commit_max: usize,
+    /// Execution time after which the writer stops adding queued commands to
+    /// the transaction it has open. Checked before each further command, so a
+    /// batch can overrun it by one command.
+    pub group_commit_budget: Duration,
     pub(crate) limit: OpenLimit,
 }
 
@@ -118,6 +138,8 @@ impl Default for TenantDbOptions {
             tx_idle_timeout: Duration::from_secs(5),
             tx_gap_warn: Duration::from_millis(250),
             read_connections: 2,
+            group_commit_max: DEFAULT_GROUP_COMMIT_MAX,
+            group_commit_budget: DEFAULT_GROUP_COMMIT_BUDGET,
             limit: OpenLimit::new(DEFAULT_MAX_OPEN),
         }
     }
@@ -174,6 +196,19 @@ impl TenantDbOptions {
     #[must_use]
     pub fn with_read_connections(mut self, n: usize) -> Self {
         self.read_connections = n;
+        self
+    }
+
+    /// Cap on write commands committed together; 1 disables group commit.
+    #[must_use]
+    pub fn with_group_commit_max(mut self, max: usize) -> Self {
+        self.group_commit_max = max.max(1);
+        self
+    }
+
+    #[must_use]
+    pub fn with_group_commit_budget(mut self, budget: Duration) -> Self {
+        self.group_commit_budget = budget;
         self
     }
 

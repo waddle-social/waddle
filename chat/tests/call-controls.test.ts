@@ -851,13 +851,13 @@ describe("call control bar participants toggle", () => {
 
 describe("call control bar chat toggle", () => {
   test("renders an accessible chat button reflecting the closed dock state", async () => {
-    const html = await renderCallControls({ chatOpen: false });
+    const html = await renderCallControls({ isExpanded: true, chatOpen: false });
 
     expect(html).toContain('aria-label="Open chat"');
   });
 
   test("reflects the open Chat tab state on the chat button", async () => {
-    const html = await renderCallControls({ chatOpen: true });
+    const html = await renderCallControls({ isExpanded: true, chatOpen: true });
 
     expect(html).toContain('aria-label="Close chat"');
     expect(html).toMatch(/aria-label="Close chat"[^>]*aria-pressed="true"/);
@@ -867,15 +867,15 @@ describe("call control bar chat toggle", () => {
     // The unread count is folded into the button's own aria-label (a nested
     // badge label would be ignored once the button has an aria-label), and the
     // visual pill is aria-hidden.
-    const withUnread = await renderCallControls({ chatUnread: 5 });
+    const withUnread = await renderCallControls({ isExpanded: true, chatUnread: 5 });
     expect(withUnread).toContain('aria-label="Open chat, 5 unread messages"');
     expect(withUnread).toContain(">5<");
 
-    const oneUnread = await renderCallControls({ chatUnread: 1 });
+    const oneUnread = await renderCallControls({ isExpanded: true, chatUnread: 1 });
     expect(oneUnread).toContain('aria-label="Open chat, 1 unread message"');
     expect(oneUnread).not.toContain("1 unread messages");
 
-    const noUnread = await renderCallControls({ chatUnread: 0 });
+    const noUnread = await renderCallControls({ isExpanded: true, chatUnread: 0 });
     expect(noUnread).not.toContain("unread message");
   });
 
@@ -899,6 +899,7 @@ describe("call control bar Picture-in-Picture toggle", () => {
 
   test("renders inactive and active PiP states accessibly", async () => {
     const inactive = await renderCallControls({
+      isExpanded: true,
       pictureInPictureSupported: true,
       pictureInPictureActive: false,
     });
@@ -906,6 +907,7 @@ describe("call control bar Picture-in-Picture toggle", () => {
     expect(inactive).toMatch(/aria-label="Open Picture-in-Picture"[^>]*aria-pressed="false"/);
 
     const active = await renderCallControls({
+      isExpanded: true,
       pictureInPictureSupported: true,
       pictureInPictureActive: true,
     });
@@ -947,7 +949,28 @@ describe("call control bar restructure (#1020)", () => {
     const html = await renderCallControls({});
     // Settings is a menu item now…
     expect(html).toContain('role="menuitem"');
-    expect(html).toContain("Call settings");
+    expect(html).toContain("Voice &amp; video settings");
+  });
+
+  test("split view keeps to the essentials; expanded adds chat, the stage view and PiP", async () => {
+    const split = await renderCallControls({ pictureInPictureSupported: true });
+    expect(split).not.toContain("Open chat");
+    expect(split).not.toContain("Open Picture-in-Picture");
+    expect(split).not.toContain("Gallery view");
+
+    const expanded = await renderCallControls({ isExpanded: true, pictureInPictureSupported: true });
+    expect(expanded).toContain('aria-label="Open chat"');
+    expect(expanded).toContain('aria-label="Open Picture-in-Picture"');
+    expect(expanded).toMatch(/role="menuitemradio" aria-checked="true"[^>]*>(?:(?!<\/button>).)*Gallery view/s);
+  });
+
+  test("a huddle is left, a call is hung up, and the camera reads like the mic", async () => {
+    expect(await renderCallControls({})).toContain("Hang up");
+    const huddle = await renderCallControls({ huddle: true, camEnabled: false });
+    expect(huddle).toContain("Leave");
+    expect(huddle).not.toContain("Hang up");
+    expect(huddle).toContain("Start video");
+    expect(huddle).toMatch(/aria-pressed="true" data-off="true"[^>]*>(?:(?!<\/button>).)*Start video/s);
   });
 
   test("wires the More menu's Settings item to the openSettings emit", () => {

@@ -374,6 +374,7 @@ fn build_env(
     }
 
     append_broker_secret_env(&mut env, ws);
+    append_calls_bounds_env(&mut env, ws);
 
     if let Some(pool_secret) = &bindings.clustering_keypool_secret_name {
         env.push(secret_env_var(
@@ -407,6 +408,31 @@ fn build_env(
     }
 
     Ok(env)
+}
+
+/// Pin the call bounds tenants are validated against. A container's own `env`
+/// outranks every `envFrom` source, so neither the runtime Secret nor one in
+/// `extraSecretRefs` can give the server bounds other than these. With no
+/// maximum set, the recording bound is `u32::MAX`: the server only compares
+/// against it, and no tenant value can exceed it.
+fn append_calls_bounds_env(env: &mut Vec<EnvVar>, ws: &WaddleServer) {
+    let calls = &ws.spec.calls;
+    for (name, value) in [
+        (
+            "WADDLE_CALLS_MAX_RECORDING_RETENTION_DAYS",
+            calls.max_recording_retention_days.unwrap_or(u32::MAX),
+        ),
+        (
+            "WADDLE_AUDIT_RETENTION_MIN_DAYS",
+            calls.effective_min_audit_retention_days(),
+        ),
+        (
+            "WADDLE_CALLS_MAX_GUEST_INVITATION_LIFETIME_SECONDS",
+            calls.effective_max_guest_invitation_lifetime_seconds(),
+        ),
+    ] {
+        env.push(plain_env_var(name, &value.to_string()));
+    }
 }
 
 fn append_broker_secret_env(env: &mut Vec<EnvVar>, ws: &WaddleServer) {

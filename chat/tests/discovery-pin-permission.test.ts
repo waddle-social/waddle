@@ -109,6 +109,7 @@ describe("discoverTopology spaces service discovery", () => {
       expect(topology.services.spaces).toBe("spaces.example.test");
       expect(topology.spaces.map((space) => space.id)).toEqual(["space-polls", "space-engineering"]);
       expect(topology.spaces.map((space) => space.name)).toEqual(["Polls", "Engineering"]);
+      expect(topology.spaces.map((space) => space.description)).toEqual([undefined, "Builders"]);
     });
   });
 
@@ -203,6 +204,7 @@ function topologyClient(options: TopologyClientOptions = {}) {
             fields: {
               FORM_TYPE: "http://jabber.org/protocol/pubsub#meta-data",
               "pubsub#type": "urn:xmpp:spaces:0",
+              ...(xml.includes('node="space-engineering"') ? { "pubsub#description": "Builders" } : {}),
             },
           });
         }

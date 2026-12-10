@@ -81,7 +81,7 @@ extension DraftReferences {
         // Rust derives broadcast mentions from their typed token.
         let mentions = mentions.compactMap { mention -> Reference? in
             guard case let .user(jid) = mention.target else { return nil }
-            return Reference(kind: .mention, uri: "xmpp:\(jid)", begin: mention.range.lowerBound + offset, end: mention.range.upperBound + offset)
+            return Reference(kind: .mention, uri: Reference.mentionURI(for: jid), begin: mention.range.lowerBound + offset, end: mention.range.upperBound + offset)
         }
         let links = roomLinks.compactMap { link -> Reference? in
             guard let uri = RoomLinks.joinURI(for: link.room) else { return nil }

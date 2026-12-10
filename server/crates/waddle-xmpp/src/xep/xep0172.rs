@@ -177,7 +177,10 @@ pub fn strip_presence_nickname(presence: &mut Presence) {
 /// an occupant's presence stamps the account's server-known name; the
 /// "MUST NOT be included in presence broadcasts" rule of XEP-0172 §4.2
 /// concerns the roster broadcast of a user's own presence, which this is
-/// not.
+/// not. XEP-0172 discourages a `<nick/>` in MUC presence because a
+/// user-generated one can work around a room's nick policy; this one is
+/// the room's own: whatever the client sent is replaced, and a remote
+/// occupant's never reaches the room (ADR-0020 allowlist).
 pub fn replace_presence_nickname(presence: &mut Presence, nickname: Option<&str>) {
     match nickname {
         Some(nickname) => set_presence_nickname(presence, nickname),

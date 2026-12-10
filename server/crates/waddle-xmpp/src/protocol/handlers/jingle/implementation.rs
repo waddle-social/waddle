@@ -27,7 +27,7 @@ use super::{
 use super::{MujiActionRateLimit, SessionInitiateRateLimit, TerminateRateLimit};
 use super::{OutboundEvent, StanzaContext};
 use crate::protocol::traits::BindingDispatchOutcome;
-use waddle_sfu::{CallBindingId, CallsDenial, SessionPublication, TenantCallsPolicy};
+use waddle_sfu::{CallBindingId, CallsDenial, MintGrant, SessionPublication, TenantCallsPolicy};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 /// XEP-0298 conference-info namespace. We use only the `isfocus`
@@ -230,6 +230,9 @@ pub struct PreparedJingle {
     call_id: CallId,
     attempt: Option<CallSetupAttempt>,
     kind: Option<PreparedJingleKind>,
+    /// What [`PreparedJingle::admit`] granted; [`PreparedJingle::resume`]
+    /// mints for nothing else.
+    grant: Option<MintGrant>,
 }
 
 /// Credential-bearing events held until the owning database commits and
@@ -387,20 +390,21 @@ impl PreparedJingle {
         }
     }
 
-    /// Run ownership and quota checks before provider preparation. A
-    /// disabled tenant may continue only an existing binding; the durable
-    /// authority still enforces that binding's drain deadline.
-    pub fn policy_denial(&self, ctx: &StanzaContext<'_>, existing: bool) -> Option<CallsDenial> {
+    /// Run ownership and quota checks before provider preparation and keep
+    /// the grant for [`Self::resume`]. A disabled tenant may continue only an
+    /// existing binding; the durable authority still enforces that binding's
+    /// drain deadline. The grant's token lifetime is the policy's at this
+    /// check.
+    pub fn admit(&mut self, ctx: &StanzaContext<'_>, existing: bool) -> Result<(), CallsDenial> {
+        self.grant = None;
+        let Some(identity) = self.mint_identity() else {
+            return Ok(());
+        };
         let mut policy = *ctx.calls;
         policy.enabled |= existing;
-        policy
-            .authorize(
-                &*self.handler.sfu,
-                ctx.domain,
-                &self.call_id,
-                self.mint_identity()?,
-            )
-            .err()
+        self.grant =
+            Some(policy.authorize(&*self.handler.sfu, ctx.domain, &self.call_id, identity)?);
+        Ok(())
     }
 
     pub fn reject_policy(mut self, denial: CallsDenial) -> Vec<OutboundEvent> {
@@ -440,14 +444,19 @@ impl PreparedJingle {
         let mut handler = self.handler.clone();
         handler.sfu = sfu;
         // Admission and policy checks have already run against the owning
-        // tenant/router; applying a per-provider room count would ignore
-        // calls on the tenant's other (draining) provider. Keep the TTL.
-        let policy = TenantCallsPolicy {
-            enabled: true,
-            max_concurrent_rooms: None,
-            max_participants_per_room: None,
-            token_ttl: ctx.calls.token_ttl,
+        // tenant/router; re-counting rooms on one provider would ignore
+        // calls on the tenant's other (draining) provider. Mint only for
+        // what that admission granted.
+        let Some(grant) = self.grant.take() else {
+            attempt.failed(CallSetupFailureReason::NotAuthorized);
+            return error_reply(
+                &self.iq,
+                DefinedCondition::Forbidden,
+                "call was not admitted by its tenant",
+            )
+            .into();
         };
+        let admission = Admission::Granted(grant);
         match kind {
             PreparedJingleKind::Direct(mut direct) => {
                 direct.binding_id = Some(binding_id);
@@ -457,7 +466,7 @@ impl PreparedJingle {
                     &self.call_id,
                     attempt,
                     direct,
-                    &policy,
+                    admission,
                 )
             }
             PreparedJingleKind::Muji(room) => handler.finish_muji_session_initiate(
@@ -466,7 +475,7 @@ impl PreparedJingle {
                 &self.call_id,
                 attempt,
                 room,
-                &policy,
+                admission,
             ),
         }
     }
@@ -882,6 +891,7 @@ impl JingleHandler {
                 call_id,
                 attempt: Some(attempt),
                 kind: Some(PreparedJingleKind::Direct(direct)),
+                grant: None,
             };
             if empty {
                 prepared.fail(CallSetupFailureReason::BadRequest);
@@ -899,8 +909,14 @@ impl JingleHandler {
             return Vec::new();
         }
 
-        let publication =
-            self.finish_session_negotiation(iq, ctx, &call_id, attempt, direct, ctx.calls);
+        let publication = self.finish_session_negotiation(
+            iq,
+            ctx,
+            &call_id,
+            attempt,
+            direct,
+            Admission::check(ctx),
+        );
         if let Some(completion) = publication.direct_completion {
             completion.complete();
         }
@@ -914,7 +930,7 @@ impl JingleHandler {
         call_id: &CallId,
         attempt: CallSetupAttempt,
         direct: DirectNegotiation,
-        policy: &TenantCallsPolicy,
+        admission: Admission<'_>,
     ) -> PreparedJinglePublication {
         let DirectNegotiation {
             mut jingle,
@@ -966,10 +982,7 @@ impl JingleHandler {
             &peer_identity,
             MediaCapabilities::direct_call_peer(),
             &*self.sfu,
-            TenantCalls {
-                domain: ctx.domain,
-                policy,
-            },
+            admission,
         ) {
             if let Some(invite) = claimed_invite.clone() {
                 let mut pending = self.lock_pending_dm_invites();
@@ -1414,11 +1427,18 @@ impl JingleHandler {
                 call_id,
                 attempt: Some(attempt),
                 kind: Some(PreparedJingleKind::Muji(room)),
+                grant: None,
             });
             return Vec::new();
         }
-        let publication =
-            self.finish_muji_session_initiate(iq, ctx, &call_id, attempt, room, ctx.calls);
+        let publication = self.finish_muji_session_initiate(
+            iq,
+            ctx,
+            &call_id,
+            attempt,
+            room,
+            Admission::check(ctx),
+        );
         if let Some(completion) = publication.muji_completion {
             completion.complete();
         }
@@ -1432,7 +1452,7 @@ impl JingleHandler {
         call_id: &CallId,
         attempt: CallSetupAttempt,
         room: MujiNegotiation,
-        policy: &TenantCallsPolicy,
+        admission: Admission<'_>,
     ) -> PreparedJinglePublication {
         let MujiNegotiation {
             mut jingle,
@@ -1470,21 +1490,22 @@ impl JingleHandler {
         };
         let correlation = CallCorrelationId::for_call(call_id);
         let mixer_jid: Jid = calls_mixer_jid(ctx.domain).into();
-        if let Err(denial) = policy.authorize(&*self.sfu, ctx.domain, call_id, &identity) {
-            record_sfu_token_denial(call_id, &identity, denial);
-            attempt.failed(calls_denial_failure_reason(denial));
-            return calls_denial_reply(iq, denial).into();
-        }
-        match self.sfu.issue_join_token_with_session_ttl(
-            call_id,
-            &identity,
+        let grant = match admission.grant(&*self.sfu, call_id, &identity) {
+            Ok(grant) => grant,
+            Err(denial) => {
+                record_sfu_token_denial(call_id, &identity, denial);
+                attempt.failed(calls_denial_failure_reason(denial));
+                return calls_denial_reply(iq, denial).into();
+            }
+        };
+        match self.sfu.issue_join_token_with_session(
+            &grant,
             capabilities,
             SessionPublication {
                 session: &session,
                 occupant: occupant_session,
                 expected,
             },
-            policy.token_ttl,
         ) {
             Ok(Some(token)) => {
                 record_sfu_token_minted(call_id, &correlation, &identity);
@@ -2228,7 +2249,7 @@ pub(in crate::protocol::handlers::jingle) fn rewrite_contents_transport(
     peer_identity: &Identity,
     capabilities: MediaCapabilities,
     sfu: &dyn SfuService,
-    tenant: TenantCalls<'_>,
+    admission: Admission<'_>,
 ) -> Result<(), RewriteError> {
     for content in contents.iter() {
         validate_transport_placeholder(content)?;
@@ -2236,19 +2257,13 @@ pub(in crate::protocol::handlers::jingle) fn rewrite_contents_transport(
     if contents.is_empty() {
         return Ok(());
     }
-    tenant
-        .policy
-        .authorize(sfu, tenant.domain, call_id, peer_identity)
+    let grant = admission
+        .grant(sfu, call_id, peer_identity)
         .map_err(|denial| {
             record_sfu_token_denial(call_id, peer_identity, denial);
             RewriteError::CallsDenied(denial)
         })?;
-    let token = match sfu.issue_join_token_with_ttl(
-        call_id,
-        peer_identity,
-        capabilities,
-        tenant.policy.token_ttl,
-    ) {
+    let token = match sfu.issue_join_token(&grant, capabilities) {
         Ok(token) => {
             record_sfu_token_minted(call_id, correlation, peer_identity);
             token
@@ -2278,11 +2293,44 @@ pub(in crate::protocol::handlers::jingle) fn apply_issued_transport(
     }
 }
 
-/// The tenant a join token is minted for: its XMPP domain and calls policy.
-#[derive(Clone, Copy)]
-pub(in crate::protocol::handlers::jingle) struct TenantCalls<'a> {
-    domain: &'a str,
-    policy: &'a TenantCallsPolicy,
+/// How a mint obtains its grant: by checking a tenant's policy now, or from
+/// the check that already ran before durable admission.
+pub(in crate::protocol::handlers::jingle) enum Admission<'a> {
+    Check {
+        tenant_domain: &'a str,
+        policy: &'a TenantCallsPolicy,
+    },
+    Granted(MintGrant),
+}
+
+impl<'a> Admission<'a> {
+    /// Check the policy of the tenant serving `ctx`.
+    fn check(ctx: &StanzaContext<'a>) -> Self {
+        Self::Check {
+            tenant_domain: ctx.domain,
+            policy: ctx.calls,
+        }
+    }
+
+    /// The grant for `identity` in `call_id`. A grant made for another call
+    /// or identity is refused as a foreign room.
+    fn grant(
+        self,
+        sfu: &dyn SfuService,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Result<MintGrant, CallsDenial> {
+        match self {
+            Self::Check {
+                tenant_domain,
+                policy,
+            } => policy.authorize(sfu, tenant_domain, call_id, identity),
+            Self::Granted(grant) if grant.call_id() == call_id && grant.identity() == identity => {
+                Ok(grant)
+            }
+            Self::Granted(_) => Err(CallsDenial::ForeignRoom),
+        }
+    }
 }
 
 fn record_sfu_token_denial(call_id: &CallId, identity: &Identity, denial: CallsDenial) {

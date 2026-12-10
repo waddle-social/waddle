@@ -183,13 +183,15 @@ async fn assert_owner_drains_only_the_actor_advertisement(new_registration: bool
     let call = CallId::try_new(room_jid.to_string()).expect("call");
     let token = new_registration.then(|| {
         sfu.issue_join_token_with_session(
-            &call,
-            &identity,
+            &waddle_sfu::MintGrant::unchecked(&call, &identity),
             MediaCapabilities::direct_call_peer(),
-            &SessionBinding::try_new("new-session").expect("session"),
-            generation,
-            sfu.participant_registration_expectation(&call, &identity)
-                .expect("expectation"),
+            waddle_sfu::SessionPublication {
+                session: &SessionBinding::try_new("new-session").expect("session"),
+                occupant: generation,
+                expected: sfu
+                    .participant_registration_expectation(&call, &identity)
+                    .expect("expectation"),
+            },
         )
         .expect("mint")
         .expect("publish")

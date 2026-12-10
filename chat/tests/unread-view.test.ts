@@ -13,4 +13,15 @@ describe("UnreadView refresh wiring", () => {
     expect(handler.indexOf("await props.onRefreshInbox?.();")).toBeLessThan(handler.indexOf("await refresh();"));
     expect(source).toContain("@click=\"refreshUnread()\"");
   });
+
+  test("a direct message card opens the DM and is marked read through the DM path", () => {
+    const source = readFileSync(new URL("../src/components/chat/UnreadView.vue", import.meta.url), "utf8");
+    expect(source).toContain("dmConversations: computed(() => props.dmConversations ?? [])");
+    expect(source).toContain("void props.onSelectDm(group.roomJid);");
+    expect(source).toContain("void props.onSelectGroupDm(group.roomJid);");
+    const markRead = source.slice(source.indexOf("function markRoomRead("), source.indexOf("async function refreshUnread()"));
+    // A DM never goes down the room read-marker path.
+    expect(markRead.indexOf('emit("markDmRead", group.roomJid);')).toBeGreaterThanOrEqual(0);
+    expect(markRead.indexOf('emit("markDmRead", group.roomJid);')).toBeLessThan(markRead.indexOf('emit("markRead", group.roomJid);'));
+  });
 });

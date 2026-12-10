@@ -18,6 +18,23 @@ class MentionSpanTrackerTest {
         MentionSpanTracker().apply { onTextChanged(initial) }
 
     @Test
+    fun `seeded mentions survive edits around them and drop when damaged`() {
+        val tracker = MentionSpanTracker()
+        val text = " \uD83D\uDC4B @Alice hi"
+        tracker.seed(text, listOf(MentionRef(uri = "xmpp:alice@waddle.test", begin = 3u, end = 9u)))
+
+        // Trimmed body "👋 @Alice hi": the label starts at code point 2.
+        assertEquals(
+            listOf(MentionRef(uri = "xmpp:alice@waddle.test", begin = 2u, end = 8u)),
+            tracker.mentionRefs(),
+        )
+        tracker.onTextChanged("$text there")
+        assertEquals(1, tracker.mentionRefs().size)
+        tracker.onTextChanged(" \uD83D\uDC4B @Alce hi there")
+        assertEquals(emptyList<MentionRef>(), tracker.mentionRefs())
+    }
+
+    @Test
     fun `inserting a candidate replaces the token and records the ref`() {
         val tracker = tracker("hi @bo")
 

@@ -1,4 +1,4 @@
-import { ref, type ComputedRef, type Ref } from "vue";
+import { ref, watch, type ComputedRef, type Ref } from "vue";
 import type { ScrollDirectionMode } from "@/lib/scroll-direction";
 
 /**
@@ -23,6 +23,8 @@ import type { ScrollDirectionMode } from "@/lib/scroll-direction";
 interface JumpToLiveEdgeHandle {
   /** Reactive: true when the user is "far enough" from the live edge. */
   shouldShow: Ref<boolean>;
+  /** Messages that arrived while the user was away from the live edge. */
+  newCount: Ref<number>;
   /** Call from the scroll handler to recompute on each scroll tick. */
   updateDistance: () => void;
   /** Click handler — scrolls back to the live edge. */
@@ -41,31 +43,50 @@ interface UseJumpToLiveEdgeInput {
    * Defaults to ~1 screen so casual scrolling for context doesn't
    * surface the button on every wheel tick. */
   threshold?: number;
+  /** Row keys oldest to newest; rows added after the newest one seen at
+   * the live edge count as new. Omit to show no count. */
+  rowKeys?: () => readonly string[];
 }
 
 export function useJumpToLiveEdge(input: UseJumpToLiveEdgeInput): JumpToLiveEdgeHandle {
   const threshold = input.threshold ?? 320;
   const shouldShow = ref(false);
+  const newCount = ref(0);
+  let newestSeen: string | undefined;
+
+  if (input.rowKeys) {
+    watch(input.rowKeys, (keys) => {
+      const seenAt = newestSeen === undefined ? -1 : keys.lastIndexOf(newestSeen);
+      // Older history loading in leaves the newest row where it was.
+      if (shouldShow.value && seenAt >= 0) newCount.value += keys.length - 1 - seenAt;
+      newestSeen = keys[keys.length - 1];
+    }, { immediate: true });
+  }
+
+  function setAway(away: boolean) {
+    shouldShow.value = away;
+    if (!away) newCount.value = 0;
+  }
 
   function updateDistance() {
     const el = input.scrollElement.value;
     if (!el) {
-      shouldShow.value = false;
+      setAway(false);
       return;
     }
     if (input.mode.value === "social") {
-      shouldShow.value = el.scrollTop > threshold;
+      setAway(el.scrollTop > threshold);
     } else {
       const bottomGap = el.scrollHeight - el.scrollTop - el.clientHeight;
-      shouldShow.value = bottomGap > threshold;
+      setAway(bottomGap > threshold);
     }
   }
 
   async function jump() {
     const result = input.scrollToEdge(input.mode.value);
     if (result instanceof Promise) await result;
-    shouldShow.value = false;
+    setAway(false);
   }
 
-  return { shouldShow, updateDistance, jump };
+  return { shouldShow, newCount, updateDistance, jump };
 }

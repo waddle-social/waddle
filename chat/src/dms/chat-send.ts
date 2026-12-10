@@ -14,6 +14,7 @@ import {
 } from "@/lib/chat-ui";
 import { findMessageById } from "@/lib/message-ids";
 import { applyDeliveryEventById } from "@/lib/timeline-state";
+import { removeQueuedMessage } from "@/lib/outbound-queue-store";
 import { useChatStatePreference } from "@/preferences/chat-states";
 import { dmThreadRefFromMessage, dmThreadRefFromOverride, type DmThreadRef } from "@/dms/threading";
 
@@ -76,21 +77,23 @@ export function useChatSend(deps: UseChatSendDeps) {
     replyTo?: { id: string; author: string; body?: string },
     linkPreview?: ComposerLinkPreviewSendPayload,
     threadOverride?: { threadId: string; parentThreadId?: string },
-  ) {
+    /** A re-send of an unsent row: not what the composer holds, so the draft stays. */
+    keepDraft = false,
+  ): Promise<boolean> {
     const bodyText = explicitBody ?? draft.value;
     const fromComposer = markup !== undefined;
     const client = xmppClient.value;
     const peerJid = activePeerJid.value;
     const hasFiles = !!files && files.length > 0;
-    if (!client || !peerJid || !session.value) return;
-    if (!bodyText.trim() && !hasFiles) return;
+    if (!client || !peerJid || !session.value) return false;
+    if (!bodyText.trim() && !hasFiles) return false;
     const scope = conversationScope?.(peerJid) ?? "account";
 
     if (hasFiles) {
       for (const f of files!) {
         if (f.size > MAX_FILE_UPLOAD_BYTES) {
           actionError.value = `File too large (${(f.size / 1024 / 1024).toFixed(1)} MB). Maximum upload size is 10 MB.`;
-          return;
+          return false;
         }
       }
     }
@@ -179,9 +182,11 @@ export function useChatSend(deps: UseChatSendDeps) {
             }));
           }
           messages.value = [...messages.value, optimistic];
-          void scrollToPinnedEdgeAndPin();
+          // A thread reply lands in the thread panel; the conversation stays where it is.
+          if (!threadOverride) void scrollToPinnedEdgeAndPin();
         }
-        if (fromComposer) draft.value = "";
+        // Thread and call-chat sends have their own composers.
+        if (fromComposer && !keepDraft && !threadOverride) draft.value = "";
       }
       // Isolate the post-send side-effect callback so a misbehaving
       // orchestrator (chat-state cleanup, XEP-0085 "active" send) can't be
@@ -191,22 +196,62 @@ export function useChatSend(deps: UseChatSendDeps) {
       } catch (callbackError) {
         console.warn("useChatSend onSendComplete callback threw", callbackError);
       }
+      return true;
     } catch (e) {
       actionError.value = normalizeError(e);
+      return false;
     } finally {
       isSending.value = false;
       uploadProgress.value = { uploading: false, progress: 0, filename: "" };
     }
   }
 
+  /** Our own row the server never took: delivery gave up or was refused. */
+  function unsentMessage(messageId: string): TimelineMessage | undefined {
+    return findMessageById(
+      messages.value,
+      messageId,
+      (m) => m.isSelf && (m.deliveryStatus === "failed" || m.deliveryStatus === "rejected"),
+    );
+  }
+
+  /** Drop an unsent row for good: off the timeline and out of the outbox, so a reconnect cannot send it. */
+  function discardFailedMessage(messageId: string): void {
+    const message = unsentMessage(messageId);
+    if (!message) return;
+    pendingEchoClientIds.delete(message.id);
+    if (xmppClient.value) removeQueuedMessage(xmppClient.value.accountKey, message.id);
+    messages.value = messages.value.filter((m) => m !== message);
+  }
+
+  /**
+   * Send an unsent row's text again as a new message (same reply target and
+   * thread); the old row goes once the new one is out, so a refused retry
+   * loses nothing. Never a composer send: the draft stays.
+   */
+  async function retryFailedMessage(messageId: string): Promise<boolean> {
+    const message = unsentMessage(messageId);
+    if (!message) return false;
+    const replyTo = message.replyTo
+      ? { id: message.replyTo.id, author: message.replyTo.author ?? "", ...(message.replyTo.preview ? { body: message.replyTo.preview } : {}) }
+      : undefined;
+    const thread = message.threadId && message.threadId !== message.id
+      ? { threadId: message.threadId, ...(message.parentThreadId ? { parentThreadId: message.parentThreadId } : {}) }
+      : undefined;
+    const ok = await sendMessage(message.body, message.markup, message.references, undefined, replyTo, undefined, thread, true);
+    if (ok) discardFailedMessage(messageId);
+    return ok;
+  }
+
+  /** Resolves `true` once the correction was sent, `false` when it was refused. */
   async function editMessage(
     messageId: string,
     newBody: string,
     markup?: MarkupSpan[],
     references?: MessageReference[],
     linkPreview?: ComposerLinkPreviewSendPayload,
-  ) {
-    if (!xmppClient.value || !activePeerJid.value || !newBody.trim()) return;
+  ): Promise<boolean> {
+    if (!xmppClient.value || !activePeerJid.value || !newBody.trim()) return false;
     const scope = conversationScope?.(activePeerJid.value) ?? "account";
     const message = findMessageById(messages.value, messageId);
     const targetId = message?.correctionTargetId ?? messageId;
@@ -226,8 +271,10 @@ export function useChatSend(deps: UseChatSendDeps) {
         dmThreadRefFromMessage(message),
         scope,
       );
+      return true;
     } catch (e) {
       actionError.value = normalizeError(e);
+      return false;
     }
   }
 
@@ -249,6 +296,8 @@ export function useChatSend(deps: UseChatSendDeps) {
     uploadProgress,
     pendingEchoClientIds,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     editMessage,
     onMessageAck,
     onMessageQueueStatus,

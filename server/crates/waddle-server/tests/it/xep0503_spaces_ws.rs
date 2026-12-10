@@ -1818,3 +1818,289 @@ async fn a_space_node_is_configured_with_the_spaces_type_and_no_offline_purge() 
     assert!(is_bad_request_error(&purging), "{purging}");
     let _ = admin.close().await;
 }
+
+/// The `pubsub#title` and `pubsub#description` of the `pubsub#meta-data`
+/// form disco#info answers for Space `node` (XEP-0503 "Space metadata").
+async fn space_labels(
+    client: &mut WsXmppClient,
+    id: &str,
+    node: &str,
+) -> (Option<String>, Option<String>) {
+    let info = iq_get_to(
+        client,
+        id,
+        "spaces.localhost",
+        Element::builder("query", "http://jabber.org/protocol/disco#info")
+            .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
+            .build(),
+    )
+    .await;
+    let response: Element = info.parse().expect("disco#info XML");
+    let form = response
+        .get_child("query", "http://jabber.org/protocol/disco#info")
+        .and_then(|query| query.get_child("x", NS_XDATA_FORM))
+        .unwrap_or_else(|| panic!("a Space's disco#info carries its metadata form: {info}"));
+    let value = |var: &str| {
+        form.children()
+            .find(|field| field.attr("var") == Some(var))
+            .and_then(|field| field.get_child("value", NS_XDATA_FORM))
+            .map(Element::text)
+    };
+    (value("pubsub#title"), value("pubsub#description"))
+}
+
+/// The defined condition of an error answer.
+fn stanza_condition(frame: &str) -> Option<String> {
+    error_and_sender(frame)
+        .1?
+        .children()
+        .find(|child| child.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas")
+        .map(|condition| condition.name().to_owned())
+}
+
+const NODE_CONFIG: (&str, &str) = ("FORM_TYPE", "http://jabber.org/protocol/pubsub#node_config");
+
+/// XEP-0060 §8.2 with the `pubsub#title` and `pubsub#description` fields of
+/// §16.4.4: a Space's owner names and describes it, and the Space's
+/// `pubsub#meta-data` (XEP-0503 "Space metadata") tells the new values. A
+/// field left out keeps its value; an empty description clears it.
+#[tokio::test]
+async fn a_space_owner_renames_and_describes_the_space() {
+    let _serial = TEST_SERIAL.lock().await;
+    let server = TestServer::start();
+    let mut admin = admin_client(&server, "xep0503-rename").await;
+    create_space_node(&mut admin, "renamed").await;
+    assert_eq!(
+        space_labels(&mut admin, "labels-0", "renamed").await,
+        (Some("renamed".to_owned()), None)
+    );
+
+    let renamed = iq_set_to(
+        &mut admin,
+        "rename",
+        "spaces.localhost",
+        configure_submit(
+            "renamed",
+            &[
+                NODE_CONFIG,
+                ("pubsub#title", "  The developers corner "),
+                ("pubsub#description", "Where the code is discussed"),
+            ],
+        ),
+    )
+    .await;
+    assert!(is_result(&renamed), "{renamed}");
+    assert_eq!(
+        space_labels(&mut admin, "labels-1", "renamed").await,
+        (
+            Some("The developers corner".to_owned()),
+            Some("Where the code is discussed".to_owned())
+        )
+    );
+
+    let retitled = iq_set_to(
+        &mut admin,
+        "retitle",
+        "spaces.localhost",
+        configure_submit("renamed", &[NODE_CONFIG, ("pubsub#title", "Dev")]),
+    )
+    .await;
+    assert!(is_result(&retitled), "{retitled}");
+    assert_eq!(
+        space_labels(&mut admin, "labels-2", "renamed").await,
+        (
+            Some("Dev".to_owned()),
+            Some("Where the code is discussed".to_owned())
+        ),
+        "a field the submission leaves out keeps its value"
+    );
+
+    let cleared = iq_set_to(
+        &mut admin,
+        "clear",
+        "spaces.localhost",
+        configure_submit("renamed", &[NODE_CONFIG, ("pubsub#description", "")]),
+    )
+    .await;
+    assert!(is_result(&cleared), "{cleared}");
+    assert_eq!(
+        space_labels(&mut admin, "labels-3", "renamed").await,
+        (Some("Dev".to_owned()), None)
+    );
+
+    // The rest of the form is processed as before: a setting alone, and a
+    // field the service does not know (XEP-0060 §8.2.4), change no name.
+    for (id, field) in [
+        ("payloads", ("pubsub#deliver_payloads", "1")),
+        ("unknown", ("pubsub#no_such_option", "1")),
+    ] {
+        let answer = iq_set_to(
+            &mut admin,
+            id,
+            "spaces.localhost",
+            configure_submit("renamed", &[NODE_CONFIG, field]),
+        )
+        .await;
+        assert!(is_result(&answer), "{id}: {answer}");
+    }
+    assert_eq!(
+        space_labels(&mut admin, "labels-4", "renamed").await,
+        (Some("Dev".to_owned()), None)
+    );
+    let _ = admin.close().await;
+}
+
+/// XEP-0060 §8.2.1 "Success": the configuration form a Space's owner is
+/// given carries the `pubsub#title` and `pubsub#description` it accepts
+/// (§16.4.4), with their stored values.
+#[tokio::test]
+async fn a_space_owner_reads_the_name_and_description_in_the_configuration_form() {
+    let _serial = TEST_SERIAL.lock().await;
+    let server = TestServer::start();
+    let mut admin = admin_client(&server, "xep0503-form-labels").await;
+    create_space_node(&mut admin, "formed").await;
+
+    let form = iq_get_to(
+        &mut admin,
+        "form-0",
+        "spaces.localhost",
+        configure_form_get("formed"),
+    )
+    .await;
+    assert_eq!(
+        config_field(&form, "pubsub#title").as_deref(),
+        Some("formed")
+    );
+    assert_eq!(config_field(&form, "pubsub#description"), None);
+    for var in ["pubsub#title", "pubsub#description"] {
+        assert!(
+            form.contains(&format!(r#"var="{var}""#)) || form.contains(&format!("var='{var}'")),
+            "the form offers {var}: {form}"
+        );
+    }
+
+    let renamed = iq_set_to(
+        &mut admin,
+        "form-rename",
+        "spaces.localhost",
+        configure_submit(
+            "formed",
+            &[
+                NODE_CONFIG,
+                ("pubsub#title", "Town square"),
+                ("pubsub#description", "Everyone"),
+            ],
+        ),
+    )
+    .await;
+    assert!(is_result(&renamed), "{renamed}");
+    let form = iq_get_to(
+        &mut admin,
+        "form-1",
+        "spaces.localhost",
+        configure_form_get("formed"),
+    )
+    .await;
+    assert_eq!(
+        config_field(&form, "pubsub#title").as_deref(),
+        Some("Town square")
+    );
+    assert_eq!(
+        config_field(&form, "pubsub#description").as_deref(),
+        Some("Everyone")
+    );
+    let _ = admin.close().await;
+}
+
+/// XEP-0060 §8.2.5: a name or description the service cannot store refuses
+/// the submission with `not-acceptable`, and nothing of it is applied.
+#[tokio::test]
+async fn a_space_name_or_description_that_cannot_be_stored_is_not_acceptable() {
+    let _serial = TEST_SERIAL.lock().await;
+    let server = TestServer::start();
+    let mut admin = admin_client(&server, "xep0503-rename-refused").await;
+    create_space_node(&mut admin, "kept").await;
+
+    let long_title = "x".repeat(81);
+    let long_description = "x".repeat(1025);
+    for (id, field) in [
+        ("empty-title", ("pubsub#title", "   ")),
+        ("long-title", ("pubsub#title", long_title.as_str())),
+        (
+            "long-description",
+            ("pubsub#description", long_description.as_str()),
+        ),
+    ] {
+        let refused = iq_set_to(
+            &mut admin,
+            id,
+            "spaces.localhost",
+            configure_submit(
+                "kept",
+                &[NODE_CONFIG, ("pubsub#access_model", "whitelist"), field],
+            ),
+        )
+        .await;
+        assert_eq!(
+            stanza_condition(&refused).as_deref(),
+            Some("not-acceptable"),
+            "{id}: {refused}"
+        );
+    }
+    assert_eq!(
+        space_labels(&mut admin, "labels", "kept").await,
+        (Some("kept".to_owned()), None)
+    );
+    let form = iq_get_to(
+        &mut admin,
+        "config",
+        "spaces.localhost",
+        configure_form_get("kept"),
+    )
+    .await;
+    assert_eq!(
+        config_field(&form, "pubsub#access_model").as_deref(),
+        Some("open"),
+        "a refused submission changes no setting: {form}"
+    );
+    let _ = admin.close().await;
+}
+
+/// XEP-0060 §8.2.3: only an owner of the Space configures it, its name
+/// included.
+#[tokio::test]
+async fn an_account_that_does_not_own_a_space_does_not_rename_it() {
+    let _serial = TEST_SERIAL.lock().await;
+    let alice_password = format!("alice-pass-{}", uuid::Uuid::new_v4());
+    let server = TestServer::start_with_extra_accounts(&[("alice", &alice_password)]);
+    let mut admin = admin_client(&server, "xep0503-rename-owner").await;
+    create_space_node(&mut admin, "owned").await;
+    let mut alice = WsXmppClient::connect_and_auth(
+        &server.ws_url(),
+        DOMAIN,
+        "alice",
+        &alice_password,
+        "xep0503-rename-other",
+    )
+    .await
+    .expect("alice connect");
+
+    let refused = iq_set_to(
+        &mut alice,
+        "rename",
+        "spaces.localhost",
+        configure_submit("owned", &[NODE_CONFIG, ("pubsub#title", "Mine now")]),
+    )
+    .await;
+    assert_eq!(
+        stanza_condition(&refused).as_deref(),
+        Some("forbidden"),
+        "{refused}"
+    );
+    assert_eq!(
+        space_labels(&mut admin, "labels", "owned").await,
+        (Some("owned".to_owned()), None)
+    );
+    let _ = alice.close().await;
+    let _ = admin.close().await;
+}

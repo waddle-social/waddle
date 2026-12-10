@@ -49,28 +49,20 @@ impl ExtensionGrantRepository {
     /// Reconcile `tenant`'s complete configured plugin set. Grants of other
     /// tenants are left as they are. `tenant` is the tenant's XMPP account
     /// domain, the `tenant_id` of its rows.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn sync_configured(
         tx: &mut IngressUowTransaction<'_>,
         tenant: &DomainPart,
         configured: &[ConfiguredPluginGrants],
     ) -> Result<GrantSync, IngressUowError> {
-        let mut desired = HashSet::new();
-        for config in configured.iter().filter(|config| config.can_send) {
-            desired.insert((config.plugin.clone(), ExtensionGrantScope::Send));
-            desired.extend(config.provider_rooms.iter().map(|room| {
-                (
-                    config.plugin.clone(),
-                    ExtensionGrantScope::ProviderRoom(room.clone()),
-                )
-            }));
-        }
+        let mut desired = desired_grants(configured);
         // Serialize complete-set reconciliation with other configuration and
         // revocation writers. Grant assertions remain compatible share readers;
         // individual revoked rows still wait for their admission share locks.
-        let mut rows = tx.transaction_mut().query(
-            "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY grant_id",
-            crate::db_params![tenant.as_str()],
-        ).await?;
+        let mut rows = tx
+            .transaction_mut()
+            .query(ACTIVE_GRANTS_SQL, crate::db_params![tenant.as_str()])
+            .await?;
         let mut active = Vec::new();
         while let Some(row) = rows.next().await? {
             active.push(decode_grant(&row)?);
@@ -79,22 +71,53 @@ impl ExtensionGrantRepository {
         let mut result = GrantSync::default();
         for grant in active {
             if !desired.remove(&(grant.plugin.clone(), grant.scope.clone())) {
-                result.revoked += Self::revoke_grant(tx, grant.grant_id).await?;
+                result.revoked += tx
+                    .transaction_mut()
+                    .execute(REVOKE_GRANT_SQL, revoke_params(grant.grant_id))
+                    .await?;
             }
         }
         for (plugin, scope) in desired {
-            Self::insert_grant(tx, tenant, &plugin, &scope).await?;
+            tx.transaction_mut()
+                .execute(INSERT_GRANT_SQL, insert_params(tenant, &plugin, &scope))
+                .await?;
             result.inserted += 1;
         }
-        // An uninstalled plugin's bot no longer speaks in any of the
-        // tenant's rooms.
         tx.transaction_mut()
             .execute(
-                "DELETE FROM extension_bot_rooms WHERE tenant_id = ? AND plugin_id NOT IN \
-                 (SELECT plugin_id FROM extension_grants WHERE tenant_id = ? AND revoked_at IS NULL)",
+                PRUNE_BOT_ROOMS_SQL,
                 crate::db_params![tenant.as_str(), tenant.as_str()],
             )
             .await?;
+        Ok(result)
+    }
+
+    /// [`Self::sync_configured`] inside a synchronous write closure.
+    pub(crate) fn sync_configured_in_write(
+        tx: &mut WriteTransaction<'_, '_>,
+        tenant: &DomainPart,
+        configured: &[ConfiguredPluginGrants],
+    ) -> Result<GrantSync, IngressUowError> {
+        let mut desired = desired_grants(configured);
+        let mut rows = tx.query(ACTIVE_GRANTS_SQL, crate::db_params![tenant.as_str()])?;
+        let mut active = Vec::new();
+        while let Some(row) = rows.next_row() {
+            active.push(decode_grant(&row)?);
+        }
+        let mut result = GrantSync::default();
+        for grant in active {
+            if !desired.remove(&(grant.plugin.clone(), grant.scope.clone())) {
+                result.revoked += tx.execute(REVOKE_GRANT_SQL, revoke_params(grant.grant_id))?;
+            }
+        }
+        for (plugin, scope) in desired {
+            tx.execute(INSERT_GRANT_SQL, insert_params(tenant, &plugin, &scope))?;
+            result.inserted += 1;
+        }
+        tx.execute(
+            PRUNE_BOT_ROOMS_SQL,
+            crate::db_params![tenant.as_str(), tenant.as_str()],
+        )?;
         Ok(result)
     }
 
@@ -189,48 +212,56 @@ impl ExtensionGrantRepository {
                 .is_some(),
         )
     }
+}
 
-    async fn revoke_grant(
-        tx: &mut IngressUowTransaction<'_>,
-        id: ExtensionGrantId,
-    ) -> Result<u64, IngressUowError> {
-        let sql =
-            "UPDATE extension_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL";
-        Ok(tx
-            .transaction_mut()
-            .execute(
-                sql,
-                crate::db_params![Utc::now().to_rfc3339(), id.as_uuid().to_string()],
-            )
-            .await?)
-    }
+const ACTIVE_GRANTS_SQL: &str = "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY grant_id";
 
-    async fn insert_grant(
-        tx: &mut IngressUowTransaction<'_>,
-        tenant: &DomainPart,
-        plugin: &PluginId,
-        scope: &ExtensionGrantScope,
-    ) -> Result<(), IngressUowError> {
-        let (scope, room) = match scope {
-            ExtensionGrantScope::Send => (0_i64, None),
-            ExtensionGrantScope::ProviderRoom(room) => (1_i64, Some(room.to_string())),
-        };
-        let sql = "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?, ?)";
-        tx.transaction_mut()
-            .execute(
-                sql,
-                crate::db_params![
-                    Uuid::new_v4().to_string(),
-                    tenant.as_str(),
-                    plugin.as_str(),
-                    scope,
-                    room,
-                    Utc::now().to_rfc3339()
-                ],
+const REVOKE_GRANT_SQL: &str =
+    "UPDATE extension_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL";
+
+const INSERT_GRANT_SQL: &str = "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?, ?)";
+
+// An uninstalled plugin's bot no longer speaks in any of the tenant's rooms.
+const PRUNE_BOT_ROOMS_SQL: &str = "DELETE FROM extension_bot_rooms WHERE tenant_id = ? AND plugin_id NOT IN (SELECT plugin_id FROM extension_grants WHERE tenant_id = ? AND revoked_at IS NULL)";
+
+/// The grants the configured plugins call for.
+fn desired_grants(
+    configured: &[ConfiguredPluginGrants],
+) -> HashSet<(PluginId, ExtensionGrantScope)> {
+    let mut desired = HashSet::new();
+    for config in configured.iter().filter(|config| config.can_send) {
+        desired.insert((config.plugin.clone(), ExtensionGrantScope::Send));
+        desired.extend(config.provider_rooms.iter().map(|room| {
+            (
+                config.plugin.clone(),
+                ExtensionGrantScope::ProviderRoom(room.clone()),
             )
-            .await?;
-        Ok(())
+        }));
     }
+    desired
+}
+
+fn revoke_params(id: ExtensionGrantId) -> Vec<crate::db::Value> {
+    crate::db_params![Utc::now().to_rfc3339(), id.as_uuid().to_string()]
+}
+
+fn insert_params(
+    tenant: &DomainPart,
+    plugin: &PluginId,
+    scope: &ExtensionGrantScope,
+) -> Vec<crate::db::Value> {
+    let (scope, room) = match scope {
+        ExtensionGrantScope::Send => (0_i64, None),
+        ExtensionGrantScope::ProviderRoom(room) => (1_i64, Some(room.to_string())),
+    };
+    crate::db_params![
+        Uuid::new_v4().to_string(),
+        tenant.as_str(),
+        plugin.as_str(),
+        scope,
+        room,
+        Utc::now().to_rfc3339()
+    ]
 }
 
 const ASSERT_GRANT_SQL: &str = "SELECT grant_id, plugin_id, scope, room_jid, CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END FROM extension_grants WHERE grant_id = ?";

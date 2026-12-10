@@ -3,6 +3,7 @@ import {
   getComposerAutocompleteAction,
   getComposerEscapeAction,
   getReplyJumpNotice,
+  lastOwnEditableMessageId,
   REPLY_JUMP_TARGET_MISSING_MESSAGE,
 } from "../src/lib/reply-ux";
 
@@ -170,5 +171,29 @@ describe("reply UX helpers", () => {
         slashHasResolution: true,
       }),
     ).toBe("select-mention");
+  });
+});
+
+describe("lastOwnEditableMessageId", () => {
+  const row = (id: string, createdAt: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    createdAt,
+    isSelf: true,
+    body: "hi",
+    ...extra,
+  });
+
+  test("picks the newest delivered own message with text", () => {
+    expect(
+      lastOwnEditableMessageId([
+        row("a", "2026-01-01T00:00:00Z"),
+        row("b", "2026-01-01T00:02:00Z", { isSelf: false }),
+        row("c", "2026-01-01T00:01:00Z"),
+        row("d", "2026-01-01T00:03:00Z", { isRetracted: true }),
+        row("e", "2026-01-01T00:04:00Z", { deliveryStatus: "sending" }),
+        row("f", "2026-01-01T00:05:00Z", { body: "" }),
+      ]),
+    ).toBe("c");
+    expect(lastOwnEditableMessageId([row("b", "2026-01-01T00:02:00Z", { isSelf: false })])).toBeNull();
   });
 });

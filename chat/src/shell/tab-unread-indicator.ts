@@ -1,12 +1,15 @@
 import { brandDocumentTitle, brandFaviconUrl } from "@/lib/brand";
 import { getCurrentInstance, onUnmounted, watch, type Ref } from "vue";
 
-const baseTitle = () => brandDocumentTitle();
-const unreadTitle = () => brandDocumentTitle("* ");
+/** `* #room · Waddle`: the unread mark, what the tab shows, the product. */
+const tabTitle = (hasUnread: boolean, page?: string | null) =>
+  brandDocumentTitle(`${hasUnread ? "* " : ""}${page ? `${page} · ` : ""}`);
 const faviconUrl = () => brandFaviconUrl();
 const MESSAGE_TYPE = "waddle:unread-count";
 
 interface TabUnreadIndicatorOptions {
+  /** The open room, direct message or page, named ahead of the product. */
+  pageTitle?: Readonly<Ref<string | null>>;
   onServiceWorkerUnreadCount?: (unreadCount: number) => boolean | Promise<boolean>;
   shouldAcceptServiceWorkerUnreadCount?: () => boolean;
 }
@@ -46,7 +49,7 @@ export function useChatTabUnreadIndicator(
 
   async function applyTabUnread(hasUnread: boolean) {
     const generation = ++faviconGeneration;
-    document.title = hasUnread ? unreadTitle() : baseTitle();
+    document.title = tabTitle(hasUnread, options.pageTitle?.value);
     if (!hasUnread) {
       restoreFaviconLinks(faviconLinks);
       return;
@@ -70,6 +73,10 @@ export function useChatTabUnreadIndicator(
     applyTabUnread,
     { immediate: true },
   );
+  const stopTitleWatch = watch(
+    () => options.pageTitle?.value,
+    (page) => { document.title = tabTitle(normalizeUnreadCount(tabUnreadCount.value) > 0, page); },
+  );
   const stopAppBadgeWatch = watch(
     appBadgeUnreadCount,
     (count) => {
@@ -86,10 +93,9 @@ export function useChatTabUnreadIndicator(
     if (disposed) return;
     const data = event.data as { type?: string; unreadCount?: unknown } | undefined;
     if (data?.type !== MESSAGE_TYPE) return;
-    if (options.shouldAcceptServiceWorkerUnreadCount && !options.shouldAcceptServiceWorkerUnreadCount()) {
-      void updateAppBadge(normalizeUnreadCount(appBadgeUnreadCount.value));
-      return;
-    }
+    // A tab that cannot read its inbox yet (loading, reconnecting) has no
+    // count of its own: the badge the service worker just set stands.
+    if (options.shouldAcceptServiceWorkerUnreadCount && !options.shouldAcceptServiceWorkerUnreadCount()) return;
     const serviceWorkerUnreadCount = normalizeUnreadCount(data.unreadCount);
     const refreshId = ++serviceWorkerRefreshId;
     deferLocalUnreadUpdates = true;
@@ -118,9 +124,10 @@ export function useChatTabUnreadIndicator(
     deferLocalUnreadUpdates = false;
     deferredLocalUnreadChanged = false;
     stopTabWatch();
+    stopTitleWatch();
     stopAppBadgeWatch();
     navigator.serviceWorker?.removeEventListener("message", handleServiceWorkerMessage);
-    document.title = baseTitle();
+    document.title = tabTitle(false);
     restoreFaviconLinks(faviconLinks);
     void updateAppBadge(0);
   }

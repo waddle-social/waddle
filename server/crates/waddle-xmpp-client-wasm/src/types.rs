@@ -17,6 +17,18 @@ pub struct WaddleMarkupSpan {
     pub uri: Option<String>,
 }
 
+/// Body range of an XEP-0513 `#channel` mention (`@everyone` / `@here`),
+/// in Unicode character offsets.
+#[derive(Debug, Serialize)]
+pub struct WaddleBroadcastSpan {
+    /// `everyone`, or `here` for an `active='true'` mention.
+    pub kind: &'static str,
+    /// Inclusive Unicode character offset of the `@`.
+    pub begin: u32,
+    /// Exclusive Unicode character offset where the token ends.
+    pub end: u32,
+}
+
 /// Stable message identifier paired with the XMPP entity that assigned it.
 #[derive(Debug, Serialize)]
 pub struct WaddleStanzaId {
@@ -189,6 +201,8 @@ pub struct WaddleMessage {
     pub markup_spans: Vec<WaddleMarkupSpan>,
     /// Broadcast mention token detected in the body, when present.
     pub broadcast_mention: Option<String>,
+    /// Body ranges of every broadcast mention, in wire order.
+    pub broadcast_spans: Vec<WaddleBroadcastSpan>,
     /// Mention target URIs extracted from the message references.
     pub mention_uris: Vec<String>,
     /// Typed body references, including explicit mention targets.
@@ -577,6 +591,8 @@ pub struct WaddleArchivedMessage {
     pub markup_spans: Vec<WaddleMarkupSpan>,
     /// Broadcast mention token detected in the body, when present.
     pub broadcast_mention: Option<String>,
+    /// Body ranges of every broadcast mention, in wire order.
+    pub broadcast_spans: Vec<WaddleBroadcastSpan>,
     /// Mention target URIs extracted from the message references.
     pub mention_uris: Vec<String>,
     /// Typed body references, including explicit mention targets.
@@ -604,6 +620,9 @@ pub struct WaddleArchivedMessage {
     pub shared_files: Vec<WaddleSharedFile>,
     /// Link previews attached to the message.
     pub link_previews: Vec<WaddleLinkPreview>,
+    /// urn:waddle:pin:0 pin/unpin event of an archived room system message
+    /// (#414), so a reload renders the same row as live delivery.
+    pub pin_event: Option<WaddlePinEvent>,
     /// Parsed extension enrichments, when present.
     pub extension_envelope: Option<WaddleExtensionEnvelope>,
     /// Whether the body is fallback text for an extension payload.
@@ -1779,6 +1798,33 @@ pub enum WaddleSetRoomNotificationModeOutcome {
     /// `Forbidden`, `InternalServerError`) instead of widening
     /// `Error` with a condition string. Round-13 PR compliance.
     Error,
+}
+
+/// Whether the user is in a room, as `WaddleClient::set_room_membership`
+/// publishes it in their XEP-0402 bookmark.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum WaddleRoomMembership {
+    /// Left: `autojoin` off and notifications off.
+    Left,
+    /// In the room: `autojoin` on, with `notifyMode` as its notification mode.
+    Joined {
+        /// Notification mode the room gets back.
+        #[serde(rename = "notifyMode")]
+        notify_mode: waddle_xmpp_client::xep::xep0492::NotifyMode,
+    },
+}
+
+/// Options bag for `WaddleClient::set_room_membership`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetRoomMembershipOptions {
+    /// Bare JID of the room.
+    pub room_jid: String,
+    /// Whether the user is in the room from now on.
+    pub membership: WaddleRoomMembership,
+    /// `<conference name='…'>` to use when no bookmark exists yet.
+    pub name: Option<String>,
 }
 
 /// Options bag for `WaddleClient::set_room_notification_mode`.

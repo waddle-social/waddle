@@ -118,9 +118,10 @@ impl ConnectionGuard {
         let site = TxSite::caller();
         let sql = sql.to_owned();
         async move {
-            let mut tx = self.db.begin_at(TxMode::Write, site).await?;
-            tx.execute_batch(sql).await?;
-            tx.commit().await?;
+            // One write transaction on the owner thread, held for the batch only.
+            self.db
+                .transaction_at(site, move |tx| tx.execute_batch(&sql))
+                .await?;
             Ok(())
         }
     }

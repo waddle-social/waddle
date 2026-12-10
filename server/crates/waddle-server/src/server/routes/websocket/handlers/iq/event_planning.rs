@@ -25,9 +25,7 @@ use super::{
     build_pubsub_success, build_xmpp_error_response, get_room_actor_result, iq_to_xml,
     WebSocketState,
 };
-use crate::permissions::host_grant::{
-    HostGrantAction, ManagedRoomGrants, PrincipalEvidence, RoomGate,
-};
+use crate::permissions::host_grant::RoomGate;
 
 fn error(iq: &Iq, condition: PubSubError) -> Vec<String> {
     vec![iq_to_xml(build_pubsub_error(iq, condition))]
@@ -74,72 +72,6 @@ impl Standing {
     }
 }
 
-/// The host-grant action a member needs for `request`: `read` to retrieve
-/// the workspace, `send_message` to write to it. Organizer rights need
-/// `manage` as well.
-fn member_action(request: &PubSubRequest) -> HostGrantAction {
-    match request {
-        PubSubRequest::Items { .. } => HostGrantAction::Read,
-        _ => HostGrantAction::SendMessage,
-    }
-}
-
-/// The workspace request of a session, which no S2S stream carries: a
-/// PubSub request to a room JID is refused on inbound S2S streams.
-const SESSION: PrincipalEvidence = PrincipalEvidence::NoStream;
-
-/// The standing `author` holds now in a managed room, from the decision
-/// `decided` and, once its fence ticket is no longer current, from the
-/// grants read again. A room that cannot be decided now gives none.
-async fn managed_standing(
-    state: &WebSocketState,
-    decided: &ManagedRoomGrants,
-    author: &BareJid,
-    action: HostGrantAction,
-) -> Standing {
-    let gate = &state.deps.app_state.host_grants;
-    if !gate.still_allows(decided, author, &SESSION, action).await {
-        Standing::Outsider
-    } else if gate
-        .still_allows(decided, author, &SESSION, HostGrantAction::Manage)
-        .await
-    {
-        Standing::Organizer
-    } else {
-        Standing::Member
-    }
-}
-
-/// Whether `author` still holds `standing` in a managed room, asked just
-/// before the effect or the response it was decided for, once awaits
-/// separated them. A room no enrolled scope manages (`decided` is `None`)
-/// keeps the room actor's snapshot it was decided with.
-async fn still_holds(
-    state: &WebSocketState,
-    decided: Option<&ManagedRoomGrants>,
-    author: &BareJid,
-    action: HostGrantAction,
-    standing: Standing,
-) -> bool {
-    let Some(decided) = decided else {
-        return true;
-    };
-    match standing {
-        Standing::Outsider => false,
-        Standing::Member => {
-            state
-                .deps
-                .app_state
-                .host_grants
-                .still_allows(decided, author, &SESSION, action)
-                .await
-        }
-        Standing::Organizer => {
-            managed_standing(state, decided, author, action).await == Standing::Organizer
-        }
-    }
-}
-
 fn can_publish_kind(item: &PlanningItem, author: &BareJid, standing: Standing) -> bool {
     if item.kind == PlanningKind::Event {
         return item.id == "event" && standing.is_organizer();
@@ -162,21 +94,9 @@ pub(super) async fn handle_room_pubsub(
     request: PubSubRequest,
 ) -> Vec<String> {
     let author = sender.to_bare();
-    let action = member_action(&request);
-    // A room an enrolled host-grant scope manages is decided on this replica
-    // from its canonical grants, before anything about the room is read, and
-    // fails closed while they cannot be read. The room actor's affiliation
-    // list is a mirror of those grants there and admits nothing.
-    let managed = match state.deps.app_state.host_grants.room(room).await {
-        RoomGate::Unmanaged => None,
-        RoomGate::Unavailable => return error(iq, PubSubError::InternalServerError),
-        RoomGate::Managed(decided) => {
-            if !decided.allows_as(&author, &SESSION, action) {
-                return error(iq, PubSubError::Forbidden);
-            }
-            Some(decided)
-        }
-    };
+    if let RoomGate::Unavailable = state.deps.app_state.host_grants.room(room).await {
+        return error(iq, PubSubError::InternalServerError);
+    }
     let remote_access: Option<super::event_planning_access::EventPlanningAccess> = None;
     let access = if let Some(access) = remote_access {
         access
@@ -200,16 +120,10 @@ pub(super) async fn handle_room_pubsub(
         }
     };
     let storage_node = access.storage_node();
-    // The snapshot selects the backing node in every room; it decides the
-    // standing only in a room no enrolled scope manages.
-    let standing = match managed.as_ref() {
-        None => Standing::of(access.affiliation),
-        Some(decided) => managed_standing(state, decided, &author, action).await,
-    };
+    let standing = Standing::of(access.affiliation);
     if standing == Standing::Outsider {
         return error(iq, PubSubError::Forbidden);
     }
-    let decided = managed.as_ref();
     let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, room);
     match request {
         PubSubRequest::Items {
@@ -242,11 +156,6 @@ pub(super) async fn handle_room_pubsub(
                                 ),
                             },
                         )];
-                    }
-                    // The items are sent only if the grants still admit
-                    // the reader once they were read.
-                    if !still_holds(state, decided, &author, action, standing).await {
-                        return error(iq, PubSubError::Forbidden);
                     }
                     let items: Vec<_> = stored.iter().map(|item| item.to_pubsub_item()).collect();
                     vec![iq_to_xml(build_pubsub_items_result(iq, &node, &items))]
@@ -382,11 +291,6 @@ pub(super) async fn handle_room_pubsub(
                 warn!(%room, %cause, "Event planning node configuration failed");
                 return error(iq, PubSubError::InternalServerError);
             }
-            // The lookups and node preparation above were awaits: the
-            // standing the write relies on is confirmed just before it.
-            if !still_holds(state, decided, &author, action, standing).await {
-                return error(iq, PubSubError::Forbidden);
-            }
             let result = storage
                 .publish_item_if_missing_or_publisher(
                     room,
@@ -412,9 +316,6 @@ pub(super) async fn handle_room_pubsub(
             if node == NODE_EVENT_PLANNING && matches!(iq, Iq::Set { .. }) =>
         {
             if item_id == "event" && !standing.is_organizer() {
-                return error(iq, PubSubError::Forbidden);
-            }
-            if !still_holds(state, decided, &author, action, standing).await {
                 return error(iq, PubSubError::Forbidden);
             }
             let result = if standing.is_organizer() {

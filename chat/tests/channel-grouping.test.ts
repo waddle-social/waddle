@@ -69,7 +69,7 @@ describe("groupChannelsBySpace", () => {
 
     expect(groups).toHaveLength(1);
     expect(groups[0]?.id).toBe(STANDALONE_CHANNEL_GROUP_ID);
-    expect(groups[0]?.name).toBe("Standalone channels");
+    expect(groups[0]?.name).toBe("Other rooms");
     expect(groups[0]?.space).toBeNull();
   });
 });
@@ -120,9 +120,9 @@ describe("groupChannelsBySpace with rooms on other servers", () => {
     );
     expect(groups.map((group) => [group.name, group.server?.name ?? null, group.channels.map((channel) => channel.id)])).toEqual([
       ["General", null, ["chat"]],
-      ["Channels", "chat.example.org", ["lobby"]],
+      ["Rooms", "chat.example.org", ["lobby"]],
       ["Engineering", "waddle.social", ["alpha", "beta"]],
-      ["Channels", "waddle.social", ["stray"]],
+      ["Rooms", "waddle.social", ["stray"]],
     ]);
     expect(groups[2]!.server!.id).toBe(groups[3]!.server!.id);
   });
@@ -176,6 +176,42 @@ describe("buildSidebarEntries", () => {
     expect(summary(entries)).toEqual([
       { id: "room:news", origin: null, ambiguous: true, rooms: undefined },
       { id: "room:ann", origin: "example.org", ambiguous: true, rooms: undefined },
+    ]);
+  });
+
+  test("a joined room on another server that a local space links sits in that space", () => {
+    const entries = buildSidebarEntries(
+      [{ id: "eng", name: "Engineering" }],
+      [{ id: "server", name: "server", spaceId: "eng" }, remote("lab", "federation-lab", "rooms.kelp.dev"), remote("other", "other", "rooms.kelp.dev")],
+      [{ key: "infra", name: "Infra", node: "infra", serviceJid: "spaces.kelp.dev", roomJids: ["lab@rooms.kelp.dev", "other@rooms.kelp.dev"] }],
+      [{ spaceId: "eng", roomJid: "LAB@rooms.kelp.dev" }, { spaceId: "gone", roomJid: "other@rooms.kelp.dev" }],
+    );
+    expect(summary(entries)).toEqual([
+      { id: "space:eng", origin: null, ambiguous: false, rooms: ["lab", "server"] },
+      { id: "remote-space:infra", origin: "kelp.dev", ambiguous: false, rooms: ["other"] },
+    ]);
+  });
+
+  test("a link alone lists no room", () => {
+    const entries = buildSidebarEntries([{ id: "eng", name: "Engineering" }], [], [], [{ spaceId: "eng", roomJid: "lab@rooms.kelp.dev" }]);
+    expect(summary(entries)).toEqual([{ id: "space:eng", origin: null, ambiguous: false, rooms: [] }]);
+  });
+
+  test("a Space lists the links you haven't joined apart from its rooms, named by the Space", () => {
+    const [space] = buildSidebarEntries(
+      [{ id: "eng", name: "Engineering" }, { id: "ops", name: "Ops" }],
+      [remote("lab", "federation-lab", "rooms.kelp.dev")],
+      [],
+      [
+        { spaceId: "eng", roomJid: "lab@rooms.kelp.dev", name: "Lab" },
+        { spaceId: "eng", roomJid: "zoo@rooms.kelp.dev", name: "  " },
+        { spaceId: "eng", roomJid: "bar@chat.example.org", name: "Bar" },
+        { spaceId: "gone", roomJid: "x@rooms.kelp.dev", name: "X" },
+      ],
+    );
+    expect(space?.kind === "space" && space.links).toEqual([
+      { roomJid: "bar@chat.example.org", name: "Bar", host: "chat.example.org" },
+      { roomJid: "zoo@rooms.kelp.dev", name: "zoo@rooms.kelp.dev", host: "kelp.dev" },
     ]);
   });
 

@@ -1472,6 +1472,41 @@ describe("XEP-0198 self-echo reconciliation (group chat)", () => {
     expect(messaging.messages.value[0].deliveryStatus).toBe("delivered");
   });
 
+  test("a room behind a view still merges live messages, as unread activity under a divider", async () => {
+    const currentSession = session();
+    const roomJid = roomBareJidFor(currentSession, "c1");
+    let onMessage: ((msg: LiveRoomMessage) => void) | null = null;
+    const xmppClient = ref(null as never);
+    const onScreen = ref(true);
+    const messaging = useChannelMessages(
+      ref(currentSession), xmppClient, ref("w1"), ref("c1"),
+      ref({ id: "c1", name: "general", channel_type: "text" }),
+      String, ref(""), () => {}, undefined, ref(true), onScreen,
+    );
+    xmppClient.value = {
+      setMessageHandler(handler: (msg: LiveRoomMessage) => void) { onMessage = handler; },
+      setStatusHandler() {}, setChatStateHandler() {}, setReactionHandler() {}, setDisplayedHandler() {},
+      setHatsHandler() {}, setAuthorityHandler() {}, setPresenceHandler() {}, setLastSeenHandler() {},
+      setActivityHandler() {}, setRoomAvatarHandler() {},
+    } as never;
+    await nextTick();
+    const live = (id: string, second: number): LiveRoomMessage => ({
+      id, roomJid, nick: "bob", body: id, createdAt: `2024-01-01T00:00:0${second}Z`, type: "message",
+    });
+
+    onMessage?.(live("seen", 1));
+    expect(messaging.activeChannels.value.has(roomJid)).toBe(false);
+    expect(messaging.firstUnseenId.value).toBeNull();
+
+    onScreen.value = false;
+    onMessage?.(live("hidden-1", 2));
+    onMessage?.(live("hidden-2", 3));
+    expect(messaging.messages.value.map((m) => m.id)).toEqual(["seen", "hidden-1", "hidden-2"]);
+    expect(messaging.activeChannels.value.has(roomJid)).toBe(true);
+    const firstHidden = messaging.messages.value[1]!;
+    expect(messaging.firstUnseenId.value).toBe(firstHidden.rowKey ?? firstHidden.id);
+  });
+
 });
 
 test("fresh DM session self-echo reconciles preserved sending entries", async () => {

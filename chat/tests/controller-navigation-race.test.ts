@@ -11,7 +11,7 @@ import { useThreadPanels } from "../src/shell/controllers/use-thread-panels";
 import { useActiveConversation } from "../src/shell/controllers/use-active-conversation";
 import { useSendOrchestration } from "../src/shell/controllers/use-send-orchestration";
 import { useDirectMessageConversations } from "../src/dms/conversations";
-import { buildHref, matchLocation } from "../src/router";
+import { buildHref, matchLocation, navigate } from "../src/router";
 import type { UserSearchResult } from "../src/lib/chat-types";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
@@ -48,17 +48,22 @@ function harness(initialPath = "/r/general", discoveredTopology = topology, supp
   const historyEntries = [location.pathname + location.search];
   let historyIndex = 0;
   const history = {
+    /** Of the current entry; entries stepped back to are not kept, so Back clears it. */
+    state: null as unknown,
     pushState(state: unknown, title: string, href: string) {
       historyEntries.splice(historyIndex + 1);
       historyEntries.push(href);
       historyIndex++;
+      history.state = state;
       move(state, title, href);
     },
     replaceState(state: unknown, title: string, href: string) {
       historyEntries[historyIndex] = href;
+      history.state = state;
       move(state, title, href);
     },
     back() {
+      history.state = null;
       if (historyIndex > 0) move(null, "", historyEntries[--historyIndex]!);
     },
   };
@@ -125,10 +130,12 @@ function harness(initialPath = "/r/general", discoveredTopology = topology, supp
     const messaging = {
       xmppStatus, loadMessages: mock(done), clearMessages: noop, backfillThread: mock(done),
       rememberChannelRoomJid: noop, clearChannelActivity: noop,
+      messages: ref([]), isLoadingMessages: ref(false), isTimelineLoaded: ref(true), activeChannels: ref(new Set<string>()),
       sendMessage: mock(done), timelineEl: ref(null), timelineEdgeScroller: ref(null),
     };
     const dmMessaging = {
       loadMessages: mock(done), clearMessages: noop, backfillThread: mock(done),
+      messages: ref([]), isLoadingMessages: ref(false),
       sendMessage: mock(done), timelineEl: ref(null), timelineEdgeScroller: ref(null),
     };
     const dmConversations = useDirectMessageConversations(
@@ -160,10 +167,11 @@ function harness(initialPath = "/r/general", discoveredTopology = topology, supp
     } as never);
     useThreadPanels({
       ...shared, ...roomSync, managedMucDomain, isActiveDirectDmSurface: () => !!dmConversations.activePeerJid.value,
-      channelUnread: {}, threads: {}, openDm: dmSync.handleOpenDm, exitReactionMode: noop, updateUrl,
+      channelUnread: { inboxState: ref({ channels: new Map(), threads: new Map() }) }, threads: {}, openDm: dmSync.handleOpenDm, exitReactionMode: noop, updateUrl,
     } as never);
     routeSync = useRouteSync({
       ...shared, openDm: dmSync.handleOpenDm, selectGroupDm: roomSync.selectGroupDm, clearPendingChannelRoomJidSelection,
+      isRoomTimelineCurrent: roomSync.isRoomTimelineCurrent, channelUnreadCount: () => 0,
       clearPendingChannelRoute: () => lifecycle?.clearPendingChannelRoute(),
     } as never);
     const page = usePageNavigation({
@@ -178,7 +186,7 @@ function harness(initialPath = "/r/general", discoveredTopology = topology, supp
       notifications: { registerServiceWorker: done }, notifySettings: {},
       appUpdate: { start: noop, stop: noop }, presence: {},
       notificationOrchestration: { setupPushSubscription: done },
-      refreshExtensionRoutes, showFirstRunSetupIfNeeded: noop, resetSetupPrompt: noop,
+      refreshExtensionRoutes,
     } as never);
     return { ...shared, conversation, send, page, routeSync, dmSync, roomSync, connectionStore, discoverTopology, searchUsers, discoveredTopology, refreshExtensionRoutes, subscribeToPeerPresence, location, history, historyEntries, xmppStatus };
   })!;
@@ -230,7 +238,7 @@ describe("navigation during connection discovery", () => {
     expect(h.activeRightPanel.value).toBeNull();
     expect(h.ui.showPinnedPanel.value).toBe(false);
     expect(h.messaging.backfillThread).not.toHaveBeenCalled();
-    expect(h.location.pathname + h.location.search).toBe("/dm");
+    expect(h.location.pathname + h.location.search).toBe("/");
   });
 
   test("explicit selection of a missing group leaves no old channel selected", async () => {
@@ -243,8 +251,9 @@ describe("navigation during connection discovery", () => {
     await flush();
     expect(h.waddles.activeChannelId.value).toBeNull();
     expect(h.dmConversations.activePeerJid.value).toBeNull();
-    expect(h.ui.sidebarMode.value).toBe("dms");
-    expect(h.location.pathname).toBe("/dm");
+    // A group that cannot be opened lands on Home, which lists direct messages.
+    expect(h.ui.activePage.value).toBe("dashboard");
+    expect(h.location.pathname).toBe("/");
   });
 
   test.each(["dm", "channel"])("selecting a %s writes one clean history entry and Back restores the previous thread", async (target) => {
@@ -419,7 +428,7 @@ describe("navigation during connection discovery", () => {
     expect(h.messaging.loadMessages).toHaveBeenCalledWith("", group.id, 0, [], { intent: "explicit-navigation" });
   });
 
-  test("Chat stays selected after reconnect discovery with rooms and no spaces", async () => {
+  test("Home stays selected after reconnect discovery with rooms and no spaces", async () => {
     const h = harness();
     h.xmppStatus.value = { state: "online" };
     h.connectionStore.appState = "ready";
@@ -433,39 +442,40 @@ describe("navigation during connection discovery", () => {
     await flush();
     expect(h.discoverTopology).toHaveBeenCalledTimes(beforeReconnect + 1);
 
-    h.page.openDmList();
+    h.page.openHome();
     finishDiscovery();
     await flush();
 
-    expect(h.location.pathname).toBe("/dm");
-    expect(h.ui.sidebarMode.value).toBe("dms");
+    expect(h.location.pathname).toBe("/");
+    expect(h.ui.activePage.value).toBe("dashboard");
     expect(h.waddles.currentChannel.value).toBeNull();
     expect(h.waddles.channels.value).toHaveLength(1);
   });
 
-  test("Chat cancels an initial channel route before discovery completes", async () => {
+  test("Home cancels an initial channel route before discovery completes", async () => {
     const h = harness();
     const finishDiscovery = delayDiscovery(h);
     h.connectionStore.appState = "ready";
     await flush();
     expect(h.isApplyingRoute.value).toBe(true);
 
-    h.page.openDmList();
+    h.page.openHome();
     finishDiscovery();
     await flush();
 
-    expect(h.location.pathname).toBe("/dm");
-    expect(h.ui.sidebarMode.value).toBe("dms");
+    expect(h.location.pathname).toBe("/");
+    expect(h.ui.activePage.value).toBe("dashboard");
     expect(h.waddles.activeChannelId.value).toBeNull();
     expect(h.isApplyingRoute.value).toBe(false);
     expect(h.messaging.loadMessages).not.toHaveBeenCalled();
   });
 
-  test("a direct Chat route stays unselected after discovery", async () => {
+  test("/dm resolves to Home and stays unselected after discovery", async () => {
     const h = harness("/dm");
     h.connectionStore.appState = "ready";
     await flush();
-    expect(h.location.pathname).toBe("/dm");
+    expect(h.location.pathname).toBe("/");
+    expect(h.ui.activePage.value).toBe("dashboard");
     expect(h.waddles.activeChannelId.value).toBeNull();
     expect(h.isApplyingRoute.value).toBe(false);
   });
@@ -510,7 +520,7 @@ describe("New DM recipient identity through the full shell", () => {
     await h.dmSync.handleNewDm("chat@example.com");
     finishDiscovery();
     await flush();
-    expect(h.location.pathname).toBe("/dm");
+    expect(h.location.pathname).toBe("/");
     expect(h.dmConversations.conversations.value).toEqual([]);
     expect(h.dmConversations.activePeerJid.value).toBeNull();
     expect(h.waddles.activeChannelId.value).toBeNull();
@@ -616,6 +626,96 @@ describe("leaving an active community surface", () => {
       );
     },
   );
+});
+
+describe("a view opens over the conversation", () => {
+  const views = {
+    inbox: ["/unread", (h: ReturnType<typeof harness>) => h.page.openUnread()],
+    people: ["/members", (h: ReturnType<typeof harness>) => h.page.openMembers()],
+    browse: ["/rooms", (h: ReturnType<typeof harness>) => h.page.openRooms()],
+    feed: ["/feed", (h: ReturnType<typeof harness>) => h.page.openCommunitySurface("feed")],
+    calendar: ["/events", (h: ReturnType<typeof harness>) => h.page.openCommunitySurface("events")],
+  } as const;
+
+  test.each(Object.keys(views) as (keyof typeof views)[])("%s keeps the open room, and picking it again shows it without a reload", async (view) => {
+    const h = harness();
+    h.connectionStore.appState = "ready";
+    await flush();
+    await h.roomSync.selectChannel("general");
+    await flush();
+    h.messaging.messages.value = [{ id: "m1" }] as never;
+    h.messaging.loadMessages.mockClear();
+
+    const [path, open] = views[view];
+    open(h);
+    await flush();
+    expect(h.location.pathname).toBe(path);
+    expect(h.waddles.activeChannelId.value).toBe("general");
+
+    await h.roomSync.selectChannel("general");
+    await flush();
+    expect(h.location.pathname).toBe("/r/general");
+    expect(h.ui.activePage.value).toBe("chat");
+    expect(h.ui.activeCommunitySurface.value).toBeNull();
+    expect(h.messaging.loadMessages).not.toHaveBeenCalled();
+  });
+
+  test("an in-app thread link from the Inbox shows the room with the thread open", async () => {
+    const h = harness();
+    h.connectionStore.appState = "ready";
+    await flush();
+    h.page.openUnread();
+    expect(h.ui.activePage.value).toBe("unread");
+
+    h.routeSync.openRoute({ id: "channel", params: { channelId: "general" }, search: { thread: ["t1"], pinned: false } });
+    await flush();
+
+    expect(h.ui.activePage.value).toBe("chat");
+    expect(h.waddles.activeChannelId.value).toBe("general");
+    expect(h.activeThreadStack.value).toEqual(["t1"]);
+    expect(h.location.pathname + h.location.search).toBe("/r/general?thread=t1");
+    expect(h.isApplyingRoute.value).toBe(false);
+  });
+
+  test("Home closes the conversation", async () => {
+    const h = harness();
+    h.connectionStore.appState = "ready";
+    await flush();
+    await h.roomSync.selectChannel("general");
+    h.page.openHome();
+    expect(h.waddles.activeChannelId.value).toBeNull();
+  });
+
+  test("Back steps to the entry the app pushed before, and falls back to Home on a cold load", async () => {
+    const h = harness();
+    h.connectionStore.appState = "ready";
+    await flush();
+    const back = mock(() => {});
+    const original = window.history.back;
+    window.history.back = back;
+    try {
+      h.page.goBack(); // the entry the tab loaded on: nothing of the app's behind it
+      expect(back).not.toHaveBeenCalled();
+      expect(h.ui.activePage.value).toBe("dashboard");
+
+      await h.roomSync.selectChannel("general");
+      await flush();
+      h.page.goBack();
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(h.ui.activePage.value).toBe("chat");
+
+      // An entry the app only replaced (a cold load settling its URL) names
+      // a route but has nothing of the app's behind it either.
+      h.history.state = null;
+      navigate({ id: "threads" }, { replace: true });
+      expect(h.history.state).toEqual({ waddleRouteId: "threads", waddleDepth: 0 });
+      h.page.goBack();
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(h.ui.activePage.value).toBe("dashboard");
+    } finally {
+      window.history.back = original;
+    }
+  });
 });
 
 // Real discovery/ambiguity publication, directory, room/route controllers and

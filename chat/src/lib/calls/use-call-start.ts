@@ -83,10 +83,9 @@ export function useRoomCallService(roomJid: () => string): Ref<string | null> {
 
 export function useMucCallStart(
   roomJid: () => string,
-  options: { hideWhenActiveCall?: () => boolean } = {},
 ): {
-  /** False when the room already has a live call and the caller asked
-   *  the conversation banner to own the join affordance. */
+  /** False while the room has a live huddle: the conversation banner owns
+   *  joining it. */
   canStart: ComputedRef<boolean>;
   busy: ComputedRef<boolean>;
   start: (media: CallMedia) => Promise<void>;
@@ -136,7 +135,7 @@ export function useMucCallStart(
     canStart: computed(() =>
       !!roomJid() &&
       !!callService.value &&
-      !(options.hideWhenActiveCall?.() && roomCall.hasActiveCall.value),
+      !roomCall.hasActiveCall.value,
     ),
     busy,
     start,

@@ -39,6 +39,7 @@ mod prune;
 mod publish;
 mod publisher_persistence;
 mod remote;
+mod retraction;
 mod schema;
 mod summary_body;
 pub(crate) use summary_body::selected_message_body;
@@ -70,7 +71,7 @@ pub use payload::{
     build_xep0357_notification_payload, publish_options_form_type_is_xep0060,
     target_from_subscription, RichSummary, WADDLE_PUSH_CONTEXT_NS, XEP0357_SUMMARY_FORM_TYPE,
 };
-pub(crate) use publisher_persistence::retire_registration_outbox_tx;
+pub(crate) use publisher_persistence::retire_registration_outbox_in_write;
 pub use remote::{RemotePushPublication, RemotePushPublishOutcome, RemotePushPublisher};
 pub(crate) use types::SuppressedReason;
 pub use types::{
@@ -92,7 +93,7 @@ use codec::{decode_candidate, decode_outbox_job, decode_sender_jids, encode_send
 use gate::{xep0191_blocks_notification_candidate, xep0191_blocks_notification_job};
 use payload::build_waddle_context;
 use publish::policy_retry_delay_ms;
-use publisher_persistence::{lock_outbox_ancestry_tx, settle_outbox_if_unowned_tx};
+use publisher_persistence::{lock_outbox_ancestry_in_write, settle_outbox_if_unowned_in_write};
 use types::{STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED, STATUS_QUEUED};
 use unanswered::DueCallKey;
 

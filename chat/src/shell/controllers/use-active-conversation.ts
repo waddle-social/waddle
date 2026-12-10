@@ -10,7 +10,10 @@ export type ContentAreaHandle = ComponentPublicInstance & {
   messagesContainer: HTMLDivElement | null;
   scrollToPinnedEdge: (mode: ScrollDirectionMode) => Promise<boolean>;
   scrollToMessage: (messageId: string) => Promise<void>;
-  openSearch: () => void;
+  /** False when there is no conversation to search. */
+  openSearch: () => boolean;
+  /** Put the caret in the composer. */
+  focus: () => void;
   /** Opens the profile drawer for a row author; thread-pane rows route here. */
   openProfile: (author: string, avatarJid: string | null) => void;
 };

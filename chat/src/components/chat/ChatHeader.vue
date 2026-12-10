@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { computed, onBeforeUnmount, onMounted, ref, type Component } from "vue";
-import { ChevronLeft, Globe, Hash, MessageCircle, MessagesSquare, PhoneCall, Pin, Search, Settings, UserPlus, Users } from "lucide-vue-next";
+import { ChevronLeft, Globe, Hash, MessageCircle, MessagesSquare, Phone, Pin, Search, Settings, UserPlus, Users } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { avatar, header, iconbtn, tag } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
@@ -12,17 +12,17 @@ import CallButton from "@/components/calls/CallButton.vue";
 import MucCallButton from "@/components/calls/MucCallButton.vue";
 import ChatHeaderOverflowMenu from "@/components/chat/ChatHeaderOverflowMenu.vue";
 import NotifyModeButton from "@/components/chat/NotifyModeButton.vue";
-import { hasKnownDmCallMedia, useDmCallActivity } from "@/lib/calls/dm-call-activity";
 import { useDmCallStart, useMucCallStart } from "@/lib/calls/use-call-start";
 import { formatIdle } from "@/presence/idle-duration";
 import { useInCallOverlay } from "@/presence/in-call-overlay-store";
 import { useLivePresence } from "@/presence/live-presence";
+import { presenceLabel, type PresenceShow } from "@/presence/presence-label";
 import type { ChannelSummary, SpaceSummary } from "@/lib/chat-types";
 import type { RoomLocation } from "@/lib/channel-grouping";
 import type { ConnectionNoticeCopy } from "@/lib/connection-notice";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { OccupantPresence } from "@/lib/xmpp-client";
-import type { NotifySettingsStore } from "@/lib/notify-settings";
+import { roomConversationKind, type NotifySettingsStore } from "@/lib/notify-settings";
 import type { MemberLoadState } from "@/waddles/directory";
 
 interface ConnectionStatusClasses {
@@ -36,14 +36,13 @@ export interface ChannelHeaderMember {
   nick: string;
   /** Display label: the occupant's display name, else the nick. */
   name: string;
-  jid?: string;
   /** Real bare JID disclosed for the occupant, for the avatar; `null` = initials. */
   avatarJid: string | null;
   /** Undefined for a bot, which has no status. */
   presence?: OccupantPresence;
 }
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   waddle: SpaceSummary | null;
   channel: ChannelSummary | null;
   /** Space and, for a room on another server, that server; shown beside the room name. */
@@ -74,20 +73,11 @@ const props = withDefaults(defineProps<{
   /** Per-controller XEP-0492 settings store — explicit wiring,
    * NOT a module singleton, per the PR-compliance note. */
   notifySettings: NotifySettingsStore;
-  /** When a larger in-conversation call banner is mounted, suppress
-   *  the compact header pill so users get one join affordance. */
-  showCallActivePill?: boolean;
-  /** Same suppression for 1:1 answer/reconnect call activity in the
-   *  header; the conversation banner owns that action in ContentArea. */
-  showDmCallActivityControls?: boolean;
-  /** Hide channel start controls while a refreshed live-call banner
-   *  presents the join affordance for this room. */
-  hideMucStartControlsWhenActiveCall?: boolean;
-}>(), {
-  showCallActivePill: true,
-  showDmCallActivityControls: true,
-  hideMucStartControlsWhenActiveCall: false,
-});
+  /** The user may add people to this room: the overflow menu offers it. */
+  canAddPeople?: boolean;
+  /** The user may leave this room: the overflow menu offers it. */
+  canLeaveRoom?: boolean;
+}>();
 
 const MAX_HEADER_AVATARS = 4;
 
@@ -114,26 +104,6 @@ const onlineCount = computed(() => sortedMembers.value.filter((m) => m.presence 
 
 const showSearch = defineModel<boolean>("showSearch", { required: true });
 const showPinnedPanel = defineModel<boolean>("showPinnedPanel", { default: false });
-const { activity: dmCallActivity } = useDmCallActivity(() => props.dmPeer?.peerJid);
-
-const dmCallActivityLabel = computed(() => {
-  const activity = dmCallActivity.value;
-  if (!activity) return "";
-  if (!hasKnownDmCallMedia(activity)) {
-    if (activity.state === "accepted") return "Call active";
-    if (activity.direction === "incoming") return "Incoming call";
-    if (activity.direction === "outgoing") return "Calling";
-    return "Call ringing";
-  }
-  const media = activity.media.video ? "Video" : "Voice";
-  if (activity.state === "accepted") return `${media} call active`;
-  if (activity.direction === "incoming") return `Incoming ${media.toLowerCase()} call`;
-  if (activity.direction === "outgoing") return `Calling (${media.toLowerCase()})`;
-  return `${media} call ringing`;
-});
-const showDmCallActivityStatus = computed(() =>
-  props.showDmCallActivityControls !== false && !!dmCallActivity.value,
-);
 // Live clock so the idle age refreshes as time passes. The idle tracker
 // deliberately does not rebroadcast unchanged presence, so without a reactive
 // `now` the computed below would never recompute and "idle 20m" would go stale.
@@ -180,64 +150,57 @@ const roomCaption = computed(() =>
     .join(" · "),
 );
 const dmHeaderSecondaryText = computed(() =>
-  showDmCallActivityStatus.value
-    ? dmCallActivityLabel.value
-    : dmPeerInCall.value
-      ? "in a call"
-      : dmPeerPresenceText.value,
+  dmPeerInCall.value ? "In a call" : dmPeerPresenceText.value,
 );
 
 const emit = defineEmits<{
   openNav: [];
   openDetails: [];
   editChannel: [];
-  selectMember: [jid: string];
+  /** A person in the header (a face in the stack, the DM peer): open their profile. */
+  selectMember: [name: string, avatarJid: string | null];
   /** 1:1 DM only: start a group with this person and more. */
   addPeople: [];
+  /** The Search button: open the search, or focus it when it is already open. */
+  search: [];
+  /** Room only: open member management to add people. */
+  addPeopleToRoom: [];
+  /** Room only: leave this room. */
+  leaveRoom: [];
 }>();
 
-// Below `lg` the header keeps only search and members inline; pins,
-// notifications, channel settings and call starts move into one
-// overflow menu so the conversation title keeps its width.
+// Below `lg` the header keeps search, one voice start and members inline;
+// pins, notifications and room settings move into one overflow menu so the
+// conversation title keeps its width.
 const dmCallStart = useDmCallStart(() => props.dmPeer?.peerJid);
-const mucCallStart = useMucCallStart(() => props.callRoomJid ?? "", {
-  hideWhenActiveCall: () => props.hideMucStartControlsWhenActiveCall,
-});
-const overflowCall = computed(() => {
+const mucCallStart = useMucCallStart(() => props.callRoomJid ?? "");
+const compactCall = computed(() => {
   if (props.dmPeer?.peerJid) return dmCallStart;
   if (props.callRoomJid) return mucCallStart;
   return null;
 });
-const showOverflowCallItems = computed(() => overflowCall.value?.canStart.value ?? false);
-const overflowCallBusy = computed(() => overflowCall.value?.busy.value ?? false);
-
-function presenceLabel(p: OccupantPresence): string {
-  switch (p) {
-    case "online": return "online";
-    case "away":   return "away";
-    case "dnd":    return "do not disturb";
-    default:       return "offline";
-  }
-}
+const showCompactCall = computed(() => compactCall.value?.canStart.value ?? false);
+const compactCallBusy = computed(() => compactCall.value?.busy.value ?? false);
+const compactCallLabel = computed(() => (props.dmPeer ? "Start voice call" : "Start voice huddle"));
+const compactVideoLabel = computed(() => (props.dmPeer ? "Start video call" : "Start video huddle"));
 
 function memberLabel(member: ChannelHeaderMember): string {
   return member.presence ? `${member.name} · ${presenceLabel(member.presence)}` : member.name;
 }
 
 function onAvatarClick(member: ChannelHeaderMember) {
-  if (!member.jid) {
-    emit("openDetails");
-    return;
-  }
-  emit("selectMember", member.jid);
+  emit("selectMember", member.nick, member.avatarJid);
 }
 
+function openDmPeerProfile() {
+  const peer = props.dmPeer;
+  if (!peer) return;
+  emit("selectMember", peer.peerUsername, peer.peerJid && !peer.mucPm ? conversationPeerAvatarJid(peer.peerJid) : null);
+}
+
+const SHOWS = new Set<string>(["available", "chat", "away", "xa", "dnd"]);
 function presenceText(show?: string): string {
-  if (show === "available") return "online";
-  if (show === "away") return "away";
-  if (show === "dnd") return "do not disturb";
-  if (show === "xa") return "extended away";
-  return "offline";
+  return presenceLabel(show && SHOWS.has(show) ? (show as PresenceShow) : "offline");
 }
 
 const dmPeerPresence = computed<OccupantPresence>(() => {
@@ -248,11 +211,26 @@ const dmPeerPresence = computed<OccupantPresence>(() => {
 });
 
 // App-Room / App-DM header: sigil or avatar, title, one muted caption, quiet icon buttons.
-const rootClass = cx(header(), css({ flex: "none", gap: "2", px: "3", md: { gap: "3", px: "6" } }));
+const rootClass = cx(header(), css({ flex: "none", gap: "2", md: { gap: "3" } }));
 const emptyClass = css({ md: { display: "none" } });
 const titleGroupClass = css({ display: "flex", alignItems: "center", gap: "2.5", minWidth: 0, flex: 1 });
 const sigilClass = css({ display: "none", flex: "none", color: "fg.soft", "& svg": { width: "20px", height: "20px" }, md: { display: "inline-flex" } });
 const avatarSlotClass = css({ display: "none", flex: "none", md: { display: "inline-flex" } });
+// The DM peer's avatar and name open their profile.
+const peerButtonClass = css({
+  p: 0,
+  border: 0,
+  bg: "transparent",
+  color: "inherit",
+  font: "inherit",
+  textAlign: "left",
+  cursor: "pointer",
+  borderRadius: "sm",
+  minWidth: 0,
+  maxWidth: "100%",
+  truncate: true,
+  _focusVisible: { outline: "focus", outlineOffset: "2px" },
+});
 // Same 36px tile as the 1:1 DM header avatar.
 const groupAvatarClass = cx(avatar(), css({ "& svg": { width: "20px", height: "20px" } }));
 const titleStackClass = css({ display: "flex", flexDirection: "column", minWidth: 0, lineHeight: 1.3, md: { flex: 1, flexDirection: "row", alignItems: "baseline", gap: "3" } });
@@ -261,8 +239,8 @@ const markWrapClass = css({ position: "relative", display: "inline-flex" });
 // Federation marker on a remote room's sigil, as in the sidebar.
 const originMarkClass = css({
   position: "absolute",
-  right: "-4px",
-  bottom: "-4px",
+  right: "-1",
+  bottom: "-1",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -273,47 +251,33 @@ const originMarkClass = css({
   "& svg": { width: "12px", height: "12px", color: "fg.muted" },
 });
 const titleRowClass = css({ display: "flex", alignItems: "center", gap: "2", minWidth: 0, md: { flexShrink: 0, maxWidth: "60%" } });
-const titleClass = css({ margin: 0, font: "700 16px/1.3 {fonts.display}", color: "fg", truncate: true, md: { fontSize: "18px" } });
+const titleClass = css({ margin: 0, font: "700 {fontSizes.base}/{lineHeights.base} {fonts.display}", color: "fg", truncate: true, md: { fontSize: "lg" } });
 const captionClass = css({ textStyle: "caption", color: "fg.muted", truncate: true });
-const callStatusClass = css({
-  display: "none",
-  alignItems: "center",
-  gap: "1",
-  maxWidth: "9rem",
-  height: "22px",
-  px: "2",
-  flex: "none",
-  borderRadius: "pill",
-  bg: "live.subtle",
-  color: "live.text",
-  textStyle: "caption",
-  fontWeight: 600,
-  "& svg": { width: "12px", height: "12px", flex: "none" },
-  lg: { display: "inline-flex" },
-});
 const actionsClass = css({ display: "flex", alignItems: "center", gap: "1", flex: "none" });
 const wideOnlyClass = css({ display: "none", alignItems: "center", gap: "1", lg: { display: "flex" } });
 const compactOnlyClass = css({ display: "flex", alignItems: "center", gap: "1", lg: { display: "none" } });
-const navButtonClass = cx(iconbtn(), css({ ml: "-1", md: { display: "none" }, _coarse: { width: "44px", height: "44px" } }));
+const navButtonClass = cx(iconbtn(), css({ ml: "-1", md: { display: "none" }, _coarse: { width: "target", height: "target" } }));
 const connectionChipClass = css({ display: "none", md: { display: "inline-flex" } });
-const stackClass = css({ display: "inline-flex", alignItems: "center", gap: "1", height: "36px", ml: "1" });
+const stackClass = css({ display: "inline-flex", alignItems: "center", gap: "1", ml: "1" });
 const stackDetailsClass = css({
   display: "inline-flex",
   alignItems: "center",
+  justifyContent: "center",
   gap: "1.5",
-  height: "36px",
-  px: "1.5",
+  minWidth: "{spacing.10}",
+  height: "{spacing.10}",
+  px: "2",
   border: 0,
-  borderRadius: "pill",
+  borderRadius: "control",
   bg: "transparent",
   color: "fg.muted",
   cursor: "pointer",
   textStyle: "caption",
   fontWeight: 600,
   _hover: { bg: "state.hover", color: "fg" },
-  "& svg": { width: "16px", height: "16px" },
+  "& svg": { width: "20px", height: "20px" },
 });
-const stackFacesClass = css({ display: "inline-flex", "& > * + *": { ml: "-6px" } });
+const stackFacesClass = css({ display: "inline-flex", "& > * + *": { ml: "-1.5" } });
 const stackFaceClass = css({
   display: "inline-flex",
   padding: 0,
@@ -364,20 +328,28 @@ const memberButtonCopy = computed(() => {
     <button
       :class="navButtonClass"
       type="button"
-      aria-label="Open navigation"
+      aria-label="Back"
       @click="emit('openNav')"
     >
       <ChevronLeft aria-hidden="true" />
     </button>
     <div v-if="channel || dmPeer" :class="titleGroupClass">
-      <span v-if="dmPeer?.peerJid" :class="avatarSlotClass">
+      <!-- The name beside it is the labelled, focusable way in. -->
+      <button
+        v-if="dmPeer?.peerJid"
+        type="button"
+        :class="cx(avatarSlotClass, peerButtonClass)"
+        tabindex="-1"
+        aria-hidden="true"
+        @click="openDmPeerProfile"
+      >
         <UserAvatar
           :name="dmPeerTitle"
           :jid="conversationPeerAvatarJid(dmPeer.peerJid)"
           :presence="dmPeerPresence"
           size="md"
         />
-      </span>
+      </button>
       <span v-else-if="channel?.isGroupDm" :class="avatarSlotClass" aria-hidden="true">
         <span :class="groupAvatarClass"><Users :stroke-width="1.75" /></span>
       </span>
@@ -390,14 +362,24 @@ const memberButtonCopy = computed(() => {
       <div :class="dmPeer ? dmTitleStackClass : titleStackClass">
         <div :class="titleRowClass">
           <h1 :class="titleClass">
-            {{ dmPeer ? dmPeerTitle : channel?.name ?? "…" }}
+            <button
+              v-if="dmPeer"
+              type="button"
+              :class="peerButtonClass"
+              :aria-label="`${dmPeerTitle}, open profile`"
+              @click="openDmPeerProfile"
+            >{{ dmPeerTitle }}</button>
+            <button
+              v-else-if="channel"
+              type="button"
+              :class="peerButtonClass"
+              :aria-label="`${channel.name}, open details`"
+              @click="emit('openDetails')"
+            >{{ channel.name }}</button>
+            <template v-else>…</template>
           </h1>
           <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
           <span v-if="isForumChannel" :class="tag()">Forum</span>
-          <span v-if="showDmCallActivityStatus" :class="callStatusClass">
-            <PhoneCall aria-hidden="true" />
-            <span :class="css({ truncate: true })">{{ dmCallActivityLabel }}</span>
-          </span>
         </div>
         <span v-if="dmPeer" :class="captionClass">{{ dmHeaderSecondaryText }}</span>
         <!-- The room's space and its description (topic). The server is left
@@ -419,17 +401,17 @@ const memberButtonCopy = computed(() => {
           aria-label="Search messages"
           :aria-pressed="showSearch"
           type="button"
-          @click="showSearch = !showSearch"
+          @click="emit('search')"
         >
           <Search aria-hidden="true" />
         </button>
       </AppTooltip>
       <!-- Wide-layout actions. Below `lg` these live in the overflow menu. -->
       <div :class="wideOnlyClass">
-        <AppTooltip v-if="channel || dmPeer" label="Pinned messages">
+        <AppTooltip v-if="channel || dmPeer" label="Pinned">
           <button
             :class="iconbtn()"
-            aria-label="Pinned messages"
+            aria-label="Pinned"
             :aria-pressed="showPinnedPanel"
             type="button"
             @click="showPinnedPanel = !showPinnedPanel"
@@ -441,7 +423,7 @@ const memberButtonCopy = computed(() => {
           v-if="channel?.jid"
           :room-jid="channel.jid"
           :room-name="channel.name"
-          conversation-kind="private-group"
+          :conversation-kind="roomConversationKind(channel.features)"
           :client="xmppClient ?? null"
           :store="notifySettings"
         />
@@ -469,34 +451,34 @@ const memberButtonCopy = computed(() => {
         <CallButton
           v-if="dmPeer?.peerJid"
           :peer-bare-jid="dmPeer.peerJid"
-          :show-activity-controls="showDmCallActivityControls !== false"
         />
         <MucCallButton
           v-else-if="callRoomJid"
           :room-jid="callRoomJid"
-          :show-active-pill="showCallActivePill !== false"
-          :hide-start-controls-when-active-call="hideMucStartControlsWhenActiveCall"
         />
         <!-- Who is here right now: each face opens that person, the count opens the room details. -->
-        <div v-if="channel" role="group" aria-label="People here" :class="stackClass">
+        <div v-if="channel" role="group" aria-label="Members here" :class="stackClass">
           <span v-if="visibleMembers.length > 0" :class="stackFacesClass">
-            <button
+            <AppTooltip
               v-for="member in visibleMembers"
               :key="`hdr-avatar:${member.nick}`"
-              type="button"
-              :class="stackFaceClass"
-              :data-presence="member.presence"
-              :title="memberLabel(member)"
-              :aria-label="memberLabel(member)"
-              @click="onAvatarClick(member)"
+              :label="memberLabel(member)"
             >
-              <UserAvatar
-                :name="member.name"
-                :jid="member.avatarJid"
-                :presence="member.presence"
-                size="sm"
-              />
-            </button>
+              <button
+                type="button"
+                :class="stackFaceClass"
+                :data-presence="member.presence"
+                :aria-label="memberLabel(member)"
+                @click="onAvatarClick(member)"
+              >
+                <UserAvatar
+                  :name="member.name"
+                  :jid="member.avatarJid"
+                  :presence="member.presence"
+                  size="sm"
+                />
+              </button>
+            </AppTooltip>
           </span>
           <AppTooltip :label="memberButtonCopy.title">
             <button
@@ -513,13 +495,35 @@ const memberButtonCopy = computed(() => {
         </div>
         <!-- Where a room shows who is here, a 1:1 DM offers to bring more people in. -->
         <AppTooltip v-else-if="dmPeer && !dmPeer.mucPm" label="Add people">
-          <button :class="iconbtn()" type="button" aria-label="Add people to this conversation" @click="emit('addPeople')">
+          <button :class="iconbtn()" type="button" aria-label="Add people" @click="emit('addPeople')">
             <UserPlus aria-hidden="true" />
           </button>
         </AppTooltip>
+        <!-- Room actions with no button of their own. -->
+        <ChatHeaderOverflowMenu
+          v-if="channel && (canAddPeople || canLeaveRoom)"
+          :compact="false"
+          :pinned-open="showPinnedPanel"
+          :show-channel-settings="false"
+          :can-add-people="canAddPeople"
+          :can-leave-room="canLeaveRoom"
+          @add-people="emit('addPeopleToRoom')"
+          @leave-room="emit('leaveRoom')"
+        />
       </div>
-      <!-- Compact-layout actions: members, then everything else in one overflow menu. -->
+      <!-- Compact-layout actions: one voice start, members, then everything else in one overflow menu. -->
       <div v-if="channel || dmPeer" :class="compactOnlyClass">
+        <AppTooltip v-if="showCompactCall" :label="compactCallLabel">
+          <button
+            :class="iconbtn()"
+            type="button"
+            :aria-label="compactCallLabel"
+            :disabled="compactCallBusy"
+            @click="compactCall?.start({ audio: true, video: false })"
+          >
+            <Phone aria-hidden="true" />
+          </button>
+        </AppTooltip>
         <AppTooltip v-if="channel" :label="memberButtonCopy.title">
           <button
             :class="iconbtn()"
@@ -531,27 +535,29 @@ const memberButtonCopy = computed(() => {
           </button>
         </AppTooltip>
         <AppTooltip v-else-if="dmPeer && !dmPeer.mucPm" label="Add people">
-          <button :class="iconbtn()" type="button" aria-label="Add people to this conversation" @click="emit('addPeople')">
+          <button :class="iconbtn()" type="button" aria-label="Add people" @click="emit('addPeople')">
             <UserPlus aria-hidden="true" />
           </button>
         </AppTooltip>
         <ChatHeaderOverflowMenu
-          :show-call-items="showOverflowCallItems"
-          :call-busy="overflowCallBusy"
-          :call-noun="dmPeer ? 'call' : 'huddle'"
+          compact
           :pinned-open="showPinnedPanel"
           :show-channel-settings="canManageChannels && !!channel"
-          @voice-call="overflowCall?.start({ audio: true, video: false })"
-          @video-call="overflowCall?.start({ audio: true, video: true })"
+          :video-call-label="showCompactCall && !compactCallBusy ? compactVideoLabel : null"
+          :can-add-people="!!channel && canAddPeople"
+          :can-leave-room="!!channel && canLeaveRoom"
           @toggle-pinned="showPinnedPanel = !showPinnedPanel"
           @edit-channel="emit('editChannel')"
+          @start-video="compactCall?.start({ audio: true, video: true })"
+          @add-people="emit('addPeopleToRoom')"
+          @leave-room="emit('leaveRoom')"
         >
           <NotifyModeButton
             v-if="channel?.jid"
             variant="submenu"
             :room-jid="channel.jid"
             :room-name="channel.name"
-            conversation-kind="private-group"
+            :conversation-kind="roomConversationKind(channel.features)"
             :client="xmppClient ?? null"
             :store="notifySettings"
           />

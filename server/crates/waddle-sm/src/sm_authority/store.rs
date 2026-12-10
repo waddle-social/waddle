@@ -1,7 +1,5 @@
 //! Construction of the durable session store and its transaction entry.
 
-use std::time::Duration;
-
 use waddle_xmpp::ownership::{Entity, EntityType, SmSessionKey};
 use waddle_xmpp::stream_management::durable::ExposureBounds;
 use waddle_xmpp::stream_management::persistence::SmClaimFence;
@@ -9,13 +7,9 @@ use waddle_xmpp::stream_management::persistence::SmClaimFence;
 use super::error::DurableSmError;
 use super::record::{self, DurableSessionRecord};
 use super::schema::bootstrap_schema_owner;
-use waddle_db::typed_entry::EnteredTransaction;
-use waddle_db::{Database, Transaction};
-
-/// Longest a store transaction waits for a row or relation lock.
-const LOCK_TIMEOUT: Duration = Duration::from_secs(3);
-/// Longest any one statement of a store transaction runs.
-const STATEMENT_TIMEOUT: Duration = Duration::from_secs(5);
+use crate::writer::{write_staged, Settle};
+use std::future::Future;
+use waddle_db::{Database, DatabaseError, WriteTransaction};
 
 /// The durable XEP-0198 session authority over one database.
 ///
@@ -45,67 +39,30 @@ impl DurableSmStore {
         self.bounds
     }
 
-    /// Begin a write transaction. SQLite takes its write lock immediately,
-    /// which serializes every store transaction. PostgreSQL runs READ
-    /// COMMITTED with bounded lock and statement waits, so a transaction that
-    /// meets a held row lock fails as a known rejection instead of waiting
-    /// without limit.
+    /// Run `command` as one write transaction on the tenant writer. SQLite
+    /// takes its write lock immediately, which serializes every store
+    /// transaction, and the command runs between `BEGIN IMMEDIATE` and
+    /// `COMMIT` without awaiting: it settles the transaction itself, and an
+    /// error rolls it back.
     ///
-    /// The session relations are under the ingress epoch guard, so the
-    /// transaction proves the live protocol epoch before its first
-    /// statement: a write this binary's epoch does not cover is refused
-    /// here, and the epoch row lock precedes every session row lock.
+    /// A transaction the database could not begin is a known failure
+    /// ([`WriteFailure::not_begun`]); one that failed after the command ran,
+    /// at its commit, has an unknown outcome ([`WriteFailure::unconfirmed`]).
     #[track_caller]
-    pub(super) fn begin_write(
-        &self,
-    ) -> impl std::future::Future<Output = Result<EnteredTransaction<'_>, DurableSmError>> + '_
+    pub(super) fn write<T, E, F>(&self, command: F) -> impl Future<Output = Result<T, E>> + '_
+    where
+        T: Send + 'static,
+        E: WriteFailure + Send + 'static,
+        F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<Settle<T>, E> + Send + 'static,
     {
-        let site = waddle_db::TxSite::caller();
-        async move {
-            Ok(waddle_db::typed_entry::begin_guarded_store_writer_at(
-                site,
-                &self.db,
-                LOCK_TIMEOUT,
-                STATEMENT_TIMEOUT,
-            )
-            .await?)
-        }
+        write_staged(&self.db, E::not_begun, E::unconfirmed, command)
     }
 
     /// The claim a write must assert: none, because a single node holds no
     /// claim rows.
-    pub(super) fn write_claim<'c>(
-        &self,
-        claim: Option<&'c SmClaimFence>,
-    ) -> Result<Option<&'c SmClaimFence>, DurableSmError> {
+    pub(super) fn write_claim(&self, claim: Option<&SmClaimFence>) -> Option<SmClaimFence> {
         let _ = claim;
-        Ok(None)
-    }
-
-    /// Whether the exact claim row `(sm_session:<session>, node, node epoch,
-    /// claim epoch)` exists. The row is share-locked for the rest of the
-    /// transaction, so the claim cannot be stolen or released before the
-    /// write it authorizes commits. It is taken before the session row lock.
-    pub(super) async fn claim_is_held(
-        &self,
-        tx: &mut Transaction<'_>,
-        session: SmSessionKey,
-        claim: &SmClaimFence,
-    ) -> Result<bool, DurableSmError> {
-        let mut rows = tx
-            .query(
-                "SELECT 1 FROM clustering_claims WHERE entity = ? AND node_id = ? \
-                 AND node_epoch = ? AND claim_epoch = ? FOR SHARE",
-                waddle_db::db_params![
-                    Entity::new(EntityType::SmSession, record::stream_id(session).as_str())
-                        .to_string(),
-                    claim.owner().node_id.clone(),
-                    claim.owner().node_epoch.clone(),
-                    claim.epoch().0,
-                ],
-            )
-            .await?;
-        Ok(rows.next().await?.is_some())
+        None
     }
 
     /// Read a session's stored record without locking it.
@@ -113,9 +70,39 @@ impl DurableSmStore {
         &self,
         session: SmSessionKey,
     ) -> Result<Option<DurableSessionRecord>, DurableSmError> {
-        let mut tx = self.db.begin_read().await?;
-        let record = record::load(&mut tx, session).await?;
-        tx.rollback().await?;
-        Ok(record)
+        record::load(&self.db, session).await
     }
+}
+
+/// How an operation's error reports a transaction the database failed to
+/// run. A store operation is idempotent under its identity, so the caller
+/// that sees an unknown outcome repeats or resolves it.
+pub(super) trait WriteFailure {
+    /// The transaction never began: nothing changed.
+    fn not_begun(error: DatabaseError) -> Self;
+    /// The command ran and the transaction's end failed: the commit outcome
+    /// is unknown.
+    fn unconfirmed(error: DatabaseError) -> Self;
+}
+
+/// Whether the exact claim row `(sm_session:<session>, node, node epoch,
+/// claim epoch)` exists. The row is share-locked for the rest of the
+/// transaction, so the claim cannot be stolen or released before the
+/// write it authorizes commits. It is taken before the session row lock.
+pub(super) fn claim_is_held_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    session: SmSessionKey,
+    claim: &SmClaimFence,
+) -> Result<bool, DurableSmError> {
+    let mut rows = tx.query(
+        "SELECT 1 FROM clustering_claims WHERE entity = ? AND node_id = ? \
+         AND node_epoch = ? AND claim_epoch = ? FOR SHARE",
+        waddle_db::db_params![
+            Entity::new(EntityType::SmSession, record::stream_id(session).as_str()).to_string(),
+            claim.owner().node_id.clone(),
+            claim.owner().node_epoch.clone(),
+            claim.epoch().0,
+        ],
+    )?;
+    Ok(rows.next_row().is_some())
 }

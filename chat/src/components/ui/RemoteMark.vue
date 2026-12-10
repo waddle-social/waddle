@@ -35,11 +35,11 @@ const button = css({
   cursor: "pointer",
   verticalAlign: "middle",
   _hover: { color: "fg" },
-  _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+  _focusVisible: { outline: "focus", outlineOffset: "1px" },
   "& svg": { width: "12px", height: "12px" },
 });
 const content = cx(menuClasses.content, css({ width: "auto", maxWidth: "280px", p: "2.5", gap: "1" }));
-const jidClass = css({ font: "13px/1.4 {fonts.mono}", wordBreak: "break-all" });
+const jidClass = css({ font: "400 {fontSizes.xs}/{lineHeights.xs} {fonts.mono}", wordBreak: "break-all" });
 const serverClass = css({ textStyle: "caption", color: "fg.muted" });
 const positioning = { placement: "bottom-start" as const, gutter: 6 };
 </script>

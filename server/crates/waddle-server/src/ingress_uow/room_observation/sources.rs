@@ -1,14 +1,12 @@
 use crate::db::Rows;
 use crate::ingress_uow::DbRetryClass;
 use chrono::{DateTime, Utc};
-use jid::{BareJid, DomainPart};
+use jid::BareJid;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
 use uuid::Uuid;
 use waddle_extensions::{
-    ConfiguredRoomObserver, MessageRevision, ObservationGeneration, OriginId, PluginId,
-    RoomMessageSource, RoomObservationScope, RoomObservationSubscription, Sha256Digest, StanzaId,
-    Timestamp,
+    MessageRevision, ObservationGeneration, OriginId, PluginId, RoomMessageSource,
+    RoomObservationScope, RoomObservationSubscription, Sha256Digest, StanzaId, Timestamp,
 };
 use waddle_xmpp::ingress::{IngressEffectIntent, IngressEffectKey, IngressEffectKind, MessageKey};
 use waddle_xmpp::xep::xep0308;
@@ -17,9 +15,7 @@ use xmpp_parsers::message::Message;
 
 use crate::db::{Row, Value};
 use crate::ingress_substrate::EffectReceiptKind;
-use crate::ingress_uow::{
-    EffectDescendantRepository, EffectReceiptRepository, IngressUowTransaction,
-};
+use crate::ingress_uow::IngressUowTransaction;
 
 use super::observation_body::observation_body;
 use super::{CapturedRoomSource, ObservationError};
@@ -30,13 +26,7 @@ pub(super) struct StoredSource {
     pub retracted: bool,
 }
 
-pub(super) fn locked(sql: &'static str) -> String {
-    {
-        sql.to_string()
-    }
-}
-
-fn canonical_scope(scope: &RoomObservationScope) -> RoomObservationScope {
+pub(super) fn canonical_scope(scope: &RoomObservationScope) -> RoomObservationScope {
     match scope {
         RoomObservationScope::AllHostedRooms => RoomObservationScope::AllHostedRooms,
         RoomObservationScope::Rooms(rooms) => {
@@ -85,26 +75,6 @@ pub(super) fn canonical_lock_set(
     keys
 }
 
-/// Discover immutable ancestry without child locks, then lock canonical parents
-/// before configuration/source/work locks. A root may outlive its canonical row.
-async fn prelock_sources(
-    tx: &mut IngressUowTransaction<'_>,
-    roots: &[MessageKey],
-    additional: &[MessageKey],
-) -> Result<Vec<MessageKey>, ObservationError> {
-    let mut work_keys = Vec::new();
-    for root in roots {
-        let rows = tx
-            .transaction_mut()
-            .query(WORK_KEYS_FOR_SOURCE_SQL, root_work_params(*root))
-            .await?;
-        work_keys.extend(message_keys(rows)?);
-    }
-    let keys = canonical_lock_set(additional, roots, work_keys);
-    super::work::lock_canonical_keys(tx, &keys).await?;
-    Ok(keys)
-}
-
 /// The root of a locked source must itself be locked.
 pub(super) fn require_root_locked(
     root: MessageKey,
@@ -133,19 +103,6 @@ pub(super) fn require_work_locked(
     }
 }
 
-async fn assert_source_locks(
-    tx: &mut IngressUowTransaction<'_>,
-    root: MessageKey,
-    locked: &[MessageKey],
-) -> Result<(), ObservationError> {
-    require_root_locked(root, locked)?;
-    let rows = tx
-        .transaction_mut()
-        .query(WORK_KEYS_FOR_SOURCE_SQL, root_work_params(root))
-        .await?;
-    require_work_locked(&message_keys(rows)?, locked)
-}
-
 pub(super) fn roots_for_target_params(room: &BareJid, stanza_id: &str) -> Vec<Value> {
     crate::db_params![
         room.to_string(),
@@ -154,22 +111,6 @@ pub(super) fn roots_for_target_params(room: &BareJid, stanza_id: &str) -> Vec<Va
         room.to_string(),
         stanza_id
     ]
-}
-
-#[cfg(any(test, feature = "test-support"))]
-async fn roots_for_target(
-    tx: &mut IngressUowTransaction<'_>,
-    room: &BareJid,
-    stanza_id: &str,
-) -> Result<Vec<MessageKey>, ObservationError> {
-    let rows = tx
-        .transaction_mut()
-        .query(
-            ROOTS_FOR_TARGET_SQL,
-            roots_for_target_params(room, stanza_id),
-        )
-        .await?;
-    message_keys(rows)
 }
 
 /// The publications `rows` returned, and the time they settle at.
@@ -184,130 +125,6 @@ pub(super) fn publications_to_settle(
     }
     let now = DateTime::from_timestamp_millis(now_ms).ok_or(ObservationError::Codec)?;
     Ok((ids, now))
-}
-
-async fn settle_publications(
-    tx: &mut IngressUowTransaction<'_>,
-    rows: Rows,
-    now_ms: i64,
-) -> Result<(), ObservationError> {
-    let (ids, now) = publications_to_settle(rows, now_ms)?;
-    for id in ids {
-        EffectDescendantRepository::settle_all(tx, id, now)
-            .await
-            .map_err(ObservationError::from)?;
-    }
-    Ok(())
-}
-
-/// The sources whose work an older generation of `plugin` still holds, in the
-/// rooms of the tenant whose MUC service is `muc_domain`. Another tenant's
-/// observer of the same plugin keeps its own generations.
-async fn live_generation_roots(
-    tx: &mut IngressUowTransaction<'_>,
-    muc_domain: &DomainPart,
-    plugin: &PluginId,
-    generation: i64,
-) -> Result<Vec<MessageKey>, ObservationError> {
-    let mut rows = tx.transaction_mut().query(
-        "SELECT source_key FROM extension_room_observation_work WHERE plugin_id = ? AND generation < ? AND status IN ('pending', 'leased', 'started') UNION SELECT source_key FROM extension_room_publications WHERE plugin_id = ? AND generation < ? AND status = 'pending' ORDER BY source_key",
-        crate::db_params![plugin.as_str(), generation, plugin.as_str(), generation],
-    ).await?;
-    let mut keys = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let key: String = row.get(0)?;
-        keys.push(MessageKey::from_storage(
-            Uuid::parse_str(&key).map_err(|_| ObservationError::Codec)?,
-        ));
-    }
-    drop(rows);
-    // A source belongs to the one room it was captured in, so the tenant of
-    // that room decides whether this generation change is its own.
-    let mut roots = Vec::new();
-    for key in keys {
-        if load_source(tx, key)
-            .await?
-            .is_some_and(|source| source.source.room.domain().as_str() == muc_domain.as_str())
-        {
-            roots.push(key);
-        }
-    }
-    Ok(roots)
-}
-
-/// Reconcile the observers of the tenant whose MUC service is `muc_domain`.
-/// Observers of other tenants are left as they are.
-pub(super) async fn sync_configured(
-    tx: &mut IngressUowTransaction<'_>,
-    muc_domain: &DomainPart,
-    configured: &[ConfiguredRoomObserver],
-    now_ms: i64,
-) -> Result<(), ObservationError> {
-    let mut roots = Vec::new();
-    for observer in configured {
-        let generation = i64::try_from(observer.generation.get())
-            .map_err(|_| ObservationError::GenerationOutOfRange)?;
-        roots.extend(live_generation_roots(tx, muc_domain, &observer.plugin, generation).await?);
-    }
-    let canonical_locks = prelock_sources(tx, &roots, &[]).await?;
-    let mut seen = HashSet::new();
-    for observer in configured {
-        if !seen.insert(observer.plugin.clone()) {
-            return Err(ObservationError::ConfigurationConflict);
-        }
-        let generation = i64::try_from(observer.generation.get())
-            .map_err(|_| ObservationError::GenerationOutOfRange)?;
-        let scope_json = serde_json::to_string(&canonical_scope(&observer.scope))?;
-        let max_concurrent = i64::from(observer.max_concurrent);
-        tx.transaction_mut()
-            .execute(
-                "INSERT INTO extension_room_observers (muc_domain, plugin_id, generation, identity, scope_json, max_concurrent) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (muc_domain, plugin_id) DO NOTHING",
-                crate::db_params![muc_domain.as_str(), observer.plugin.as_str(), generation, observer.identity.as_str(), &scope_json, max_concurrent],
-            )
-            .await?;
-        let sql = locked("SELECT generation, identity, scope_json, max_concurrent FROM extension_room_observers WHERE muc_domain = ? AND plugin_id = ?");
-        let mut rows = tx
-            .transaction_mut()
-            .query(
-                &sql,
-                crate::db_params![muc_domain.as_str(), observer.plugin.as_str()],
-            )
-            .await?;
-        let row = rows.next().await?.ok_or(ObservationError::Database)?;
-        drop(rows);
-        let stored_generation: i64 = row.get(0)?;
-        let stored_identity: String = row.get(1)?;
-        let stored_scope: String = row.get(2)?;
-        let stored_concurrency: i64 = row.get(3)?;
-        if stored_generation > generation {
-            continue;
-        }
-        if stored_generation == generation {
-            if stored_identity != observer.identity.as_str() {
-                return Err(ObservationError::IdentityConflict);
-            }
-            if stored_scope != scope_json || stored_concurrency != max_concurrent {
-                return Err(ObservationError::ConfigurationConflict);
-            }
-            continue;
-        }
-        tx.transaction_mut()
-            .execute(
-                "UPDATE extension_room_observers SET generation = ?, identity = ?, scope_json = ?, max_concurrent = ? WHERE muc_domain = ? AND plugin_id = ? AND generation < ?",
-                crate::db_params![generation, observer.identity.as_str(), &scope_json, max_concurrent, muc_domain.as_str(), observer.plugin.as_str(), generation],
-            )
-            .await?;
-        stale_generation(
-            tx,
-            muc_domain,
-            &observer.plugin,
-            generation,
-            now_ms,
-            &canonical_locks,
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 // The observer is the one of the tenant that runs the room: its MUC service
@@ -373,17 +190,6 @@ pub(super) fn source_key_params(key: MessageKey) -> Vec<Value> {
     crate::db_params![key.to_storage().to_string()]
 }
 
-pub(super) async fn load_source(
-    tx: &mut IngressUowTransaction<'_>,
-    key: MessageKey,
-) -> Result<Option<StoredSource>, ObservationError> {
-    let mut rows = tx
-        .transaction_mut()
-        .query(LOAD_SOURCE_SQL, source_key_params(key))
-        .await?;
-    rows.next().await?.as_ref().map(decode_source).transpose()
-}
-
 pub(super) const SOURCE_FOR_TARGET_SQL: &str = "SELECT source_key FROM extension_room_source_revisions WHERE room_jid = ? AND room_stanza_id = ?";
 
 /// Only the room's own stanza ids identify an authoritative target.
@@ -411,32 +217,6 @@ pub(super) fn sent_by(stored: StoredSource, sender: &BareJid) -> Option<StoredSo
     (&stored.source.sender == sender).then_some(stored)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-async fn source_for_authoritative_target(
-    tx: &mut IngressUowTransaction<'_>,
-    room: &BareJid,
-    sender: &BareJid,
-    target: &xep0359::StanzaId,
-) -> Result<Option<StoredSource>, ObservationError> {
-    if !is_room_target(room, target) {
-        return Ok(None);
-    }
-    let mut rows = tx
-        .transaction_mut()
-        .query(
-            SOURCE_FOR_TARGET_SQL,
-            revision_lookup_params(room, target.id.as_str()),
-        )
-        .await?;
-    let Some(key) = mapped_source_key(rows.next().await?)? else {
-        return Ok(None);
-    };
-    drop(rows);
-    Ok(load_source(tx, key)
-        .await?
-        .and_then(|stored| sent_by(stored, sender)))
-}
-
 pub(super) const RECORD_REVISION_SQL: &str = "INSERT INTO extension_room_source_revisions (room_jid, room_stanza_id, source_key) VALUES (?, ?, ?) ON CONFLICT (room_jid, room_stanza_id) DO NOTHING";
 
 pub(super) fn record_revision_params(
@@ -462,29 +242,6 @@ pub(super) fn require_mapped_to(
     } else {
         Err(ObservationError::SourceConflict)
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-async fn record_revision_mapping(
-    tx: &mut IngressUowTransaction<'_>,
-    room: &BareJid,
-    stanza_id: &StanzaId,
-    source_key: MessageKey,
-) -> Result<(), ObservationError> {
-    tx.transaction_mut()
-        .execute(
-            RECORD_REVISION_SQL,
-            record_revision_params(room, stanza_id, source_key),
-        )
-        .await?;
-    let mut rows = tx
-        .transaction_mut()
-        .query(
-            SOURCE_FOR_TARGET_SQL,
-            revision_lookup_params(room, stanza_id.as_str()),
-        )
-        .await?;
-    require_mapped_to(rows.next().await?, source_key)
 }
 
 /// The exact semantic receipt identity used by ingress::receipt_key for a
@@ -522,26 +279,6 @@ pub(super) fn terminal_receipt_params(
         category,
         now_ms
     ])
-}
-
-pub(super) async fn terminal_receipt(
-    tx: &mut IngressUowTransaction<'_>,
-    subscription: &RoomObservationSubscription,
-    key: MessageKey,
-    category: &'static str,
-    now_ms: i64,
-) -> Result<(), ObservationError> {
-    let (kind, hash) = terminal_identity(subscription);
-    EffectReceiptRepository::record_receipt(tx, key, kind, &hash)
-        .await
-        .map_err(ObservationError::from)?;
-    tx.transaction_mut()
-        .execute(
-            TERMINAL_RECEIPT_SQL,
-            terminal_receipt_params(subscription, key, category, now_ms)?,
-        )
-        .await?;
-    Ok(())
 }
 
 pub(super) const PENDING_WORK_SQL: &str = "SELECT plugin_id, generation, identity, room_jid, message_key FROM extension_room_observation_work WHERE source_key = ? AND status IN ('pending', 'leased', 'started') AND (? IS NULL OR revision < ?)";
@@ -644,97 +381,6 @@ impl PendingWork {
         );
         Ok((subscription, message_key))
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(super) async fn stale_source_work(
-    tx: &mut IngressUowTransaction<'_>,
-    source_key: MessageKey,
-    before_revision: Option<u64>,
-    category: &'static str,
-    now_ms: i64,
-) -> Result<(), ObservationError> {
-    let stale = StaleSource::new(source_key, before_revision, category, now_ms)?;
-    let rows = tx
-        .transaction_mut()
-        .query(PENDING_WORK_SQL, stale.pending_params())
-        .await?;
-    let pending = pending_work(rows)?;
-    tx.transaction_mut()
-        .execute(STALE_WORK_SQL, stale.work_params())
-        .await?;
-    let publications = tx
-        .transaction_mut()
-        .query(STALE_PUBLICATIONS_SQL, stale.publication_params())
-        .await?;
-    settle_publications(tx, publications, stale.now_ms()).await?;
-    for work in pending {
-        let (subscription, message_key) = work.into_parts()?;
-        terminal_receipt(
-            tx,
-            &subscription,
-            message_key,
-            stale.category(),
-            stale.now_ms(),
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-async fn stale_generation(
-    tx: &mut IngressUowTransaction<'_>,
-    muc_domain: &DomainPart,
-    plugin: &PluginId,
-    generation: i64,
-    now_ms: i64,
-    locked_keys: &[MessageKey],
-) -> Result<(), ObservationError> {
-    for key in live_generation_roots(tx, muc_domain, plugin, generation).await? {
-        let source_key = key.to_storage().to_string();
-        let Some(_) = load_source(tx, key).await? else {
-            continue;
-        };
-        assert_source_locks(tx, key, locked_keys).await?;
-        let mut rows = tx.transaction_mut().query(
-            "SELECT generation, identity, room_jid, message_key FROM extension_room_observation_work WHERE source_key = ? AND plugin_id = ? AND generation < ? AND status IN ('pending', 'leased', 'started')",
-            crate::db_params![&source_key, plugin.as_str(), generation],
-        ).await?;
-        let mut pending = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let old_generation: i64 = row.get(0)?;
-            let identity: String = row.get(1)?;
-            let room: String = row.get(2)?;
-            let message_key: String = row.get(3)?;
-            pending.push((old_generation, identity, room, message_key));
-        }
-        drop(rows);
-        tx.transaction_mut().execute(
-            "UPDATE extension_room_observation_work SET status = 'stale', terminal_category = 'generation_changed', body = '', lease_id = NULL, lease_until_ms = NULL, settled_at_ms = ? WHERE source_key = ? AND plugin_id = ? AND generation < ? AND status IN ('pending', 'leased', 'started')",
-            crate::db_params![now_ms, &source_key, plugin.as_str(), generation],
-        ).await?;
-        let publications = tx.transaction_mut().query(
-            "UPDATE extension_room_publications SET status = 'stale', settled_at_ms = ? WHERE source_key = ? AND plugin_id = ? AND generation < ? AND status = 'pending' RETURNING id",
-            crate::db_params![now_ms, &source_key, plugin.as_str(), generation],
-        ).await?;
-        settle_publications(tx, publications, now_ms).await?;
-        for (old_generation, identity, room, message_key) in pending {
-            let subscription = RoomObservationSubscription {
-                plugin: plugin.clone(),
-                generation: ObservationGeneration::try_new(
-                    u64::try_from(old_generation).map_err(|_| ObservationError::Codec)?,
-                )
-                .map_err(|_| ObservationError::Codec)?,
-                identity: Sha256Digest::try_new(identity).map_err(|_| ObservationError::Codec)?,
-                room: room.parse().map_err(|_| ObservationError::Codec)?,
-            };
-            let message_key = MessageKey::from_storage(
-                Uuid::parse_str(&message_key).map_err(|_| ObservationError::Codec)?,
-            );
-            terminal_receipt(tx, &subscription, message_key, "generation_changed", now_ms).await?;
-        }
-    }
-    Ok(())
 }
 
 fn current_stanza_id(message: &Message, room: &BareJid) -> Option<StanzaId> {
@@ -1029,139 +675,6 @@ pub(super) fn insert_work_params(
     ])
 }
 
-/// Receipt every subscription as refused for `category`.
-#[cfg(any(test, feature = "test-support"))]
-async fn refuse(
-    tx: &mut IngressUowTransaction<'_>,
-    subscriptions: &[RoomObservationSubscription],
-    input: &CaptureInput<'_>,
-    category: &'static str,
-) -> Result<(), ObservationError> {
-    for subscription in subscriptions {
-        terminal_receipt(tx, subscription, input.key, category, input.now_ms).await?;
-    }
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-async fn track_source(
-    tx: &mut IngressUowTransaction<'_>,
-    input: &CaptureInput<'_>,
-    prepared: &PreparedCapture<'_>,
-    locked_keys: &[MessageKey],
-) -> Result<SourceStage, ObservationError> {
-    let (source_key, source) = if input.is_correction() {
-        let target = match input.correction_target() {
-            Ok(target) => target,
-            Err(category) => return Ok(SourceStage::Refused(category)),
-        };
-        let Some(stored) =
-            source_for_authoritative_target(tx, input.room, input.sender, target).await?
-        else {
-            return Ok(SourceStage::Refused("unknown_correction_target"));
-        };
-        assert_source_locks(tx, stored.key, locked_keys).await?;
-        if stored.retracted {
-            return Ok(SourceStage::Refused("retracted_source"));
-        }
-        let source = match revised_source(&stored.source, prepared, input.now)? {
-            Some(revised) => {
-                tx.transaction_mut()
-                    .execute(
-                        REVISE_SOURCE_SQL,
-                        revise_source_params(stored.key, &revised)?,
-                    )
-                    .await?;
-                stale_source_work(
-                    tx,
-                    stored.key,
-                    Some(revised.revision.get()),
-                    "superseded",
-                    input.now_ms,
-                )
-                .await?;
-                revised
-            }
-            None => stored.source,
-        };
-        record_revision_mapping(tx, input.room, &prepared.stanza_id, stored.key).await?;
-        (stored.key, source)
-    } else {
-        let origin = match input.origin_id() {
-            Ok(origin) => origin,
-            Err(category) => return Ok(SourceStage::Refused(category)),
-        };
-        let proposed = new_message_source(input, prepared, origin)?;
-        tx.transaction_mut()
-            .execute(INSERT_SOURCE_SQL, insert_source_params(input, &proposed)?)
-            .await?;
-        let stored = load_source(tx, input.key).await?;
-        let Some(source) = tracked_new_source(stored, &proposed)? else {
-            return Ok(SourceStage::Skipped);
-        };
-        record_revision_mapping(tx, input.room, &prepared.stanza_id, input.key).await?;
-        (input.key, source)
-    };
-    Ok(SourceStage::Tracked(source_key, source))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(super) async fn capture(
-    tx: &mut IngressUowTransaction<'_>,
-    source: CapturedRoomSource<'_>,
-) -> Result<(), ObservationError> {
-    let input = CaptureInput::new(source);
-    let roots = match input.root_target() {
-        Some(target) => roots_for_target(tx, input.room, target).await?,
-        None => Vec::new(),
-    };
-    let locked_keys = prelock_sources(tx, &roots, &[input.key]).await?;
-    let candidates = input.candidates();
-    if input.nothing_to_observe(&candidates) {
-        return Ok(());
-    }
-    let mut active = Vec::new();
-    for subscription in candidates {
-        if active_subscription(tx, &subscription).await? {
-            active.push(subscription);
-        } else {
-            terminal_receipt(
-                tx,
-                &subscription,
-                input.key,
-                "subscription_unavailable",
-                input.now_ms,
-            )
-            .await?;
-        }
-    }
-    if input.nothing_to_observe(&active) {
-        return Ok(());
-    }
-    let prepared = match input.prepare() {
-        Ok(prepared) => prepared,
-        Err(category) => return refuse(tx, &active, &input, category).await,
-    };
-    let (source_key, source) = match track_source(tx, &input, &prepared, &locked_keys).await? {
-        SourceStage::Tracked(source_key, source) => (source_key, source),
-        SourceStage::Refused(category) => return refuse(tx, &active, &input, category).await,
-        SourceStage::Skipped => return Ok(()),
-    };
-    let body = match input.observer_body(&prepared) {
-        Ok(body) => body,
-        Err(category) => return refuse(tx, &active, &input, category).await,
-    };
-    for subscription in &active {
-        tx.transaction_mut()
-            .execute(
-                INSERT_WORK_SQL,
-                insert_work_params(&input, subscription, source_key, &source, &body)?,
-            )
-            .await?;
-    }
-    Ok(())
-}
-
 pub(super) const RETRACT_LOOKUP_SQL: &str = "SELECT source_key, source_json, retracted FROM extension_room_sources WHERE room_jid = ? AND (root_stanza_id = ? OR revision_stanza_id = ?)";
 
 pub(super) fn retract_lookup_params(room: &BareJid, target: &xep0359::StanzaId) -> Vec<Value> {
@@ -1170,35 +683,3 @@ pub(super) fn retract_lookup_params(room: &BareJid, target: &xep0359::StanzaId) 
 
 pub(super) const RETRACT_SQL: &str =
     "UPDATE extension_room_sources SET retracted = 1 WHERE source_key = ?";
-
-#[cfg(any(test, feature = "test-support"))]
-pub(super) async fn retract(
-    tx: &mut IngressUowTransaction<'_>,
-    room: &BareJid,
-    target: &xep0359::StanzaId,
-    now_ms: i64,
-) -> Result<(), ObservationError> {
-    if !is_room_target(room, target) {
-        return Ok(());
-    }
-    let roots = roots_for_target(tx, room, &target.id).await?;
-    let locked_keys = prelock_sources(tx, &roots, &[]).await?;
-    let mut rows = tx
-        .transaction_mut()
-        .query(RETRACT_LOOKUP_SQL, retract_lookup_params(room, target))
-        .await?;
-    let Some(row) = rows.next().await? else {
-        return Ok(());
-    };
-    let source = decode_source(&row)?;
-    drop(rows);
-    assert_source_locks(tx, source.key, &locked_keys).await?;
-    if source.retracted {
-        return Ok(());
-    }
-    tx.transaction_mut()
-        .execute(RETRACT_SQL, source_key_params(source.key))
-        .await?;
-    stale_source_work(tx, source.key, None, "retracted", now_ms).await?;
-    Ok(())
-}

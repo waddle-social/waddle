@@ -24,7 +24,7 @@ use super::{
     announce_recorded_candidates, DbRetryClass, IngressLineage, IngressUnitOfWork, IngressUowError,
     RecordedCandidates,
 };
-use crate::db::{lineage, DatabaseError, WriteTransaction};
+use crate::db::{lineage, DatabaseError, DatabaseErrorKind, WriteTransaction};
 use crate::ingress_substrate::{
     enter_ingress_write_transaction, record_entry_outcome, IngressEntryError,
 };
@@ -66,10 +66,6 @@ pub struct IngressWrite<'t, 'a, 'b> {
     tx: &'t mut WriteTransaction<'a, 'b>,
     protocol_epoch: ProtocolEpoch,
     lineage: IngressLineage,
-    /// Shared with the unit of work; read when the command asks, so the gate
-    /// is observed at the same point of the transaction as
-    /// [`super::IngressUowTransaction::host_grant_attachment`] observes it.
-    host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
     /// Whether room observation is enabled, read once after the entry like
     /// the snapshot an [`super::IngressUowTransaction`] carries.
     room_observers_enabled: bool,
@@ -86,14 +82,6 @@ impl<'a, 'b> IngressWrite<'_, 'a, 'b> {
     /// The lineage attestation verified on this same transaction.
     pub fn lineage(&self) -> &IngressLineage {
         &self.lineage
-    }
-
-    /// What this replica established about the host-grant store, if it has,
-    /// read now.
-    pub fn host_grant_attachment(
-        &self,
-    ) -> Option<crate::permissions::host_grant::HostGrantAttachment> {
-        self.host_grant_gate.current()
     }
 
     /// Whether room observation is enabled, as it was when the command
@@ -207,7 +195,9 @@ impl IngressUnitOfWork {
     /// failed COMMIT as a clean failure: when the writer's COMMIT fails with
     /// anything but a serialization failure or a deadlock, the answer is
     /// [`IngressUowError::AmbiguousCommit`] (the transaction may or may not
-    /// have become durable). Failures of the command's own statements, of
+    /// have become durable). A batch the writer rolled back before it issued
+    /// the COMMIT (another member's engine error) is not ambiguous: the
+    /// answer is a retryable database error, because nothing committed. Failures of the command's own statements, of
     /// acquiring the transaction, and a panic are reported as by
     /// [`Self::write_command`].
     #[track_caller]
@@ -286,7 +276,6 @@ impl IngressUnitOfWork {
         let config = self.lineage.clone();
         let state = Arc::new(AtomicU8::new(QUEUED));
         let started = Arc::clone(&state);
-        let host_grant_gate = Arc::clone(&self.host_grant_gate);
         let observations = Arc::clone(&self.observations);
         let write = self.db.write_at(site, move |tx| {
             if started
@@ -309,7 +298,6 @@ impl IngressUnitOfWork {
                 tx,
                 protocol_epoch,
                 lineage,
-                host_grant_gate,
                 room_observers_enabled: observations.load(Ordering::Acquire),
                 recorded_notification_candidates: Vec::new(),
             };
@@ -374,15 +362,66 @@ impl IngressUnitOfWork {
 }
 
 /// The answer for a failed COMMIT whose outcome is unknown: a serialization
-/// failure or deadlock is a clean failure the caller may retry, anything else
-/// may have committed.
+/// failure or deadlock is a clean failure the caller may retry, and so is a
+/// batch the writer rolled back before it ever issued the COMMIT (its error
+/// proves nothing committed); anything else may have committed.
 fn ambiguous_unless_retryable(error: IngressUowError) -> IngressUowError {
-    if matches!(
-        error.retry_class(),
-        DbRetryClass::SerializationFailure | DbRetryClass::Deadlock
-    ) {
+    let rolled_back = matches!(
+        &error,
+        IngressUowError::Database { cause: Some(cause), .. }
+            if cause.kind() == DatabaseErrorKind::RolledBack
+    );
+    if rolled_back
+        || matches!(
+            error.retry_class(),
+            DbRetryClass::SerializationFailure | DbRetryClass::Deadlock
+        )
+    {
         error
     } else {
         IngressUowError::AmbiguousCommit
+    }
+}
+
+/// Run `command` as one write transaction on the writer thread, with
+/// `acquisition` bounding only the wait for the writer, as the lock bound of
+/// a `begin_immediate` did: when it passes before the writer starts the
+/// command, the command never runs and the answer is `timeout()`. A command
+/// the writer has started runs to completion even if this future is dropped.
+pub(crate) async fn write_within<T, E, F>(
+    database: &crate::db::Database,
+    acquisition: Duration,
+    timeout: fn() -> E,
+    command: F,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<DatabaseError> + Send + 'static,
+    F: FnOnce(&mut WriteTransaction<'_, '_>) -> Result<T, E> + Send + 'static,
+{
+    let state = Arc::new(AtomicU8::new(QUEUED));
+    let started = Arc::clone(&state);
+    let write = database.write(move |tx| {
+        if started
+            .compare_exchange(QUEUED, ENTERED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(timeout());
+        }
+        command(tx)
+    });
+    tokio::pin!(write);
+    tokio::select! {
+        biased;
+        outcome = &mut write => outcome,
+        () = tokio::time::sleep(acquisition) => {
+            if state
+                .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Err(timeout());
+            }
+            write.await
+        }
     }
 }

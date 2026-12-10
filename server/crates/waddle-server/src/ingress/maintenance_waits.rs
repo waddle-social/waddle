@@ -20,8 +20,9 @@ pub(super) async fn known_wait(
 ) -> Result<Option<(RecoveryEvidence, Instant)>, IngressUowError> {
     // Measure before the transaction: DB latency must not prolong its deadline.
     let observed_at = Instant::now();
+    // A read of one consistent snapshot: it does not wait for the writer.
     let mut tx = uow
-        .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
+        .begin_read_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
         .await?;
     if !CanonicalMessageRepository::lock(&mut tx, key).await?
         || CanonicalMessageRepository::is_terminal(&mut tx, key).await?

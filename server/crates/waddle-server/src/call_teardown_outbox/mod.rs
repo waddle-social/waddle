@@ -20,7 +20,8 @@ pub(crate) use drain::drain_due;
 pub(crate) use drain::drain_store_at;
 pub(crate) use drain::{drain_due_from, drain_terminal_muji_for_call};
 pub(crate) use producer::{
-    enqueue_batch_for_call, enqueue_for_call, CallTeardownPersistenceSupervisor,
+    enqueue_batch_for_call, enqueue_for_call, teardown_failure_sink,
+    CallTeardownPersistenceSupervisor,
 };
 
 pub use store::{

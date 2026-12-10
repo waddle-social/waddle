@@ -20,13 +20,21 @@ use crate::tenant_db::observe::{
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
 use crate::tenant_db::stmt_cache::{self, Checkout, StmtCache, StmtClass, MAX_CACHED};
 use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
+use crate::tenant_db::tx_control::{ends_transaction, refused_in_closure, rolls_back_to_savepoint};
 use crate::tenant_db::value::{Row, Value};
 use crate::tenant_schema::{migration_chain, TenantMigration};
+
+mod group_commit;
+
+pub(crate) use group_commit::WriteCmd;
 
 pub(crate) type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 pub(crate) enum Msg {
     Job(Job),
+    /// A write-transaction closure, which the writer may run in one
+    /// transaction with the write commands queued right behind it.
+    Write(WriteCmd),
     Begin(BeginReq),
     Shutdown(oneshot::Sender<Result<(), TenantDbError>>),
 }
@@ -59,6 +67,7 @@ pub(crate) struct Worker {
     cookie_stmt: RefCell<Option<turso::Statement>>,
     /// The schema changed inside a transaction that has not ended yet.
     schema_dirty: Cell<bool>,
+    group: group_commit::GroupCommit,
 }
 
 /// A statement checked out of the cache, or prepared for one execution.
@@ -80,20 +89,61 @@ pub(crate) struct WorkerShared {
 
 /// Synchronous statement access inside a transaction closure. It runs on the
 /// owner thread, between `BEGIN IMMEDIATE` and `COMMIT`.
+///
+/// The transaction belongs to the writer, not to the closure, and with group
+/// commit other callers' work is in it. A closure therefore cannot end it:
+/// `BEGIN`, `COMMIT`, `END`, `ROLLBACK` (but not `ROLLBACK TO`) and anything
+/// naming the batch's own savepoint are refused before they run. The engine
+/// can still end it (a runtime error outside a constraint rolls back the whole
+/// transaction); after every statement the connection is checked, and once the
+/// transaction is gone every statement fails with
+/// [`TenantDbError::TransactionEnded`] without running, so a closure can never
+/// run a statement in autocommit.
 pub struct Tx<'a> {
     worker: &'a Worker,
     statements: &'a Cell<u64>,
+    ended: bool,
 }
 
-impl Tx<'_> {
+impl<'a> Tx<'a> {
+    fn new(worker: &'a Worker, statements: &'a Cell<u64>) -> Self {
+        Self {
+            worker,
+            statements,
+            ended: false,
+        }
+    }
+
+    /// Refuse the statement before it runs: the transaction already ended, or
+    /// the statement would end or tamper with it.
+    fn admit(&mut self, sql: &str) -> Result<(), TenantDbError> {
+        if self.ended || refused_in_closure(sql) {
+            return Err(TenantDbError::TransactionEnded);
+        }
+        self.statements.set(self.statements.get() + 1);
+        Ok(())
+    }
+
+    /// Check, after a statement, that the transaction is still open; if the
+    /// engine ended it, the statement's own result is replaced by
+    /// `TransactionEnded` and the transaction counts as ended.
+    fn settled<T>(&mut self, result: Result<T, TenantDbError>) -> Result<T, TenantDbError> {
+        if matches!(self.worker.conn.is_autocommit(), Ok(true)) {
+            self.ended = true;
+            return Err(TenantDbError::TransactionEnded);
+        }
+        result
+    }
+
     /// Execute a statement that returns no rows; returns the rows changed.
     pub fn execute(
         &mut self,
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<u64, TenantDbError> {
-        self.statements.set(self.statements.get() + 1);
-        self.worker.raw_execute(sql, &params.into())
+        self.admit(sql)?;
+        let result = self.worker.raw_execute(sql, &params.into());
+        self.settled(result)
     }
 
     /// Run a row-returning statement (`SELECT`, `... RETURNING`).
@@ -102,35 +152,21 @@ impl Tx<'_> {
         sql: &str,
         params: impl Into<Vec<Value>>,
     ) -> Result<Vec<Row>, TenantDbError> {
-        self.statements.set(self.statements.get() + 1);
-        self.worker.raw_query(sql, &params.into())
+        self.admit(sql)?;
+        let result = self.worker.raw_query(sql, &params.into());
+        self.settled(result)
     }
 
     /// Run several `;`-separated statements without parameters.
     pub fn execute_batch(&mut self, sql: &str) -> Result<(), TenantDbError> {
-        self.statements.set(self.statements.get() + 1);
-        self.worker.raw_batch(sql)
+        self.admit(sql)?;
+        let result = self.worker.raw_batch(sql);
+        self.settled(result)
     }
 }
 
 fn to_turso_params(params: &[Value]) -> Vec<turso::Value> {
     params.iter().map(Value::to_turso).collect()
-}
-
-/// `ROLLBACK TO [SAVEPOINT] name`, which keeps the transaction open.
-fn rolls_back_to_savepoint(sql: &str) -> bool {
-    stmt_cache::head_is(sql, "ROLLBACK")
-        && sql
-            .split_whitespace()
-            .nth(1)
-            .is_some_and(|w| w.eq_ignore_ascii_case("TO"))
-}
-
-fn ends_transaction(sql: &str) -> bool {
-    ["COMMIT", "END", "ROLLBACK"]
-        .iter()
-        .any(|kw| stmt_cache::head_is(sql, kw))
-        && !rolls_back_to_savepoint(sql)
 }
 
 /// `ATTACH`/`DETACH` change what names resolve to without touching the main
@@ -189,6 +225,7 @@ impl Worker {
         worker.pragma("journal_mode", "WAL")?;
         worker.pragma("foreign_keys", if opts.foreign_keys { "ON" } else { "OFF" })?;
         worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
+        worker.keep_temp_storage_in_memory()?;
         worker.ensure_autocommit()?;
         if let Some(expected) = opts.expected_schema_version {
             worker.migrate_schema(expected, opts.migrations)?;
@@ -206,6 +243,7 @@ impl Worker {
         let mut worker = Self::from_db(db, path, opts, shared, true)?;
         worker.pragma("query_only", 1)?;
         worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
+        worker.keep_temp_storage_in_memory()?;
         worker.ensure_autocommit()?;
         Ok(worker)
     }
@@ -248,23 +286,13 @@ impl Worker {
             schema_cookie: Cell::new(None),
             cookie_stmt: RefCell::new(None),
             schema_dirty: Cell::new(false),
+            group: group_commit::GroupCommit::from_options(opts),
         })
     }
 
     /// Roll back whatever is open and verify autocommit; poison on failure.
     fn rollback(&mut self) {
-        if matches!(self.conn.is_autocommit(), Ok(true)) {
-            return;
-        }
-        let rolled_back = block_on(self.conn.execute("ROLLBACK", ()));
-        self.flush_schema_epoch();
-        if let Err(e) = rolled_back {
-            self.poison(format!("rollback failed: {e}"));
-            return;
-        }
-        if !matches!(self.conn.is_autocommit(), Ok(true)) {
-            self.poison("connection still in a transaction after rollback");
-        }
+        let _ = self.restore_autocommit();
     }
 
     fn begin_tx(&mut self, mode: TxMode) -> Result<(), TenantDbError> {
@@ -456,6 +484,15 @@ impl Worker {
         }
         let _ = reply.send(result);
         ended.then_some(TxEnd::Failed)
+    }
+
+    /// Ephemeral tables and indexes (IN lists, DISTINCT, sorts, two-pass
+    /// updates) otherwise each create and delete a directory and a file under
+    /// `TMPDIR`: several per message on the write path, contended across every
+    /// tenant's threads in one directory. They are small and short-lived, so
+    /// they stay in memory.
+    fn keep_temp_storage_in_memory(&self) -> Result<(), TenantDbError> {
+        self.pragma("temp_store", "MEMORY")
     }
 
     fn pragma(&self, name: &str, value: impl std::fmt::Display) -> Result<(), TenantDbError> {
@@ -761,14 +798,25 @@ impl Worker {
     }
 
     /// Invariant: between requests the connection is in autocommit. If a
-    /// transaction is somehow open, roll it back; if that fails, poison.
+    /// transaction is somehow open, warn and roll it back; if that fails,
+    /// poison.
     pub(crate) fn ensure_autocommit(&mut self) -> Result<(), TenantDbError> {
+        if matches!(self.conn.is_autocommit(), Ok(false)) {
+            tracing::warn!(path = %self.path.display(), "tenant db connection left in a transaction; rolling back");
+        }
+        self.restore_autocommit()
+    }
+
+    /// Roll back the transaction this thread is ending on purpose (its
+    /// closure failed or panicked, or its `COMMIT` failed) and verify
+    /// autocommit; poison on failure. Unlike [`Self::ensure_autocommit`] an
+    /// open transaction is expected here, so nothing is logged.
+    fn restore_autocommit(&mut self) -> Result<(), TenantDbError> {
         match self.conn.is_autocommit() {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(e) => return Err(self.poison(format!("autocommit probe failed: {e}"))),
         }
-        tracing::warn!(path = %self.path.display(), "tenant db connection left in a transaction; rolling back");
         let rolled_back = block_on(self.conn.execute("ROLLBACK", ()));
         self.flush_schema_epoch();
         if let Err(e) = rolled_back {
@@ -878,12 +926,7 @@ impl Worker {
             return Err(e.into());
         }
         let statements = Cell::new(0);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            f(&mut Tx {
-                worker: &*self,
-                statements: &statements,
-            })
-        }));
+        let outcome = catch_unwind(AssertUnwindSafe(|| f(&mut Tx::new(&*self, &statements))));
         let (result, end) = match outcome {
             Ok(Ok(value)) => {
                 if matches!(self.conn.is_autocommit(), Ok(true)) {
@@ -892,20 +935,20 @@ impl Worker {
                     match self.retrying("COMMIT") {
                         Ok(()) => (Ok(value), TxEnd::Commit),
                         Err(e) => {
-                            let restored = self.ensure_autocommit();
+                            let restored = self.restore_autocommit();
                             (Err(restored.err().unwrap_or(e).into()), TxEnd::Failed)
                         }
                     }
                 }
             }
-            Ok(Err(e)) => match self.ensure_autocommit() {
+            Ok(Err(e)) => match self.restore_autocommit() {
                 Ok(()) => (Err(e), TxEnd::Rollback),
                 Err(poisoned) => (Err(poisoned.into()), TxEnd::Rollback),
             },
             Err(payload) => {
                 let message = panic_message(payload.as_ref());
                 let error = self
-                    .ensure_autocommit()
+                    .restore_autocommit()
                     .err()
                     .unwrap_or(TenantDbError::Panicked(message));
                 (Err(error.into()), TxEnd::Rollback)
@@ -1015,12 +1058,15 @@ impl Worker {
 /// Thread body: serve requests until the channel closes or a shutdown arrives,
 /// then checkpoint.
 pub(crate) fn serve(mut worker: Worker, mut rx: UnboundedReceiver<Msg>, _slot: Option<LimitSlot>) {
-    while let Some(msg) = rx.blocking_recv() {
+    // The message that ended a write batch; served before reading further.
+    let mut carried: Option<Msg> = None;
+    while let Some(msg) = carried.take().or_else(|| rx.blocking_recv()) {
         match msg {
             Msg::Job(job) => {
                 job(&mut worker);
                 worker.flush_cache_stats();
             }
+            Msg::Write(first) => carried = worker.serve_write_batch(first, &mut rx),
             Msg::Begin(req) => worker.serve_begin(req),
             Msg::Shutdown(reply) => {
                 let result = if worker.read_only {

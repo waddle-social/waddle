@@ -411,33 +411,6 @@ describe("bots take no DMs and have no presence, so they are listed apart from p
     ]);
   });
 
-  test("the rail renders the Bots group with no Message action and no status dot", async () => {
-    occupantJidDirectory.record(ROOM, "helper", `${BOT}/bot`, true);
-    const groups = buildPeopleRail(sources({
-      activeRoomJid: ROOM,
-      roomPresence: { helper: "online", bob: "online" },
-      authorJidByNick: { helper: BOT, bob: "bob@example.com" },
-    }));
-    const html = (people: typeof groups.bots, bots: boolean) =>
-      renderVueComponent(
-        "../src/components/community/PeopleRailGroup.vue",
-        { title: bots ? "Bots" : "In this room", count: people.length, people, bots },
-        import.meta.url,
-      );
-
-    const botHtml = await html(groups.bots, true);
-    expect(botHtml).toContain("Bots · 1");
-    expect(botHtml).toContain("helper");
-    expect(botHtml).not.toContain("<button");
-    expect(botHtml).not.toContain("Message");
-    expect(botHtml).not.toContain("data-presence");
-
-    // The same markup for a person is a Message button with a dot.
-    const personHtml = await html(groups.room, false);
-    expect(personHtml).toContain('aria-label="Message bob, available"');
-    expect(personHtml).toContain('data-presence="available"');
-  });
-
   test("an avatar never shows a status for a known bot, even when handed one", async () => {
     occupantJidDirectory.record(ROOM, "helper", `${BOT}/bot`, true);
     const avatar = (jid: string) =>

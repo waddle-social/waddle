@@ -1,5 +1,5 @@
 use super::{
-    insert_groupchat_notification_recovery_in_transaction, upsert_in_transaction, BareJid,
+    insert_groupchat_notification_recovery_in_transaction, upsert_in_prepared_transaction, BareJid,
     ConversationKind, DatabaseInboxStorage, GroupchatNotificationRecovery,
     GroupchatNotificationRecoveryKey, InboxEntry, InboxStorage, MessageKey, StanzaId,
 };
@@ -44,7 +44,7 @@ fn groupchat_notification_recovery(
 }
 
 #[tokio::test]
-async fn upsert_in_transaction_rolls_back_or_commits_with_unread_increment() {
+async fn upsert_in_prepared_transaction_rolls_back_or_commits_with_unread_increment() {
     let storage = DatabaseInboxStorage::open(Some("sqlite::memory:"))
         .await
         .expect("storage");
@@ -54,7 +54,7 @@ async fn upsert_in_transaction_rolls_back_or_commits_with_unread_increment() {
 
     {
         let mut tx = database.begin().await.expect("begin rollback transaction");
-        let entry = upsert_in_transaction(
+        let entry = upsert_in_prepared_transaction(
             &mut tx,
             &user,
             InboxEntry::new(partner.clone(), ConversationKind::Direct, "rollback", 10),
@@ -71,7 +71,7 @@ async fn upsert_in_transaction_rolls_back_or_commits_with_unread_increment() {
         .is_empty());
 
     let mut tx = database.begin().await.expect("begin commit transaction");
-    let first = upsert_in_transaction(
+    let first = upsert_in_prepared_transaction(
         &mut tx,
         &user,
         InboxEntry::new(partner.clone(), ConversationKind::Direct, "first", 20),
@@ -79,7 +79,7 @@ async fn upsert_in_transaction_rolls_back_or_commits_with_unread_increment() {
     )
     .await
     .expect("first upsert in commit transaction");
-    let second = upsert_in_transaction(
+    let second = upsert_in_prepared_transaction(
         &mut tx,
         &user,
         InboxEntry::new(partner.clone(), ConversationKind::Direct, "second", 30),
@@ -108,7 +108,7 @@ async fn groupchat_notification_recovery_in_transaction_rolls_back_or_commits() 
 
     {
         let mut tx = database.begin().await.expect("begin rollback transaction");
-        upsert_in_transaction(
+        upsert_in_prepared_transaction(
             &mut tx,
             &user,
             InboxEntry::new(room.clone(), ConversationKind::MucRoom, "rollback", 10),
@@ -131,7 +131,7 @@ async fn groupchat_notification_recovery_in_transaction_rolls_back_or_commits() 
     assert_eq!(groupchat_notification_recovery_row_count(&storage).await, 0);
 
     let mut tx = database.begin().await.expect("begin commit transaction");
-    upsert_in_transaction(
+    upsert_in_prepared_transaction(
         &mut tx,
         &user,
         InboxEntry::new(room.clone(), ConversationKind::MucRoom, "commit", 20),

@@ -1,7 +1,8 @@
 use super::{
     build_fetch_threads_iq, fetch_threads_query_from_options, parse_dm_bookmarks_response,
     surface_bookmark, verify_iq_from_matches_query, BookmarkItem, Element,
-    WaddleFetchThreadsOptions, WaddleThreadSort, WaddleThreadStatusFilter,
+    SetRoomMembershipOptions, WaddleFetchThreadsOptions, WaddleRoomMembership, WaddleThreadSort,
+    WaddleThreadStatusFilter,
 };
 
 #[test]
@@ -214,4 +215,29 @@ fn surface_bookmark_scans_past_fallbackless_notify_sibling() {
         Some(waddle_xmpp_client::xep::xep0492::NotifyMode::Always)
     );
     assert!(surfaced.rich_payload_opt_in);
+}
+
+#[test]
+fn set_room_membership_options_read_the_chat_shape() {
+    let left: SetRoomMembershipOptions = serde_json::from_value(serde_json::json!({
+        "roomJid": "lobby@muc.example.test",
+        "membership": { "kind": "left" },
+        "name": "Lobby",
+    }))
+    .expect("left options");
+    assert_eq!(left.room_jid, "lobby@muc.example.test");
+    assert!(matches!(left.membership, WaddleRoomMembership::Left));
+    assert_eq!(left.name.as_deref(), Some("Lobby"));
+
+    let joined: SetRoomMembershipOptions = serde_json::from_value(serde_json::json!({
+        "roomJid": "lobby@muc.example.test",
+        "membership": { "kind": "joined", "notifyMode": "on-mention" },
+    }))
+    .expect("joined options");
+    assert!(matches!(
+        joined.membership,
+        WaddleRoomMembership::Joined {
+            notify_mode: waddle_xmpp_client::xep::xep0492::NotifyMode::OnMention
+        }
+    ));
 }

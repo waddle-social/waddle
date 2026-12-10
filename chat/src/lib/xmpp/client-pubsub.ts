@@ -83,6 +83,9 @@ export interface UserBookmarkItem {
   richPayloadOptIn: boolean;
 }
 
+/** Whether the user is in a room, as their own XEP-0402 bookmark records it. */
+export type RoomMembership = { kind: "left" } | { kind: "joined"; notifyMode: NotifyMode };
+
 /** Typed outcome of [[BrowserXmppClient.setRoomNotificationMode]].
  *
  * `node-config-mismatch` separates the recoverable XEP-0060
@@ -213,6 +216,11 @@ export type PubsubWasmClient = {
     name?: string;
     richPayloadOptIn?: boolean;
   }) => Promise<SetRoomNotificationModeOutcome>;
+  set_room_membership?: (options: {
+    roomJid: string;
+    membership: RoomMembership;
+    name?: string;
+  }) => Promise<SetRoomNotificationModeOutcome>;
   fetch_dm_bookmarks?: () => Promise<DmBookmarkItem[] | null>;
   set_dm_notification_mode?: (options: {
     dmJid: string;
@@ -284,6 +292,28 @@ export class PubsubManager {
    * its cached entry with this value rather than trusting the
    * requested mode in isolation.
    */
+  /**
+   * Leave or rejoin a room for every client of the account: the user's
+   * XEP-0402 bookmark gets `autojoin` off and notifications off when
+   * leaving, `autojoin` on and `notifyMode` when rejoining. Sends no room
+   * presence. Resolves with the same typed outcome as
+   * [[setRoomNotificationMode]].
+   */
+  async setRoomMembership(opts: {
+    roomJid: string;
+    membership: RoomMembership;
+    name?: string;
+  }): Promise<SetRoomNotificationModeOutcome> {
+    try {
+      const xmpp = await this.deps.requireConnectedXmpp();
+      if (!xmpp.set_room_membership) return { kind: "error" };
+      return await xmpp.set_room_membership(opts);
+    } catch (error) {
+      console.warn("[xmpp] XEP-0402 membership publish failed:", error);
+      return { kind: "error" };
+    }
+  }
+
   async setRoomNotificationMode(opts: {
     roomJid: string;
     mode: "always" | "on-mention" | "never";

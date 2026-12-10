@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
-import { computed, reactive, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { ChevronLeft } from "lucide-vue-next";
 import spotError from "@waddle/design/assets/spot-error.svg?url";
-import { css } from "styled-system/css";
-import { seg, toggle } from "styled-system/recipes";
+import { css, cx } from "styled-system/css";
+import { btn, seg, toggle } from "styled-system/recipes";
 import { feedbackClass, settingsClasses as sc, type FeedbackTone } from "@/components/chat/settings-classes";
 import { useTheme, type ThemeMode } from "@/preferences/theme";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import ChatStateSwitcher from "@/components/chat/ChatStateSwitcher.vue";
 import ConsistentColorSwitcher from "@/components/chat/ConsistentColorSwitcher.vue";
-import ServersViewSwitcher from "@/components/chat/ServersViewSwitcher.vue";
 import ReadReceiptSwitcher from "@/components/chat/ReadReceiptSwitcher.vue";
 import ScrollDirectionSwitcher from "@/components/chat/ScrollDirectionSwitcher.vue";
 import VCardEditor from "@/components/chat/VCardEditor.vue";
 import VersionFooter from "@/components/chat/VersionFooter.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import CallSettingsDialog from "@/components/calls/CallSettingsDialog.vue";
 import type { XmppServerVersion } from "@/shell/version";
 import type { WaddleSession } from "@/lib/server-auth";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
@@ -21,10 +23,8 @@ import { clearManualActivity, setManualActivity } from "@/presence/self-activity
 import {
   buildActivityPublication,
   buildMoodPublication,
-  buildTunePublication,
   describeActivityPublication,
   describeMoodPublication,
-  describeTunePublication,
   formatPepKeyword,
   GENERAL_ACTIVITIES,
   MOOD_KINDS,
@@ -32,21 +32,43 @@ import {
   type ActivityStatusDraft,
   type ActivityValidationErrors,
   type MoodStatusDraft,
-  type TuneStatusDraft,
-  type TuneValidationErrors,
 } from "@/lib/status-publication-ui";
 
 const props = defineProps<{
   session: WaddleSession;
   xmppClient?: BrowserXmppClient | null;
   messageSoundsEnabled?: boolean;
+  notificationPermission?: NotificationPermission;
+  notificationsEnabled?: boolean;
   webCommitSha?: string;
   serverVersion?: XmppServerVersion | null;
+  /** The section to open at, by its id ("status", "profile", …). */
+  section?: string | null;
 }>();
+
+/** The page's sections, in order; each `id` is the section's element id. */
+const SECTIONS = [
+  { id: "profile", label: "Profile" },
+  { id: "status", label: "Status" },
+  { id: "appearance", label: "Appearance" },
+  { id: "notifications", label: "Notifications" },
+  { id: "messages", label: "Messages" },
+  { id: "voice-video", label: "Voice & video" },
+  { id: "about", label: "About" },
+] as const;
+function goToSection(id: string) {
+  document.getElementById(id)?.scrollIntoView({ block: "start" });
+}
+watch(() => props.section, (id) => { if (id) void nextTick(() => goToSection(id)); }, { immediate: true });
+const sectionNavClass = css({ display: "flex", flexWrap: "wrap", gap: "1.5" });
+const sectionLinkClass = btn({ size: "sm" });
 
 const emit = defineEmits<{
   close: [];
+  logout: [];
   "toggle-message-sounds": [];
+  "request-notifications": [];
+  "toggle-notifications": [];
 }>();
 
 interface StatusFeedback {
@@ -57,17 +79,19 @@ interface StatusFeedback {
 const pageScrollClass = css({ flex: 1, minWidth: 0, minHeight: 0, overflowY: "auto", bg: "bg", color: "fg" });
 const pageClass = css({
   width: "100%",
-  maxWidth: "760px",
+  maxWidth: "form",
   boxSizing: "border-box",
   display: "flex",
   flexDirection: "column",
-  gap: "3",
+  gap: "4",
   padding: "{spacing.4} {spacing.3} {spacing.12}",
-  md: { gap: "5", padding: "{spacing.8} {spacing.10} {spacing.16}" },
+  md: { gap: "6", padding: "{spacing.8} {spacing.10} {spacing.16}" },
 });
+const headClass = css({ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3" });
+const backClass = cx(btn({ size: "sm" }), css({ _coarse: { minHeight: "target" } }));
 const titleClass = css({
   position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap",
-  md: { position: "static", width: "auto", height: "auto", overflow: "visible", clip: "auto", margin: 0, font: "700 30px/1.2 {fonts.display}", letterSpacing: "-0.01em" },
+  md: { position: "static", width: "auto", height: "auto", overflow: "visible", clip: "auto", margin: 0, font: "700 {fontSizes.3xl}/{lineHeights.3xl} {fonts.display}", letterSpacing: "-0.01em" },
 });
 const offlineClass = css({
   display: "flex",
@@ -78,10 +102,10 @@ const offlineClass = css({
   borderRadius: "control",
   bg: "color-mix(in srgb, {colors.presence.away} 12%, transparent)",
   border: "1px solid color-mix(in srgb, {colors.presence.away} 40%, transparent)",
-  fontSize: "14px",
+  fontSize: "sm",
   "& img": { width: "36px", height: "36px", flex: "none" },
 });
-const themeGridClass = css({ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "2.5" });
+const themeGridClass = css({ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "3" });
 const themeOptionClass = css({
   display: "flex",
   flexDirection: "column",
@@ -91,7 +115,7 @@ const themeOptionClass = css({
   border: "2px solid {colors.border.soft}",
   cursor: "pointer",
   "&:has(input:checked)": { borderColor: "action" },
-  "&:has(input:focus-visible)": { outline: "3px solid {colors.focus}", outlineOffset: "2px" },
+  "&:has(input:focus-visible)": { outline: "focus", outlineOffset: "2px" },
 });
 const themeSwatchClass = css({
   display: "flex",
@@ -103,16 +127,40 @@ const themeSwatchClass = css({
   borderRadius: "sm",
   bg: "bg",
   border: "1px solid {colors.border}",
-  "& > :first-child": { width: "40%", height: "10px", borderRadius: "5px", bg: "surface.2", border: "1px solid {colors.border.soft}" },
-  "& > :last-child": { width: "30%", height: "10px", borderRadius: "5px", bg: "action", marginLeft: "auto" },
+  "& > :first-child": { width: "40%", height: "10px", borderRadius: "pill", bg: "surface.2", border: "1px solid {colors.border.soft}" },
+  "& > :last-child": { width: "30%", height: "10px", borderRadius: "pill", bg: "action", marginLeft: "auto" },
 });
-const themeLabelClass = css({ display: "flex", alignItems: "center", gap: "2", fontSize: "14px", "& input": { accentColor: "action", margin: 0 } });
+const themeLabelClass = css({ display: "flex", alignItems: "center", gap: "2", fontSize: "sm", "& input": { accentColor: "action", margin: 0 } });
 const segClass = seg();
 const statusSegClass = [segClass, css({ alignSelf: "flex-start" })];
 const rowClass = css({ display: "flex", alignItems: "center", gap: "3", flexWrap: "wrap" });
-const rowCopyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", fontSize: "15px" });
+const rowCopyClass = css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "0.5", fontSize: "md" });
 const switchClass = toggle();
 const formClass = css({ display: "flex", flexDirection: "column", gap: "4" });
+const dangerClass = btn({ variant: "danger" });
+
+// Escape closes Settings, unless a field, menu or dialog has the key.
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='combobox']")) return;
+  emit("close");
+}
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+
+const callSettingsOpen = ref(false);
+const signOutOpen = ref(false);
+
+function confirmSignOut() {
+  signOutOpen.value = false;
+  emit("logout");
+}
+
+function toggleDesktopNotifications() {
+  if (props.notificationPermission === "denied") return;
+  emit(props.notificationPermission === "granted" ? "toggle-notifications" : "request-notifications");
+}
 
 const { mode: themeMode, setTheme } = useTheme();
 const themeOptions: ReadonlyArray<{ value: ThemeMode; label: string }> = [
@@ -150,15 +198,8 @@ const activityDraft = reactive<ActivityStatusDraft>({
   text: "",
 });
 
-const tuneDraft = reactive<TuneStatusDraft>({
-  artist: "",
-  title: "",
-  source: "",
-  length: "",
-  rating: "",
-  track: "",
-  uri: "",
-});
+/** XEP-0118 user tune: what is playing, by artist and title. */
+const tuneDraft = reactive({ artist: "", title: "" });
 
 const moodBusy = ref(false);
 const activityBusy = ref(false);
@@ -174,22 +215,33 @@ const activityFeedback = ref<StatusFeedback>({
 });
 const tuneFeedback = ref<StatusFeedback>({
   tone: "muted",
-  message: "Share what is playing now, or only the parts that matter.",
+  message: "Share what you are listening to right now.",
 });
-
 const activityErrors = ref<ActivityValidationErrors>({});
-const tuneErrors = ref<TuneValidationErrors>({});
 
-const normalizedActivitySpecific = computed(() => normalizeActivitySpecific(activityDraft.specific));
-const activitySpecificHint = computed(() => {
-  const raw = activityDraft.specific.trim();
-  if (!raw) return "Optional. If needed, spaces and punctuation become snake_case.";
-  if (!normalizedActivitySpecific.value) return "Use letters or numbers so we can publish a clean identifier.";
-  if (normalizedActivitySpecific.value !== raw.toLowerCase()) {
-    return `Will publish as ${normalizedActivitySpecific.value}.`;
-  }
-  return "Looks good.";
-});
+// Start from what is already published, so the form shows the current mood,
+// activity and tune instead of looking empty.
+watch(
+  () => props.xmppClient,
+  async (client) => {
+    if (!client) return;
+    const profile = await client.fetchUserPepProfile(props.session.jid).catch(() => null);
+    if (profile?.mood && !moodDraft.kind) {
+      moodDraft.kind = profile.mood.kind;
+      moodDraft.text = profile.mood.text ?? "";
+    }
+    if (profile?.activity && !activityDraft.general) {
+      activityDraft.general = profile.activity.general;
+      activityDraft.specific = profile.activity.specific ?? "";
+      activityDraft.text = profile.activity.text ?? "";
+    }
+    if (profile?.tune && !tuneDraft.artist && !tuneDraft.title) {
+      tuneDraft.artist = profile.tune.artist ?? "";
+      tuneDraft.title = profile.tune.title ?? "";
+    }
+  },
+  { immediate: true },
+);
 
 function normalizeError(value: unknown): string {
   return value instanceof Error ? value.message : "Something went wrong.";
@@ -206,30 +258,9 @@ function resetActivityDraft() {
   activityDraft.text = "";
 }
 
-function resetTuneDraft() {
-  tuneDraft.artist = "";
-  tuneDraft.title = "";
-  tuneDraft.source = "";
-  tuneDraft.length = "";
-  tuneDraft.rating = "";
-  tuneDraft.track = "";
-  tuneDraft.uri = "";
-}
-
 function applyActivityDraft() {
-  activityDraft.specific = normalizedActivitySpecific.value;
+  activityDraft.specific = normalizeActivitySpecific(activityDraft.specific);
   activityDraft.text = activityDraft.text.trim();
-}
-
-function applyTuneDraft(publication: ReturnType<typeof buildTunePublication>["publication"]) {
-  if (!publication) return;
-  tuneDraft.artist = publication.artist ?? "";
-  tuneDraft.title = publication.title ?? "";
-  tuneDraft.source = publication.source ?? "";
-  tuneDraft.length = publication.length?.toString() ?? "";
-  tuneDraft.rating = publication.rating?.toString() ?? "";
-  tuneDraft.track = publication.track ?? "";
-  tuneDraft.uri = publication.uri ?? "";
 }
 
 async function publishMoodStatus() {
@@ -285,6 +316,53 @@ async function clearMoodStatus() {
     };
   } finally {
     moodBusy.value = false;
+  }
+}
+
+async function publishTuneStatus() {
+  const artist = tuneDraft.artist.trim();
+  const title = tuneDraft.title.trim();
+  if (!artist && !title) {
+    tuneFeedback.value = { tone: "error", message: "Add an artist or a title to share." };
+    return;
+  }
+  if (!props.xmppClient) {
+    tuneFeedback.value = { tone: "error", message: "Reconnect before publishing what you are listening to." };
+    return;
+  }
+
+  tuneBusy.value = true;
+  try {
+    await props.xmppClient.publishTune({ ...(artist ? { artist } : {}), ...(title ? { title } : {}) });
+    tuneDraft.artist = artist;
+    tuneDraft.title = title;
+    tuneFeedback.value = {
+      tone: "success",
+      message: `Listening to ${[title, artist].filter(Boolean).join(" — ")}.`,
+    };
+  } catch (error) {
+    tuneFeedback.value = { tone: "error", message: normalizeError(error) };
+  } finally {
+    tuneBusy.value = false;
+  }
+}
+
+async function clearTuneStatus() {
+  if (!props.xmppClient) {
+    tuneFeedback.value = { tone: "error", message: "Reconnect before clearing what you are listening to." };
+    return;
+  }
+
+  tuneBusy.value = true;
+  try {
+    await props.xmppClient.retractTune();
+    tuneDraft.artist = "";
+    tuneDraft.title = "";
+    tuneFeedback.value = { tone: "success", message: "Listening cleared." };
+  } catch (error) {
+    tuneFeedback.value = { tone: "error", message: normalizeError(error) };
+  } finally {
+    tuneBusy.value = false;
   }
 }
 
@@ -346,113 +424,45 @@ async function clearActivityStatus() {
   }
 }
 
-async function publishTuneStatus() {
-  const { publication, errors } = buildTunePublication(tuneDraft);
-  tuneErrors.value = errors;
-  if (!publication) {
-    tuneFeedback.value = {
-      tone: "error",
-      message: errors.form ?? "Check the tune fields and try again.",
-    };
-    return;
-  }
-  if (!props.xmppClient) {
-    tuneFeedback.value = { tone: "error", message: "Reconnect before publishing your tune." };
-    return;
-  }
-
-  tuneBusy.value = true;
-  try {
-    await props.xmppClient.publishTune(publication);
-    applyTuneDraft(publication);
-    tuneFeedback.value = {
-      tone: "success",
-      message: describeTunePublication(publication),
-    };
-  } catch (error) {
-    tuneFeedback.value = {
-      tone: "error",
-      message: normalizeError(error),
-    };
-  } finally {
-    tuneBusy.value = false;
-  }
-}
-
-async function clearTuneStatus() {
-  tuneErrors.value = {};
-  if (!props.xmppClient) {
-    tuneFeedback.value = { tone: "error", message: "Reconnect before clearing your tune." };
-    return;
-  }
-
-  tuneBusy.value = true;
-  try {
-    await props.xmppClient.retractTune();
-    resetTuneDraft();
-    tuneFeedback.value = {
-      tone: "success",
-      message: "Tune cleared.",
-    };
-  } catch (error) {
-    tuneFeedback.value = {
-      tone: "error",
-      message: normalizeError(error),
-    };
-  } finally {
-    tuneBusy.value = false;
-  }
-}
 </script>
 
 
 <template>
   <div :class="pageScrollClass">
     <main :class="pageClass">
-      <h1 :class="titleClass">Settings</h1>
+      <header :class="headClass">
+        <button type="button" :class="backClass" @click="emit('close')">
+          <ChevronLeft aria-hidden="true" />
+          Back
+        </button>
+        <h1 :class="titleClass">Settings</h1>
+      </header>
 
       <p v-if="!xmppClient" :class="offlineClass" role="status">
         <img :src="spotError" alt="" />
-        Reconnect to edit your profile and status.
+        Reconnect to edit your profile, mood and activity.
       </p>
 
-      <VCardEditor :xmpp-client="xmppClient" :self-jid="session.jid">
-        <template #avatar>
-          <UserAvatar :name="session.username" :jid="session.jid" :fallback-src="session.avatar_url" size="lg" />
-        </template>
-      </VCardEditor>
+      <nav :class="sectionNavClass" aria-label="Settings sections">
+        <button v-for="item in SECTIONS" :key="item.id" type="button" :class="sectionLinkClass" @click="goToSection(item.id)">
+          {{ item.label }}
+        </button>
+      </nav>
 
-      <section id="appearance" :class="sc.card" aria-labelledby="appearance-title">
-        <h2 id="appearance-title" :class="sc.heading">Appearance</h2>
-        <div role="radiogroup" aria-label="Theme" :class="themeGridClass">
-          <label v-for="option in themeOptions" :key="option.value" :class="themeOptionClass">
-            <!-- The System swatch takes the resolved page theme. -->
-            <span
-              :class="themeSwatchClass"
-              :data-theme="option.value === 'system' ? undefined : option.value"
-              aria-hidden="true"
-              ><span /><span
-            /></span>
-            <span :class="themeLabelClass">
-              <input
-                type="radio"
-                name="theme"
-                :value="option.value"
-                :checked="themeMode === option.value"
-                @change="setTheme(option.value)"
-              />
-              {{ option.label }}
-            </span>
-          </label>
-        </div>
-      </section>
+      <div id="profile">
+        <VCardEditor :xmpp-client="xmppClient" :self-jid="session.jid">
+          <template #avatar>
+            <UserAvatar :name="session.username" :jid="session.jid" :fallback-src="session.avatar_url" size="lg" />
+          </template>
+        </VCardEditor>
+      </div>
 
       <section id="status" :class="sc.card" aria-labelledby="status-title">
         <div :class="sc.cardHead">
-          <h2 id="status-title" :class="sc.heading">Status</h2>
+          <h2 id="status-title" :class="sc.heading">Mood &amp; activity</h2>
           <p :class="sc.caption">Shown to your contacts next to your name.</p>
         </div>
-        <div role="group" aria-label="Status type" :class="statusSegClass">
+        <div role="group" aria-label="Mood, activity or listening" :class="statusSegClass">
           <button
             v-for="tab in statusTabs"
             :key="tab.value"
@@ -515,9 +525,7 @@ async function clearTuneStatus() {
                 placeholder="deep focus"
                 type="text"
               />
-              <small :class="activityErrors.specific ? sc.hintError : sc.hint">
-                {{ activityErrors.specific ?? activitySpecificHint }}
-              </small>
+              <small v-if="activityErrors.specific" :class="sc.hintError">{{ activityErrors.specific }}</small>
             </label>
             <label :class="[sc.label, sc.wide]">
               Note (optional)
@@ -544,75 +552,80 @@ async function clearTuneStatus() {
         <form v-else :class="formClass" aria-label="Listening" @submit.prevent="publishTuneStatus">
           <div :class="sc.grid">
             <label :class="sc.label">
-              Title
-              <input v-model="tuneDraft.title" :class="sc.input" maxlength="120" placeholder="Come Together" type="text" />
-            </label>
-            <label :class="sc.label">
               Artist
-              <input v-model="tuneDraft.artist" :class="sc.input" maxlength="120" placeholder="The Beatles" type="text" />
+              <input v-model="tuneDraft.artist" :class="sc.input" maxlength="160" placeholder="Nina Simone" type="text" />
             </label>
             <label :class="sc.label">
-              Album or source (optional)
-              <input v-model="tuneDraft.source" :class="sc.input" maxlength="120" placeholder="Abbey Road" type="text" />
-            </label>
-            <label :class="sc.label">
-              Track number (optional)
-              <input v-model="tuneDraft.track" :class="sc.input" maxlength="40" placeholder="1" type="text" />
-            </label>
-            <label :class="sc.label">
-              Length in seconds (optional)
-              <input
-                v-model="tuneDraft.length"
-                :class="sc.input"
-                :aria-invalid="tuneErrors.length ? 'true' : undefined"
-                inputmode="numeric"
-                placeholder="259"
-                type="text"
-              />
-              <small :class="tuneErrors.length ? sc.hintError : sc.hint">{{ tuneErrors.length ?? "Whole seconds." }}</small>
-            </label>
-            <label :class="sc.label">
-              Rating (optional)
-              <input
-                v-model="tuneDraft.rating"
-                :class="sc.input"
-                :aria-invalid="tuneErrors.rating ? 'true' : undefined"
-                inputmode="numeric"
-                placeholder="9"
-                type="text"
-              />
-              <small :class="tuneErrors.rating ? sc.hintError : sc.hint">{{ tuneErrors.rating ?? "1 to 10." }}</small>
-            </label>
-            <label :class="[sc.label, sc.wide]">
-              Link (optional)
-              <input
-                v-model="tuneDraft.uri"
-                :class="sc.input"
-                :aria-invalid="tuneErrors.uri ? 'true' : undefined"
-                maxlength="240"
-                placeholder="https://… or spotify:track:…"
-                type="text"
-              />
-              <small :class="tuneErrors.uri ? sc.hintError : sc.hint">{{ tuneErrors.uri ?? "A full URL or URI." }}</small>
+              Title
+              <input v-model="tuneDraft.title" :class="sc.input" maxlength="160" placeholder="Feeling Good" type="text" />
             </label>
           </div>
           <div :class="sc.actions">
             <button type="submit" :class="sc.primary" :disabled="tuneBusy || !xmppClient">
-              {{ tuneBusy ? "Sharing…" : "Set tune" }}
+              {{ tuneBusy ? "Sharing…" : "Set listening" }}
             </button>
             <button type="button" :class="sc.secondary" :disabled="tuneBusy || !xmppClient" @click="clearTuneStatus">
               Clear
             </button>
-            <p :class="feedbackClass(tuneErrors.form ? 'error' : tuneFeedback.tone)" aria-live="polite">
-              {{ tuneErrors.form ?? tuneFeedback.message }}
-            </p>
+            <p :class="feedbackClass(tuneFeedback.tone)" aria-live="polite">{{ tuneFeedback.message }}</p>
           </div>
         </form>
+
       </section>
 
-      <section id="messages" :class="sc.card" aria-labelledby="messages-title">
-        <h2 id="messages-title" :class="sc.heading">Messages</h2>
-        <ScrollDirectionSwitcher />
+      <section id="appearance" :class="sc.card" aria-labelledby="appearance-title">
+        <h2 id="appearance-title" :class="sc.heading">Appearance</h2>
+        <div role="radiogroup" aria-label="Theme" :class="themeGridClass">
+          <label v-for="option in themeOptions" :key="option.value" :class="themeOptionClass">
+            <!-- The System swatch takes the resolved page theme. -->
+            <span
+              :class="themeSwatchClass"
+              :data-theme="option.value === 'system' ? undefined : option.value"
+              aria-hidden="true"
+              ><span /><span
+            /></span>
+            <span :class="themeLabelClass">
+              <input
+                type="radio"
+                name="theme"
+                :value="option.value"
+                :checked="themeMode === option.value"
+                @change="setTheme(option.value)"
+              />
+              {{ option.label }}
+            </span>
+          </label>
+        </div>
+        <ConsistentColorSwitcher />
+      </section>
+
+
+      <section id="notifications" :class="sc.card" aria-labelledby="notifications-title">
+        <h2 id="notifications-title" :class="sc.heading">Notifications</h2>
+        <div :class="rowClass">
+          <span :class="rowCopyClass">
+            <span id="desktop-notifications-title">Desktop notifications</span>
+            <span id="desktop-notifications-description" :class="sc.caption">
+              {{
+                notificationPermission === "denied"
+                  ? "Blocked by the browser. Allow notifications for this site in your browser settings."
+                  : notificationPermission === "granted" && notificationsEnabled
+                    ? "Desktop notifications are on for this device."
+                    : "Desktop notifications are off for this device."
+              }}
+            </span>
+          </span>
+          <button
+            type="button"
+            role="switch"
+            :class="switchClass"
+            :aria-checked="notificationPermission === 'granted' && notificationsEnabled === true"
+            :disabled="notificationPermission === 'denied'"
+            aria-labelledby="desktop-notifications-title"
+            aria-describedby="desktop-notifications-description"
+            @click="toggleDesktopNotifications"
+          />
+        </div>
         <div :class="rowClass">
           <span :class="rowCopyClass">
             <span id="message-sounds-title">Message sounds</span>
@@ -630,20 +643,50 @@ async function clearTuneStatus() {
             @click="emit('toggle-message-sounds')"
           />
         </div>
-        <ReadReceiptSwitcher />
-        <ChatStateSwitcher />
-        <ConsistentColorSwitcher />
       </section>
 
-      <section id="navigation" :class="sc.card" aria-labelledby="navigation-title">
-        <h2 id="navigation-title" :class="sc.heading">Navigation</h2>
-        <ServersViewSwitcher />
+      <section id="messages" :class="sc.card" aria-labelledby="messages-title">
+        <h2 id="messages-title" :class="sc.heading">Messages</h2>
+        <ScrollDirectionSwitcher />
+        <ReadReceiptSwitcher />
+        <ChatStateSwitcher />
+      </section>
+
+      <section id="voice-video" :class="sc.card" aria-labelledby="voice-video-title">
+        <div :class="rowClass">
+          <span :class="rowCopyClass">
+            <h2 id="voice-video-title" :class="sc.heading">Voice &amp; video</h2>
+            <span :class="sc.caption">Microphone, camera, speaker and background for huddles and calls.</span>
+          </span>
+          <button type="button" :class="sc.secondary" aria-label="Open voice and video settings" @click="callSettingsOpen = true">
+            Open
+          </button>
+        </div>
       </section>
 
       <section id="about" :class="sc.card" aria-labelledby="about-title">
         <h2 id="about-title" :class="sc.heading">About this build</h2>
         <VersionFooter :web-commit-sha="webCommitSha" :server-version="serverVersion" layout="detail" />
       </section>
+
+      <section id="sign-out" :class="sc.card" aria-label="Sign out">
+        <div :class="rowClass">
+          <span :class="rowCopyClass">
+            <span>Signed in as</span>
+            <span :class="sc.caption">{{ session.jid }}</span>
+          </span>
+          <button type="button" :class="dangerClass" @click="signOutOpen = true">Sign out</button>
+        </div>
+      </section>
     </main>
+    <CallSettingsDialog v-model:open="callSettingsOpen" />
+    <ConfirmDialog
+      v-model:open="signOutOpen"
+      :title="`Sign out of ${session.jid}?`"
+      :message="`${session.jid} is signed out on this device and its local data is removed.`"
+      confirm-label="Sign out"
+      destructive
+      @confirm="confirmSignOut"
+    />
   </div>
 </template>

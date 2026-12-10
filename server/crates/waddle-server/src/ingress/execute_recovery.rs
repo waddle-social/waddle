@@ -1,13 +1,16 @@
 //! Commit notification work and its recorded obligations under one canonical lock.
 use crate::ingress::decision::IngressDecision;
+use crate::ingress::EffectReceiptKey;
 use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    settle_recorded, CanonicalMessageRepository, EffectReceiptRepository, IngressUowError,
-    RecoveryCompletion, RecoveryReceiptRepository,
+    settle_recorded_in_write, CanonicalMessageRepository, EffectReceiptRepository, IngressUowError,
+    IngressWrite, RecoveryCompletion, RecoveryReceiptRepository, Settle,
 };
 use crate::notification_outbox::NotificationCandidateInsertOutcome;
 use crate::server::routes::interpret::effects::room::ExternalRoomEffect;
 use crate::server::routes::interpret::effects::{EffectOutcome, SettledCompletion, SettledOutcome};
+use std::time::Duration;
+use waddle_xmpp::ingress::MessageKey;
 use waddle_xmpp::ingress::{
     GroupchatNotificationRecoveryAction, GroupchatNotificationRecoveryMutation,
     IngressEffectIntent, NotificationActivityMutation, NotificationCandidateOutcome,
@@ -47,6 +50,26 @@ async fn store(
     index: usize,
     effect: &ExternalRoomEffect,
 ) -> Result<SettledOutcome, IngressUowError> {
+    if !matches!(effect, ExternalRoomEffect::NotificationCandidate { .. }) {
+        return Err(IngressUowError::EffectIntentMessageMissing);
+    }
+    let key = decision
+        .message_key
+        .ok_or(IngressUowError::EffectIntentMessageMissing)?;
+    let effect = effect.clone();
+    let receipts = decision.external_receipts[index].clone();
+    uow.write_command(Duration::from_millis(100), move |write| {
+        store_in_write(write, key, &effect, &receipts).map(Settle::Commit)
+    })
+    .await
+}
+
+fn store_in_write(
+    write: &mut IngressWrite<'_, '_, '_>,
+    key: MessageKey,
+    effect: &ExternalRoomEffect,
+    receipts: &[EffectReceiptKey],
+) -> Result<SettledOutcome, IngressUowError> {
     let ExternalRoomEffect::NotificationCandidate {
         owner,
         room,
@@ -57,16 +80,7 @@ async fn store(
     else {
         return Err(IngressUowError::EffectIntentMessageMissing);
     };
-    let key = decision
-        .message_key
-        .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-    let mut tx = uow
-        .begin_with_timeouts(
-            std::time::Duration::from_millis(100),
-            std::time::Duration::from_millis(250),
-        )
-        .await?;
-    if !CanonicalMessageRepository::lock(&mut tx, key).await? {
+    if !CanonicalMessageRepository::lock_in_write(write.transaction_mut(), key)? {
         return Err(IngressUowError::EffectIntentMessageMissing);
     }
     let mut evidence = Vec::new();
@@ -80,14 +94,12 @@ async fn store(
         let created_at_ms = recovery
             .as_ref()
             .map_or_else(crate::time::now_ms, |recovery| recovery.created_at_ms);
-        let outcome = match RecoveryReceiptRepository::insert_candidate(
-            &mut tx,
+        let outcome = match RecoveryReceiptRepository::insert_candidate_in_write(
+            write,
             key,
             candidate,
             created_at_ms,
-        )
-        .await?
-        {
+        )? {
             NotificationCandidateInsertOutcome::Inserted => NotificationCandidateOutcome::Inserted,
             NotificationCandidateInsertOutcome::Duplicate => {
                 NotificationCandidateOutcome::Duplicate
@@ -102,6 +114,7 @@ async fn store(
             },
         });
     }
+    let tx = write.transaction_mut();
     if let Some(recovery) = recovery {
         if &recovery.key.recipient != owner
             || &recovery.key.room != room
@@ -109,7 +122,7 @@ async fn store(
         {
             return Err(IngressUowError::EffectIntentConflict);
         }
-        match RecoveryReceiptRepository::complete(&mut tx, key, &recovery.key).await? {
+        match RecoveryReceiptRepository::complete_in_write(tx, key, &recovery.key)? {
             RecoveryCompletion::Missing => return Err(IngressUowError::EffectIntentMessageMissing),
             RecoveryCompletion::Completed | RecoveryCompletion::AlreadyCompleted => {}
         }
@@ -144,21 +157,18 @@ async fn store(
             },
         });
     }
-    let persisted = settle_recorded(&mut tx, key, &evidence).await?;
+    let persisted = settle_recorded_in_write(tx, key, &evidence)?;
     let mut complete = true;
-    for receipt in &decision.external_receipts[index] {
-        if !EffectReceiptRepository::contains(
-            &mut tx,
+    for receipt in receipts {
+        if !EffectReceiptRepository::contains_in_write(
+            tx,
             key,
             receipt.kind,
             &receipt.semantic_identity_hash,
-        )
-        .await?
-        {
+        )? {
             complete = false;
         }
     }
-    tx.commit().await?;
     Ok(SettledOutcome {
         refusal: None,
         persisted,

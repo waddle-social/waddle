@@ -114,7 +114,7 @@ Never add a tenant attribute to these instruments.
 
 `#[track_caller]` does not work on an `async fn`, so the begin entry points
 (`TenantDb::begin`, `Database::begin*`, the `typed_entry` begin functions,
-`IngressUnitOfWork::begin*`, `IngressSubstrate::begin`, the host-grant,
+`IngressUnitOfWork::begin*`, `IngressSubstrate::begin`, the
 account-binding and durable-SM `begin_write` helpers, `ConnectionGuard`
 `execute`/`query`/`execute_batch`) are ordinary functions that capture the
 caller and return a future. A wrapper that is still an `async fn` reports its
@@ -124,13 +124,20 @@ in `auth/session_endings.rs` and `notification_outbox/legacy_ancestry`,
 `begin_queue_acceptance` and `begin_prune_transaction` in
 `notification_outbox`, `begin_for_account` in `db/s2s_accounts.rs`,
 `begin_for_subscription` in `permissions/s2s_spaces.rs`,
-`begin_exclusive_relation` in `permissions/tuple/store.rs`, `begin_fence` and
-`begin_read`/`begin_interactive_read` in `permissions/host_grant`, `begin` in
+`begin_exclusive_relation` in `permissions/tuple/store.rs`, `begin` in
 `sm/pending_delivery/database/recovery_order.rs`,
 `account_bindings::begin_authorized`, and the `TenantDb::checkpoint` and
 `ensure_schema_version` jobs. Converting one is a local change: make it a
 `#[track_caller]` non-async function that captures `TxSite::caller()` and
 passes it to the `*_at` variant of the layer below.
+
+Group commit: the writer runs the write commands that are already queued in
+one transaction with one `COMMIT`. The series above stay per command: `wait` is
+queued until the command's closure starts, and `hold` is the closure's start to
+the end of its transaction. A command that ran before others in its batch
+therefore holds until their closures and the shared `COMMIT` are done, because
+its caller is acknowledged only then; a command that failed on its own ends at
+its own rollback.
 
 `outcome` is `commit`, `rollback`, `drop` (handle dropped), `idle_timeout`
 (rolled back after the idle timeout) or `failed` (commit failed or the engine
@@ -335,6 +342,7 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.call.client.kind` | counter | `1` | `kind`, `setup_outcome` | `waddle_call_client_kind_total` | Every permitted client lifecycle report, by call kind and the setup outcome the client reports. |
 | `waddle.call.client.setup` | counter | `1` | `platform`, `setup_outcome` | `waddle_call_client_setup_total` | Every permitted client lifecycle report, by platform and the setup outcome the client reports. |
 | `waddle.call.control.rate_limited` | counter | `1` | `surface` | `waddle_call_control_rate_limited_total` | Call-control requests rejected by local rate limits. |
+| `waddle.call.reconcile.foreign_rooms_dropped` | counter | `1` | — | `waddle_call_reconcile_foreign_rooms_dropped_total` | Room entries outside the dedicated SFU tenant in the initial reconciliation inventory; SID revalidation does not recount them. |
 | `waddle.call.reconcile.occupancy_failures` | counter | `1` | — | `waddle_call_reconcile_occupancy_failures_total` | LiveKit room occupancy probes failed during call reconciliation. |
 | `waddle.call.reconcile.pass_duration` | histogram | `s` | — | `waddle_call_reconcile_pass_duration_seconds_bucket / _sum / _count` | Wall-clock duration of one LiveKit call reconciliation pass. |
 | `waddle.call.reconcile.rooms_adopted` | counter | `1` | — | `waddle_call_reconcile_rooms_adopted_total` | LiveKit rooms adopted into the local call registry. |
@@ -369,18 +377,14 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.db.stmt_cache.prepares` | counter | `{statement}` | `role`, `result` | `waddle_db_stmt_cache_prepares_total` | Statement prepares on tenant connections by `role` and cache `result`: `hit` (reused), `fill` (admitted, prepared and cached), `first_use` (seen for the first time, uncached), `ineligible` (DDL, `PRAGMA`, unrecognised or over-long SQL, uncached). Hit ratio of the writer: `sum(rate(waddle_db_stmt_cache_prepares_total{role="writer",result="hit"}[5m])) / sum(rate(waddle_db_stmt_cache_prepares_total{role="writer"}[5m]))`. |
 | `waddle.db.tx.max_gap` | histogram | `s` | `site` | `waddle_db_tx_max_gap_seconds_bucket / _sum / _count` | Longest time the writer thread sat idle waiting for the caller between commands of one write transaction (including before commit, and the idle timeout itself), by call site. |
 | `waddle.db.tx.statements` | histogram | `{statement}` | `site` | `waddle_db_tx_statements_bucket / _sum / _count` | Statements a write transaction ran before it ended, by call site. |
-| `waddle.db.writer.hold` | histogram | `s` | `site`, `outcome` | `waddle_db_writer_hold_seconds_bucket / _sum / _count` | Time a write transaction held its tenant file's single writer thread, from `BEGIN IMMEDIATE` acquired to end, by call site and `outcome` (`commit` \| `rollback` \| `drop` \| `idle_timeout` \| `failed`). |
-| `waddle.db.writer.wait` | histogram | `s` | `site` | `waddle_db_writer_wait_seconds_bucket / _sum / _count` | Time a write transaction queued for the single writer, from request to `BEGIN IMMEDIATE` acquired (including failed acquisitions), by call site. |
+| `waddle.db.writer.batch_size` | histogram | `{transaction}` | — | `waddle_db_writer_batch_size_bucket / _sum / _count` | Write commands that shared one write transaction and its `COMMIT` on a tenant file's writer (group commit, default cap 16); a command that ran alone is a batch of one. Includes batches that rolled back. |
+| `waddle.db.writer.commits` | counter | `{commit}` | `outcome` | `waddle_db_writer_commits_total` | `COMMIT`s the tenant file writer issued for a batch of write commands, by `outcome` (`commit` \| `failed`). `sum(rate(waddle_db_writer_batch_size_sum[5m])) / sum(rate(waddle_db_writer_commits_total[5m]))` approximates commands per fsync. A `failed` commit fails every command of the batch that had succeeded. |
+| `waddle.db.writer.hold` | histogram | `s` | `site`, `outcome` | `waddle_db_writer_hold_seconds_bucket / _sum / _count` | Time a write transaction held its tenant file's single writer thread, for an interactive transaction from `BEGIN IMMEDIATE` acquired to its end, and for a write closure command from the start of its closure to the batch `COMMIT` (or to its own rollback), by call site and `outcome` (`commit` \| `rollback` \| `drop` \| `idle_timeout` \| `failed`). |
+| `waddle.db.writer.wait` | histogram | `s` | `site` | `waddle_db_writer_wait_seconds_bucket / _sum / _count` | Time a write transaction queued for the single writer, for an interactive transaction from request to `BEGIN IMMEDIATE` acquired (including failed acquisitions), and for a write closure command from request until its closure starts, by call site. |
 | `waddle.extension.observation.invocation.duration` | histogram | `ms` | — | `waddle_extension_observation_invocation_duration_milliseconds_bucket / _sum / _count` | Wall time of a room extension invocation including its provider request. |
 | `waddle.extension.observation.publication.delay` | histogram | `ms` | — | `waddle_extension_observation_publication_delay_milliseconds_bucket / _sum / _count` | Time from committed room source to durable room result publication. |
 | `waddle.extension.observation.published` | counter | `1` | — | `waddle_extension_observation_published_total` | Saved room extension results admitted to the durable room broadcast path. |
 | `waddle.extension.observation.queue.delay` | histogram | `ms` | — | `waddle_extension_observation_queue_delay_milliseconds_bucket / _sum / _count` | Time from committed room source to its first extension invocation. |
-| `waddle.host_grant.enrolled_set.age` | gauge | `s` | — | `waddle_host_grant_enrolled_set_age_seconds` | Time since the load that installed this replica's host-grant enrolled set started, recorded on every refresh tick that completes; a rate-limited warning is logged once it exceeds 30 s. Readiness does not depend on it. |
-| `waddle.host_grant.enrolled_set.load_started` | gauge | `s` | — | `waddle_host_grant_enrolled_set_load_started_seconds` | Unix time at which the load that installed this replica's host-grant enrolled set started, recorded by each successful load. Alert per replica on `time()` minus it above 30 s, or on the series being absent; under the default cumulative temporality it keeps being exported while refreshes fail or hang. Enrollment relies on a new scope only once every serving replica reports a value later than the enrollment commit. |
-| `waddle.host_grant.fence.clock_skew` | gauge | `ms` | — | `waddle_host_grant_fence_clock_skew_milliseconds` | Difference between this replica's wall clock and PostgreSQL's `clock_timestamp()`, estimated from the middle of the round trip at the replica's last host-grant revocation fence registration or renewal. The fence's leases end on PostgreSQL's clock, so its hosts are kept in sync by NTP with an offset well under 1 s; a rate-limited warning is logged when the difference exceeds 500 ms by more than half the round trip. Alert per replica on a value above 500 ms that persists. |
-| `waddle.host_grant.fence.lease_lapsed` | counter | `1` | — | `waddle_host_grant_fence_lease_lapsed_total` | Times this replica's host-grant revocation fence lease ran out before it was renewed. Rooms of enrolled scopes are refused on the replica until it registers again; alert on a rate above zero that persists. |
-| `waddle.host_grant.fence.occupants_removed` | counter | `{session}` | — | `waddle_host_grant_fence_occupants_removed_total` | Occupant sessions the host-grant revocation sweep removed from managed rooms because the room's grants no longer admit their account. |
-| `waddle.host_grant.increases_dropped` | counter | `{increase}` | — | `waddle_host_grant_increases_dropped_total` | Recorded host-grant increases a reconciliation pass dropped before activation because the S2S snapshot of its replica no longer admits their remote initiator's home or no longer lists it as a trusted home. Each drop is an operation of the scope; a value above zero after a change of the trusted-home list or the admission policy is expected. |
 | `waddle.ingress.gc.orphan_sweep_failed` | counter | `{sweep}` | — | `waddle_ingress_gc_orphan_sweep_failed_total` | Orphan append-proof sweeps that failed without failing their maintenance pass. |
 | `waddle.janitor.sweeps` | counter | `{sweep}` | `janitor`, `outcome` | `waddle_janitor_sweeps_total` | Periodic janitor sweep ticks by janitor and outcome. |
 | `waddle.messages.delivered` | counter | `{message}` | `kind` | `waddle_messages_delivered_total` | Message stanzas with a body queued to a local recipient's connection, by kind (dm \| muc \| muc_pm). |
@@ -438,8 +442,8 @@ Declarations for the table above are in
   `waddle.clustering.remote_resource_updates`.
 - `waddle-server/src/db/database.rs`: `waddle.db.health_check.failed`.
 - `waddle-xmpp/src/telemetry/db_writer.rs`: `waddle.db.job.run`, `waddle.db.job.wait`,
-  `waddle.db.tx.max_gap`, `waddle.db.tx.statements`, `waddle.db.writer.hold`,
-  `waddle.db.writer.wait`.
+  `waddle.db.tx.max_gap`, `waddle.db.tx.statements`, `waddle.db.writer.batch_size`,
+  `waddle.db.writer.commits`, `waddle.db.writer.hold`, `waddle.db.writer.wait`.
 - `waddle-server/src/ingress_substrate/substrate.rs`: `waddle.ingress.gc.orphan_sweep_failed`.
 - `waddle-server/src/ingress/append_authority/implementation.rs`:
   `waddle.clustering.ingress_append.authorization_failed`.
@@ -467,7 +471,8 @@ Declarations for the table above are in
 - `waddle-xmpp/src/telemetry/actor.rs`: `waddle.actor.message.handle.duration`,
   `waddle.actor.message.queue_wait`, `waddle.actor.started`, `waddle.actor.stopped`.
 - `waddle-xmpp/src/telemetry/call.rs`: `waddle.call.admin.call_failed`,
-  `waddle.call.control.rate_limited`, `waddle.call.reconcile.occupancy_failures`,
+  `waddle.call.control.rate_limited`, `waddle.call.reconcile.foreign_rooms_dropped`,
+  `waddle.call.reconcile.occupancy_failures`,
   `waddle.call.reconcile.pass_duration`, `waddle.call.reconcile.rooms_adopted`,
   `waddle.call.reconcile.rooms_examined`, `waddle.call.reconcile.rooms_swept`,
   `waddle.call.setup.attempted`, `waddle.call.setup.failed`, `waddle.call.setup.ok`,

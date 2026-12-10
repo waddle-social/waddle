@@ -32,8 +32,8 @@ const contentClass = css({
 });
 const defaultWidth = css({ width: "min(88vw, 320px)" });
 const headClass = css({ display: "flex", alignItems: "center", gap: "2", flex: "none", padding: "{spacing.3} {spacing.3} {spacing.1} {spacing.4}" });
-const titleClass = css({ flex: 1, minWidth: 0, font: "700 18px/1.3 {fonts.display}" });
-const closeClass = cx(iconbtn(), css({ width: "44px", height: "44px" }));
+const titleClass = css({ flex: 1, minWidth: 0, textStyle: "subtitle" });
+const closeClass = cx(iconbtn(), css({ width: "target", height: "target" }));
 const bodyClass = css({ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" });
 
 function onOpenChange(details: DialogOpenChangeDetails) {
@@ -54,7 +54,7 @@ function onOpenChange(details: DialogOpenChangeDetails) {
           <div v-if="!bare" :class="headClass">
             <div :class="titleClass"><slot name="title" /></div>
             <Dialog.CloseTrigger as-child>
-              <button :class="closeClass" type="button" aria-label="Close drawer">
+              <button :class="closeClass" type="button" aria-label="Close">
                 <X aria-hidden="true" />
               </button>
             </Dialog.CloseTrigger>

@@ -118,6 +118,10 @@ pub(crate) struct ParsedPushPayload {
     /// values are rejected at this boundary, not silently folded to
     /// `Mention`.
     pub class: NotificationClass,
+    /// `<context seq='...'/>`: the message's position in its conversation
+    /// archive, shipped as `PushEnvelope.seq`. `None` when the publisher
+    /// could not resolve it.
+    pub seq: Option<u64>,
     /// `<context stanza-id='...'/>` — the originating message's
     /// XEP-0359 stanza-id (#779). Sourced into `PushEnvelope.item`
     /// so the service worker's in-band-vs-Web-Push dedupe key matches
@@ -263,6 +267,7 @@ pub(crate) fn parse_publish_payload(payload_xml: &str) -> Result<ParsedPushPaylo
         conversation,
         thread,
         class,
+        seq: context.attr("seq").and_then(|seq| seq.parse().ok()),
         stanza_id,
         call,
     })
@@ -419,7 +424,8 @@ pub(crate) async fn dispatch_one_web_push(
         envelope_item(parsed, item_id),
         parsed.message_count,
         recipient,
-    );
+    )
+    .with_seq(parsed.seq);
     let plaintext = envelope.to_plaintext();
     let payload = encrypt::encrypt(&target.keys, &plaintext, push_class.bucket_size())
         .map_err(|err| XmppError::internal(format!("web push encrypt failed: {err}")))?;

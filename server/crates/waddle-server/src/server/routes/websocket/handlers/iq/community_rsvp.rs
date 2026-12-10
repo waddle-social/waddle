@@ -72,13 +72,20 @@ pub(super) fn is_well_formed_rsvp_item(
     }
     let uri = attendees[0].text();
     let uri_trimmed = uri.trim();
-    let attendee_bare = waddle_xmpp_core::xcal::xmpp_uri_to_bare_jid(uri_trimmed);
+    let attendee_bare = waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri_trimmed)
+        .map(|jid| jid.to_string().to_ascii_lowercase());
     let expected_jid = format!(
         "{}@{}",
         localpart.to_ascii_lowercase(),
         user_domain.to_ascii_lowercase()
     );
     attendee_bare.as_deref() == Some(expected_jid.as_str())
+}
+
+/// Whether `item_id` has the shape of a reply item's id,
+/// `<uid>-rsvp-<localpart>`.
+pub(super) fn is_rsvp_item_id(item_id: &str) -> bool {
+    parse_rsvp_item_id(item_id).is_some()
 }
 
 /// Split a string like `evt-launch-rsvp-alice` into
@@ -116,8 +123,7 @@ fn rsvp_bridge_context(
         .attr("partstat")
         .and_then(waddle_xmpp_core::xcal::PartStat::from_str_value)?;
     let uri = attendee.text();
-    let bare = waddle_xmpp_core::xcal::xmpp_uri_to_bare_jid(uri.trim())?;
-    let author_jid = bare.parse::<BareJid>().ok()?;
+    let author_jid = waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri(uri.trim())?;
     Some((author_jid, master_uid.to_string(), partstat))
 }
 

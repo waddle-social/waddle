@@ -12,10 +12,10 @@ use waddle_extensions::{
 use waddle_server::config::LineageConfig;
 use waddle_server::db::Database;
 use waddle_server::ingress_uow::{
-    initialize_room_observations, CanonicalMessageRepository, CapturedRoomSource,
-    EffectIntentRepository, IngressUnitOfWork, RoomObservationRepository,
+    initialize_room_observations, CapturedRoomSource, IngressUnitOfWork,
+    ObservationRepo as RoomObservationRepository, ObservationTx,
 };
-use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, SemanticDigest};
+use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
 use waddle_xmpp_core::xep0359::{add_origin_id, add_stanza_id, StanzaId};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
@@ -91,15 +91,8 @@ async fn seed_work(
         identity: obs.identity.clone(),
         correction_target: None,
     };
-    let mut tx = uow.begin().await.expect("begin seed");
-    CanonicalMessageRepository::record_message(
-        &mut tx,
-        key,
-        &SemanticDigest::from_storage(1, [7; 32]).expect("digest"),
-        None,
-    )
-    .await
-    .expect("canonical");
+    let mut tx = ObservationTx::begin(uow).await.expect("begin seed");
+    tx.record_message(key).await;
     RoomObservationRepository::sync_configured(
         &mut tx,
         &room().domain().to_owned(),
@@ -108,7 +101,7 @@ async fn seed_work(
     )
     .await
     .expect("sync");
-    EffectIntentRepository::reconcile(&mut tx, key, std::slice::from_ref(&intent), false)
+    tx.reconcile(key, std::slice::from_ref(&intent))
         .await
         .expect("reconcile");
     RoomObservationRepository::capture(
@@ -148,7 +141,7 @@ async fn expired_started_lease_and_unresolved_failure_quarantine_without_redispa
 
     // Case 1: started lease expires -> claim() quarantines immediately.
     seed_work(&uow, &obs, "stanza-expired", now).await;
-    let mut tx = uow.begin().await.expect("begin claim 1");
+    let mut tx = ObservationTx::begin(&uow).await.expect("begin claim 1");
     let work = RoomObservationRepository::claim(&mut tx, &sub, now)
         .await
         .expect("claim")
@@ -161,7 +154,9 @@ async fn expired_started_lease_and_unresolved_failure_quarantine_without_redispa
 
     // Advance past LEASE_MS (180_000ms): claim() quarantines and returns None.
     let expired_at = now + 180_000;
-    let mut tx = uow.begin().await.expect("begin expired claim");
+    let mut tx = ObservationTx::begin(&uow)
+        .await
+        .expect("begin expired claim");
     assert!(RoomObservationRepository::claim(&mut tx, &sub, expired_at)
         .await
         .expect("claim quarantines")
@@ -198,7 +193,7 @@ async fn expired_started_lease_and_unresolved_failure_quarantine_without_redispa
 
     // Case 2: UnresolvedFailure in finish() quarantines immediately.
     seed_work(&uow, &obs, "stanza-unresolved", expired_at).await;
-    let mut tx = uow.begin().await.expect("begin unresolved");
+    let mut tx = ObservationTx::begin(&uow).await.expect("begin unresolved");
     let work2 = RoomObservationRepository::claim(&mut tx, &sub, expired_at)
         .await
         .expect("claim 2")
@@ -229,7 +224,7 @@ async fn expired_started_lease_and_unresolved_failure_quarantine_without_redispa
 
     // Positive control: a `leased` row that expired BEFORE `start()` IS safely reclaimed.
     seed_work(&uow, &obs, "stanza-prestart", expired_at).await;
-    let mut tx = uow.begin().await.expect("begin prestart");
+    let mut tx = ObservationTx::begin(&uow).await.expect("begin prestart");
     let leased_only = RoomObservationRepository::claim(&mut tx, &sub, expired_at)
         .await
         .expect("claim prestart")
@@ -237,7 +232,7 @@ async fn expired_started_lease_and_unresolved_failure_quarantine_without_redispa
     assert_eq!(leased_only.attempt, 1);
     tx.commit().await.expect("commit leased only");
 
-    let mut tx = uow.begin().await.expect("begin reclaim");
+    let mut tx = ObservationTx::begin(&uow).await.expect("begin reclaim");
     let reclaimed = RoomObservationRepository::claim(&mut tx, &sub, expired_at + 180_000)
         .await
         .expect("reclaim prestart")

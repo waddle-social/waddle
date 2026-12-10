@@ -56,6 +56,24 @@ pub(super) async fn project_groupchat_inbox_event(input: ProjectGroupchatInboxEv
     if !input.deps.serves(&input.owner) {
         return;
     }
+    // A correction, retraction or moderation revises an earlier message: it
+    // replaces the preview of rows that still show that message and is
+    // otherwise not projected (no unread bump, no new last message, no
+    // XEP-0357 notification).
+    if let Some(revision) = waddle_xmpp::inbox::runtime::inbox_revision(&input.message) {
+        super::inbox_revision::project_groupchat_revision(
+            input.deps,
+            &input.owner,
+            &input.room,
+            &input.message,
+            &revision,
+            // Every owner but the reviser sees the row change live, whether
+            // or not the audience would notify for a new message.
+            input.audience != GroupchatInboxAudience::Sender,
+        )
+        .await;
+        return;
+    }
     let notification_recovery = groupchat_notification_recovery_item(&input);
     let ProjectGroupchatInboxEvent {
         deps,
@@ -439,7 +457,10 @@ async fn insert_groupchat_notification_candidate(
         &state.deps.occupant_id_secret,
     ) {
         Ok(candidate) => candidate,
-        Err(NotificationOutboxError::RetractionNotNotifiable) => {
+        Err(
+            NotificationOutboxError::RetractionNotNotifiable
+            | NotificationOutboxError::CorrectionNotNotifiable,
+        ) => {
             // A retraction completes like any rejection, without the warning.
             return GroupchatNotificationCandidateQueueOutcome::Completed;
         }
@@ -701,9 +722,10 @@ pub(crate) async fn reconcile_groupchat_notification_recovery(
             },
             &state.deps.occupant_id_secret,
         ) {
-            Err(NotificationOutboxError::RetractionNotNotifiable) => {
-                RecoveryPolicyDecision::Suppressed
-            }
+            Err(
+                NotificationOutboxError::RetractionNotNotifiable
+                | NotificationOutboxError::CorrectionNotNotifiable,
+            ) => RecoveryPolicyDecision::Suppressed,
             Err(error) => {
                 warn!(%error, "canonical notification candidate rejected");
                 return Ok(RecoverySweepOutcome::Pending);

@@ -15,16 +15,16 @@ use super::{
     send_iq_command_stanza_aware, send_stanza_command, to_js_value, wasm_bindgen, BareJid,
     BookmarkItem, ClientError, Element, FetchThreadsQuery, JsValue, MucAdminAffiliationItem,
     Promise, PushVapidDiscoParseError, Rc, RefCell, RegisterPushDeviceOptions, Serialize,
-    SetDmNotificationModeOptions, SetRoomNotificationModeOptions, ThreadSort, ThreadStatusFilter,
-    VCard4, WaddleActivityOpts, WaddleActivityResult, WaddleBookmarkItem, WaddleClient,
-    WaddleClientInner, WaddleDmBookmarkItem, WaddleFetchInboxOptions, WaddleFetchThreadsOptions,
-    WaddleInboxMarkRead, WaddleMoodOpts, WaddleMoodResult, WaddlePepProfile,
-    WaddleRegisterDeviceResult, WaddleRoomBot, WaddleRoomMember, WaddleRosterContact,
-    WaddleRosterVersionedResult, WaddleServerVersion, WaddleSetDmNotificationModeOutcome,
-    WaddleSetRoomNotificationModeOutcome, WaddleThreadCallAnchor, WaddleThreadCallEnded,
-    WaddleThreadEntry, WaddleThreadSort, WaddleThreadStatusFilter, WaddleThreadsPage,
-    WaddleTuneOpts, WaddleTuneResult, WaddleVCard4, WaddleVapidAdvertisement, NS_CLIENT,
-    NS_MUC_ADMIN, NS_ROSTER, NS_VERSION,
+    SetDmNotificationModeOptions, SetRoomMembershipOptions, SetRoomNotificationModeOptions,
+    ThreadSort, ThreadStatusFilter, VCard4, WaddleActivityOpts, WaddleActivityResult,
+    WaddleBookmarkItem, WaddleClient, WaddleClientInner, WaddleDmBookmarkItem,
+    WaddleFetchInboxOptions, WaddleFetchThreadsOptions, WaddleInboxMarkRead, WaddleMoodOpts,
+    WaddleMoodResult, WaddlePepProfile, WaddleRegisterDeviceResult, WaddleRoomBot,
+    WaddleRoomMember, WaddleRoomMembership, WaddleRosterContact, WaddleRosterVersionedResult,
+    WaddleServerVersion, WaddleSetDmNotificationModeOutcome, WaddleSetRoomNotificationModeOutcome,
+    WaddleThreadCallAnchor, WaddleThreadCallEnded, WaddleThreadEntry, WaddleThreadSort,
+    WaddleThreadStatusFilter, WaddleThreadsPage, WaddleTuneOpts, WaddleTuneResult, WaddleVCard4,
+    WaddleVapidAdvertisement, NS_CLIENT, NS_MUC_ADMIN, NS_ROSTER, NS_VERSION,
 };
 use crate::state::InboxPage;
 
@@ -297,6 +297,68 @@ impl WaddleClient {
                 }
                 waddle_xmpp_client::notification_settings::SetRoomNotificationModeOutcome::Error => {
                     WaddleSetRoomNotificationModeOutcome::Error
+                }
+                _ => WaddleSetRoomNotificationModeOutcome::Error,
+            };
+            to_js_value(&outcome)
+        })
+    }
+
+    /// Leave or rejoin a room for every client of the account by
+    /// publishing the user's XEP-0402 bookmark for it: `autojoin` off and
+    /// notifications off when leaving (XEP-0402 §4), `autojoin` on and the
+    /// given notification mode when rejoining. Everything else on the
+    /// bookmark is kept. Sends no room presence; the caller leaves or
+    /// joins the room. Resolves to the same tagged outcome as
+    /// [`Self::set_room_notification_mode`].
+    pub fn set_room_membership(&self, options: JsValue) -> Promise {
+        let inner = self.inner.clone();
+        future_to_promise(async move {
+            let opts: SetRoomMembershipOptions = serde_wasm_bindgen::from_value(options)
+                .map_err(|err| JsValue::from_str(&err.to_string()))?;
+            let room_jid: jid::BareJid = opts.room_jid.parse().map_err(|err: jid::Error| {
+                JsValue::from_str(&format!("invalid room JID: {err}"))
+            })?;
+            if room_jid.node().is_none() {
+                return Err(JsValue::from_str(
+                    "invalid room JID: XEP-0402 bookmark id MUST have a localpart",
+                ));
+            }
+            let name = opts
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|trimmed| !trimmed.is_empty())
+                .map(str::to_string);
+            let membership = match opts.membership {
+                WaddleRoomMembership::Left => {
+                    waddle_xmpp_client::notification_settings::RoomMembership::Left
+                }
+                WaddleRoomMembership::Joined { notify_mode } => {
+                    waddle_xmpp_client::notification_settings::RoomMembership::Joined {
+                        notify_mode,
+                    }
+                }
+            };
+            let driver = WasmCommandDriver { inner };
+            let outcome = waddle_xmpp_client::notification_settings::set_room_membership(
+                &driver,
+                waddle_xmpp_client::notification_settings::SetRoomMembership {
+                    room_jid,
+                    name,
+                    membership,
+                },
+            )
+            .await
+            .map_err(|err| js_error(err.to_string()))?;
+            let outcome = match outcome {
+                waddle_xmpp_client::notification_settings::SetRoomMembershipOutcome::Ok { item } => {
+                    WaddleSetRoomNotificationModeOutcome::Ok {
+                        item: surface_bookmark(item),
+                    }
+                }
+                waddle_xmpp_client::notification_settings::SetRoomMembershipOutcome::NodeConfigMismatch => {
+                    WaddleSetRoomNotificationModeOutcome::NodeConfigMismatch
                 }
                 _ => WaddleSetRoomNotificationModeOutcome::Error,
             };

@@ -1,13 +1,13 @@
 {
-  "originHash" : "83f3999c5e83abda9cd3ba14adee87bfc34cc49e9e3de1321d23affbb83a2ab9",
+  "originHash" : "5e2aaaa096d5f6b7ba4e57c5e07a2660463888193c776f37a5fc9af471cb0b3d",
   "pins" : [
     {
       "identity" : "client-sdk-swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/livekit/client-sdk-swift",
       "state" : {
-        "revision" : "43c1c0870e51eedbfd95b20b1b5c43a767886786",
-        "version" : "2.19.0"
+        "revision" : "d7fa66c27009e15b04ccec7807fbd928a2e473ff",
+        "version" : "2.21.0"
       }
     },
     {
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/livekit/livekit-ffi-xcframework.git",
       "state" : {
-        "revision" : "685cfd95e23edf734450125eb58bb3bb21b4133b",
-        "version" : "0.13.1"
+        "revision" : "e26f5ea129b7dd6f63e6887e845494a24cb1cd32",
+        "version" : "0.13.4"
       }
     },
     {
@@ -87,8 +87,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/livekit/webrtc-xcframework.git",
       "state" : {
-        "revision" : "f843fb1c12017bd17fde38e7293649c204548467",
-        "version" : "150.7871.4"
+        "revision" : "0aeab84526aa1ab982ecf67378a3b4ef967b8fbe",
+        "version" : "150.7871.10"
       }
     }
   ],

@@ -160,6 +160,7 @@ XEP-0050 = ["crates/waddle-server/tests/it/admin_spaces_ws.rs", "crates/waddle-s
 XEP-0133 = ["crates/waddle-server/tests/it/xep0133_delete_user_ws.rs", "crates/waddle-server/tests/it/xep0133_delete_user_tenant.rs"]
 XEP-0503 = [
   "crates/waddle-server/tests/it/xep0503_spaces_ws.rs",
+  "crates/waddle-server/tests/it/xep0503_space_links.rs",
   "crates/waddle-server/tests/it/xep0503_space_notifications.rs",
 ]
 

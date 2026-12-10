@@ -83,6 +83,7 @@ import {
   PubsubManager,
   type DmBookmarkItem,
   type SetDmNotificationModeResult,
+  type RoomMembership,
   type SetRoomNotificationModeOutcome,
   type UserBookmarkItem,
 } from "./client-pubsub";
@@ -238,6 +239,27 @@ type InboundWasmMessage = WasmMessage & {
    * notification side effects downstream). */
   restampOnly?: true;
 };
+
+/**
+ * Whether the stanza carries anything besides a chat state. XEP-0085
+ * puts `<active/>` on content messages, and an attachment-only message has
+ * an empty body, so "no body" alone does not make it a bare chat state.
+ */
+function hasMessageContent(message: WasmMessage): boolean {
+  return !!message.body
+    || !!message.subject
+    || !!message.shared_files?.length
+    || !!message.link_previews?.length
+    || !!message.extension_envelope
+    || !!message.retracts_id
+    || !!message.reaction_target_id
+    || !!message.moderation_target_id
+    || !!message.displayed_marker_id
+    || !!message.pin_event
+    || !!message.safety_scores
+    || !!message.in_call
+    || !!message.call_thread_ended;
+}
 
 // Safety-net ceiling for a MUC join. XEP-0045 §7.2.2 has the service
 // send the self-presence (status 110) only AFTER every existing
@@ -1163,8 +1185,8 @@ export class BrowserXmppClient {
       this.isRemoteRoom(room)
         ? remoteJoinFailureMessage(errorContext)
         : terminalAuthorizationCondition
-          ? "You need access to this channel."
-          : "Channel presence was rejected. Try again in a moment.",
+          ? "You need access to this room."
+          : "Room presence was rejected. Try again in a moment.",
       { roomJid: key, ...errorContext },
     );
     waiter?.reject(rejection);
@@ -1888,7 +1910,7 @@ export class BrowserXmppClient {
       const rejection = new RoomJoinError(
         this.isRemoteRoom(roomJid)
           ? remoteJoinFailureMessage({ timedOut: true })
-          : "Channel presence did not finish syncing. Try again in a moment.",
+          : "Room presence did not finish syncing. Try again in a moment.",
         { roomJid: key, timedOut: true },
       );
       this.events.emitSafe("roomJoinFailed", key, rejection);
@@ -2086,6 +2108,24 @@ export class BrowserXmppClient {
     }
     this.persistRetainedJoinedRooms();
     if (released.length > 0) void this.fanOutAutoJoin(released);
+  }
+
+  /**
+   * Rooms the user's bookmark says they left, possibly on another device:
+   * leave any this session is in or joining, and stop joining the rest
+   * again (retained rooms rejoin on every connect otherwise).
+   */
+  private leaveRoomsLeftElsewhere(rooms: readonly DiscoveredChannel[]): void {
+    for (const room of rooms) {
+      if (!room.hasLeft || !room.jid) continue;
+      const key = this.roomJoinKey(room.jid);
+      if (!key) continue;
+      if (this.joinedMucs.has(key) || this.roomJoinWaiters.has(key)) {
+        void this.leaveRoom(key).catch(() => undefined);
+      } else if (this.retainedJoinedRoomJids.has(key) || this.autoJoinRoomJids.some((jid) => this.roomJoinKey(jid) === key)) {
+        this.stopRejoining(key);
+      }
+    }
   }
 
   /**
@@ -2334,7 +2374,7 @@ export class BrowserXmppClient {
     ) {
       this.currentRoom = nextRoom;
       this.dispatchFocusedRoomHandlers();
-      throw new Error("You need access to this channel.");
+      throw new Error("You need access to this room.");
     }
     if (this.roomSwitchPromise) {
       if (this.roomSwitchTarget === nextRoom) return this.roomSwitchPromise;
@@ -3253,6 +3293,12 @@ export class BrowserXmppClient {
     richPayloadOptIn?: boolean;
   }): Promise<SetRoomNotificationModeOutcome> { return this.pubsub.setRoomNotificationMode(opts); }
 
+  async setRoomMembership(opts: {
+    roomJid: string;
+    membership: RoomMembership;
+    name?: string;
+  }): Promise<SetRoomNotificationModeOutcome> { return this.pubsub.setRoomMembership(opts); }
+
   async fetchDmBookmarks(): Promise<DmBookmarkItem[]> { return this.pubsub.fetchDmBookmarks(); }
 
   async setDmNotificationMode(opts: {
@@ -3538,6 +3584,7 @@ export class BrowserXmppClient {
       }
     }
     if (topology.federation === false) this.leaveRemoteRooms();
+    this.leaveRoomsLeftElsewhere(topology.rooms);
     this.releaseParkedRetainedRooms(placementAuthoritative);
     this.lastUnplacedRooms = topology.unplacedRooms ?? 0;
     this.settlePlacementRetry(xmpp, placementAuthoritative);
@@ -3615,6 +3662,8 @@ export class BrowserXmppClient {
     this.autoJoinRoomJids = [...autoJoinRooms.values()];
   }
   async listRoomMembers(channelId: string, options?: ListRoomMembersOptions): Promise<MemberSummary[]> { this.assertRoomIdAvailable(channelId); return this.mucAdmin.listRoomMembers(channelId, options); }
+  /** Whether this account is an owner or admin of `roomJid`. */
+  async administersRoom(roomJid: string): Promise<boolean> { return this.mucAdmin.administersRoom(roomJid, this.session.jid); }
   async listRoomBots(channelId: string, options?: ListRoomMembersOptions): Promise<RoomBotSummary[]> { this.assertRoomIdAvailable(channelId); return this.mucAdmin.listRoomBots(channelId, options); }
   async setRoomAffiliation(channelId: string, jid: string, affiliation: MemberSummary["affiliation"]): Promise<void> { return this.mucAdmin.setRoomAffiliation(channelId, jid, affiliation); }
   async isCommunityOwner(tenantDomain?: string | null): Promise<boolean> { return this.mucAdmin.isCommunityOwner(tenantDomain); }
@@ -3756,6 +3805,19 @@ export class BrowserXmppClient {
     void this.runSessionReady(xmpp, lifecycle);
   }
 
+  /**
+   * The account's own name: its XEP-0292 vCard4 FN, which its server sets
+   * from the identity provider. Nothing else names the account in a room of
+   * another domain, which seats it under its bare JID and passes on no
+   * XEP-0172 name for it. Best-effort: a failed fetch leaves the localpart.
+   */
+  private async learnOwnName(xmpp: XmppClientInstance): Promise<void> {
+    const own = barePeerJid(this.session.jid);
+    const profile = await this.vcard.fetchVCard4(own).catch(() => null);
+    if (this.xmpp !== xmpp || !profile?.fullName) return;
+    this.events.emitSafe("displayName", own, profile.fullName);
+  }
+
   private async runSessionReady(xmpp: XmppClientInstance, lifecycle: { type: SessionLifecycleEvent["type"] }) {
     if (this.xmpp !== xmpp) return;
     this.callTransportRecovery.onTransportReady();
@@ -3807,6 +3869,7 @@ export class BrowserXmppClient {
       // the XEP-0272 advertisement the server wiped — re-emit it for a
       // still-active MUC call once the call room's join confirms.
       void this.readvertiseActiveMucCallPresence(xmpp);
+      void this.learnOwnName(xmpp);
     } else {
       // Resumed: occupancy survived the SM detach-for-resume server-side
       // (no MUC leave was broadcast). Re-seed readiness for the
@@ -4281,7 +4344,7 @@ export class BrowserXmppClient {
       // (Cross-device read sync travels via XEP-0490 MDS instead.)
       // Dropped BEFORE any dedupe bookkeeping so a typing burst can't
       // flood the bounded set and evict ids still guarding real rows.
-      if (message.carbon.sent && ((message.chat_state && !message.body) || message.displayed_marker_id)) return;
+      if (message.carbon.sent && ((message.chat_state && !hasMessageContent(message)) || message.displayed_marker_id)) return;
       // A verified sent carbon is outbound evidence from another device.
       // Its later received error must fail that self row on this device too.
       if (message.carbon.sent && message.id && message.to
@@ -4344,12 +4407,12 @@ export class BrowserXmppClient {
     // XEP-0085 §5.1: a content message carrying a chat state shows the
     // sender supports the protocol. The message itself continues down the
     // normal path.
-    if (message.chat_state && message.body && !message.is_muc && !message.carbon?.sent
+    if (message.chat_state && hasMessageContent(message) && !message.is_muc && !message.carbon?.sent
       && bareJidKey(message.from ?? "") !== bareJidKey(this.session.jid)) {
       const occupant = this.mucPmOccupant(message);
       this.events.emit("dmChatState", { peerJid: occupant?.occupantJid ?? barePeerJid(message.from ?? message.to ?? ""), state: message.chat_state as ChatStateType });
     }
-    if (message.chat_state && !message.body) {
+    if (message.chat_state && !hasMessageContent(message)) {
       if (message.is_muc) {
         const roomJid = barePeerJid(message.from ?? message.to ?? "");
         const nick = (message.from ?? "").includes("/") ? resourceOf(message.from ?? "") : "unknown";
@@ -4485,7 +4548,7 @@ export class BrowserXmppClient {
    */
   private carbonDedupKey(message: InboundWasmMessage): string | undefined {
     if (message.is_muc || !message.id) return undefined;
-    if (message.chat_state && !message.body) return undefined;
+    if (message.chat_state && !hasMessageContent(message)) return undefined;
     // Sender scope keeps the folded bare (case-insensitive per RFC 7622)
     // but preserves the resource verbatim: MUC-PM senders are occupant
     // JIDs, and two occupants of the same room must never share a key —

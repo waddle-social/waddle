@@ -1171,6 +1171,58 @@ async fn a_guest_reads_the_room_archive() {
     );
 }
 
+/// XEP-0313 in a non-anonymous room: a guest's archived message names its
+/// real JID (`muc#user` item), so a client reading history knows who wrote
+/// it even though the guest is seated under its bare JID. Both the host's
+/// own account and the guest read it so.
+#[tokio::test]
+async fn a_guests_archived_message_names_its_real_jid() {
+    let server = Server::hosting().await;
+    let mut alice = server.room_owner(true).await;
+    let (mut guest, _) = guest_in_room(&server, &mut alice).await;
+    guest.groupchat(ROOM, "archived", "for the record").await;
+    alice
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "message" && body(stanza).as_deref() == Some("for the record")
+        })
+        .await
+        .expect("the guest's message at the owner");
+
+    for (reader, id) in [(&mut alice, "mam-owner"), (&mut guest, "mam-guest")] {
+        reader
+            .send(
+                Element::builder("iq", "jabber:client")
+                    .attr(attr!("type"), "set")
+                    .attr(attr!("id"), id)
+                    .attr(attr!("to"), ROOM)
+                    .append(
+                        Element::builder("query", "urn:xmpp:mam:2")
+                            .attr(attr!("queryid"), id)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await;
+        let result = reader
+            .receives(ARRIVES, |stanza| {
+                stanza.name() == "message"
+                    && stanza.attr("from") == Some(ROOM)
+                    && String::from(stanza).contains("for the record")
+            })
+            .await
+            .unwrap_or_else(|| panic!("the guest's archived message for {id}"));
+        let real_jid = result
+            .get_child("result", "urn:xmpp:mam:2")
+            .and_then(|result| result.get_child("forwarded", "urn:xmpp:forward:0"))
+            .and_then(|forwarded| forwarded.get_child("message", "jabber:client"))
+            .and_then(|message| message.get_child("x", NS_MUC_USER))
+            .and_then(|x| x.get_child("item", NS_MUC_USER))
+            .and_then(|item| item.attr("jid"))
+            .map(|jid| jid.split('/').next().unwrap_or(jid).to_owned());
+        assert_eq!(real_jid.as_deref(), Some(GUEST_ACCOUNT), "{id}: {result:?}");
+    }
+}
+
 const SPACES: &str = "spaces.example.com";
 const SPACE: &str = "dev";
 const NS_PUBSUB: &str = "http://jabber.org/protocol/pubsub";

@@ -88,10 +88,6 @@ fn is_forbidden(frame: &str) -> bool {
     frame.contains(r#"type='error'"#) && frame.contains("<forbidden")
 }
 
-fn is_bad_request(frame: &str) -> bool {
-    frame.contains(r#"type='error'"#) && frame.contains("<bad-request")
-}
-
 fn bookmark_publish_body(node: &str, room_jid: &str, name: &str) -> String {
     format!(
         r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{node}"><item id="{room_jid}"><conference xmlns="urn:xmpp:bookmarks:1" name="{name}"/></item></publish></pubsub>"#
@@ -235,29 +231,6 @@ async fn spaces_publish_rejects_bookmark_for_unknown_channel() {
     assert!(
         is_item_not_found(&publish),
         "bookmark for a channel missing from the catalog must be item-not-found: {publish}"
-    );
-
-    let _ = admin.close().await;
-}
-
-/// A Spaces bookmark JID outside the deployment MUC domain is rejected
-/// as `bad-request`.
-#[tokio::test]
-async fn spaces_publish_rejects_foreign_domain_bookmark() {
-    let _serial = TEST_SERIAL.lock().await;
-    let server = TestServer::start();
-    let mut admin = admin_client(&server, "spaces-foreign-1").await;
-
-    let publish = iq_set_to(
-        &mut admin,
-        "spaces-foreign-pub",
-        SPACES_JID,
-        &bookmark_publish_body("general", "room@elsewhere.example", "Elsewhere"),
-    )
-    .await;
-    assert!(
-        is_bad_request(&publish),
-        "bookmark JID outside the MUC domain must be bad-request: {publish}"
     );
 
     let _ = admin.close().await;

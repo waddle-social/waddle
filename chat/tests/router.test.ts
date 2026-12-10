@@ -342,7 +342,7 @@ describe("navigate", () => {
 
   test("pushes /threads", () => {
     navigate({ id: "threads" });
-    expect(pushed).toEqual([{ state: { waddleRouteId: "threads" }, url: "/threads" }]);
+    expect(pushed).toEqual([{ state: { waddleRouteId: "threads", waddleDepth: 1 }, url: "/threads" }]);
   });
 
   test("is a no-op when already on the target URL", () => {
@@ -355,7 +355,7 @@ describe("navigate", () => {
   test("settings carries origin in history.state", () => {
     navigate({ id: "settings", origin: "app" });
     expect(pushed).toEqual([
-      { state: { waddleRouteId: "settings", origin: "app" }, url: "/settings" },
+      { state: { waddleRouteId: "settings", waddleDepth: 1, origin: "app" }, url: "/settings" },
     ]);
   });
 
@@ -389,7 +389,7 @@ describe("navigate", () => {
     settleIslandMatch("dm");
 
     expect(pushed).toHaveLength(0);
-    expect(replaced).toEqual([{ state: { waddleRouteId: "home" }, url: "/" }]);
+    expect(replaced).toEqual([{ state: { waddleRouteId: "home", waddleDepth: 0 }, url: "/" }]);
     expect(w.location.pathname).toBe("/");
     expect(currentMatch.value).toEqual({ id: "home" });
   });
@@ -401,6 +401,6 @@ describe("navigate", () => {
     navigate({ id: "feed" }, { replace: true });
 
     expect(pushed).toHaveLength(0);
-    expect(replaced).toEqual([{ state: { waddleRouteId: "feed" }, url: "/feed" }]);
+    expect(replaced).toEqual([{ state: { waddleRouteId: "feed", waddleDepth: 0 }, url: "/feed" }]);
   });
 });

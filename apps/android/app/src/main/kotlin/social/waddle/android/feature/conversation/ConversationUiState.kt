@@ -1,5 +1,6 @@
 package social.waddle.android.feature.conversation
 
+import social.waddle.android.client.MentionRef
 import social.waddle.android.client.MessageSendExtras
 import social.waddle.android.client.store.TimelineItem
 
@@ -101,6 +102,8 @@ sealed interface ComposerMode {
          * attempted text equals the original body.
          */
         val attempt: Int = 0,
+        /** XEP-0372 mentions over [originalBody] (code points), seeding the composer's spans. */
+        val mentions: List<MentionRef> = emptyList(),
     ) : ComposerMode
 
     data class Replying(

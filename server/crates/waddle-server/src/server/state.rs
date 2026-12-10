@@ -298,8 +298,7 @@ impl AppState {
             max_websocket_connections,
             lineage_config,
         } = deps;
-        let host_grants =
-            crate::permissions::host_grant::HostGrantGate::new(db_pool.global().clone());
+        let host_grants = crate::permissions::host_grant::HostGrantGate::default();
         let account_display_names = Arc::new(crate::profile::AccountDisplayNames::new());
         let fallback_domain = muc_domain
             .as_str()

@@ -299,6 +299,22 @@ fn data_form_field(var: &str, value: &str) -> Element {
 /// XEP-0357 §4 notification with the summary form (optionally carrying
 /// `last-message-sender` / `last-message-body`, which XEP-0357 allows)
 /// and the Waddle routing context.
+/// The item with `<context seq/>`: the message's archive position.
+fn with_seq(mut item: PubSubItem, seq: u64) -> PubSubItem {
+    if let Some(context) = item
+        .payload
+        .as_mut()
+        .and_then(|payload| payload.get_child_mut("context", "urn:waddle:push:context:0"))
+    {
+        context.set_attr(
+            minidom::rxml::Namespace::NONE,
+            minidom::rxml::xml_ncname!("seq").to_owned(),
+            seq.to_string(),
+        );
+    }
+    item
+}
+
 fn notification_item(item_id: &str, message_count: u32, with_sender_and_body: bool) -> PubSubItem {
     let content =
         with_sender_and_body.then_some(("mallory@example.com/phone", "the launch code is 0000"));
@@ -2190,4 +2206,198 @@ async fn call_wake_during_outbox_sweep_is_not_lost() {
         .is_empty());
     stop_notification_wake_state(state, loops).await;
     fixture.close().await;
+}
+
+/// XEP-0424 / XEP-0425: a retraction that lands after the push service
+/// accepted the job never sends the retracted text. A job whose messages are
+/// all retracted sends nothing; one that also announces a live message goes
+/// out without a body.
+#[tokio::test]
+async fn retraction_after_queue_acceptance_never_sends_the_text() {
+    use waddle_server::notification_outbox::{NotificationCandidate, NotificationOutboxStore};
+    use waddle_xmpp_core::xep0359::StanzaId;
+    for live_sibling in [false, true] {
+        let sender = FakeApnsSender::default();
+        let store = store_with_apns(sender.clone(), counting_tokens()).await;
+        let owner = owner();
+        let node = store.ensure_node(&owner, BUNDLE_ID).await.expect("node");
+        register_apple_device(&store, &owner, node.node(), "iphone", "prod", TOKEN_A).await;
+        let outbox = NotificationOutboxStore::try_new(store.database())
+            .await
+            .expect("outbox schema");
+        let outbox_job = uuid::Uuid::new_v4().to_string();
+        let messages: &[&str] = if live_sibling {
+            &["doomed", "live"]
+        } else {
+            &["doomed"]
+        };
+        for id in messages {
+            outbox
+                .insert_candidate(
+                    &NotificationCandidate::direct_message(
+                        owner.clone(),
+                        "bob@example.com/phone".parse().expect("sender"),
+                        StanzaId::new(*id, jid::Jid::from(owner.clone())),
+                        false,
+                    )
+                    .expect("candidate"),
+                )
+                .await
+                .expect("insert candidate");
+        }
+        // Accepted by the push service, with the text frozen in its payload.
+        // The public publish also dispatches, so the job is put back in the
+        // queue as a retry of an accepted job would find it.
+        store
+            .publish_notification_from_user_server(
+                node.node(),
+                &notification_item("accepted", 1, true),
+                &owner,
+            )
+            .await
+            .expect("publish");
+        {
+            let db = store.database();
+            let conn = db.guard().await.expect("db guard");
+            conn.execute(
+                "UPDATE notification_candidates SET delivery_id = 'd-' || stanza_id",
+                (),
+            )
+            .await
+            .expect("delivery ids");
+            conn.execute(
+                "INSERT INTO notification_outbox_lineage (candidate_delivery_id, job_id) \
+                 SELECT delivery_id, ? FROM notification_candidates",
+                db_params![outbox_job.as_str()],
+            )
+            .await
+            .expect("lineage");
+            conn.execute("DELETE FROM push_delivery_attempts", ())
+                .await
+                .expect("no earlier attempt");
+            assert_eq!(
+                conn.execute(
+                    "UPDATE push_publish_jobs SET ancestry_job_id = ?, status = 'queued', \
+                     claim_token = NULL, claimed_at_ms = NULL, next_retry_at_ms = NULL, \
+                     published_at_ms = NULL",
+                    db_params![outbox_job.as_str()],
+                )
+                .await
+                .expect("queued again"),
+                1
+            );
+        }
+        let sent_before = sender.calls().len();
+        outbox
+            .cancel_retracted_message(
+                &"bob@example.com".parse().expect("peer"),
+                &StanzaId::new("doomed", jid::Jid::from(owner.clone())),
+            )
+            .await
+            .expect("retract");
+        store
+            .drain_queued_notification_publish_jobs(16)
+            .await
+            .expect("drain");
+
+        let calls = sender.calls().split_off(sent_before);
+        assert_eq!(calls.len(), usize::from(live_sibling), "{live_sibling}");
+        for call in &calls {
+            assert!(
+                !call.payload.to_string().contains("launch code"),
+                "the retracted text was sent: {}",
+                call.payload
+            );
+        }
+        store
+            .drain_queued_notification_publish_jobs(16)
+            .await
+            .expect("idle drain");
+        assert_eq!(
+            sender.calls().len(),
+            sent_before + calls.len(),
+            "the job is finished"
+        );
+    }
+}
+
+/// Read-clear: a conversation read elsewhere sends one silent background
+/// push to the Apple devices that were sent its banner at or before the read
+/// position. It carries the read position and the account's unread total, no
+/// `aps.badge` and no message content; repeats collapse per conversation.
+#[tokio::test]
+async fn read_clear_sends_one_silent_badge_push_to_bannered_apple_devices() {
+    let sender = FakeApnsSender::default();
+    let store = store_with_apns(sender.clone(), counting_tokens()).await;
+    let owner = owner();
+    let peer: BareJid = "bob@example.com".parse().expect("peer");
+    let node = store.ensure_node(&owner, BUNDLE_ID).await.expect("node");
+    register_apple_device(&store, &owner, node.node(), "iphone", "prod", TOKEN_A).await;
+
+    let clear = |through: Option<u64>| {
+        let (store, owner, peer) = (store.clone(), owner.clone(), peer.clone());
+        async move {
+            store
+                .send_read_clear(&owner, &peer, None, through)
+                .await
+                .expect("clear")
+        }
+    };
+    assert_eq!(clear(Some(7)).await, 0, "no banner was sent: no push");
+    assert!(sender.calls().is_empty());
+
+    seed_unread_entries(&store, &owner, "carol@example.com", 2).await;
+    publish(
+        &store,
+        &owner,
+        node.node(),
+        with_seq(notification_item("banner-1", 1, true), 7),
+    )
+    .await;
+    let calls = sender.calls();
+    assert_eq!(calls.len(), 1, "the banner");
+    assert_eq!(calls[0].payload["waddle"]["seq"], 7);
+
+    assert_eq!(clear(Some(6)).await, 0, "the read stops before the banner");
+    assert_eq!(clear(Some(7)).await, 1);
+    let calls = sender.calls();
+    let first = calls.last().expect("read-clear request");
+    assert_eq!(first.push_type, ApnsPushType::Background);
+    assert_eq!(
+        first.priority,
+        ApnsPriority::PowerConsiderate,
+        "Apple requires priority 5 for background pushes"
+    );
+    assert_eq!(first.topic, BUNDLE_ID);
+    assert_eq!(
+        first.payload,
+        serde_json::json!({
+            "aps": { "content-available": 1 },
+            "waddle": {
+                "v": 1,
+                "class": "read",
+                "conversation": "bob@example.com",
+                "node": node.node(),
+                "unread": 2,
+                "seq": 7,
+            },
+        })
+    );
+    assert_eq!(clear(Some(7)).await, 0, "cleared once per read");
+    assert_eq!(sender.calls().len(), 2);
+
+    // A later read-clear of the conversation replaces a queued earlier one.
+    publish(
+        &store,
+        &owner,
+        node.node(),
+        with_seq(notification_item("banner-2", 1, true), 9),
+    )
+    .await;
+    assert_eq!(clear(Some(9)).await, 1);
+    let calls = sender.calls();
+    let second = calls.last().expect("second read-clear");
+    assert!(first.collapse_id.is_some());
+    assert_eq!(second.collapse_id, first.collapse_id);
+    assert_eq!(second.payload["waddle"]["seq"], 9);
 }

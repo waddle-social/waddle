@@ -30,7 +30,7 @@ use crate::service::{
     ReconcilePassSummary, SessionPublication, SfuReconciler, SfuService, SidEvidence,
     UnboundOccupantPolicy,
 };
-use crate::tenant_calls::CallRoomOwner;
+use crate::tenant_calls::{CallRoomOwner, MintGrant};
 use crate::token::{JoinToken, Jti};
 use crate::turn::{TurnCredential, TurnEndpoint, TurnHost};
 use crate::OccupancySessionGeneration;
@@ -536,25 +536,11 @@ impl SfuService for SfuRouter {
 
     fn issue_join_token(
         &self,
-        call_id: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         capabilities: MediaCapabilities,
     ) -> Result<JoinToken, SfuError> {
-        self.with_service(call_id, |sfu| {
-            sfu.issue_join_token(call_id, identity, capabilities)
-        })
-        .ok_or(SfuError::BindingUnavailable)?
-    }
-
-    fn issue_join_token_with_ttl(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
-        capabilities: MediaCapabilities,
-        ttl_cap: Option<Duration>,
-    ) -> Result<JoinToken, SfuError> {
-        self.with_service(call_id, |sfu| {
-            sfu.issue_join_token_with_ttl(call_id, identity, capabilities, ttl_cap)
+        self.with_service(grant.call_id(), |sfu| {
+            sfu.issue_join_token(grant, capabilities)
         })
         .ok_or(SfuError::BindingUnavailable)?
     }
@@ -612,42 +598,12 @@ impl SfuService for SfuRouter {
 
     fn issue_join_token_with_session(
         &self,
-        call_id: &CallId,
-        identity: &Identity,
-        capabilities: MediaCapabilities,
-        session: &SessionBinding,
-        occupant: OccupancySessionGeneration,
-        expected: ParticipantRegistrationExpectation,
-    ) -> Result<Option<JoinToken>, SfuError> {
-        self.with_expected_service(call_id, expected, |sfu| {
-            sfu.issue_join_token_with_session(
-                call_id,
-                identity,
-                capabilities,
-                session,
-                occupant,
-                expected,
-            )
-        })
-        .unwrap_or(Ok(None))
-    }
-
-    fn issue_join_token_with_session_ttl(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
+        grant: &MintGrant,
         capabilities: MediaCapabilities,
         publication: SessionPublication<'_>,
-        ttl_cap: Option<Duration>,
     ) -> Result<Option<JoinToken>, SfuError> {
-        self.with_expected_service(call_id, publication.expected, |sfu| {
-            sfu.issue_join_token_with_session_ttl(
-                call_id,
-                identity,
-                capabilities,
-                publication,
-                ttl_cap,
-            )
+        self.with_expected_service(grant.call_id(), publication.expected, |sfu| {
+            sfu.issue_join_token_with_session(grant, capabilities, publication)
         })
         .unwrap_or(Ok(None))
     }
@@ -1022,6 +978,7 @@ impl SfuReconciler for SfuRouter {
                 total.rooms_adopted += pass.rooms_adopted;
                 total.rooms_swept += pass.rooms_swept;
                 total.occupancy_failures += pass.occupancy_failures;
+                total.foreign_rooms_dropped += pass.foreign_rooms_dropped;
             }
             total
         })

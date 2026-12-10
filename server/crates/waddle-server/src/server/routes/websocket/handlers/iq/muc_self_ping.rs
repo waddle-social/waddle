@@ -38,28 +38,9 @@ pub(super) async fn handle_muc_self_ping_iq(
     // one error XEP-0410 has a client take no decision from, so nobody
     // leaves and rejoins a room over a database that did not answer.
     {
-        use crate::permissions::host_grant::{HostGrantAction, RoomGate};
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .allows_as(
-                &room_jid,
-                &sender_jid.to_bare(),
-                &crate::permissions::host_grant::PrincipalEvidence::NoStream,
-                HostGrantAction::Read,
-            )
-            .await
-        {
-            RoomGate::Unmanaged | RoomGate::Managed(true) => {}
-            RoomGate::Managed(false) => {
-                return vec![build_iq_error_xml_typed(
-                    iq.id(),
-                    response_from,
-                    response_to,
-                    not_acceptable_iq_error("You are not joined to this room."),
-                )];
-            }
+        use crate::permissions::host_grant::RoomGate;
+        match state.deps.app_state.host_grants.room(&room_jid).await {
+            RoomGate::Unmanaged => {}
             RoomGate::Unavailable => {
                 return vec![build_iq_error_xml_typed(
                     iq.id(),

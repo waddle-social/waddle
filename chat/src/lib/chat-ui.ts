@@ -5,6 +5,7 @@ import type { TimestampSource } from "@/lib/timeline-timestamps";
 import type { EncryptedFileHash, WaddleEncryptedFile } from "@/lib/xmpp/extensions/encrypted-file";
 import {
   renderRichMessageHtml,
+  type BroadcastSpan,
   type MarkupSpan,
   type MessageReference,
 } from "@/lib/rich-message";
@@ -307,6 +308,8 @@ export interface TimelineMessage {
   extensionBodyFallback?: boolean;
   /** XEP-0513: Broadcast mention (everyone/here). */
   broadcastMention?: "everyone" | "here";
+  /** XEP-0513: Body ranges of the broadcast mentions. */
+  broadcastSpans?: BroadcastSpan[];
   /** XEP-0394: Message Markup offset-based annotations. */
   markup?: MarkupSpan[];
   /** XEP-0372: References for links and mentions. */
@@ -344,7 +347,7 @@ export interface CommunityFormData {
 // ── Create intent typed form model ──────────────────────────────────
 
 /** The four possible targets for the create flow. */
-export type CreateIntent = "space" | "muc" | "space-muc" | "space-with-muc";
+type CreateIntent = "space" | "muc" | "space-muc" | "space-with-muc";
 
 /** MUC subtype — only applicable when a MUC is being created. */
 export type MucSubtype = "text" | "forum";

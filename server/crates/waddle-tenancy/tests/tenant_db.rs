@@ -133,6 +133,26 @@ async fn constraint_errors_are_classified() {
     assert!(TenantDbError::Conflict(String::new()).is_retryable());
 }
 
+#[tokio::test]
+async fn an_upsert_whose_conflict_target_has_no_key_fails_without_retry() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+    db.execute(
+        "CREATE TABLE o (plugin_id TEXT PRIMARY KEY)",
+        tenant_params![],
+    )
+    .await
+    .expect("create");
+    let err = db
+        .execute(
+            "INSERT INTO o (plugin_id) VALUES ('p') ON CONFLICT (muc_domain, plugin_id) DO NOTHING",
+            tenant_params![],
+        )
+        .await
+        .expect_err("no key matches the conflict target");
+    assert!(!err.is_retryable(), "{err:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_writers_through_many_handles_serialize_cleanly() {
     let dir = TempDir::new().expect("tmp");

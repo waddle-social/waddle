@@ -827,6 +827,15 @@ impl WaddleWindow {
             .or_else(|| {
                 (!arrival.message.attachments.is_empty()).then(|| "Sent a file".to_string())
             });
+        let session = rt.session.borrow().clone();
+        let body = body.map(|body| {
+            super::notifications::notification_text(
+                session.as_ref(),
+                &arrival.conversation,
+                &arrival.message,
+                &body,
+            )
+        });
         if let Some(body) = body {
             if crate::settings::get().notifications
                 && rt.notifications.borrow().wants(

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
-import { computed, onUnmounted, ref, useId } from "vue";
+import { computed, onUnmounted, ref, useId, watch } from "vue";
 import {
   CalendarDays,
   ChevronLeft,
@@ -9,7 +9,6 @@ import {
   Copy,
   List,
   MapPin,
-  Menu,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,6 +16,9 @@ import {
   Trash2,
 } from "lucide-vue-next";
 import EventPlanningPanel from "@/components/community/EventPlanningPanel.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
+import PageStatus from "@/components/ui/PageStatus.vue";
 import { newPlanningItem } from "@/lib/xmpp/event-planning";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import CalendarFeedUrlPanel from "@/components/community/CalendarFeedUrlPanel.vue";
@@ -42,10 +44,12 @@ import {
   sortEventsForDay,
 } from "@/lib/xmpp-client";
 import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
+import { isEventOrganiser, mayCancelEvent, mayChangeEvent } from "@/services/community-events";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
+import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import spot from "@waddle/design/assets/spot-stickers.svg?url";
 import { css, cx } from "styled-system/css";
-import { btn, chip, empty, iconbtn, input, kicker, scrim, seg } from "styled-system/recipes";
+import { btn, chip, iconbtn, input, kicker, scrim, seg } from "styled-system/recipes";
 
 interface EventsPaneProps {
   client?: BrowserXmppClient | null;
@@ -54,6 +58,8 @@ interface EventsPaneProps {
   isPosting: boolean;
   error: string | null;
   canPost: boolean;
+  /** Community owners edit and cancel any event, organisers their own. */
+  isCommunityOwner: boolean;
   selfJid: string | null;
   communityJid: string | null;
   serverBaseUrl: string;
@@ -78,21 +84,16 @@ const emit = defineEmits<{
   openEventConversation: [roomJid: string];
 }>();
 
-/**
- * Strip `xmpp:` URI prefix and trim any resource so attendee /
- * organiser URIs compare cleanly against a session's bare JID.
- */
-function bareFromUri(uri: string | undefined | null): string | null {
-  if (!uri) return null;
-  const stripped = uri.startsWith("xmpp:") ? uri.slice(5) : uri;
-  return barePeerJid(stripped);
+function isOrganiser(event: CommunityEvent): boolean {
+  return isEventOrganiser(event, selfBareJid.value);
 }
 
-function isOrganiser(event: CommunityEvent): boolean {
-  const self = selfBareJid.value;
-  if (!self) return false;
-  const eventOrganiser = bareFromUri(event.organizer);
-  return !!eventOrganiser && eventOrganiser === self;
+function mayChange(event: CommunityEvent): boolean {
+  return mayChangeEvent(event, selfBareJid.value, props.isCommunityOwner);
+}
+
+function mayCancel(event: CommunityEvent): boolean {
+  return mayCancelEvent(event, selfBareJid.value, props.isCommunityOwner, administeredRooms.value);
 }
 
 // ─── Identity ────────────────────────────────────────────────────────────────
@@ -102,10 +103,41 @@ const selfBareJid = computed(() => {
   return raw ? barePeerJid(raw) : null;
 });
 
-const selfAttendeeUri = computed(() => {
-  const bare = selfBareJid.value;
-  return bare ? `xmpp:${bare}` : null;
-});
+/** Event rooms this account owns or administers, so may cancel their events (#3612). */
+const administeredRooms = ref<ReadonlySet<string>>(new Set());
+let askedRooms = new Set<string>();
+watch(
+  () => props.client,
+  () => {
+    administeredRooms.value = new Set();
+    askedRooms = new Set();
+  },
+);
+watch(
+  [() => props.events, () => props.client] as const,
+  ([events, client]) => {
+    if (!client) return;
+    for (const event of events) {
+      const room = event.workspaceRoom;
+      if (!room || askedRooms.has(room) || mayChange(event)) continue;
+      askedRooms.add(room);
+      void client.administersRoom(room).then((administers) => {
+        if (administers && client === props.client) {
+          administeredRooms.value = new Set([...administeredRooms.value, room]);
+        }
+      }, () => {
+        // Not connected: ask again next time rather than remember a "no".
+        if (client === props.client) askedRooms.delete(room);
+      });
+    }
+  },
+  { immediate: true },
+);
+
+function isSelfAttendee(uri: string): boolean {
+  const self = selfBareJid.value;
+  return !!self && mentionUriJid(uri) === self.toLowerCase();
+}
 
 // ─── Classes ──────────────────────────────────────────────────────────────────
 
@@ -124,46 +156,25 @@ const formTitleId = useId();
 
 const ui = {
   root: css({ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, bg: "bg", color: "fg" }),
-  mobileBar: css({
-    display: "flex",
-    alignItems: "center",
-    gap: "1.5",
-    flex: "none",
-    padding: "2",
-    borderBottom: "1px solid {colors.border.soft}",
-    bg: "bg.rail",
-    color: "fg",
-    md: { display: "none" },
-  }),
-  mobileTitle: css({ flex: 1, minWidth: 0, font: "700 18px/1.3 {fonts.display}" }),
-  mobileNav: cx(iconbtn(), css({ width: "44px", height: "44px" })),
   scroll: css({ flex: "1 1 0%", minHeight: 0, overflowX: "hidden", overflowY: "auto", scrollbarGutter: "stable" }),
   content: css({
     display: "flex",
     flexDirection: "column",
-    gap: "5",
+    gap: "6",
     width: "100%",
-    maxWidth: "1000px",
+    maxWidth: "page",
     boxSizing: "border-box",
-    padding: "{spacing.4} {spacing.3} {spacing.8}",
-    md: { padding: "{spacing.8} {spacing.10}" },
+    padding: "{spacing.4} {spacing.gutter} {spacing.8}",
+    md: { padding: "{spacing.8} {spacing.gutter}" },
   }),
   head: css({ display: "none", alignItems: "center", gap: "3", flexWrap: "wrap", md: { display: "flex" } }),
-  h1: css({ margin: 0, flex: 1, font: "700 30px/1.2 {fonts.display}", letterSpacing: "-0.01em" }),
-  toolbar: css({ display: "flex", alignItems: "center", gap: "2.5", flexWrap: "wrap" }),
+  h1: css({ margin: 0, flex: 1, textStyle: "headline" }),
+  toolbar: css({ display: "flex", alignItems: "center", gap: "2", flexWrap: "wrap" }),
   feedTools: css({ display: "flex", alignItems: "center", gap: "2", ml: "auto" }),
   status: css({ fontSize: "xs", color: "fg.muted", md: { minWidth: "5.5rem" } }),
   spin: css({ _motionSafe: { animation: "spin 1s linear infinite" } }),
-  error: css({
-    padding: "{spacing.2.5} {spacing.4}",
-    borderRadius: "control",
-    border: "1px solid {colors.danger}",
-    bg: "danger.subtle",
-    color: "danger.text",
-    fontSize: "sm",
-  }),
   // Form (Events-Form board)
-  formTitle: css({ margin: 0, font: "700 24px/1.2 {fonts.display}", letterSpacing: "-0.01em" }),
+  formTitle: css({ margin: 0, font: "700 {fontSizes.2xl}/{lineHeights.2xl} {fonts.display}" }),
   form: css({
     display: "flex",
     flexDirection: "column",
@@ -174,10 +185,10 @@ const ui = {
     bg: "surface",
     border: "1px solid {colors.border.soft}",
   }),
-  titleInput: cx(input(), css({ width: "100%", height: "48px", font: "600 18px/1.3 {fonts.display}" })),
-  field: css({ display: "flex", flexDirection: "column", gap: "1.5", minWidth: 0, fontSize: "13px", fontWeight: 600, color: "fg.muted" }),
+  titleInput: cx(input(), css({ width: "100%", height: "48px", font: "700 {fontSizes.lg}/{lineHeights.lg} {fonts.display}" })),
+  field: css({ display: "flex", flexDirection: "column", gap: "1.5", minWidth: 0, textStyle: "label", color: "fg.muted" }),
   fieldInput: cx(input(), css({ width: "100%", minWidth: 0, fontWeight: 400 })),
-  textarea: cx(input(), css({ width: "100%", height: "auto", minHeight: "88px", py: "2.5", resize: "vertical", font: "400 14px/1.5 {fonts.body}" })),
+  textarea: cx(input(), css({ width: "100%", height: "auto", minHeight: "88px", py: "2.5", resize: "vertical", font: "400 {fontSizes.sm}/{lineHeights.sm} {fonts.body}" })),
   pair: css({ display: "grid", gap: "3", md: { gridTemplateColumns: "1fr 1fr" } }),
   span2: css({ md: { gridColumn: "span 2" } }),
   allDay: css({
@@ -189,19 +200,18 @@ const ui = {
     px: "3",
     borderRadius: "pill",
     border: "1px solid {colors.border}",
-    fontSize: "13px",
-    fontWeight: 600,
+    textStyle: "label",
     color: "fg",
     cursor: "pointer",
     "& input": { width: "16px", height: "16px", margin: 0, accentColor: "{colors.action}" },
     "&:has(input:checked)": { borderColor: "action", bg: "action.subtle" },
-    "&:has(input:focus-visible)": { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    "&:has(input:focus-visible)": { outline: "focus", outlineOffset: "1px" },
   }),
-  alert: css({ display: "flex", alignItems: "center", gap: "1.5", margin: "-8px 0 0", fontSize: "13px", color: "danger.text", "& svg": { width: "16px", height: "16px", flex: "none" } }),
+  alert: css({ display: "flex", alignItems: "center", gap: "1.5", margin: "calc({spacing.2} * -1) 0 0", fontSize: "xs", lineHeight: "xs", color: "danger.text", "& svg": { width: "16px", height: "16px", flex: "none" } }),
   formFoot: css({ display: "flex", justifyContent: "flex-end", gap: "2", pt: "1" }),
   // Month grid (Events-Calendar board)
   monthNav: css({ display: "flex", alignItems: "center", gap: "2", flexWrap: "wrap" }),
-  monthTitle: css({ margin: 0, minWidth: "170px", textAlign: "center", font: "700 20px/1.25 {fonts.display}" }),
+  monthTitle: css({ margin: 0, minWidth: "170px", textAlign: "center", textStyle: "title" }),
   todayButton: cx(btn({ size: "sm" }), css({ ml: "auto" })),
   grid: css({
     display: "grid",
@@ -225,7 +235,7 @@ const ui = {
     boxSizing: "border-box",
     padding: "1.5",
     border: 0,
-    borderRadius: "10px",
+    borderRadius: "sm",
     bg: "transparent",
     color: "fg",
     font: "inherit",
@@ -233,14 +243,14 @@ const ui = {
     cursor: "pointer",
     overflow: "hidden",
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    _focusVisible: { outline: "focus", outlineOffset: "1px" },
     _disabled: { cursor: "default", _hover: { bg: "transparent" } },
     "&[aria-pressed=true]": { bg: "surface.2", boxShadow: "inset 0 0 0 1px {colors.border.strong}" },
     "&[data-today]": { bg: "surface.2", boxShadow: "inset 0 0 0 2px {colors.gold}" },
     _narrow: { height: "56px", padding: "1", alignItems: "center" },
   }),
   cellNum: css({
-    fontSize: "13px",
+    fontSize: "xs",
     fontWeight: 500,
     fontVariantNumeric: "tabular-nums",
     "[data-today] > &": { fontWeight: 700, color: "gold.text" },
@@ -251,38 +261,37 @@ const ui = {
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
     padding: "{spacing.0.5} {spacing.1.5}",
-    borderRadius: "6px",
-    fontSize: "12px",
-    lineHeight: "16px",
+    borderRadius: "xs",
+    fontSize: "2xs",
+    lineHeight: "2xs",
     bg: "surface.2",
     color: "fg.muted",
     "&[data-mine]": { bg: "action.subtle", color: "action.text" },
     _narrow: { display: "none" },
   }),
-  more: css({ px: "1", fontSize: "11px", color: "fg.muted", _narrow: { display: "none" } }),
+  more: css({ px: "1", fontSize: "2xs", lineHeight: "2xs", color: "fg.muted", _narrow: { display: "none" } }),
   dot: css({ display: "none", width: "5px", height: "5px", borderRadius: "pill", bg: "action", _narrow: { display: "block" } }),
   // Day sections and the one event card (EventCard board)
-  section: css({ display: "flex", flexDirection: "column", gap: "2.5" }),
-  dayTitle: css({ margin: 0, font: "600 18px/1.3 {fonts.display}" }),
+  section: css({ display: "flex", flexDirection: "column", gap: "3" }),
+  dayTitle: css({ margin: 0, textStyle: "subtitle" }),
   card: css({
     display: "flex",
     flexDirection: "column",
     gap: "2",
-    padding: "{spacing.4} {spacing.5}",
+    padding: "4",
     borderRadius: "panel",
     bg: "surface",
     border: "1px solid {colors.border.soft}",
     color: "fg",
     "&[data-live]": { borderColor: "live" },
-    _narrow: { padding: "4" },
   }),
   cardHead: css({ display: "flex", alignItems: "flex-start", gap: "2" }),
   cardMain: css({ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1" }),
   cardKicker: cx(kicker(), css({ color: "action.text", "[data-live] &": { color: "live.text" } })),
-  cardTitle: css({ margin: 0, font: "700 18px/1.3 {fonts.display}", letterSpacing: "-0.01em", overflowWrap: "anywhere" }),
-  cardMeta: css({ display: "inline-flex", alignItems: "center", gap: "1", fontSize: "xs", color: "fg.muted", "& svg": { width: "14px", height: "14px", flex: "none" } }),
-  cardDesc: css({ margin: 0, fontSize: "14px", lineHeight: "1.5", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }),
-  cardRepeat: css({ display: "inline-flex", alignItems: "center", gap: "1.5", fontSize: "13px", color: "action.text", "& svg": { width: "16px", height: "16px" } }),
+  cardTitle: css({ margin: 0, textStyle: "subtitle", overflowWrap: "anywhere" }),
+  cardMeta: css({ display: "inline-flex", alignItems: "center", gap: "1.5", textStyle: "caption", color: "fg.muted", "& svg": { width: "14px", height: "14px", flex: "none" } }),
+  cardDesc: css({ margin: 0, fontSize: "sm", lineHeight: "sm", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }),
+  cardRepeat: css({ display: "inline-flex", alignItems: "center", gap: "1.5", fontSize: "xs", lineHeight: "xs", color: "action.text", "& svg": { width: "16px", height: "16px" } }),
   cardFoot: css({
     display: "flex",
     alignItems: "center",
@@ -292,7 +301,7 @@ const ui = {
     pt: "1.5",
     borderTop: "1px solid {colors.border.soft}",
   }),
-  counts: css({ fontSize: "xs", color: "fg.muted", fontVariantNumeric: "tabular-nums" }),
+  counts: css({ textStyle: "caption", color: "fg.muted" }),
   dayEmpty: css({
     padding: "4",
     borderRadius: "panel",
@@ -301,7 +310,6 @@ const ui = {
     color: "fg.muted",
     textAlign: "center",
   }),
-  empty: cx(empty(), css({ py: "16", "& h2": { margin: 0, font: "700 24px/1.25 {fonts.display}", color: "fg", textWrap: "balance" } })),
   // Cancel sheet (Events-Cancel / Mobile-Events boards)
   sheetPositioner: css({
     position: "fixed",
@@ -320,16 +328,16 @@ const ui = {
     width: "100%",
     boxSizing: "border-box",
     padding: "{spacing.2.5} {spacing.4} {spacing.8}",
-    borderRadius: "24px 24px 0 0",
+    borderRadius: "{radii.sheet} {radii.sheet} 0 0",
     bg: "surface",
     borderTop: "1px solid {colors.border}",
     boxShadow: "overlay",
     color: "fg",
-    md: { width: "440px", padding: "6", borderRadius: "20px", border: "1px solid {colors.border}" },
+    md: { width: "440px", padding: "6", borderRadius: "card", border: "1px solid {colors.border}" },
   }),
   grabber: css({ alignSelf: "center", width: "40px", height: "4px", borderRadius: "pill", bg: "border", md: { display: "none" } }),
-  sheetTitle: css({ margin: "{spacing.1} 0 0", font: "700 19px/1.3 {fonts.display}", md: { margin: 0, fontSize: "20px" } }),
-  sheetBody: css({ margin: 0, fontSize: "14px", color: "fg.muted" }),
+  sheetTitle: css({ margin: "{spacing.1} 0 0", textStyle: "title", md: { margin: 0 } }),
+  sheetBody: css({ margin: 0, fontSize: "sm", lineHeight: "sm", color: "fg.muted" }),
   option: css({
     display: "flex",
     alignItems: "center",
@@ -337,7 +345,7 @@ const ui = {
     width: "100%",
     minHeight: "52px",
     padding: "0 {spacing.4}",
-    borderRadius: "12px",
+    borderRadius: "control",
     border: "1px solid {colors.border}",
     bg: "surface",
     color: "fg",
@@ -345,7 +353,7 @@ const ui = {
     textAlign: "left",
     cursor: "pointer",
     _hover: { bg: "state.hover" },
-    _focusVisible: { outline: "3px solid {colors.focus}", outlineOffset: "1px" },
+    _focusVisible: { outline: "focus", outlineOffset: "1px" },
     "& > :first-child": { flex: 1, fontWeight: 600 },
     "& > :last-child": { fontSize: "xs", color: "fg.muted" },
   }),
@@ -404,9 +412,7 @@ function attendeesByPartstat(event: CommunityEvent): Record<PartStat, Attendee[]
 }
 
 function myPartstat(event: CommunityEvent): PartStat | null {
-  const uri = selfAttendeeUri.value;
-  if (!uri) return null;
-  return event.attendees?.find((a) => a.uri === uri)?.partstat ?? null;
+  return event.attendees?.find((a) => isSelfAttendee(a.uri))?.partstat ?? null;
 }
 
 function onRsvp(event: CommunityEvent, partstat: PartStat) {
@@ -417,10 +423,9 @@ function onRsvp(event: CommunityEvent, partstat: PartStat) {
 
 const filteredEvents = computed(() => {
   if (activeFilter.value === "all") return props.events;
-  const uri = selfAttendeeUri.value;
-  if (!uri) return props.events;
+  if (!selfBareJid.value) return props.events;
   return props.events.filter((e) => {
-    const a = e.attendees?.find((at) => at.uri === uri);
+    const a = e.attendees?.find((at) => isSelfAttendee(at.uri));
     return a?.partstat === "ACCEPTED" || a?.partstat === "TENTATIVE";
   });
 });
@@ -673,8 +678,7 @@ function summarizeRrule(rule: Rrule): string {
 
 function authorLabel(jid: string | undefined): string {
   if (!jid) return "Unknown";
-  const stripped = jid.startsWith("xmpp:") ? jid.slice(5) : jid;
-  return jidLocalpart(stripped);
+  return jidLocalpart(mentionUriJid(jid) ?? jid);
 }
 
 const planningRoomRequest = ref<{ jid: string; version: number } | null>(null);
@@ -718,6 +722,8 @@ async function createPlanning(event: CommunityEvent) {
 
 const composerOpen = ref(false);
 const editingId = ref<string | null>(null);
+/** The organiser of the event being edited, kept through the edit. */
+const editingOrganizer = ref<string | undefined>(undefined);
 const summary = ref("");
 const description = ref("");
 const location = ref("");
@@ -828,6 +834,7 @@ function selectDurationForBounds(start: CalendarDateValue | undefined, end: Cale
 function startEdit(event: CommunityEvent) {
   const master = props.findMaster(event.uid) ?? event;
   editingId.value = master.id;
+  editingOrganizer.value = master.organizer;
   summary.value = master.summary;
   description.value = master.description ?? "";
   location.value = master.location ?? "";
@@ -858,8 +865,15 @@ function startEdit(event: CommunityEvent) {
 // ── Cancel action sheet ──────────────────────────────────────────────────────
 // Tracks which event the user just clicked Trash on. For recurring
 // events we pop a small action sheet to choose just-this vs entire-
-// series; for one-off events a plain confirm() is enough.
+// series; a one-off event is confirmed in a dialog.
 const cancelTarget = ref<CommunityEvent | null>(null);
+/** The one-off event whose cancellation waits for confirmation. */
+const cancelOneOff = ref<CommunityEvent | null>(null);
+function confirmCancelOneOff() {
+  const event = cancelOneOff.value;
+  cancelOneOff.value = null;
+  if (event) emit("cancelSeries", (props.findMaster(event.uid) ?? event).id);
+}
 
 function onCancelEvent(event: CommunityEvent) {
   const master = props.findMaster(event.uid);
@@ -867,11 +881,7 @@ function onCancelEvent(event: CommunityEvent) {
     cancelTarget.value = event;
     return;
   }
-  const ok = window.confirm(
-    `Cancel "${event.summary}"? This removes the event for everyone.`,
-  );
-  if (!ok) return;
-  emit("cancelSeries", (master ?? event).id);
+  cancelOneOff.value = event;
 }
 
 function confirmCancelInstance() {
@@ -893,20 +903,25 @@ function dismissCancelSheet() {
   cancelTarget.value = null;
 }
 
+function selfOrganizer(): string | undefined {
+  return props.selfJid ? xmppUri(barePeerJid(props.selfJid)) : undefined;
+}
+
 function submit() {
   composerSubmitted.value = true;
   const summaryValue = summary.value.trim();
   if (!summaryValue || composerError.value) return;
   const dateFields = buildDateInput();
   if (!dateFields) return;
+  // An owner's edit leaves the event with its organiser. The server keeps
+  // it whatever is sent; this keeps the card right until the next refresh.
+  const organizer = editingId.value ? editingOrganizer.value : selfOrganizer();
   const input: CommunityEventInput = {
     summary: summaryValue,
     ...(workspaceRoom.value ? { workspaceRoom: workspaceRoom.value } : {}),
     ...(description.value.trim() ? { description: description.value.trim() } : {}),
     ...(location.value.trim() ? { location: location.value.trim() } : {}),
-    ...(props.selfJid
-      ? { organizer: `xmpp:${barePeerJid(props.selfJid)}` }
-      : {}),
+    ...(organizer ? { organizer } : {}),
     ...dateFields,
     ...(rrule.value ? { rrule: rrule.value } : {}),
   };
@@ -1039,40 +1054,31 @@ function isMine(event: CommunityEvent): boolean {
 <template>
   <div :class="ui.root">
     <!-- Phone header: the rail bar with the sidebar button (Mobile-Events board). -->
-    <header :class="ui.mobileBar" data-theme="night">
-      <button
-        type="button"
-        :class="ui.mobileNav"
-        aria-label="Open navigation"
-        @click="emit('openNav')"
-      >
-        <Menu aria-hidden="true" />
-      </button>
-      <b :class="ui.mobileTitle">Calendar</b>
-      <button
-        v-if="canPost"
-        type="button"
-        :class="primarySmButtonClass"
-        @click="composerOpen ? resetComposer() : openComposer()"
-      >
-        {{ composerOpen ? (editingId ? "Cancel edit" : "Close") : "New event" }}
-      </button>
-      <button
-        v-else
-        type="button"
-        :class="iconButtonClass"
-        aria-label="Refresh"
-        :disabled="isLoading"
-        @click="emit('refresh')"
-      >
-        <RefreshCw :class="{ [ui.spin]: isLoading }" aria-hidden="true" />
-      </button>
-    </header>
+    <MobilePageHeader title="Calendar" @back="emit('openNav')">
+      <template #action>
+        <button
+          v-if="canPost"
+          type="button"
+          :class="primarySmButtonClass"
+          @click="composerOpen ? resetComposer() : openComposer()"
+        >
+          {{ composerOpen ? (editingId ? "Cancel edit" : "Close") : "New event" }}
+        </button>
+        <button
+          v-else
+          type="button"
+          :class="iconButtonClass"
+          aria-label="Refresh"
+          :disabled="isLoading"
+          @click="emit('refresh')"
+        >
+          <RefreshCw :class="{ [ui.spin]: isLoading }" aria-hidden="true" />
+        </button>
+      </template>
+    </MobilePageHeader>
 
     <div :class="ui.scroll">
       <div :class="ui.content">
-        <div v-if="client" ref="planningPanel"><EventPlanningPanel :client="client" :self-jid="selfJid" :requested-room="planningRoomRequest" @open-conversation="(roomJid) => emit('openEventConversation', roomJid)" /></div>
-        <p v-if="planningError" role="alert">{{ planningError }}</p>
         <div :class="ui.head">
           <h1 :class="ui.h1">Calendar</h1>
           <button
@@ -1144,9 +1150,7 @@ function isMine(event: CommunityEvent): boolean {
 
         <CalendarFeedUrlPanel v-if="feedCopyUrl && !composerOpen" :url="feedCopyUrl" />
 
-        <div v-if="error" :class="ui.error" role="alert">
-          Couldn't load events: {{ error }}
-        </div>
+        <PageStatus v-if="error" state="error" :message="`Couldn't load events: ${error}`" @retry="emit('refresh')" />
 
         <!-- Composer (Events-Form board): replaces the calendar while open. -->
         <template v-if="composerOpen">
@@ -1320,27 +1324,27 @@ function isMine(event: CommunityEvent): boolean {
                       {{ [event.location, event.organizer ? `Hosted by ${authorLabel(event.organizer)}` : null].filter(Boolean).join(" · ") }}
                     </span>
                   </div>
-                  <template v-if="isOrganiser(event)">
-                    <button
-                      type="button"
-                      :class="iconButtonClass"
-                      aria-label="Edit event"
-                      @click="startEdit(event)"
-                    >
-                      <Pencil aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      :class="iconButtonClass"
-                      aria-label="Cancel event"
-                      @click="onCancelEvent(event)"
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </button>
-                  </template>
+                  <button
+                    v-if="mayChange(event)"
+                    type="button"
+                    :class="iconButtonClass"
+                    aria-label="Edit event"
+                    @click="startEdit(event)"
+                  >
+                    <Pencil aria-hidden="true" />
+                  </button>
+                  <button
+                    v-if="mayCancel(event)"
+                    type="button"
+                    :class="iconButtonClass"
+                    aria-label="Cancel event"
+                    @click="onCancelEvent(event)"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </button>
                 </div>
-                <button v-if="client && event.workspaceRoom" type="button" :class="quietButtonClass" @click="openPlanning(event.workspaceRoom)">Open planning space</button>
-                <button v-else-if="client && isOrganiser(event)" type="button" :class="quietButtonClass" :disabled="planningBusy" @click="createPlanning(event)">{{ planningBusy ? 'Creating…' : 'Add a private planning space' }}</button>
+                <button v-if="client && event.workspaceRoom" type="button" :class="quietButtonClass" @click="openPlanning(event.workspaceRoom)">Open planning</button>
+                <button v-else-if="client && isOrganiser(event)" type="button" :class="quietButtonClass" :disabled="planningBusy" @click="createPlanning(event)">{{ planningBusy ? 'Creating…' : 'Add a private planning room' }}</button>
                 <p v-if="event.description" :class="ui.cardDesc">{{ event.description }}</p>
                 <span v-if="event.rrule" :class="ui.cardRepeat">
                   <Repeat aria-hidden="true" />
@@ -1366,23 +1370,38 @@ function isMine(event: CommunityEvent): boolean {
             </section>
           </template>
 
-          <div v-if="viewMode === 'week' && sections.length === 0 && !isLoading" :class="ui.empty">
-            <img :src="spotUrl" alt="" />
-            <h2>
-              {{ activeFilter === 'attending' ? "Nothing you're going to this week." : "Nothing scheduled this week." }}
-            </h2>
-            <p>
-              {{ activeFilter === 'attending'
-                ? "Say yes to something, or schedule one yourself."
-                : canPost ? "Schedule one to get the community together." : "Check back later." }}
-            </p>
-            <button v-if="canPost" type="button" :class="primaryButtonClass" @click="openComposer">
-              New event
-            </button>
-          </div>
+          <PageStatus
+            v-if="viewMode === 'week' && sections.length === 0 && !isLoading"
+            state="empty"
+            :image="spotUrl"
+            :title="activeFilter === 'attending' ? `Nothing you're going to this week.` : 'Nothing scheduled this week.'"
+            :body="activeFilter === 'attending'
+              ? 'Say yes to something, or schedule one yourself.'
+              : canPost ? 'Schedule one to get everyone together.' : 'Check back later.'"
+          >
+            <template #action>
+              <button v-if="canPost" type="button" :class="primaryButtonClass" @click="openComposer">
+                New event
+              </button>
+            </template>
+          </PageStatus>
         </template>
+
+        <!-- Private planning rooms: secondary to the calendar above. -->
+        <div v-if="client" ref="planningPanel"><EventPlanningPanel :client="client" :self-jid="selfJid" :requested-room="planningRoomRequest" @open-conversation="(roomJid) => emit('openEventConversation', roomJid)" /></div>
+        <p v-if="planningError" role="alert">{{ planningError }}</p>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="cancelOneOff !== null"
+      title="Cancel event?"
+      :message="`“${cancelOneOff?.summary ?? ''}” is removed for everyone.`"
+      confirm-label="Cancel event"
+      destructive
+      @update:open="(v: boolean) => { if (!v) cancelOneOff = null }"
+      @confirm="confirmCancelOneOff"
+    />
 
     <!-- Cancel sheet (recurring events only): a bottom sheet on phones, a dialog from md. -->
     <div v-if="cancelTarget" :class="ui.sheetPositioner">
@@ -1398,8 +1417,9 @@ function isMine(event: CommunityEvent): boolean {
         <h2 id="events-cancel-title" :class="ui.sheetTitle">
           Cancel “{{ cancelTarget.summary }}”
         </h2>
-        <p :class="ui.sheetBody">This event repeats. Choose what to cancel:</p>
-        <button type="button" :class="ui.option" @click="confirmCancelInstance">
+        <p v-if="mayChange(cancelTarget)" :class="ui.sheetBody">This event repeats. Choose what to cancel:</p>
+        <p v-else :class="ui.sheetBody">This event repeats. Cancelling it cancels every occurrence.</p>
+        <button v-if="mayChange(cancelTarget)" type="button" :class="ui.option" @click="confirmCancelInstance">
           <span>Just this occurrence</span>
           <span>{{ formatStart(cancelTarget) }}</span>
         </button>

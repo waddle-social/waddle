@@ -1,39 +1,41 @@
 <script setup lang="ts">
 import { Menu } from "@ark-ui/vue/menu";
-import { Ellipsis, Phone, Pin, Settings, Video } from "lucide-vue-next";
+import { Check, Ellipsis, LogOut, Pin, Settings, UserPlus, Video } from "lucide-vue-next";
 import AppMenu from "@/components/ui/AppMenu.vue";
+import { css } from "styled-system/css";
 import { iconbtn } from "styled-system/recipes";
 import { menuClasses, menuItemIconClass } from "@/ui/menu-classes";
 
 /**
- * Compact-layout overflow for the conversation header. Below `lg` the
- * header keeps only search and members inline; call starts, pins,
- * notifications and channel settings live here so the title keeps its
- * width. The default slot takes extra rows (the notification submenu).
+ * Overflow for the conversation header. Below `lg` (`compact`) the header
+ * keeps search, the voice start and members inline; the video start, pins,
+ * notifications and room settings live here so the title keeps its width.
+ * At every width it holds the room actions with no button of their own:
+ * adding people and leaving. The default slot takes extra rows (the
+ * notification submenu).
  */
-withDefaults(defineProps<{
-  showCallItems: boolean;
-  /** Rooms say huddle, direct messages say call. */
-  callNoun?: "huddle" | "call";
-  callBusy: boolean;
+defineProps<{
+  compact: boolean;
   pinnedOpen: boolean;
   showChannelSettings: boolean;
-}>(), { callNoun: "call" });
+  /** "Start video call" / "Start video huddle" when one can be started. */
+  videoCallLabel?: string | null;
+  canAddPeople?: boolean;
+  canLeaveRoom?: boolean;
+}>();
 
 const emit = defineEmits<{
-  voiceCall: [];
-  videoCall: [];
   togglePinned: [];
   editChannel: [];
+  startVideo: [];
+  addPeople: [];
+  leaveRoom: [];
 }>();
 
 function onSelect(value: string) {
   switch (value) {
-    case "voice-call":
-      emit("voiceCall");
-      return;
-    case "video-call":
-      emit("videoCall");
+    case "video":
+      emit("startVideo");
       return;
     case "pinned":
       emit("togglePinned");
@@ -41,8 +43,16 @@ function onSelect(value: string) {
     case "channel-settings":
       emit("editChannel");
       return;
+    case "add-people":
+      emit("addPeople");
+      return;
+    case "leave-room":
+      emit("leaveRoom");
+      return;
   }
 }
+
+const checkClass = css({ ml: "auto", display: "inline-flex", color: "action.text", "& svg": { width: "16px", height: "16px" } });
 </script>
 
 <template>
@@ -61,33 +71,32 @@ function onSelect(value: string) {
         <Ellipsis aria-hidden="true" />
       </button>
     </template>
-    <template v-if="showCallItems">
-      <Menu.Item
-        value="voice-call"
-        :disabled="callBusy"
-        :class="menuClasses.item"
-      >
-        <span :class="menuItemIconClass" aria-hidden="true"><Phone /></span>
-        <Menu.ItemText>Voice {{ callNoun }}</Menu.ItemText>
-      </Menu.Item>
-      <Menu.Item
-        value="video-call"
-        :disabled="callBusy"
-        :class="menuClasses.item"
-      >
+    <template v-if="compact">
+      <Menu.Item v-if="videoCallLabel" value="video" :class="menuClasses.item">
         <span :class="menuItemIconClass" aria-hidden="true"><Video /></span>
-        <Menu.ItemText>Video {{ callNoun }}</Menu.ItemText>
+        <Menu.ItemText>{{ videoCallLabel }}</Menu.ItemText>
       </Menu.Item>
-      <Menu.Separator :class="menuClasses.separator" />
+      <Menu.CheckboxItem value="pinned" :checked="pinnedOpen" :class="menuClasses.item">
+        <span :class="menuItemIconClass" aria-hidden="true"><Pin /></span>
+        <Menu.ItemText>Pinned</Menu.ItemText>
+        <Menu.ItemIndicator :class="checkClass"><Check aria-hidden="true" /></Menu.ItemIndicator>
+      </Menu.CheckboxItem>
+      <slot />
     </template>
-    <Menu.Item value="pinned" :class="menuClasses.item">
-      <span :class="menuItemIconClass" aria-hidden="true"><Pin /></span>
-      <Menu.ItemText>{{ pinnedOpen ? "Hide pinned messages" : "Pinned messages" }}</Menu.ItemText>
+    <Menu.Item v-if="canAddPeople" value="add-people" :class="menuClasses.item">
+      <span :class="menuItemIconClass" aria-hidden="true"><UserPlus /></span>
+      <Menu.ItemText>Add people</Menu.ItemText>
     </Menu.Item>
-    <slot />
-    <Menu.Item v-if="showChannelSettings" value="channel-settings" :class="menuClasses.item">
+    <Menu.Item v-if="compact && showChannelSettings" value="channel-settings" :class="menuClasses.item">
       <span :class="menuItemIconClass" aria-hidden="true"><Settings /></span>
       <Menu.ItemText>Room settings</Menu.ItemText>
     </Menu.Item>
+    <template v-if="canLeaveRoom">
+      <Menu.Separator :class="menuClasses.separator" />
+      <Menu.Item value="leave-room" data-tone="danger" :class="menuClasses.item">
+        <span :class="menuItemIconClass" aria-hidden="true"><LogOut /></span>
+        <Menu.ItemText>Leave room</Menu.ItemText>
+      </Menu.Item>
+    </template>
   </AppMenu>
 </template>

@@ -295,7 +295,7 @@ describe("HomeDashboard activity rendering", () => {
     expect(html).not.toContain("Nobody is around right now");
   });
 
-  test("renders happening-now rooms, needs-someone rows, and direct messages", async () => {
+  test("renders happening-now rooms and needs-someone rows, and leaves direct messages to the sidebar", async () => {
     const html = await renderHomeDashboard({
       spaces: [
         { id: "team", name: "Team" },
@@ -361,12 +361,9 @@ describe("HomeDashboard activity rendering", () => {
     expect(html).not.toContain("Team");
     expect(html).not.toContain('aria-label="Empty, 0 channels, no unread activity"');
 
-    expect(html).toContain("Direct messages");
-    expect(html).toContain('data-vue-stub="@/components/ui/UserAvatar.vue" name="bob" jid="bob@example.com"');
-    expect(html).toContain(`aria-label="${bobLabel}"`);
-    expect(html).toContain("bob@example.com · Can you review the plan?");
-    expect(buttonForLabel(html, bobLabel)).toContain(">available</span>");
-    expect(buttonForLabel(html, bobLabel)).toContain(">2</span>");
+    // Direct messages are listed in the sidebar's Home, not repeated on the page.
+    expect(html).not.toContain("Direct messages");
+    expect(html).not.toContain(`aria-label="${bobLabel}"`);
   });
 
   test("keeps empty spaces out of the quiet home state", async () => {
@@ -386,7 +383,7 @@ describe("HomeDashboard activity rendering", () => {
     expect(html).not.toContain("Needs someone like you");
     expect(html).not.toContain("Empty");
     expect(html).toContain('src="/waddle-logo.svg"');
-    expect(html).toContain("No direct messages yet.");
+    expect(html).not.toContain("No direct messages yet.");
     expect(html).toContain("No contacts yet.");
     expect(html).not.toContain("Browse channels");
   });
@@ -441,13 +438,13 @@ describe("HomeDashboard activity rendering", () => {
     expect(html).toContain("<strong>2</strong> active calls");
     expect(html).toContain("2 live conversations");
     expect(html).toContain("Live now");
-    expect(html).toContain("2 people connected in this channel: alice, bob.");
+    expect(html).toContain("2 people connected in this room: alice, bob.");
     expect(html).toContain("alice, bob");
     expect(html).toContain("The video call is still live.");
     expect(buttonForLabel(html, "Reconnect Bob call")).toContain("Reconnect Bob call");
-    expect(html).toContain('aria-label="Join General, Group call, 2 people, Live now, 2 people connected in this channel: alice, bob., Group call"');
+    expect(html).toContain('aria-label="Join General, Huddle, 2 people, Live now, 2 people connected in this room: alice, bob., Huddle"');
     expect(html).toContain(`aria-label="Reconnect Bob, Video call, Live, Live now, The video call is still live., Live video call · Updated ${updated}"`);
-    expect(buttonForLabel(html, "Join General, Group call, 2 people, Live now, 2 people connected in this channel: alice, bob., Group call")).toContain("Join");
+    expect(buttonForLabel(html, "Join General, Huddle, 2 people, Live now, 2 people connected in this room: alice, bob., Huddle")).toContain("Join");
     // A room already shown as a live call card is not repeated as a room card.
     expect(html).not.toContain('aria-label="General, channel, no unread activity');
     expect(buttonForLabel(html, `Reconnect Bob, Video call, Live, Live now, The video call is still live., Live video call · Updated ${updated}`)).toContain("Live");
@@ -584,11 +581,11 @@ describe("HomeDashboard activity rendering", () => {
     });
 
     expect(html).toContain("Recovered after refresh");
-    expect(html).toContain("The saved reconnect details expired, but this tab can still end the call.");
-    expect(html).toContain("Video call · End available");
+    expect(html).toContain("The saved reconnect details expired, but this tab can still hang up.");
+    expect(html).toContain("Video call · Can hang up");
     expect(html).toContain("Open Bob conversation");
-    expect(html).toContain(`aria-label="Open Bob conversation, Video call, Live, Recovered after refresh, The saved reconnect details expired, but this tab can still end the call., Video call · End available · Updated ${updated}"`);
-    expect(html).toContain('aria-label="End Bob video call"');
+    expect(html).toContain(`aria-label="Open Bob conversation, Video call, Live, Recovered after refresh, The saved reconnect details expired, but this tab can still hang up., Video call · Can hang up · Updated ${updated}"`);
+    expect(html).toContain('aria-label="Hang up Bob video call"');
     expect(html).not.toContain("Reconnect Bob");
   });
 
@@ -733,8 +730,8 @@ describe("HomeDashboard activity rendering", () => {
     expect(html).toContain("<strong>1</strong> active call");
     expect(html).toContain("1 live conversation");
     expect(html).toContain("General");
-    expect(html).toContain("1 person connected in this channel: alice.");
-    expect(html).toContain('aria-label="Return General, Group call, 1 person, Live now, 1 person connected in this channel: alice., Group call"');
+    expect(html).toContain("1 person connected in this room: alice.");
+    expect(html).toContain('aria-label="Return General, Huddle, 1 person, Live now, 1 person connected in this room: alice., Huddle"');
     expect(html).not.toContain("No active calls.");
   });
 

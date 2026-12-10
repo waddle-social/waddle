@@ -59,18 +59,25 @@ function makeHarness() {
     groupDms: ref([]),
     reloadChannelMembers,
   } as unknown as ReturnType<typeof useWaddleDirectory>;
+  const messages = ref<unknown[]>([]);
+  const activeChannels = ref(new Set<string>());
+  const isTimelineLoaded = ref(true);
   const messaging = {
     rememberChannelRoomJid,
     clearMessages,
     clearChannelActivity,
     loadMessages,
+    messages,
+    isLoadingMessages: ref(false),
+    isTimelineLoaded,
+    activeChannels,
   } as unknown as ReturnType<typeof useChannelMessages>;
   const dmConversations = {
     closeDm,
   } as unknown as ReturnType<typeof useDirectMessageConversations>;
-  const computedChannelUnreadMap = computed(() => ({
-    general: { unread: 7, mentions: 1 },
-  })) as ReturnType<typeof useChatReadActivity>["computedChannelUnreadMap"];
+  const unread = ref<Record<string, { unread: number; mentions: number }>>({ general: { unread: 7, mentions: 1 } });
+  const computedChannelUnreadMap = computed(() => unread.value) as ReturnType<typeof useChatReadActivity>["computedChannelUnreadMap"];
+  const focusComposer = mock(() => {});
 
   const scope = effectScope();
   const roomSync = scope.run(() =>
@@ -87,6 +94,7 @@ function makeHarness() {
       activeExtensionRouteKey,
       updateUrl,
       cancelPendingRoute,
+      focusComposer,
     }),
   )!;
 
@@ -94,6 +102,11 @@ function makeHarness() {
     ui,
     scope,
     roomSync,
+    messages,
+    activeChannels,
+    isTimelineLoaded,
+    unread,
+    focusComposer,
     activeChannelId,
     currentChannel,
     channels,
@@ -123,13 +136,12 @@ describe("useRoomSync selectChannel", () => {
     expect(h.rememberRoomJidForChannel).toHaveBeenCalledWith("general", "general@muc.example.com");
     expect(h.rememberChannelRoomJid).toHaveBeenCalledWith("general", "general@muc.example.com");
     // Selection bookkeeping: extension panel closed, mention map reset,
-    // DM surface closed, mobile drawer dismissed.
+    // DM surface closed.
     expect(h.activeExtensionRouteKey.value).toBeNull();
     expect(h.memberJidByNick.value).toEqual({});
     expect(h.closeDm).toHaveBeenCalledTimes(1);
     expect(h.ui.activePage.value).toBe("chat");
     expect(h.ui.sidebarMode.value).toBe("channels");
-    expect(h.ui.showMobileNav.value).toBe(false);
     // XEP-0502 activity indicator cleared for the selected room.
     expect(h.clearChannelActivity).toHaveBeenCalledWith("general@muc.example.com");
     expect(h.clearMessages).toHaveBeenCalledTimes(1);
@@ -152,6 +164,72 @@ describe("useRoomSync selectChannel", () => {
 
     expect(h.ui.sidebarMode.value).toBe("dms");
     expect(h.closeDm).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+
+  /** "general" open and loaded, nothing unread, the extension panel closed. */
+  async function openGeneral() {
+    const h = makeHarness();
+    h.unread.value = {};
+    await h.roomSync.selectChannel("general", { roomJid: "general@muc.example.com" });
+    h.messages.value = [{ id: "m1" }];
+    h.loadMessages.mockClear();
+    h.clearMessages.mockClear();
+    h.updateUrl.mockClear();
+    h.focusComposer.mockClear();
+    return h;
+  }
+
+  test("the room on screen stays as it is when picked again, and takes the caret", async () => {
+    const h = await openGeneral();
+    await h.roomSync.selectChannel("general");
+    expect(h.loadMessages).not.toHaveBeenCalled();
+    expect(h.clearMessages).not.toHaveBeenCalled();
+    expect(h.focusComposer).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+
+  test.each(["unread", "settings", "members", "feed"] as const)("the room behind %s comes back without a reload", async (view) => {
+    const h = await openGeneral();
+    if (view === "feed") h.ui.activeCommunitySurface.value = "feed";
+    else h.ui.activePage.value = view;
+
+    await h.roomSync.selectChannel("general");
+
+    expect(h.ui.activePage.value).toBe("chat");
+    expect(h.ui.activeCommunitySurface.value).toBeNull();
+    expect(h.loadMessages).not.toHaveBeenCalled();
+    expect(h.clearMessages).not.toHaveBeenCalled();
+    expect(h.updateUrl).toHaveBeenCalledTimes(1);
+    expect(h.focusComposer).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+
+  test("the room behind a view keeps what arrived meanwhile: it merged live, so no reload", async () => {
+    const h = await openGeneral();
+    h.ui.activePage.value = "unread";
+    h.unread.value = { general: { unread: 2, mentions: 0 } };
+    h.activeChannels.value = new Set(["general@muc.example.com"]);
+    await h.roomSync.selectChannel("general");
+    expect(h.loadMessages).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+
+  test("the room behind a view reloads when its history never loaded", async () => {
+    const h = await openGeneral();
+    h.ui.activePage.value = "unread";
+    h.isTimelineLoaded.value = false;
+    await h.roomSync.selectChannel("general");
+    expect(h.loadMessages).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+
+  test("automatic and route-driven loads of the open room still run", async () => {
+    const h = await openGeneral();
+    await h.roomSync.selectChannel("general", { intent: "automatic" });
+    await h.roomSync.selectChannel("general", { fromRoute: true });
+    expect(h.loadMessages).toHaveBeenCalledTimes(2);
+    expect(h.focusComposer).not.toHaveBeenCalled();
     h.scope.stop();
   });
 });

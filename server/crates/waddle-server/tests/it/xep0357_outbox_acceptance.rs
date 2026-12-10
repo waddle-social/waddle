@@ -265,7 +265,6 @@ impl Fixture {
         let budget = waddle_server::ingress_substrate::AliasGcBudget {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
             lock_timeout: std::time::Duration::from_secs(1),
-            statement_timeout: std::time::Duration::from_secs(2),
             scan_timeout: std::time::Duration::from_secs(2),
             progress: waddle_server::ingress_substrate::AliasGcProgress::default(),
         };
@@ -817,7 +816,6 @@ async fn explicit_revocation_retires_accepted_outbox_after_crash_gap(
     let budget = waddle_server::ingress_substrate::AliasGcBudget {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         lock_timeout: std::time::Duration::from_secs(1),
-        statement_timeout: std::time::Duration::from_secs(2),
         scan_timeout: std::time::Duration::from_secs(2),
         progress: waddle_server::ingress_substrate::AliasGcProgress::default(),
     };

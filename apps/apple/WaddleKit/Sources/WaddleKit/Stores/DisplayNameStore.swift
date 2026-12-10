@@ -19,6 +19,14 @@ public enum DisplayNames {
     public static func fallback(_ jid: BareJID) -> String {
         jid.localpart ?? jid.domain
     }
+
+    /// A room nick as shown. A room seats an account of another domain
+    /// under its bare JID (XEP-0045 §7.2.9); such a nick reads as its
+    /// localpart. Display only: a nick never says who someone is.
+    public static func handle(_ nick: String) -> String {
+        guard let at = nick.firstIndex(of: "@"), at != nick.startIndex else { return nick }
+        return String(nick[..<at])
+    }
 }
 
 /// The one place the apps resolve a person's display name: what the
@@ -70,14 +78,14 @@ public final class DisplayNameStore {
     /// How to show a room occupant: the name its presence carries, else
     /// the one known for its real JID, else its nick.
     public func name(of occupant: Occupant) -> String {
-        occupant.displayName ?? occupant.realJID.flatMap(displayName(of:)) ?? occupant.nick
+        occupant.displayName ?? occupant.realJID.flatMap(displayName(of:)) ?? DisplayNames.handle(occupant.nick)
     }
 
     /// How to show someone in a room known by their real JID when there is
     /// one: its display name, else their nick, else its localpart.
     public func name(of jid: BareJID?, nick: String) -> String {
         if let jid, let name = displayName(of: jid) { return name }
-        if !nick.isEmpty { return nick }
+        if !nick.isEmpty { return DisplayNames.handle(nick) }
         return jid.map(DisplayNames.fallback) ?? ""
     }
 
