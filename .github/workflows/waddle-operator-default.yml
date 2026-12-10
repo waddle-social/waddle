@@ -33,6 +33,8 @@ on:
     - operator/config/crd/waddletenants.waddle.social.yaml
     - operator/config/crd/waddletenants.waddle.social.yaml/**
     - operator/crates/**
+    - operator/env.cue
+    - operator/env.cue/**
     - operator/rust-toolchain.toml
     - operator/rust-toolchain.toml/**
     - operator/scripts/**
