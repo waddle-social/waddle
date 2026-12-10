@@ -660,6 +660,23 @@ describe("a view opens over the conversation", () => {
     expect(h.messaging.loadMessages).not.toHaveBeenCalled();
   });
 
+  test("an in-app thread link from the Inbox shows the room with the thread open", async () => {
+    const h = harness();
+    h.connectionStore.appState = "ready";
+    await flush();
+    h.page.openUnread();
+    expect(h.ui.activePage.value).toBe("unread");
+
+    h.routeSync.openRoute({ id: "channel", params: { channelId: "general" }, search: { thread: ["t1"], pinned: false } });
+    await flush();
+
+    expect(h.ui.activePage.value).toBe("chat");
+    expect(h.waddles.activeChannelId.value).toBe("general");
+    expect(h.activeThreadStack.value).toEqual(["t1"]);
+    expect(h.location.pathname + h.location.search).toBe("/r/general?thread=t1");
+    expect(h.isApplyingRoute.value).toBe(false);
+  });
+
   test("Home closes the conversation", async () => {
     const h = harness();
     h.connectionStore.appState = "ready";

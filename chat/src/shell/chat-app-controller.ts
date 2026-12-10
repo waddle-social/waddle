@@ -414,6 +414,7 @@ export function useChatAppController() {
     activeRightPanel,
     activeExtensionRouteKey,
     selectChannel: roomSync.selectChannel,
+    selectGroupDm: roomSync.selectGroupDm,
     openDm: dmSync.handleOpenDm,
     exitReactionMode,
     updateUrl,
@@ -522,6 +523,8 @@ export function useChatAppController() {
     pendingNotificationActivities: messaging.pendingNotificationActivities,
     selectChannelByRoomJid: roomSync.selectChannelByRoomJid,
     openDm: dmSync.handleOpenDm,
+    // routeSync is created below; banners are only clicked after setup.
+    navigateTo: (match) => routeSync.openRoute(match),
     isThreadOnScreen: (threadId) =>
       ui.activePage.value === "chat"
       && activeRightPanel.value === "thread"

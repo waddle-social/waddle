@@ -30,6 +30,7 @@ interface ThreadPanelsDeps {
   activeRightPanel: Ref<ActiveRightPanel | null>;
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
   selectChannel: (channelId: string, options?: { roomJid?: string; surface?: "channels" | "dms" }) => Promise<void>;
+  selectGroupDm: (roomJid: string) => Promise<unknown>;
   openDm: (peerJid: string) => Promise<void>;
   exitReactionMode: () => void;
   updateUrl: () => void;
@@ -59,6 +60,7 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
     activeRightPanel,
     activeExtensionRouteKey,
     selectChannel,
+    selectGroupDm,
     openDm,
     exitReactionMode,
     updateUrl,
@@ -138,10 +140,11 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
   }
 
   async function onSelectThread(channelId: string, threadId: string) {
-    // Navigate to the channel if not already there
-    if (waddles.activeChannelId.value !== channelId) {
-      await selectChannel(channelId);
-    }
+    // Always select: the room may already be active but behind a view (Inbox,
+    // Calendar, ...), and selecting it brings it back without a reload.
+    const channel = waddles.channels.value.find((candidate) => candidate.id === channelId);
+    if (channel?.isGroupDm && channel.jid) await selectGroupDm(channel.jid);
+    else await selectChannel(channelId);
     openThread(threadId);
   }
 
