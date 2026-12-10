@@ -83,7 +83,17 @@ export function displayNameFor(jid: string | null | undefined): string | null {
  * the caller already holds, e.g. a nick), else the JID's localpart.
  */
 export function personLabel(jid: string | null | undefined, fallback?: string | null): string {
-  return displayNameFor(jid) ?? (fallback?.trim() || (jid ? jidLocalpart(jid) : ""));
+  return displayNameFor(jid) ?? (handleLabel(fallback?.trim() ?? "") || (jid ? jidLocalpart(jid) : ""));
+}
+
+/**
+ * A handle as shown: a room seats an account of another domain under its
+ * bare JID (XEP-0045 §7.2.9), and such a nick reads as its localpart.
+ * Display only: the nick never says who the occupant is.
+ */
+function handleLabel(handle: string): string {
+  if (!handle.includes("@")) return handle;
+  return jidLocalpart(handle) || handle;
 }
 
 /**
@@ -101,7 +111,7 @@ export function addressLabel(jid: string | null | undefined): string {
     if (real) return personLabel(real, nick);
     // No disclosed holder: an account's full JID (`user@host/device`),
     // or an occupant whose real JID the room does not disclose.
-    return displayNameFor(room) ?? nick;
+    return displayNameFor(room) ?? handleLabel(nick);
   }
   return personLabel(jid);
 }
@@ -145,7 +155,7 @@ export interface AuthorLabelSource {
  * (nick or localpart) the row carries.
  */
 export function messageAuthorLabel(message: AuthorLabelSource, jid: string | null | undefined): string {
-  return displayNameFor(jid) ?? (message.authorName?.trim() || message.author);
+  return displayNameFor(jid) ?? (message.authorName?.trim() || handleLabel(message.author));
 }
 
 /**

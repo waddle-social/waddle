@@ -119,6 +119,15 @@ describe("labels", () => {
     expect(messageAuthorLabel(row, "bob@example.com")).toBe("Bob Builder");
   });
 
+  test("a bare-JID nick of another domain's account reads as its localpart", () => {
+    expect(messageAuthorLabel({ author: "rawkode@rawkode.academy" }, null)).toBe("rawkode");
+    expect(addressLabel("room@muc.example.com/rawkode@rawkode.academy")).toBe("rawkode");
+    expect(personLabel(null, "rawkode@rawkode.academy")).toBe("rawkode");
+    // The stamped or learned name still wins.
+    expect(messageAuthorLabel({ author: "rawkode@rawkode.academy", authorName: "Rawkode" }, null)).toBe("Rawkode");
+    expect(messageAuthorLabel({ author: "@" }, null)).toBe("@");
+  });
+
   test("a 1:1 title uses the peer's display name; a MUC private message keeps its occupant title", () => {
     displayNameDirectory.record("bob@example.com", "Bob Builder");
     expect(dmPeerLabel({ peerJid: "bob@example.com", peerUsername: "bob" })).toBe("Bob Builder");

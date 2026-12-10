@@ -3782,6 +3782,19 @@ export class BrowserXmppClient {
     void this.runSessionReady(xmpp, lifecycle);
   }
 
+  /**
+   * The account's own name: its XEP-0292 vCard4 FN, which its server sets
+   * from the identity provider. Nothing else names the account in a room of
+   * another domain, which seats it under its bare JID and passes on no
+   * XEP-0172 name for it. Best-effort: a failed fetch leaves the localpart.
+   */
+  private async learnOwnName(xmpp: XmppClientInstance): Promise<void> {
+    const own = barePeerJid(this.session.jid);
+    const profile = await this.vcard.fetchVCard4(own).catch(() => null);
+    if (this.xmpp !== xmpp || !profile?.fullName) return;
+    this.events.emitSafe("displayName", own, profile.fullName);
+  }
+
   private async runSessionReady(xmpp: XmppClientInstance, lifecycle: { type: SessionLifecycleEvent["type"] }) {
     if (this.xmpp !== xmpp) return;
     this.callTransportRecovery.onTransportReady();
@@ -3833,6 +3846,7 @@ export class BrowserXmppClient {
       // the XEP-0272 advertisement the server wiped — re-emit it for a
       // still-active MUC call once the call room's join confirms.
       void this.readvertiseActiveMucCallPresence(xmpp);
+      void this.learnOwnName(xmpp);
     } else {
       // Resumed: occupancy survived the SM detach-for-resume server-side
       // (no MUC leave was broadcast). Re-seed readiness for the
