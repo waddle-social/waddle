@@ -91,18 +91,11 @@ pub(super) async fn handle_server_disco_info<'a>(
         features.push(Feature::new(HOME_FEDERATION_FEATURE));
     }
     features.extend(extension_features_for_disco(state, req.domain));
-    // Advertise XMPP-native A/V calling only when the Jingle handler
-    // is registered. `register_call_handlers` is invoked at startup
-    // iff `SfuConfig::from_env` produced a config — so the
-    // dispatcher's handler set is the canonical "is calling
-    // available" flag. Lying about features that have no behavior
-    // is the lesson we took from PR #243.
-    if state
-        .deps
-        .protocol
-        .dispatcher
-        .has_iq_handler("urn:xmpp:jingle:1")
-    {
+    // Advertise XMPP-native A/V calling only when this tenant offers calls:
+    // they are on for it and it has an SFU to use (ADR-0023 decision 4).
+    // Lying about features that have no behavior is the lesson we took
+    // from PR #243.
+    if state.serves_calls(req.domain) {
         features.extend(waddle_xmpp::disco::info::call_features());
     }
     let role = server_affiliation_for_requester(state, principal, req.domain).await;

@@ -84,7 +84,8 @@ async fn deliver(
         .sfu
         .as_ref()
         .expect("SFU")
-        .webhook_secret()
+        .webhook_secret_for_room(None)
+        .expect("fixture webhook secret")
         .as_bytes()
         .to_vec();
     livekit_webhook_handler(

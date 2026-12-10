@@ -199,7 +199,7 @@ async fn accepting_dedicated_credentials_rotate_only_after_table_publication() {
         .bound_sfu(&call, binding.id)
         .expect("provider");
     assert_eq!(
-        provider.service.webhook_secret().as_bytes(),
+        provider.webhook_secret().as_bytes(),
         REPLACEMENT_SECRET.as_bytes()
     );
 
@@ -212,7 +212,7 @@ async fn accepting_dedicated_credentials_rotate_only_after_table_publication() {
         .await
         .expect("refresh before table publication");
     assert_eq!(
-        provider.service.webhook_secret().as_bytes(),
+        provider.webhook_secret().as_bytes(),
         REPLACEMENT_SECRET.as_bytes()
     );
 
@@ -229,10 +229,7 @@ async fn accepting_dedicated_credentials_rotate_only_after_table_publication() {
         Arc::ptr_eq(&provider, &after),
         "rotation retains incumbent registry"
     );
-    assert_eq!(
-        after.service.webhook_secret().as_bytes(),
-        ROTATED.as_bytes()
-    );
+    assert_eq!(after.webhook_secret().as_bytes(), ROTATED.as_bytes());
 }
 
 fn jingle_iq(from: &FullJid, to: jid::Jid, sid: &str, action: Action, room: Option<&str>) -> Iq {
@@ -1058,7 +1055,7 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
             .router()
             .bound_sfu(&call, binding.id)
             .expect("retained route");
-        assert_eq!(concrete.service.ws_url().as_str(), REPLACEMENT_URL);
+        assert_eq!(concrete.endpoint().as_str(), REPLACEMENT_URL);
         assert!(!Arc::ptr_eq(&concrete, &shared));
 
         // End the first runtime and close its database owner, rather than
@@ -1108,7 +1105,7 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
         .router()
         .bound_sfu(&call, old_binding.id)
         .expect("recovered concrete route");
-    assert_eq!(retained.service.ws_url().as_str(), REPLACEMENT_URL);
+    assert_eq!(retained.endpoint().as_str(), REPLACEMENT_URL);
     assert!(!Arc::ptr_eq(&retained, &fresh_shared));
 
     // Pending invite state is process-local, so let the client initiate again

@@ -142,7 +142,7 @@ async fn reconcile_skips_bindings_created_or_replaced_during_provider_listing() 
     let sfu = provider("same-provider.test", admin.clone());
     let dedicated = Arc::new(MutableDedicated::default());
     dedicated.set(Some(sfu.clone()));
-    let router = Arc::new(SfuRouter::new((*sfu).clone(), dedicated));
+    let router = Arc::new(SfuRouter::new(Some((*sfu).clone()), dedicated));
     let first = binding();
     router
         .install_binding(reused.clone(), first, sfu.clone())
@@ -190,7 +190,10 @@ fn authoritative_route_repair_compares_the_exact_ended_binding() {
     let shared = provider("shared.test", Arc::new(ListingAdmin::default()));
     let old = provider("old.test", Arc::new(ListingAdmin::default()));
     let new = provider("new.test", Arc::new(ListingAdmin::default()));
-    let router = SfuRouter::new((*shared).clone(), Arc::new(MutableDedicated::default()));
+    let router = SfuRouter::new(
+        Some((*shared).clone()),
+        Arc::new(MutableDedicated::default()),
+    );
     router
         .install_binding(room.clone(), ended, old.clone())
         .expect("cached ended binding");
@@ -252,10 +255,10 @@ fn call(room: &str) -> CallId {
 }
 
 #[test]
-fn production_router_refuses_unbound_calls_and_nonaccepting_shared_turn() {
+fn production_router_refuses_unbound_calls() {
     let shared = provider("shared.test", Arc::new(ListingAdmin::default()));
     let dedicated = Arc::new(MutableDedicated::default());
-    let router = SfuRouter::new((*shared).clone(), dedicated);
+    let router = SfuRouter::new(Some((*shared).clone()), dedicated);
     router.require_durable_binding();
     let call = call("durable-room");
     let alice = identity("alice");
@@ -293,11 +296,53 @@ fn production_router_refuses_unbound_calls_and_nonaccepting_shared_turn() {
         ),
         Err(SfuError::BindingUnavailable)
     ));
-    router.set_shared_accepting(false);
+}
+
+#[test]
+fn a_router_without_a_shared_sfu_serves_only_a_tenant_with_its_own_sfu() {
+    let dedicated = Arc::new(MutableDedicated::default());
+    let router = SfuRouter::new(None, dedicated.clone());
+    let call = call("dedicated-only");
+    let alice = identity("alice");
+    let account = alice.as_jid().to_bare();
+
+    // No SFU anywhere: nothing is served and nothing falls back.
+    assert!(!router.serves_calls(&account));
+    assert!(matches!(
+        router.issue_join_token(
+            &grant(&router, &call, &alice),
+            MediaCapabilities::direct_call_peer()
+        ),
+        Err(SfuError::BindingUnavailable)
+    ));
     assert!(matches!(
         router.issue_turn_credentials(&alice),
         Err(SfuError::BindingUnavailable)
     ));
+    assert!(router.turn_endpoint(&alice).is_none());
+    assert!(router.webhook_secret_for_call(&call).is_none());
+    assert!(router.teardown_executors().for_call(&call).is_none());
+
+    // The tenant gets its own SFU: its calls and TURN go there.
+    dedicated.set(Some(provider(
+        "tenant-a.test",
+        Arc::new(ListingAdmin::default()),
+    )));
+    assert!(router.serves_calls(&account));
+    let token = router
+        .issue_join_token(
+            &grant(&router, &call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
+        .expect("dedicated SFU mints");
+    assert_eq!(token.url.as_str(), "wss://tenant-a.test/");
+    assert!(router.issue_turn_credentials(&alice).is_ok());
+    assert_eq!(
+        router.turn_endpoint(&alice).expect("TURN endpoint").host,
+        TurnHost::new("tenant-a.test")
+    );
+    assert!(router.webhook_secret_for_call(&call).is_some());
+    assert!(router.teardown_executors().for_call(&call).is_some());
 }
 
 fn grant(sfu: &dyn SfuService, call: &CallId, identity: &Identity) -> MintGrant {
@@ -362,7 +407,7 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
     let shared = provider("shared.test", Arc::new(ListingAdmin::default()));
     let dedicated = Arc::new(MutableDedicated::default());
     dedicated.set(Some(old.clone()));
-    let router = SfuRouter::new((*shared).clone(), dedicated.clone());
+    let router = SfuRouter::new(Some((*shared).clone()), dedicated.clone());
     let executor = router.teardown_executors();
     let id = binding();
     router
@@ -401,7 +446,7 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
             .webhook_secret_for_call(&bound)
             .expect("bound webhook secret")
             .as_bytes(),
-        old.service.webhook_secret().as_bytes()
+        old.webhook_secret().as_bytes()
     );
     assert!(executor
         .for_call(&bound)
@@ -508,7 +553,7 @@ async fn unavailable_binding_never_falls_back_and_only_exact_resolution_unblocks
     let shared = provider("shared.test", Arc::new(ListingAdmin::default()));
     let dedicated = Arc::new(MutableDedicated::default());
     dedicated.set(Some(current.clone()));
-    let router = SfuRouter::new((*shared).clone(), dedicated);
+    let router = SfuRouter::new(Some((*shared).clone()), dedicated);
     let id = binding();
     router
         .install_unavailable_binding(call.clone(), id)
@@ -563,7 +608,7 @@ async fn an_absent_participant_expectation_cannot_publish_into_a_new_binding() {
     let sfu = provider("same-provider.test", Arc::new(ListingAdmin::default()));
     let dedicated = Arc::new(MutableDedicated::default());
     dedicated.set(Some(sfu.clone()));
-    let router = SfuRouter::new((*sfu).clone(), dedicated);
+    let router = SfuRouter::new(Some((*sfu).clone()), dedicated);
     let first = binding();
     router
         .install_binding(room.clone(), first, sfu.clone())

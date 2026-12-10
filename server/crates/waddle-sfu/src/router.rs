@@ -32,7 +32,7 @@ use crate::service::{
 };
 use crate::tenant_calls::{CallRoomOwner, MintGrant};
 use crate::token::{JoinToken, Jti};
-use crate::turn::{TurnCredential, TurnEndpoint, TurnHost};
+use crate::turn::{TurnCredential, TurnEndpoint};
 use crate::OccupancySessionGeneration;
 
 /// One SFU, as the three views the server consumes: the synchronous service,
@@ -42,6 +42,7 @@ pub struct TenantSfu {
     pub service: Arc<dyn SfuService>,
     pub reconciler: Arc<dyn SfuReconciler>,
     pub teardown_executor: LiveKitTeardownExecutor,
+    provider: Arc<LiveKitSfu>,
 }
 
 impl TenantSfu {
@@ -50,9 +51,20 @@ impl TenantSfu {
         let teardown_executor = sfu.teardown_executor();
         Self {
             service: sfu.clone(),
-            reconciler: sfu,
+            reconciler: sfu.clone(),
             teardown_executor,
+            provider: sfu,
         }
+    }
+
+    /// The client-facing URL that identifies this provider.
+    pub fn endpoint(&self) -> &WebsocketUrl {
+        self.provider.ws_url()
+    }
+
+    /// The secret this provider signs its webhook deliveries with.
+    pub fn webhook_secret(&self) -> ApiSecret {
+        self.provider.webhook_secret()
     }
 }
 
@@ -62,8 +74,8 @@ impl std::fmt::Debug for TenantSfu {
     }
 }
 
-/// Current account-scoped TURN discovery routing. An unavailable tenant or
-/// provider is not permission to use the shared SFU.
+/// Current account-scoped routing. An unavailable tenant or provider is not
+/// permission to use the shared SFU.
 pub enum AccountSfuRoute {
     Dedicated(Arc<TenantSfu>),
     Shared,
@@ -232,50 +244,50 @@ impl BoundCallRoutes {
 }
 
 fn current_sfu(
-    shared: &Arc<TenantSfu>,
+    shared: Option<&Arc<TenantSfu>>,
     dedicated: &dyn DedicatedSfus,
     call_id: &CallId,
-) -> Arc<TenantSfu> {
+) -> Option<Arc<TenantSfu>> {
     dedicated
         .for_room(CallRoomOwner::parse(call_id.as_str()).as_ref())
-        .unwrap_or_else(|| Arc::clone(shared))
+        .or_else(|| shared.cloned())
 }
 
 fn selected_sfu(
-    shared: &Arc<TenantSfu>,
+    shared: Option<&Arc<TenantSfu>>,
     dedicated: &dyn DedicatedSfus,
     routes: &BoundCallRoutes,
     call_id: &CallId,
 ) -> Option<Arc<TenantSfu>> {
     match routes.get(call_id) {
         Some(route) => route.sfu,
-        None if !routes.binding_required() => Some(current_sfu(shared, dedicated, call_id)),
+        None if !routes.binding_required() => current_sfu(shared, dedicated, call_id),
         None => None,
     }
 }
 
-/// The shared SFU and the dedicated SFUs behind one [`SfuService`] and one
-/// [`SfuReconciler`].
+/// The optional shared SFU and the dedicated SFUs behind one [`SfuService`]
+/// and one [`SfuReconciler`].
 ///
 /// Methods that name a call honor its projected durable binding before
-/// consulting the current manifest; those that name only an
-/// identity (TURN credentials) by the identity's account; those that name
-/// only a token id ask every SFU; those with no subject at all
-/// (`ws_url`, `turn_host`, `webhook_secret`) answer for the shared SFU.
+/// consulting the current manifest; those that name only an identity (TURN,
+/// [`SfuService::serves_calls`]) follow the identity's account; those that
+/// name only a token id ask every SFU. Nothing answers for the deployment as a
+/// whole: without a shared SFU, a tenant without its own SFU has no calls.
 pub struct SfuRouter {
-    shared: Arc<TenantSfu>,
+    shared: Option<Arc<TenantSfu>>,
     dedicated: Arc<dyn DedicatedSfus>,
     routes: Arc<BoundCallRoutes>,
-    shared_accepting: AtomicBool,
 }
 
 impl SfuRouter {
-    pub fn new(shared: TenantSfu, dedicated: Arc<dyn DedicatedSfus>) -> Self {
+    /// `shared` is the deployment's current shared SFU, if it runs one. It
+    /// takes new calls of every tenant without a dedicated SFU.
+    pub fn new(shared: Option<TenantSfu>, dedicated: Arc<dyn DedicatedSfus>) -> Self {
         Self {
-            shared: Arc::new(shared),
+            shared: shared.map(Arc::new),
             dedicated,
             routes: Arc::new(BoundCallRoutes::default()),
-            shared_accepting: AtomicBool::new(true),
         }
     }
 
@@ -283,12 +295,6 @@ impl SfuRouter {
     /// durable admission or recovered binding may address a call afterward.
     pub fn require_durable_binding(&self) {
         self.routes.1.store(true, Ordering::Release);
-    }
-
-    /// A retained shared SFU is an anchor for legacy metadata methods only;
-    /// it must not issue fresh unscoped TURN credentials after removal.
-    pub fn set_shared_accepting(&self, accepting: bool) {
-        self.shared_accepting.store(accepting, Ordering::Release);
     }
 
     /// Execute a prepared, already-authorized synchronous continuation under
@@ -312,8 +318,8 @@ impl SfuRouter {
 
     /// An admission authority uses this only to propose the provider of a
     /// fresh binding. A call-scoped operation must use the binding instead.
-    pub fn current_sfu(&self, call_id: &CallId) -> Arc<TenantSfu> {
-        current_sfu(&self.shared, self.dedicated.as_ref(), call_id)
+    pub fn current_sfu(&self, call_id: &CallId) -> Option<Arc<TenantSfu>> {
+        current_sfu(self.shared.as_ref(), self.dedicated.as_ref(), call_id)
     }
 
     /// Project a binding that the durable authority has accepted. The
@@ -372,21 +378,28 @@ impl SfuRouter {
         call_id: &CallId,
         id: CallBindingId,
     ) -> Option<ApiSecret> {
-        self.bound_sfu(call_id, id)
-            .map(|sfu| sfu.service.webhook_secret())
+        self.bound_sfu(call_id, id).map(|sfu| sfu.webhook_secret())
     }
 
     /// The executors of the same SFUs, for the durable teardown drain.
     pub fn teardown_executors(&self) -> CallTeardownExecutors {
         CallTeardownExecutors {
-            shared: self.shared.teardown_executor.clone(),
+            shared: self
+                .shared
+                .as_ref()
+                .map(|sfu| sfu.teardown_executor.clone()),
             dedicated: Some(Arc::clone(&self.dedicated)),
             routes: Arc::clone(&self.routes),
         }
     }
 
     fn selected_sfu(&self, call_id: &CallId) -> Option<Arc<TenantSfu>> {
-        selected_sfu(&self.shared, self.dedicated.as_ref(), &self.routes, call_id)
+        selected_sfu(
+            self.shared.as_ref(),
+            self.dedicated.as_ref(),
+            &self.routes,
+            call_id,
+        )
     }
 
     /// The service the call named by `call_id` lives on.
@@ -411,7 +424,8 @@ impl SfuRouter {
         if self.routes.binding_required() {
             return None;
         }
-        Some(apply(self.current_sfu(call_id).service.as_ref()))
+        self.current_sfu(call_id)
+            .map(|sfu| apply(sfu.service.as_ref()))
     }
 
     fn snapshot_call_route(
@@ -420,7 +434,7 @@ impl SfuRouter {
     ) -> (Option<CallBindingId>, Option<Arc<TenantSfu>>) {
         match self.routes.get(call_id) {
             Some(route) => (Some(route.id), route.sfu),
-            None if !self.routes.binding_required() => (None, Some(self.current_sfu(call_id))),
+            None if !self.routes.binding_required() => (None, self.current_sfu(call_id)),
             None => (None, None),
         }
     }
@@ -454,22 +468,25 @@ impl SfuRouter {
             return None;
         }
         // The legacy unbound route is intentionally unchanged.
-        Some(apply(self.current_sfu(call_id).service.as_ref()))
+        self.current_sfu(call_id)
+            .map(|sfu| apply(sfu.service.as_ref()))
     }
 
-    fn account_service(&self, identity: &Identity) -> Option<Arc<dyn SfuService>> {
-        match self.dedicated.account_route(&identity.as_jid().to_bare()) {
-            AccountSfuRoute::Dedicated(sfu) => Some(Arc::clone(&sfu.service)),
-            AccountSfuRoute::Shared => self
-                .shared_accepting
-                .load(Ordering::Acquire)
-                .then(|| Arc::clone(&self.shared.service)),
+    fn account_sfu(&self, account: &BareJid) -> Option<Arc<TenantSfu>> {
+        match self.dedicated.account_route(account) {
+            AccountSfuRoute::Dedicated(sfu) => Some(sfu),
+            AccountSfuRoute::Shared => self.shared.clone(),
             AccountSfuRoute::Unavailable => None,
         }
     }
 
+    fn account_service(&self, identity: &Identity) -> Option<Arc<dyn SfuService>> {
+        self.account_sfu(&identity.as_jid().to_bare())
+            .map(|sfu| Arc::clone(&sfu.service))
+    }
+
     fn every_sfu(&self) -> Vec<Arc<TenantSfu>> {
-        let mut providers = vec![Arc::clone(&self.shared)];
+        let mut providers: Vec<_> = self.shared.iter().cloned().collect();
         let current = self.dedicated.all();
         let retained: Vec<_> = self
             .routes
@@ -876,27 +893,20 @@ impl SfuService for SfuRouter {
             .any(|sfu| sfu.service.is_revoked(jti))
     }
 
-    fn ws_url(&self) -> &WebsocketUrl {
-        self.shared.service.ws_url()
+    fn webhook_secret_for_room(&self, owner: Option<&CallRoomOwner>) -> Option<ApiSecret> {
+        self.dedicated
+            .for_room(owner)
+            .or_else(|| self.shared.clone())
+            .map(|sfu| sfu.webhook_secret())
     }
 
-    fn turn_host(&self) -> TurnHost {
-        self.shared.service.turn_host()
-    }
-
-    fn webhook_secret(&self) -> ApiSecret {
-        self.shared.service.webhook_secret()
-    }
-
-    fn webhook_secret_for_room(&self, owner: Option<&CallRoomOwner>) -> ApiSecret {
-        match self.dedicated.for_room(owner) {
-            Some(sfu) => sfu.service.webhook_secret(),
-            None => self.shared.service.webhook_secret(),
-        }
+    fn serves_calls(&self, account: &BareJid) -> bool {
+        self.account_sfu(account).is_some()
     }
 
     fn webhook_secret_for_call(&self, call_id: &CallId) -> Option<ApiSecret> {
-        self.with_service(call_id, |sfu| sfu.webhook_secret())
+        self.with_service(call_id, |sfu| sfu.webhook_secret_for_call(call_id))
+            .flatten()
     }
 
     fn turn_endpoint(&self, identity: &Identity) -> Option<TurnEndpoint> {
@@ -946,7 +956,7 @@ impl SfuReconciler for SfuRouter {
                 // Apply the route restriction inside the provider before it
                 // adopts any participants or clears stale entries, not just
                 // when collecting the returned sweeps.
-                let shared = Arc::clone(&self.shared);
+                let shared = self.shared.clone();
                 let dedicated = Arc::clone(&self.dedicated);
                 let routes = Arc::clone(&self.routes);
                 let service = Arc::clone(&provider.service);
@@ -961,7 +971,7 @@ impl SfuReconciler for SfuRouter {
                         None if !routes.binding_required()
                             && !bindings_at_start.contains_key(id) =>
                         {
-                            Some(current_sfu(&shared, dedicated.as_ref(), id))
+                            current_sfu(shared.as_ref(), dedicated.as_ref(), id)
                         }
                         _ => None,
                     };
@@ -1003,7 +1013,7 @@ impl SfuReconciler for SfuRouter {
 /// durable teardown drain: an intent runs on the SFU its call lives on.
 #[derive(Clone)]
 pub struct CallTeardownExecutors {
-    shared: LiveKitTeardownExecutor,
+    shared: Option<LiveKitTeardownExecutor>,
     dedicated: Option<Arc<dyn DedicatedSfus>>,
     routes: Arc<BoundCallRoutes>,
 }
@@ -1017,14 +1027,13 @@ impl CallTeardownExecutors {
         if self.routes.binding_required() {
             return None;
         }
-        Some(
-            self.dedicated
-                .as_ref()
-                .and_then(|dedicated| {
-                    dedicated.for_room(CallRoomOwner::parse(call_id.as_str()).as_ref())
-                })
-                .map_or_else(|| self.shared.clone(), |sfu| sfu.teardown_executor.clone()),
-        )
+        self.dedicated
+            .as_ref()
+            .and_then(|dedicated| {
+                dedicated.for_room(CallRoomOwner::parse(call_id.as_str()).as_ref())
+            })
+            .map(|sfu| sfu.teardown_executor.clone())
+            .or_else(|| self.shared.clone())
     }
 
     /// Resolve only the exact durable incarnation on the intent, never a
@@ -1044,7 +1053,7 @@ impl From<LiveKitTeardownExecutor> for CallTeardownExecutors {
     /// A deployment with only the shared SFU.
     fn from(shared: LiveKitTeardownExecutor) -> Self {
         Self {
-            shared,
+            shared: Some(shared),
             dedicated: None,
             routes: Arc::new(BoundCallRoutes::default()),
         }

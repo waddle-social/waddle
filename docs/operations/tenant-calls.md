@@ -108,6 +108,14 @@ Without a `calls.sfu` block the tenant shares the deployment's SFU and its API
 key (`LIVEKIT_*`). A tenant that needs its own SFU, URL, key and TURN service
 sets `calls.sfu`, below.
 
+The shared SFU is optional. A deployment without `LIVEKIT_*` still runs its
+call service: a tenant with `calls.sfu` calls on its own SFU, and a tenant
+without one has no SFU to use. Each tenant offers calls only when calls are on
+for it and it has an SFU. Otherwise its server lists no `calls.<domain>` mixer
+in service discovery, the mixer answers `item-not-found`, the server advertises
+no call features, and call requests and XEP-0215 TURN requests are answered
+`service-unavailable`.
+
 ## Call settings
 
 What a tenant may set by policy for its calls. Every field is optional. A
@@ -554,9 +562,9 @@ secrets):
 The referenced files are read from `shared/` beside this JSON file. These
 descriptors are deployment-only, not tenant-controlled, and never accept new
 bindings. If a previously bound endpoint cannot be restored, the server refuses
-that call rather than routing it to a different provider. Keep at least the
-current or a retained shared provider handle while upgrading a deployment;
-dedicated-only discovery without any shared anchor remains #3300.
+that call rather than routing it to a different provider. A retained shared
+provider only serves the calls bound to it; with no current shared provider,
+the tenants without `calls.sfu` offer no calls.
 
 Provider selection uses the durable accepting-provider row, but the current
 manifest format does not supply a monotonic cross-replica configuration

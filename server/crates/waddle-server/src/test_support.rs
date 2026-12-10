@@ -310,7 +310,7 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
     }
     let app_state = Arc::new(app_state);
     let provider_router = Arc::new(waddle_sfu::SfuRouter::new(
-        (*provider).clone(),
+        Some((*provider).clone()),
         Arc::clone(&app_state.tenant_resolver) as Arc<dyn waddle_sfu::DedicatedSfus>,
     ));
     let manager = crate::call_binding_runtime::install_call_binding_manager_for_test(

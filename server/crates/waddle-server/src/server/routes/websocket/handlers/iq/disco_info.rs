@@ -245,7 +245,9 @@ pub(super) async fn handle_disco_info_iq(
         return disco_info_xml(response);
     }
 
-    if let Some(response) = calls_mixer::handle_calls_mixer_disco_info(&request) {
+    if let Some(response) =
+        calls_mixer::handle_calls_mixer_disco_info(&request, state.serves_calls(ctx.domain))
+    {
         info!(id = %ctx.id, target = %target, handler = "calls_mixer", "disco#info answered");
         return disco_info_xml(response);
     }

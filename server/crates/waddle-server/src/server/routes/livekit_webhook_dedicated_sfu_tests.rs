@@ -95,7 +95,7 @@ async fn state() -> (Arc<WebSocketState>, tempfile::TempDir) {
         .expect("shared SFU"),
     );
     let router: Arc<dyn SfuService> = Arc::new(SfuRouter::new(
-        TenantSfu::new(shared),
+        Some(TenantSfu::new(shared)),
         resolver as Arc<dyn DedicatedSfus>,
     ));
     let state = create_test_websocket_state_with_ingress_factory(

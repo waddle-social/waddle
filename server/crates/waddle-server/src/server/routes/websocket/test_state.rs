@@ -379,12 +379,7 @@ where
         // Jingle + XEP-0215 extdisco handlers are registered on the
         // dispatcher. Without this, `has_iq_handler(NS_JINGLE)` is
         // false and a call IQ never reaches the forward path.
-        waddle_xmpp::protocol::handlers::register_call_handlers(
-            &mut dispatcher,
-            Arc::clone(sfu),
-            443,
-            3478,
-        );
+        waddle_xmpp::protocol::handlers::register_call_handlers(&mut dispatcher, Arc::clone(sfu));
     }
     let pubsub_storage = match database_pubsub_storage_override {
         Some(storage) => storage,

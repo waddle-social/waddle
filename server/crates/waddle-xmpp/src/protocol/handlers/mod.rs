@@ -73,8 +73,6 @@ pub fn register_default_handlers(dispatcher: &mut StanzaDispatcher) {
 pub fn register_call_handlers(
     dispatcher: &mut StanzaDispatcher,
     sfu: Arc<dyn waddle_sfu::SfuService>,
-    turn_tls_port: u16,
-    turn_udp_port: u16,
 ) {
     // JingleHandler claims `urn:xmpp:jingle:1` and handles BOTH the
     // 1:1 P2P forwarding flow (XEP-0166 + XEP-0353 JMI) and the
@@ -84,11 +82,7 @@ pub fn register_call_handlers(
     // token and replies with a session-accept + COIN isfocus
     // marker.
     dispatcher.register_iq(Arc::new(jingle::JingleHandler::new(sfu.clone())));
-    dispatcher.register_iq(Arc::new(extdisco::ExtDiscoHandler::new(
-        sfu,
-        turn_tls_port,
-        turn_udp_port,
-    )));
+    dispatcher.register_iq(Arc::new(extdisco::ExtDiscoHandler::new(sfu)));
     dispatcher.register_iq(Arc::new(call_lifecycle::CallLifecycleHandler::new()));
 }
 

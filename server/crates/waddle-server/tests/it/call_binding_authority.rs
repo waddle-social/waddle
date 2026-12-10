@@ -378,7 +378,10 @@ async fn a_bound_call_records_its_starter_and_exact_end_once_in_the_owners_trail
         .await
         .expect("visitor db");
     let (descriptor, service) = provider("wss://old.example.test/");
-    let router = Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*service).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -445,7 +448,10 @@ async fn audit_append_failure_rolls_back_binding_admission_and_terminal_cas() {
         .await
         .expect("db");
     let (descriptor, service) = provider("wss://old.example.test/");
-    let router = Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*service).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -551,7 +557,10 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
         provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
     let authority = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     authority
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -678,11 +687,17 @@ async fn accepted_leave_only_proves_the_room_and_cross_replica_join_fences_termi
         .expect("db");
     let room = call("alice@example.test::direct-session");
     let (descriptor, service) = provider("wss://provider.example.test/");
-    let router = Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*service).clone()),
+        Arc::new(NoDedicated),
+    ));
     let owner = authority(db.clone(), Arc::clone(&router));
     let replica = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     owner
         .select_current(Some((&descriptor, Arc::clone(&service))), 10, 50)
@@ -808,7 +823,10 @@ async fn missing_audit_sid_does_not_gate_bound_removal_or_add_provider_reads() {
         provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
     let owner = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     owner
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -915,7 +933,10 @@ async fn optional_audit_finish_failure_does_not_quarantine_confirmed_provider_op
         provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
     let owner = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     owner
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -1040,7 +1061,10 @@ async fn confirmed_displacement_records_removed_and_a_replayed_departure_cannot_
         provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
     let authority = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     authority
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -1164,7 +1188,10 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
         provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
     let owner = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     owner
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -1371,7 +1398,7 @@ async fn a_bound_call_keeps_its_provider_until_a_confirmed_end() {
     let db = Database::in_memory("binding-router").await.expect("db");
     let (old_descriptor, old) = provider("wss://old.example.test/");
     let (new_descriptor, new) = provider("wss://new.example.test/");
-    let router = Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(Some((*new).clone()), Arc::new(NoDedicated)));
     let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&old_descriptor, Arc::clone(&old))), 10, 50)
@@ -1447,7 +1474,7 @@ async fn rehydration_never_routes_an_unavailable_old_provider_to_the_new_one() {
     let room = call("room@muc.example.test");
     let original_authority = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*old).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(Some((*old).clone()), Arc::new(NoDedicated))),
     );
     original_authority
         .select_current(Some((&old_descriptor, Arc::clone(&old))), 10, 50)
@@ -1463,11 +1490,11 @@ async fn rehydration_never_routes_an_unavailable_old_provider_to_the_new_one() {
         .expect("replace");
     drop(original_authority);
 
-    let recovered_router = Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated)));
+    let recovered_router = Arc::new(SfuRouter::new(Some((*new).clone()), Arc::new(NoDedicated)));
     let recovered = authority(db, Arc::clone(&recovered_router));
     recovered
         .recover(|record| {
-            (record.descriptor.endpoint() == new.service.ws_url()).then(|| Arc::clone(&new))
+            (record.descriptor.endpoint() == new.endpoint()).then(|| Arc::clone(&new))
         })
         .await
         .expect("recover");
@@ -1482,9 +1509,9 @@ async fn rehydration_never_routes_an_unavailable_old_provider_to_the_new_one() {
     assert!(recovered.bind_authorized(&room, 21).await.is_err());
     recovered
         .recover(|record| {
-            if record.descriptor.endpoint() == old.service.ws_url() {
+            if record.descriptor.endpoint() == old.endpoint() {
                 Some(Arc::clone(&old))
-            } else if record.descriptor.endpoint() == new.service.ws_url() {
+            } else if record.descriptor.endpoint() == new.endpoint() {
                 Some(Arc::clone(&new))
             } else {
                 None
@@ -1520,8 +1547,14 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
     let (new_descriptor, new_a) = provider("wss://new.example.test/");
     let (_, old_b) = provider("wss://old.example.test/");
     let (_, new_b) = provider("wss://new.example.test/");
-    let router_a = Arc::new(SfuRouter::new((*new_a).clone(), Arc::new(NoDedicated)));
-    let router_b = Arc::new(SfuRouter::new((*new_b).clone(), Arc::new(NoDedicated)));
+    let router_a = Arc::new(SfuRouter::new(
+        Some((*new_a).clone()),
+        Arc::new(NoDedicated),
+    ));
+    let router_b = Arc::new(SfuRouter::new(
+        Some((*new_b).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority_a = authority(db.clone(), Arc::clone(&router_a));
     let authority_b = authority(db.clone(), Arc::clone(&router_b));
     let room = call("room@muc.example.test");
@@ -1539,9 +1572,9 @@ async fn stale_projection_reconciles_only_when_its_exact_incarnation_has_ended()
         .expect("replace");
     authority_b
         .recover(|record| {
-            if record.descriptor.endpoint() == old_b.service.ws_url() {
+            if record.descriptor.endpoint() == old_b.endpoint() {
                 Some(Arc::clone(&old_b))
-            } else if record.descriptor.endpoint() == new_b.service.ws_url() {
+            } else if record.descriptor.endpoint() == new_b.endpoint() {
                 Some(Arc::clone(&new_b))
             } else {
                 None
@@ -1684,7 +1717,10 @@ async fn absent_durable_evidence_does_not_release_a_projected_call() {
         .await
         .expect("db");
     let (_, provider) = provider("wss://provider.example.test/");
-    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db, Arc::clone(&router));
     let room = call("room@muc.example.test");
     let unknown = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
@@ -1700,7 +1736,10 @@ async fn disabling_a_provider_retains_only_incumbents_until_the_drain_cutoff() {
     let db = Database::in_memory("binding-disabled").await.expect("db");
     let (descriptor, old) = provider("wss://old.example.test/");
     let (_, fallback) = provider("wss://fallback.example.test/");
-    let router = Arc::new(SfuRouter::new((*fallback).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*fallback).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db, Arc::clone(&router));
     authority
         .select_current(Some((&descriptor, Arc::clone(&old))), 10, 50)
@@ -1781,7 +1820,7 @@ async fn forced_drain_retries_the_exact_provider_and_keeps_room_reserved_until_c
         provider_with_admin("wss://old.example.test/", Arc::clone(&old_admin));
     let (new_descriptor, new) =
         provider_with_admin("wss://new.example.test/", Arc::clone(&new_admin));
-    let router = Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(Some((*new).clone()), Arc::new(NoDedicated)));
     let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&old_descriptor, Arc::clone(&old))), 10, 50)
@@ -1930,7 +1969,10 @@ async fn room_finished_needs_the_exact_observed_sid_after_name_reuse() {
         .await
         .expect("db");
     let (descriptor, provider) = provider("wss://old.example.test/");
-    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
     let current = authority(db.clone(), Arc::clone(&router));
     current
         .select_current(Some((&descriptor, Arc::clone(&provider))), 10, 50)
@@ -2000,7 +2042,10 @@ async fn room_finished_needs_the_exact_observed_sid_after_name_reuse() {
 
     // A restart needs no process-local media registry to validate the
     // persisted room SID; a late old finish still cannot end it.
-    let recovered_router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let recovered_router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
     let recovered = authority(db, Arc::clone(&recovered_router));
     recovered
         .recover(|_| Some(Arc::clone(&provider)))
@@ -2026,7 +2071,10 @@ async fn abandoned_admission_reaper_waits_for_token_expiry_and_exact_provider_ab
     let admin = Arc::new(DrainAdmin::new(other_room.clone(), false));
     let (descriptor, handle) =
         provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
-    let router = Arc::new(SfuRouter::new((*handle).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*handle).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db, Arc::clone(&router));
     authority
         .select_current(Some((&descriptor, Arc::clone(&handle))), 10, 50)
@@ -2090,7 +2138,10 @@ async fn reconciliation_learns_only_exact_media_evidence_and_reaps_a_missing_fin
     let admin = Arc::new(DrainAdmin::new(room.clone(), false));
     let (descriptor, handle) =
         provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
-    let router = Arc::new(SfuRouter::new((*handle).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*handle).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db, Arc::clone(&router));
     authority
         .select_current(Some((&descriptor, handle)), 10, 50)
@@ -2167,7 +2218,10 @@ async fn reconciliation_learns_only_exact_media_evidence_and_reaps_a_missing_fin
 async fn publication_refreshes_only_the_exact_incarnation_and_rolls_back_unsent_effects() {
     let db = Database::in_memory("binding-publish").await.expect("db");
     let (descriptor, handle) = provider("wss://provider.example.test/");
-    let router = Arc::new(SfuRouter::new((*handle).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*handle).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&descriptor, handle)), 10, 50)
@@ -2277,7 +2331,7 @@ async fn provider_teardown_is_fenced_by_the_durable_binding_not_the_latest_route
         provider_with_admin("wss://old.example.test/", Arc::clone(&old_admin));
     let (new_descriptor, new) =
         provider_with_admin("wss://new.example.test/", Arc::clone(&new_admin));
-    let router = Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(Some((*new).clone()), Arc::new(NoDedicated)));
     let authority = authority(db.clone(), Arc::clone(&router));
     authority
         .select_current(Some((&old_descriptor, Arc::clone(&old))), 10, 50)
@@ -2342,7 +2396,7 @@ async fn held_forced_delete_does_not_hold_writer_or_allow_competing_completion()
     let (old_descriptor, old) =
         provider_with_admin("wss://old.example.test/", Arc::clone(&old_admin));
     let (new_descriptor, new) = provider("wss://new.example.test/");
-    let router = Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(Some((*new).clone()), Arc::new(NoDedicated)));
     let first = Arc::new(authority(db.clone(), Arc::clone(&router)));
     first
         .select_current(Some((&old_descriptor, old.clone())), 10, 50)
@@ -2359,7 +2413,7 @@ async fn held_forced_delete_does_not_hold_writer_or_allow_competing_completion()
     let (_, old_replica) = provider_with_admin("wss://old.example.test/", Arc::clone(&old_admin));
     let (_, new_replica) = provider("wss://new.example.test/");
     let replica_router = Arc::new(SfuRouter::new(
-        (*new_replica).clone(),
+        Some((*new_replica).clone()),
         Arc::new(NoDedicated),
     ));
     let replica = authority(db.clone(), replica_router);
@@ -2441,7 +2495,10 @@ async fn ordinary_teardown_reservation_fences_admission_and_end_without_holding_
     admin.disappear();
     let gate = admin.pause_next_delete();
     let (descriptor, provider) = provider_with_admin("wss://example.test/", admin.clone());
-    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
     let first = Arc::new(authority(db.clone(), router.clone()));
     first
         .select_current(Some((&descriptor, provider.clone())), 10, 50)
@@ -2528,7 +2585,10 @@ async fn uncertain_participant_removal_fences_only_its_subject_across_authoritie
     let admin = Arc::new(DrainAdmin::new(room.clone(), false));
     let gate = admin.pause_next_failed_remove();
     let (descriptor, provider) = provider_with_admin("wss://example.test/", admin.clone());
-    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
     let first = Arc::new(authority(db.clone(), router));
     first
         .select_current(Some((&descriptor, provider)), 10, 50)
@@ -2538,7 +2598,7 @@ async fn uncertain_participant_removal_fences_only_its_subject_across_authoritie
     admin.attribute_to(binding.id);
     let (_descriptor, other_provider) = provider_with_admin("wss://example.test/", admin.clone());
     let other_router = Arc::new(SfuRouter::new(
-        (*other_provider).clone(),
+        Some((*other_provider).clone()),
         Arc::new(NoDedicated),
     ));
     let replica = authority(db.clone(), other_router);
@@ -2680,7 +2740,10 @@ async fn abandoned_ordinary_operation_remains_fenced_until_exact_intent_settleme
     admin.disappear();
     let gate = admin.pause_next_delete();
     let (descriptor, provider) = provider_with_admin("wss://example.test/", admin.clone());
-    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = Arc::new(authority(db.clone(), router));
     authority
         .select_current(Some((&descriptor, provider.clone())), 10, 50)
@@ -2784,7 +2847,10 @@ async fn direct_end_notice_cannot_publish_after_successor_admission() {
     let db = Database::in_memory("binding-notice").await.expect("db");
     let room = call("alice@example.test::direct-session");
     let (descriptor, provider) = provider("wss://example.test/");
-    let router = Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated)));
+    let router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
     let authority = authority(db, router);
     authority
         .select_current(Some((&descriptor, provider)), 10, 50)
@@ -2836,7 +2902,7 @@ async fn unavailable_drain_executor_does_not_create_an_uncertain_operation() {
         let (new_descriptor, new) = provider("wss://new.example.test/");
         let writer = authority(
             db.clone(),
-            Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated))),
+            Arc::new(SfuRouter::new(Some((*new).clone()), Arc::new(NoDedicated))),
         );
         writer
             .select_current(Some((&old_descriptor, old.clone())), 10, 50)
@@ -2851,7 +2917,7 @@ async fn unavailable_drain_executor_does_not_create_an_uncertain_operation() {
         // retained credentials needed to construct the old executor.
         let replica = authority(
             db.clone(),
-            Arc::new(SfuRouter::new((*new).clone(), Arc::new(NoDedicated))),
+            Arc::new(SfuRouter::new(Some((*new).clone()), Arc::new(NoDedicated))),
         );
         replica
             .recover(|record| {
@@ -2921,7 +2987,10 @@ async fn detached_maintenance_checks_attachment_before_querying_closed_database(
     let (_, provider) = provider("wss://example.test/");
     let authority = authority(
         db.clone(),
-        Arc::new(SfuRouter::new((*provider).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*provider).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     authority.detach().await;
     db.close().await.expect("close tenant database");
@@ -2943,7 +3012,10 @@ async fn simultaneous_starts_on_two_replicas_cannot_exceed_the_room_limit() {
     let mut replicas = Vec::new();
     for _ in 0..2 {
         let (descriptor, handle) = provider("wss://provider.example.test/");
-        let router = Arc::new(SfuRouter::new((*handle).clone(), Arc::new(NoDedicated)));
+        let router = Arc::new(SfuRouter::new(
+            Some((*handle).clone()),
+            Arc::new(NoDedicated),
+        ));
         let replica = authority(db.clone(), router);
         replica
             .select_current(Some((&descriptor, handle)), 10, 50)
@@ -3052,7 +3124,10 @@ async fn a_rooms_seats_are_counted_across_replicas_and_freed_by_leaving_or_never
     let replica_for = || {
         authority(
             db.clone(),
-            Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+            Arc::new(SfuRouter::new(
+                Some((*service).clone()),
+                Arc::new(NoDedicated),
+            )),
         )
     };
     let (owner, replica) = (replica_for(), replica_for());
@@ -3136,7 +3211,10 @@ async fn a_one_to_one_call_is_not_seat_counted_when_the_invite_moves_to_another_
     let (descriptor, service) = provider("wss://provider.example.test/");
     let authority = authority(
         db,
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     authority
         .select_current(Some((&descriptor, service)), 10, 50)
@@ -3168,7 +3246,10 @@ async fn room_with_one_seat_left(
     let (descriptor, service) = provider("wss://provider.example.test/");
     let authority = authority(
         db,
-        Arc::new(SfuRouter::new((*service).clone(), Arc::new(NoDedicated))),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
     );
     authority
         .select_current(Some((&descriptor, service)), 10, 50)

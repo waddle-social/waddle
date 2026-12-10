@@ -215,7 +215,7 @@ impl CallBindingAuthority {
         descriptor: &ProviderDescriptor,
         handle: &TenantSfu,
     ) -> Result<(), CallBindingAuthorityError> {
-        if descriptor.endpoint() == handle.service.ws_url() {
+        if descriptor.endpoint() == handle.endpoint() {
             Ok(())
         } else {
             Err(CallBindingAuthorityError::ProviderMismatch)

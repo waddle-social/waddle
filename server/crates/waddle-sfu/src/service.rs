@@ -1,17 +1,18 @@
 //! Implementation behind the parent module facade.
 
+use super::ApiSecret;
 use super::Future;
 use super::OccupancySessionGeneration;
 use super::Pin;
 use super::SfuError;
-use super::{ApiSecret, WebsocketUrl};
 use super::{
     CallBindingId, CallId, CallTeardownIntentLite, Identity, MediaCapabilities, ObservedCallSids,
     ParticipantRemovalCause, SessionBinding, SessionScopedTeardown, SidObservationDirection,
     SidObservationDisposition, TeardownDisposition,
 };
 use super::{JoinToken, Jti, MintGrant};
-use super::{TurnCredential, TurnEndpoint, TurnHost};
+use super::{TurnCredential, TurnEndpoint};
+use jid::BareJid;
 
 /// Abstract SFU service consumed by the XMPP layer.
 ///
@@ -594,33 +595,22 @@ pub trait SfuService: Send + Sync + 'static {
     /// truth.
     fn is_revoked(&self, jti: &Jti) -> bool;
 
-    /// LiveKit client-facing websocket URL (e.g.
-    /// `wss://livekit.waddle.social`). Embedded verbatim into the
-    /// `urn:waddle:transports:livekit:0` transport on outbound
-    /// session stanzas.
-    fn ws_url(&self) -> &WebsocketUrl;
-
-    /// TURN host advertised via XEP-0215 (e.g.
-    /// `turn.waddle.social`).
-    fn turn_host(&self) -> TurnHost;
-
-    /// Shared secret used by [`verify_webhook_signature`] to validate
-    /// inbound LiveKit webhook deliveries. Typically distinct from
-    /// the JWT-signing API secret per LK operational guidance, but
-    /// defaults to the API secret for dev parity.
-    fn webhook_secret(&self) -> ApiSecret;
-
     /// The secret LiveKit signs webhooks with for the room named `owner`
     /// (`None`: a delivery naming no room, which belongs to the default
     /// tenant). A router over several SFUs returns the secret of the SFU that
-    /// room's tenant runs; any other implementation has one secret.
-    fn webhook_secret_for_room(&self, _owner: Option<&crate::CallRoomOwner>) -> ApiSecret {
-        self.webhook_secret()
-    }
+    /// room's tenant runs, and `None` when that tenant has no SFU; a single
+    /// SFU returns its own.
+    fn webhook_secret_for_room(&self, owner: Option<&crate::CallRoomOwner>) -> Option<ApiSecret>;
 
     /// The signing secret of the provider bound to this call, if routed.
     fn webhook_secret_for_call(&self, call_id: &CallId) -> Option<ApiSecret> {
-        Some(self.webhook_secret_for_room(crate::CallRoomOwner::parse(call_id.as_str()).as_ref()))
+        self.webhook_secret_for_room(crate::CallRoomOwner::parse(call_id.as_str()).as_ref())
+    }
+
+    /// Whether `account`'s tenant offers calls: calls are enabled for it and
+    /// an SFU it may use is configured. A single SFU serves everyone.
+    fn serves_calls(&self, _account: &BareJid) -> bool {
+        true
     }
 
     /// Where `identity`'s client reaches this SFU's TURN service, when the
