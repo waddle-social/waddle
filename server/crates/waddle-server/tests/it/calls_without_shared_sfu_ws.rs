@@ -18,6 +18,10 @@ use minidom::Element;
 use waddle_ws_test_support::{TestServer, WsXmppClient};
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
 use waddle_xmpp::xep::xep0167::NS_JINGLE_RTP;
+use waddle_xmpp::xep::xep0215::NS_EXT_DISCO;
+use waddle_xmpp::xep::xep0272::NS_MUJI;
+use waddle_xmpp::xep::xep0353::NS_JINGLE_MESSAGE;
+use waddle_xmpp::xep::xep0430::NS_CLIENT;
 use waddle_xmpp::xep::xep_waddle_livekit_transport::NS_WADDLE_LIVEKIT_TRANSPORT;
 
 const DOMAIN: &str = "localhost";
@@ -28,9 +32,7 @@ const ALICE_PW: &str = "alice-pw-12345";
 const BOB_PW: &str = "bob-pw-12345";
 const NS_DISCO_INFO: &str = "http://jabber.org/protocol/disco#info";
 const NS_DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
-const NS_EXT_DISCO: &str = "urn:xmpp:extdisco:2";
 const NS_STANZAS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
-const NS_CLIENT: &str = "jabber:client";
 
 /// The default tenant's own SFU. Nothing listens there: a 1:1 call only
 /// mints a token for it, which names this URL and is signed with its key.
@@ -40,7 +42,8 @@ const TENANT_SFU_SECRET: &str = "localhost-api-secret-0123456789-abcdef";
 const TENANT_TURN_HOST: &str = "turn.localhost.test";
 
 /// The default tenant (`localhost`) with an SFU of its own and no shared
-/// SFU: the manifest names it, and its secrets are files.
+/// SFU: the manifest names it, and its secrets are files. `calls_on` is the
+/// manifest's `calls.enabled`.
 struct DedicatedOnly {
     _tenants: tempfile::TempDir,
     _secrets: tempfile::TempDir,
@@ -48,14 +51,14 @@ struct DedicatedOnly {
 }
 
 impl DedicatedOnly {
-    fn start() -> Self {
+    fn start(calls_on: bool) -> Self {
         let tenants = tempfile::tempdir().expect("tenants dir");
         let secrets = tempfile::tempdir().expect("secrets dir");
         let manifest = serde_json::json!({
             "tenantId": DOMAIN,
             "admins": [format!("admin@{DOMAIN}")],
             "hostnames": [DOMAIN],
-            "calls": {"sfu": {
+            "calls": {"enabled": calls_on, "sfu": {
                 "wsUrl": TENANT_SFU_URL,
                 "apiKey": TENANT_SFU_KEY,
                 "apiSecretFile": "api-secret",
@@ -194,12 +197,10 @@ fn features(answer: &Element) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
-async fn a_tenant_without_an_sfu_offers_no_call_service() {
-    let server = TestServer::start_with_extra_accounts(&[(ALICE, ALICE_PW), (BOB, BOB_PW)]);
-    let (mut alice, bob) = pair(&server).await;
-
-    let items = iq(&mut alice, "get", DOMAIN, "items", query(NS_DISCO_ITEMS)).await;
+/// The tenant lists no call mixer, its mixer does not exist, it advertises
+/// no call features, and a 1:1 call is refused `service-unavailable`.
+async fn assert_no_call_service(alice: &mut WsXmppClient, bob: &WsXmppClient) {
+    let items = iq(alice, "get", DOMAIN, "items", query(NS_DISCO_ITEMS)).await;
     assert_eq!(items.attr("type"), Some("result"), "{items:?}");
     assert!(
         !listed(&items).iter().any(|jid| jid == MIXER),
@@ -210,7 +211,7 @@ async fn a_tenant_without_an_sfu_offers_no_call_service() {
         ("mixer-info", NS_DISCO_INFO),
         ("mixer-items", NS_DISCO_ITEMS),
     ] {
-        let answer = iq(&mut alice, "get", MIXER, id, query(ns)).await;
+        let answer = iq(alice, "get", MIXER, id, query(ns)).await;
         assert_eq!(
             condition(&answer).as_deref(),
             Some("item-not-found"),
@@ -218,34 +219,23 @@ async fn a_tenant_without_an_sfu_offers_no_call_service() {
         );
     }
 
-    let info = iq(&mut alice, "get", DOMAIN, "info", query(NS_DISCO_INFO)).await;
+    let info = iq(alice, "get", DOMAIN, "info", query(NS_DISCO_INFO)).await;
     let advertised = features(&info);
-    for ns in [
-        NS_EXT_DISCO,
-        "urn:xmpp:jingle-message:0",
-        NS_WADDLE_LIVEKIT_TRANSPORT,
-    ] {
+    for ns in [NS_EXT_DISCO, NS_JINGLE_MESSAGE, NS_WADDLE_LIVEKIT_TRANSPORT] {
         assert!(
             !advertised.iter().any(|feature| feature == ns),
             "{ns} is not advertised: {info:?}"
         );
     }
 
-    let services = iq(&mut alice, "get", DOMAIN, "services", services_query()).await;
-    assert_eq!(
-        condition(&services).as_deref(),
-        Some("service-unavailable"),
-        "{services:?}"
-    );
-
     let alice_full = alice.full_jid.clone().expect("alice bound");
     let bob_full = bob.full_jid.clone().expect("bob bound");
     let call = iq(
-        &mut alice,
+        alice,
         "set",
         &bob_full,
         "call",
-        session_initiate("no-sfu", &alice_full),
+        session_initiate("no-calls", &alice_full),
     )
     .await;
     assert_eq!(call.attr("type"), Some("error"), "{call:?}");
@@ -257,8 +247,37 @@ async fn a_tenant_without_an_sfu_offers_no_call_service() {
 }
 
 #[tokio::test]
+async fn a_tenant_without_an_sfu_offers_no_call_service() {
+    let server = TestServer::start_with_extra_accounts(&[(ALICE, ALICE_PW), (BOB, BOB_PW)]);
+    let (mut alice, bob) = pair(&server).await;
+    assert_no_call_service(&mut alice, &bob).await;
+
+    let services = iq(&mut alice, "get", DOMAIN, "services", services_query()).await;
+    assert_eq!(
+        condition(&services).as_deref(),
+        Some("service-unavailable"),
+        "no SFU, no TURN: {services:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_tenant_with_calls_off_offers_no_call_service_even_with_its_own_sfu() {
+    let deployment = DedicatedOnly::start(false);
+    let (mut alice, bob) = pair(&deployment.server).await;
+    assert_no_call_service(&mut alice, &bob).await;
+
+    // XEP-0215 refuses a tenant whose calls are off as a policy decision.
+    let services = iq(&mut alice, "get", DOMAIN, "services", services_query()).await;
+    assert_eq!(
+        condition(&services).as_deref(),
+        Some("forbidden"),
+        "{services:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_tenant_whose_own_sfu_is_the_only_sfu_offers_calls_on_it() {
-    let deployment = DedicatedOnly::start();
+    let deployment = DedicatedOnly::start(true);
     let (mut alice, mut bob) = pair(&deployment.server).await;
 
     let items = iq(&mut alice, "get", DOMAIN, "items", query(NS_DISCO_ITEMS)).await;
@@ -268,9 +287,7 @@ async fn a_tenant_whose_own_sfu_is_the_only_sfu_offers_calls_on_it() {
     );
     let mixer = iq(&mut alice, "get", MIXER, "mixer-info", query(NS_DISCO_INFO)).await;
     assert!(
-        features(&mixer)
-            .iter()
-            .any(|feature| feature == "urn:xmpp:jingle:muji:0"),
+        features(&mixer).iter().any(|feature| feature == NS_MUJI),
         "{mixer:?}"
     );
     let info = iq(&mut alice, "get", DOMAIN, "info", query(NS_DISCO_INFO)).await;

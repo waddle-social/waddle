@@ -177,7 +177,24 @@ async fn account_disco_info_node_is_mirrored_or_item_not_found() {
 
 #[tokio::test]
 async fn upload_and_calls_services_host_no_nodes() {
-    let server = TestServer::start();
+    // The call mixer exists only where the tenant has an SFU: give the
+    // server a shared one. Discovery never contacts it.
+    let server = TestServer::start_with_extra_envs(
+        &[],
+        &[
+            ("LIVEKIT_API_KEY", "APItestkeydisco"),
+            (
+                "LIVEKIT_API_SECRET",
+                "test-secret-with-at-least-32-bytes-of-payload",
+            ),
+            ("LIVEKIT_WS_URL", "ws://127.0.0.1:9"),
+            ("LIVEKIT_TURN_HOST", "turn.example.test"),
+            (
+                "LIVEKIT_TURN_SHARED_SECRET",
+                "turn-shared-secret-value-also-long-enough",
+            ),
+        ],
+    );
     let mut client = connect(&server, "admin").await;
     let upload = format!("upload.{DOMAIN}");
     let calls = format!("calls.{DOMAIN}");

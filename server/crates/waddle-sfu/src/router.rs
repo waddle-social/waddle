@@ -243,14 +243,26 @@ impl BoundCallRoutes {
     }
 }
 
+/// The SFU new calls of the room named by `owner` use: its tenant's own,
+/// else the shared one, if the deployment runs one.
+fn room_sfu(
+    shared: Option<&Arc<TenantSfu>>,
+    dedicated: &dyn DedicatedSfus,
+    owner: Option<&CallRoomOwner>,
+) -> Option<Arc<TenantSfu>> {
+    dedicated.for_room(owner).or_else(|| shared.cloned())
+}
+
 fn current_sfu(
     shared: Option<&Arc<TenantSfu>>,
     dedicated: &dyn DedicatedSfus,
     call_id: &CallId,
 ) -> Option<Arc<TenantSfu>> {
-    dedicated
-        .for_room(CallRoomOwner::parse(call_id.as_str()).as_ref())
-        .or_else(|| shared.cloned())
+    room_sfu(
+        shared,
+        dedicated,
+        CallRoomOwner::parse(call_id.as_str()).as_ref(),
+    )
 }
 
 fn selected_sfu(
@@ -894,9 +906,7 @@ impl SfuService for SfuRouter {
     }
 
     fn webhook_secret_for_room(&self, owner: Option<&CallRoomOwner>) -> Option<ApiSecret> {
-        self.dedicated
-            .for_room(owner)
-            .or_else(|| self.shared.clone())
+        room_sfu(self.shared.as_ref(), self.dedicated.as_ref(), owner)
             .map(|sfu| sfu.webhook_secret())
     }
 
