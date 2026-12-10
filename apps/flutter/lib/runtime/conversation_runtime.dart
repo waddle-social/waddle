@@ -43,6 +43,9 @@ class ConversationRuntime {
   final _sending = <String, Object?>{};
   final _reads = <String, Future<bool>>{};
   final _readAgain = <String>{};
+  final _passwordRequired = <String>{};
+  final _pinPermission = <String, String>{};
+  final _rejections = <String, String>{};
   String? _active;
   Object? _storeTransport;
   Future<void>? _storeReady;
@@ -232,20 +235,33 @@ class ConversationRuntime {
           ),
           'reason': args['reason'],
         });
+      case 'conversation.joinWithPassword':
+        final password = _required(args, 'password');
+        await _ensureJoined(view.jid, password: password);
+        _passwordRequired.remove(view.jid);
+        _emit(view);
+        await _initialise(view);
+        return null;
       case 'conversation.pin':
-        if (!view.group) {
-          throw StateError('Only room messages can be pinned');
-        }
-        return _verb(
-          args['pinned'] == false ? 'unpin_message' : 'pin_message',
+        final target = _target(view, _item(view, _required(args, 'targetId')));
+        final unpin = args['pinned'] == false;
+        final result = await _verb(
+          view.group
+              ? (unpin ? 'unpin_message' : 'pin_message')
+              : (unpin ? 'unpin_direct_message' : 'pin_direct_message'),
           {
-            'room_jid': view.jid,
-            'target_stanza_id': _target(
-              view,
-              _item(view, _required(args, 'targetId')),
-            ),
+            if (view.group) 'room_jid': view.jid else 'peer_jid': view.jid,
+            'target_stanza_id': target,
           },
         );
+        final pins = _pins.putIfAbsent(view.jid, () => <String>{});
+        if (unpin) {
+          pins.remove(target);
+        } else {
+          pins.add(target);
+        }
+        _emitFor(view.jid);
+        return result;
       case 'conversation.notify':
         return _notifications(view, args);
       case 'conversation.mentionSearch':
@@ -391,7 +407,7 @@ class ConversationRuntime {
         }
         _incomingTyping(jid, group, raw);
         final pin = runtimeMap(raw['pin_event']);
-        if (pin.isNotEmpty && from == jid && group) {
+        if (pin.isNotEmpty && (!group || from == jid)) {
           final ids = _pins.putIfAbsent(jid, () => <String>{});
           if (pin['action'] == 'unpinned') {
             ids.remove(pin['target_stanza_id']);
@@ -431,6 +447,9 @@ class ConversationRuntime {
     _sending.clear();
     _reads.clear();
     _readAgain.clear();
+    _passwordRequired.clear();
+    _pinPermission.clear();
+    _rejections.clear();
     _active = null;
     _storeTransport = null;
     _storeReady = null;
@@ -600,6 +619,15 @@ class ConversationRuntime {
     return _storeReady!;
   }
 
+  static bool _isPasswordError(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('not-authorized') ||
+        text.contains('not authorized') ||
+        text.contains('password') ||
+        text.contains('401') ||
+        text.contains('registration-required');
+  }
+
   Future<void> _initialise(_View view) async {
     if (!_valid(view)) {
       return;
@@ -614,7 +642,17 @@ class ConversationRuntime {
       }
       await _ensureStore();
       if (view.group) {
-        await _ensureJoined(view.jid);
+        try {
+          await _ensureJoined(view.jid);
+        } catch (error) {
+          if (_valid(view) && _isPasswordError(error)) {
+            _passwordRequired.add(view.jid);
+            view.loading = false;
+            _emit(view);
+            return;
+          }
+          rethrow;
+        }
       }
       if (!_valid(view)) {
         return;
@@ -629,6 +667,16 @@ class ConversationRuntime {
             .map((row) => _string(row['target_stanza_id']))
             .where((id) => id.isNotEmpty)
             .toSet();
+        try {
+          final permission = await _rpc('room_pin_permission', {
+            'room_jid': view.jid,
+          });
+          if (_valid(view) && permission is String && permission.isNotEmpty) {
+            _pinPermission[view.jid] = permission;
+          }
+        } catch (_) {
+          // Older servers or test doubles without room_pin_permission fall back to moderator authority.
+        }
         _emit(view);
       }
     } finally {
@@ -656,6 +704,7 @@ class ConversationRuntime {
         ),
         'password': ?password,
       });
+      _passwordRequired.remove(jid);
       _joined.add(jid);
     }();
     _joins[jid] = work;
@@ -1150,7 +1199,9 @@ class ConversationRuntime {
       if (type == 'messageRejected' &&
           data['reason'] is String &&
           (data['reason'] as String).trim().isNotEmpty) {
-        row.data['rejectionReason'] = (data['reason'] as String).trim();
+        final reason = (data['reason'] as String).trim();
+        row.data['rejectionReason'] = reason;
+        _rejections[row.id] = reason;
       }
       _outbox[id] = row;
     }
@@ -1297,6 +1348,8 @@ class ConversationRuntime {
     row.data['failed'] = false;
     row.data['rejected'] = false;
     row.data['acked'] = false;
+    row.data.remove('rejectionReason');
+    _rejections.remove(row.id);
     row.data['status'] = 'queued';
     await _persistOutbox();
     _emitFor(view.jid);
@@ -1704,13 +1757,42 @@ class ConversationRuntime {
               moderate && own['muc_role'] == 'moderator';
   }
 
+  bool _canSpeak(String jid, bool group) {
+    if (!group) return true;
+    final own = (_occupants[jid] ?? {}).values
+        .where((row) => (row['muc_status_codes'] as List? ?? []).contains(110))
+        .firstOrNull;
+    return own?['muc_role'] != 'visitor';
+  }
+
+  bool _canPin(String jid, bool group) {
+    if (!group) return true;
+    final perm = _pinPermission[jid]?.toLowerCase();
+    return switch (perm) {
+      'everyone' || 'anyone' || 'members' => _canSpeak(jid, true),
+      'owners' => _authority(jid, owner: true),
+      _ => _authority(jid, moderate: true),
+    };
+  }
+
   void _onTyping(_View view) {
     if (!_connected || !view.visible) {
       return;
     }
+    final thread = view.thread;
+    final parent = thread == null
+        ? null
+        : _optional(_threadTarget(view, thread)['parent']);
     if (!view.composing) {
       view.composing = true;
-      _background(_sendTyping(view, 'composing'));
+      _background(
+        _sendTyping(
+          view,
+          'composing',
+          threadId: thread,
+          parentThreadId: parent,
+        ),
+      );
     }
     view.typingTimer?.cancel();
     view.typingTimer = Timer(const Duration(seconds: 3), () {
@@ -1719,7 +1801,16 @@ class ConversationRuntime {
       }
       view.composing = false;
       if (_connected) {
-        _background(_sendTyping(view, 'paused'));
+        _background(
+          _sendTyping(
+            view,
+            'paused',
+            threadId: view.thread,
+            parentThreadId: view.thread == null
+                ? null
+                : _optional(_threadTarget(view, view.thread!)['parent']),
+          ),
+        );
       }
     });
   }
@@ -1741,7 +1832,13 @@ class ConversationRuntime {
       view.typingTimer?.cancel();
       view.composing = false;
       if (_connected) {
-        _background(_sendTyping(view, 'active'));
+        final thread = view.thread;
+        final parent = thread == null
+            ? null
+            : _optional(_threadTarget(view, thread)['parent']);
+        _background(
+          _sendTyping(view, 'active', threadId: thread, parentThreadId: parent),
+        );
       }
     }
   }
@@ -2446,7 +2543,20 @@ class ConversationRuntime {
     final ownBare = context.jid == null ? null : bareJid(context.jid!);
     for (final row in rows) {
       row['unreadDivider'] = row['id'] == view.unreadAnchor;
-      if (row['pending'] == true) continue;
+      if (row['rejected'] == true && row['rejectionReason'] == null) {
+        final reason = _rejections[_string(row['id'])];
+        if (reason != null && reason.isNotEmpty) {
+          row['rejectionReason'] = reason;
+        }
+      }
+      if (row['pending'] == true) {
+        row['matchesLocalRoomSend'] = true;
+        continue;
+      }
+      row['matchesLocalRoomSend'] =
+          row['mine'] == true &&
+          (_recent.containsKey(_string(row['id'])) ||
+              (row['isLocalEcho'] == true));
       if (view.group && selfNick != null && selfNick.isNotEmpty) {
         final senderId = _string(row['senderId']);
         final senderNick = _resource(senderId);
@@ -2508,8 +2618,10 @@ class ConversationRuntime {
       'loadingOlder': view.paging,
       'reachedStart': view.reachedStart,
       'newestFirst': context.preferences['timeline'] == 'social',
+      'passwordRequired': _passwordRequired.contains(view.jid),
+      'canSpeak': _canSpeak(view.jid, view.group),
       'pinnedIds': (_pins[view.jid] ?? {}).toList(),
-      'canPin': view.group,
+      'canPin': _canPin(view.jid, view.group),
       'canModerate': _authority(view.jid, moderate: true),
       'canManageMembers': _authority(view.jid),
       'canConfigure': _authority(view.jid, owner: true),

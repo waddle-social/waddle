@@ -131,7 +131,11 @@ Map<String, dynamic> _projectRow(
   final call = runtimeMap(raw['call_thread']);
   final ended = runtimeMap(raw['call_thread_ended']);
   return {
-    'id': row['id'], 'presentationId': row['id'], 'body': body,
+    'id': row['id'],
+    'presentationId': row['id'],
+    'body': body,
+    if (row['archive_id'] != null) 'archiveId': row['archive_id'],
+    'isLocalEcho': row['local_echo'] == true,
     'author': row['own'] == true ? 'You' : row['sender'],
     'authorJid':
         row['author_id'] ??
@@ -197,6 +201,7 @@ Map<String, dynamic> _projectPending(_Outbound row) {
     'id': 'pending:${row.id}',
     'presentationId': 'pending:${row.id}',
     'localId': row.id,
+    'isLocalEcho': true,
     'body': row.body,
     'mine': true,
     'author': 'You',
@@ -210,6 +215,8 @@ Map<String, dynamic> _projectPending(_Outbound row) {
     'queued': row.data['status'] == 'queued',
     'acked': row.acked,
     'rejected': row.data['rejected'] == true,
+    if (row.data['rejectionReason'] != null)
+      'rejectionReason': row.data['rejectionReason'],
     'threadId': row.thread,
     'replyTo': runtimeMap(options['reply'])['message_id'],
     'files': _filePresentation(runtimeRows(options['shared_files'])),

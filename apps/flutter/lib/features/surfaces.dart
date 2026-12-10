@@ -578,6 +578,43 @@ class SettingsScreen extends StatelessWidget {
                 }),
               ),
             ]),
+            Builder(
+              builder: (context) {
+                final blocked =
+                    (bridge.home['blockedJids'] as List? ?? const [])
+                        .whereType<String>()
+                        .toList();
+                return _Section('Blocked users', [
+                  if (blocked.isEmpty)
+                    const ListTile(
+                      leading: Icon(Icons.shield_outlined),
+                      title: Text('No blocked users'),
+                    )
+                  else ...[
+                    for (final jid in blocked)
+                      ListTile(
+                        leading: const Icon(Icons.block_outlined),
+                        title: Text(jid),
+                        trailing: TextButton(
+                          onPressed: () => _command(
+                            context,
+                            bridge,
+                            'blocking.unblock',
+                            {'jid': jid},
+                          ),
+                          child: const Text('Unblock'),
+                        ),
+                      ),
+                    ListTile(
+                      leading: const Icon(Icons.lock_open_outlined),
+                      title: const Text('Unblock all'),
+                      onTap: () =>
+                          _command(context, bridge, 'blocking.unblockAll'),
+                    ),
+                  ],
+                ]);
+              },
+            ),
             _Section('Account', [
               ListTile(
                 leading: const Icon(Icons.person_outline_rounded),
@@ -1014,6 +1051,34 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               child: const Text('Remove'),
                             ),
                           ],
+                        ),
+                      ] else if (widget.jid != null) ...[
+                        const SizedBox(height: 18),
+                        AnimatedBuilder(
+                          animation: widget.bridge,
+                          builder: (context, _) {
+                            final blocked =
+                                (widget.bridge.home['blockedJids'] as List? ??
+                                        const [])
+                                    .contains(widget.jid);
+                            return FilledButton.tonalIcon(
+                              onPressed: () => _command(
+                                context,
+                                widget.bridge,
+                                blocked ? 'blocking.unblock' : 'blocking.block',
+                                {'jid': widget.jid},
+                              ),
+                              icon: Icon(
+                                blocked
+                                    ? Icons.lock_open_outlined
+                                    : Icons.block_outlined,
+                                size: 18,
+                              ),
+                              label: Text(
+                                blocked ? 'Unblock user' : 'Block user',
+                              ),
+                            );
+                          },
                         ),
                       ],
                     ],

@@ -130,6 +130,7 @@ class _HomeDashboardState extends State<_HomeDashboard> {
       ];
       final c = Theme.of(context).colorScheme;
       final t = Theme.of(context).textTheme;
+      final invitations = records(home['invitations']);
       final heading = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -227,7 +228,9 @@ class _HomeDashboardState extends State<_HomeDashboard> {
                             padding: EdgeInsets.all(32),
                             child: LinearProgressIndicator(),
                           )
-                        else if (summary.isEmpty && rooms.isEmpty) ...[
+                        else if (summary.isEmpty &&
+                            rooms.isEmpty &&
+                            invitations.isEmpty) ...[
                           const SizedBox(height: 42),
                           const Center(child: WaddleMark(size: 88)),
                           const SizedBox(height: 12),
@@ -241,6 +244,117 @@ class _HomeDashboardState extends State<_HomeDashboard> {
                             textAlign: TextAlign.center,
                           ),
                         ],
+                        if (invitations.isNotEmpty)
+                          _HomeSection(
+                            title: 'Room invitations',
+                            children: [
+                              for (final inv in invitations)
+                                _DashboardCard(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            const Icon(
+                                              Icons.mail_outline_rounded,
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                '${inv['name'] ?? inv['room']}',
+                                                style: t.titleSmall,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        if ((inv['inviter'] != null &&
+                                                '${inv['inviter']}'
+                                                    .isNotEmpty) ||
+                                            (inv['reason'] != null &&
+                                                '${inv['reason']}'
+                                                    .isNotEmpty)) ...[
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            [
+                                              if (inv['inviter'] != null &&
+                                                  '${inv['inviter']}'
+                                                      .isNotEmpty)
+                                                'Invited by ${inv['inviter']}',
+                                              if (inv['reason'] != null &&
+                                                  '${inv['reason']}'.isNotEmpty)
+                                                '${inv['reason']}',
+                                            ].join(' · '),
+                                            style: t.bodySmall?.copyWith(
+                                              color: Theme.of(
+                                                context,
+                                              ).colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                        const SizedBox(height: 12),
+                                        Wrap(
+                                          spacing: 8,
+                                          runSpacing: 6,
+                                          children: [
+                                            FilledButton.tonal(
+                                              onPressed: () => perform(
+                                                context,
+                                                () async {
+                                                  final joined = await widget
+                                                      .bridge
+                                                      .invoke(
+                                                        'room.acceptInvite',
+                                                        {
+                                                          'roomJid':
+                                                              inv['room'],
+                                                          'inviterJid':
+                                                              inv['inviter'],
+                                                          if (inv['password'] !=
+                                                              null)
+                                                            'password':
+                                                                inv['password'],
+                                                        },
+                                                      );
+                                                  if (mounted &&
+                                                      joined is Map &&
+                                                      joined['jid'] is String) {
+                                                    widget.open({
+                                                      'jid': joined['jid'],
+                                                      'name': inv['name'],
+                                                    }, true);
+                                                  }
+                                                },
+                                              ),
+                                              child: const Text('Accept'),
+                                            ),
+                                            TextButton(
+                                              onPressed: () => perform(
+                                                context,
+                                                () => widget.bridge.invoke(
+                                                  'room.declineInvite',
+                                                  {
+                                                    'roomJid': inv['room'],
+                                                    'inviterJid':
+                                                        inv['inviter'],
+                                                  },
+                                                ),
+                                              ),
+                                              child: const Text('Decline'),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         if (happening.isNotEmpty || hasCall)
                           _HomeSection(
                             title: 'Happening now',

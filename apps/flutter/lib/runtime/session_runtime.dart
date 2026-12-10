@@ -8,6 +8,7 @@ import '../transport/transport.dart';
 import 'context.dart';
 import 'conversation_runtime.dart';
 import 'name_cache.dart';
+import 'remote_media_policy.dart';
 import 'session_auth.dart';
 import 'storage.dart';
 import 'account_presence.dart';
@@ -115,6 +116,8 @@ class SessionRuntime implements RuntimeContext {
   final _followedSpaces = <Map<String, dynamic>>[];
   final _serverDisplayNames = <String, String>{};
   final _unreachableServers = <String>{};
+  final _blockedJids = <String>{};
+  final _invitations = <Map<String, dynamic>>[];
   final _inbox = <String, Map<String, dynamic>>{};
   final _presence = <String, Map<String, dynamic>>{};
   final _notify = <String, String>{};
@@ -862,6 +865,59 @@ class SessionRuntime implements RuntimeContext {
         emit('error', {
           'message': 'The connection reported an error. Please try again.',
         });
+      case 'blockListChanged':
+        final change = runtimeMap(data['change'] ?? data);
+        switch (change['type']) {
+          case 'blocked':
+            addBlockedJids(
+              (change['jids'] as List? ?? const []).whereType<String>(),
+            );
+          case 'unblocked':
+            removeBlockedJids(
+              (change['jids'] as List? ?? const []).whereType<String>(),
+            );
+          case 'unblocked_all':
+            clearBlockedJids();
+        }
+      case 'mucInvitation':
+        final evt = data['type'] is String ? data : runtimeMap(data['event']);
+        if (evt['type'] == 'invited') {
+          final inv = runtimeMap(evt['invitation']);
+          final room = bareJid('${inv['room'] ?? ''}');
+          final inviter = bareJid('${inv['inviter'] ?? ''}');
+          if (room.isNotEmpty) {
+            _invitations.removeWhere(
+              (row) => row['room'] == room && row['inviter'] == inviter,
+            );
+            final roomRow = _channels
+                .where((c) => bareJid('${c['room_jid'] ?? ''}') == room)
+                .firstOrNull;
+            _invitations.add({
+              'room': room,
+              'inviter': inviter,
+              'name': roomRow?['name'] ?? room.split('@').first,
+              if (inv['reason'] is String &&
+                  (inv['reason'] as String).isNotEmpty)
+                'reason': inv['reason'],
+              if (inv['password'] is String &&
+                  (inv['password'] as String).isNotEmpty)
+                'password': inv['password'],
+              if (inv['continuation'] == true) 'continuation': true,
+            });
+            _emitHome();
+          }
+        } else if (evt['type'] == 'declined') {
+          final decline = runtimeMap(evt['decline']);
+          final room = bareJid('${decline['room'] ?? ''}');
+          final invitee = bareJid('${decline['invitee'] ?? ''}');
+          if (room.isNotEmpty) {
+            emit('invitationDeclined', {
+              'room': room,
+              'invitee': invitee,
+              if (decline['reason'] is String) 'reason': decline['reason'],
+            });
+          }
+        }
       default:
         break;
     }
@@ -1164,12 +1220,85 @@ class SessionRuntime implements RuntimeContext {
         /* An absent bookmark node has protocol-defined defaults. */
       }
     }
+    try {
+      final blocked = await rpc('fetch_block_list');
+      requireGeneration(this, captured);
+      if (blocked is List) {
+        _blockedJids
+          ..clear()
+          ..addAll(
+            blocked
+                .whereType<String>()
+                .map((j) => j.trim())
+                .where((j) => j.isNotEmpty)
+                .map(bareJid),
+          );
+      }
+    } on AccountChanged {
+      rethrow;
+    } catch (_) {
+      /* Older servers or test stubs may not implement XEP-0191 fetch_block_list. */
+    }
     _emitHome();
+  }
+
+  static String? messagePreviewText(Map<String, dynamic> message) {
+    if (message['is_retracted'] == true ||
+        message['replaces_id'] != null ||
+        message['retracts_id'] != null ||
+        message['moderation_target_id'] != null ||
+        message['reaction_target_id'] != null) {
+      return null;
+    }
+    final rawBody = message['body'];
+    final trimmed = rawBody is String ? rawBody.trim() : '';
+    if (trimmed.isNotEmpty) {
+      return rawBody as String;
+    }
+    final files = runtimeRows(message['shared_files']);
+    if (files.isNotEmpty) {
+      final first = files.first;
+      final mime = '${first['media_type'] ?? first['mimeType'] ?? ''}'
+          .toLowerCase();
+      final name = '${first['name'] ?? ''}'.trim();
+      if (mime.startsWith('image/')) return 'Photo';
+      if (mime.startsWith('video/')) return 'Video';
+      if (mime.startsWith('audio/')) return 'Audio';
+      return name.isNotEmpty ? 'File: $name' : 'Attachment';
+    }
+    final oob = '${message['oob_url'] ?? ''}'.trim();
+    if (oob.isNotEmpty) {
+      return 'Attachment';
+    }
+    final previews = runtimeRows(message['link_previews']);
+    if (previews.isNotEmpty) {
+      final title = '${previews.first['title'] ?? ''}'.trim();
+      if (title.isNotEmpty) return title;
+      final url = '${previews.first['original_url'] ?? ''}'.trim();
+      if (url.isNotEmpty) return url;
+    }
+    return null;
+  }
+
+  static bool hasDisplayableMessageContent(Map<String, dynamic> message) {
+    if (messagePreviewText(message) != null) return true;
+    final subject = '${message['subject'] ?? ''}'.trim();
+    if (subject.isNotEmpty) return true;
+    if (message['pin_event'] is Map) return true;
+    return false;
   }
 
   void _ingestInbox(Map<String, dynamic> entry) {
     if (entry.containsKey('thread') && !entry.containsKey('thread_id')) {
       entry = {...entry, 'thread_id': entry['thread']};
+    }
+    final preview = entry['preview'];
+    if ((preview is! String || preview.trim().isEmpty) &&
+        entry['shared_files'] != null) {
+      final derived = messagePreviewText(entry);
+      if (derived != null) {
+        entry = {...entry, 'preview': derived};
+      }
     }
     final partner = entry['partner'];
     if (partner is! String) {
@@ -1200,11 +1329,8 @@ class SessionRuntime implements RuntimeContext {
 
   void _messagePreview(Map<String, dynamic> message) {
     final from = '${message['from'] ?? ''}';
-    if (from.isEmpty ||
-        message['body'] is! String ||
-        message['is_retracted'] == true ||
-        message['replaces_id'] != null ||
-        message['retracts_id'] != null) {
+    final preview = messagePreviewText(message);
+    if (from.isEmpty || preview == null) {
       return;
     }
     final room = message['message_type'] == 'groupchat';
@@ -1220,7 +1346,7 @@ class SessionRuntime implements RuntimeContext {
       ...old,
       'partner': partner,
       'kind': room ? 'muc' : 'direct',
-      'preview': message['body'],
+      'preview': preview,
       'author': from,
       'last_updated':
           DateTime.tryParse(
@@ -1235,6 +1361,39 @@ class SessionRuntime implements RuntimeContext {
       }.toList();
       unawaited(persist().catchError((Object _) {}));
     }
+  }
+
+  void replaceBlockedJids(Iterable<String> jids) {
+    _blockedJids
+      ..clear()
+      ..addAll(jids.map(bareJid));
+    _emitHome();
+  }
+
+  void addBlockedJids(Iterable<String> jids) {
+    _blockedJids.addAll(jids.map(bareJid));
+    _emitHome();
+  }
+
+  void removeBlockedJids(Iterable<String> jids) {
+    _blockedJids.removeAll(jids.map(bareJid));
+    _emitHome();
+  }
+
+  void clearBlockedJids() {
+    _blockedJids.clear();
+    _emitHome();
+  }
+
+  void removeInvitation(String roomJid, {String? inviterJid}) {
+    final normalizedRoom = bareJid(roomJid);
+    final normalizedInviter = inviterJid == null ? null : bareJid(inviterJid);
+    _invitations.removeWhere(
+      (row) =>
+          row['room'] == normalizedRoom &&
+          (normalizedInviter == null || row['inviter'] == normalizedInviter),
+    );
+    _emitHome();
   }
 
   static String _domainFromHost(String host) {
@@ -1522,6 +1681,8 @@ class SessionRuntime implements RuntimeContext {
       'confirmedRooms': confirmedRooms.toList(),
       'people': people,
       'dmPeers': dmPeers,
+      'blockedJids': _blockedJids.toList()..sort(),
+      'invitations': List<Map<String, dynamic>>.of(_invitations),
     });
     emit('activity', {
       'entries': _inbox.values
@@ -1698,21 +1859,35 @@ class SessionRuntime implements RuntimeContext {
       'messageSoundsEnabled',
       'readReceiptsEnabled',
       'stayConnected',
+      'trustedMediaHosts',
     };
     if (!allowed.contains(key)) {
       throw ArgumentError('Unknown preference: $key');
     }
-    if (key == 'theme' && !['system', 'light', 'dark'].contains(value) ||
+    var normalizedValue = value;
+    if (key == 'trustedMediaHosts') {
+      if (value is! List || value.any((entry) => entry is! String)) {
+        throw ArgumentError('A list of host names is required');
+      }
+      normalizedValue =
+          value
+              .cast<String>()
+              .map(MediaHost.new)
+              .where((host) => host.hasLabels)
+              .map((host) => host.canonical)
+              .toSet()
+              .toList()
+            ..sort();
+    } else if (key == 'theme' && !['system', 'light', 'dark'].contains(value) ||
         key == 'timeline' && !['chat', 'social'].contains(value)) {
       throw ArgumentError('Invalid preference value');
-    }
-    if (!['theme', 'timeline'].contains(key) &&
+    } else if (!['theme', 'timeline'].contains(key) &&
         value is! bool &&
         !(key == 'stayConnected' && value == null)) {
       throw ArgumentError('A boolean preference is required');
     }
     final previous = _preferences[key];
-    _preferences[key] = value;
+    _preferences[key] = normalizedValue;
     try {
       await storage.write('preferences', jsonEncode(_preferences));
     } catch (_) {
@@ -1959,6 +2134,8 @@ class SessionRuntime implements RuntimeContext {
     _followedSpaces.clear();
     _serverDisplayNames.clear();
     _unreachableServers.clear();
+    _blockedJids.clear();
+    _invitations.clear();
     _inbox.clear();
     _presence.clear();
     _notify.clear();

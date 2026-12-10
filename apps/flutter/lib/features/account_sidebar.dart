@@ -158,7 +158,7 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                       online: _around(r),
                     )
                   : Icon(_roomIcon(r), size: 19),
-              count: _count(r, 'unread'),
+              count: _count(r, 'unread') + _count(r, 'threadUnread'),
               selected: r['jid'] == jid,
               onTap: () => open(r, group),
             );

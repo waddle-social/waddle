@@ -482,6 +482,85 @@ class SurfaceRuntime {
         await _rpc('join_room', {'room_jid': roomJid, 'nick': _nick});
         await _refreshHome();
         return {'left': false};
+      case 'blocking.list':
+        final blocked = await _rpc('fetch_block_list');
+        final jids = [
+          for (final entry in (blocked as List? ?? const []))
+            if (entry is String && entry.trim().isNotEmpty) bareJid(entry),
+        ]..sort();
+        if (context case final SessionRuntime session) {
+          session.replaceBlockedJids(jids);
+        }
+        return jids;
+      case 'blocking.block':
+        final target = bareJid(_required(args, 'jid'));
+        await _rpc('block_jids', {
+          'jids': [target],
+        });
+        if (context case final SessionRuntime session) {
+          session.addBlockedJids([target]);
+        }
+        return {'blocked': target};
+      case 'blocking.unblock':
+        final target = bareJid(_required(args, 'jid'));
+        await _rpc('unblock_jids', {
+          'jids': [target],
+        });
+        if (context case final SessionRuntime session) {
+          session.removeBlockedJids([target]);
+        }
+        return {'unblocked': target};
+      case 'blocking.unblockAll':
+        await _rpc('unblock_all');
+        if (context case final SessionRuntime session) {
+          session.clearBlockedJids();
+        }
+        return {'unblockedAll': true};
+      case 'room.invite':
+        final roomJid = bareJid(_required(args, 'jid'));
+        final inviteeJid = bareJid(_required(args, 'inviteeJid'));
+        final reason = _optional(args['reason']);
+        await _rpc('invite_to_room', {
+          'room_jid': roomJid,
+          'invitee_jid': inviteeJid,
+          'reason': ?reason,
+        });
+        return {'invited': inviteeJid};
+      case 'room.declineInvite':
+        final roomJid = bareJid(_required(args, 'roomJid'));
+        final inviterJid = bareJid(_required(args, 'inviterJid'));
+        final reason = _optional(args['reason']);
+        await _rpc('decline_room_invitation', {
+          'room_jid': roomJid,
+          'inviter_jid': inviterJid,
+          'reason': ?reason,
+        });
+        if (context case final SessionRuntime session) {
+          session.removeInvitation(roomJid, inviterJid: inviterJid);
+        }
+        return {'declined': true};
+      case 'room.acceptInvite':
+        final roomJid = bareJid(_required(args, 'roomJid'));
+        final inviterJid = _optional(args['inviterJid']);
+        final password = _optional(args['password']);
+        await _rpc('join_room', {
+          'room_jid': roomJid,
+          'nick': _nick,
+          'password': ?password,
+        });
+        if (context case final SessionRuntime session) {
+          session.removeInvitation(
+            roomJid,
+            inviterJid: inviterJid == null ? null : bareJid(inviterJid),
+          );
+        }
+        await _refreshHome();
+        return {'jid': roomJid};
+      case 'link.preview':
+        return _rpc('lookup_link_preview', {
+          'scope_jid': bareJid(_required(args, 'scopeJid')),
+          'url': _required(args, 'url'),
+        });
       case 'slash.submit':
         return _submitCommand(args);
       case 'gif.search':

@@ -12,7 +12,10 @@ import '../design.dart';
 import '../page_coverage_observer.dart';
 import '../runtime/name_cache.dart';
 import 'composer_emoji_picker.dart';
+import '../runtime/remote_media_policy.dart';
+import 'conversation_media_widgets.dart';
 import 'gif_picker.dart';
+import 'media_gallery.dart';
 import 'message_media.dart';
 import 'remote_host_badge.dart';
 import 'trip_plan.dart';
@@ -82,10 +85,23 @@ class _ConversationScreenState extends State<ConversationScreen>
   int _visibilityRevision = 0;
   bool _atNewest = true;
   String? _mentionQuery;
+  String? _autocompleteKind;
   List<Map<String, dynamic>> _mentions = [];
+  List<Map<String, dynamic>> _autocompleteItems = [];
+  Map<String, List<String>>? _emojiCatalog;
   Timer? _mentionTimer;
   int _mentionGeneration = 0;
   String _previousDraft = '';
+  final RemoteMediaConsent _mediaConsent = RemoteMediaConsent();
+  String? _mediaAccountKey;
+  String? _syncedPrefsHostsKey;
+  final TextEditingController _passwordController = TextEditingController();
+  bool _joiningPassword = false;
+  Timer? _previewTimer;
+  int _previewGeneration = 0;
+  String? _previewUrl;
+  Map<String, dynamic>? _composerPreview;
+  String? _dismissedPreviewUrl;
   final _mentionRefs = <Map<String, dynamic>>[];
   Map<String, dynamic>? _lastEdit;
   int _restoredEditAttempt = 0;
@@ -386,6 +402,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (!_active) {
       return;
     }
+    if (_continueListOnNewline()) {
+      return;
+    }
     final textChanged = _draft.text != _previousDraft;
     _reconcileMentions();
     _saveMentions();
@@ -393,37 +412,310 @@ class _ConversationScreenState extends State<ConversationScreen>
       unawaited(_command('conversation.typing'));
     }
     final text = _draft.text;
-    final caret = _draft.selection.baseOffset;
-    final before = text.substring(0, caret.clamp(0, text.length).toInt());
-    final match = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(before);
-    final query = match?.group(1);
-    if (query == _mentionQuery) {
+    _scheduleComposerLinkPreview(text);
+    final caret = _draft.selection.baseOffset.clamp(0, text.length).toInt();
+    _updateAutocomplete(text, caret);
+  }
+
+  bool _continueListOnNewline() {
+    final text = _draft.text;
+    final selection = _draft.selection;
+    if (!selection.isCollapsed || text.length != _previousDraft.length + 1) {
+      return false;
+    }
+    final caret = selection.baseOffset;
+    if (caret <= 0 ||
+        caret > text.length ||
+        text.codeUnitAt(caret - 1) != 0x0A) {
+      return false;
+    }
+    if (text.substring(0, caret - 1) + text.substring(caret) !=
+        _previousDraft) {
+      return false;
+    }
+    final beforeNewline = text.substring(0, caret - 1);
+    final lineStart = beforeNewline.lastIndexOf('\n') + 1;
+    final prevLine = beforeNewline.substring(lineStart);
+    final match = RegExp(r'^(\s*)([*+-]|(\d+)\.)\s+(.*)$').firstMatch(prevLine);
+    if (match == null) {
+      return false;
+    }
+    if (match.group(4)!.trim().isEmpty) {
+      _draft.value = TextEditingValue(
+        text: text.replaceRange(lineStart, caret, ''),
+        selection: TextSelection.collapsed(offset: lineStart),
+      );
+      return true;
+    }
+    final indent = match.group(1)!;
+    final numberText = match.group(3);
+    final nextMarker = numberText != null
+        ? '${int.parse(numberText) + 1}.'
+        : match.group(2)!;
+    final insertion = '$indent$nextMarker ';
+    _draft.value = TextEditingValue(
+      text: text.replaceRange(caret, caret, insertion),
+      selection: TextSelection.collapsed(offset: caret + insertion.length),
+    );
+    return true;
+  }
+
+  void _scheduleComposerLinkPreview(String text) {
+    final match = RegExp(r'https?://[^\s<>]+').firstMatch(text);
+    final candidate = match?.group(0)?.replaceFirst(RegExp(r'[.,;!?)]+$'), '');
+    final uri = candidate == null ? null : Uri.tryParse(candidate);
+    final url =
+        uri != null &&
+            uri.hasAuthority &&
+            (uri.scheme == 'https' || uri.scheme == 'http')
+        ? candidate
+        : null;
+    if (url == null) {
+      _previewTimer?.cancel();
+      _previewGeneration++;
+      if (_previewUrl != null || _composerPreview != null) {
+        setState(() {
+          _previewUrl = null;
+          _composerPreview = null;
+        });
+      }
       return;
     }
-    _mentionQuery = query;
-    _mentionTimer?.cancel();
-    final generation = ++_mentionGeneration;
-    if (query == null) {
-      setState(() => _mentions = []);
+    if (url == _dismissedPreviewUrl) {
+      _previewTimer?.cancel();
+      _previewGeneration++;
+      if (_previewUrl != url || _composerPreview != null) {
+        setState(() {
+          _previewUrl = url;
+          _composerPreview = null;
+        });
+      }
       return;
     }
-    _mentionTimer = Timer(const Duration(milliseconds: 250), () async {
-      final result = await _command('conversation.mentionSearch', {
-        'query': query,
+    if (url == _previewUrl) {
+      return;
+    }
+    _previewUrl = url;
+    _previewTimer?.cancel();
+    if (_composerPreview != null) {
+      setState(() => _composerPreview = null);
+    }
+    final generation = ++_previewGeneration;
+    _previewTimer = Timer(const Duration(milliseconds: 400), () async {
+      final result = await widget.bridge.invokeQuiet('link.preview', {
+        'scopeJid': widget.jid,
+        'url': url,
       });
-      if (mounted && generation == _mentionGeneration) {
-        final rows = _maps(result);
+      if (!mounted || generation != _previewGeneration || _previewUrl != url) {
+        return;
+      }
+      if (result is! Map) {
+        return;
+      }
+      final map = Map<String, dynamic>.from(result);
+      final hasMeta =
+          _str(map['title']).isNotEmpty ||
+          _str(map['description']).isNotEmpty ||
+          _str(map['imageUrl']).isNotEmpty ||
+          _str(map['siteName']).isNotEmpty;
+      if (hasMeta) {
         setState(
-          () => _mentions = rows.isNotEmpty || !widget.group
-              ? rows
-              : [
-                  for (final name in ['everyone', 'here'])
-                    if (name.startsWith(query.toLowerCase()))
-                      {'name': name, 'username': name, 'special': true},
-                ],
+          () => _composerPreview = {...map, 'url': _str(map['url'], url)},
         );
       }
     });
+  }
+
+  void _updateAutocomplete(String text, int caret) {
+    final before = text.substring(0, caret);
+    final atMatch = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(before);
+    if (atMatch != null) {
+      final query = atMatch.group(1)!;
+      if (_autocompleteKind != '@' || _autocompleteItems.isNotEmpty) {
+        setState(() {
+          _autocompleteKind = '@';
+          _autocompleteItems = [];
+        });
+      }
+      if (query == _mentionQuery) {
+        return;
+      }
+      _mentionQuery = query;
+      _mentionTimer?.cancel();
+      final generation = ++_mentionGeneration;
+      _mentionTimer = Timer(const Duration(milliseconds: 250), () async {
+        final result = await _command('conversation.mentionSearch', {
+          'query': query,
+        });
+        if (mounted &&
+            generation == _mentionGeneration &&
+            _autocompleteKind == '@') {
+          final rows = _maps(result);
+          setState(
+            () => _mentions = rows.isNotEmpty || !widget.group
+                ? rows
+                : [
+                    for (final name in ['everyone', 'here'])
+                      if (name.startsWith(query.toLowerCase()))
+                        {'name': name, 'username': name, 'special': true},
+                  ],
+          );
+        }
+      });
+      return;
+    }
+
+    _mentionQuery = null;
+    _mentionTimer?.cancel();
+    _mentionGeneration++;
+
+    final hashMatch = RegExp(r'(?:^|\s)#([^\s#]*)$').firstMatch(before);
+    if (hashMatch != null) {
+      final query = hashMatch.group(1)!.toLowerCase();
+      final seenJids = <String>{};
+      final matches = <Map<String, dynamic>>[];
+      for (final room in _maps(widget.bridge.home['rooms'])) {
+        final jid = _str(room['jid']);
+        final name = _str(room['name'], jid.split('@').first);
+        if (jid.isEmpty || !seenJids.add(jid)) continue;
+        if (query.isEmpty ||
+            name.toLowerCase().contains(query) ||
+            jid.toLowerCase().contains(query)) {
+          matches.add({'name': name, 'jid': jid});
+          if (matches.length >= 8) break;
+        }
+      }
+      setState(() {
+        _mentions = [];
+        _autocompleteKind = '#';
+        _autocompleteItems = matches;
+      });
+      return;
+    }
+
+    final slashMatch = RegExp(r'^/([^\s/]*)$').firstMatch(before);
+    if (slashMatch != null) {
+      final query = slashMatch.group(1)!.toLowerCase();
+      final commands = <Map<String, dynamic>>[
+        {'name': 'shrug', 'description': r'Append ¯\_(ツ)_/¯ to your message'},
+        {
+          'name': 'tableflip',
+          'description': 'Append (╯°□°)╯︵ ┻━┻ to your message',
+        },
+        if (widget.group && !_isGroupDm) ...[
+          {'name': 'topic', 'description': 'Set the room topic'},
+          {'name': 'invite', 'description': 'Invite someone to this room'},
+        ],
+        if (widget.group)
+          {
+            'name': 'leave',
+            'description': _isGroupDm ? 'Leave this group' : 'Leave this room',
+          },
+      ];
+      final matches = commands
+          .where((c) => _str(c['name']).startsWith(query))
+          .toList();
+      setState(() {
+        _mentions = [];
+        _autocompleteKind = '/';
+        _autocompleteItems = matches;
+      });
+      return;
+    }
+
+    final emojiMatch = RegExp(
+      r'(?:^|\s):([a-zA-Z0-9_+-]{2,})$',
+    ).firstMatch(before);
+    if (emojiMatch != null) {
+      final query = emojiMatch.group(1)!.toLowerCase();
+      final catalog = _emojiCatalog;
+      if (catalog == null) {
+        final bundle = DefaultAssetBundle.of(context);
+        _emojiCatalog = const {};
+        unawaited(() async {
+          try {
+            final loaded = await ComposerEmojiPicker.loadCatalog(bundle);
+            if (!mounted) return;
+            _emojiCatalog = loaded;
+            final currentText = _draft.text;
+            final currentCaret = _draft.selection.baseOffset
+                .clamp(0, currentText.length)
+                .toInt();
+            _updateAutocomplete(currentText, currentCaret);
+          } catch (_) {
+            // Keep empty catalog when running without bundled assets.
+          }
+        }());
+        return;
+      }
+      final exact = <Map<String, dynamic>>[];
+      final partial = <Map<String, dynamic>>[];
+      for (final entry in catalog.entries) {
+        final words = entry.value;
+        if (words.isEmpty) continue;
+        final primary = words.first.toLowerCase();
+        if (primary.startsWith(query)) {
+          exact.add({
+            'emoji': entry.key,
+            'shortcode': words.first,
+            'name': words.skip(1).take(2).join(', ').replaceAll('_', ' '),
+          });
+        } else if (words.any((w) => w.toLowerCase().contains(query))) {
+          partial.add({
+            'emoji': entry.key,
+            'shortcode': words.first,
+            'name': words.skip(1).take(2).join(', ').replaceAll('_', ' '),
+          });
+        }
+        if (exact.length >= 8) break;
+      }
+      final matches = [...exact, ...partial].take(8).toList();
+      setState(() {
+        _mentions = [];
+        _autocompleteKind = ':';
+        _autocompleteItems = matches;
+      });
+      return;
+    }
+
+    if (_autocompleteKind != null ||
+        _mentions.isNotEmpty ||
+        _autocompleteItems.isNotEmpty) {
+      setState(() {
+        _autocompleteKind = null;
+        _mentions = [];
+        _autocompleteItems = [];
+      });
+    }
+  }
+
+  void _insertAutocompleteItem(String trigger, String replacement) {
+    final text = _draft.text;
+    final caret = _draft.selection.baseOffset.clamp(0, text.length).toInt();
+    final before = text.substring(0, caret);
+    final pattern = switch (trigger) {
+      '#' => RegExp(r'#[^\s#]*$'),
+      '/' => RegExp(r'^/[^\s/]*$'),
+      ':' => RegExp(r':[a-zA-Z0-9_+-]*$'),
+      _ => RegExp(r'@[^\s@]*$'),
+    };
+    final match = pattern.firstMatch(before);
+    if (match == null) {
+      return;
+    }
+    _draft.value = TextEditingValue(
+      text: text.replaceRange(match.start, caret, replacement),
+      selection: TextSelection.collapsed(
+        offset: match.start + replacement.length,
+      ),
+    );
+    setState(() {
+      _autocompleteKind = null;
+      _autocompleteItems = [];
+      _mentions = [];
+      _mentionQuery = null;
+    });
+    _focus.requestFocus();
   }
 
   void _insertMention(Map<String, dynamic> person) {
@@ -514,7 +806,24 @@ class _ConversationScreenState extends State<ConversationScreen>
       _avatarFailed.clear();
       _avatarPending.clear();
       _avatarEpoch++;
+      _mediaConsent.clear();
+      _mediaAccountKey = null;
+      _syncedPrefsHostsKey = null;
+      _passwordController.clear();
+      _joiningPassword = false;
+      _previewTimer?.cancel();
+      _previewGeneration++;
+      _previewUrl = null;
+      _composerPreview = null;
+      _dismissedPreviewUrl = null;
+      _mentionTimer?.cancel();
+      _mentionGeneration++;
+      _mentionQuery = null;
+      _autocompleteKind = null;
+      _mentions = [];
+      _autocompleteItems = [];
     }
+    _syncTrustedMediaHosts();
     if (connected != _connected) {
       _connected = connected;
       _avatarEpoch++;
@@ -552,38 +861,88 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   Future<void> _send() async {
-    final body = _draft.text.trim();
+    if (_data['canSpeak'] == false) {
+      return;
+    }
+    final rawText = _draft.text;
+    var body = rawText.trim();
     if (body.isEmpty || _sending) {
       return;
     }
-    setState(() => _sending = true);
     final editing = _edit;
+    var transformed = false;
+    if (editing == null && body.startsWith('/')) {
+      final space = body.indexOf(RegExp(r'\s'));
+      final command = (space < 0 ? body : body.substring(0, space))
+          .toLowerCase();
+      final arg = space < 0 ? '' : body.substring(space + 1).trim();
+      switch (command) {
+        case '/shrug':
+          body = arg.isEmpty ? r'¯\_(ツ)_/¯' : '$arg ¯\\_(ツ)_/¯';
+          transformed = true;
+        case '/tableflip':
+          body = arg.isEmpty ? '(╯°□°)╯︵ ┻━┻' : '$arg (╯°□°)╯︵ ┻━┻';
+          transformed = true;
+        case '/topic':
+          if (widget.group) {
+            _draft.clear();
+            if (arg.isNotEmpty) {
+              await _setRoomTopic(arg);
+            } else {
+              await _promptRoomTopic();
+            }
+            return;
+          }
+        case '/invite':
+          if (widget.group && !_isGroupDm) {
+            _draft.clear();
+            final parts = arg.isEmpty
+                ? const <String>[]
+                : arg.split(RegExp(r'\s+'));
+            final jid = parts.isNotEmpty ? parts.first : null;
+            final reason = parts.length > 1
+                ? arg.substring(parts.first.length).trim()
+                : null;
+            await _inviteToRoom(initialJid: jid, initialReason: reason);
+            return;
+          }
+        case '/leave':
+          if (widget.group && arg.isEmpty) {
+            _draft.clear();
+            await _menu(_isGroupDm ? 'leave' : 'leaveHome');
+            return;
+          }
+      }
+    }
+    setState(() => _sending = true);
     if (editing != null) {
       _lastEdit = editing;
     }
-    final trimStart = _draft.text.indexOf(body);
+    final trimStart = transformed ? 0 : rawText.indexOf(body);
     await _command(
       editing == null ? 'conversation.send' : 'conversation.edit',
       {
         'body': body,
         if (editing != null) 'targetId': editing['id'],
         'replyTo': _reply?['id'],
-        'mentions': [
-          for (final ref in _mentionRefs)
-            if ((ref['start'] as int) >= trimStart &&
-                (ref['end'] as int) <= trimStart + body.length)
-              {
-                'uri': ref['uri'],
-                'begin': body
-                    .substring(0, (ref['start'] as int) - trimStart)
-                    .runes
-                    .length,
-                'end': body
-                    .substring(0, (ref['end'] as int) - trimStart)
-                    .runes
-                    .length,
-              },
-        ],
+        'mentions': transformed
+            ? const []
+            : [
+                for (final ref in _mentionRefs)
+                  if ((ref['start'] as int) >= trimStart &&
+                      (ref['end'] as int) <= trimStart + body.length)
+                    {
+                      'uri': ref['uri'],
+                      'begin': body
+                          .substring(0, (ref['start'] as int) - trimStart)
+                          .runes
+                          .length,
+                      'end': body
+                          .substring(0, (ref['end'] as int) - trimStart)
+                          .runes
+                          .length,
+                    },
+              ],
       },
     );
     if (!mounted) {
@@ -595,6 +954,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         _draft.clear();
         _reply = null;
         _edit = null;
+        _previewTimer?.cancel();
+        _previewUrl = null;
+        _composerPreview = null;
+        _dismissedPreviewUrl = null;
+        _mentionQuery = null;
+        _autocompleteKind = null;
+        _mentions = [];
+        _autocompleteItems = [];
       }
     });
     if (_error == null) {
@@ -627,6 +994,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     widget.bridge.removeListener(_bridgeChanged);
     waddleRoutes.unsubscribe(this);
     _mentionTimer?.cancel();
+    _previewTimer?.cancel();
+    _passwordController.dispose();
     unawaited(
       widget.bridge
           .invoke('conversation.close', _args)
@@ -773,8 +1142,26 @@ class _ConversationScreenState extends State<ConversationScreen>
                   'Notifications',
                   Icons.notifications_none_rounded,
                 ),
+                if (widget.group && !_isGroupDm)
+                  _menuItem(
+                    'inviteRoom',
+                    'Invite someone',
+                    Icons.person_add_alt_1_outlined,
+                  ),
                 if (widget.group && !_isGroupDm && data['canConfigure'] == true)
                   _menuItem('settings', 'Room settings', Icons.tune_rounded),
+                if (!widget.group && widget.threadId == null)
+                  _menuItem(
+                    'blockPeer',
+                    (widget.bridge.home['blockedJids'] as List? ?? const [])
+                            .contains(widget.jid)
+                        ? 'Unblock user'
+                        : 'Block user',
+                    (widget.bridge.home['blockedJids'] as List? ?? const [])
+                            .contains(widget.jid)
+                        ? Icons.lock_open_outlined
+                        : Icons.block_outlined,
+                  ),
                 if (_isGroupDm)
                   _menuItem('rename', 'Rename group', Icons.edit_outlined),
                 if (_isGroupDm)
@@ -851,6 +1238,57 @@ class _ConversationScreenState extends State<ConversationScreen>
                           ? null
                           : () => _startCall(_roomCallState['video'] == true),
                       child: const Text('Join'),
+                    ),
+                  ),
+                ),
+              if (data['passwordRequired'] == true)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                  child: Card.outlined(
+                    key: const ValueKey('room-password-banner'),
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(Icons.lock_outline, size: 18),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text('This room requires a password'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _passwordController,
+                                  obscureText: true,
+                                  enabled: !_joiningPassword,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Room password',
+                                    isDense: true,
+                                  ),
+                                  onSubmitted: (_) =>
+                                      unawaited(_joinWithPassword()),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                onPressed: _joiningPassword
+                                    ? null
+                                    : () => unawaited(_joinWithPassword()),
+                                child: const Text('Join room'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1005,6 +1443,18 @@ class _ConversationScreenState extends State<ConversationScreen>
     final online =
         person.isNotEmpty &&
         ['available', 'chat'].contains(person.first['show']);
+    final rawActivity = person.isEmpty ? null : person.first['activity'];
+    final activityLabel = switch (rawActivity) {
+      Map() => _str(
+        rawActivity['text'],
+        _str(
+          rawActivity['specific'],
+          _str(rawActivity['general']),
+        ).replaceAll('_', ' '),
+      ).trim(),
+      String() => rawActivity.trim(),
+      _ => '',
+    };
     final description = room.isEmpty
         ? ''
         : _str(room.first['description']).trim();
@@ -1012,13 +1462,16 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (here != null) '$here here',
       if (description.isNotEmpty) description,
     ];
+    final dmSubline = activityLabel.isNotEmpty
+        ? (online
+              ? 'Online now · $activityLabel'
+              : '$activityLabel · ${widget.jid}')
+        : (online ? 'Online now' : widget.jid);
     final subline = widget.threadId != null
         ? widget.title
         : widget.group
         ? (roomMeta.isEmpty ? widget.jid : roomMeta.join(' · '))
-        : online
-        ? 'Online now'
-        : widget.jid;
+        : dmSubline;
     final isRemotePeer =
         !widget.group &&
         widget.threadId == null &&
@@ -1394,19 +1847,8 @@ class _ConversationScreenState extends State<ConversationScreen>
                         color: colors.onSurfaceVariant,
                       ),
                     )
-                  else ...[
-                    if (message['isCallRow'] == true)
-                      _callRow(message)
-                    else if (_str(message['body']).isNotEmpty)
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 680),
-                        child: _richBody(message),
-                      ),
-                    for (final file in _maps(message['files']))
-                      _attachment(message, file),
-                    for (final preview in _maps(message['linkPreviews']))
-                      _linkPreview(preview),
-                  ],
+                  else
+                    _buildMessageContent(message),
                   if (message['pending'] == true ||
                       message['failed'] == true ||
                       message['rejected'] == true ||
@@ -1430,7 +1872,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                                 ? 'Queued · waiting for connection'
                                 : message['failed'] == true ||
                                       message['rejected'] == true
-                                ? 'Not sent'
+                                ? (_str(message['rejectionReason']).isNotEmpty
+                                      ? 'Not sent · ${_str(message['rejectionReason'])}'
+                                      : 'Not sent')
                                 : 'Sending…',
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: colors.onSurfaceVariant,
@@ -1584,9 +2028,239 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
+  void _syncTrustedMediaHosts() {
+    final accountJid = widget.bridge.session['jid'] as String?;
+    if (accountJid != _mediaAccountKey) {
+      _mediaAccountKey = accountJid;
+      _syncedPrefsHostsKey = null;
+      _mediaConsent.clear();
+    }
+    final hosts =
+        (widget.bridge.preferences['trustedMediaHosts'] as List? ?? const [])
+            .whereType<String>()
+            .toList();
+    final prefKey = hosts.join('\u0000');
+    if (prefKey != _syncedPrefsHostsKey) {
+      _syncedPrefsHostsKey = prefKey;
+      _mediaConsent.setTrustedHosts(hosts);
+    }
+  }
+
+  ({bool withheld, MediaHost? host, MediaURLDigest digest}) _messageMediaStatus(
+    Map<String, dynamic> message,
+  ) {
+    _syncTrustedMediaHosts();
+    final emptyDigest = MediaURLDigest.fromUrls();
+    final accountJid = widget.bridge.session['jid'] as String?;
+    if (accountJid == null ||
+        !accountJid.contains('@') ||
+        message['deleted'] == true ||
+        message['is_retracted'] == true) {
+      return (withheld: false, host: null, digest: emptyDigest);
+    }
+    final rawBody = _str(message['body']);
+    final files = _maps(message['files']);
+    final previews = _maps(message['linkPreviews']);
+    final inlineImageUrl = files.isEmpty && isInlineImageUrl(rawBody)
+        ? rawBody.trim()
+        : null;
+    final hasMediaFiles = files.any((f) => _isMediaMime(_str(f['mimeType'])));
+    final hasPreviewMedia = previews.any(
+      (p) =>
+          _str(p['imageUrl'], _str(p['image_url'])).isNotEmpty ||
+          _str(p['videoUrl'], _str(p['video_url'])).isNotEmpty ||
+          _str(p['embedUrl'], _str(p['embed_url'])).isNotEmpty,
+    );
+    if (inlineImageUrl == null && !hasMediaFiles && !hasPreviewMedia) {
+      return (withheld: false, host: null, digest: emptyDigest);
+    }
+    final author = _str(
+      message['authorJid'],
+      _str(message['senderJid'], _str(message['from'])),
+    ).trim();
+    final correctionAuthor = _str(message['correctionAuthorJid']).trim();
+    final decision = RemoteMediaPolicy(accountJid).decision(
+      conversationJid: widget.jid,
+      isRoom: widget.group,
+      isLocalEcho: message['isLocalEcho'] == true || message['pending'] == true,
+      isEdited: message['edited'] == true,
+      authorJid: author.isEmpty ? null : author,
+      correctionAuthorJid: correctionAuthor.isEmpty ? null : correctionAuthor,
+      matchesLocalRoomSend: message['matchesLocalRoomSend'] == true,
+    );
+    final digest = MediaURLDigest.fromMessage(
+      message,
+      inlineImageUrl: inlineImageUrl,
+    );
+    if (decision.isAllowed ||
+        _mediaConsent.isAllowed(
+          widget.jid,
+          message,
+          digest,
+          withheldHost: decision.host,
+        )) {
+      return (withheld: false, host: null, digest: digest);
+    }
+    return (withheld: true, host: decision.host, digest: digest);
+  }
+
+  Future<void> _trustRemoteMediaHost(String host) async {
+    final canonical = MediaHost(host).canonical;
+    if (canonical.isEmpty) {
+      return;
+    }
+    setState(() => _mediaConsent.trustHost(canonical));
+    final next =
+        (widget.bridge.preferences['trustedMediaHosts'] as List? ?? const [])
+            .whereType<String>()
+            .map((e) => MediaHost(e).canonical)
+            .where((e) => e.isNotEmpty)
+            .toList();
+    if (!next.contains(canonical)) {
+      next.add(canonical);
+    }
+    await _command('preferences.set', {
+      'key': 'trustedMediaHosts',
+      'value': next,
+    });
+  }
+
+  Widget _buildMessageContent(Map<String, dynamic> message) {
+    if (message['isCallRow'] == true) {
+      return _callRow(message);
+    }
+    final mediaStatus = _messageMediaStatus(message);
+    final files = _maps(message['files']);
+    final previews = _maps(message['linkPreviews']);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_str(message['body']).isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: _richBody(message, allowInlineMedia: !mediaStatus.withheld),
+          ),
+        if (mediaStatus.withheld)
+          RemoteMediaGateCard(
+            host: mediaStatus.host?.canonical,
+            onAllowOnce: () => setState(
+              () => _mediaConsent.grantMessage(
+                widget.jid,
+                message,
+                mediaStatus.digest,
+              ),
+            ),
+            onAlwaysAllowHost: mediaStatus.host == null
+                ? null
+                : () => unawaited(
+                    _trustRemoteMediaHost(mediaStatus.host!.canonical),
+                  ),
+          ),
+        for (final file in files)
+          if (!mediaStatus.withheld || !_isMediaMime(_str(file['mimeType'])))
+            _attachment(message, file),
+        for (final preview in previews)
+          _linkPreview(preview, allowMedia: !mediaStatus.withheld),
+      ],
+    );
+  }
+
+  bool _isMediaMime(String mime) {
+    final lower = mime.toLowerCase();
+    return lower.startsWith('image/') ||
+        lower.startsWith('video/') ||
+        lower.startsWith('audio/');
+  }
+
+  String? _fileUrl(Map<String, dynamic> file) {
+    final value = _str(file['url'], _str(file['downloadUrl'])).trim();
+    return value.isEmpty ? null : value;
+  }
+
+  int? _fileSizeBytes(Map<String, dynamic> file) {
+    final raw = file['size'] ?? file['sizeBytes'] ?? file['bytes'];
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim());
+    return null;
+  }
+
+  Future<void> _openAttachmentGallery(
+    Map<String, dynamic> targetMessage,
+    Map<String, dynamic> targetFile,
+  ) async {
+    String keyFor(Map<String, dynamic> msg, Map<String, dynamic> file) {
+      final index = int.tryParse(_str(file['id'])) ?? -1;
+      return '${widget.bridge.generation}/${widget.jid}/${msg['id']}/'
+          '$index/${file['contentRevision'] ?? jsonEncode(file)}';
+    }
+
+    final targetKey = keyFor(targetMessage, targetFile);
+    final items = <MediaGalleryItem>[];
+    var initialIndex = 0;
+    for (final msg in _maps(_data['messages'])) {
+      if (_messageMediaStatus(msg).withheld) {
+        continue;
+      }
+      for (final file in _maps(msg['files'])) {
+        final mime = _str(file['mimeType']).toLowerCase();
+        if (!mime.startsWith('image/')) {
+          continue;
+        }
+        final key = keyFor(msg, file);
+        if (key == targetKey) {
+          initialIndex = items.length;
+        }
+        final index = int.tryParse(_str(file['id'])) ?? -1;
+        final values = {
+          'targetId': msg['id'],
+          'fileId': file['id'],
+          'index': index,
+        };
+        items.add(
+          MediaGalleryItem(
+            name: _str(file['name'], 'Image'),
+            cacheKey: key,
+            onOpen: () => unawaited(_command('conversation.fileOpen', values)),
+            fetch: () async {
+              final value = await widget.bridge.invokeQuiet(
+                'conversation.fileBytes',
+                {..._args, ...values},
+              );
+              if (value is Uint8List) return value;
+              if (value is List) {
+                return Uint8List.fromList(value.cast<int>());
+              }
+              throw StateError('Image bytes are unavailable.');
+            },
+          ),
+        );
+      }
+    }
+    if (items.isEmpty) {
+      final index = int.tryParse(_str(targetFile['id'])) ?? -1;
+      await _command('conversation.fileOpen', {
+        'targetId': targetMessage['id'],
+        'fileId': targetFile['id'],
+        'index': index,
+      });
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    await showMediaGallery(
+      context,
+      items: items,
+      initialIndex: initialIndex,
+      cache: _images,
+    );
+  }
+
   Widget _attachment(Map<String, dynamic> message, Map<String, dynamic> file) {
     final name = _str(file['name'], 'Attachment');
-    final mime = _str(file['mimeType']);
+    final mime = _str(file['mimeType']).toLowerCase();
     final index = int.tryParse(_str(file['id'])) ?? -1;
     final id =
         '${widget.bridge.generation}/${widget.jid}/${message['id']}/'
@@ -1596,58 +2270,72 @@ class _ConversationScreenState extends State<ConversationScreen>
       'fileId': file['id'],
       'index': index,
     };
-    final isImage = mime.startsWith('image/');
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: isImage
-          ? InkWell(
-              onTap: () => _command('conversation.fileOpen', values),
-              child: Semantics(
-                label: name,
-                image: true,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: VerifiedImage(
-                    key: ValueKey(id),
-                    name: name,
-                    cache: _images,
-                    cacheKey: id,
-                    connected: _connected,
-                    onOpen: () => _command('conversation.fileOpen', values),
-                    fetch: () async {
-                      final value = await widget.bridge.invokeQuiet(
-                        'conversation.fileBytes',
-                        {..._args, ...values},
-                      );
-                      if (value is Uint8List) return value;
-                      if (value is List) {
-                        return Uint8List.fromList(value.cast<int>());
-                      }
-                      throw StateError('Image bytes are unavailable.');
-                    },
-                  ),
-                ),
+    final url = _fileUrl(file);
+    final sizeBytes = _fileSizeBytes(file);
+    final encrypted = file['encrypted'] == true;
+    final Widget content;
+    if (mime.startsWith('image/')) {
+      content = InkWell(
+        onTap: () => unawaited(_openAttachmentGallery(message, file)),
+        child: Semantics(
+          label: name,
+          image: true,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: VerifiedImage(
+                key: ValueKey(id),
+                name: name,
+                cache: _images,
+                cacheKey: id,
+                connected: _connected,
+                onOpen: () => _command('conversation.fileOpen', values),
+                fetch: () async {
+                  final value = await widget.bridge.invokeQuiet(
+                    'conversation.fileBytes',
+                    {..._args, ...values},
+                  );
+                  if (value is Uint8List) return value;
+                  if (value is List) {
+                    return Uint8List.fromList(value.cast<int>());
+                  }
+                  throw StateError('Image bytes are unavailable.');
+                },
               ),
-            )
-          : _fileTile(
-              name,
-              file['encrypted'] == true
-                  ? Icons.lock_outline
-                  : Icons.insert_drive_file_outlined,
-              () => _command('conversation.fileOpen', values),
             ),
-    );
+          ),
+        ),
+      );
+    } else if (mime.startsWith('video/')) {
+      content = InlineVideoCard(
+        name: name,
+        url: url,
+        encrypted: encrypted,
+        sizeBytes: sizeBytes,
+        onOpenExternal: () =>
+            unawaited(_command('conversation.fileOpen', values)),
+      );
+    } else if (mime.startsWith('audio/')) {
+      content = InlineAudioCard(
+        name: name,
+        url: url,
+        encrypted: encrypted,
+        sizeBytes: sizeBytes,
+        onOpenExternal: () =>
+            unawaited(_command('conversation.fileOpen', values)),
+      );
+    } else {
+      content = DocumentAttachmentCard(
+        name: name,
+        mimeType: _str(file['mimeType']),
+        encrypted: encrypted,
+        sizeBytes: sizeBytes,
+        onOpen: () => unawaited(_command('conversation.fileOpen', values)),
+      );
+    }
+    return Padding(padding: const EdgeInsets.only(top: 8), child: content);
   }
-
-  Widget _fileTile(String name, IconData icon, VoidCallback onTap) => ListTile(
-    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-    leading: Icon(icon),
-    title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
-    trailing: const Icon(Icons.open_in_new, size: 18),
-    onTap: onTap,
-  );
 
   Widget _callRow(Map<String, dynamic> message) {
     final call = message['call'] is Map ? message['call'] as Map : const {};
@@ -1687,34 +2375,99 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  Widget _linkPreview(Map<String, dynamic> preview) => Padding(
-    padding: const EdgeInsets.only(top: 8),
-    child: Card.filled(
-      margin: EdgeInsets.zero,
-      child: ListTile(
-        title: Text(
-          _str(preview['title'], _str(preview['url'])),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+  Widget _linkPreview(Map<String, dynamic> preview, {bool allowMedia = true}) {
+    final imageUrl = allowMedia
+        ? _str(preview['imageUrl'], _str(preview['image_url'])).trim()
+        : '';
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Card.filled(
+        margin: EdgeInsets.zero,
+        child: ListTile(
+          leading: imageUrl.isEmpty
+              ? null
+              : ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.network(
+                    imageUrl,
+                    width: 48,
+                    height: 48,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, error, stack) =>
+                        const Icon(Icons.link_rounded),
+                  ),
+                ),
+          title: Text(
+            _str(preview['title'], _str(preview['url'])),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: preview['description'] == null
+              ? null
+              : Text(
+                  _str(preview['description']),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+          trailing: const Icon(Icons.open_in_new),
+          onTap: () => _command('link.open', {'url': preview['url']}),
         ),
-        subtitle: preview['description'] == null
-            ? null
-            : Text(
-                _str(preview['description']),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-              ),
-        trailing: const Icon(Icons.open_in_new),
-        onTap: () => _command('link.open', {'url': preview['url']}),
       ),
-    ),
-  );
+    );
+  }
 
-  Widget _richBody(Map<String, dynamic> message) {
+  Widget _buildPlainTextBody(String body) {
+    final style = Theme.of(context).textTheme.bodyLarge;
+    final listPattern = RegExp(r'^(\s*)([*+-]|\d+\.)\s+(.*)$');
+    final lines = body.split('\n');
+    if (!lines.any(listPattern.hasMatch)) {
+      return SelectableText(body, style: style);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final line in lines)
+          if (listPattern.firstMatch(line) case final match?)
+            Padding(
+              padding: EdgeInsets.only(
+                left: (match.group(1)!.length ~/ 2) * 12.0,
+                bottom: 2,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 24,
+                    child: Text(
+                      RegExp(r'^\d+\.$').hasMatch(match.group(2)!)
+                          ? match.group(2)!
+                          : '•',
+                      style: style,
+                    ),
+                  ),
+                  Expanded(
+                    child: SelectableText(match.group(3)!, style: style),
+                  ),
+                ],
+              ),
+            )
+          else if (line.isEmpty)
+            const SizedBox(height: 6)
+          else
+            SelectableText(line, style: style),
+      ],
+    );
+  }
+
+  Widget _richBody(
+    Map<String, dynamic> message, {
+    bool allowInlineMedia = true,
+  }) {
     final body = _str(message['body']);
     final spans = _maps(message['markup']);
     if (spans.isEmpty) {
-      if (isInlineImageUrl(body)) {
+      if (allowInlineMedia && isInlineImageUrl(body)) {
         return InkWell(
           onTap: () => _command('link.open', {'url': body.trim()}),
           child: ClipRRect(
@@ -1734,10 +2487,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SelectableText(body, style: Theme.of(context).textTheme.bodyLarge),
-          _bodyLinks(body, spans),
-        ],
+        children: [_buildPlainTextBody(body), _bodyLinks(body, spans)],
       );
     }
     final runes = body.runes.toList();
@@ -2069,6 +2819,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         .clamp(0.0, 152.0)
         .toDouble();
     final hasContext = _reply != null || _edit != null;
+    final canSpeak = _data['canSpeak'] != false;
+    final showMentions =
+        (_autocompleteKind == null || _autocompleteKind == '@') &&
+        _mentions.isNotEmpty;
+    final showOtherAutocomplete =
+        _autocompleteKind != null &&
+        _autocompleteKind != '@' &&
+        _autocompleteItems.isNotEmpty;
     final editor = Focus(
       canRequestFocus: false,
       onKeyEvent: _composerKey,
@@ -2079,6 +2837,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           child: TextField(
             controller: _draft,
             focusNode: _focus,
+            enabled: canSpeak,
             autofocus: widget.focusComposer,
             minLines: 1,
             maxLines: 4,
@@ -2098,7 +2857,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                   }),
             ),
             decoration: InputDecoration(
-              hintText: widget.threadId == null
+              hintText: !canSpeak
+                  ? "You don't have voice in this room"
+                  : widget.threadId == null
                   ? 'Message ${widget.title}'
                   : 'Reply in thread',
               isDense: true,
@@ -2151,7 +2912,10 @@ class _ConversationScreenState extends State<ConversationScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (hasContext || _mentions.isNotEmpty)
+              if (hasContext ||
+                  _composerPreview != null ||
+                  showMentions ||
+                  showOtherAutocomplete)
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: extrasMax),
                   child: SingleChildScrollView(
@@ -2202,7 +2966,53 @@ class _ConversationScreenState extends State<ConversationScreen>
                               ],
                             ),
                           ),
-                        if (_mentions.isNotEmpty) ...[
+                        if (_composerPreview != null)
+                          ListTile(
+                            key: const ValueKey('composer-link-preview'),
+                            dense: true,
+                            leading:
+                                _str(_composerPreview!['imageUrl']).isNotEmpty
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: Image.network(
+                                      _str(_composerPreview!['imageUrl']),
+                                      width: 40,
+                                      height: 40,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, error, stack) =>
+                                          const Icon(Icons.link_rounded),
+                                    ),
+                                  )
+                                : const Icon(Icons.link_rounded),
+                            title: Text(
+                              _str(
+                                _composerPreview!['title'],
+                                _str(_composerPreview!['url']),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              _str(
+                                _composerPreview!['description'],
+                                _str(
+                                  _composerPreview!['siteName'],
+                                  _str(_composerPreview!['url']),
+                                ),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: IconButton(
+                              tooltip: 'Dismiss preview',
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => setState(() {
+                                _dismissedPreviewUrl = _previewUrl;
+                                _composerPreview = null;
+                              }),
+                            ),
+                          ),
+                        if (showMentions) ...[
                           for (final person in _mentions)
                             ListTile(
                               leading: WaddleAvatar(
@@ -2215,6 +3025,47 @@ class _ConversationScreenState extends State<ConversationScreen>
                               subtitle: Text(_str(person['jid'])),
                               onTap: () => _insertMention(person),
                             ),
+                        ],
+                        if (showOtherAutocomplete) ...[
+                          for (final item in _autocompleteItems)
+                            if (_autocompleteKind == '#')
+                              ListTile(
+                                dense: true,
+                                leading: const Icon(Icons.tag_rounded),
+                                title: Text('#${_str(item['name'])}'),
+                                subtitle: Text(_str(item['jid'])),
+                                onTap: () => _insertAutocompleteItem(
+                                  '#',
+                                  '#${_str(item['name'])} ',
+                                ),
+                              )
+                            else if (_autocompleteKind == '/')
+                              ListTile(
+                                dense: true,
+                                leading: const Icon(Icons.terminal_rounded),
+                                title: Text('/${_str(item['name'])}'),
+                                subtitle: Text(_str(item['description'])),
+                                onTap: () => _insertAutocompleteItem(
+                                  '/',
+                                  '/${_str(item['name'])} ',
+                                ),
+                              )
+                            else if (_autocompleteKind == ':')
+                              ListTile(
+                                dense: true,
+                                leading: Text(
+                                  _str(item['emoji']),
+                                  style: const TextStyle(fontSize: 22),
+                                ),
+                                title: Text(':${_str(item['shortcode'])}:'),
+                                subtitle: _str(item['name']).isEmpty
+                                    ? null
+                                    : Text(_str(item['name'])),
+                                onTap: () => _insertAutocompleteItem(
+                                  ':',
+                                  '${_str(item['emoji'])} ',
+                                ),
+                              ),
                         ],
                       ],
                     ),
@@ -2232,7 +3083,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                     IconButton(
                       tooltip: 'Attach encrypted file',
                       icon: const Icon(Icons.add_rounded),
-                      onPressed: _sending
+                      onPressed: _sending || !canSpeak
                           ? null
                           : () => _sendImmediate('conversation.attach'),
                     ),
@@ -2240,6 +3091,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                     if (wide)
                       PopupMenuButton<String>(
                         tooltip: 'Format message',
+                        enabled: canSpeak,
                         icon: const Icon(Icons.text_format_rounded),
                         onSelected: _composerAction,
                         itemBuilder: (_) => [
@@ -2259,23 +3111,27 @@ class _ConversationScreenState extends State<ConversationScreen>
                         icon: const Icon(
                           Icons.sentiment_satisfied_alt_outlined,
                         ),
-                        onPressed: _pickEmoji,
+                        onPressed: canSpeak ? _pickEmoji : null,
                       ),
                     if (wide && widget.group)
                       IconButton(
                         tooltip: 'Mention someone',
                         icon: const Icon(Icons.alternate_email),
-                        onPressed: () =>
-                            _insertComposerText('@', separateWord: true),
+                        onPressed: canSpeak
+                            ? () => _insertComposerText('@', separateWord: true)
+                            : null,
                       ),
                     if (wide)
                       IconButton(
                         tooltip: 'Run a command',
                         icon: const Icon(Icons.terminal_outlined),
-                        onPressed: () => _composerAction('slash'),
+                        onPressed: canSpeak
+                            ? () => _composerAction('slash')
+                            : null,
                       ),
                     PopupMenuButton<String>(
                       tooltip: 'More message options',
+                      enabled: canSpeak,
                       icon: const Icon(Icons.more_horiz_rounded),
                       onSelected: _composerAction,
                       itemBuilder: (context) => [
@@ -2315,7 +3171,8 @@ class _ConversationScreenState extends State<ConversationScreen>
                       valueListenable: _draft,
                       builder: (context, value, _) => IconButton.filled(
                         tooltip: _edit == null ? 'Send message' : 'Save edit',
-                        onPressed: _sending || value.text.trim().isEmpty
+                        onPressed:
+                            _sending || !canSpeak || value.text.trim().isEmpty
                             ? null
                             : _send,
                         style: IconButton.styleFrom(
@@ -2538,7 +3395,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                 _actionTile(context, 'Copy text', Icons.copy_outlined, 'copy'),
               if (mutable && message['mine'] == true)
                 _actionTile(context, 'Edit', Icons.edit_outlined, 'edit'),
-              if (mutable && widget.group && _data['canPin'] == true)
+              if (mutable && _data['canPin'] == true)
                 _actionTile(
                   context,
                   (_data['pinnedIds'] as List? ?? []).contains(message['id'])
@@ -2732,6 +3589,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         await _renameGroup();
       case 'invite':
         await _inviteGroup();
+      case 'inviteRoom':
+        await _inviteToRoom();
+      case 'blockPeer':
+        await _toggleBlockPeer();
       case 'leaveHome':
         if (await _confirm(
           'Leave this room?',
@@ -2757,6 +3618,179 @@ class _ConversationScreenState extends State<ConversationScreen>
       case 'leaveRoomCall':
         await _command('call.leaveRetained');
         await _refreshRoomCallState();
+    }
+  }
+
+  Future<void> _joinWithPassword() async {
+    final password = _passwordController.text;
+    if (password.isEmpty || _joiningPassword) {
+      return;
+    }
+    setState(() => _joiningPassword = true);
+    try {
+      await _command('conversation.joinWithPassword', {'password': password});
+      if (mounted && _error == null) {
+        _passwordController.clear();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _joiningPassword = false);
+      }
+    }
+  }
+
+  Future<void> _inviteToRoom({
+    String? initialJid,
+    String? initialReason,
+  }) async {
+    String jidValue = initialJid?.trim() ?? '';
+    String reasonValue = initialReason?.trim() ?? '';
+    if (jidValue.isEmpty) {
+      final jidController = TextEditingController();
+      final reasonController = TextEditingController();
+      final formKey = GlobalKey<FormState>();
+      final accepted =
+          await showDialog<bool>(
+            context: context,
+            builder: (context) => _DialogControllers(
+              controllers: [jidController, reasonController],
+              builder: (context) => AlertDialog(
+                title: const Text('Invite someone'),
+                content: Form(
+                  key: formKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextFormField(
+                        controller: jidController,
+                        autofocus: true,
+                        decoration: const InputDecoration(
+                          labelText: 'User JID',
+                          hintText: 'alice@example.com',
+                        ),
+                        validator: (value) {
+                          final trimmed = value?.trim() ?? '';
+                          if (trimmed.isEmpty || !trimmed.contains('@')) {
+                            return 'Enter a valid JID.';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: reasonController,
+                        decoration: const InputDecoration(
+                          labelText: 'Reason (optional)',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () {
+                      if (formKey.currentState?.validate() == true) {
+                        Navigator.pop(context, true);
+                      }
+                    },
+                    child: const Text('Send invite'),
+                  ),
+                ],
+              ),
+            ),
+          ) ??
+          false;
+      if (!accepted || !mounted) {
+        return;
+      }
+      jidValue = jidController.text.trim();
+      reasonValue = reasonController.text.trim();
+    }
+    await _command('room.invite', {
+      'roomJid': widget.jid,
+      'inviteeJid': jidValue,
+      if (reasonValue.isNotEmpty) 'reason': reasonValue,
+    });
+    if (mounted && _error == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Invited $jidValue')));
+    }
+  }
+
+  Future<void> _setRoomTopic(String topic) async {
+    final config = await _command('room.config');
+    if (!mounted || config is! Map) {
+      return;
+    }
+    await _command('room.save', {
+      'name': _str(config['name'], widget.title),
+      'description': topic,
+      'forum': config['forum'] == true,
+      'pinPermission': _str(config['pinPermission'], 'admins_only'),
+    });
+  }
+
+  Future<void> _promptRoomTopic() async {
+    final config = await _command('room.config');
+    if (!mounted || config is! Map) {
+      return;
+    }
+    final controller = TextEditingController(text: _str(config['description']));
+    final save =
+        await showDialog<bool>(
+          context: context,
+          builder: (context) => _DialogControllers(
+            controllers: [controller],
+            builder: (context) => AlertDialog(
+              title: const Text('Set room topic'),
+              content: TextField(
+                controller: controller,
+                autofocus: true,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Topic'),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+          ),
+        ) ??
+        false;
+    if (save && mounted) {
+      await _command('room.save', {
+        'name': _str(config['name'], widget.title),
+        'description': controller.text.trim(),
+        'forum': config['forum'] == true,
+        'pinPermission': _str(config['pinPermission'], 'admins_only'),
+      });
+    }
+  }
+
+  Future<void> _toggleBlockPeer() async {
+    final blocked = (widget.bridge.home['blockedJids'] as List? ?? const [])
+        .contains(widget.jid);
+    if (blocked) {
+      await _command('blocking.unblock', {'jid': widget.jid});
+      return;
+    }
+    if (await _confirm(
+      'Block ${widget.title}?',
+      'Blocked users cannot message you or see your presence.',
+      action: 'Block',
+    )) {
+      await _command('blocking.block', {'jid': widget.jid});
     }
   }
 
