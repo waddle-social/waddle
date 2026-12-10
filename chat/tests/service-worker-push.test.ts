@@ -905,6 +905,17 @@ describe("service worker push handling", () => {
       expect(client.postMessage).toHaveBeenCalledWith({ type: "waddle:unread-count", unreadCount: 3 });
     });
 
+    test("a late read never closes a newer message's banner, nor applies its stale badge", async () => {
+      const room = "general@muc.waddle.social";
+      const older = banner({ to: "alice@waddle.social", conversation: room, seq: 10 });
+      const newer = banner({ to: "alice@waddle.social", conversation: room, seq: 12 });
+      const { worker, client } = await read({ conversation: room, seq: 11, unread: 0 }, [older, newer]);
+      expect(older.close).toHaveBeenCalledTimes(1);
+      expect(newer.close).not.toHaveBeenCalled();
+      expect(worker.clearAppBadge).not.toHaveBeenCalled();
+      expect(client.postMessage).not.toHaveBeenCalled();
+    });
+
     test("a DM read closes its thread banners too: a DM has one row", async () => {
       const dmThread = banner({ to: "alice@waddle.social", conversation: "carol@waddle.social", thread: "t1", class: "dm" });
       await read({ conversation: "carol@waddle.social", unread: 0 }, [dmThread]);

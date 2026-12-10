@@ -175,6 +175,7 @@ self.addEventListener("push", (event) => {
     item: undefined,
     unread: null,
     to: undefined,
+    seq: undefined,
   };
   // `context` is the navigation-only subset stashed on the
   // notification for the click handler; `item` (dedup key) and
@@ -184,18 +185,19 @@ self.addEventListener("push", (event) => {
     thread: parsed.thread,
     class: parsed.class,
     to: parsed.to,
+    seq: parsed.seq,
   };
   const unreadCount = parsed.unread;
   const itemId = parsed.item;
   // The conversation was read on another device: nothing to show, its
   // banners go away and the badge follows the account's new total.
   if (parsed.class === READ_CLASS) {
+    // A newer banner still up means this read arrived late: its total is
+    // stale too, so the badge stays with that banner's push.
     event.waitUntil(
-      Promise.all([
-        updateAppBadge(unreadCount),
-        postUnreadCountToClients(unreadCount),
-        closeReadNotifications(parsed),
-      ]),
+      closeReadNotifications(parsed).then((newerShown) => newerShown
+        ? undefined
+        : Promise.all([updateAppBadge(unreadCount), postUnreadCountToClients(unreadCount)])),
     );
     return;
   }
@@ -251,19 +253,27 @@ self.addEventListener("push", (event) => {
 /// DM has no thread rows, so its read closes its thread banners too.
 const READ_CLASS = "read";
 
-async function closeReadNotifications({ to, conversation, thread }) {
-  if (!conversation) return;
+/// Resolves true when a banner of that conversation newer than the read
+/// point is still up.
+async function closeReadNotifications({ to, conversation, thread, seq }) {
+  if (!conversation) return false;
+  let newerShown = false;
   try {
     for (const notification of await self.registration.getNotifications()) {
       const shown = notification.data?.context;
       if (!shown || shown.conversation !== conversation) continue;
       if ((shown.to ?? "").toLowerCase() !== (to ?? "").toLowerCase()) continue;
       if (thread ? shown.thread !== thread : shown.thread && !DM_CLASS_VALUES.has(shown.class)) continue;
+      if (seq !== undefined && Number.isSafeInteger(shown.seq) && shown.seq > seq) {
+        newerShown = true;
+        continue;
+      }
       notification.close();
     }
   } catch {
     // best-effort: the banners stay until clicked
   }
+  return newerShown;
 }
 
 /// True when a focused, visible chat window shows the account the push
@@ -489,6 +499,9 @@ function parseV1Envelope(data) {
     item: typeof data.item === "string" ? data.item : undefined,
     unread,
     to: typeof data.to === "string" && data.to.length > 0 ? data.to : undefined,
+    // Archive position of the message (banner) or of the read-through point
+    // (`read`), so a late read never closes a newer message's banner.
+    seq: Number.isSafeInteger(data.seq) ? data.seq : undefined,
   };
 }
 
