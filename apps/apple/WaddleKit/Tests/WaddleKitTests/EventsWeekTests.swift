@@ -91,9 +91,9 @@ struct EventsWeekTests {
     }
 
     @Test func theEmptyWeekCopyExplainsTheFilterOrWhatToDoNext() {
-        let filtered = EventsWeek.emptyCopy(for: .goingOrMaybe, canManage: false)
-        let owner = EventsWeek.emptyCopy(for: .all, canManage: true)
-        let member = EventsWeek.emptyCopy(for: .all, canManage: false)
+        let filtered = EventsWeek.emptyCopy(for: .goingOrMaybe, canCreate: false)
+        let owner = EventsWeek.emptyCopy(for: .all, canCreate: true)
+        let member = EventsWeek.emptyCopy(for: .all, canCreate: false)
 
         #expect(filtered.title == "Nothing you're going to this week.")
         #expect(filtered.message == "Say yes to something, or schedule one yourself.")

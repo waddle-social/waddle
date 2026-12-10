@@ -40,7 +40,7 @@ struct EventsTests {
 
     // MARK: Loading
 
-    @Test func refreshLoadsTheEventsAndWhetherICanManageThem() async {
+    @Test func refreshLoadsTheEventsAndWhetherIAmAnOwner() async {
         let (coordinator, port) = online()
         port.calendar.list = .success([event("a"), event("b")])
         port.calendar.isOwner = true
@@ -48,20 +48,49 @@ struct EventsTests {
         await coordinator.refreshEvents(at: now)
 
         #expect(coordinator.events.events.map(\.id) == ["a", "b"])
-        #expect(coordinator.events.canManage)
+        #expect(coordinator.events.isOwner)
         #expect(coordinator.events.hasLoaded)
         #expect(coordinator.events.loadedAt == now)
         #expect(!coordinator.events.isLoading)
         #expect(!coordinator.events.failed)
     }
 
-    @Test func aMemberCannotManageEvents() async {
+    // MARK: Who may change an event (#2932)
+
+    @Test func anyMemberMayCreateAnEventOnceTheCalendarHasLoaded() async {
         let (coordinator, port) = online()
-        port.calendar.list = .success([event("a")])
+        port.calendar.list = .success([])
+        #expect(!coordinator.events.canCreate)
 
         await coordinator.refreshEvents(at: now)
 
-        #expect(!coordinator.events.canManage)
+        #expect(!coordinator.events.isOwner)
+        #expect(coordinator.events.canCreate)
+    }
+
+    @Test func aMemberChangesOnlyTheEventsTheyOrganise() async {
+        let (coordinator, port) = online()
+        let mine = CommunityEvent(id: "mine", uid: "mine", title: "Mine", organizer: me.jid)
+        let noOne = CommunityEvent(id: "old", uid: "old", title: "No organiser")
+        port.calendar.list = .success([mine, event("bobs"), noOne])
+
+        await coordinator.refreshEvents(at: now)
+
+        #expect(coordinator.events.canChange(mine))
+        #expect(!coordinator.events.canChange(event("bobs")))
+        #expect(!coordinator.events.canChange(noOne))
+    }
+
+    @Test func aCommunityOwnerChangesAnyEvent() async {
+        let (coordinator, port) = online()
+        let noOne = CommunityEvent(id: "old", uid: "old", title: "No organiser")
+        port.calendar.list = .success([event("bobs"), noOne])
+        port.calendar.isOwner = true
+
+        await coordinator.refreshEvents(at: now)
+
+        #expect(coordinator.events.canChange(event("bobs")))
+        #expect(coordinator.events.canChange(noOne))
     }
 
     @Test func aFailedRefreshKeepsTheEventsShown() async {
@@ -127,7 +156,8 @@ struct EventsTests {
         await coordinator.stop()
 
         #expect(coordinator.events.events.isEmpty)
-        #expect(!coordinator.events.canManage)
+        #expect(!coordinator.events.isOwner)
+        #expect(!coordinator.events.canCreate)
         #expect(!coordinator.events.hasLoaded)
         #expect(coordinator.events.loadedAt == nil)
     }

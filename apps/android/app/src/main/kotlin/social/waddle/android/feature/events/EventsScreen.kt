@@ -123,13 +123,13 @@ fun CommunityCalendarScreen(onBack: () -> Unit, onOpenWorkspace: (String) -> Uni
                             Text(stringResource(label))
                         }
                     }
-                    val isOrganizer = selected.organizer?.let(::bareJidOfMentionUri) == bareJidOfMentionUri(selfJid)
+                    val isOrganizer = isEventOrganizer(selected.organizer, selfJid)
                     if (selected.workspaceRoom != null || isOrganizer) {
                         Button(onClick = { model.openPlanning(selected, onOpenWorkspace) }, enabled = !state.busy) {
                             Text(stringResource(R.string.events_workspaces))
                         }
                     }
-                    if (isOrganizer) {
+                    if (mayChangeEvent(selected.organizer, selfJid, state.isCommunityOwner)) {
                         Button(onClick = { editing = true }, enabled = !state.busy) {
                             Text(stringResource(R.string.events_edit))
                         }

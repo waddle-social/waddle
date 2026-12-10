@@ -44,6 +44,7 @@ import {
   sortEventsForDay,
 } from "@/lib/xmpp-client";
 import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
+import { isEventOrganiser, mayChangeEvent } from "@/services/community-events";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import spot from "@waddle/design/assets/spot-stickers.svg?url";
@@ -57,6 +58,8 @@ interface EventsPaneProps {
   isPosting: boolean;
   error: string | null;
   canPost: boolean;
+  /** Community owners edit and cancel any event, organisers their own. */
+  isCommunityOwner: boolean;
   selfJid: string | null;
   communityJid: string | null;
   serverBaseUrl: string;
@@ -82,10 +85,11 @@ const emit = defineEmits<{
 }>();
 
 function isOrganiser(event: CommunityEvent): boolean {
-  const self = selfBareJid.value;
-  if (!self) return false;
-  const eventOrganiser = event.organizer ? mentionUriJid(event.organizer) : null;
-  return !!eventOrganiser && eventOrganiser === self.toLowerCase();
+  return isEventOrganiser(event, selfBareJid.value);
+}
+
+function mayChange(event: CommunityEvent): boolean {
+  return mayChangeEvent(event, selfBareJid.value, props.isCommunityOwner);
 }
 
 // ─── Identity ────────────────────────────────────────────────────────────────
@@ -683,6 +687,8 @@ async function createPlanning(event: CommunityEvent) {
 
 const composerOpen = ref(false);
 const editingId = ref<string | null>(null);
+/** The organiser of the event being edited, kept through the edit. */
+const editingOrganizer = ref<string | undefined>(undefined);
 const summary = ref("");
 const description = ref("");
 const location = ref("");
@@ -793,6 +799,7 @@ function selectDurationForBounds(start: CalendarDateValue | undefined, end: Cale
 function startEdit(event: CommunityEvent) {
   const master = props.findMaster(event.uid) ?? event;
   editingId.value = master.id;
+  editingOrganizer.value = master.organizer;
   summary.value = master.summary;
   description.value = master.description ?? "";
   location.value = master.location ?? "";
@@ -861,20 +868,25 @@ function dismissCancelSheet() {
   cancelTarget.value = null;
 }
 
+function selfOrganizer(): string | undefined {
+  return props.selfJid ? xmppUri(barePeerJid(props.selfJid)) : undefined;
+}
+
 function submit() {
   composerSubmitted.value = true;
   const summaryValue = summary.value.trim();
   if (!summaryValue || composerError.value) return;
   const dateFields = buildDateInput();
   if (!dateFields) return;
+  // An owner's edit leaves the event with its organiser. The server keeps
+  // it whatever is sent; this keeps the card right until the next refresh.
+  const organizer = editingId.value ? editingOrganizer.value : selfOrganizer();
   const input: CommunityEventInput = {
     summary: summaryValue,
     ...(workspaceRoom.value ? { workspaceRoom: workspaceRoom.value } : {}),
     ...(description.value.trim() ? { description: description.value.trim() } : {}),
     ...(location.value.trim() ? { location: location.value.trim() } : {}),
-    ...(props.selfJid
-      ? { organizer: xmppUri(barePeerJid(props.selfJid)) }
-      : {}),
+    ...(organizer ? { organizer } : {}),
     ...dateFields,
     ...(rrule.value ? { rrule: rrule.value } : {}),
   };
@@ -1277,7 +1289,7 @@ function isMine(event: CommunityEvent): boolean {
                       {{ [event.location, event.organizer ? `Hosted by ${authorLabel(event.organizer)}` : null].filter(Boolean).join(" · ") }}
                     </span>
                   </div>
-                  <template v-if="isOrganiser(event)">
+                  <template v-if="mayChange(event)">
                     <button
                       type="button"
                       :class="iconButtonClass"

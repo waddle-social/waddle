@@ -9,7 +9,7 @@
  * edit/cancel actions still target the stored PubSub master item.
  */
 import { computed, ref, type Ref } from "vue";
-import { xmppUri } from "@/lib/mentions";
+import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import {
   groupEventsWithRsvps,
   calendarDateKey,
@@ -26,6 +26,35 @@ import {
   groupEventsWithOverrides,
   type CalendarMaster,
 } from "@/lib/xmpp/event-expansion";
+import { barePeerJid } from "@/lib/xmpp/jid";
+
+/**
+ * Whether `selfJid` is the organiser of `event`. `organizer` is an `xmpp:`
+ * URI the server writes from the account that created the event, its
+ * localpart percent-encoded; bare JIDs are compared without case, as the
+ * server compares accounts.
+ */
+export function isEventOrganiser(
+  event: Pick<CommunityEvent, "organizer">,
+  selfJid: string | null,
+): boolean {
+  if (!selfJid || !event.organizer) return false;
+  const organizer = mentionUriJid(event.organizer);
+  return !!organizer && organizer === barePeerJid(selfJid).toLowerCase();
+}
+
+/**
+ * Whether to offer Edit and Cancel on `event`: to its organiser and to
+ * community owners (#2932). The server decides; this only hides what it
+ * would refuse.
+ */
+export function mayChangeEvent(
+  event: Pick<CommunityEvent, "organizer">,
+  selfJid: string | null,
+  isCommunityOwner: boolean,
+): boolean {
+  return isCommunityOwner || isEventOrganiser(event, selfJid);
+}
 
 export function useCommunityEvents(
   xmppClient: Ref<BrowserXmppClient | null>,
@@ -38,6 +67,8 @@ export function useCommunityEvents(
   const isLoading = ref(false);
   const isPosting = ref(false);
   const error = ref<string | null>(null);
+  /** Whether this account is a community owner, asked at each refresh. */
+  const isCommunityOwner = ref(false);
   const pageSize = options.pageSize ?? 200;
   let fetchRequestId = 0;
 
@@ -79,15 +110,20 @@ export function useCommunityEvents(
     const jid = options.communityJid.value;
     if (!client || !jid) {
       events.value = [];
+      isCommunityOwner.value = false;
       return false;
     }
     const requestId = ++fetchRequestId;
     isLoading.value = true;
     error.value = null;
     try {
-      const fetched = await client.fetchCommunityEvents(jid, pageSize);
+      const [fetched, owner] = await Promise.all([
+        client.fetchCommunityEvents(jid, pageSize),
+        client.isCommunityOwner().catch(() => false),
+      ]);
       if (requestId !== fetchRequestId || client !== xmppClient.value) return false;
       events.value = fetched;
+      isCommunityOwner.value = owner;
       return true;
     } catch (err) {
       if (requestId === fetchRequestId) {
@@ -250,6 +286,7 @@ export function useCommunityEvents(
   function clear() {
     fetchRequestId += 1;
     events.value = [];
+    isCommunityOwner.value = false;
     error.value = null;
     isLoading.value = false;
     isPosting.value = false;
@@ -258,6 +295,7 @@ export function useCommunityEvents(
   return {
     events: sortedEvents,
     calendarItems,
+    isCommunityOwner,
     isLoading,
     isPosting,
     error,

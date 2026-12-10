@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { ref } from "vue";
-import { useCommunityEvents } from "../src/services/community-events";
+import { mayChangeEvent, useCommunityEvents } from "../src/services/community-events";
 import { dateTimeValue, dateValue } from "../src/lib/xmpp-client";
 import type {
   BrowserXmppClient,
@@ -20,7 +20,7 @@ type MockClient = BrowserXmppClient & {
   rsvpCommunityEvent: ReturnType<typeof mock>;
 };
 
-function makeClient(events: CommunityEvent[] = []): MockClient {
+function makeClient(events: CommunityEvent[] = [], owner = false): MockClient {
   return {
     fetchCommunityEvents: mock(() => Promise.resolve(events)),
     publishCommunityEvent: mock((_jid: string, input: CommunityEventInput) =>
@@ -53,6 +53,7 @@ function makeClient(events: CommunityEvent[] = []): MockClient {
     ),
     retractCommunityEvent: mock(() => Promise.resolve()),
     rsvpCommunityEvent: mock(() => Promise.resolve()),
+    isCommunityOwner: mock(() => Promise.resolve(owner)),
   } as unknown as MockClient;
 }
 
@@ -358,5 +359,64 @@ describe("useCommunityEvents", () => {
     const master = events.findMaster(instance.uid);
     expect(master?.id).toBe("evt-series");
     expect(master?.rrule?.freq).toBe("WEEKLY");
+  });
+});
+
+describe("who may change an event (#2932)", () => {
+  const bobs = { organizer: "xmpp:bob@example.com" };
+
+  test("the organiser may, by bare JID", () => {
+    expect(mayChangeEvent(bobs, "bob@example.com", false)).toBe(true);
+    expect(mayChangeEvent(bobs, "bob@example.com/phone", false)).toBe(true);
+  });
+
+  test("the organiser may whatever the case of their session JID", () => {
+    expect(mayChangeEvent(bobs, "Bob@Example.com/Phone", false)).toBe(true);
+    expect(mayChangeEvent({ organizer: "xmpp:Bob@example.com" }, "bob@example.com", false)).toBe(true);
+  });
+
+  test("the organiser may when their localpart is percent-encoded in the URI", () => {
+    expect(mayChangeEvent({ organizer: "xmpp:issue%2342@example.com" }, "issue#42@example.com/web", false)).toBe(true);
+    expect(mayChangeEvent({ organizer: "xmpp:issue%2342@example.com" }, "issue@example.com", false)).toBe(false);
+  });
+
+  test("another member may not", () => {
+    expect(mayChangeEvent(bobs, "carol@example.com", false)).toBe(false);
+    expect(mayChangeEvent(bobs, null, false)).toBe(false);
+  });
+
+  test("a community owner may change any event, also one without an organiser", () => {
+    expect(mayChangeEvent(bobs, "admin@example.com", true)).toBe(true);
+    expect(mayChangeEvent({}, "admin@example.com", true)).toBe(true);
+  });
+
+  test("an event without an organiser is for owners only", () => {
+    expect(mayChangeEvent({}, "bob@example.com", false)).toBe(false);
+  });
+
+  test("refresh asks whether this account is a community owner", async () => {
+    const owner = useCommunityEvents(ref<BrowserXmppClient | null>(makeClient([], true)), {
+      communityJid: ref<string | null>(COMMUNITY),
+    });
+    expect(owner.isCommunityOwner.value).toBe(false);
+    await owner.refresh();
+    expect(owner.isCommunityOwner.value).toBe(true);
+
+    const member = useCommunityEvents(ref<BrowserXmppClient | null>(makeClient([], false)), {
+      communityJid: ref<string | null>(COMMUNITY),
+    });
+    await member.refresh();
+    expect(member.isCommunityOwner.value).toBe(false);
+  });
+
+  test("a failed owner lookup still loads the events", async () => {
+    const client = makeClient([{ id: "e", uid: "e", summary: "Picnic" }]);
+    (client as unknown as { isCommunityOwner: () => Promise<boolean> }).isCommunityOwner = () =>
+      Promise.reject(new Error("offline"));
+    const events = useCommunityEvents(ref<BrowserXmppClient | null>(client), {
+      communityJid: ref<string | null>(COMMUNITY),
+    });
+    expect(await events.refresh()).toBe(true);
+    expect(events.isCommunityOwner.value).toBe(false);
   });
 });

@@ -36,7 +36,7 @@ final class EventsSnapshotTests: XCTestCase {
         let sample = SampleSession()
         let store = sample.coordinator.events
         _ = store.begin()
-        store.finish(failed: false, canManage: false)
+        store.finish(failed: false, isOwner: false)
         try await assertEvents(sample)
     }
 
@@ -56,7 +56,7 @@ final class EventsSnapshotTests: XCTestCase {
                 start: .instant(SampleSession.instant("2027-03-03T10:00:00+01:00"))
             ),
         ], refresh: refresh)
-        store.finish(failed: false, canManage: true)
+        store.finish(failed: false, isOwner: true)
         try await assertEvents(sample, showing: .week)
     }
 
@@ -64,13 +64,13 @@ final class EventsSnapshotTests: XCTestCase {
         let sample = SampleSession()
         let store = sample.coordinator.events
         _ = store.begin()
-        store.finish(failed: false, canManage: true)
+        store.finish(failed: false, isOwner: true)
         try await assertEvents(sample, showing: .week)
     }
 
     func testSevenDaysWithNoMatchingReplies() async throws {
         let sample = SampleSession()
-        sample.seedEvents(canManage: false)
+        sample.seedEvents(asOwner: false)
         // Book club falls on the seventh day, and Ana hasn't replied.
         try await assertEvents(
             sample, filtering: .goingOrMaybe, showing: .week,
@@ -88,7 +88,7 @@ final class EventsSnapshotTests: XCTestCase {
 
     func testAgendaWithNoMatchingReplies() async throws {
         let sample = SampleSession()
-        sample.seedEvents(canManage: false)
+        sample.seedEvents(asOwner: false)
         try await assertEvents(
             sample, selecting: CalendarDay(year: 2027, month: 4, day: 3), filtering: .goingOrMaybe
         )
@@ -96,7 +96,7 @@ final class EventsSnapshotTests: XCTestCase {
 
     func testAgendaCardWithRSVP() async throws {
         let sample = SampleSession()
-        sample.seedEvents(canManage: false)
+        sample.seedEvents(asOwner: false)
         let occurrence = SampleSession.gameNight(on: "2027-03-05T19:00:00+01:00", until: "2027-03-05T22:00:00+01:00")
         let day = SampleSession.selectedEventDay
         let now = SampleSession.instant("2027-03-05T12:00:00+01:00")
@@ -143,7 +143,7 @@ final class EventsSnapshotTests: XCTestCase {
             ),
             SampleSession.gameNight,
         ], refresh: refresh)
-        store.finish(failed: false, canManage: true)
+        store.finish(failed: false, isOwner: true)
         sample.port.calendar.occurrences[SampleSession.gameNight.id] = [
             SampleSession.gameNight(on: "2027-03-05T19:00:00+01:00", until: "2027-03-05T22:00:00+01:00"),
         ]

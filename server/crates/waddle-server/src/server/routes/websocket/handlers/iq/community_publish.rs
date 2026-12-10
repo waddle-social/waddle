@@ -1,4 +1,6 @@
-use super::community_rsvp::{handle_community_rsvp_publish, is_well_formed_rsvp_item};
+use super::community_rsvp::{
+    handle_community_rsvp_publish, is_rsvp_item_id, is_well_formed_rsvp_item,
+};
 use super::session_jid::session_bare_jid;
 use super::{
     build_pubsub_error, build_pubsub_publish_result, iq_to_xml, spaces_node_mutation_allowed, warn,
@@ -10,9 +12,9 @@ use crate::server::routes::websocket::ResolvedPrincipal;
 /// Publish to a community pubsub node — the XEP-0472 social feed at
 /// `urn:xmpp:pubsub-social-feed:1` or the xCal events node. Both live on
 /// `community.<domain>` (distinct from the spaces service so the spaces
-/// enumeration only returns real spaces). The feed is member-postable
-/// (gated by the node's pubsub publish-model); calendar event creation
-/// keeps the owner-only spaces gate. The standard pubsub fan-out runs
+/// enumeration only returns real spaces). Both are member-postable
+/// (gated by the node's pubsub publish-model); a calendar event is changed
+/// only by its organiser or a community owner. The standard pubsub fan-out runs
 /// either way so subscribers see new posts in real time. XEP-0501 stories
 /// are not here: they live on each author's own PEP service.
 pub(super) async fn handle_community_publish(
@@ -30,8 +32,8 @@ pub(super) async fn handle_community_publish(
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NodeNotFound))];
     }
     // RSVP carve-out: the events node accepts per-attendee RSVP items
-    // from any authenticated session, bypassing the
-    // server-owner/space-owner gate. Each user owns their own RSVP
+    // from any authenticated session, outside the organiser-or-owner
+    // rule for events. Each user owns their own RSVP
     // item (`<master-uid>-rsvp-<localpart>`) carrying a single
     // attendee whose URI bare-JID matches the publisher. This keeps
     // RSVPs scoped to the publishing user and avoids granting
@@ -80,12 +82,13 @@ pub(super) async fn community_member_publisher(
 
 /// Publish a non-bookmark item to a community pubsub node. Used by
 /// `handle_community_publish` (feed + calendar events on
-/// `community.<domain>`). The feed is member-postable (gated
+/// `community.<domain>`). Both are member-postable (gated
 /// by the node's pubsub publish-model via `community_member_publisher`)
-/// and the item is stamped with the server-derived publisher; calendar
-/// events keep the owner-only Spaces gate except for validated RSVP
-/// items handled earlier. Either way the standard pubsub fan-out runs
-/// so subscribers see new posts in real time.
+/// and the item is stamped with the server-derived publisher; a calendar
+/// event that exists is changed only by its organiser or a community
+/// owner ([`authorize_event_publish`]). Validated RSVP items are handled
+/// earlier. Either way the standard pubsub fan-out runs so subscribers
+/// see new posts in real time.
 async fn handle_community_non_bookmark_publish(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
@@ -112,39 +115,32 @@ async fn handle_community_non_bookmark_publish(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NodeNotFound))];
         }
     }
-    // The feed is member-postable and the service stamps the
-    // authenticated publisher on each item. Calendar events stay owner-only
-    // and carry no publisher attribution here. A storage/permission backend
-    // failure is an internal error, not an authorization denial.
-    let publisher = if node == waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED {
-        match community_member_publisher(state, session, &community_jid, node).await {
-            Ok(Some(entity)) => Some(entity),
-            Ok(None) => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))],
-            Err(error) => {
-                warn!(node, error = %error, "Failed to authorize community member publish");
-                return vec![iq_to_xml(build_pubsub_error(
-                    iq,
-                    PubSubError::InternalServerError,
-                ))];
-            }
-        }
-    } else {
-        match spaces_node_mutation_allowed(
-            state,
-            session.map(ResolvedPrincipal::from_authenticated_session),
-            node,
-        )
-        .await
-        {
-            Ok(true) => None,
-            Ok(false) => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))],
-            Err(error) => {
-                warn!(node, error = %error, "Failed to authorize community publish");
-                return vec![iq_to_xml(build_pubsub_error(
-                    iq,
-                    PubSubError::InternalServerError,
-                ))];
-            }
+    // The feed is member-postable and the service stamps the authenticated
+    // publisher on each item. A calendar event is written by whoever
+    // `authorize_event_publish` lets through, in the organiser's name.
+    // A storage/permission backend failure is an internal error, not an
+    // authorization denial.
+    if node == waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS {
+        // The service assigns the item id when the publisher omits it
+        // (XEP-0060 §7.1.2.1), so the event's uid can be checked against it.
+        item.id
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        let organiser =
+            match authorize_event_publish(state, session, &community_jid, node, &item).await {
+                Ok(organiser) => organiser,
+                Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
+            };
+        return publish_event(iq, state, &community_jid, node, item, organiser).await;
+    }
+    let publisher = match community_member_publisher(state, session, &community_jid, node).await {
+        Ok(Some(entity)) => entity,
+        Ok(None) => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))],
+        Err(error) => {
+            warn!(node, error = %error, "Failed to authorize community member publish");
+            return vec![iq_to_xml(build_pubsub_error(
+                iq,
+                PubSubError::InternalServerError,
+            ))];
         }
     };
 
@@ -152,62 +148,201 @@ async fn handle_community_non_bookmark_publish(
     // each item to its author: stamp the authenticated JID into Atom author
     // fields so a member cannot impersonate another. The storage write below
     // atomically refuses cross-publisher item-id clobbering.
-    // `publisher` is `Some` only for the open member-postable feed node.
-    if let Some(entity) = publisher.as_ref() {
-        if node == waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED {
-            let Some(payload) = item.payload.as_ref() else {
-                return vec![iq_to_xml(build_pubsub_error(
-                    iq,
-                    PubSubError::PayloadRequired,
-                ))];
-            };
-            // The service assigns the item id when the publisher omits it
-            // (XEP-0060 §7.1.2.1) so the alternate link below can name it.
-            let item_id = item
-                .id
-                .clone()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            if waddle_xmpp_core::xep0472::parse_feed_entry(&item_id, payload).is_none() {
-                return vec![iq_to_xml(build_pubsub_error(
-                    iq,
-                    PubSubError::InvalidPayload,
-                ))];
-            }
-            let stamped =
-                waddle_xmpp_core::xep0472::stamp_feed_entry_author(payload, &entity.to_string());
-            // XEP-0472 §"Publishing a Post": the `xmpp:` alternate link
-            // "SHOULD be inserted at server side".
-            let href = format!(
-                "xmpp:{community_domain}?;node={};item={}",
-                urlencoding::encode(node),
-                urlencoding::encode(&item_id)
-            );
-            item.payload = Some(waddle_xmpp_core::xep0472::ensure_feed_entry_xmpp_link(
-                &stamped, &href,
-            ));
-            item.id = Some(item_id);
-        }
-    }
-
-    let publish_result = if let Some(entity) = publisher.as_ref() {
-        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
-            .publish_item_if_missing_or_publisher(&community_jid, node, &item, entity, false)
-            .await
-    } else {
-        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
-            .publish_item(&community_jid, node, &item, None, false)
-            .await
+    let Some(payload) = item.payload.as_ref() else {
+        return vec![iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::PayloadRequired,
+        ))];
     };
+    // The service assigns the item id when the publisher omits it
+    // (XEP-0060 §7.1.2.1) so the alternate link below can name it.
+    let item_id = item
+        .id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if waddle_xmpp_core::xep0472::parse_feed_entry(&item_id, payload).is_none() {
+        return vec![iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::InvalidPayload,
+        ))];
+    }
+    let stamped =
+        waddle_xmpp_core::xep0472::stamp_feed_entry_author(payload, &publisher.to_string());
+    // XEP-0472 §"Publishing a Post": the `xmpp:` alternate link
+    // "SHOULD be inserted at server side".
+    let href = format!(
+        "xmpp:{community_domain}?;node={};item={}",
+        urlencoding::encode(node),
+        urlencoding::encode(&item_id)
+    );
+    item.payload = Some(waddle_xmpp_core::xep0472::ensure_feed_entry_xmpp_link(
+        &stamped, &href,
+    ));
+    item.id = Some(item_id);
+
+    let publish_result =
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
+            .publish_item_if_missing_or_publisher(&community_jid, node, &item, &publisher, false)
+            .await;
+    finish_community_publish(
+        iq,
+        state,
+        &community_jid,
+        node,
+        &item,
+        Some(&publisher),
+        publish_result,
+    )
+    .await
+}
+
+/// Decide whether the sender may publish the calendar item `item` (#2932),
+/// and who organises it: `None` only for an item stored without a publisher
+/// (an event from before organisers were recorded, or a reply item), which
+/// only an owner writes.
+///
+/// Any member the node's publish model admits (`can_publish`, so not an
+/// outcast) creates an event and becomes its organiser. A member's item holds
+/// only the event its id names ([`vevents_belong_to_item`]), so owning the
+/// item id is owning the event, its changed dates and its cancelled ones.
+/// Changing an existing event is for its organiser and for community owners
+/// (`spaces_node_mutation_allowed`); an owner's change keeps the organiser.
+/// Either way the store checks the organiser in the same transaction as the
+/// write. Only an owner writes an item whose id has the shape of a reply
+/// (`<uid>-rsvp-<localpart>`) outside the reply carve-out, so a member cannot
+/// store an event that reads as someone's reply.
+///
+/// [`vevents_belong_to_item`]: waddle_xmpp_core::xcal::vevents_belong_to_item
+async fn authorize_event_publish(
+    state: &WebSocketState,
+    session: Option<&Session>,
+    community_jid: &BareJid,
+    node: &str,
+    item: &PubSubItem,
+) -> Result<Option<BareJid>, PubSubError> {
+    let Some(item_id) = item.id.as_deref() else {
+        return Err(PubSubError::BadRequest);
+    };
+    let is_reply_id = is_rsvp_item_id(item_id);
+    let is_owner = spaces_node_mutation_allowed(
+        state,
+        session.map(ResolvedPrincipal::from_authenticated_session),
+        node,
+    )
+    .await
+    .map_err(|error| {
+        warn!(node, error = %error, "Failed to authorize community owner event publish");
+        PubSubError::InternalServerError
+    })?;
+    if is_owner {
+        let owner = session.ok_or(PubSubError::Forbidden).and_then(|session| {
+            session_bare_jid(session).map_err(|_| {
+                warn!(
+                    node,
+                    "Invalid session JID for a community owner event publish"
+                );
+                PubSubError::InternalServerError
+            })
+        })?;
+        let existing =
+            crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid)
+                .get_items(community_jid, node, None, &[item_id.to_owned()])
+                .await
+                .map_err(|error| {
+                    warn!(node, error = %error, "Failed to read the event an owner is changing");
+                    PubSubError::InternalServerError
+                })?
+                .into_iter()
+                .next();
+        return Ok(match existing {
+            Some(existing) => existing.publisher,
+            None if is_reply_id => None,
+            None => Some(owner),
+        });
+    }
+    let member = community_member_publisher(state, session, community_jid, node)
+        .await
+        .map_err(|error| {
+            warn!(node, error = %error, "Failed to authorize community member event publish");
+            PubSubError::InternalServerError
+        })?
+        .ok_or(PubSubError::Forbidden)?;
+    if is_reply_id {
+        return Err(PubSubError::Forbidden);
+    }
+    match item.payload.as_ref() {
+        None => Err(PubSubError::PayloadRequired),
+        Some(payload) if !waddle_xmpp_core::xcal::is_vcalendar_element(payload) => {
+            Err(PubSubError::InvalidPayload)
+        }
+        Some(payload) if !waddle_xmpp_core::xcal::vevents_belong_to_item(payload, item_id) => {
+            Err(PubSubError::Forbidden)
+        }
+        Some(_) => Ok(Some(member)),
+    }
+}
+
+/// Store a calendar event item in the name of `organiser`, written into it
+/// by the service, and notify subscribers.
+///
+/// With an organiser the store writes only if the item is new or still
+/// theirs, in the same transaction as the write: an owner's change made
+/// while the event was cancelled and created again by someone else is
+/// refused, not written over the new event. An item without an organiser
+/// is written as it stands, by an owner.
+async fn publish_event(
+    iq: &xmpp_parsers::iq::Iq,
+    state: &WebSocketState,
+    community_jid: &BareJid,
+    node: &str,
+    mut item: PubSubItem,
+    organiser: Option<BareJid>,
+) -> Vec<String> {
+    let store =
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid);
+    let publish_result = match &organiser {
+        Some(organiser) => {
+            item.payload = item.payload.map(|payload| {
+                if waddle_xmpp_core::xcal::is_vcalendar_element(&payload) {
+                    waddle_xmpp_core::xcal::stamp_event_organizer(&payload, organiser)
+                } else {
+                    payload
+                }
+            });
+            store
+                .publish_item_if_missing_or_publisher(community_jid, node, &item, organiser, false)
+                .await
+        }
+        None => {
+            store
+                .publish_item(community_jid, node, &item, None, false)
+                .await
+        }
+    };
+    finish_community_publish(iq, state, community_jid, node, &item, None, publish_result).await
+}
+
+/// Answer a community publish: notify subscribers of a stored item, or map
+/// the store's refusal to its PubSub error.
+async fn finish_community_publish(
+    iq: &xmpp_parsers::iq::Iq,
+    state: &WebSocketState,
+    community_jid: &BareJid,
+    node: &str,
+    item: &PubSubItem,
+    publisher: Option<&BareJid>,
+    publish_result: Result<waddle_xmpp::pubsub::PublishResult, waddle_xmpp::XmppError>,
+) -> Vec<String> {
     match publish_result {
         Ok(result) => {
             pubsub_fanout::fan_out_publish(
                 state,
                 pubsub_fanout::FanOutRequest {
-                    owner: &community_jid,
+                    owner: community_jid,
                     node,
-                    published_item: &item,
+                    published_item: item,
                     item_id: &result.item_id,
-                    publisher: publisher.as_ref(),
+                    publisher,
                     is_pep: false,
                 },
             )
