@@ -391,6 +391,7 @@ pub const CATALOG: &[TableSpec] = &[
     copy("push_nodes", &[jid(&["owner_bare_jid"])]).indexed(&[NODE]),
     copy("push_devices", BY_PUSH_NODE),
     copy("push_delivery_attempts", BY_PUSH_NODE),
+    copy("push_banner_marks", BY_PUSH_NODE),
     copy("push_node_locks", BY_PUSH_NODE),
     copy("push_publication_orders", BY_PUSH_NODE),
     copy("push_owner_locks", &[jid(&["owner_bare_jid"])]),
