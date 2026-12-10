@@ -302,6 +302,7 @@ pub const CATALOG: &[TableSpec] = &[
     destination_only("audit_records"),
     destination_only("call_audit_admissions"),
     destination_only("call_audit_participants"),
+    destination_only("call_settings_recorded"),
     // Archive
     copy("mam_archive_sequences", &[jid(&["archive_jid"])]),
     copy("mam_messages", &[jid(&["room_jid"])]),

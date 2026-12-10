@@ -681,6 +681,7 @@ fn promote_to_serving_and_spawn_janitors(websocket_state: &Arc<WebSocketState>) 
     spawn_notification_outbox_janitor(websocket_state);
     spawn_call_teardown_outbox_janitor(websocket_state);
     crate::server::audit_retention::spawn(websocket_state);
+    crate::server::call_settings_audit::spawn(websocket_state);
     spawn_room_effect_outbox_janitor(websocket_state);
     spawn_push_service_publish_job_janitor(websocket_state);
     spawn_auth_state_janitor(websocket_state);
@@ -1159,7 +1160,6 @@ async fn create_websocket_state(
         pubsub_database_storage,
         s2s_router,
     } = storage;
-    state.install_audit_retention(crate::server::audit_retention::AuditRetention::from_env()?)?;
     // Create connection registry for WebSocket message routing
     let connection_registry = Arc::new(ConnectionRegistry::new());
 

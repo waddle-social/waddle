@@ -418,6 +418,14 @@ CREATE TABLE audit_records (
         OR (kind = 'moderation' AND call_id IS NULL AND space_jid IS NOT NULL))
 );
 
+-- The call settings last compared with the audit trail: a change in the
+-- settings in force is recorded once, whichever replica sees it first.
+CREATE TABLE call_settings_recorded (
+    singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
+    settings_json TEXT NOT NULL CHECK (settings_json <> ''),
+    recorded_at_ms INTEGER NOT NULL
+);
+
 CREATE TABLE channel_space_links (
             channel_jid TEXT PRIMARY KEY,
             space_jid TEXT NOT NULL,

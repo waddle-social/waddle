@@ -24,6 +24,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "blocking_list",
     "call_audit_admissions",
     "call_audit_participants",
+    "call_settings_recorded",
     "call_sfu_bindings",
     "call_sfu_providers",
     "call_teardown_outbox",
@@ -638,6 +639,9 @@ const TENANT_BASELINE_V6_SQL: &str = include_str!("fixtures/tenant_baseline_v6.s
 /// and read-clear banner tracking.
 const TENANT_BASELINE_V7_SQL: &str = include_str!("fixtures/tenant_baseline_v7.sql");
 
+/// The baseline as stamped version 8, before the recorded call settings.
+const TENANT_BASELINE_V8_SQL: &str = include_str!("fixtures/tenant_baseline_v8.sql");
+
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
 async fn schema_shape(db: &TenantDb) -> Vec<String> {
@@ -1238,6 +1242,39 @@ async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
         .await
         .is_err());
     assert_append_only_audit_records(&migrated).await;
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_version_eight_database_gains_the_recorded_call_settings_and_keeps_its_audit_trail() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V8_SQL,
+        8,
+        &["INSERT INTO audit_records \
+         (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+         VALUES ('r1', 10, 'call', 'e', '{}', 'c1')"],
+    )
+    .await;
+    assert_eq!(count(&migrated, "audit_records").await, 1);
+    assert_eq!(count(&migrated, "call_settings_recorded").await, 0);
+    migrated
+        .execute(
+            "INSERT INTO call_settings_recorded (singleton, settings_json, recorded_at_ms) \
+             VALUES (1, '{}', 1)",
+            tenant_params![],
+        )
+        .await
+        .expect("the one row");
+    let second = migrated
+        .execute(
+            "INSERT INTO call_settings_recorded (singleton, settings_json, recorded_at_ms) \
+             VALUES (2, '{}', 1)",
+            tenant_params![],
+        )
+        .await;
+    assert!(second.is_err(), "one row per tenant database");
     migrated.close().await.expect("close");
 }
 

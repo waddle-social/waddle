@@ -7,6 +7,7 @@
 
 mod implementation;
 mod participants;
+mod settings;
 
 pub use implementation::{
     current_trace_id, AccountSubject, AuditActor, AuditRecord, AuditResult, AuditService,
@@ -15,6 +16,7 @@ pub use implementation::{
     ParticipantLeaveReason, RoomOccupant, SfuId,
 };
 pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
+pub use settings::CallSettingChangeRecord;
 
 #[cfg(test)]
 mod tests;

@@ -115,6 +115,9 @@ pub enum AuditService {
     SfuReconciliation,
     SfuDrain,
     SignalingCleanup,
+    /// The tenant's manifest or the deployment's configuration, which name
+    /// no person.
+    TenantConfiguration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,7 +414,7 @@ struct ModerationPayload<E> {
 /// through a different store handle than their action's transaction.
 #[derive(Clone)]
 pub struct AuditTrailStore {
-    db: Database,
+    pub(super) db: Database,
 }
 
 impl AuditTrailStore {
@@ -535,10 +538,10 @@ impl AuditTrailStore {
     }
 }
 
-const MAX_READ_PAGE: u32 = 1000;
+pub(super) const MAX_READ_PAGE: u32 = 1000;
 
 #[derive(Debug, Clone, Copy)]
-enum AuditKind {
+pub(super) enum AuditKind {
     Call,
     Moderation,
 }
@@ -553,21 +556,21 @@ impl AuditKind {
 }
 
 /// SQL-encoded record fields never escape the persistence boundary.
-struct InsertRecord<'a> {
-    record_id: Uuid,
-    occurred_at_ms: i64,
-    kind: AuditKind,
-    event_type: &'static str,
-    room: Option<&'a BareJid>,
-    space: Option<&'a BareJid>,
-    call_id: Option<&'a CallId>,
-    binding_id: Option<BindingId>,
-    payload_json: String,
-    correlation_id: String,
-    trace_id: Option<TraceId>,
+pub(super) struct InsertRecord<'a> {
+    pub(super) record_id: Uuid,
+    pub(super) occurred_at_ms: i64,
+    pub(super) kind: AuditKind,
+    pub(super) event_type: &'static str,
+    pub(super) room: Option<&'a BareJid>,
+    pub(super) space: Option<&'a BareJid>,
+    pub(super) call_id: Option<&'a CallId>,
+    pub(super) binding_id: Option<BindingId>,
+    pub(super) payload_json: String,
+    pub(super) correlation_id: String,
+    pub(super) trace_id: Option<TraceId>,
 }
 
-fn insert_record(
+pub(super) fn insert_record(
     tx: &mut WriteTransaction<'_, '_>,
     record: InsertRecord<'_>,
 ) -> Result<(), AuditTrailError> {
@@ -584,7 +587,7 @@ fn insert_record(
     Ok(())
 }
 
-fn decode_uuid(text: &str) -> Result<Uuid, AuditTrailError> {
+pub(super) fn decode_uuid(text: &str) -> Result<Uuid, AuditTrailError> {
     Uuid::parse_str(text).map_err(|_| AuditTrailError::InvalidRecord)
 }
 

@@ -45,6 +45,7 @@ use crate::server::tenancy_bootstrap::{
     TenantManifestSpec,
 };
 use crate::server::tenant_admins::{TenantAdmins, TenantAdminsError};
+use crate::server::tenant_call_settings::{DeploymentCallSettings, TenantCallSettings};
 use crate::server::tenant_calls::{calls_policy_from_spec, InvalidTenantCalls};
 use crate::server::tenant_purge::{TenantPurgeRequest, TenantPurgeResult};
 use crate::server::tenant_quotas::TenantQuotas;
@@ -358,7 +359,7 @@ pub struct RejectedTenant {
     pub tenant_id: String,
     pub error: TenantRoutingError,
     /// The whole tenant is left out. When `false` the tenant is served, but
-    /// without the hostname the error names.
+    /// without what the error names: a hostname, or its calls.
     pub disabled: bool,
 }
 
@@ -370,6 +371,12 @@ impl RejectedTenant {
                 tenant_id = %self.tenant_id,
                 error = %self.error,
                 "tenant manifest rejected; its tenant is disabled and every other tenant is unaffected"
+            );
+        } else if matches!(self.error, TenantRoutingError::InvalidCalls { .. }) {
+            warn!(
+                tenant_id = %self.tenant_id,
+                error = %self.error,
+                "tenant calls settings rejected; the tenant is served with its calls off"
             );
         } else {
             warn!(
@@ -390,7 +397,16 @@ struct ResolvedManifest {
     auth_providers: Option<Arc<ProviderRegistry>>,
     declared_rooms: Option<Arc<DeclaredRooms>>,
     sfu: Option<Arc<DedicatedSfu>>,
+    /// The tenant's call settings, or why its `calls` block is refused and
+    /// its calls are off.
+    call_settings: Result<TenantCallSettings, InvalidTenantCalls>,
 }
+
+/// The calls policy of a tenant whose `calls` block is refused.
+const CALLS_OFF: waddle_sfu::TenantCallsPolicy = waddle_sfu::TenantCallsPolicy {
+    enabled: false,
+    ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
+};
 
 /// Immutable snapshot of host-to-tenant routing entries.
 #[derive(Debug, Clone)]
@@ -409,6 +425,9 @@ pub struct TenantRoutingTable {
     sfus: HashMap<TenantId, Arc<DedicatedSfu>>,
     /// The manifests accepted into this table, by tenant.
     specs: HashMap<TenantId, TenantManifestSpec>,
+    /// The call settings of each tenant with a manifest. A tenant whose
+    /// `calls` block is refused is absent: its calls are off.
+    call_settings: HashMap<TenantId, TenantCallSettings>,
 }
 
 impl TenantRoutingTable {
@@ -482,7 +501,10 @@ impl TenantRoutingTable {
                 tenant.admins = admins;
             }
             tenant.quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
-            tenant.calls = calls_policy_from_spec(spec.calls.as_ref()).unwrap_or_default();
+            tenant.calls = calls_policy_from_spec(spec.calls.as_ref())
+                .ok()
+                .filter(|_| self.call_settings.contains_key(&fallback.tenant_id))
+                .unwrap_or(CALLS_OFF);
             tenant.identity_only = spec.rooms.as_ref().is_some_and(Vec::is_empty);
             tenant.display_name = server_display_name(spec.display_name.as_deref());
         }
@@ -525,6 +547,8 @@ pub struct TenantHostResolver {
     reload_retry: Mutex<Option<ReloadRetry>>,
     /// What dedicated SFUs (`calls.sfu`) are built from.
     sfu_environment: TenantSfuEnvironment,
+    /// The deployment's call settings: each tenant's defaults and bounds.
+    deployment_call_settings: DeploymentCallSettings,
 }
 
 /// The dedicated SFUs of the active tenants, for [`waddle_sfu::SfuRouter`].
@@ -602,6 +626,14 @@ impl TenantHostResolver {
     /// is unset): accepts requests even for localhost/pod-IP hosts by falling
     /// back to `fallback`.
     pub fn single_tenant(fallback: ResolvedTenant) -> Self {
+        Self::single_tenant_in(fallback, DeploymentCallSettings::default())
+    }
+
+    /// [`Self::single_tenant`] with the deployment's call settings.
+    pub fn single_tenant_in(
+        fallback: ResolvedTenant,
+        deployment_call_settings: DeploymentCallSettings,
+    ) -> Self {
         let sfu_environment = TenantSfuEnvironment::new(None);
         let mut by_host = HashMap::new();
         let mut tenants = HashSet::new();
@@ -617,10 +649,12 @@ impl TenantHostResolver {
                 declared_rooms: HashMap::new(),
                 sfus: HashMap::new(),
                 specs: HashMap::new(),
+                call_settings: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
             reload_retry: Mutex::new(None),
             sfu_environment,
+            deployment_call_settings,
         };
         resolver.publish_served_tenants();
         resolver
@@ -650,14 +684,21 @@ impl TenantHostResolver {
         fallback: ResolvedTenant,
         manifests: &[TenantManifestSpec],
     ) -> Result<Self, TenantRoutingError> {
-        Self::multi_tenant_in(fallback, manifests, TenantSfuEnvironment::new(None))
+        Self::multi_tenant_in(
+            fallback,
+            manifests,
+            TenantSfuEnvironment::new(None),
+            DeploymentCallSettings::default(),
+        )
     }
 
-    /// [`Self::multi_tenant`] building dedicated SFUs in `sfu_environment`.
+    /// [`Self::multi_tenant`] building dedicated SFUs in `sfu_environment`
+    /// and resolving call settings against `deployment_call_settings`.
     pub fn multi_tenant_in(
         fallback: ResolvedTenant,
         manifests: &[TenantManifestSpec],
         sfu_environment: TenantSfuEnvironment,
+        deployment_call_settings: DeploymentCallSettings,
     ) -> Result<Self, TenantRoutingError> {
         let resolver = Self {
             multi_tenant: true,
@@ -669,10 +710,12 @@ impl TenantHostResolver {
                 declared_rooms: HashMap::new(),
                 sfus: HashMap::new(),
                 specs: HashMap::new(),
+                call_settings: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
             reload_retry: Mutex::new(None),
             sfu_environment,
+            deployment_call_settings,
         };
         let table = resolver.build_table(manifests)?;
         resolver.replace_table(table);
@@ -686,15 +729,22 @@ impl TenantHostResolver {
         fallback: ResolvedTenant,
         manifests: &[TenantManifestSpec],
     ) -> (Self, Vec<RejectedTenant>) {
-        Self::multi_tenant_isolated_in(fallback, manifests, TenantSfuEnvironment::new(None))
+        Self::multi_tenant_isolated_in(
+            fallback,
+            manifests,
+            TenantSfuEnvironment::new(None),
+            DeploymentCallSettings::default(),
+        )
     }
 
     /// [`Self::multi_tenant_isolated`] building dedicated SFUs in
-    /// `sfu_environment`.
+    /// `sfu_environment` and resolving call settings against
+    /// `deployment_call_settings`.
     pub fn multi_tenant_isolated_in(
         fallback: ResolvedTenant,
         manifests: &[TenantManifestSpec],
         sfu_environment: TenantSfuEnvironment,
+        deployment_call_settings: DeploymentCallSettings,
     ) -> (Self, Vec<RejectedTenant>) {
         let resolver = Self {
             multi_tenant: true,
@@ -706,10 +756,12 @@ impl TenantHostResolver {
                 declared_rooms: HashMap::new(),
                 sfus: HashMap::new(),
                 specs: HashMap::new(),
+                call_settings: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
             reload_retry: Mutex::new(None),
             sfu_environment,
+            deployment_call_settings,
         };
         let (table, rejected) = resolver.build_table_isolated(manifests);
         resolver.replace_table(table);
@@ -930,25 +982,27 @@ impl TenantHostResolver {
         self.snapshot().ok()?.spec_of(tenant_id).cloned()
     }
 
-    /// The days the active tenant `tenant_id`'s manifest keeps its audit
-    /// trail (`calls.auditRetentionDays`): `Some(None)` when it sets none,
-    /// and `None` when no active tenant has that identity or the routing
-    /// table cannot be read. Both answers come from one routing table, so a
-    /// reload cannot make a tenant that sets its own days look like one
-    /// that sets none.
-    pub fn active_audit_retention_days(&self, tenant_id: &TenantId) -> Option<Option<u32>> {
+    /// The call settings in force for the active tenant `tenant_id`: its
+    /// manifest's value for each, else the deployment's. This is the one
+    /// place a feature reads a tenant's call settings.
+    ///
+    /// `None` when no active tenant has that identity, the routing table
+    /// cannot be read, or the tenant's `calls` block is refused and its calls
+    /// are off; a caller then leaves the tenant's data alone. The answer
+    /// comes from one routing table, so a reload cannot make a tenant that
+    /// sets its own value look like one that sets none.
+    pub fn call_settings(&self, tenant_id: &TenantId) -> Option<TenantCallSettings> {
         let is_default = *tenant_id == self.fallback.tenant_id;
+        let defaults = || self.deployment_call_settings.defaults().clone();
         if !self.multi_tenant {
-            return is_default.then_some(None);
+            return is_default.then(defaults);
         }
         let table = self.snapshot().ok()?;
-        (is_default || table.tenant(tenant_id).is_some()).then(|| {
-            table
-                .spec_of(tenant_id)?
-                .calls
-                .as_ref()?
-                .audit_retention_days
-        })
+        match table.call_settings.get(tenant_id) {
+            Some(settings) => Some(settings.clone()),
+            // Only the default tenant is served without a manifest.
+            None => (is_default && table.spec_of(tenant_id).is_none()).then(defaults),
+        }
     }
 
     /// The key of `tenant`, the state it owns is kept under.
@@ -1083,6 +1137,7 @@ impl TenantHostResolver {
         let mut declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>> = HashMap::new();
         let mut sfus: HashMap<TenantId, Arc<DedicatedSfu>> = HashMap::new();
         let mut specs: HashMap<TenantId, TenantManifestSpec> = HashMap::new();
+        let mut call_settings: HashMap<TenantId, TenantCallSettings> = HashMap::new();
 
         for mut manifest in resolved {
             if duplicated.contains(&manifest.tenant_id) {
@@ -1142,6 +1197,19 @@ impl TenantHostResolver {
             if let Some(sfu) = manifest.sfu {
                 sfus.insert(manifest.tenant_id.clone(), sfu);
             }
+            match manifest.call_settings {
+                Ok(settings) => {
+                    call_settings.insert(manifest.tenant_id.clone(), settings);
+                }
+                Err(source) => rejected.push(RejectedTenant {
+                    tenant_id: manifest.tenant_id.to_string(),
+                    error: TenantRoutingError::InvalidCalls {
+                        tenant_id: manifest.tenant_id.to_string(),
+                        source,
+                    },
+                    disabled: false,
+                }),
+            }
             specs.insert(manifest.tenant_id.clone(), manifest.spec);
             tenants.insert(manifest.tenant_id);
         }
@@ -1161,6 +1229,7 @@ impl TenantHostResolver {
                 declared_rooms,
                 sfus,
                 specs,
+                call_settings,
             },
             rejected,
         )
@@ -1295,12 +1364,18 @@ impl TenantHostResolver {
             .as_ref()
             .is_some_and(|rooms| rooms.is_empty());
         let quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
-        let calls = calls_policy_from_spec(spec.calls.as_ref()).map_err(|source| {
-            TenantRoutingError::InvalidCalls {
-                tenant_id: spec.tenant_id.clone(),
-                source,
-            }
-        })?;
+        // A setting out of range turns off this tenant's calls and nothing
+        // else of the tenant.
+        let (calls, call_settings) =
+            match calls_policy_from_spec(spec.calls.as_ref()).and_then(|calls| {
+                Ok((
+                    calls,
+                    self.deployment_call_settings.resolve(spec.calls.as_ref())?,
+                ))
+            }) {
+                Ok((calls, settings)) => (calls, Ok(settings)),
+                Err(refusal) => (CALLS_OFF, Err(refusal)),
+            };
         let sfu = self
             .dedicated_sfu_of(
                 &tenant_id,
@@ -1357,6 +1432,7 @@ impl TenantHostResolver {
             auth_providers,
             declared_rooms,
             sfu,
+            call_settings,
         })
     }
 

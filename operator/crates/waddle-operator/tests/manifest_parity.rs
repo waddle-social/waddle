@@ -64,7 +64,42 @@ struct ServerCalls {
     #[serde(default)]
     token_ttl_seconds: Option<u32>,
     #[serde(default)]
+    #[allow(dead_code)]
+    recording_enabled: Option<bool>,
+    #[serde(default)]
+    recording_retention_days: Option<u32>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    captions_enabled: Option<bool>,
+    #[serde(default)]
+    default_language: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    guests_enabled: Option<bool>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    visitors_enabled: Option<bool>,
+    #[serde(default)]
+    audit_retention_days: Option<u32>,
+    #[serde(default)]
+    max_guest_invitation_lifetime_seconds: Option<u32>,
+    #[serde(default)]
+    max_concurrent_recordings: Option<i64>,
+    #[serde(default)]
+    max_concurrent_captioned_calls: Option<i64>,
+    #[serde(default)]
     sfu: Option<ServerSfu>,
+}
+
+/// The server's `LanguageTag::parse`.
+fn server_language_tag_ok(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    let primary = subtags.next().unwrap_or_default();
+    tag.len() <= 35
+        && (2..=8).contains(&primary.len())
+        && primary.bytes().all(|b| b.is_ascii_alphabetic())
+        && subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// Mirror of the server's `TenantSfuSpec`, which denies unknown fields.
@@ -386,7 +421,8 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             errors.push("push fcm".to_owned());
         }
     }
-    // `calls_policy_from_spec` and `dedicated_sfu_config`: an invalid block disables the tenant.
+    // `calls_policy_from_spec` and `dedicated_sfu_config`: an invalid value turns off the
+    // tenant's calls, and an invalid `sfu` disables the tenant.
     if let Some(calls) = &manifest.calls {
         if calls.max_concurrent_rooms == Some(0) {
             errors.push("calls.maxConcurrentRooms".to_owned());
@@ -399,6 +435,38 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             .is_some_and(|s| !(30..=3600).contains(&s))
         {
             errors.push("calls.tokenTtlSeconds".to_owned());
+        }
+        // `DeploymentCallSettings::resolve`, the rules no deployment changes: a value out
+        // of range turns off the tenant's calls.
+        if calls.recording_retention_days == Some(0) {
+            errors.push("calls.recordingRetentionDays".to_owned());
+        }
+        if calls.audit_retention_days == Some(0) {
+            errors.push("calls.auditRetentionDays".to_owned());
+        }
+        if calls
+            .max_guest_invitation_lifetime_seconds
+            .is_some_and(|s| s < 60)
+        {
+            errors.push("calls.maxGuestInvitationLifetimeSeconds".to_owned());
+        }
+        if calls
+            .default_language
+            .as_deref()
+            .is_some_and(|tag| !server_language_tag_ok(tag))
+        {
+            errors.push("calls.defaultLanguage".to_owned());
+        }
+        for (field, limit) in [
+            ("maxConcurrentRecordings", calls.max_concurrent_recordings),
+            (
+                "maxConcurrentCaptionedCalls",
+                calls.max_concurrent_captioned_calls,
+            ),
+        ] {
+            if limit.is_some_and(|limit| u32::try_from(limit).is_err()) {
+                errors.push(format!("calls.{field}"));
+            }
         }
         if let Some(sfu) = &calls.sfu {
             let url_ok = url::Url::parse(&sfu.ws_url)
@@ -677,6 +745,16 @@ fn valid_calls() -> serde_json::Value {
         "maxConcurrentRooms": 10,
         "maxParticipantsPerRoom": 25,
         "tokenTtlSeconds": 300,
+        "recordingEnabled": false,
+        "recordingRetentionDays": 30,
+        "captionsEnabled": true,
+        "defaultLanguage": "nb-NO",
+        "guestsEnabled": false,
+        "visitorsEnabled": true,
+        "auditRetentionDays": 730,
+        "maxGuestInvitationLifetimeSeconds": 86400,
+        "maxConcurrentRecordings": 0,
+        "maxConcurrentCaptionedCalls": 3,
         "sfu": {
             "wsUrl": "wss://livekit.rawkode.chat",
             "apiKey": "APIa1b2c3",
@@ -720,7 +798,34 @@ fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
         .into_iter()
         .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
         .expect("rawkode.chat fixture");
-    let edits: [(&str, Option<&str>, &str, serde_json::Value); 11] = [
+    let edits: [(&str, Option<&str>, &str, serde_json::Value); 18] = [
+        (
+            "no recording days",
+            None,
+            "recordingRetentionDays",
+            0.into(),
+        ),
+        ("no audit days", None, "auditRetentionDays", 0.into()),
+        (
+            "short invitation lifetime",
+            None,
+            "maxGuestInvitationLifetimeSeconds",
+            59.into(),
+        ),
+        (
+            "language in words",
+            None,
+            "defaultLanguage",
+            "english, please".into(),
+        ),
+        ("empty language", None, "defaultLanguage", "".into()),
+        ("one-letter language", None, "defaultLanguage", "e".into()),
+        (
+            "language with an empty subtag",
+            None,
+            "defaultLanguage",
+            "en-".into(),
+        ),
         ("zero rooms", None, "maxConcurrentRooms", 0.into()),
         ("one participant", None, "maxParticipantsPerRoom", 1.into()),
         ("short token ttl", None, "tokenTtlSeconds", 29.into()),
@@ -1127,6 +1232,26 @@ fn extension_catalog_parses_under_the_server_config_shape() {
             && limits.memory_bytes.is_none()
             && limits.http_max_request_bytes.is_none()
     );
+}
+
+#[test]
+fn a_calls_limit_below_zero_is_refused_by_the_operator_and_the_server() {
+    for field in ["maxConcurrentRecordings", "maxConcurrentCaptionedCalls"] {
+        let mut calls = valid_calls();
+        calls[field] = (-1).into();
+        assert!(
+            serde_json::from_value::<waddle_operator_crd::TenantCallsSpec>(calls.clone()).is_err(),
+            "{field}: the operator must not read it"
+        );
+        let manifest =
+            serde_json::json!({"tenantId": "t.example", "admins": ["a@t.example"], "calls": calls})
+                .to_string();
+        assert_eq!(
+            server_manifest_errors(&manifest),
+            [format!("calls.{field}")],
+            "{field}: the server turns the tenant's calls off"
+        );
+    }
 }
 
 #[test]

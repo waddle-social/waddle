@@ -104,11 +104,44 @@ pub struct TenantCallsSpec {
     /// 3600. The SFU's own `LIVEKIT_TOKEN_TTL_SECONDS` still bounds it.
     #[serde(default)]
     pub token_ttl_seconds: Option<u32>,
-    /// Days this tenant's audit trail is kept (at least 1). Without it the
-    /// deployment's default applies; the deployment's minimum bounds it
-    /// ([`crate::server::audit_retention`]).
+    /// Days this tenant's audit trail is kept (at least 1, never below the
+    /// deployment's minimum). Without it the deployment's default applies.
     #[serde(default)]
     pub audit_retention_days: Option<u32>,
+    /// Calls of this tenant may be recorded. This and the settings below
+    /// take the deployment's value when left out
+    /// ([`crate::server::tenant_call_settings`]).
+    #[serde(default)]
+    pub recording_enabled: Option<bool>,
+    /// Days a recording is kept (at least 1, never above the deployment's
+    /// maximum).
+    #[serde(default)]
+    pub recording_retention_days: Option<u32>,
+    /// Calls of this tenant may be captioned.
+    #[serde(default)]
+    pub captions_enabled: Option<bool>,
+    /// The language tag of readable notice text and of captions when a call
+    /// starts (`en`, `nb-NO`).
+    #[serde(default)]
+    pub default_language: Option<String>,
+    /// Guests may join this tenant's calls.
+    #[serde(default)]
+    pub guests_enabled: Option<bool>,
+    /// Accounts of other tenants may join this tenant's calls.
+    #[serde(default)]
+    pub visitors_enabled: Option<bool>,
+    /// Longest lifetime of an ad hoc guest invitation, in seconds (at least
+    /// 60, never above the deployment's).
+    #[serde(default)]
+    pub max_guest_invitation_lifetime_seconds: Option<u32>,
+    /// Most recordings of this tenant running at once. 0 allows none. Read
+    /// as written, so that a value below 0 is refused as a calls setting
+    /// and does not make the whole manifest unparseable.
+    #[serde(default)]
+    pub max_concurrent_recordings: Option<i64>,
+    /// Most captioned calls of this tenant at once. 0 allows none.
+    #[serde(default)]
+    pub max_concurrent_captioned_calls: Option<i64>,
     /// A LiveKit SFU of this tenant's own. Without it the tenant's calls
     /// run on the deployment's shared SFU (`LIVEKIT_*`).
     #[serde(default)]

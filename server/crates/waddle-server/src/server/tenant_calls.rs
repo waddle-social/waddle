@@ -53,8 +53,9 @@ pub(crate) fn whole_number_var(
     }
 }
 
-/// Why a manifest's `calls` block is refused. The tenant is disabled, as for
-/// any other invalid manifest value.
+/// Why a manifest's `calls` block is refused. A setting out of range turns
+/// off the tenant's calls and nothing else of the tenant; a dedicated SFU
+/// that cannot be built ([`Self::Sfu`]) disables the tenant.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidTenantCalls {
     #[error("calls.maxConcurrentRooms must be at least 1 (set calls.enabled to false to refuse every call)")]
@@ -65,6 +66,29 @@ pub enum InvalidTenantCalls {
     TokenTtlSeconds,
     #[error("calls.auditRetentionDays must be at least 1")]
     AuditRetentionDays,
+    #[error(
+        "calls.auditRetentionDays must not be below the deployment's minimum of {minimum} days"
+    )]
+    AuditRetentionBelowMinimum { minimum: u32 },
+    #[error("calls.recordingRetentionDays must be at least 1")]
+    RecordingRetentionDays,
+    #[error(
+        "calls.recordingRetentionDays must not be above the deployment's maximum of {maximum} days"
+    )]
+    RecordingRetentionAboveMaximum { maximum: u32 },
+    #[error("calls.defaultLanguage must be a language tag such as en or nb-NO")]
+    DefaultLanguage,
+    #[error("calls.maxConcurrentRecordings must be a whole number of at least 0")]
+    MaxConcurrentRecordings,
+    #[error("calls.maxConcurrentCaptionedCalls must be a whole number of at least 0")]
+    MaxConcurrentCaptionedCalls,
+    #[error(
+        "calls.maxGuestInvitationLifetimeSeconds must be at least {} seconds",
+        crate::server::tenant_call_settings::MIN_GUEST_INVITATION_LIFETIME_SECONDS
+    )]
+    GuestInvitationLifetime,
+    #[error("calls.maxGuestInvitationLifetimeSeconds must not be above the deployment's {maximum} seconds")]
+    GuestInvitationLifetimeAboveMaximum { maximum: u32 },
     #[error(transparent)]
     Sfu(#[from] crate::server::tenant_sfu::InvalidTenantSfu),
 }
@@ -82,9 +106,6 @@ pub fn calls_policy_from_spec(
     }
     if spec.max_participants_per_room.is_some_and(|max| max < 2) {
         return Err(InvalidTenantCalls::MaxParticipantsPerRoom);
-    }
-    if spec.audit_retention_days == Some(0) {
-        return Err(InvalidTenantCalls::AuditRetentionDays);
     }
     let token_ttl = spec
         .token_ttl_seconds
