@@ -3,6 +3,7 @@ use crate::ingress_substrate::MessageEnvelope;
 use std::collections::BTreeSet;
 use waddle_xmpp::inbox::storage::GroupchatNotificationRecoveryKey;
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey, NotificationActivityMutation};
+use waddle_xmpp::xep::xep0308::is_correction_message;
 use waddle_xmpp::xep::xep0424::is_retraction_message;
 
 use super::{IngressUowError, IngressUowTransaction, IngressWrite};
@@ -498,8 +499,10 @@ impl RecoveryReceiptRepository {
         row: &waddle_xmpp::pending_delivery::PendingRow,
     ) -> Result<bool, IngressUowError> {
         let Some(candidate) = pending_candidate_from_envelope(envelope, row)? else {
-            // The canonical retraction itself proves suppression for this parent.
-            return Ok(is_retraction_message(envelope.message()));
+            // The canonical retraction or correction itself proves
+            // suppression for this parent.
+            return Ok(is_retraction_message(envelope.message())
+                || is_correction_message(envelope.message()));
         };
         Self::attach_existing_candidate_lineage(
             tx,
@@ -521,8 +524,10 @@ impl RecoveryReceiptRepository {
         row: &waddle_xmpp::pending_delivery::PendingRow,
     ) -> Result<bool, IngressUowError> {
         let Some(candidate) = pending_candidate_from_envelope(envelope, row)? else {
-            // The canonical retraction itself proves suppression for this parent.
-            return Ok(is_retraction_message(envelope.message()));
+            // The canonical retraction or correction itself proves
+            // suppression for this parent.
+            return Ok(is_retraction_message(envelope.message())
+                || is_correction_message(envelope.message()));
         };
         NotificationOutboxStore::attach_existing_candidate_lineage_in_write(
             tx,

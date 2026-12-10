@@ -16,6 +16,13 @@ export interface MessageReference {
   anchor?: string;
 }
 
+/** Body range of an XEP-0513 `@everyone` / `@here` mention, in code points. */
+export interface BroadcastSpan {
+  kind: "everyone" | "here";
+  begin: number;
+  end: number;
+}
+
 export interface RichMessage {
   body: string;
   markup: MarkupSpan[];

@@ -211,10 +211,11 @@ export function useDirectMessageConversations(
 
   function rememberRead(peerJid: string, lastMessageAt?: string) {
     const bare = barePeerJid(peerJid);
-    const readAt = Math.max(
-      Math.floor(Date.now() / 1000),
-      Math.floor(conversationTimestamp(lastMessageAt) / 1000),
-    );
+    // Read through the last message shown, not "now": the server stamps
+    // inbox rows with its clock, so a client clock ahead of it would zero a
+    // newer message's unread. "Now" only when there's no message time.
+    const lastShownAt = Math.floor(conversationTimestamp(lastMessageAt) / 1000);
+    const readAt = lastShownAt > 0 ? lastShownAt : Math.floor(Date.now() / 1000);
     localReadAtByJid.value = { ...localReadAtByJid.value, [bare]: readAt };
   }
 
@@ -277,7 +278,10 @@ export function useDirectMessageConversations(
       ...(lastMessageAt ? { lastMessageAt } : {}),
       unreadCount: localReadAt >= entry.lastUpdated
         ? 0
-        : existingTimestamp >= serverTimestamp
+        // Same second (server rows are whole seconds, live messages carry ms):
+        // the server row is newer state for the same last message (e.g. read on
+        // another device), so it wins.
+        : Math.floor(existingTimestamp / 1000) > Math.floor(serverTimestamp / 1000)
           ? Math.max(existing?.unreadCount ?? 0, entry.unread)
           : entry.unread,
       presenceShow: presenceByJid.value[bare] ?? existing?.presenceShow ?? "offline",

@@ -1041,7 +1041,7 @@ CREATE TABLE notification_candidates (
             policy_error_count INTEGER NOT NULL DEFAULT 0,
             next_attempt_at_ms INTEGER,
             outboxed_at_ms INTEGER,
-            suppressed_reason TEXT CONSTRAINT notification_candidates_suppressed_reason_check CHECK (suppressed_reason IS NULL OR suppressed_reason IN ('xep0357_self', 'xep0357_no_registration', 'xep0357_registration_disabled', 'xep0492_never', 'xep0492_on_mention_miss', 'xep0191_blocked', 'xep0513_noping', 'xep0513_active_miss', 'waddle_dnd', 'provider_rejected', 'provider_token_expired', 'xep0357_push_service_degraded', 'unread_zero_at_publish', 'policy_retries_exhausted', 'xep0444_reaction')),
+            suppressed_reason TEXT CONSTRAINT notification_candidates_suppressed_reason_check CHECK (suppressed_reason IS NULL OR suppressed_reason IN ('xep0357_self', 'xep0357_no_registration', 'xep0357_registration_disabled', 'xep0492_never', 'xep0492_on_mention_miss', 'xep0191_blocked', 'xep0513_noping', 'xep0513_active_miss', 'waddle_dnd', 'provider_rejected', 'provider_token_expired', 'xep0357_push_service_degraded', 'unread_zero_at_publish', 'policy_retries_exhausted', 'xep0444_reaction', 'message_retracted')),
             noping INTEGER NOT NULL DEFAULT 0,
             no_store INTEGER NOT NULL DEFAULT 0,
             no_permanent_store INTEGER NOT NULL DEFAULT 0,
@@ -1052,6 +1052,7 @@ CREATE TABLE notification_candidates (
             quarantined_suppressed_reason TEXT,
             call_sid TEXT,
             call_video INTEGER,
+            retracted_at_ms INTEGER,
             PRIMARY KEY (recipient_bare_jid, conversation_jid, thread_id, stanza_id_by, stanza_id, class)
         );
 
@@ -1147,6 +1148,17 @@ CREATE TABLE push_delivery_attempts (
                     last_error TEXT,
                     created_at_ms INTEGER NOT NULL, publish_job_id TEXT,
                     FOREIGN KEY (node) REFERENCES push_nodes(node) ON DELETE CASCADE,
+                    FOREIGN KEY (node, device_id) REFERENCES push_devices(node, device_id) ON DELETE CASCADE
+                );
+
+CREATE TABLE push_banner_marks (
+                    owner_bare_jid TEXT NOT NULL,
+                    conversation TEXT NOT NULL,
+                    thread TEXT NOT NULL DEFAULT '',
+                    node TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    seq INTEGER,
+                    PRIMARY KEY (owner_bare_jid, conversation, thread, node, device_id),
                     FOREIGN KEY (node, device_id) REFERENCES push_devices(node, device_id) ON DELETE CASCADE
                 );
 

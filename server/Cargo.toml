@@ -127,6 +127,7 @@ uuid = { version = "1.23", features = ["v4", "v7", "serde", "js"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
 url = "2.5"
+percent-encoding = "2.3"
 base64 = "0.22"
 rand = "0.10"
 hex = "0.4"

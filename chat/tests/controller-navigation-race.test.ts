@@ -167,7 +167,7 @@ function harness(initialPath = "/r/general", discoveredTopology = topology, supp
     } as never);
     useThreadPanels({
       ...shared, ...roomSync, managedMucDomain, isActiveDirectDmSurface: () => !!dmConversations.activePeerJid.value,
-      channelUnread: {}, threads: {}, openDm: dmSync.handleOpenDm, exitReactionMode: noop, updateUrl,
+      channelUnread: { inboxState: ref({ channels: new Map(), threads: new Map() }) }, threads: {}, openDm: dmSync.handleOpenDm, exitReactionMode: noop, updateUrl,
     } as never);
     routeSync = useRouteSync({
       ...shared, openDm: dmSync.handleOpenDm, selectGroupDm: roomSync.selectGroupDm, clearPendingChannelRoomJidSelection,

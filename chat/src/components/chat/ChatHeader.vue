@@ -22,7 +22,7 @@ import type { RoomLocation } from "@/lib/channel-grouping";
 import type { ConnectionNoticeCopy } from "@/lib/connection-notice";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { OccupantPresence } from "@/lib/xmpp-client";
-import type { NotifySettingsStore } from "@/lib/notify-settings";
+import { roomConversationKind, type NotifySettingsStore } from "@/lib/notify-settings";
 import type { MemberLoadState } from "@/waddles/directory";
 
 interface ConnectionStatusClasses {
@@ -423,7 +423,7 @@ const memberButtonCopy = computed(() => {
           v-if="channel?.jid"
           :room-jid="channel.jid"
           :room-name="channel.name"
-          conversation-kind="private-group"
+          :conversation-kind="roomConversationKind(channel.features)"
           :client="xmppClient ?? null"
           :store="notifySettings"
         />
@@ -557,7 +557,7 @@ const memberButtonCopy = computed(() => {
             variant="submenu"
             :room-jid="channel.jid"
             :room-name="channel.name"
-            conversation-kind="private-group"
+            :conversation-kind="roomConversationKind(channel.features)"
             :client="xmppClient ?? null"
             :store="notifySettings"
           />

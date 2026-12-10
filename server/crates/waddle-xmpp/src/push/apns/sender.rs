@@ -39,6 +39,9 @@ const MAX_ERROR_BODY_BYTES: usize = 4096;
 pub enum ApnsPushType {
     Alert,
     Voip,
+    /// A silent push (`content-available`): Apple requires
+    /// [`ApnsPriority::PowerConsiderate`] with it.
+    Background,
 }
 
 impl ApnsPushType {
@@ -46,6 +49,7 @@ impl ApnsPushType {
         HeaderValue::from_static(match self {
             Self::Alert => "alert",
             Self::Voip => "voip",
+            Self::Background => "background",
         })
     }
 }
@@ -356,6 +360,7 @@ mod tests {
                 node: "node-1",
                 badge_count: Some(2),
                 content: None,
+                seq: None,
             })
             .expect("alert class")
             .encode()

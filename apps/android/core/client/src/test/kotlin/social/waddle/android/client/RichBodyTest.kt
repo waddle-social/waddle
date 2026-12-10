@@ -292,13 +292,27 @@ class RichBodyTest {
     }
 
     @Test
-    fun `unknown targets and broadcasts keep the typed text`() {
-        val body = "@bob and @everyone"
+    fun `unknown targets read as their localpart and broadcasts keep the typed text`() {
+        // The sender typed a name; the reference names an account nobody knows a name for.
+        val body = "@Robert and @everyone"
         val result = blocks(
             body,
-            references = listOf(mention("xmpp:bob@waddle.social", 0u, 4u)),
-            broadcasts = listOf(WaddleBroadcastSpan(kind = WaddleBroadcastKind.EVERYONE, start = 9u, end = 18u)),
+            references = listOf(mention("xmpp:b%23ob@waddle.social", 0u, 7u)),
+            broadcasts = listOf(WaddleBroadcastSpan(kind = WaddleBroadcastKind.EVERYONE, start = 12u, end = 21u)),
         ).withMentionLabels { uri -> if (uri == BROADCAST_EVERYONE) "Everyone Else" else null }
-        assertEquals("@bob and @everyone", paragraphText(result[0]))
+        assertEquals("@b#ob and @everyone", paragraphText(result[0]))
+    }
+
+    @Test
+    fun `adjacent mentions of one person stay two mentions`() {
+        val body = "@al@al"
+        val result = blocks(
+            body,
+            references = listOf(
+                mention("xmpp:alice@waddle.social", 0u, 3u),
+                mention("xmpp:alice@waddle.social", 3u, 6u),
+            ),
+        ).withMentionLabels { "Alice" }
+        assertEquals(listOf("@Alice", "@Alice"), (result[0] as RichBlock.Paragraph).runs.map { it.text })
     }
 }

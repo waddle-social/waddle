@@ -343,6 +343,21 @@ pub(super) async fn handle_pubsub_iq(
                             },
                         )
                         .await;
+                        // XEP-0490: the account displayed a chat through
+                        // the published stanza-id; the inbox read position
+                        // follows it like an XEP-0333 displayed marker.
+                        if is_pep
+                            && target_jid == user_jid
+                            && node == waddle_xmpp::xep::xep0490::PEP_NODE_MDS_DISPLAYED
+                        {
+                            sync_inbox_from_mds_publish(
+                                state,
+                                &user_jid,
+                                &publish_result.item_id,
+                                &item,
+                            )
+                            .await;
+                        }
                         // PEP → community feed bridge. Shadow-publish
                         // a typed feed entry on `community.<domain>`
                         // for mood / activity / tune / avatar /
@@ -902,6 +917,31 @@ fn provider_owned_node_refusal(request: &PubSubRequest) -> Option<&'static str> 
 /// Reconcile a client's publish to its own vCard4 node against the
 /// stored item (`crate::profile::owned_fields`). Returns the item to
 /// store, or the serialized error response.
+/// XEP-0490: move the inbox read position of the chat an MDS item names.
+/// The item id is the chat's JID; an item that is not a well-formed
+/// `<displayed/>` for a bare-JID chat changes nothing here (the publish
+/// itself already succeeded, XEP-0490 §"Business Rules").
+async fn sync_inbox_from_mds_publish(
+    state: &WebSocketState,
+    owner: &BareJid,
+    item_id: &str,
+    item: &waddle_xmpp::pubsub::PubSubItem,
+) {
+    let Ok(chat) = item_id.parse::<BareJid>() else {
+        return;
+    };
+    let Some(Ok(displayed)) = item
+        .payload
+        .as_ref()
+        .map(waddle_xmpp::xep::xep0490::parse_displayed_element)
+    else {
+        return;
+    };
+    let deps = crate::server::routes::websocket::interpret_loop::build_interpret_deps(state, None);
+    crate::server::routes::interpret::mark_inbox_read_from_mds(&deps, owner, &chat, &displayed)
+        .await;
+}
+
 async fn reconcile_own_vcard4_publish(
     iq: &xmpp_parsers::iq::Iq,
     (response_from, response_to): (Option<&str>, Option<&str>),

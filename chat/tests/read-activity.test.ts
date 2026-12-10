@@ -19,6 +19,7 @@ function makeReadActivityHarness(options: {
   const latestRemoteMessageId = ref<string | null>(options.latestId);
   const markRead = mock(() => undefined);
   const clearChannelActivity = mock(() => undefined);
+  const mentionedChannelCounts = ref<Record<string, number>>({});
   const markDisplayed = mock(() => undefined);
   const scope = effectScope();
 
@@ -54,6 +55,7 @@ function makeReadActivityHarness(options: {
         isPinnedAtEdge: ref(true),
         latestRemoteMessageId,
         clearChannelActivity,
+        mentionedChannelCounts,
       } as never,
       dmMessaging: {
         isPinnedAtEdge: ref(true),
@@ -70,6 +72,8 @@ function makeReadActivityHarness(options: {
     inboxState,
     dmUnread,
     inboxUnreadCount: activity.inboxUnreadCount,
+    computedChannelUnreadMap: activity.computedChannelUnreadMap,
+    mentionedChannelCounts,
     clearChannelActivity,
     markDisplayed,
     markRead,
@@ -78,6 +82,33 @@ function makeReadActivityHarness(options: {
 }
 
 describe("useChatReadActivity", () => {
+  test("merges live mention counts into the channel unread map (group DMs included)", () => {
+    const h = makeReadActivityHarness({ unread: 0, latestId: null });
+    try {
+      h.mentionedChannelCounts.value = { [h.groupJid]: 2 };
+      expect(h.computedChannelUnreadMap.value.group?.mentions).toBe(2);
+    } finally {
+      h.stop();
+    }
+  });
+
+  test("a room read elsewhere clears its mention badge, a fresh mention does not", async () => {
+    const h = makeReadActivityHarness({ unread: 0, latestId: null });
+    const row = { kind: "muc" as const, partner: "group@conference.example.com", lastStanzaId: "s", lastUpdated: 1 };
+    try {
+      h.inboxState.value = applyEntries(h.inboxState.value, [{ ...row, unread: 0 }]);
+      await Promise.resolve();
+      h.inboxState.value = applyEntries(h.inboxState.value, [{ ...row, unread: 2 }]);
+      await Promise.resolve();
+      expect(h.clearChannelActivity).not.toHaveBeenCalledWith(row.partner);
+      h.inboxState.value = markReadInState(h.inboxState.value, row.partner);
+      await Promise.resolve();
+      expect(h.clearChannelActivity).toHaveBeenCalledWith(row.partner);
+    } finally {
+      h.stop();
+    }
+  });
+
   test("counts what the Inbox lists: room threads, group DMs and direct messages, not unknown rooms", () => {
     const h = makeReadActivityHarness({ unread: 0, latestId: null });
     const entry = { kind: "muc" as const, lastStanzaId: "s", lastUpdated: 1 };

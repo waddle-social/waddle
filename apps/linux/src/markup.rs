@@ -17,7 +17,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
-use waddle_xmpp_client_ffi::{WaddleMarkupSpan, WaddleMarkupSpanType};
+use waddle_xmpp_client_ffi::{
+    WaddleBroadcastSpan, WaddleMarkupSpan, WaddleMarkupSpanType, WaddleReference,
+    WaddleReferenceType,
+};
+use waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri;
 
 /// Entries kept in the index.
 const CAPACITY: usize = 4096;
@@ -32,6 +36,9 @@ pub enum Style {
     Blockquote,
     /// Waddle's `urn:waddle:markup:0` link span; carries a `uri`.
     Link,
+    /// A received mention: an XEP-0372 reference carries the `xmpp:` URI
+    /// of the person, an XEP-0513 `@everyone` / `@here` none. Never sent.
+    Mention,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,12 +81,39 @@ pub fn from_wire(spans: &[WaddleMarkupSpan]) -> Vec<Span> {
         .collect()
 }
 
+/// The mention spans of a received message: its XEP-0372 mention
+/// references that name a JID, and its XEP-0513 room mentions.
+pub fn mentions(references: &[WaddleReference], broadcasts: &[WaddleBroadcastSpan]) -> Vec<Span> {
+    let people = references
+        .iter()
+        .filter(|reference| {
+            reference.ref_type == WaddleReferenceType::Mention
+                && bare_jid_of_xmpp_uri(&reference.uri).is_some()
+        })
+        .map(|reference| Span {
+            uri: Some(reference.uri.clone()),
+            ..Span::new(
+                Style::Mention,
+                reference.begin as usize,
+                reference.end as usize,
+            )
+        });
+    let rooms = broadcasts
+        .iter()
+        .map(|span| Span::new(Style::Mention, span.start as usize, span.end as usize));
+    people
+        .chain(rooms)
+        .filter(|span| span.start < span.end)
+        .collect()
+}
+
 /// Spans for the wire, moved `offset` characters right (a reply's
-/// fallback quote comes first in the body). Links are never composed.
+/// fallback quote comes first in the body). Links and mentions are never
+/// composed.
 pub fn to_wire(spans: &[Span], offset: usize) -> Vec<WaddleMarkupSpan> {
     spans
         .iter()
-        .filter(|span| span.style != Style::Link)
+        .filter(|span| !matches!(span.style, Style::Link | Style::Mention))
         .filter_map(|span| {
             Some(WaddleMarkupSpan {
                 span_type: match span.style {
@@ -89,7 +123,7 @@ pub fn to_wire(spans: &[Span], offset: usize) -> Vec<WaddleMarkupSpan> {
                     Style::Code => WaddleMarkupSpanType::Code,
                     Style::CodeBlock => WaddleMarkupSpanType::CodeBlock,
                     Style::Blockquote => WaddleMarkupSpanType::Blockquote,
-                    Style::Link => return None,
+                    Style::Link | Style::Mention => return None,
                 },
                 start: u32::try_from(span.start + offset).ok()?,
                 end: u32::try_from(span.end + offset).ok()?,
@@ -397,8 +431,8 @@ fn markers(style: Style) -> Option<(&'static str, &'static str)> {
         Style::Strikethrough => Some(("~~", "~~")),
         Style::Code => Some(("`", "`")),
         Style::CodeBlock => Some(("```\n", "\n```")),
-        // `>` already lives in the body; links are plain text.
-        Style::Blockquote | Style::Link => None,
+        // `>` already lives in the body; links and mentions are plain text.
+        Style::Blockquote | Style::Link | Style::Mention => None,
     }
 }
 
@@ -633,6 +667,17 @@ pub fn lookup(conversation: &str, ids: &[Option<&str>], body: &str) -> Vec<Span>
         .unwrap_or_default()
 }
 
+/// The body and spans last recorded for a message, whatever text it is
+/// shown with elsewhere (a quote's snippet, a pin's server preview).
+pub fn recorded(conversation: &str, id: &str) -> Option<(String, Vec<Span>)> {
+    INDEX
+        .lock()
+        .ok()?
+        .entries
+        .get(&key(conversation, id))
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,6 +777,45 @@ mod tests {
         assert_eq!((wire[0].start, wire[0].end), (10, 12));
         assert_eq!(wire[0].span_type, WaddleMarkupSpanType::Bold);
         assert!(wire[0].uri.is_none());
+    }
+
+    #[test]
+    fn mentions_come_from_mention_references_and_room_mentions() {
+        use waddle_xmpp_client_ffi::WaddleBroadcastKind;
+        let reference = |ref_type, uri: &str, begin, end| WaddleReference {
+            ref_type,
+            uri: uri.into(),
+            begin,
+            end,
+            anchor: None,
+        };
+        let spans = mentions(
+            &[
+                reference(WaddleReferenceType::Mention, "xmpp:ann@x.test", 0, 4),
+                reference(WaddleReferenceType::Data, "xmpp:bob@x.test", 5, 9),
+                reference(WaddleReferenceType::Mention, "https://x.test", 5, 9),
+                reference(WaddleReferenceType::Mention, "xmpp:cy@x.test", 0, 0),
+            ],
+            &[WaddleBroadcastSpan {
+                kind: WaddleBroadcastKind::Here,
+                start: 10,
+                end: 15,
+            }],
+        );
+        assert_eq!(
+            spans,
+            [
+                Span {
+                    uri: Some("xmpp:ann@x.test".into()),
+                    ..span(Style::Mention, 0, 4)
+                },
+                span(Style::Mention, 10, 15),
+            ]
+        );
+        assert!(
+            to_wire(&spans, 0).is_empty(),
+            "mentions are never sent as markup"
+        );
     }
 
     #[test]

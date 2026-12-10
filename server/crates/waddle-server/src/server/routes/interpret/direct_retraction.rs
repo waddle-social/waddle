@@ -1,4 +1,3 @@
-use super::groupchat_archive::scrub_unacked_for_tombstone;
 use super::{debug, warn, Deps, Message};
 use waddle_xmpp_core::xep0359::StanzaId;
 
@@ -169,7 +168,8 @@ pub(super) async fn apply_retraction_tombstone(
                 "ApplyRetractionTombstone: target row not found at replace time"
             );
             for scrub_target in &scrub_targets {
-                scrub_unacked_for_tombstone(
+                scrub_for_tombstone(
+                    deps.web_socket_state,
                     sm_session_registry,
                     pending_storage,
                     scrub_target,
@@ -187,7 +187,8 @@ pub(super) async fn apply_retraction_tombstone(
                 "ApplyRetractionTombstone: replace_with_tombstone failed"
             );
             for scrub_target in &scrub_targets {
-                scrub_unacked_for_tombstone(
+                scrub_for_tombstone(
+                    deps.web_socket_state,
                     sm_session_registry,
                     pending_storage,
                     scrub_target,
@@ -207,7 +208,8 @@ pub(super) async fn apply_retraction_tombstone(
     // and by the retraction author so a colliding wire id from a
     // DIFFERENT sender in the same conversation survives.
     for scrub_target in &scrub_targets {
-        scrub_unacked_for_tombstone(
+        scrub_for_tombstone(
+            deps.web_socket_state,
             sm_session_registry,
             pending_storage,
             scrub_target,
@@ -216,4 +218,29 @@ pub(super) async fn apply_retraction_tombstone(
         .await;
     }
     Some(StanzaId::new(original.id, jid::Jid::from(archive.clone())))
+}
+
+/// Cancel pending push notifications for the tombstoned message, then scrub
+/// both replay stores.
+async fn scrub_for_tombstone(
+    state: Option<&super::WebSocketState>,
+    sm_session_registry: Option<
+        &std::sync::Arc<waddle_xmpp::stream_management::InMemorySmSessionRegistry>,
+    >,
+    pending_storage: Option<
+        &std::sync::Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
+    >,
+    target: &waddle_xmpp::tombstone::TombstoneTarget,
+    site: &'static str,
+) {
+    if let Some(state) = state {
+        super::inbox_revision::cancel_pending_notifications(state, target).await;
+    }
+    super::groupchat_archive::scrub_unacked_for_tombstone(
+        sm_session_registry,
+        pending_storage,
+        target,
+        site,
+    )
+    .await;
 }

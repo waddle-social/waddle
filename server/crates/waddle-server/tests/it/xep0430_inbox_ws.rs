@@ -1343,6 +1343,122 @@ async fn xep0425_moderation_replaces_mentioned_non_member_row() {
     let _ = admin.close().await;
 }
 
+/// A durable member with a live session: the owner, whose row shows the
+/// peer's message as its last. Returns the room, both clients and the
+/// message's room-assigned stanza-id.
+async fn durable_member_fixture(
+    server: &TestServer,
+    name: &str,
+) -> (String, WsXmppClient, WsXmppClient, String) {
+    let mut admin = primary_client(server, name).await;
+    let room = create_channel(&mut admin, name, false).await;
+    join_as(&mut admin, &room, PRIMARY_USER).await;
+    let mut peer = peer_client(server, &format!("{name}-peer")).await;
+    join_as(&mut peer, &room, PEER_USER).await;
+    let reflection = send_groupchat(
+        &mut peer,
+        groupchat_xml(&room, "doomed-1", "doomed text", &[], None),
+        "doomed-1",
+    )
+    .await;
+    let row = wait_for_row(&mut admin, &room, |(_, preview)| {
+        preview.as_deref() == Some("doomed text")
+    })
+    .await;
+    assert_eq!(row.0, "1");
+    let target = room_stanza_id(&reflection, &room);
+    (room, admin, peer, target)
+}
+
+/// The next live XEP-0430 push for `room` that no longer shows "doomed
+/// text": `(unread, preview)`. No inbox query is sent, so the row can only
+/// arrive as a push.
+async fn revised_row_push(client: &mut WsXmppClient, room: &str) -> (String, Option<String>) {
+    let frame = client
+        .recv_matching(|frame| {
+            frame.contains("<push")
+                && frame.contains(NS_WADDLE_INBOX)
+                && frame.contains(room)
+                && !frame.contains("doomed text")
+        })
+        .await
+        .expect("the revised row is pushed live");
+    let message = Element::from_str(&frame).expect("push XML");
+    let push = message
+        .get_child("push", NS_WADDLE_INBOX)
+        .expect("inbox push");
+    let entry = push.get_child("entry", NS_INBOX).expect("entry");
+    assert_eq!(entry.attr("jid"), Some(room));
+    (
+        entry.attr("unread").unwrap_or_default().to_string(),
+        push.get_child("metadata", NS_WADDLE_INBOX)
+            .and_then(|metadata| metadata.attr("preview"))
+            .map(str::to_string),
+    )
+}
+
+/// XEP-0424 §"Group Chats": a retraction of the row's last message clears
+/// the preview on a durable member's live devices, without a new unread.
+#[tokio::test]
+async fn xep0424_room_retraction_pushes_the_cleared_preview_to_live_members() {
+    let _guard = TEST_SERIAL.lock().await;
+    let server = mention_server();
+    let (room, mut admin, mut peer, target) = durable_member_fixture(&server, "live-retract").await;
+
+    let retraction = Element::builder("message", CLIENT_NS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "groupchat")
+        .attr(minidom::rxml::xml_ncname!("to").to_owned(), room.as_str())
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), "retract-live")
+        .append(
+            Element::builder("retract", NS_RETRACT)
+                .attr(minidom::rxml::xml_ncname!("id").to_owned(), target)
+                .build(),
+        )
+        .build();
+    let _ = send_groupchat(&mut peer, element_to_xml(retraction), "retract-live").await;
+
+    assert_eq!(
+        revised_row_push(&mut admin, &room).await,
+        ("1".to_owned(), None),
+        "the retraction clears the preview and is not a new unread message"
+    );
+    let _ = peer.close().await;
+    let _ = admin.close().await;
+}
+
+/// XEP-0425: a moderation of the row's last message clears the preview on a
+/// durable member's live devices, without a new unread.
+#[tokio::test]
+async fn xep0425_moderation_pushes_the_cleared_preview_to_live_members() {
+    let _guard = TEST_SERIAL.lock().await;
+    let server = mention_server();
+    let (room, mut admin, peer, target) = durable_member_fixture(&server, "live-moderate").await;
+
+    let moderate = Element::builder("iq", CLIENT_NS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), "moderate-live")
+        .attr(minidom::rxml::xml_ncname!("to").to_owned(), room.as_str())
+        .append(
+            Element::builder("moderate", NS_MODERATE)
+                .attr(minidom::rxml::xml_ncname!("id").to_owned(), target)
+                .append(Element::builder("retract", NS_RETRACT).build())
+                .build(),
+        )
+        .build();
+    admin
+        .send(&element_to_xml(moderate))
+        .await
+        .expect("send moderation");
+
+    assert_eq!(
+        revised_row_push(&mut admin, &room).await,
+        ("1".to_owned(), None),
+        "the moderation clears the preview and is not a new unread message"
+    );
+    let _ = peer.close().await;
+    let _ = admin.close().await;
+}
+
 #[tokio::test]
 async fn xep0308_correction_replaces_mentioned_non_member_row() {
     let _guard = TEST_SERIAL.lock().await;
@@ -1729,6 +1845,302 @@ async fn xep0430_groupchat_markers_read_through_the_marked_message_only() {
     let _ = peer.close().await;
 }
 
+// ---------------------------------------------------------------------------
+// Revisions are not new messages: XEP-0308 corrections, XEP-0444 reactions
+// and XEP-0424 retractions never count as unread. A correction or retraction
+// of the conversation's last message rewrites the row's preview.
+// ---------------------------------------------------------------------------
+
+const NS_REACTIONS: &str = "urn:xmpp:reactions:0";
+
+/// A chat message from the peer to the primary user carrying `payload`.
+async fn peer_sends_revision(
+    peer: &mut WsXmppClient,
+    primary: &mut WsXmppClient,
+    id: &str,
+    body: Option<&str>,
+    payload: Element,
+) {
+    let mut message = Element::builder("message", CLIENT_NS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "chat")
+        .attr(
+            minidom::rxml::xml_ncname!("to").to_owned(),
+            bare_of(PRIMARY_USER),
+        )
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), id)
+        .append(payload);
+    if let Some(body) = body {
+        message = message.append(
+            Element::builder("body", CLIENT_NS)
+                .append(body.to_string())
+                .build(),
+        );
+    }
+    peer.send(&element_to_xml(message.build()))
+        .await
+        .expect("send revision");
+    primary
+        .recv_matching(|frame| frame.contains(id))
+        .await
+        .expect("revision delivered");
+}
+
+/// `<name xmlns=ns id=target/>`, the shape XEP-0308, XEP-0424 and XEP-0444
+/// share; `reaction` adds one XEP-0444 `<reaction/>`.
+fn referencing(name: &str, ns: &str, target: &str, reaction: Option<&str>) -> Element {
+    let mut element =
+        Element::builder(name, ns).attr(minidom::rxml::xml_ncname!("id").to_owned(), target);
+    if let Some(reaction) = reaction {
+        element = element.append(
+            Element::builder("reaction", ns)
+                .append(reaction.to_string())
+                .build(),
+        );
+    }
+    element.build()
+}
+
+#[tokio::test]
+async fn xep0430_dm_revisions_do_not_count_as_unread() {
+    let _guard = TEST_SERIAL.lock().await;
+    let server = TestServer::start_with_extra_accounts(&[(PEER_USER, PEER_PASSWORD)]);
+    let mut primary = primary_client(&server, "rev-dm").await;
+    let mut peer = peer_client(&server, "rev-dm-peer").await;
+    let partner = peer_sends_dms(&mut primary, &mut peer, 2).await;
+
+    // XEP-0308: the corrected text of the last message becomes the preview.
+    peer_sends_revision(
+        &mut peer,
+        &mut primary,
+        "fix-1",
+        Some("edited"),
+        referencing("replace", NS_CORRECT, "dm-2", None),
+    )
+    .await;
+    let row = wait_for_row(&mut primary, &partner, |(_, preview)| {
+        preview.as_deref() == Some("edited")
+    })
+    .await;
+    assert_eq!(row.0, "2", "a correction is not a new unread message");
+
+    // XEP-0444: a reaction changes neither the count nor the preview.
+    peer_sends_revision(
+        &mut peer,
+        &mut primary,
+        "react-1",
+        None,
+        referencing("reactions", NS_REACTIONS, "dm-1", Some("+1")),
+    )
+    .await;
+    assert_unread_stays(&mut primary, &partner, "2", "a reaction is not unread").await;
+    let row = room_unread_and_preview(&mut primary, &partner, "after-react")
+        .await
+        .expect("row");
+    assert_eq!(row.1.as_deref(), Some("edited"), "a reaction is no preview");
+
+    // XEP-0424: retracting the last message removes its text from the row.
+    peer_sends_revision(
+        &mut peer,
+        &mut primary,
+        "retract-1",
+        Some("This person attempted to retract a previous message."),
+        referencing("retract", NS_RETRACT, "dm-2", None),
+    )
+    .await;
+    let row = wait_for_row(&mut primary, &partner, |(_, preview)| {
+        preview.as_deref() != Some("edited")
+    })
+    .await;
+    assert_eq!(row.0, "2", "a retraction is not a new unread message");
+
+    // Mark-read clears the row.
+    let mark_read = Element::builder("iq", CLIENT_NS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), "mr-1")
+        .append(
+            Element::builder("mark-read", NS_WADDLE_INBOX)
+                .attr(
+                    minidom::rxml::xml_ncname!("partner").to_owned(),
+                    partner.as_str(),
+                )
+                .build(),
+        )
+        .build();
+    primary
+        .send(&element_to_xml(mark_read))
+        .await
+        .expect("send mark-read");
+    wait_for_unread(&mut primary, &partner, "0").await;
+    // The read position is now the last message: a marker for an earlier
+    // one is stale and must not disturb the row.
+    primary
+        .send(&marker_dm(&partner, "displayed", "dm-1"))
+        .await
+        .expect("send stale marker");
+    assert_unread_stays(&mut primary, &partner, "0", "mark-read reads everything").await;
+
+    let _ = primary.close().await;
+    let _ = peer.close().await;
+}
+
+#[tokio::test]
+async fn xep0444_room_reaction_leaves_the_inbox_row_alone() {
+    let _guard = TEST_SERIAL.lock().await;
+    let server = mention_server();
+    let (room, mut admin, mut peer, _reflection) =
+        mentioned_peer_fixture(&server, "revise-react").await;
+
+    let reaction = Element::builder("message", CLIENT_NS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "groupchat")
+        .attr(minidom::rxml::xml_ncname!("to").to_owned(), room.as_str())
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), "react-1")
+        .append(referencing(
+            "reactions",
+            NS_REACTIONS,
+            "secret-1",
+            Some("+1"),
+        ))
+        .build();
+    let _ = send_groupchat(&mut admin, element_to_xml(reaction), "react-1").await;
+
+    assert_unread_stays(&mut peer, &room, "1", "a reaction is not unread").await;
+    let row = room_unread_and_preview(&mut peer, &room, "after-react")
+        .await
+        .expect("row");
+    assert_eq!(row.1.as_deref(), Some("secret @peer"));
+    let _ = peer.close().await;
+    let _ = admin.close().await;
+}
+
+/// A banned account can no longer open the room: its inbox rows go with the
+/// access, so they stop counting towards its unread totals.
+#[tokio::test]
+async fn xep0430_ban_removes_the_banned_accounts_room_row() {
+    let _guard = TEST_SERIAL.lock().await;
+    let server = mention_server();
+    let (room, mut admin, mut peer, _reflection) = mentioned_peer_fixture(&server, "ban-row").await;
+    admin_command(
+        &mut admin,
+        NODE_CHANNELS_SET_AFFILIATION,
+        "ban-peer",
+        &[
+            ("channel_jid", room.as_str()),
+            ("member_jid", bare_of(PEER_USER).as_str()),
+            ("affiliation", "outcast"),
+        ],
+    )
+    .await;
+    assert!(
+        room_unread_and_preview(&mut peer, &room, "after-ban")
+            .await
+            .is_none(),
+        "the ban deletes the banned account's row for the room"
+    );
+    assert_eq!(all_unread(&mut peer, "after-ban-fin").await, "0");
+    let _ = peer.close().await;
+    let _ = admin.close().await;
+}
+
+// ---------------------------------------------------------------------------
+// XEP-0490: "marking a chat as displayed on one device should mark that chat
+// as displayed on all devices" — an MDS publish moves the inbox read position
+// like an XEP-0333 displayed marker; a stanza-id not found in the chat is
+// ignored (§Business Rules).
+// ---------------------------------------------------------------------------
+
+const NS_PUBSUB: &str = "http://jabber.org/protocol/pubsub";
+const NS_MDS: &str = "urn:xmpp:mds:displayed:0";
+
+async fn publish_mds(client: &mut WsXmppClient, id: &str, chat: &str, stanza_id: &str) {
+    let iq = Element::builder("iq", CLIENT_NS)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), id)
+        .append(
+            Element::builder("pubsub", NS_PUBSUB)
+                .append(
+                    Element::builder("publish", NS_PUBSUB)
+                        .attr(minidom::rxml::xml_ncname!("node").to_owned(), NS_MDS)
+                        .append(
+                            Element::builder("item", NS_PUBSUB)
+                                .attr(minidom::rxml::xml_ncname!("id").to_owned(), chat)
+                                .append(
+                                    Element::builder("displayed", NS_MDS)
+                                        .append(
+                                            Element::builder("stanza-id", NS_SID)
+                                                .attr(
+                                                    minidom::rxml::xml_ncname!("by").to_owned(),
+                                                    bare_of(PRIMARY_USER),
+                                                )
+                                                .attr(
+                                                    minidom::rxml::xml_ncname!("id").to_owned(),
+                                                    stanza_id,
+                                                )
+                                                .build(),
+                                        )
+                                        .build(),
+                                )
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        )
+        .build();
+    client.send(&element_to_xml(iq)).await.expect("publish mds");
+    let result = client
+        .recv_matching(|frame| frame.contains("<iq") && frame.contains(id))
+        .await
+        .expect("publish result");
+    assert!(
+        result.contains("type='result'") || result.contains(r#"type="result""#),
+        "MDS publish failed: {result}"
+    );
+}
+
+#[tokio::test]
+async fn xep0490_mds_publish_reads_the_inbox_row_through_the_named_message() {
+    let _guard = TEST_SERIAL.lock().await;
+    let server = TestServer::start_with_extra_accounts(&[(PEER_USER, PEER_PASSWORD)]);
+    let mut primary = primary_client(&server, "mds-dm").await;
+    let mut peer = peer_client(&server, "mds-dm-peer").await;
+    let me = bare_of(PRIMARY_USER);
+    let partner = bare_of(PEER_USER);
+    let mut archive_ids = Vec::new();
+    for index in 1..=3 {
+        let id = format!("dm-{index}");
+        peer.send(&format!(
+            r#"<message xmlns='{CLIENT_NS}' type='chat' to='{me}' id='{id}'><body>body {index}</body></message>"#
+        ))
+        .await
+        .expect("send dm");
+        let delivered = primary
+            .recv_matching(|frame| frame.contains(&id))
+            .await
+            .expect("dm delivered");
+        archive_ids.push(room_stanza_id(&delivered, &me));
+    }
+    wait_for_unread(&mut primary, &partner, "3").await;
+
+    publish_mds(&mut primary, "mds-unknown", &partner, "no-such-archive-id").await;
+    assert_unread_stays(
+        &mut primary,
+        &partner,
+        "3",
+        "an unknown stanza-id is ignored",
+    )
+    .await;
+
+    publish_mds(&mut primary, "mds-2", &partner, &archive_ids[1]).await;
+    wait_for_unread(&mut primary, &partner, "1").await;
+
+    // The displayed state only moves forward.
+    publish_mds(&mut primary, "mds-1", &partner, &archive_ids[0]).await;
+    assert_unread_stays(&mut primary, &partner, "1", "an older MDS state is ignored").await;
+
+    let _ = primary.close().await;
+    let _ = peer.close().await;
+}
+
 #[tokio::test]
 async fn xep0430_account_disco_info_advertises_the_inbox() {
     let _guard = TEST_SERIAL.lock().await;
@@ -1764,4 +2176,102 @@ async fn xep0430_account_disco_info_advertises_the_inbox() {
     }
 
     let _ = primary.close().await;
+}
+
+// ---------------------------------------------------------------------------
+// Database projection storage: read position, row removal, thread replies.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn database_inbox_storage_reads_through_and_removes_rows() {
+    use waddle_xmpp::inbox::storage::InboxStorage;
+    use waddle_xmpp::inbox::{ConversationKind, InboxEntry};
+    use waddle_xmpp::mam::ArchiveOrdinal;
+
+    let storage = waddle_server::inbox::DatabaseInboxStorage::from_database(
+        waddle_server::db::Database::in_memory("inbox-storage")
+            .await
+            .expect("db"),
+    )
+    .await
+    .expect("inbox storage");
+    let jid = |raw: &str| raw.parse::<jid::BareJid>().expect("jid");
+    let (me, other) = (jid("me@example.com"), jid("other@example.com"));
+    let (room, kept) = (jid("room@muc.example.com"), jid("kept@muc.example.com"));
+    for user in [&me, &other] {
+        for partner in [&room, &kept] {
+            for (stanza, thread) in [
+                ("s1", None),
+                ("s2", Some("t1")),
+                ("s3", Some("t1")),
+                ("s3", Some("t1")),
+            ] {
+                let mut entry =
+                    InboxEntry::new(partner.clone(), ConversationKind::MucRoom, stanza, 100);
+                if let Some(thread) = thread {
+                    entry = entry.with_thread(thread);
+                }
+                storage.upsert(user, entry, true).await.expect("upsert");
+            }
+        }
+    }
+    let thread = storage
+        .get(&me, &room, Some("t1"))
+        .await
+        .expect("get")
+        .expect("thread row");
+    assert_eq!(
+        thread.reply_count, 1,
+        "re-projecting the same message is not another reply"
+    );
+
+    let later = ArchiveOrdinal::from_storage(7).expect("ordinal");
+    let earlier = ArchiveOrdinal::from_storage(3).expect("ordinal");
+    let read = storage
+        .mark_read_at(&me, &room, None, later)
+        .await
+        .expect("mark read")
+        .expect("row");
+    assert_eq!(read.unread, 0);
+    storage
+        .mark_read_at(&me, &room, None, earlier)
+        .await
+        .expect("mark read");
+    assert_eq!(
+        storage
+            .read_position(&me, &room, None)
+            .await
+            .expect("position"),
+        Some(later),
+        "the read position never moves back"
+    );
+
+    assert_eq!(
+        storage
+            .delete_conversation(&me, &room)
+            .await
+            .expect("delete"),
+        2
+    );
+    assert!(storage.get(&me, &room, None).await.expect("get").is_none());
+    assert!(storage
+        .list_threads(&me, &room)
+        .await
+        .expect("threads")
+        .is_empty());
+    assert!(storage.get(&me, &kept, None).await.expect("get").is_some());
+    assert_eq!(
+        storage.delete_room(&room).await.expect("delete"),
+        vec![other.clone()]
+    );
+    assert!(storage
+        .get(&other, &room, Some("t1"))
+        .await
+        .expect("get")
+        .is_none());
+    assert!(storage
+        .get(&other, &kept, Some("t1"))
+        .await
+        .expect("get")
+        .is_some());
 }

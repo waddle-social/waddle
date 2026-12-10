@@ -9,6 +9,7 @@ import type { ChatShellState } from "@/shell/state";
 import { resolveThreadEntryTarget } from "@/lib/threads-view-target";
 import { nextThreadStack, sameThreadStack } from "@/lib/thread-stack";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
+import { useChatWindowVisibility } from "@/shell/window-visibility";
 
 export type ActiveRightPanel = "thread" | "pinned" | "extension";
 
@@ -28,7 +29,6 @@ interface ThreadPanelsDeps {
   activeThreadTargetRequestId: Ref<number>;
   activeRightPanel: Ref<ActiveRightPanel | null>;
   activeExtensionRouteKey: Ref<ExtensionRouteKey | null>;
-  roomJidForChannelId: (channelId: string) => string | null;
   selectChannel: (channelId: string, options?: { roomJid?: string; surface?: "channels" | "dms" }) => Promise<void>;
   openDm: (peerJid: string) => Promise<void>;
   exitReactionMode: () => void;
@@ -58,7 +58,6 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
     activeThreadTargetRequestId,
     activeRightPanel,
     activeExtensionRouteKey,
-    roomJidForChannelId,
     selectChannel,
     openDm,
     exitReactionMode,
@@ -143,11 +142,6 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
     if (waddles.activeChannelId.value !== channelId) {
       await selectChannel(channelId);
     }
-    // Mark thread as read
-    const roomJid = roomJidForChannelId(channelId);
-    if (roomJid) {
-      channelUnread.markThreadRead(roomJid, threadId);
-    }
     openThread(threadId);
   }
 
@@ -217,6 +211,28 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
       exitReactionMode();
       updateUrl();
     },
+  );
+
+  // A thread on screen is read, however it was opened (Inbox, reply link,
+  // search, deep link, notification) and as new replies land while it stays
+  // open. Clears the inbox row here and, via the server push, on every other
+  // session of the account.
+  const { isWindowFocused } = useChatWindowVisibility();
+  watch(
+    () => {
+      const threadId = activeThreadStack.value.at(-1);
+      const roomJid = activeChannelRoomJid.value;
+      if (!threadId || !roomJid || ui.activePage.value !== "chat" || !isWindowFocused.value) return null;
+      // Stacked behind the pinned or extension panel, the thread is only a collapsed bar.
+      if (activeRightPanel.value !== "thread") return null;
+      if (isActiveDirectDmSurface()) return null;
+      const unread = channelUnread.inboxState.value.threads.get(`${roomJid}::${threadId}`)?.unread ?? 0;
+      return unread > 0 ? { roomJid, threadId } : null;
+    },
+    (target) => {
+      if (target) channelUnread.markThreadRead(target.roomJid, target.threadId);
+    },
+    { immediate: true },
   );
 
   watch(activeThreadStack, () => {

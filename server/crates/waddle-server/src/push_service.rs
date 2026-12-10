@@ -19,6 +19,7 @@ mod operator_inventory;
 mod publish;
 mod publish_jobs;
 mod pubsub_backing;
+mod read_clear;
 mod registration;
 #[cfg(test)]
 mod retirement_scope_tests;

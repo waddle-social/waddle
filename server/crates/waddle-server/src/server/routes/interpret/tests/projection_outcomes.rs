@@ -31,7 +31,8 @@ async fn assert_committed_projection_push(database_url: &str, conversation: Conv
             let mut entry = InboxEntry::new(
                 room.clone(),
                 ConversationKind::MucRoom,
-                "previous",
+                // Distinct ids: re-projecting the same reply does not count twice.
+                format!("previous-{timestamp}"),
                 timestamp,
             );
             if matches!(conversation, Conversation::Thread) {

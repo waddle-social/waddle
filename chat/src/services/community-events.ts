@@ -9,6 +9,7 @@
  * edit/cancel actions still target the stored PubSub master item.
  */
 import { computed, ref, type Ref } from "vue";
+import { xmppUri } from "@/lib/mentions";
 import {
   groupEventsWithRsvps,
   calendarDateKey,
@@ -233,7 +234,7 @@ export function useCommunityEvents(
         id: rsvpId,
         uid: masterUid,
         summary: "",
-        attendees: [{ uri: `xmpp:${selfBareJid}`, partstat }],
+        attendees: [{ uri: xmppUri(selfBareJid), partstat }],
       };
       events.value = [
         placeholder,

@@ -121,7 +121,7 @@ batches and checks shutdown and tenant eviction. The first sweep is delayed
 until the normal interval. Only the retention path and tenant purge may remove
 audit records; update and replacement are rejected by database triggers.
 
-Schema version 8 adds `call_settings_recorded`: one row holding the call
+Schema version 9 adds `call_settings_recorded`: one row holding the call
 settings last compared with the trail (#3334). A pass that finds the settings
 in force differ appends one `call_setting_changed` record per setting (kind
 `call`, no call ID, the setting and its old and new value in the payload, the

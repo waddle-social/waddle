@@ -183,6 +183,7 @@ export interface WasmMessage {
   reply_fallback_end?: number;
   markup_spans: WasmMarkupSpan[];
   broadcast_mention?: string;
+  broadcast_spans?: { kind: string; begin: number; end: number }[];
   mention_uris: string[];
   references: WasmReference[];
   forum_post_kind?: string;

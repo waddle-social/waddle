@@ -110,10 +110,13 @@ scenario: #Scenario & {
 				#ProcessingHint & {name: "store"},
 			]
 		},
+		// A reaction is not a new message: alice's inbox row stays put.
 		#DrainFrames & {
 			target:   alicePhone
-			contains: ["urn:xmpp:inbox:1", "cue-muc-reaction-1"]
+			contains: ["urn:xmpp:inbox:1"]
 			millis:   1000
+			min:      0
+			max:      0
 		},
 		#DisconnectActor & {actor: alicePhone},
 		#DrainFrames & {

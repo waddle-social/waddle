@@ -62,4 +62,18 @@ struct JIDTests {
         let broadcast = Reference(kind: .mention, uri: "xmpp:@everyone", begin: 0, end: 9)
         #expect(broadcast.mentionedJID == nil)
     }
+
+    /// RFC 5122: a `#` or `?` in a localpart is percent-encoded, so it does
+    /// not end the JID; a raw one starts the fragment or query (#1373).
+    @Test func mentionURIEncodesTheLocalpartAndReadsItBack() {
+        for raw in ["issue#42@waddle.test", "what?@waddle.test", "jürgen@waddle.test"] {
+            let target = BareJID(parsing: raw)!
+            let uri = Reference.mentionURI(for: target)
+            #expect(!uri.dropFirst("xmpp:".count).contains { $0 == "?" || $0 == "#" })
+            #expect(Reference(kind: .mention, uri: uri, begin: 0, end: 1).mentionedJID?.bare == target)
+        }
+        #expect(Reference.mentionURI(for: bob) == "xmpp:bob@waddle.test")
+        let fragment = Reference(kind: .mention, uri: "xmpp:bob@waddle.test#top", begin: 0, end: 4)
+        #expect(fragment.mentionedJID?.bare == bob)
+    }
 }

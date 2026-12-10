@@ -74,10 +74,11 @@ extension FFIInbound {
         return reply.map { EventAttendee(jid: jid, reply: $0) }
     }
 
-    /// The bare JID of an `xmpp:` URI (RFC 5122) naming an account.
+    /// The bare JID of an `xmpp:` URI (RFC 5122) naming an account: cut at
+    /// the first raw `?` or `#`, then percent-decode the localpart.
     static func xmppAccount(_ uri: String?) -> BareJID? {
         guard let uri, uri.lowercased().hasPrefix("xmpp:") else { return nil }
-        let path = uri.dropFirst("xmpp:".count).split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+        let path = uri.dropFirst("xmpp:".count).prefix { $0 != "?" && $0 != "#" }
         return bareJID(path.removingPercentEncoding)
     }
 
