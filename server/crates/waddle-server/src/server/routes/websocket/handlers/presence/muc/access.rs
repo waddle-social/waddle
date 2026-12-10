@@ -116,6 +116,30 @@ pub(crate) async fn resolve_managed_channel_admission(
     })
 }
 
+/// The affiliation `account` enters the managed channel `channel` with, read
+/// from the permission store without the room: the standing a join would
+/// give it, whether or not the room is open. Read-only; it never repairs
+/// the permission graph.
+pub(crate) async fn managed_channel_standing(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    account: &BareJid,
+    channel: &XmppChannelRecord,
+    members_only: bool,
+) -> Result<Option<Affiliation>, ()> {
+    resolve_managed_channel_admission(
+        state,
+        account,
+        &PrincipalEvidence::NoStream,
+        room_jid,
+        &channel.id,
+        members_only,
+        false,
+    )
+    .await
+    .map(|standing| standing.affiliation)
+}
+
 /// `Err` when the gate cannot decide whether a scope manages the room,
 /// which fails the caller closed.
 async fn room_is_decidable(state: &WebSocketState, room_jid: &BareJid) -> Result<(), ()> {

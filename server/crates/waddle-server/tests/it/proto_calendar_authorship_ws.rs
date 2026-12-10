@@ -47,12 +47,18 @@ struct People {
     dave: WsXmppClient,
 }
 
+const ACCOUNTS: [(&str, &str); 3] = [
+    ("bob", "bob-pw"),
+    ("carol", "carol-pw"),
+    ("dave", "dave-pw"),
+];
+
 async fn setup() -> People {
-    let server = TestServer::start_with_extra_accounts(&[
-        ("bob", "bob-pw"),
-        ("carol", "carol-pw"),
-        ("dave", "dave-pw"),
-    ]);
+    people_on(TestServer::start_with_extra_accounts(&ACCOUNTS)).await
+}
+
+/// Everyone, signed in to `server`.
+async fn people_on(server: TestServer) -> People {
     let admin_password = server.fixed_account_password().to_string();
     let connect = |user: &'static str, password: String| {
         let url = server.ws_url();
@@ -652,6 +658,55 @@ async fn the_owners_and_admins_of_an_events_room_cancel_it() {
     let cancel = retract(&mut people.dave, &second).await;
     assert!(accepted(&cancel), "a room admin cancels: {cancel:?}");
     assert!(stored(&mut people.bob, &second).await.is_none());
+}
+
+/// A channel's owners and admins are kept in the permission store, so they
+/// cancel an event in its room after a restart, before anyone reopens it.
+#[tokio::test]
+async fn a_channel_admin_cancels_after_a_restart_before_the_room_reopens() {
+    let _guard = TEST_SERIAL.lock().await;
+    let db_dir = tempfile::tempdir().expect("temp db dir");
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        db_dir.path().join("waddle.db").display()
+    );
+    let mut people = people_on(TestServer::start_persistent_with_extra_accounts(
+        &database_url,
+        &ACCOUNTS,
+    ))
+    .await;
+    let created = admin_command(
+        &mut people.admin,
+        "urn:waddle:admin:channels:create:0",
+        &[("name", "planning")],
+    )
+    .await;
+    let room = command_field(&created, "channel_jid").expect("channel_jid in the answer");
+    let granted = admin_command(
+        &mut people.admin,
+        "urn:waddle:admin:channels:set-affiliation:0",
+        &[
+            ("channel_jid", &room),
+            ("member_jid", "dave@localhost"),
+            ("affiliation", "admin"),
+        ],
+    )
+    .await;
+    assert!(accepted(&granted), "{granted:?}");
+    let id = event_id();
+    assert!(accepted(
+        &publish_in_room(&mut people.bob, &id, &room).await
+    ));
+    drop(people);
+
+    let mut people = people_on(TestServer::start_persistent_with_extra_accounts(
+        &database_url,
+        &ACCOUNTS,
+    ))
+    .await;
+    let cancel = retract(&mut people.dave, &id).await;
+    assert!(accepted(&cancel), "the channel's admin cancels: {cancel:?}");
+    assert!(stored(&mut people.bob, &id).await.is_none());
 }
 
 #[tokio::test]

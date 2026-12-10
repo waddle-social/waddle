@@ -15,7 +15,10 @@ use jid::BareJid;
 use waddle_xmpp::pubsub::{PubSubError, PubSubItem};
 use waddle_xmpp::Affiliation;
 
-use super::{get_room_actor_result, warn, WebSocketState};
+use super::{
+    get_managed_channel_for_room, get_room_actor_result, managed_channel_standing, warn,
+    WebSocketState,
+};
 
 /// Whether `account` is an owner of the community whose calendar service is
 /// `community_jid`.
@@ -34,6 +37,13 @@ pub(super) async fn is_calendar_owner(
 
 /// Whether `account` is an owner or admin of the room the stored calendar
 /// item `stored` names as its event's room. `false` when it names none.
+///
+/// A live room answers from its affiliation list. A managed channel's
+/// owners and admins are also kept in the permission store, which answers
+/// as a join would whether or not the room is open: after a restart, or once
+/// it went dormant. An unmanaged room has no such record: when it is not
+/// open, it has no grants (a grant keeps it from going dormant), so the
+/// answer is no.
 pub(super) async fn administers_event_room(
     state: &WebSocketState,
     stored: &PubSubItem,
@@ -42,21 +52,45 @@ pub(super) async fn administers_event_room(
     let Some(room) = event_room(stored) else {
         return Ok(false);
     };
-    let actor = match get_room_actor_result(state, &room).await {
-        Ok(Some(actor)) => actor,
-        Ok(None) => return Ok(false),
+    let snapshot = match get_room_actor_result(state, &room).await {
+        Ok(Some(actor)) => Some(
+            super::event_planning_access::room_snapshot(&actor)
+                .await
+                .map_err(|()| PubSubError::InternalServerError)?,
+        ),
+        Ok(None) => None,
         Err(cause) => {
             warn!(%room, %cause, "Event room lookup failed");
             return Err(PubSubError::InternalServerError);
         }
     };
-    let affiliation = super::event_planning_access::room_affiliation(&actor, account)
+    if snapshot
+        .as_ref()
+        .is_some_and(|snapshot| administers(snapshot.room.affiliation(account)))
+    {
+        return Ok(true);
+    }
+    let channel = get_managed_channel_for_room(state, &room)
+        .await
+        .map_err(|cause| {
+            warn!(%room, %cause, "Event room channel lookup failed");
+            PubSubError::InternalServerError
+        })?;
+    let Some(channel) = channel else {
+        return Ok(false);
+    };
+    // A live room's setting wins over the channel row, as on a join.
+    let members_only = snapshot.map_or(channel.members_only, |snapshot| {
+        snapshot.room.config.members_only
+    });
+    let standing = managed_channel_standing(state, &room, account, &channel, members_only)
         .await
         .map_err(|()| PubSubError::InternalServerError)?;
-    Ok(matches!(
-        affiliation,
-        Affiliation::Owner | Affiliation::Admin
-    ))
+    Ok(standing.is_some_and(administers))
+}
+
+fn administers(affiliation: Affiliation) -> bool {
+    matches!(affiliation, Affiliation::Owner | Affiliation::Admin)
 }
 
 /// The room a stored calendar item's event names, if any.

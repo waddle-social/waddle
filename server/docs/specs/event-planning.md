@@ -23,7 +23,10 @@ service; an event is one xCal item, published and retracted there (#2932).
   and admins of the room the event names (`<workspace room=…/>`, #3612). A
   room's owners and admins cancel only; they do not edit. Naming a room gives
   its owners and admins the right to cancel only that event, and only the
-  organiser or a community owner sets it.
+  organiser or a community owner sets it. An open room answers from its
+  affiliation list. A managed channel's owners and admins also come from the
+  permission store, as on a join, so they cancel while the room is not open:
+  after a restart, or once it went dormant.
 - **One item, one event.** Every `<uid/>` in a member's item must be the
   item id (a `<vevent/>` without one is read as the item id); otherwise the
   publish gets `<forbidden/>`. Clients store a new event under its own uid and

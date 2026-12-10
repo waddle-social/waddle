@@ -5,11 +5,11 @@
 //! node; a room recreated at the same JID cannot read that data.
 use std::time::Duration;
 
-use jid::{BareJid, FullJid};
+use jid::FullJid;
 use kameo::actor::ActorRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use waddle_xmpp::muc::room_actor::{GetSnapshot, RoomActor};
+use waddle_xmpp::muc::room_actor::{GetSnapshot, RoomActor, RoomSnapshot};
 use waddle_xmpp::Affiliation;
 use waddle_xmpp_core::event_planning::NODE_EVENT_PLANNING;
 
@@ -52,15 +52,11 @@ pub(super) async fn local_event_planning_access(
     })
 }
 
-/// `member`'s affiliation in the room `actor` runs.
-pub(super) async fn room_affiliation(
-    actor: &ActorRef<RoomActor>,
-    member: &BareJid,
-) -> Result<Affiliation, ()> {
-    let snapshot = actor
+/// A snapshot of the room `actor` runs, within the owner budget.
+pub(super) async fn room_snapshot(actor: &ActorRef<RoomActor>) -> Result<RoomSnapshot, ()> {
+    actor
         .ask(GetSnapshot)
         .reply_timeout(OWNER_BUDGET)
         .await
-        .map_err(|_| ())?;
-    Ok(snapshot.room.affiliation(member))
+        .map_err(|_| ())
 }
