@@ -1905,25 +1905,32 @@ class SessionRuntime implements RuntimeContext {
       'messageSoundsEnabled',
       'readReceiptsEnabled',
       'stayConnected',
-      'trustedMediaHosts',
+      'mediaDisabledServers',
+      'mediaDisabledConversations',
     };
     if (!allowed.contains(key)) {
       throw ArgumentError('Unknown preference: $key');
     }
     var normalizedValue = value;
-    if (key == 'trustedMediaHosts') {
+    if (key == 'mediaDisabledServers' || key == 'mediaDisabledConversations') {
       if (value is! List || value.any((entry) => entry is! String)) {
-        throw ArgumentError('A list of host names is required');
+        throw ArgumentError('A list of strings is required');
       }
-      normalizedValue =
-          value
-              .cast<String>()
-              .map(MediaHost.new)
-              .where((host) => host.hasLabels)
-              .map((host) => host.canonical)
-              .toSet()
-              .toList()
-            ..sort();
+      final entries = value.cast<String>();
+      normalizedValue = key == 'mediaDisabledServers'
+          ? (entries
+                .map(MediaHost.new)
+                .where((host) => host.hasLabels)
+                .map((host) => host.canonical)
+                .toSet()
+                .toList()
+              ..sort())
+          : (entries
+                .map((jid) => jid.split('/').first.trim().toLowerCase())
+                .where((jid) => jid.contains('@'))
+                .toSet()
+                .toList()
+              ..sort());
     } else if (key == 'theme' && !['system', 'light', 'dark'].contains(value) ||
         key == 'timeline' && !['chat', 'social'].contains(value) ||
         key == 'serversView' && !['together', 'one'].contains(value)) {

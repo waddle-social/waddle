@@ -18,22 +18,21 @@ class MediaHost {
     return MediaHost._(folded, hasLabels);
   }
 
-  static const _homeServiceLabels = ['muc', 'spaces'];
+  static const _serviceLabels = ['muc', 'spaces'];
 
   final String canonical;
   final bool hasLabels;
 
-  /// A person is on the home server only when their domain matches the account host.
-  bool isHomeAccountHost(MediaHost accountHost) =>
-      hasLabels && accountHost.hasLabels && canonical == accountHost.canonical;
-
-  /// A room is on the home server on the account host or its muc./spaces. subdomains.
-  bool isHomeRoomHost(MediaHost accountHost) {
-    if (!hasLabels || !accountHost.hasLabels) return false;
-    if (canonical == accountHost.canonical) return true;
-    return _homeServiceLabels.any(
-      (label) => canonical == '$label.${accountHost.canonical}',
-    );
+  /// The server a service host belongs to: `muc.` and `spaces.` labels are
+  /// stripped so a room's service host maps to its server's domain.
+  MediaHost get server {
+    for (final label in _serviceLabels) {
+      final prefix = '$label.';
+      if (canonical.startsWith(prefix) && canonical.length > prefix.length) {
+        return MediaHost(canonical.substring(prefix.length));
+      }
+    }
+    return this;
   }
 
   @override
@@ -72,73 +71,46 @@ class WithheldRemoteMediaDecision extends RemoteMediaDecision {
   final MediaHost? host;
 }
 
-/// Evaluates whether inline remote media can load automatically based on
-/// the conversation room and author JID provenance (not URL host).
+/// Media loads by default. It is withheld only when the user turned it off
+/// for the conversation's server or for the specific conversation (channel).
 class RemoteMediaPolicy {
-  RemoteMediaPolicy(String accountJid)
-    : _accountHost = MediaHost(_domainOf(accountJid));
+  RemoteMediaPolicy({
+    Iterable<String> disabledServers = const [],
+    Iterable<String> disabledConversations = const [],
+  }) : _disabledServers = disabledServers
+           .map((h) => MediaHost(h).canonical)
+           .where((h) => h.isNotEmpty)
+           .toSet(),
+       _disabledConversations = disabledConversations
+           .map((j) => j.trim().toLowerCase())
+           .where((j) => j.isNotEmpty)
+           .toSet();
 
-  final MediaHost _accountHost;
+  final Set<String> _disabledServers;
+  final Set<String> _disabledConversations;
 
   RemoteMediaDecision decision({
     required String conversationJid,
-    required bool isRoom,
     bool isLocalEcho = false,
     bool isEdited = false,
-    String? authorJid,
-    String? correctionAuthorJid,
-    bool matchesLocalRoomSend = false,
   }) {
     if (isLocalEcho && !isEdited) {
       return RemoteMediaDecision.allowed;
     }
-    if (isRoom) {
-      final foreignRoom = _foreignRoomHost(conversationJid);
-      if (foreignRoom != null) {
-        return matchesLocalRoomSend
-            ? RemoteMediaDecision.allowed
-            : RemoteMediaDecision.withheld(foreignRoom);
-      }
+    final bare = conversationJid.split('/').first.trim().toLowerCase();
+    final server = MediaHost(_domainOf(bare)).server;
+    if (_disabledConversations.contains(bare)) {
+      return RemoteMediaDecision.withheld(server);
     }
-    final author = _nonEmpty(authorJid);
-    final correctionAuthor = _nonEmpty(correctionAuthorJid);
-    final foreignAuthor =
-        (author == null ? null : _foreignHost(author)) ??
-        (correctionAuthor == null ? null : _foreignHost(correctionAuthor));
-    if (foreignAuthor != null) {
-      return RemoteMediaDecision.withheld(foreignAuthor);
-    }
-    if (!isRoom && author == null) {
-      return const RemoteMediaDecision.withheld(null);
+    if (server.hasLabels && _disabledServers.contains(server.canonical)) {
+      return RemoteMediaDecision.withheld(server);
     }
     return RemoteMediaDecision.allowed;
   }
 
-  MediaHost? _foreignHost(String jid) {
-    final domain = _domainOf(jid);
-    if (domain.isEmpty) return null;
-    final host = MediaHost(domain);
-    return host.isHomeAccountHost(_accountHost) ? null : host;
-  }
-
-  MediaHost? _foreignRoomHost(String jid) {
-    final domain = _domainOf(jid);
-    if (domain.isEmpty) return null;
-    final host = MediaHost(domain);
-    return host.isHomeRoomHost(_accountHost) ? null : host;
-  }
-
-  static String? _nonEmpty(String? value) {
-    if (value == null) return null;
-    final trimmed = value.trim();
-    return trimmed.isEmpty ? null : trimmed;
-  }
-
   static String _domainOf(String jid) {
-    final bare = jid.split('/').first.trim();
-    final at = bare.indexOf('@');
-    if (at < 0) return bare;
-    return bare.substring(at + 1);
+    final at = jid.indexOf('@');
+    return at < 0 ? jid : jid.substring(at + 1);
   }
 }
 
@@ -228,26 +200,10 @@ class MediaURLDigest {
   String toString() => hex;
 }
 
-/// Session-scoped consent per message (by presentation ID and optional MAM archive ID)
-/// combined with persistent per-host always-load permissions.
+/// Session-scoped consent per message (by presentation ID and optional MAM
+/// archive ID) for media the user turned off for a server or channel.
 class RemoteMediaConsent {
   final Set<(String, String, String)> _grants = <(String, String, String)>{};
-  final Set<String> _trustedHosts = <String>{};
-
-  void setTrustedHosts(Iterable<String> hosts) {
-    _trustedHosts
-      ..clear()
-      ..addAll(
-        hosts.map((h) => MediaHost(h).canonical).where((h) => h.isNotEmpty),
-      );
-  }
-
-  Set<String> get trustedHosts => Set.unmodifiable(_trustedHosts);
-
-  void trustHost(String host) {
-    final canonical = MediaHost(host).canonical;
-    if (canonical.isNotEmpty) _trustedHosts.add(canonical);
-  }
 
   void grantMessage(
     String conversationJid,
@@ -262,19 +218,13 @@ class RemoteMediaConsent {
   bool isAllowed(
     String conversationJid,
     Map<String, dynamic> message,
-    MediaURLDigest digest, {
-    MediaHost? withheldHost,
-  }) {
-    if (withheldHost != null &&
-        _trustedHosts.contains(withheldHost.canonical)) {
-      return true;
-    }
+    MediaURLDigest digest,
+  ) {
     return _keys(conversationJid, message, digest).any(_grants.contains);
   }
 
   void clear() {
     _grants.clear();
-    _trustedHosts.clear();
   }
 
   List<(String, String, String)> _keys(

@@ -16,130 +16,81 @@ void main() {
       expect(MediaHost('').hasLabels, isFalse);
     });
 
-    test('distinguishes account hosts from muc/spaces room hosts', () {
-      final account = MediaHost('waddle.social');
-      expect(MediaHost('WADDLE.social.').isHomeAccountHost(account), isTrue);
+    test('maps muc and spaces service hosts to their server', () {
+      expect(MediaHost('muc.waddle.social').server.canonical, 'waddle.social');
       expect(
-        MediaHost('muc.waddle.social').isHomeAccountHost(account),
-        isFalse,
+        MediaHost('spaces.waddle.social').server.canonical,
+        'waddle.social',
       );
-
-      expect(MediaHost('waddle.social').isHomeRoomHost(account), isTrue);
-      expect(MediaHost('muc.waddle.social').isHomeRoomHost(account), isTrue);
-      expect(MediaHost('spaces.waddle.social').isHomeRoomHost(account), isTrue);
-      expect(
-        MediaHost('conference.waddle.social').isHomeRoomHost(account),
-        isFalse,
-      );
-      expect(MediaHost('muc.foreign.chat').isHomeRoomHost(account), isFalse);
+      expect(MediaHost('waddle.social').server.canonical, 'waddle.social');
+      expect(MediaHost('muc.').server.canonical, 'muc');
     });
   });
 
   group('RemoteMediaPolicy', () {
-    final policy = RemoteMediaPolicy('me@waddle.social/device1');
-
-    test('allows unedited local echo even in foreign room', () {
-      final decision = policy.decision(
-        conversationJid: 'lounge@muc.foreign.chat',
-        isRoom: true,
-        isLocalEcho: true,
-      );
-      expect(decision.isAllowed, isTrue);
+    test('loads media by default for any server, room, or direct chat', () {
+      final policy = RemoteMediaPolicy();
+      for (final jid in [
+        'lounge@muc.foreign.chat',
+        'general@muc.waddle.social',
+        'carol@fediverse.test',
+      ]) {
+        expect(policy.decision(conversationJid: jid).isAllowed, isTrue);
+      }
     });
 
-    test('withholds edited local echo in foreign room unless local send', () {
-      final withheld = policy.decision(
-        conversationJid: 'lounge@muc.foreign.chat',
-        isRoom: true,
-        isLocalEcho: true,
-        isEdited: true,
+    test('withholds media when the server is turned off', () {
+      final policy = RemoteMediaPolicy(disabledServers: ['Foreign.chat.']);
+      final room = policy.decision(conversationJid: 'lounge@muc.foreign.chat');
+      expect(room.isAllowed, isFalse);
+      expect(room.host?.canonical, 'foreign.chat');
+      expect(
+        policy.decision(conversationJid: 'carol@foreign.chat').isAllowed,
+        isFalse,
       );
-      expect(withheld.isAllowed, isFalse);
-      expect(withheld.host?.canonical, 'muc.foreign.chat');
-
-      final matched = policy.decision(
-        conversationJid: 'lounge@muc.foreign.chat',
-        isRoom: true,
-        isLocalEcho: true,
-        isEdited: true,
-        matchesLocalRoomSend: true,
+      expect(
+        policy.decision(conversationJid: 'general@muc.waddle.social').isAllowed,
+        isTrue,
       );
-      expect(matched.isAllowed, isTrue);
     });
 
-    test('evaluates room host and author provenance including corrections', () {
+    test('withholds media when the channel is turned off', () {
+      final policy = RemoteMediaPolicy(
+        disabledConversations: ['General@muc.waddle.social'],
+      );
+      expect(
+        policy
+            .decision(conversationJid: 'general@muc.waddle.social/nick')
+            .isAllowed,
+        isFalse,
+      );
+      expect(
+        policy.decision(conversationJid: 'random@muc.waddle.social').isAllowed,
+        isTrue,
+      );
+    });
+
+    test('allows unedited local echo but not edited echo when disabled', () {
+      final policy = RemoteMediaPolicy(disabledServers: ['waddle.social']);
       expect(
         policy
             .decision(
               conversationJid: 'general@muc.waddle.social',
-              isRoom: true,
-              authorJid: 'alice@waddle.social/phone',
+              isLocalEcho: true,
             )
             .isAllowed,
         isTrue,
       );
-
-      final foreignAuthor = policy.decision(
-        conversationJid: 'general@spaces.waddle.social',
-        isRoom: true,
-        authorJid: 'alice@matrix.example/web',
-      );
-      expect(foreignAuthor.isAllowed, isFalse);
-      expect(foreignAuthor.host?.canonical, 'matrix.example');
-
-      final foreignEdit = policy.decision(
-        conversationJid: 'general@muc.waddle.social',
-        isRoom: true,
-        authorJid: 'alice@waddle.social',
-        correctionAuthorJid: 'mallory@evil.test',
-      );
-      expect(foreignEdit.isAllowed, isFalse);
-      expect(foreignEdit.host?.canonical, 'evil.test');
-
-      final foreignRoom = policy.decision(
-        conversationJid: 'offtopic@muc.other.org',
-        isRoom: true,
-        authorJid: 'me@waddle.social',
-      );
-      expect(foreignRoom.isAllowed, isFalse);
-      expect(foreignRoom.host?.canonical, 'muc.other.org');
-
-      final matchedRoomSend = policy.decision(
-        conversationJid: 'offtopic@muc.other.org',
-        isRoom: true,
-        authorJid: 'me@waddle.social',
-        matchesLocalRoomSend: true,
-      );
-      expect(matchedRoomSend.isAllowed, isTrue);
-    });
-
-    test('evaluates direct message provenance including missing author', () {
       expect(
         policy
             .decision(
-              conversationJid: 'bob@waddle.social',
-              isRoom: false,
-              authorJid: 'bob@waddle.social/desktop',
+              conversationJid: 'general@muc.waddle.social',
+              isLocalEcho: true,
+              isEdited: true,
             )
             .isAllowed,
-        isTrue,
+        isFalse,
       );
-
-      final foreignDm = policy.decision(
-        conversationJid: 'carol@fediverse.test',
-        isRoom: false,
-        authorJid: 'carol@fediverse.test',
-      );
-      expect(foreignDm.isAllowed, isFalse);
-      expect(foreignDm.host?.canonical, 'fediverse.test');
-
-      final missingAuthorDm = policy.decision(
-        conversationJid: 'bob@waddle.social',
-        isRoom: false,
-        authorJid: null,
-      );
-      expect(missingAuthorDm.isAllowed, isFalse);
-      expect(missingAuthorDm.host, isNull);
     });
   });
 
@@ -189,28 +140,8 @@ void main() {
         // Updated URL digest invalidates consent until user re-approves.
         expect(consent.isAllowed('room@muc.other', msg2, d2), isFalse);
 
-        consent.trustHost('CDN.Other.org.');
-        expect(
-          consent.isAllowed(
-            'room@muc.other',
-            msg2,
-            d2,
-            withheldHost: MediaHost('cdn.other.org'),
-          ),
-          isTrue,
-        );
-
         consent.clear();
-        expect(consent.trustedHosts, isEmpty);
-        expect(
-          consent.isAllowed(
-            'room@muc.other',
-            msg1,
-            d1,
-            withheldHost: MediaHost('cdn.other.org'),
-          ),
-          isFalse,
-        );
+        expect(consent.isAllowed('room@muc.other', msg1, d1), isFalse);
       },
     );
   });
@@ -232,7 +163,7 @@ void main() {
     );
 
     testWidgets(
-      'foreign inline image URL paired with non-media attachment or unsafe preview image never creates Image.network',
+      'inline image URL from a disabled server paired with non-media attachment or unsafe preview image never creates Image.network',
       (tester) async {
         final bridge =
             WaddleBridge(
@@ -242,6 +173,13 @@ void main() {
               ..acceptEvent({
                 'topic': 'session',
                 'data': {'jid': 'alice@waddle.social'},
+              })
+              ..acceptEvent({
+                'topic': 'preferences',
+                'data': {
+                  'mediaDisabledServers': ['other.chat'],
+                  'mediaDisabledConversations': <String>[],
+                },
               })
               ..acceptEvent({
                 'topic': 'conversation',
