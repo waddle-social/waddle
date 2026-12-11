@@ -25,8 +25,8 @@ use chrono::Duration;
 use minidom::Element;
 use std::sync::Arc;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallId, Identity, LiveKitSfu, MintGrant, SessionPublication, SfuConfig,
-    SfuService, TurnHost, TurnSharedSecret, WebsocketUrl,
+    AdminCallSite, ApiKey, ApiSecret, CallId, Identity, LiveKitSfu, MintGrant, SessionPublication,
+    SfuConfig, SfuService, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::protocol::event::{OutboundEvent, StanzaContext};
 use waddle_xmpp::protocol::handlers::jingle::{calls_mixer_jid, JingleHandler};
@@ -668,6 +668,7 @@ impl RecordingAdmin {
 impl waddle_sfu::LiveKitAdmin for RecordingAdmin {
     fn list_rooms(
         &self,
+        _site: AdminCallSite,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -681,6 +682,7 @@ impl waddle_sfu::LiveKitAdmin for RecordingAdmin {
 
     fn remove_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         room: &'a waddle_sfu::CallId,
         identity: &'a waddle_sfu::Identity,
     ) -> std::pin::Pin<
@@ -699,6 +701,7 @@ impl waddle_sfu::LiveKitAdmin for RecordingAdmin {
 
     fn delete_room<'a>(
         &'a self,
+        _site: AdminCallSite,
         room: &'a waddle_sfu::CallId,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<(), waddle_sfu::SfuError>> + Send + 'a>,
@@ -712,6 +715,7 @@ impl waddle_sfu::LiveKitAdmin for RecordingAdmin {
 
     fn update_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _room: &'a waddle_sfu::CallId,
         _identity: &'a waddle_sfu::Identity,
         _capabilities: waddle_sfu::MediaCapabilities,
@@ -725,6 +729,7 @@ impl waddle_sfu::LiveKitAdmin for RecordingAdmin {
 
     fn room_occupancy<'a>(
         &'a self,
+        _site: AdminCallSite,
         _room: &'a waddle_sfu::CallId,
     ) -> std::pin::Pin<
         Box<

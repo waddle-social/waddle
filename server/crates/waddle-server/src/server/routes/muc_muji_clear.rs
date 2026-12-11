@@ -12,7 +12,7 @@ use crate::call_teardown_outbox::TeardownTarget;
 use crate::call_teardown_outbox::{CallTeardownJob, CallTeardownOutboxStore};
 use jid::{BareJid, FullJid};
 use tracing::{debug, warn};
-use waddle_sfu::{CallBindingId, CallId, ObservedCallSids, TeardownDisposition};
+use waddle_sfu::{AdminCallSite, CallBindingId, CallId, ObservedCallSids, TeardownDisposition};
 use waddle_xmpp::muc::build_occupant_presence;
 use waddle_xmpp::muc::room_actor::{
     ClearMujiPresence, ClearMujiPresenceGuardedAsync, ClearMujiPresenceOutcome,
@@ -260,7 +260,7 @@ pub(crate) async fn clear_muji_presence_only_bound(
     };
     let connected = tokio::time::timeout(
         waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT,
-        executor.live_room_occupancy(&call_id),
+        executor.live_room_occupancy(AdminCallSite::SignalingCleanup, &call_id),
     )
     .await;
     if registration_exists() {

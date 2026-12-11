@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use jid::{BareJid, FullJid};
 use kameo::actor::ActorRef;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallId, Identity, Jti, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu,
-    LiveParticipant, MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantSid,
-    RoomOccupancy, RoomSid, SessionBinding, SfuConfig, SfuError, SfuService,
-    SidObservationDisposition, TurnHost, TurnSharedSecret, WebsocketUrl,
+    AdminCallSite, ApiKey, ApiSecret, CallId, Identity, Jti, ListedRoom, ListedRoomName,
+    LiveKitAdmin, LiveKitSfu, LiveParticipant, MediaCapabilities, ObservedCallSids,
+    ParticipantAttributes, ParticipantSid, RoomOccupancy, RoomSid, SessionBinding, SfuConfig,
+    SfuError, SfuService, SidObservationDisposition, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::muc::room_actor::{
     GetSnapshot, JoinAffiliationGrant, JoinWithAffiliation, RoomActor, UpsertMujiPresence,
@@ -40,6 +40,7 @@ struct PipelineProvider {
 impl LiveKitAdmin for PipelineProvider {
     fn list_rooms(
         &self,
+        _site: AdminCallSite,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ListedRoom>, SfuError>> + Send + '_>> {
         Box::pin(async move {
             Ok(vec![ListedRoom {
@@ -55,6 +56,7 @@ impl LiveKitAdmin for PipelineProvider {
 
     fn room_occupancy<'a>(
         &'a self,
+        _site: AdminCallSite,
         call: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<RoomOccupancy, SfuError>> + Send + 'a>> {
         Box::pin(async move {
@@ -68,6 +70,7 @@ impl LiveKitAdmin for PipelineProvider {
 
     fn remove_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         call: &'a CallId,
         identity: &'a Identity,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
@@ -90,6 +93,7 @@ impl LiveKitAdmin for PipelineProvider {
 
     fn delete_room<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
         Box::pin(async move {
@@ -100,6 +104,7 @@ impl LiveKitAdmin for PipelineProvider {
 
     fn update_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
         _: &'a Identity,
         _: MediaCapabilities,

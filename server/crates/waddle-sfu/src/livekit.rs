@@ -31,8 +31,8 @@ use tokio::sync::{Notify, Semaphore};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::admin::{
-    admin_base_url_from_ws, AdminCallObserver, ListedRoom, ListedRoomName, LiveKitAdmin,
-    ReqwestLiveKitAdmin,
+    admin_base_url_from_ws, AdminCallObserver, AdminCallSite, ListedRoom, ListedRoomName,
+    LiveKitAdmin, ReqwestLiveKitAdmin,
 };
 use crate::call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
@@ -885,7 +885,9 @@ impl LiveKitTeardownExecutor {
             return Ok(TeardownExecution::Occupied);
         }
         let admin = self.admin();
-        let occupancy = admin.room_occupancy(call_id).await?;
+        let occupancy = admin
+            .room_occupancy(AdminCallSite::HostControl, call_id)
+            .await?;
         let observed = occupancy
             .waddle
             .iter()
@@ -920,7 +922,7 @@ impl LiveKitTeardownExecutor {
         }
         if observed.is_some() {
             admin
-                .update_participant(call_id, identity, capabilities)
+                .update_participant(AdminCallSite::HostControl, call_id, identity, capabilities)
                 .await?;
         }
         if !self.binding_matches(call_id, Some(binding_id)) {
@@ -940,6 +942,7 @@ impl LiveKitTeardownExecutor {
     /// A successful DeleteRoom alone is not sufficient termination evidence.
     pub async fn force_end_bound_call(
         &self,
+        site: AdminCallSite,
         call_id: &CallId,
         binding_id: CallBindingId,
     ) -> Result<TeardownExecution, SfuError> {
@@ -947,13 +950,13 @@ impl LiveKitTeardownExecutor {
             return Ok(TeardownExecution::StaleGeneration);
         }
         let admin = self.admin();
-        if admin.lookup_room(call_id).await?.is_some() {
+        if admin.lookup_room(site, call_id).await?.is_some() {
             if !self.binding_matches(call_id, Some(binding_id)) {
                 return Ok(TeardownExecution::StaleGeneration);
             }
-            admin.delete_room(call_id).await?;
+            admin.delete_room(site, call_id).await?;
         }
-        let absent = admin.lookup_room(call_id).await?.is_none();
+        let absent = admin.lookup_room(site, call_id).await?.is_none();
         if !self.binding_matches(call_id, Some(binding_id)) {
             return Ok(TeardownExecution::StaleGeneration);
         }
@@ -969,13 +972,14 @@ impl LiveKitTeardownExecutor {
     /// hold the incarnation fence until the terminal state commits.
     pub async fn confirm_room_absent(
         &self,
+        site: AdminCallSite,
         call_id: &CallId,
         binding_id: CallBindingId,
     ) -> Result<bool, SfuError> {
         if !self.binding_matches(call_id, Some(binding_id)) {
             return Ok(false);
         }
-        Ok(self.admin().lookup_room(call_id).await?.is_none()
+        Ok(self.admin().lookup_room(site, call_id).await?.is_none()
             && self.binding_matches(call_id, Some(binding_id)))
     }
 
@@ -985,10 +989,11 @@ impl LiveKitTeardownExecutor {
     /// bare room name nor an old token's attributes prove the incarnation.
     pub async fn observe_bound_room(
         &self,
+        site: AdminCallSite,
         call_id: &CallId,
         binding_id: CallBindingId,
     ) -> Result<Option<RoomSid>, SfuError> {
-        let snapshot = self.bound_room_snapshot(call_id, binding_id).await?;
+        let snapshot = self.bound_room_snapshot(site, call_id, binding_id).await?;
         Ok(snapshot.and_then(|(sid, participants)| {
             participants
                 .waddle
@@ -1004,6 +1009,7 @@ impl LiveKitTeardownExecutor {
     /// before accepting these facts as logical lifecycle transitions.
     pub async fn bound_room_snapshot(
         &self,
+        site: AdminCallSite,
         call_id: &CallId,
         binding_id: CallBindingId,
     ) -> Result<Option<(RoomSid, crate::RoomOccupancy)>, SfuError> {
@@ -1011,12 +1017,16 @@ impl LiveKitTeardownExecutor {
             return Ok(None);
         }
         let admin = self.admin();
-        let Some(sid) = admin.lookup_room(call_id).await?.and_then(|room| room.sid) else {
+        let Some(sid) = admin
+            .lookup_room(site, call_id)
+            .await?
+            .and_then(|room| room.sid)
+        else {
             return Ok(None);
         };
-        let participants = admin.room_occupancy(call_id).await?;
+        let participants = admin.room_occupancy(site, call_id).await?;
         let still_same_room = admin
-            .lookup_room(call_id)
+            .lookup_room(site, call_id)
             .await?
             .and_then(|room| room.sid)
             .as_ref()
@@ -1039,13 +1049,15 @@ impl LiveKitTeardownExecutor {
     /// cache may be empty after restart. This never changes media authority.
     pub async fn live_room_occupancy(
         &self,
+        site: AdminCallSite,
         call_id: &CallId,
     ) -> Result<crate::RoomOccupancy, SfuError> {
-        self.admin().room_occupancy(call_id).await
+        self.admin().room_occupancy(site, call_id).await
     }
 
     async fn remove_participant<F, Fut>(
         &self,
+        site: AdminCallSite,
         intent: &CallTeardownIntentLite,
         identity: &Identity,
         participant_sid: Option<&ParticipantSid>,
@@ -1084,7 +1096,7 @@ impl LiveKitTeardownExecutor {
         }
         if let Some(fence) = participant_sid {
             if participant_fence_unresolved_locally {
-                let occupancy = self.admin().room_occupancy(call_id).await?;
+                let occupancy = self.admin().room_occupancy(site, call_id).await?;
                 match occupancy
                     .waddle
                     .iter()
@@ -1111,7 +1123,7 @@ impl LiveKitTeardownExecutor {
             }
         } else if entry_missing {
             if let Some(fence) = room_sid {
-                if let Some(live) = self.live_room_sid(call_id).await? {
+                if let Some(live) = self.live_room_sid(site, call_id).await? {
                     if &live != fence {
                         return Ok(TeardownExecution::StaleGeneration);
                     }
@@ -1122,7 +1134,7 @@ impl LiveKitTeardownExecutor {
         let probe_started = Utc::now();
         let mut evidence = ObservedCallSids::none();
         if intent.binding_id.is_some() {
-            let occupancy = self.admin().room_occupancy(call_id).await?;
+            let occupancy = self.admin().room_occupancy(site, call_id).await?;
             let mut matching = occupancy
                 .waddle
                 .iter()
@@ -1193,7 +1205,9 @@ impl LiveKitTeardownExecutor {
                 });
             }
         }
-        self.admin().remove_participant(call_id, identity).await?;
+        self.admin()
+            .remove_participant(site, call_id, identity)
+            .await?;
         Ok(TeardownExecution::Executed)
     }
 
@@ -1294,6 +1308,7 @@ impl LiveKitTeardownExecutor {
     /// still exists. This remains executable after the room owner disappears.
     async fn retire_displaced_participant<F, Fut>(
         &self,
+        site: AdminCallSite,
         intent: &CallTeardownIntentLite,
         identity: &Identity,
         participant_sid: Option<&ParticipantSid>,
@@ -1317,7 +1332,7 @@ impl LiveKitTeardownExecutor {
         }
         let mut provider_room_sid = None;
         if let Some(expected) = intent.room_sid.as_ref() {
-            match self.live_room_sid(&intent.call_id).await? {
+            match self.live_room_sid(site, &intent.call_id).await? {
                 None => return finish(TeardownExecution::Executed, "room_absent"),
                 Some(live) if &live != expected => {
                     return finish(TeardownExecution::StaleGeneration, "room_changed")
@@ -1326,7 +1341,7 @@ impl LiveKitTeardownExecutor {
             }
         }
         let probe_started = Utc::now();
-        let occupancy = self.admin().room_occupancy(&intent.call_id).await?;
+        let occupancy = self.admin().room_occupancy(site, &intent.call_id).await?;
         let mut matching = occupancy
             .waddle
             .iter()
@@ -1400,16 +1415,20 @@ impl LiveKitTeardownExecutor {
             }
         }
         self.admin()
-            .remove_participant(&intent.call_id, identity)
+            .remove_participant(site, &intent.call_id, identity)
             .await?;
         finish(TeardownExecution::Executed, "removed")
     }
 
     /// LiveKit's current sid for this room name, if the room exists.
-    async fn live_room_sid(&self, call_id: &CallId) -> Result<Option<RoomSid>, SfuError> {
+    async fn live_room_sid(
+        &self,
+        site: AdminCallSite,
+        call_id: &CallId,
+    ) -> Result<Option<RoomSid>, SfuError> {
         Ok(self
             .admin()
-            .lookup_room(call_id)
+            .lookup_room(site, call_id)
             .await?
             .and_then(|room| room.sid))
     }
@@ -1422,6 +1441,7 @@ impl LiveKitTeardownExecutor {
         generation: Option<CallGeneration>,
         room_sid: Option<&RoomSid>,
     ) -> Result<TeardownExecution, SfuError> {
+        let site = AdminCallSite::DepartureTeardown;
         if !self.binding_matches(call_id, binding_id) {
             return Ok(TeardownExecution::StaleGeneration);
         }
@@ -1438,7 +1458,7 @@ impl LiveKitTeardownExecutor {
         // intent from the previous incarnation (#1612 review).
         if entry_missing {
             if let Some(fence) = room_sid {
-                if let Some(live) = self.live_room_sid(call_id).await? {
+                if let Some(live) = self.live_room_sid(site, call_id).await? {
                     if &live != fence {
                         return Ok(TeardownExecution::StaleGeneration);
                     }
@@ -1448,7 +1468,7 @@ impl LiveKitTeardownExecutor {
         if self.calls.get(call_id).is_some() {
             return Ok(TeardownExecution::Occupied);
         }
-        let occupancy = self.admin().room_occupancy(call_id).await?;
+        let occupancy = self.admin().room_occupancy(site, call_id).await?;
         let empty = match departing {
             Some(departing) => occupancy.is_empty_except(departing),
             None => occupancy.foreign == 0 && occupancy.waddle.is_empty(),
@@ -1459,7 +1479,7 @@ impl LiveKitTeardownExecutor {
         if !self.binding_matches(call_id, binding_id) {
             return Ok(TeardownExecution::StaleGeneration);
         }
-        self.admin().delete_room(call_id).await?;
+        self.admin().delete_room(site, call_id).await?;
         Ok(TeardownExecution::Executed)
     }
 
@@ -1505,12 +1525,14 @@ impl LiveKitTeardownExecutor {
         if !self.binding_matches(&intent.call_id, intent.binding_id) {
             return Ok(TeardownExecution::StaleGeneration);
         }
+        let site = AdminCallSite::for_teardown(&intent.target);
         match &intent.target {
             TeardownTargetLite::DisplacedParticipant {
                 identity,
                 participant_sid,
             } => {
                 self.retire_displaced_participant(
+                    site,
                     intent,
                     identity,
                     participant_sid.as_ref(),
@@ -1527,7 +1549,7 @@ impl LiveKitTeardownExecutor {
                 participant_sid,
                 ..
             } => {
-                self.remove_participant(intent, identity, participant_sid.as_ref(), observe)
+                self.remove_participant(site, intent, identity, participant_sid.as_ref(), observe)
                     .await
             }
             TeardownTargetLite::Room => {
@@ -2161,8 +2183,11 @@ impl LiveKitSfu {
 
     /// Filter the provider's untrusted listing before returning any room
     /// for reconciliation, including the SID revalidation listing.
-    async fn list_owned_rooms(&self) -> Result<(Vec<ListedRoom>, u64), SfuError> {
-        let mut rooms = self.admin().list_rooms().await?;
+    async fn list_owned_rooms(
+        &self,
+        site: AdminCallSite,
+    ) -> Result<(Vec<ListedRoom>, u64), SfuError> {
+        let mut rooms = self.admin().list_rooms(site).await?;
         let mut dropped = 0;
         if let Some(scope) = &self.tenant_scope {
             rooms.retain(|room| {
@@ -2667,18 +2692,18 @@ impl LiveKitSfu {
         let started = Utc::now();
         let room_sid = self
             .admin()
-            .lookup_room(call_id)
+            .lookup_room(AdminCallSite::Admission, call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?
             .and_then(|room| room.sid);
         let occupancy = self
             .admin()
-            .room_occupancy(call_id)
+            .room_occupancy(AdminCallSite::Admission, call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?;
         let confirmed_room_sid = self
             .admin()
-            .lookup_room(call_id)
+            .lookup_room(AdminCallSite::Admission, call_id)
             .await
             .map_err(|_| ParticipantPreparationError::ProviderUnavailable)?
             .and_then(|room| room.sid);
@@ -3544,7 +3569,12 @@ impl LiveKitSfu {
             };
             for attempt in 1..=attempts {
                 match Arc::clone(&credential_snapshot(&credentials).admin)
-                    .update_participant(&call_id, &identity, capabilities)
+                    .update_participant(
+                        AdminCallSite::HostControl,
+                        &call_id,
+                        &identity,
+                        capabilities,
+                    )
                     .await
                 {
                     Ok(()) => break,
@@ -3688,7 +3718,7 @@ impl LiveKitSfu {
 
         let mut listing_authoritative = true;
         let listing_started_at = Utc::now();
-        match self.list_owned_rooms().await {
+        match self.list_owned_rooms(AdminCallSite::Reconciliation).await {
             Ok((listed, dropped)) => {
                 foreign_rooms_dropped += dropped;
                 for room in listed {
@@ -3737,7 +3767,10 @@ impl LiveKitSfu {
         let rooms_examined = rooms.len() as u64;
         let probes = stream::iter(rooms.into_iter().map(
             |(call_id, (registered, listed_room_sid, was_registered))| async move {
-                let occupancy = self.admin().room_occupancy(&call_id).await;
+                let occupancy = self
+                    .admin()
+                    .room_occupancy(AdminCallSite::Reconciliation, &call_id)
+                    .await;
                 (
                     call_id,
                     registered,
@@ -3792,7 +3825,11 @@ impl LiveKitSfu {
             // on the listing before per-room probes), so by this
             // point `entry.room_sid` already matches the listed sid.
             let bound_room_sid = if bindings_at_start.contains_key(&call_id) && !live.is_empty() {
-                match self.admin().lookup_room(&call_id).await {
+                match self
+                    .admin()
+                    .lookup_room(AdminCallSite::Reconciliation, &call_id)
+                    .await
+                {
                     Ok(Some(room)) if room.sid == listed_room_sid => room.sid,
                     _ => continue,
                 }
@@ -3835,20 +3872,21 @@ impl LiveKitSfu {
                 // listing failure adopt sid-less; later observations
                 // teach the current sid under the usual gates. Count drops
                 // only in the initial inventory, not on each SID revalidation.
-                let adoption_room_sid = match self.list_owned_rooms().await {
-                    Ok((rooms, _)) => rooms
-                        .into_iter()
-                        .find(|room| room.name.as_waddle() == Some(&call_id))
-                        .and_then(|room| room.sid),
-                    Err(error) => {
-                        tracing::warn!(
-                            call_id = %call_id,
-                            %error,
-                            "SFU reconcile: sid revalidation listing failed; adopting sid-less"
-                        );
-                        None
-                    }
-                };
+                let adoption_room_sid =
+                    match self.list_owned_rooms(AdminCallSite::Reconciliation).await {
+                        Ok((rooms, _)) => rooms
+                            .into_iter()
+                            .find(|room| room.name.as_waddle() == Some(&call_id))
+                            .and_then(|room| room.sid),
+                        Err(error) => {
+                            tracing::warn!(
+                                call_id = %call_id,
+                                %error,
+                                "SFU reconcile: sid revalidation listing failed; adopting sid-less"
+                            );
+                            None
+                        }
+                    };
                 if !includes(&call_id) {
                     continue;
                 }
@@ -3988,7 +4026,11 @@ impl crate::SfuReconciler for LiveKitSfu {
     fn live_participants<'a>(&'a self, call_id: &'a CallId) -> LiveParticipantsFuture<'a> {
         let binding_id = self.binding_id(call_id);
         Box::pin(async move {
-            match self.admin().room_occupancy(call_id).await {
+            match self
+                .admin()
+                .room_occupancy(AdminCallSite::Reconciliation, call_id)
+                .await
+            {
                 Ok(occupancy) if self.binding_id(call_id) == binding_id => Some(
                     occupancy
                         .waddle

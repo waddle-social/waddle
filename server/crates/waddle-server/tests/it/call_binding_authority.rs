@@ -25,11 +25,11 @@ use waddle_server::call_teardown_outbox::{
 };
 use waddle_server::db::Database;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, CallTeardownIntentLite, CallsDenial,
-    DedicatedSfus, Identity, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
-    MediaCapabilities, ObservedCallSids, ParticipantRemovalCause, ParticipantSid, RoomOccupancy,
-    RoomSid, SfuConfig, SfuError, SfuRouter, SfuService, TeardownExecution, TeardownTargetLite,
-    TenantSfu, TurnHost, TurnSharedSecret, UnboundOccupantPolicy, WebsocketUrl,
+    AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, CallTeardownIntentLite,
+    CallsDenial, DedicatedSfus, Identity, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu,
+    LiveParticipant, MediaCapabilities, ObservedCallSids, ParticipantRemovalCause, ParticipantSid,
+    RoomOccupancy, RoomSid, SfuConfig, SfuError, SfuRouter, SfuService, TeardownExecution,
+    TeardownTargetLite, TenantSfu, TurnHost, TurnSharedSecret, UnboundOccupantPolicy, WebsocketUrl,
 };
 
 use waddle_xmpp::xep::xep0421::OccupantId;
@@ -162,7 +162,7 @@ impl DrainAdmin {
 }
 
 impl LiveKitAdmin for DrainAdmin {
-    fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
+    fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
         Box::pin(async {
             let mut state = self.state.lock().expect("admin state");
             state.room_reads += 1;
@@ -178,7 +178,12 @@ impl LiveKitAdmin for DrainAdmin {
         })
     }
 
-    fn remove_participant<'a>(&'a self, _: &'a CallId, _: &'a Identity) -> AdminFuture<'a, ()> {
+    fn remove_participant<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+    ) -> AdminFuture<'a, ()> {
         Box::pin(async move {
             self.state.lock().expect("admin state").remove_attempts += 1;
             let gate = self.failed_remove_gate.lock().expect("remove gate").take();
@@ -194,7 +199,7 @@ impl LiveKitAdmin for DrainAdmin {
         })
     }
 
-    fn delete_room<'a>(&'a self, room: &'a CallId) -> AdminFuture<'a, ()> {
+    fn delete_room<'a>(&'a self, _site: AdminCallSite, room: &'a CallId) -> AdminFuture<'a, ()> {
         Box::pin(async move {
             let gate = self.delete_gate.lock().expect("delete gate").take();
             if let Some(gate) = gate {
@@ -218,6 +223,7 @@ impl LiveKitAdmin for DrainAdmin {
 
     fn update_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
         _: &'a Identity,
         _: MediaCapabilities,
@@ -225,7 +231,11 @@ impl LiveKitAdmin for DrainAdmin {
         Box::pin(async { Ok(()) })
     }
 
-    fn room_occupancy<'a>(&'a self, room: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
+    fn room_occupancy<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        room: &'a CallId,
+    ) -> AdminFuture<'a, RoomOccupancy> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("admin state");
             state.occupancy_reads += 1;
@@ -430,6 +440,7 @@ async fn a_bound_call_records_its_starter_and_exact_end_once_in_the_owners_trail
         records[0].event(),
         &CallAuditEvent::Ended {
             actor: AuditActor::Service(AuditService::SfuReconciliation),
+            sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
             reason: CallEndReason::SfuFailed,
             result: AuditResult::Succeeded,
         }
@@ -654,6 +665,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
         records[0].event(),
         &CallAuditEvent::ParticipantLeft {
             actor: AuditActor::Service(AuditService::SfuReconciliation),
+            sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
             subject: admission.subject,
             reason: ParticipantLeaveReason::Left,
             result: AuditResult::Succeeded,
@@ -1167,6 +1179,7 @@ async fn confirmed_displacement_records_removed_and_a_replayed_departure_cannot_
         records[0].event(),
         &CallAuditEvent::ParticipantLeft {
             actor: AuditActor::Service(AuditService::SignalingCleanup),
+            sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
             subject: admission.subject,
             reason: ParticipantLeaveReason::RemovedDisplacedDevice,
             result: AuditResult::Succeeded,

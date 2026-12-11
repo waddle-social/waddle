@@ -40,9 +40,9 @@ use tracing::{debug, info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
     peek_unverified_room_name, validate_webhook_authorization_header, verify_webhook_signature,
-    CallBindingId, CallCorrelationId, CallId, CallRoomOwner, LiveKitWebhookEvent, ObservedCallSids,
-    ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler, SidObservationDisposition,
-    TeardownDisposition, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
+    AdminCallSite, CallBindingId, CallCorrelationId, CallId, CallRoomOwner, LiveKitWebhookEvent,
+    ObservedCallSids, ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler,
+    SidObservationDisposition, TeardownDisposition, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
 };
 use waddle_xmpp::telemetry::attributes::{
     MetricAttribute, TenantLabel, WebhookEventType, WebhookOutcome,
@@ -849,7 +849,7 @@ async fn process_bound_room_finished(
     };
     match provider
         .teardown_executor
-        .confirm_room_absent(&binding.call_id, binding.id)
+        .confirm_room_absent(AdminCallSite::WebhookTeardown, &binding.call_id, binding.id)
         .await
     {
         Ok(true) => {}
@@ -1199,7 +1199,7 @@ async fn process_participant_left(
     };
     match provider
         .teardown_executor
-        .confirm_room_absent(&binding.call_id, binding.id)
+        .confirm_room_absent(AdminCallSite::WebhookTeardown, &binding.call_id, binding.id)
         .await
     {
         Ok(true) => {}
@@ -1609,19 +1609,25 @@ mod tests {
     }
 
     impl waddle_sfu::LiveKitAdmin for CachedMediaAdmin {
-        fn list_rooms(&self) -> AdminFuture<'_, Vec<waddle_sfu::ListedRoom>> {
+        fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<waddle_sfu::ListedRoom>> {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn remove_participant<'a>(&'a self, _: &'a CallId, _: &'a Identity) -> AdminFuture<'a, ()> {
+        fn remove_participant<'a>(
+            &'a self,
+            _site: AdminCallSite,
+            _: &'a CallId,
+            _: &'a Identity,
+        ) -> AdminFuture<'a, ()> {
             self.removals
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
-        fn delete_room<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, ()> {
+        fn delete_room<'a>(&'a self, _site: AdminCallSite, _: &'a CallId) -> AdminFuture<'a, ()> {
             Box::pin(async { Ok(()) })
         }
         fn update_participant<'a>(
             &'a self,
+            _site: AdminCallSite,
             _: &'a CallId,
             _: &'a Identity,
             _: MediaCapabilities,
@@ -1630,6 +1636,7 @@ mod tests {
         }
         fn room_occupancy<'a>(
             &'a self,
+            _site: AdminCallSite,
             _: &'a CallId,
         ) -> AdminFuture<'a, waddle_sfu::RoomOccupancy> {
             self.probes

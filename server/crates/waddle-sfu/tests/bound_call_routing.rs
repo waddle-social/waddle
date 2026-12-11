@@ -8,11 +8,12 @@ use chrono::Duration;
 use jid::BareJid;
 use tokio::sync::Notify;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, DedicatedSfus, Identity, ListedRoom,
-    ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant, MediaCapabilities, MintGrant,
-    ObservedCallSids, RoomOccupancy, SessionBinding, SessionPublication, SessionScopedTeardown,
-    SfuConfig, SfuError, SfuReconciler, SfuRouter, SfuService, SidObservationDisposition,
-    TeardownDisposition, TenantCallsPolicy, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
+    AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, DedicatedSfus,
+    Identity, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
+    MediaCapabilities, MintGrant, ObservedCallSids, RoomOccupancy, SessionBinding,
+    SessionPublication, SessionScopedTeardown, SfuConfig, SfuError, SfuReconciler, SfuRouter,
+    SfuService, SidObservationDisposition, TeardownDisposition, TenantCallsPolicy, TenantSfu,
+    TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp_core::OccupancySessionGeneration;
 
@@ -56,7 +57,7 @@ struct ListGate {
 }
 
 impl LiveKitAdmin for ListingAdmin {
-    fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
+    fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
         Box::pin(async {
             let gate = self.list_gate.lock().expect("listing fixture lock").take();
             if let Some(gate) = gate {
@@ -75,16 +76,22 @@ impl LiveKitAdmin for ListingAdmin {
         })
     }
 
-    fn remove_participant<'a>(&'a self, _: &'a CallId, _: &'a Identity) -> AdminFuture<'a, ()> {
+    fn remove_participant<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+    ) -> AdminFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn delete_room<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, ()> {
+    fn delete_room<'a>(&'a self, _site: AdminCallSite, _: &'a CallId) -> AdminFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 
     fn update_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
         _: &'a Identity,
         _: MediaCapabilities,
@@ -92,7 +99,11 @@ impl LiveKitAdmin for ListingAdmin {
         Box::pin(async { Ok(()) })
     }
 
-    fn room_occupancy<'a>(&'a self, room: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
+    fn room_occupancy<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        room: &'a CallId,
+    ) -> AdminFuture<'a, RoomOccupancy> {
         Box::pin(async move {
             self.probed
                 .lock()

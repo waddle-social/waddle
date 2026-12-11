@@ -13,6 +13,7 @@ use std::sync::Arc;
 use jid::BareJid;
 use minidom::Element;
 use tracing::warn;
+use waddle_sfu::AdminCallSite;
 use waddle_xmpp::xep::{
     build_call_thread_ended, build_hint_element, CallThreadDuration, CallThreadEnded, Hint,
     NS_FASTEN,
@@ -273,7 +274,7 @@ async fn complete_thread(
                     if !provider.service.participants_for_call(&call_id).is_empty() {
                         return WebhookEffectOutcome::Completed;
                     }
-                    match provider.teardown_executor.live_room_occupancy(&call_id).await {
+                    match provider.teardown_executor.live_room_occupancy(AdminCallSite::SignalingCleanup, &call_id).await {
                         Ok(occupancy) if !occupancy.waddle.is_empty() => return WebhookEffectOutcome::Completed,
                         Ok(_) => {
                             // The authoritative lookup may have overlapped a

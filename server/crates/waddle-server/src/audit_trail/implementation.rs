@@ -170,6 +170,8 @@ pub enum ParticipantLeaveReason {
 }
 
 /// Typed lifecycle payload with no call content, caption text, or media statistics.
+/// Starts, ends, and participant departures name the durable SFU identity;
+/// participant joins do not carry a separate SFU field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "event")]
 pub enum CallAuditEvent {
@@ -180,6 +182,7 @@ pub enum CallAuditEvent {
     },
     Ended {
         actor: AuditActor,
+        sfu: SfuId,
         reason: CallEndReason,
         result: AuditResult,
     },
@@ -191,6 +194,7 @@ pub enum CallAuditEvent {
     ParticipantLeft {
         actor: AuditActor,
         subject: CallParticipant,
+        sfu: SfuId,
         reason: ParticipantLeaveReason,
         result: AuditResult,
     },
@@ -212,6 +216,15 @@ impl CallAuditEvent {
             | Self::Ended { actor, .. }
             | Self::ParticipantJoined { actor, .. }
             | Self::ParticipantLeft { actor, .. } => actor,
+        }
+    }
+
+    fn sfu(&self) -> Option<SfuId> {
+        match self {
+            Self::Started { sfu, .. }
+            | Self::Ended { sfu, .. }
+            | Self::ParticipantLeft { sfu, .. } => Some(*sfu),
+            Self::ParticipantJoined { .. } => None,
         }
     }
 
@@ -262,14 +275,21 @@ impl AuditRecord {
     }
 
     /// Create a lifecycle record naming the durable call incarnation, not
-    /// only its reusable call ID. The transaction's transition CAS prevents
-    /// an accepted action from being recorded twice.
+    /// only its reusable call ID. An event naming an SFU must match the
+    /// binding's provider. The transaction's transition CAS prevents an
+    /// accepted action from being recorded twice.
     pub fn for_binding(
         occurred_at_ms: i64,
         binding: &CallBinding,
         trace_id: Option<TraceId>,
         event: CallAuditEvent,
     ) -> Result<Self, AuditTrailError> {
+        if event
+            .sfu()
+            .is_some_and(|sfu| sfu != SfuId::from_uuid(binding.provider_id.as_uuid()))
+        {
+            return Err(AuditTrailError::InvalidRecord);
+        }
         let mut record = Self::new_call(occurred_at_ms, binding.call_id.clone(), trace_id, event)?;
         record.binding_id = Some(binding.id);
         Ok(record)

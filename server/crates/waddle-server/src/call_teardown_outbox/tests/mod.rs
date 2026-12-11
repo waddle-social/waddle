@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use jid::{BareJid, FullJid};
 use waddle_sfu::{
-    CallGeneration, CallId, Identity, ListedRoom, LiveKitAdmin, LiveParticipant, MediaCapabilities,
-    ObservedCallSids, ParticipantSid, RoomOccupancy, RoomSid, SfuError, SfuService,
+    AdminCallSite, CallGeneration, CallId, Identity, ListedRoom, LiveKitAdmin, LiveParticipant,
+    MediaCapabilities, ObservedCallSids, ParticipantSid, RoomOccupancy, RoomSid, SfuError,
+    SfuService,
 };
 use waddle_xmpp::muc::room_actor::UpsertMujiPresence;
 use waddle_xmpp::xep::xep0167::MediaKind;
@@ -103,6 +104,7 @@ struct RecordingAdmin {
 impl LiveKitAdmin for RecordingAdmin {
     fn list_rooms(
         &self,
+        _site: AdminCallSite,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Vec<ListedRoom>, SfuError>> + Send + '_>,
     > {
@@ -111,6 +113,7 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn remove_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SfuError>> + Send + 'a>>
@@ -137,6 +140,7 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn delete_room<'a>(
         &'a self,
+        _site: AdminCallSite,
         _room: &'a CallId,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SfuError>> + Send + 'a>>
     {
@@ -145,6 +149,7 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn update_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _room: &'a CallId,
         _identity: &'a Identity,
         _capabilities: MediaCapabilities,
@@ -155,6 +160,7 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn room_occupancy<'a>(
         &'a self,
+        _site: AdminCallSite,
         _room: &'a CallId,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<RoomOccupancy, SfuError>> + Send + 'a>,

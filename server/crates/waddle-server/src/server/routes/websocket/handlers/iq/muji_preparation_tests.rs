@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use jid::{BareJid, FullJid};
 use tokio::sync::Notify;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallId, Identity, JoinToken, Jti, ListedRoom, LiveKitAdmin, LiveKitSfu,
-    MediaCapabilities, MintGrant, ObservedCallSids, ParticipantPreparationFuture,
+    AdminCallSite, ApiKey, ApiSecret, CallId, Identity, JoinToken, Jti, ListedRoom, LiveKitAdmin,
+    LiveKitSfu, MediaCapabilities, MintGrant, ObservedCallSids, ParticipantPreparationFuture,
     ParticipantRegistrationExpectation, PendingMediaRetirement, RoomOccupancy, SessionBinding,
     SessionPublication, SessionScopedTeardown, SfuConfig, SfuError, SfuService,
     SidObservationDirection, SidObservationDisposition, TeardownDisposition, TurnCredential,
@@ -46,11 +46,13 @@ struct EmptyProviderAdmin;
 impl LiveKitAdmin for EmptyProviderAdmin {
     fn list_rooms(
         &self,
+        _site: AdminCallSite,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ListedRoom>, SfuError>> + Send + '_>> {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn remove_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
         _: &'a Identity,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
@@ -58,12 +60,14 @@ impl LiveKitAdmin for EmptyProviderAdmin {
     }
     fn delete_room<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
         Box::pin(async { Ok(()) })
     }
     fn update_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
         _: &'a Identity,
         _: MediaCapabilities,
@@ -72,6 +76,7 @@ impl LiveKitAdmin for EmptyProviderAdmin {
     }
     fn room_occupancy<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<RoomOccupancy, SfuError>> + Send + 'a>> {
         Box::pin(async { Ok(RoomOccupancy::default()) })

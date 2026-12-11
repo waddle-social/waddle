@@ -3,10 +3,11 @@ use opentelemetry::trace::TraceId;
 use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
 use waddle_server::audit_trail::{
-    AccountSubject, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailStore,
-    CallAuditEvent, CallEndReason, CallParticipant, GuestInvitationId, GuestSubject,
-    ParticipantLeaveReason, RoomOccupant, SfuId,
+    AccountSubject, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailError,
+    AuditTrailStore, CallAuditEvent, CallEndReason, CallParticipant, GuestInvitationId,
+    GuestSubject, ParticipantLeaveReason, RoomOccupant, SfuId,
 };
+use waddle_server::call_binding::{BindingId, CallBinding, ProviderId};
 use waddle_server::db::Database;
 use waddle_sfu::{CallCorrelationId, CallId};
 use waddle_xmpp::xep::xep0421::OccupantId;
@@ -42,10 +43,11 @@ async fn call_audit_records_commit_and_rollback_with_the_callers_action() {
     let db = Database::in_memory("audit-actions").await.expect("db");
     let store = AuditTrailStore::new(db.clone());
     let actor = AuditActor::Participant(participant("alice@owner.example", "owner.example", false));
+    let sfu = SfuId::from_uuid(Uuid::from_u128(100));
     let events = [
         CallAuditEvent::Started {
             actor: actor.clone(),
-            sfu: SfuId::from_uuid(Uuid::from_u128(100)),
+            sfu,
             result: AuditResult::Succeeded,
         },
         CallAuditEvent::ParticipantJoined {
@@ -56,11 +58,13 @@ async fn call_audit_records_commit_and_rollback_with_the_callers_action() {
         CallAuditEvent::ParticipantLeft {
             actor: actor.clone(),
             subject: participant("bob@visitor.example", "visitor.example", true),
+            sfu,
             reason: ParticipantLeaveReason::Left,
             result: AuditResult::Succeeded,
         },
         CallAuditEvent::Ended {
             actor,
+            sfu,
             reason: CallEndReason::LastParticipantLeft,
             result: AuditResult::Succeeded,
         },
@@ -136,6 +140,70 @@ async fn call_audit_records_commit_and_rollback_with_the_callers_action() {
     assert_eq!(committed[0].trace_id(), Some(TraceId::from(42u128)));
 }
 
+#[test]
+fn bound_audit_events_cannot_name_another_sfu() {
+    let binding = CallBinding {
+        id: BindingId::from_uuid(Uuid::from_u128(1)),
+        call_id: CallId::try_new("meeting@muc.owner.example").expect("call"),
+        provider_id: ProviderId::from_uuid(Uuid::from_u128(100)),
+        started_at_ms: 100,
+        end: None,
+        termination_requested_at_ms: None,
+        observed_room_sid: None,
+        last_admitted_at_ms: 100,
+    };
+    let other_binding = CallBinding {
+        id: BindingId::from_uuid(Uuid::from_u128(2)),
+        provider_id: ProviderId::from_uuid(Uuid::from_u128(200)),
+        ..binding.clone()
+    };
+    let sfu = SfuId::from_uuid(binding.provider_id.as_uuid());
+    let actor = AuditActor::Service(AuditService::SfuWebhook);
+    let subject = participant("bob@visitor.example", "visitor.example", true);
+    for event in [
+        CallAuditEvent::Started {
+            actor: actor.clone(),
+            sfu,
+            result: AuditResult::Succeeded,
+        },
+        CallAuditEvent::Ended {
+            actor: actor.clone(),
+            sfu,
+            reason: CallEndReason::LastParticipantLeft,
+            result: AuditResult::Succeeded,
+        },
+        CallAuditEvent::ParticipantLeft {
+            actor: actor.clone(),
+            subject: subject.clone(),
+            sfu,
+            reason: ParticipantLeaveReason::Left,
+            result: AuditResult::Succeeded,
+        },
+    ] {
+        assert_eq!(
+            AuditRecord::for_binding(101, &binding, None, event.clone())
+                .expect("matching SFU")
+                .binding_id(),
+            Some(binding.id)
+        );
+        assert!(matches!(
+            AuditRecord::for_binding(101, &other_binding, None, event),
+            Err(AuditTrailError::InvalidRecord)
+        ));
+    }
+    assert!(AuditRecord::for_binding(
+        101,
+        &binding,
+        None,
+        CallAuditEvent::ParticipantJoined {
+            actor,
+            subject,
+            result: AuditResult::Succeeded,
+        },
+    )
+    .is_ok());
+}
+
 #[tokio::test]
 async fn visitor_audit_is_written_only_to_the_room_owners_database() {
     let owner_db = Database::in_memory("call-owner").await.expect("db");
@@ -181,6 +249,7 @@ async fn duplicate_record_id_cannot_overwrite_audit() {
                 "owner.example",
                 false,
             )),
+            sfu: SfuId::from_uuid(Uuid::from_u128(100)),
             reason: CallEndReason::LastParticipantLeft,
             result: AuditResult::Succeeded,
         },
@@ -246,6 +315,7 @@ async fn lifecycle_reads_skip_other_call_kind_events() {
         100,
         CallAuditEvent::Ended {
             actor: AuditActor::Service(AuditService::SfuWebhook),
+            sfu: SfuId::from_uuid(Uuid::from_u128(100)),
             reason: CallEndReason::LastParticipantLeft,
             result: AuditResult::Succeeded,
         },

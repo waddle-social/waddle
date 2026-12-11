@@ -28,9 +28,9 @@ use waddle_server::test_support::{
     websocket_state_with_durable_calls_on_database, DurableCallTestConnection, WebSocketState,
 };
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin, LiveKitSfu,
-    MediaCapabilities, ParticipantAttributes, RoomOccupancy, SfuConfig, SfuError, TenantSfu,
-    TurnHost, TurnSharedSecret, WebsocketUrl,
+    AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin,
+    LiveKitSfu, MediaCapabilities, ParticipantAttributes, RoomOccupancy, SfuConfig, SfuError,
+    TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0167::opus_audio_description;
@@ -80,30 +80,40 @@ impl CountingAdmin {
 }
 
 impl LiveKitAdmin for CountingAdmin {
-    fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
+    fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
         Box::pin(async {
             self.room_lists.fetch_add(1, Ordering::SeqCst);
             Ok(self.rooms.lock().expect("rooms").clone())
         })
     }
 
-    fn lookup_room<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, Option<ListedRoom>> {
+    fn lookup_room<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        _: &'a CallId,
+    ) -> AdminFuture<'a, Option<ListedRoom>> {
         Box::pin(async {
             self.room_lookups.fetch_add(1, Ordering::SeqCst);
             Ok(None)
         })
     }
 
-    fn remove_participant<'a>(&'a self, _: &'a CallId, _: &'a Identity) -> AdminFuture<'a, ()> {
+    fn remove_participant<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+    ) -> AdminFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn delete_room<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, ()> {
+    fn delete_room<'a>(&'a self, _site: AdminCallSite, _: &'a CallId) -> AdminFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 
     fn update_participant<'a>(
         &'a self,
+        _site: AdminCallSite,
         _: &'a CallId,
         _: &'a Identity,
         _: MediaCapabilities,
@@ -111,7 +121,11 @@ impl LiveKitAdmin for CountingAdmin {
         Box::pin(async { Ok(()) })
     }
 
-    fn room_occupancy<'a>(&'a self, call: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
+    fn room_occupancy<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        call: &'a CallId,
+    ) -> AdminFuture<'a, RoomOccupancy> {
         Box::pin(async move {
             self.occupancy_probes.fetch_add(1, Ordering::SeqCst);
             Ok(RoomOccupancy {
@@ -562,7 +576,7 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
     );
     assert!(records.iter().any(|record| {
         record.binding_id() == Some(binding.id)
-            && matches!(record.event(), CallAuditEvent::ParticipantLeft {actor: AuditActor::Service(AuditService::SfuWebhook), subject, result: AuditResult::Succeeded, reason: ParticipantLeaveReason::Left} if subject == &member(&bob, None))
+            && matches!(record.event(), CallAuditEvent::ParticipantLeft {actor: AuditActor::Service(AuditService::SfuWebhook), subject, sfu, result: AuditResult::Succeeded, reason: ParticipantLeaveReason::Left} if subject == &member(&bob, None) && *sfu == SfuId::from_uuid(binding.provider_id.as_uuid()))
     }), "missing audited provider departure: {records:?}");
 
     let bob_identity = Identity::from_jid(bob.clone());
@@ -864,10 +878,11 @@ async fn forced_direct_drain_sends_xep0166_expired_to_both_local_peers() {
                 && matches!(
                     record.event(),
                     CallAuditEvent::Ended {
+                        sfu,
                         reason: CallEndReason::SfuDrained,
                         result: AuditResult::Succeeded,
                         ..
-                    }
+                    } if *sfu == SfuId::from_uuid(binding.provider_id.as_uuid())
                 )
         }),
         "confirmed production drain must commit its audit event: {records:?}"

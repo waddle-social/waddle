@@ -33,8 +33,8 @@ use url::Url;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::call::{
-    CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes, ParticipantSid,
-    RoomSid,
+    CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes,
+    ParticipantRemovalCause, ParticipantSid, RoomSid, TeardownTargetLite,
 };
 use crate::config::{ApiKey, ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
@@ -51,6 +51,62 @@ const ADMIN_JWT_TTL: Duration = Duration::seconds(60);
 /// fire-and-forget from the teardown hot path: a stuck SFU must not
 /// leak runtime tasks indefinitely.
 const ADMIN_HTTP_TIMEOUT: StdDuration = StdDuration::from_secs(5);
+
+/// Why Waddle is calling an SFU's admin API. Written as the admin token's
+/// subject, so the SFU's access log says which code path acted; the token's
+/// issuer is that SFU's own key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AdminCallSite {
+    /// Teardown or absence confirmation driven by a provider webhook.
+    WebhookTeardown,
+    /// The periodic sweep that compares the provider with durable and local state.
+    Reconciliation,
+    /// Forced end of calls on an SFU that was replaced.
+    SfuDrain,
+    /// A moderator or room authority changed what a participant may do
+    /// (voice grant change, removal by moderation).
+    HostControl,
+    /// A participant's authorization or token was revoked.
+    AuthorizationRevoked,
+    /// Media cleanup after a participant departed or was displaced by
+    /// their own newer session, including deleting the emptied room.
+    DepartureTeardown,
+    /// Checks made while admitting a participant or counting rooms for quota.
+    Admission,
+    /// Signaling-side repair that reads provider occupancy (Muji clear, call thread end).
+    SignalingCleanup,
+}
+
+impl AdminCallSite {
+    pub const fn subject(self) -> &'static str {
+        match self {
+            Self::WebhookTeardown => "waddle:webhook-teardown",
+            Self::Reconciliation => "waddle:reconciliation",
+            Self::SfuDrain => "waddle:sfu-drain",
+            Self::HostControl => "waddle:host-control",
+            Self::AuthorizationRevoked => "waddle:authorization-revoked",
+            Self::DepartureTeardown => "waddle:departure-teardown",
+            Self::Admission => "waddle:admission",
+            Self::SignalingCleanup => "waddle:signaling-cleanup",
+        }
+    }
+
+    pub const fn for_teardown(target: &TeardownTargetLite) -> Self {
+        match target {
+            TeardownTargetLite::RemovedParticipant {
+                cause: ParticipantRemovalCause::Moderation,
+                ..
+            } => Self::HostControl,
+            TeardownTargetLite::RemovedParticipant {
+                cause: ParticipantRemovalCause::AuthorizationRevoked,
+                ..
+            } => Self::AuthorizationRevoked,
+            TeardownTargetLite::Participant { .. }
+            | TeardownTargetLite::DisplacedParticipant { .. }
+            | TeardownTargetLite::Room => Self::DepartureTeardown,
+        }
+    }
+}
 
 /// LiveKit control-plane operation reported to [`AdminCallObserver`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,17 +222,19 @@ pub trait LiveKitAdmin: Send + Sync + 'static {
     /// `roomList` grant rather than a room-scoped `roomAdmin` grant.
     fn list_rooms(
         &self,
+        site: AdminCallSite,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ListedRoom>, SfuError>> + Send + '_>>;
 
     /// Look up one exact room. Test adapters may reuse their inventory;
     /// production sends LiveKit's names filter instead of a global listing.
     fn lookup_room<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<Option<ListedRoom>, SfuError>> + Send + 'a>> {
         Box::pin(async move {
             Ok(self
-                .list_rooms()
+                .list_rooms(site)
                 .await?
                 .into_iter()
                 .find(|candidate| candidate.name.as_waddle() == Some(room)))
@@ -185,12 +243,14 @@ pub trait LiveKitAdmin: Send + Sync + 'static {
 
     fn remove_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>>;
 
     fn delete_room<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>>;
 
@@ -203,6 +263,7 @@ pub trait LiveKitAdmin: Send + Sync + 'static {
     /// left, so the desired post-condition ("not publishing") holds.
     fn update_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
         capabilities: MediaCapabilities,
@@ -218,6 +279,7 @@ pub trait LiveKitAdmin: Send + Sync + 'static {
     /// occupancy — nobody is connected — not an error.
     fn room_occupancy<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<RoomOccupancy, SfuError>> + Send + 'a>>;
 }
@@ -271,44 +333,53 @@ impl ReqwestLiveKitAdmin {
         })
     }
 
-    fn mint_admin_token(&self, room: &CallId) -> Result<String, SfuError> {
-        self.mint_token(AdminGrant {
-            room: Some(room.as_str().to_string()),
-            room_admin: true,
-            room_create: false,
-            room_list: false,
-        })
+    fn mint_admin_token(&self, site: AdminCallSite, room: &CallId) -> Result<String, SfuError> {
+        self.mint_token(
+            site,
+            AdminGrant {
+                room: Some(room.as_str().to_string()),
+                room_admin: true,
+                room_create: false,
+                room_list: false,
+            },
+        )
     }
 
-    fn mint_delete_room_token(&self, room: &CallId) -> Result<String, SfuError> {
-        self.mint_token(AdminGrant {
-            room: Some(room.as_str().to_string()),
-            room_admin: true,
-            room_create: true,
-            room_list: false,
-        })
+    fn mint_delete_room_token(
+        &self,
+        site: AdminCallSite,
+        room: &CallId,
+    ) -> Result<String, SfuError> {
+        self.mint_token(
+            site,
+            AdminGrant {
+                room: Some(room.as_str().to_string()),
+                room_admin: true,
+                room_create: true,
+                room_list: false,
+            },
+        )
     }
 
-    fn mint_list_rooms_token(&self) -> Result<String, SfuError> {
-        self.mint_token(AdminGrant {
-            room: None,
-            room_admin: false,
-            room_create: false,
-            room_list: true,
-        })
+    fn mint_list_rooms_token(&self, site: AdminCallSite) -> Result<String, SfuError> {
+        self.mint_token(
+            site,
+            AdminGrant {
+                room: None,
+                room_admin: false,
+                room_create: false,
+                room_list: true,
+            },
+        )
     }
 
-    fn mint_token(&self, video: AdminGrant) -> Result<String, SfuError> {
+    fn mint_token(&self, site: AdminCallSite, video: AdminGrant) -> Result<String, SfuError> {
         let now = Utc::now();
         let claims = AdminClaims {
             iss: self.api_key.as_str().to_string(),
-            // Admin tokens carry no participant identity. Set `sub`
-            // to the API key so LiveKit access logs attribute the
-            // call to a meaningful subject (instead of dropping the
-            // claim entirely), giving the on-call an audit trail
-            // when correlating admin actions against API-key
-            // rotation events.
-            sub: self.api_key.as_str().to_string(),
+            // Admin tokens name the acting Waddle code path, not a
+            // participant. The issuer still identifies the SFU's API key.
+            sub: site.subject().to_string(),
             iat: now.timestamp(),
             nbf: (now - JWT_CLOCK_SKEW).timestamp(),
             exp: (now + ADMIN_JWT_TTL).timestamp(),
@@ -328,21 +399,23 @@ impl ReqwestLiveKitAdmin {
 
     async fn post<B: Serialize>(
         &self,
+        site: AdminCallSite,
         room: &CallId,
         path: &str,
         body: &B,
     ) -> Result<(), SfuError> {
-        let token = self.mint_admin_token(room)?;
+        let token = self.mint_admin_token(site, room)?;
         self.post_with_token(token, path, body).await
     }
 
     async fn post_delete<B: Serialize>(
         &self,
+        site: AdminCallSite,
         room: &CallId,
         path: &str,
         body: &B,
     ) -> Result<(), SfuError> {
-        let token = self.mint_delete_room_token(room)?;
+        let token = self.mint_delete_room_token(site, room)?;
         self.post_with_token(token, path, body).await
     }
 
@@ -375,11 +448,12 @@ impl ReqwestLiveKitAdmin {
     /// missing room as "no participants" rather than an error.
     async fn post_returning<B: Serialize, R: for<'de> Deserialize<'de>>(
         &self,
+        site: AdminCallSite,
         room: &CallId,
         path: &str,
         body: &B,
     ) -> Result<Option<R>, SfuError> {
-        let token = self.mint_admin_token(room)?;
+        let token = self.mint_admin_token(site, room)?;
         let url = self.base_url.join(path).map_err(SfuError::AdminUrl)?;
         let resp = self
             .http
@@ -406,9 +480,13 @@ impl ReqwestLiveKitAdmin {
             body: truncate(body, 256),
         })
     }
-    async fn list_rooms_with_names(&self, names: Vec<String>) -> Result<Vec<ListedRoom>, SfuError> {
+    async fn list_rooms_with_names(
+        &self,
+        site: AdminCallSite,
+        names: Vec<String>,
+    ) -> Result<Vec<ListedRoom>, SfuError> {
         let result = async {
-            let token = self.mint_list_rooms_token()?;
+            let token = self.mint_list_rooms_token(site)?;
             let url = self
                 .base_url
                 .join("twirp/livekit.RoomService/ListRooms")
@@ -443,17 +521,19 @@ impl ReqwestLiveKitAdmin {
 impl LiveKitAdmin for ReqwestLiveKitAdmin {
     fn list_rooms(
         &self,
+        site: AdminCallSite,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ListedRoom>, SfuError>> + Send + '_>> {
-        Box::pin(self.list_rooms_with_names(Vec::new()))
+        Box::pin(self.list_rooms_with_names(site, Vec::new()))
     }
 
     fn lookup_room<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<Option<ListedRoom>, SfuError>> + Send + 'a>> {
         Box::pin(async move {
             Ok(self
-                .list_rooms_with_names(vec![room.as_str().to_owned()])
+                .list_rooms_with_names(site, vec![room.as_str().to_owned()])
                 .await?
                 .into_iter()
                 .find(|candidate| candidate.name.as_waddle() == Some(room)))
@@ -462,6 +542,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
 
     fn remove_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
@@ -471,7 +552,12 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
         };
         Box::pin(async move {
             let result = self
-                .post(room, "twirp/livekit.RoomService/RemoveParticipant", &body)
+                .post(
+                    site,
+                    room,
+                    "twirp/livekit.RoomService/RemoveParticipant",
+                    &body,
+                )
                 .await;
             self.observe(AdminOp::RemoveParticipant, result)
         })
@@ -479,6 +565,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
 
     fn delete_room<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
         let body = DeleteRoomRequest {
@@ -486,7 +573,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
         };
         Box::pin(async move {
             let result = self
-                .post_delete(room, "twirp/livekit.RoomService/DeleteRoom", &body)
+                .post_delete(site, room, "twirp/livekit.RoomService/DeleteRoom", &body)
                 .await;
             self.observe(AdminOp::DeleteRoom, result)
         })
@@ -494,6 +581,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
 
     fn update_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
         capabilities: MediaCapabilities,
@@ -505,7 +593,12 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
         };
         Box::pin(async move {
             let result = self
-                .post(room, "twirp/livekit.RoomService/UpdateParticipant", &body)
+                .post(
+                    site,
+                    room,
+                    "twirp/livekit.RoomService/UpdateParticipant",
+                    &body,
+                )
                 .await;
             self.observe(AdminOp::UpdateParticipant, result)
         })
@@ -513,6 +606,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
 
     fn room_occupancy<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<RoomOccupancy, SfuError>> + Send + 'a>> {
         let body = ListParticipantsRequest {
@@ -521,7 +615,12 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
         Box::pin(async move {
             let result = async {
                 let resp: Option<ListParticipantsResponse> = self
-                    .post_returning(room, "twirp/livekit.RoomService/ListParticipants", &body)
+                    .post_returning(
+                        site,
+                        room,
+                        "twirp/livekit.RoomService/ListParticipants",
+                        &body,
+                    )
                     .await?;
                 // `None` => room not found on LiveKit => nobody connected.
                 let Some(resp) = resp else {
@@ -807,10 +906,15 @@ mod tests {
 
     #[derive(Deserialize)]
     struct DecodedAdminClaims {
+        iss: String,
+        sub: String,
+        iat: i64,
+        nbf: i64,
+        exp: i64,
         video: serde_json::Value,
     }
 
-    fn decode_grant(token: &str) -> serde_json::Value {
+    fn decode_claims(token: &str) -> DecodedAdminClaims {
         let mut validation = Validation::new(jsonwebtoken::Algorithm::HS256);
         validation.validate_exp = false;
         validation.required_spec_claims.clear();
@@ -821,7 +925,10 @@ mod tests {
         )
         .expect("admin token decodes")
         .claims
-        .video
+    }
+
+    fn decode_grant(token: &str) -> serde_json::Value {
+        decode_claims(token).video
     }
 
     fn test_admin() -> ReqwestLiveKitAdmin {
@@ -888,11 +995,111 @@ mod tests {
     }
 
     #[test]
+    fn admin_call_sites_have_distinct_stable_subjects() {
+        for (site, subject) in [
+            (AdminCallSite::WebhookTeardown, "waddle:webhook-teardown"),
+            (AdminCallSite::Reconciliation, "waddle:reconciliation"),
+            (AdminCallSite::SfuDrain, "waddle:sfu-drain"),
+            (AdminCallSite::HostControl, "waddle:host-control"),
+            (
+                AdminCallSite::AuthorizationRevoked,
+                "waddle:authorization-revoked",
+            ),
+            (
+                AdminCallSite::DepartureTeardown,
+                "waddle:departure-teardown",
+            ),
+            (AdminCallSite::Admission, "waddle:admission"),
+            (AdminCallSite::SignalingCleanup, "waddle:signaling-cleanup"),
+        ] {
+            assert_eq!(site.subject(), subject);
+        }
+    }
+
+    #[test]
+    fn admin_tokens_attribute_the_call_site_without_changing_the_issuer() {
+        let admin = test_admin();
+        let room = CallId::try_new("room@muc.example.com").expect("call ID");
+
+        for site in [
+            AdminCallSite::WebhookTeardown,
+            AdminCallSite::Reconciliation,
+            AdminCallSite::SfuDrain,
+            AdminCallSite::HostControl,
+            AdminCallSite::AuthorizationRevoked,
+            AdminCallSite::DepartureTeardown,
+            AdminCallSite::Admission,
+            AdminCallSite::SignalingCleanup,
+        ] {
+            for token in [
+                admin
+                    .mint_admin_token(site, &room)
+                    .expect("room admin token"),
+                admin
+                    .mint_delete_room_token(site, &room)
+                    .expect("delete room token"),
+                admin.mint_list_rooms_token(site).expect("list rooms token"),
+            ] {
+                let claims = decode_claims(&token);
+                assert_eq!(claims.iss, "test-key");
+                assert_eq!(claims.sub, site.subject());
+                assert_ne!(claims.sub, claims.iss);
+                assert_eq!(claims.iat - claims.nbf, JWT_CLOCK_SKEW.num_seconds());
+                assert_eq!(claims.exp - claims.iat, ADMIN_JWT_TTL.num_seconds());
+            }
+        }
+    }
+
+    #[test]
+    fn teardown_targets_identify_the_reason_for_the_admin_call() {
+        let identity = Identity::from_jid("alice@example.com/device".parse().expect("JID"));
+        for (target, site) in [
+            (
+                TeardownTargetLite::RemovedParticipant {
+                    identity: identity.clone(),
+                    participant_sid: None,
+                    cause: ParticipantRemovalCause::Moderation,
+                },
+                AdminCallSite::HostControl,
+            ),
+            (
+                TeardownTargetLite::RemovedParticipant {
+                    identity: identity.clone(),
+                    participant_sid: None,
+                    cause: ParticipantRemovalCause::AuthorizationRevoked,
+                },
+                AdminCallSite::AuthorizationRevoked,
+            ),
+            (
+                TeardownTargetLite::Participant {
+                    identity: identity.clone(),
+                    participant_sid: None,
+                },
+                AdminCallSite::DepartureTeardown,
+            ),
+            (
+                TeardownTargetLite::DisplacedParticipant {
+                    identity,
+                    participant_sid: None,
+                },
+                AdminCallSite::DepartureTeardown,
+            ),
+            (TeardownTargetLite::Room, AdminCallSite::DepartureTeardown),
+        ] {
+            assert_eq!(AdminCallSite::for_teardown(&target), site);
+        }
+    }
+
+    #[test]
     fn delete_room_token_carries_create_and_auditing_grants() {
         let admin = test_admin();
         let room = CallId::try_new("room@muc.example.com".to_owned()).expect("call ID");
 
-        let grant = decode_grant(&admin.mint_delete_room_token(&room).expect("token"));
+        let grant = decode_grant(
+            &admin
+                .mint_delete_room_token(AdminCallSite::DepartureTeardown, &room)
+                .expect("token"),
+        );
 
         assert_eq!(
             grant,
@@ -909,7 +1116,11 @@ mod tests {
         let admin = test_admin();
         let room = CallId::try_new("room@muc.example.com".to_owned()).expect("call ID");
 
-        let grant = decode_grant(&admin.mint_admin_token(&room).expect("token"));
+        let grant = decode_grant(
+            &admin
+                .mint_admin_token(AdminCallSite::HostControl, &room)
+                .expect("token"),
+        );
 
         assert_eq!(
             grant,
@@ -924,7 +1135,11 @@ mod tests {
     fn list_rooms_token_carries_only_list_grant() {
         let admin = test_admin();
 
-        let grant = decode_grant(&admin.mint_list_rooms_token().expect("token"));
+        let grant = decode_grant(
+            &admin
+                .mint_list_rooms_token(AdminCallSite::Reconciliation)
+                .expect("token"),
+        );
 
         assert_eq!(grant, serde_json::json!({ "roomList": true }));
     }
@@ -1149,7 +1364,7 @@ mod tests {
         admin.base_url = Url::parse(&format!("http://{address}/")).expect("test URL");
         let room = CallId::try_new("wanted@muc.example.com").expect("call");
         let found = admin
-            .lookup_room(&room)
+            .lookup_room(AdminCallSite::Admission, &room)
             .await
             .expect("lookup")
             .expect("wanted room");
