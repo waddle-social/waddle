@@ -37,6 +37,17 @@ impl InMemoryMamStorage {
 
 #[async_trait]
 impl MamStorage for InMemoryMamStorage {
+    async fn has_matching_origin_tombstone(
+        &self,
+        archive_jid: &BareJid,
+        message: &ArchivedMessage,
+    ) -> Result<bool, MamStorageError> {
+        let entries = self.entries.read().await;
+        Ok(entries.iter().any(|(jid, existing)| {
+            jid == archive_jid && origin_id_tombstone_match(existing, message)
+        }))
+    }
+
     async fn store_message(
         &self,
         archive_jid: &BareJid,

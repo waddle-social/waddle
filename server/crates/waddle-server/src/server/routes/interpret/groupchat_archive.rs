@@ -74,6 +74,30 @@ pub(super) async fn archive_groupchat_message(
     .await
 }
 
+pub(super) async fn has_groupchat_origin_tombstone(
+    mam_storage: &dyn MamStorage,
+    room: &BareJid,
+    message: &Message,
+    stanza_id: &str,
+) -> Result<bool, MamStorageError> {
+    if extract_origin_id(message).is_none() {
+        return Ok(false);
+    }
+    let Some(archived) = project_groupchat_archive(
+        room,
+        message,
+        stanza_id.to_owned(),
+        chrono::Utc::now(),
+        Some(0),
+        None,
+    ) else {
+        return Ok(false);
+    };
+    mam_storage
+        .has_matching_origin_tombstone(room, &archived)
+        .await
+}
+
 pub(super) async fn archive_groupchat_message_with_effects(
     deps: Option<&Deps<'_>>,
     mam_storage: &Arc<dyn MamStorage>,

@@ -470,33 +470,77 @@ async fn publish_prepared_binding(
         ctx.tenant,
     );
     let binding_id = binding.id;
+    let notice_context = room.map(|room| {
+        let language = crate::call_notices::owner_language(state, &room);
+        (room, language, state.deps.occupant_id_secret.clone())
+    });
+    // The writer needs `None` to roll back admission. Carry the stanza error
+    // separately so it survives that rollback.
+    let (notice_error_tx, mut notice_error_rx) = tokio::sync::oneshot::channel();
     let published = manager
         .publish_for_participants(
             &call_id,
             binding_id,
             &admission_identities,
             &subjects,
-            move |sfu, admitted| {
+            move |sfu, admitted, notices| {
                 if let Err(denial) = admitted {
                     return Some(Err(prepared.reject_policy(denial)));
                 }
-                permit.start_if_current(move || {
-                    let ctx = ProtocolStanzaContext {
-                        domain: &domain,
-                        full_jid: &full_jid,
-                        occupant_session,
-                        participant_registration,
-                        media_capabilities,
-                        calls: &calls,
-                        tenant,
-                    };
-                    Ok(prepared.resume(&ctx, binding_id, sfu))
-                })
+                permit
+                    .start_if_current(move || {
+                        let ctx = ProtocolStanzaContext {
+                            domain: &domain,
+                            full_jid: &full_jid,
+                            occupant_session,
+                            participant_registration,
+                            media_capabilities,
+                            calls: &calls,
+                            tenant,
+                        };
+                        // Build the active consent notices under the binding
+                        // fence before minting. Use the same response batch as
+                        // session-accept, not a mailbox that it could overtake.
+                        let notice_events = match (notices.as_slice(), &notice_context) {
+                            // An incumbent without active notices can admit
+                            // participants while its call settings are refused.
+                            ([], _) => Some(Vec::new()),
+                            (notices, Some((room, Ok(language), secret))) => {
+                                Some(crate::call_notices::join_events(
+                                    notices, room, &full_jid, language, secret,
+                                ))
+                            }
+                            (_, Some((room, Err(error), _))) => {
+                                warn!(%room, %error, "could not resolve the owning tenant's notice language");
+                                None
+                            }
+                            (_, None) => {
+                                warn!("active consent notices require a room call");
+                                None
+                            }
+                        };
+                        let Some(mut notice_events) = notice_events else {
+                            prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
+                            let _ = notice_error_tx.send(service_unavailable_iq_error(
+                                "active consent notices unavailable; please retry",
+                            ));
+                            return None;
+                        };
+                        let mut publication = prepared.resume(&ctx, binding_id, sfu);
+                        if publication.muji_completion.is_some() {
+                            notice_events.append(&mut publication.events);
+                            publication.events = notice_events;
+                        }
+                        Some(Ok(publication))
+                    })
+                    .flatten()
             },
         )
         .await;
-    match published {
-        Ok(Some(Err(refusal))) => Ok(BoundPublication::refused(refusal, ctx.media_capabilities)),
+    let error = match published {
+        Ok(Some(Err(refusal))) => {
+            return Ok(BoundPublication::refused(refusal, ctx.media_capabilities));
+        }
         Ok(Some(Ok(publication))) => {
             if let Some(completion) = publication.direct_completion {
                 completion.complete();
@@ -505,39 +549,44 @@ async fn publish_prepared_binding(
                 .muji_completion
                 .as_ref()
                 .map(|_| (call_id, binding.id));
-            Ok(BoundPublication {
+            return Ok(BoundPublication {
                 events: publication.events,
                 registration: ctx.participant_registration,
                 capabilities: ctx.media_capabilities,
                 muji_completion: publication.muji_completion,
                 muji_binding,
-            })
+            });
         }
-        Ok(None) => Err(vec![build_iq_error_xml_typed(
-            reply.id,
-            reply.response_from,
-            reply.response_to,
-            forbidden_iq_error("call or resource binding changed before publication"),
-        )]),
-        Err(error) => {
-            // A failed commit never publishes the held events. Roll back
-            // only the precise Muji registration, not an incumbent call or
-            // a newer participant who raced this publication.
-            if let Some(expected) = ctx.participant_registration {
-                let identity = Identity::from_jid(ctx.full_jid.clone());
-                let _ = manager
-                    .router()
-                    .rollback_participant_registration(&call_id, &identity, expected);
+        Ok(None) => match notice_error_rx.try_recv() {
+            Ok(error) => error,
+            Err(_) => {
+                return Err(vec![build_iq_error_xml_typed(
+                    reply.id,
+                    reply.response_from,
+                    reply.response_to,
+                    forbidden_iq_error("call or resource binding changed before publication"),
+                )]);
             }
+        },
+        Err(error) => {
             warn!(%error, "durable call publication refused");
-            Err(vec![build_iq_error_xml_typed(
-                reply.id,
-                reply.response_from,
-                reply.response_to,
-                service_unavailable_iq_error("could not publish call; please retry"),
-            )])
+            service_unavailable_iq_error("could not publish call; please retry")
         }
+    };
+    // The held events were discarded. Roll back only this Muji attempt's
+    // registration revision.
+    if let Some(expected) = ctx.participant_registration {
+        let identity = Identity::from_jid(ctx.full_jid.clone());
+        let _ = manager
+            .router()
+            .rollback_participant_registration(&call_id, &identity, expected);
     }
+    Err(vec![build_iq_error_xml_typed(
+        reply.id,
+        reply.response_from,
+        reply.response_to,
+        error,
+    )])
 }
 
 /// Final authorization of a held token after Muji's displaced-media outbox

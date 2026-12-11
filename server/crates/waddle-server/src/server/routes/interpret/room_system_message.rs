@@ -6,23 +6,30 @@
 //!
 //! 1. Stamps a fresh XEP-0359 `<stanza-id by='room'/>` so the message
 //!    can be referenced by clients (jump-to-from-pin-list).
-//! 2. Persists the message to MAM via the regular groupchat archive
-//!    helper.
+//! 2. Checks room ownership and persists archivable messages via the
+//!    groupchat archive helper. Transient messages only check for a tombstone.
 //! 3. Routes a copy to every joined occupant (per-resource fan-out). In a
 //!    room an enrolled host-grant scope manages, only to the occupants
 //!    whose canonical grants allow reading the room, decided again after
 //!    the archive write and asked again before each copy is routed.
+//!    If live audience resolution fails after one retry, a transient
+//!    message reports a delivery failure. An archived message stays
+//!    available in the archive and skips live delivery.
 //!
 //! Bypasses the occupancy gate, rich-target validation, and extension
 //! enrichment — the sender is the room itself.
 
-use super::groupchat_archive::RoomArchiveFence;
+use super::groupchat_archive::{has_groupchat_origin_tombstone, RoomArchiveFence};
 use super::{
     archive_groupchat_message, debug, effects, resolve_room_claim_fence, route_to_connection, warn,
-    ArchiveGroupchatOutcome, BareJid, Deps, GetRoom, GetRoomSnapshot, Jid, Message, Stanza,
+    ArchiveGroupchatOutcome, BareJid, Deps, GetRoom, GetRoomSnapshot, Jid, Message, RoomActor,
+    RoomRegistryActor, Stanza,
 };
 use crate::ingress::RoomManifestSnapshot;
+use kameo::actor::ActorRef;
 use waddle_xmpp::muc::room_actor::RoomChainOccupant;
+use waddle_xmpp::muc::room_registry_actor::CheckRoomActorClaim;
+use waddle_xmpp::xep::xep0334::should_skip_storage;
 use waddle_xmpp_core::xep0359::{add_stanza_id, StanzaId};
 
 pub(super) async fn broadcast_room_system_message_event(
@@ -160,19 +167,11 @@ pub(super) async fn broadcast_room_system_message_with_identity(
         ),
     }
 
-    // Archive in MAM. We use `0` for `sender_nickname_generation` —
-    // the field is a XEP-0308 LMC-correction window guard for
-    // user-authored messages; system messages are never corrected.
-    //
-    // ADR-0017 Phase 3 Slice 7 FIX 1: this is a groupchat archive write
-    // like any other, so it is fenced the same way (`resolve_room_claim_fence`
-    // reads the identical typed context `dispatch_to_room`'s pre-fan-out
-    // check uses). On ownership loss, skip the fan-out below entirely —
-    // this function's fan-out loop is the ONLY fan-out for this message
-    // (there is no separate batch to suppress, unlike the interpreter's
-    // `ArchiveGroupchat` event arm), so an early return here is the exact
-    // "not archived, not fanned out" contract.
+    let skip_storage = should_skip_storage(&message);
     if let Some(mam_storage) = deps.mam_of(&room) {
+        if !skip_storage && !room_claim_is_current(deps, &room_registry, &room_actor, &room).await {
+            return None;
+        }
         let fence = resolve_room_claim_fence(deps, &room).await;
 
         if deps.effects.is_planning()
@@ -194,9 +193,19 @@ pub(super) async fn broadcast_room_system_message_with_identity(
                 });
         }
 
-        // Room-authored system messages have no occupant sender, so
-        // there is no real-JID `<x xmlns='muc#user'/>` to disclose.
-        let outcome = if deps.effects.is_planning() {
+        // System messages have no occupant sender or correction window.
+        let outcome = if skip_storage {
+            match has_groupchat_origin_tombstone(&*mam_storage, &room, &message, &stanza_id).await {
+                Ok(true) => ArchiveGroupchatOutcome::TombstoneHit,
+                Ok(false) => ArchiveGroupchatOutcome::Skipped,
+                Err(error) => {
+                    warn!(%room, %error, "could not check room system message for a tombstone");
+                    deps.effects
+                        .fail_plan(effects::PlanFailure::TombstoneReplaySnapshotRead);
+                    return None;
+                }
+            }
+        } else if deps.effects.is_planning() {
             super::groupchat_archive::archive_groupchat_message_with_effects(
                 Some(deps),
                 &mam_storage,
@@ -237,14 +246,15 @@ pub(super) async fn broadcast_room_system_message_with_identity(
             ArchiveGroupchatOutcome::TombstoneHit => {
                 debug!(
                     room = %room,
-                    "BroadcastRoomSystemMessage: archive write matched a tombstone; dropping"
+                    "BroadcastRoomSystemMessage: message matched a tombstone; dropping"
                 );
                 return None;
             }
-            ArchiveGroupchatOutcome::Skipped => debug!(
+            ArchiveGroupchatOutcome::Skipped if !skip_storage => debug!(
                 room = %room,
-                "BroadcastRoomSystemMessage: archive helper declined (chain bug?)"
+                "BroadcastRoomSystemMessage: archive helper declined"
             ),
+            ArchiveGroupchatOutcome::Skipped => {}
             ArchiveGroupchatOutcome::OwnershipLost => {
                 warn!(
                     room = %room,
@@ -270,7 +280,23 @@ pub(super) async fn broadcast_room_system_message_with_identity(
         }
     };
 
-    let audience = delivery_audience(deps, &room, &snapshot.occupants).await;
+    let audience = match delivery_audience(deps, &room, &snapshot.occupants).await {
+        Some(audience) => audience,
+        None if skip_storage => return None,
+        None => {
+            if UNDELIVERED.due() {
+                warn!(
+                    kind = "audience_undecided",
+                    "room system message live delivery skipped because the room's grants \
+                     could not be read"
+                );
+            }
+            SystemMessageAudience::default()
+        }
+    };
+    if !room_claim_is_current(deps, &room_registry, &room_actor, &room).await {
+        return None;
+    }
 
     // Fan out to every joined occupant. One `RouteToConnection`
     // per occupant full JID with the message's `to` set to that
@@ -318,44 +344,61 @@ pub(super) async fn broadcast_room_system_message_with_identity(
     Some(stanza_id)
 }
 
+async fn room_claim_is_current(
+    deps: &Deps<'_>,
+    registry: &ActorRef<RoomRegistryActor>,
+    actor: &ActorRef<RoomActor>,
+    room: &BareJid,
+) -> bool {
+    let failure = match registry
+        .ask(CheckRoomActorClaim {
+            room_jid: room.clone(),
+            actor_id: actor.id(),
+        })
+        .reply_timeout(std::time::Duration::from_secs(5))
+        .await
+    {
+        Ok(true) => return true,
+        Ok(false) => {
+            warn!(%room, "room system message dropped because the actor's claim is stale");
+            effects::PlanFailure::RoomClaimStale
+        }
+        Err(error) => {
+            warn!(%room, ?error, "could not confirm the room system message actor's claim");
+            effects::PlanFailure::OwnershipLookup
+        }
+    };
+    deps.effects.fail_plan(failure);
+    false
+}
+
 /// The occupants a room's own message is delivered to.
 #[derive(Default)]
 struct SystemMessageAudience<'o> {
     occupants: Vec<&'o RoomChainOccupant>,
 }
 
-/// At most one warning a minute that a room's own message, already
-/// archived, was delivered to no occupant because its audience could not be
-/// decided again; only the kind of the failure is logged.
+/// At most one warning a minute when an archivable message skips live
+/// delivery because its audience is undecided. Logs only the failure kind.
 static UNDELIVERED: crate::permissions::host_grant::RateLimitedWarning =
     crate::permissions::host_grant::RateLimitedWarning::new();
 
-/// How many times the audience of an archived room message is read before
-/// it is delivered to no one.
+/// How many times to try reading the live delivery audience.
 const DELIVERY_AUDIENCE_READS: usize = 2;
 
-/// The audience of a room's own message after its archive write. When it
-/// cannot be decided it is read once more; when neither read decides, the
-/// message is delivered to no occupant and a warning naming only the kind of
-/// the failure is logged at most once a minute.
+/// Resolve the live audience after the archive or tombstone check. Retry
+/// once if the first read is unavailable. `None` means both reads failed.
 async fn delivery_audience<'o>(
     deps: &Deps<'_>,
     room: &BareJid,
     occupants: &'o [RoomChainOccupant],
-) -> SystemMessageAudience<'o> {
+) -> Option<SystemMessageAudience<'o>> {
     for _ in 0..DELIVERY_AUDIENCE_READS {
         if let Some(audience) = system_message_audience(deps, room, occupants).await {
-            return audience;
+            return Some(audience);
         }
     }
-    if UNDELIVERED.due() {
-        warn!(
-            kind = "audience_undecided",
-            "an archived room system message was delivered to no occupant: \
-             the room's grants could not be read again after the archive write"
-        );
-    }
-    SystemMessageAudience::default()
+    None
 }
 
 /// The occupants a room's own message is delivered to: every seated

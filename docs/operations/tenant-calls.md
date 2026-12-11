@@ -28,6 +28,8 @@ after a restart or a manifest reload.
 
 The block also carries the tenant's call settings: recording, captions, guests,
 visitors, retention and two more limits. See [Call settings](#call-settings).
+The [participant notice contract](../../server/docs/specs/call-participant-notices.md)
+defines delivery, language, consent and the client minimum.
 
 A manifest that omits `calls` has calls on with no limit of its own, so the
 deployment defaults below apply to it. An unknown field under `calls` makes

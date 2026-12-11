@@ -51,6 +51,15 @@ impl DatabaseMamStorage {
 
 #[async_trait]
 impl MamStorage for DatabaseMamStorage {
+    async fn has_matching_origin_tombstone(
+        &self,
+        archive_jid: &BareJid,
+        message: &ArchivedMessage,
+    ) -> Result<bool, MamStorageError> {
+        let mut conn = self.db.guard().await.map_err(storage_error)?;
+        executor_ops::has_matching_origin_tombstone(&mut conn, archive_jid, message).await
+    }
+
     async fn store_message(
         &self,
         archive_jid: &BareJid,
