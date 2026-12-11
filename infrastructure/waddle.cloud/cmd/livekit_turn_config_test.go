@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -35,10 +34,14 @@ func TestTurnCredentialTTLMatchesWaddleServerMintingDefault(t *testing.T) {
 		t.Fatalf("read %s: %v", configRS, err)
 	}
 
-	m := regexp.MustCompile(`parse_seconds_env\("LIVEKIT_TURN_TTL_SECONDS",\s*(\d+)\)`).FindSubmatch(src)
-	if m == nil {
-		t.Fatalf("%s no longer contains the LIVEKIT_TURN_TTL_SECONDS default; update this test's extraction", configRS)
+	if !regexp.MustCompile(`parse_seconds_env\("LIVEKIT_TURN_TTL_SECONDS",\s*DEFAULT_TURN_TTL_SECONDS\)`).Match(src) {
+		t.Fatalf("%s no longer reads LIVEKIT_TURN_TTL_SECONDS with DEFAULT_TURN_TTL_SECONDS; update this test's extraction", configRS)
 	}
+	m := regexp.MustCompile(`pub const DEFAULT_TURN_TTL_SECONDS: i64 = ([\d_]+);`).FindSubmatch(src)
+	if m == nil {
+		t.Fatalf("%s no longer defines DEFAULT_TURN_TTL_SECONDS; update this test's extraction", configRS)
+	}
+	m[1] = []byte(strings.ReplaceAll(string(m[1]), "_", ""))
 	serverDefault, err := strconv.Atoi(string(m[1]))
 	if err != nil {
 		t.Fatalf("parse server TTL default %q: %v", m[1], err)
@@ -102,32 +105,6 @@ func turnConfig(t *testing.T, config map[string]any) map[string]any {
 	return turn
 }
 
-// renderLivekitChartWithValuesFile renders the chart with the baseline
-// values plus a caller-supplied values file, returning combined output.
-// Unlike --set overrides, a values file can carry an explicit `null`
-// while keeping the key present — a distinct shape the guards must
-// also reject.
-func renderLivekitChartWithValuesFile(t *testing.T, valuesYAML string) (string, error) {
-	t.Helper()
-	helm, err := exec.LookPath("helm")
-	if err != nil {
-		t.Skip("helm not on PATH; skipping chart-render test")
-	}
-
-	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(valuesPath, []byte(valuesYAML), 0o600); err != nil {
-		t.Fatalf("write values file: %v", err)
-	}
-
-	args := []string{"template", "livekit-sfu", livekitChartPath, "--values", valuesPath}
-	for _, v := range livekitBaselineValues {
-		args = append(args, "--set", v)
-	}
-
-	out, err := exec.Command(helm, args...).CombinedOutput()
-	return string(out), err
-}
-
 // livekit-server v1.12+ authenticates TURN with time-limited credentials
 // it mints itself, valid for `turn.ttl_seconds` (default 300). The chart
 // must carry an explicit value or mid-call allocations break five minutes
@@ -162,7 +139,11 @@ func TestChartRejectsTurnWithoutRestrictedPeerCIDRPolicy(t *testing.T) {
 // if Helm ever kept the nil-valued key, the guard would silently stop
 // covering this shape.
 func TestChartRejectsTurnWithNullRestrictedPeerCIDRPolicy(t *testing.T) {
-	out, err := renderLivekitChartWithValuesFile(t, "livekit:\n  turn:\n    allow_restricted_peer_cidrs: null\n")
+	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(valuesPath, []byte("livekit:\n  turn:\n    allow_restricted_peer_cidrs: null\n"), 0o600); err != nil {
+		t.Fatalf("write values file: %v", err)
+	}
+	out, err := renderLivekitRelease(t, "livekit-sfu", append(append([]string{}, livekitBaselineArgs...), "-f", valuesPath)...)
 	if err == nil {
 		t.Fatalf("chart rendered TURN with a null allow_restricted_peer_cidrs; expected failure.\n%s", out)
 	}
@@ -205,24 +186,23 @@ func TestProductionHelmReleaseStatesTurnAuthPosture(t *testing.T) {
 	}
 }
 
-// Production has run TURN-enabled since the relay went live, while the
-// chart default said `false` — drift that already misled one
-// investigation. The chart defaults must state the production posture.
-func TestChartDefaultsMatchProductionTurnPosture(t *testing.T) {
+// TURN over UDP stays enabled by default. Each release supplies its own
+// TURN domain and UDP port.
+func TestChartEnablesTurnUDPWithoutDeploymentSpecificDefaults(t *testing.T) {
 	values := readYAML[chartValues](t, "../charts/livekit-sfu/values.yaml")
 	turn := values.Livekit.Turn
 
 	if !turn.Enabled {
 		t.Fatal("values.yaml livekit.turn.enabled must default to true (production posture)")
 	}
-	if turn.Domain != "turn.waddle.social" {
-		t.Fatalf("values.yaml livekit.turn.domain = %q, want turn.waddle.social", turn.Domain)
+	if turn.Domain != "" {
+		t.Fatalf("values.yaml livekit.turn.domain = %q, want no default", turn.Domain)
 	}
 	if turn.TTL == nil || *turn.TTL != turnCredentialTTLSeconds {
 		t.Fatalf("values.yaml livekit.turn.ttl_seconds = %v, want %d (see turnCredentialTTLSeconds)", turn.TTL, turnCredentialTTLSeconds)
 	}
-	if turn.UDPPort != turnUDPPort {
-		t.Fatalf("values.yaml livekit.turn.udp_port = %d, want %d", turn.UDPPort, turnUDPPort)
+	if turn.UDPPort != 0 {
+		t.Fatalf("values.yaml livekit.turn.udp_port = %d, want no default", turn.UDPPort)
 	}
 	if !values.NodePorts.TurnUDP.Enabled {
 		t.Fatal("values.yaml nodePorts.turnUdp.enabled must default to true (production posture)")

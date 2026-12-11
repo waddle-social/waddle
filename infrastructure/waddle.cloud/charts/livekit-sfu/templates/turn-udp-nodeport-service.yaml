@@ -2,7 +2,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "livekit-sfu.fullname" . }}-turn-udp
+  name: {{ printf "%s-turn-udp" (include "livekit-sfu.fullname" .) | quote }}
   labels:
     {{- include "livekit-sfu.labels" . | nindent 4 }}
   {{- with .Values.nodePorts.turnUdp.annotations }}

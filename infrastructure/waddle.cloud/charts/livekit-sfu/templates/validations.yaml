@@ -1,3 +1,20 @@
+{{- if .Values.fullnameOverride -}}
+{{- fail "fullnameOverride is not supported: resource names are scoped to the release" -}}
+{{- end -}}
+{{- if and .Values.serviceAccount.create .Values.serviceAccount.name -}}
+{{- fail "serviceAccount.name is only supported when serviceAccount.create=false" -}}
+{{- end -}}
+{{- if and .Values.serviceAccount.create (eq .Release.Name "default") -}}
+{{- fail "release name default conflicts with the namespace's default ServiceAccount" -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" .Release.Name) -}}
+{{- fail "release name must be a DNS label starting with a letter" -}}
+{{- end -}}
+{{- range $suffix := list "-rtc" "-turn" "-turn-udp" -}}
+{{- if hasSuffix $suffix $.Release.Name -}}
+{{- fail (printf "release name must not end in %s (reserved Service suffix)" $suffix) -}}
+{{- end -}}
+{{- end -}}
 {{- if and (not .Values.apiKeys.existingSecret) (eq (len .Values.apiKeys.values) 0) -}}
 {{- fail "livekit-sfu requires apiKeys.existingSecret or apiKeys.values to be set" -}}
 {{- end -}}
@@ -43,6 +60,13 @@
 {{- if and .Values.livekit.turn.udp_port (lt (int .Values.livekit.turn.udp_port) 1024) (not $canBindPrivileged) -}}
 {{- fail "livekit.turn.udp_port below 1024 requires securityContext.capabilities.add to include NET_BIND_SERVICE" -}}
 {{- end -}}
+{{- /* An explicit zero disables that RTC listener; omission must not choose it. */ -}}
+{{- if and .Values.nodePorts.rtc.enabled (not .Values.livekit.rtc.tcp_port) (ne (toString .Values.livekit.rtc.tcp_port) "0") -}}
+{{- fail "livekit.rtc.tcp_port is required when nodePorts.rtc.enabled=true" -}}
+{{- end -}}
+{{- if and .Values.nodePorts.rtc.enabled (not .Values.livekit.rtc.udp_port) (ne (toString .Values.livekit.rtc.udp_port) "0") -}}
+{{- fail "livekit.rtc.udp_port is required when nodePorts.rtc.enabled=true" -}}
+{{- end -}}
 {{- if and .Values.nodePorts.rtc.enabled .Values.livekit.rtc.tcp_port (not .Values.nodePorts.rtc.tcp) -}}
 {{- fail "nodePorts.rtc.tcp is required when nodePorts.rtc.enabled=true and livekit.rtc.tcp_port is set" -}}
 {{- end -}}
@@ -64,6 +88,9 @@
 {{- if and .Values.nodePorts.turnUdp.enabled (not (and .Values.livekit.turn.enabled .Values.livekit.turn.udp_port)) -}}
 {{- fail "nodePorts.turnUdp.enabled=true requires livekit.turn.enabled=true and livekit.turn.udp_port to be set" -}}
 {{- end -}}
+{{- if and .Values.nodePorts.turnUdp.enabled (not .Values.nodePorts.turnUdp.udp) -}}
+{{- fail "nodePorts.turnUdp.udp is required when nodePorts.turnUdp.enabled=true" -}}
+{{- end -}}
 {{- if and .Values.nodePorts.turnUdp.enabled .Values.livekit.turn.udp_port .Values.nodePorts.turnUdp.udp (ne (int .Values.nodePorts.turnUdp.udp) (int .Values.livekit.turn.udp_port)) -}}
 {{- fail "nodePorts.turnUdp.udp must match livekit.turn.udp_port so LiveKit advertises a reachable TURN/UDP port" -}}
 {{- end -}}
@@ -81,6 +108,15 @@
 {{- end -}}
 {{- if and .Values.livekit.turn.enabled (not .Values.livekit.turn.domain) -}}
 {{- fail "livekit.turn.domain is required when turn.enabled=true" -}}
+{{- end -}}
+{{- if and .Values.livekit.turn.enabled (not .Values.livekit.turn.relay_range_start) -}}
+{{- fail "livekit.turn.relay_range_start is required when turn.enabled=true" -}}
+{{- end -}}
+{{- if and .Values.livekit.turn.enabled (not .Values.livekit.turn.relay_range_end) -}}
+{{- fail "livekit.turn.relay_range_end is required when turn.enabled=true" -}}
+{{- end -}}
+{{- if and .Values.livekit.turn.enabled (or (lt (int .Values.livekit.turn.relay_range_start) 1) (gt (int .Values.livekit.turn.relay_range_end) 65535) (gt (int .Values.livekit.turn.relay_range_start) (int .Values.livekit.turn.relay_range_end))) -}}
+{{- fail "livekit.turn.relay_range_start/livekit.turn.relay_range_end must form an ordered range within 1-65535" -}}
 {{- end -}}
 {{- if and .Values.livekit.turn.enabled (not (or .Values.livekit.turn.tls_port .Values.livekit.turn.udp_port)) -}}
 {{- fail "livekit.turn requires at least one of tls_port or udp_port when enabled" -}}

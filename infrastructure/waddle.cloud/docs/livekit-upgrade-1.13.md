@@ -20,8 +20,9 @@ before; shared coturn (#1447) and client SDK updates are separate work.
 
 ## Config gate evidence (2026-12-08)
 
-From `infrastructure/waddle.cloud`, render using the HelmRelease's actual
-`spec.values` and substitute only the secret-derived webhook key name:
+From `infrastructure/waddle.cloud` at the 0.2.0 chart revision, render using
+the HelmRelease's actual `spec.values` and substitute only the secret-derived
+webhook key name. The same inputs render with chart 0.3.0.
 
 ```sh
 helm template livekit-sfu charts/livekit-sfu \

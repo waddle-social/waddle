@@ -1,0 +1,23 @@
+signaling:
+  host: sfu.b.example
+  tlsSecretName: sfu-b-tls
+apiKeys:
+  values:
+    tenant-b: test-only-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+livekit:
+  rtc:
+    tcp_port: 30883
+    udp_port: 30884
+  turn:
+    domain: turn.b.example
+    udp_port: 30479
+    relay_range_start: 45000
+    relay_range_end: 49999
+nodePorts:
+  rtc:
+    tcp: 30883
+    udp: 30884
+  turnUdp:
+    udp: 30479
+turn:
+  secretName: turn-b-tls

@@ -94,15 +94,11 @@ schema.#Project & {
 					GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
 					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
 					echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-					helm lint charts/livekit-sfu \
+					helm lint charts/livekit-sfu -f cmd/testdata/livekit-sfu/baseline.yaml \
 					  --set apiKeys.existingSecret=livekit-sfu-api-keys \
 					  --set webhook.enabled=true \
 					  --set webhook.apiKey=ci-key \
-					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}' \
-					  --set turn.secretName=turn-waddle-social-tls \
-					  --set livekit.turn.enabled=true \
-					  --set livekit.turn.domain=turn.waddle.social \
-					  --set nodePorts.turnUdp.enabled=true
+					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}'
 					helm package charts/livekit-sfu -d /tmp/charts
 					chart_version="$(helm show chart charts/livekit-sfu | awk '$1 == "version:" { print $2 }')"
 					if helm show chart oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu --version "${chart_version}" >/dev/null 2>&1; then
@@ -111,7 +107,7 @@ schema.#Project & {
 					  helm push /tmp/charts/livekit-sfu-*.tgz oci://ghcr.io/waddle-social/waddle/charts
 					fi
 				"""#]
-			inputs: ["charts/livekit-sfu/**", "env.cue"]
+			inputs: ["charts/livekit-sfu/**", "cmd/testdata/livekit-sfu/baseline.yaml", "env.cue"]
 		}
 		// Render the bootstrap bundle and the directories that the operator
 		// and server pipelines publish. waddle-next is rendered the way Flux

@@ -1,10 +1,19 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "livekit-sfu.fullname" . }}
+  name: {{ include "livekit-sfu.fullname" . | quote }}
   labels:
     {{- include "livekit-sfu.labels" . | nindent 4 }}
-  {{- with .Values.service.annotations }}
+  {{- $endpoint := dict }}
+  {{- with .Values.signaling }}
+    {{- with .host }}
+      {{- $_ := set $endpoint "waddle.social/signaling-host" (toString .) }}
+    {{- end }}
+    {{- with .tlsSecretName }}
+      {{- $_ := set $endpoint "waddle.social/signaling-tls-secret" (toString .) }}
+    {{- end }}
+  {{- end }}
+  {{- with merge $endpoint (.Values.service.annotations | default dict) }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

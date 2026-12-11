@@ -84,19 +84,26 @@ type k8sDeployment struct {
 	} `yaml:"spec"`
 }
 
-// livekitChartPath is the chart directory relative to this package.
-const livekitChartPath = "../charts/livekit-sfu"
+const (
+	livekitChartPath     = "../charts/livekit-sfu"
+	livekitBaselinePath  = "testdata/livekit-sfu/baseline.yaml"
+	livekitTestNamespace = "livekit-test"
+)
 
-// livekitBaselineValues is a known-good production-equivalent value set
-// (mirrors the `helm lint` invocation in env.cue): TURN enabled over UDP
-// with the NodePort exposed and external-IP advertisement on. Guards must
-// not reject this healthy configuration.
-var livekitBaselineValues = []string{
-	"apiKeys.existingSecret=livekit-sfu-api-keys",
-	"turn.secretName=turn-waddle-social-tls",
-	"livekit.turn.enabled=true",
-	"livekit.turn.domain=turn.waddle.social",
-	"nodePorts.turnUdp.enabled=true",
+// livekitBaselineArgs are the baseline values plus the API-key Secret's
+// name, passed as a flag so the values file holds no secret-like key.
+var livekitBaselineArgs = []string{"-f", livekitBaselinePath, "--set", "apiKeys.existingSecret=livekit-sfu-api-keys"}
+
+// renderLivekitRelease runs Helm with only the caller's values and flags.
+func renderLivekitRelease(t *testing.T, release string, args ...string) (string, error) {
+	t.Helper()
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm not on PATH; skipping chart-render test")
+	}
+	cmd := append([]string{"template", release, livekitChartPath, "--namespace", livekitTestNamespace}, args...)
+	out, err := exec.Command(helm, cmd...).CombinedOutput()
+	return string(out), err
 }
 
 // renderLivekitChart runs `helm template` against the livekit-sfu chart
@@ -106,25 +113,18 @@ func renderLivekitChart(t *testing.T, overrides ...string) (string, error) {
 	return renderLivekitTemplate(t, "", overrides...)
 }
 
-// renderLivekitTemplate renders the chart, optionally restricting output
-// to a single template via `--show-only`, and returns combined output.
+// renderLivekitTemplate renders the baseline with optional overrides and
+// optionally restricts the output to one template.
 func renderLivekitTemplate(t *testing.T, showOnly string, overrides ...string) (string, error) {
 	t.Helper()
-	helm, err := exec.LookPath("helm")
-	if err != nil {
-		t.Skip("helm not on PATH; skipping chart-render test")
-	}
-
-	args := []string{"template", "livekit-sfu", livekitChartPath}
+	args := append([]string{}, livekitBaselineArgs...)
 	if showOnly != "" {
 		args = append(args, "--show-only", showOnly)
 	}
-	for _, v := range append(append([]string{}, livekitBaselineValues...), overrides...) {
+	for _, v := range overrides {
 		args = append(args, "--set", v)
 	}
-
-	out, err := exec.Command(helm, args...).CombinedOutput()
-	return string(out), err
+	return renderLivekitRelease(t, "livekit-sfu", args...)
 }
 
 // A TURN/UDP listener that is configured but not exposed as a NodePort is

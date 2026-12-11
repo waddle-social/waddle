@@ -404,6 +404,116 @@ credentials that Waddle mints. If you also use LiveKit's embedded TURN,
 configure its lifetime separately.
 See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1.13.11/pkg/config/config.go#L886-L910).
 
+### Stand up a dedicated SFU from the chart
+
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.3.0**
+contains these components (also listed in its `Chart.yaml` annotations):
+
+| Component | Version in 0.3.0 | Companion ticket |
+| --- | --- | --- |
+| LiveKit SFU | v1.13.11 | included |
+| coturn | not included | #1447 |
+| SFU store | not included | #1534, #1535 |
+| Recorder (LiveKit Egress) | not included | #1564 |
+| Captioning worker | not included | #1524 |
+
+Each companion will get its own `enabled` value when it is added. The chart
+does not supply the cluster, DNS, certificates, Gateway/routes or R2 bucket.
+Per-release network policy is #3644. Until then, provide the ingress and
+egress policy for each release yourself.
+
+Choose a unique release name, for example `tenant-a`, and reserve the public
+hostnames, certificates, media NodePorts and TURN relay range before installing
+it. NodePorts are cluster-wide, not namespace-wide. Do not share any of these
+allocations or the API keys between releases. Resource names use the release
+name: `tenant-a` for the main Service, Deployment, ConfigMap and ServiceAccount,
+`tenant-a-rtc` for media, `tenant-a-turn` and `tenant-a-turn-udp` for TURN, and
+`tenant-a-api-keys` for the Secret if the chart creates it. The release name
+must start with a letter and be a DNS label of at most 53 characters. It must
+not end in `-rtc`, `-turn` or `-turn-udp`, so the Service names remain distinct.
+Do not name a release `default` when creating its ServiceAccount.
+
+Use the following example for `tenant-a-values.yaml`. The chart checks that
+the required TURN domain, ports and relay range are set. Arrange the
+external Secrets before installation: the API-key Secret contains a `keys.yaml`
+entry whose content is a map of LiveKit key IDs to secrets, including both the
+room-token and webhook signer pairs. The TURN TLS Secret contains `tls.crt`
+and `tls.key`.
+
+```yaml
+signaling:
+  host: livekit.a.example
+  tlsSecretName: sfu-a-tls
+apiKeys:
+  existingSecret: tenant-a-api-keys
+webhook:
+  enabled: true
+  apiKey: webhook-a
+  urls:
+    - https://waddle.example/api/v1/livekit/webhook
+livekit:
+  rtc:
+    tcp_port: 30883
+    udp_port: 30884
+  turn:
+    domain: turn.a.example
+    tls_port: 443
+    udp_port: 30479
+    relay_range_start: 41000
+    relay_range_end: 45000
+nodePorts:
+  rtc:
+    tcp: 30883
+    udp: 30884
+  turnUdp:
+    udp: 30479
+turn:
+  secretName: turn-a-tls
+```
+
+```sh
+helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
+  --version 0.3.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+```
+
+Configure an HTTPS listener and WebSocket route to `tenant-a:7880` and
+provision a certificate for the public host. The server also reaches the
+admin API through this route. You can record the route's host and certificate
+Secret in the optional `signaling.host` and `signaling.tlsSecretName` values.
+The chart copies each value you set to the corresponding
+`waddle.social/signaling-host` or `waddle.social/signaling-tls-secret`
+annotation on the main Service. Route TURN TLS through a TLS passthrough
+listener for `livekit.turn.domain` to `tenant-a-turn:443`.
+Point DNS at the correct public addresses and make the
+allocated media ports and TURN relay path reachable. Verify reachability and
+TLS before enabling the tenant's calls. The release has a single pod; an
+upgrade or node drain can end every active call on it.
+
+Map the release's values and credentials to `calls.sfu` as follows:
+
+| Manifest field | Release value or output |
+| --- | --- |
+| `wsUrl` | `wss://` followed by the public host of the WebSocket route you configure (`wss://livekit.a.example`). |
+| `apiKey` | Room-token key ID in `keys.yaml` (for example `APIa1b2c3`). |
+| `apiSecretFile` | Tenant secret file `livekit-api-secret`, containing the secret for that ID, not the entire `keys.yaml`. |
+| `webhookSecretFile` | Tenant secret file `livekit-webhook-secret`, containing the secret for `webhook.apiKey` (`webhook-a`). Omit only if the same pair signs room tokens and webhooks. |
+| `turnHost` | Public TURN host (`livekit.turn.domain`, `turn.a.example` for the release's embedded TURN). |
+| `turnTlsPort` | Public TLS port, matching `livekit.turn.tls_port` (443 in this example). |
+| `turnUdpPort` | Public UDP port, matching `nodePorts.turnUdp.udp` and `livekit.turn.udp_port` (30479). |
+| `turnSharedSecretFile` | Tenant secret file `livekit-turn-secret` containing the TURN REST shared secret from coturn's `static-auth-secret`. Not produced by this chart version. |
+
+Install the matching secret files in the tenant's server-side secret directory
+or use the operator's `spec.secretRef` as described below. Do not put secret
+contents, the TLS private key, or the SFU's pod mount paths in the manifest.
+
+**Current TURN limit:** 0.3.0 still runs LiveKit's embedded TURN service,
+which cannot authenticate the coturn REST-style credentials Waddle issues
+through XEP-0215. It does not generate a TURN REST shared secret. Until #1447,
+provision a compatible coturn service separately for a complete dedicated
+SFU setup, and use that service's actual public host, ports and shared secret
+in `calls.sfu` rather than those of the embedded relay. Do not reuse a relay
+from another SFU. Once #1447 lands, use the coturn settings from that release.
+
 ### Operator-managed tenants (`WaddleTenant.spec.calls`)
 
 On a cluster the manifest is rendered by the operator from the `WaddleTenant`.
@@ -657,17 +767,18 @@ The dedicated SFU posts to the same endpoint as the shared one,
 `/api/v1/livekit/webhook`, signed with its own key. In its Helm values:
 
 ```yaml
-livekit:
-  keys:
-    APIa1b2c3: <value of livekit-api-secret>
+apiKeys:
+  existingSecret: tenant-a-api-keys
 webhook:
-  api_key: APIa1b2c3
+  enabled: true
+  apiKey: APIa1b2c3
   urls:
     - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
 ```
 
+The referenced Secret must contain the signing pair in `keys.yaml`.
 If `webhookSecretFile` is set, it must hold the secret of the key named by
-`webhook.api_key`.
+`webhook.apiKey`.
 
 ## Webhook routing
 

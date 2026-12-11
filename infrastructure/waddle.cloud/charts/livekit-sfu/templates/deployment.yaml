@@ -4,7 +4,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "livekit-sfu.fullname" . }}
+  name: {{ include "livekit-sfu.fullname" . | quote }}
   labels:
     {{- include "livekit-sfu.labels" . | nindent 4 }}
 spec:
@@ -48,7 +48,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "livekit-sfu.serviceAccountName" . }}
+      serviceAccountName: {{ include "livekit-sfu.serviceAccountName" . | quote }}
       automountServiceAccountToken: {{ .Values.automountServiceAccountToken }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
@@ -67,7 +67,7 @@ spec:
             - name: LIVEKIT_CONFIG
               valueFrom:
                 configMapKeyRef:
-                  name: {{ include "livekit-sfu.fullname" . }}
+                  name: {{ include "livekit-sfu.fullname" . | quote }}
                   key: config.yaml
             {{- if $turnTLSSecret }}
             - name: LIVEKIT_TURN_CERT
@@ -136,7 +136,7 @@ spec:
         {{- if $apiKeysEnabled }}
         - name: api-keys
           secret:
-            secretName: {{ include "livekit-sfu.apiKeysSecretName" . }}
+            secretName: {{ include "livekit-sfu.apiKeysSecretName" . | quote }}
             defaultMode: 0440
             items:
               - key: {{ .Values.apiKeys.secretKey }}
@@ -145,7 +145,7 @@ spec:
         {{- if $turnTLSSecret }}
         - name: turn-cert
           secret:
-            secretName: {{ .Values.turn.secretName }}
+            secretName: {{ .Values.turn.secretName | quote }}
             defaultMode: 0440
             items:
               - key: {{ .Values.turn.certKey }}
