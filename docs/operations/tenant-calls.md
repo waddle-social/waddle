@@ -391,11 +391,16 @@ TURN is required because the SFU configuration mints XEP-0215 credentials from
 it; there is no fallback to the shared TURN service, which would hand the tenant
 credentials for another tenant's relay.
 
-These lifetimes control credentials minted by Waddle, not the LiveKit
-deployment's own credentials. If LiveKit also issues TURN credentials, set
-its `turn.ttl_seconds` (chart value `livekit.turn.ttl_seconds`) to match the
-desired lifetime. LiveKit v1.13.11 caps that setting at 24 hours. Its embedded
-TURN credentials are distinct from the coturn REST credentials Waddle mints.
+The 3600-second join-token maximum is Waddle's existing cap. Self-hosted
+LiveKit v1.13.11 sets no stricter maximum for these tokens.
+See the [LiveKit token verifier](https://github.com/livekit/protocol/blob/46332a036e25/auth/verifier.go#L60-L79).
+
+Waddle chose the 86400-second maximum for dedicated SFUs to match LiveKit's
+24-hour cap on its embedded TURN setting, `turn.ttl_seconds` (chart value
+`livekit.turn.ttl_seconds`). LiveKit does not limit the coturn REST
+credentials that Waddle mints. If you also use LiveKit's embedded TURN,
+configure its lifetime separately.
+See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1.13.11/pkg/config/config.go#L886-L910).
 
 ### Operator-managed tenants (`WaddleTenant.spec.calls`)
 

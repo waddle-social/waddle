@@ -16,7 +16,8 @@ use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
     ApiKey, ApiSecret, CallTenantScope, LiveKitSfu, PreparedSfuRotation, SfuConfig,
     TeardownFailureSink, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
-    DEFAULT_TOKEN_TTL_SECONDS, MAX_TOKEN_TTL_SECONDS,
+    DEFAULT_TOKEN_TTL_SECONDS, DEFAULT_TURN_TTL_SECONDS, MAX_TOKEN_TTL_SECONDS,
+    MAX_TURN_TTL_SECONDS,
 };
 
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -25,12 +26,6 @@ use crate::server::tenant_extensions::{read_tenant_secret, TenantSecretFileError
 /// Default TURN-over-TLS and TURN-over-UDP ports, as the shared SFU's.
 const DEFAULT_TURN_TLS_PORT: u16 = 443;
 const DEFAULT_TURN_UDP_PORT: u16 = 3478;
-/// Lifetime of a TURN credential, as the shared SFU's default.
-const DEFAULT_TURN_TTL_SECONDS: i64 = 3600;
-/// LiveKit v1.13.11 caps TURN TTLs at 24 hours and replaces nonpositive
-/// values with its default (pkg/config/config.go, ClampTURNTTLSeconds).
-/// The shared SFU's signed-integer env parser has no tighter bound.
-const MAX_TURN_TTL_SECONDS: i64 = 86_400;
 
 /// Why a manifest's `calls.sfu` block is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]

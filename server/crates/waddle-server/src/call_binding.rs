@@ -922,6 +922,15 @@ fn decode_uuid(raw: &str) -> Result<Uuid, CallBindingError> {
     Uuid::parse_str(raw).map_err(|_| CallBindingError::InvalidRecord)
 }
 
+fn decode_optional_integer<T: TryFrom<i64>>(
+    row: &Row,
+    index: usize,
+) -> Result<Option<T>, CallBindingError> {
+    row.get::<Option<i64>>(index)?
+        .map(|value| T::try_from(value).map_err(|_| CallBindingError::InvalidRecord))
+        .transpose()
+}
+
 fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
     let id = ProviderId(decode_uuid(&row.get::<String>(0)?)?);
     let kind: String = row.get(1)?;
@@ -932,30 +941,18 @@ fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
             validated_endpoint(&endpoint, ProviderKind::Shared)?,
             &ApiKey::new(api_key),
         )?,
-        "dedicated" => {
-            let port = |index| -> Result<Option<u16>, CallBindingError> {
-                let raw = row.get::<Option<i64>>(index)?;
-                raw.map(|value| u16::try_from(value).map_err(|_| CallBindingError::InvalidRecord))
-                    .transpose()
-            };
-            let lifetime = |index| -> Result<Option<u32>, CallBindingError> {
-                let raw = row.get::<Option<i64>>(index)?;
-                raw.map(|value| u32::try_from(value).map_err(|_| CallBindingError::InvalidRecord))
-                    .transpose()
-            };
-            ProviderDescriptor::dedicated(&TenantSfuSpec {
-                ws_url: endpoint,
-                api_key,
-                api_secret_file: row.get(4)?,
-                webhook_secret_file: row.get(5)?,
-                turn_host: row.get(6)?,
-                turn_tls_port: port(7)?,
-                turn_udp_port: port(8)?,
-                turn_shared_secret_file: row.get(9)?,
-                token_ttl_seconds: lifetime(13)?,
-                turn_ttl_seconds: lifetime(14)?,
-            })?
-        }
+        "dedicated" => ProviderDescriptor::dedicated(&TenantSfuSpec {
+            ws_url: endpoint,
+            api_key,
+            api_secret_file: row.get(4)?,
+            webhook_secret_file: row.get(5)?,
+            turn_host: row.get(6)?,
+            turn_tls_port: decode_optional_integer(row, 7)?,
+            turn_udp_port: decode_optional_integer(row, 8)?,
+            turn_shared_secret_file: row.get(9)?,
+            token_ttl_seconds: decode_optional_integer(row, 13)?,
+            turn_ttl_seconds: decode_optional_integer(row, 14)?,
+        })?,
         _ => return Err(CallBindingError::InvalidRecord),
     };
     let state: String = row.get(10)?;
