@@ -113,32 +113,24 @@ class _AccountSidebarState extends State<_AccountSidebar> {
             );
             final name =
                 '${bridge.session['username'] ?? bridge.session['jid']?.toString().split('@').first ?? 'You'}';
+            final together = bridge.preferences['serversView'] != 'one';
+            final multi = servers.length >= 2;
+            // Together lists every server; one-at-a-time scopes to the active
+            // server. A single server never needs scoping.
+            final scoped = multi && !together && activeServer != null;
+            String? domainOf(Map r) =>
+                (r['domain'] as String?) ?? bridge.home['homeDomain'] as String?;
+            bool inScope(String? domain) =>
+                !scoped || domain == null || domain == activeServer;
             final roomRows = rooms
                 .where((r) => r['groupDm'] != true)
-                .where(
-                  (r) =>
-                      servers.length < 2 ||
-                      activeServer == null ||
-                      r['domain'] == null ||
-                      r['domain'] == activeServer,
-                )
+                .where((r) => inScope(r['domain'] as String?))
                 .toList();
             final leftRooms = allLeftRooms
-                .where(
-                  (r) =>
-                      servers.length < 2 ||
-                      activeServer == null ||
-                      r['domain'] == null ||
-                      r['domain'] == activeServer,
-                )
+                .where((r) => inScope(r['domain'] as String?))
                 .toList();
             final spaces = allSpaces
-                .where(
-                  (s) =>
-                      servers.length < 2 ||
-                      activeServer == null ||
-                      s['domain'] == activeServer,
-                )
+                .where((s) => inScope(s['domain'] as String?))
                 .toList();
             final direct = [
               ...rooms.where((r) => r['groupDm'] == true),
@@ -162,13 +154,40 @@ class _AccountSidebarState extends State<_AccountSidebar> {
               selected: r['jid'] == jid,
               onTap: () => open(r, group),
             );
-            final assignedRoomJids = <String>{
-              for (final sp in spaces)
-                for (final rj in (sp['roomJids'] as List? ?? const [])) '$rj',
-            };
-            final ungroupedRooms = roomRows
-                .where((r) => !assignedRoomJids.contains(r['jid']))
-                .toList();
+            List<Widget> body(BuildContext context, String? domain) {
+              final dSpaces = domain == null
+                  ? spaces
+                  : spaces.where((s) => s['domain'] == domain).toList();
+              final dRooms = domain == null
+                  ? roomRows
+                  : roomRows.where((r) => domainOf(r) == domain).toList();
+              final assigned = <String>{
+                for (final sp in dSpaces)
+                  for (final rj in (sp['roomJids'] as List? ?? const []))
+                    '$rj',
+              };
+              final loose = dRooms
+                  .where((r) => !assigned.contains(r['jid']))
+                  .toList();
+              return [
+                for (final space in dSpaces)
+                  _spaceBlock(
+                    context,
+                    space,
+                    dRooms
+                        .where(
+                          (r) => (space['roomJids'] as List? ?? const [])
+                              .map((e) => '$e')
+                              .contains(r['jid']),
+                        )
+                        .toList(),
+                    row,
+                  ),
+                if (loose.isNotEmpty && dSpaces.isNotEmpty)
+                  const _SubHeading('Other rooms'),
+                for (final r in loose) row(r, true),
+              ];
+            }
             return Material(
               color: colors.surfaceContainerLow,
               child: Column(
@@ -231,7 +250,7 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                       ],
                     ),
                   ),
-                  if (!desktop && widget.onSelectServer != null)
+                  if (!desktop && !together && widget.onSelectServer != null)
                     CompactServerSwitcher(
                       servers: servers,
                       selectedDomain: activeServer,
@@ -301,103 +320,18 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                                 ? 'No rooms yet. Browse to create the first one.'
                                 : 'Loading rooms…',
                           ),
-                        for (final space in spaces) ...[
-                          Builder(
-                            builder: (context) {
-                              final key =
-                                  '${space['serviceJid'] ?? ''}|${space['id'] ?? ''}';
-                              final collapsed = _collapsedSpaces.contains(key);
-                              final spaceUnread = _count(space, 'unread');
-                              final spRoomJids = Set<String>.from(
-                                (space['roomJids'] as List? ?? const []).map(
-                                  (e) => '$e',
-                                ),
-                              );
-                              final spRooms = roomRows
-                                  .where((r) => spRoomJids.contains(r['jid']))
-                                  .toList();
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  InkWell(
-                                    onTap: () => setState(() {
-                                      if (!_collapsedSpaces.add(key)) {
-                                        _collapsedSpaces.remove(key);
-                                      }
-                                    }),
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        8,
-                                        6,
-                                        4,
-                                        6,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          WaddleAvatar(
-                                            name: '${space['name']}',
-                                            size: 22,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              '${space['name']}',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: type.labelLarge?.copyWith(
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                          ),
-                                          if (collapsed && spaceUnread > 0)
-                                            Padding(
-                                              padding: const EdgeInsets.only(
-                                                right: 4,
-                                              ),
-                                              child: Badge(
-                                                label: Text('$spaceUnread'),
-                                                backgroundColor:
-                                                    colors.secondaryContainer,
-                                                textColor:
-                                                    colors.onSecondaryContainer,
-                                              ),
-                                            ),
-                                          if (space['isOwner'] == true)
-                                            IconButton(
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              tooltip: 'Customize Space',
-                                              icon: const Icon(
-                                                Icons.edit_outlined,
-                                                size: 16,
-                                              ),
-                                              onPressed: () =>
-                                                  showSpaceImageEditor(
-                                                    context,
-                                                    bridge: bridge,
-                                                    space: space,
-                                                  ),
-                                            ),
-                                          Icon(
-                                            collapsed
-                                                ? Icons.chevron_right
-                                                : Icons.expand_more,
-                                            size: 18,
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  if (!collapsed)
-                                    for (final r in spRooms) row(r, true),
-                                ],
-                              );
-                            },
-                          ),
-                        ],
-                        for (final r in ungroupedRooms) row(r, true),
+                        if (multi && together)
+                          for (final server in servers) ...[
+                            _ServerHeader(
+                              server: server,
+                              onTap: () => widget.onSelectServer?.call(
+                                '${server['domain']}',
+                              ),
+                            ),
+                            ...body(context, '${server['domain']}'),
+                          ]
+                        else
+                          ...body(context, null),
                         if (leftRooms.isNotEmpty) ...[
                           InkWell(
                             onTap: () => setState(
@@ -523,6 +457,99 @@ class _AccountSidebarState extends State<_AccountSidebar> {
         ),
       ),
     );
+  }
+
+  Widget _spaceBlock(
+    BuildContext context,
+    Map<String, dynamic> space,
+    List<Map<String, dynamic>> spRooms,
+    Widget Function(Map<String, dynamic>, bool) row,
+  ) {
+    final bridge = widget.bridge;
+    final colors = Theme.of(context).colorScheme;
+    final type = Theme.of(context).textTheme;
+    final key = '${space['serviceJid'] ?? ''}|${space['id'] ?? ''}';
+    final collapsed = _collapsedSpaces.contains(key);
+    final spaceUnread = _count(space, 'unread');
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: () => setState(() {
+              if (!_collapsedSpaces.add(key)) {
+                _collapsedSpaces.remove(key);
+              }
+            }),
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                8,
+                6,
+                4,
+                6,
+              ),
+              child: Row(
+                children: [
+                  WaddleAvatar(
+                    name: '${space['name']}',
+                    size: 22,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${space['name']}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: type.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (collapsed && spaceUnread > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(
+                        right: 4,
+                      ),
+                      child: Badge(
+                        label: Text('$spaceUnread'),
+                        backgroundColor:
+                            colors.secondaryContainer,
+                        textColor:
+                            colors.onSecondaryContainer,
+                      ),
+                    ),
+                  if (space['isOwner'] == true)
+                    IconButton(
+                      visualDensity:
+                          VisualDensity.compact,
+                      tooltip: 'Customize Space',
+                      icon: const Icon(
+                        Icons.edit_outlined,
+                        size: 16,
+                      ),
+                      onPressed: () =>
+                          showSpaceImageEditor(
+                            context,
+                            bridge: bridge,
+                            space: space,
+                          ),
+                    ),
+                  Icon(
+                    collapsed
+                        ? Icons.chevron_right
+                        : Icons.expand_more,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (!collapsed)
+            for (final r in spRooms) row(r, true),
+        ],
+      );
+
   }
 }
 
@@ -665,4 +692,93 @@ class _SideNote extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _SubHeading extends StatelessWidget {
+  const _SubHeading(this.label);
+  final String label;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(10, 10, 6, 4),
+    child: Text(
+      label,
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+}
+
+/// A server's title block in the all-servers view: tile, name from disco#info
+/// (the domain when it has none), the domain in mono beneath, and its unread.
+class _ServerHeader extends StatelessWidget {
+  const _ServerHeader({required this.server, this.onTap});
+  final Map<String, dynamic> server;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final type = Theme.of(context).textTheme;
+    final domain = '${server['domain'] ?? ''}';
+    final name = '${server['name'] ?? domain}';
+    final unread = _count(server, 'unread');
+    final unreachable = server['unreachable'] == true;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 14, 0, 4),
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border.all(color: colors.outlineVariant),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                WaddleAvatar(name: name, size: 32),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: type.titleMedium?.copyWith(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (name != domain || unreachable)
+                        Text(
+                          unreachable ? '$domain · unreachable' : domain,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: type.labelSmall?.copyWith(
+                            fontFamily: 'Atkinson Hyperlegible Mono',
+                            color: unreachable
+                                ? colors.error
+                                : colors.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (unread > 0)
+                  Badge(
+                    label: Text(unread > 99 ? '99+' : '$unread'),
+                    backgroundColor: colors.error,
+                    textColor: colors.onError,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

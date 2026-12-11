@@ -480,12 +480,13 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
                     children: [
                       if (wide && _page != 'call') ...[
                         AccountRail(bridge: widget.bridge),
-                        ServerRail(
-                          bridge: widget.bridge,
-                          selectedDomain: _selectedServer,
-                          onSelectServer: _selectServer,
-                          onBrowseRemote: () => _select('remote'),
-                        ),
+                        if (widget.bridge.preferences['serversView'] == 'one')
+                          ServerRail(
+                            bridge: widget.bridge,
+                            selectedDomain: _selectedServer,
+                            onSelectServer: _selectServer,
+                            onBrowseRemote: () => _select('remote'),
+                          ),
                         SizedBox(width: 280, child: _sidebar()),
                         const VerticalDivider(width: 1, thickness: 1),
                       ],
