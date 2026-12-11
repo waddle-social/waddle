@@ -112,9 +112,8 @@ mod webhook {
         livekit_webhook_router, websocket_state_with_durable_calls, WebSocketState,
     };
     use waddle_sfu::{
-        ApiKey, ApiSecret, CallId, Identity, ListedRoom, LiveKitAdmin, LiveKitSfu,
-        MediaCapabilities, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost,
-        TurnSharedSecret, WebsocketUrl,
+        AdminCallSite, ApiKey, ApiSecret, CallId, ListedRoom, LiveKitAdmin, LiveKitSfu,
+        RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
     };
 
     const KEY: &str = "test-binding-provider-key";
@@ -125,28 +124,17 @@ mod webhook {
     struct EmptyAdmin;
 
     impl LiveKitAdmin for EmptyAdmin {
-        fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
+        fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn remove_participant<'a>(&'a self, _: &'a CallId, _: &'a Identity) -> AdminFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
+        accept_admin_mutations!();
 
-        fn delete_room<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn update_participant<'a>(
+        fn room_occupancy<'a>(
             &'a self,
+            _site: AdminCallSite,
             _: &'a CallId,
-            _: &'a Identity,
-            _: MediaCapabilities,
-        ) -> AdminFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn room_occupancy<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
+        ) -> AdminFuture<'a, RoomOccupancy> {
             Box::pin(async {
                 Ok(RoomOccupancy {
                     waddle: Vec::new(),

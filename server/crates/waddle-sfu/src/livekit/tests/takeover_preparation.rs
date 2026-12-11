@@ -6,7 +6,7 @@ use super::{
     MediaCapabilities, RecordingAdmin, SessionBinding, SfuService, StdDuration, TeardownTargetLite,
 };
 use crate::{
-    JoinToken, LiveKitAdmin, MintGrant, ParticipantPreparationError,
+    AdminCallSite, JoinToken, LiveKitAdmin, MintGrant, ParticipantPreparationError,
     ParticipantRegistrationExpectation, SessionPublication, SfuReconciler,
 };
 use waddle_xmpp_core::OccupancySessionGeneration;
@@ -461,6 +461,7 @@ impl FlakyLookupAdmin {
 impl LiveKitAdmin for FlakyLookupAdmin {
     fn list_rooms(
         &self,
+        site: AdminCallSite,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<Vec<crate::ListedRoom>, crate::SfuError>>
@@ -468,10 +469,11 @@ impl LiveKitAdmin for FlakyLookupAdmin {
                 + '_,
         >,
     > {
-        self.inner.list_rooms()
+        self.inner.list_rooms(site)
     }
     fn lookup_room<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> std::pin::Pin<
         Box<
@@ -493,35 +495,40 @@ impl LiveKitAdmin for FlakyLookupAdmin {
                     "simulated lookup failure".into(),
                 ));
             }
-            self.inner.lookup_room(room).await
+            self.inner.lookup_room(site, room).await
         })
     }
     fn remove_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), crate::SfuError>> + Send + 'a>>
     {
-        self.inner.remove_participant(room, identity)
+        self.inner.remove_participant(site, room, identity)
     }
     fn delete_room<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), crate::SfuError>> + Send + 'a>>
     {
-        self.inner.delete_room(room)
+        self.inner.delete_room(site, room)
     }
     fn update_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
         capabilities: MediaCapabilities,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), crate::SfuError>> + Send + 'a>>
     {
-        self.inner.update_participant(room, identity, capabilities)
+        self.inner
+            .update_participant(site, room, identity, capabilities)
     }
     fn room_occupancy<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> std::pin::Pin<
         Box<
@@ -530,7 +537,7 @@ impl LiveKitAdmin for FlakyLookupAdmin {
                 + 'a,
         >,
     > {
-        self.inner.room_occupancy(room)
+        self.inner.room_occupancy(site, room)
     }
 }
 

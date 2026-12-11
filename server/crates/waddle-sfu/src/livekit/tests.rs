@@ -1143,12 +1143,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::admin::LiveKitAdmin;
+use crate::admin::{AdminCallSite, AdminOp, LiveKitAdmin};
 
 type ListedParticipants = Vec<crate::LiveParticipant>;
 
 #[derive(Default)]
 struct RecordingAdmin {
+    call_sites: Mutex<Vec<(AdminOp, AdminCallSite)>>,
     rooms: Mutex<Vec<crate::admin::ListedRoom>>,
     list_rooms_errors: Mutex<bool>,
     remove_calls: Mutex<Vec<(CallId, Identity)>>,
@@ -1187,6 +1188,13 @@ struct RecordingAdmin {
 }
 
 impl RecordingAdmin {
+    fn record_site(&self, op: AdminOp, site: AdminCallSite) {
+        self.call_sites
+            .lock()
+            .expect("recording lock")
+            .push((op, site));
+    }
+
     fn fail_remove(&self) {
         *self.remove_errors.lock().expect("recording lock") = true;
     }
@@ -1350,9 +1358,11 @@ impl RecordingAdmin {
 impl LiveKitAdmin for RecordingAdmin {
     fn list_rooms(
         &self,
+        site: AdminCallSite,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<crate::admin::ListedRoom>, SfuError>> + Send + '_>>
     {
         Box::pin(async move {
+            self.record_site(AdminOp::ListRooms, site);
             if *self.list_rooms_errors.lock().expect("recording lock") {
                 return Err(SfuError::InvalidCallId(
                     "simulated ListRooms failure".into(),
@@ -1364,12 +1374,14 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn remove_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
         let room = room.clone();
         let identity = identity.clone();
         Box::pin(async move {
+            self.record_site(AdminOp::RemoveParticipant, site);
             self.remove_calls
                 .lock()
                 .expect("recording lock")
@@ -1387,10 +1399,12 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn delete_room<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
         let room = room.clone();
         Box::pin(async move {
+            self.record_site(AdminOp::DeleteRoom, site);
             self.delete_calls.lock().expect("recording lock").push(room);
             if *self.delete_errors.lock().expect("recording lock") {
                 return Err(SfuError::InvalidCallId("simulated delete failure".into()));
@@ -1401,6 +1415,7 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn update_participant<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
         identity: &'a Identity,
         capabilities: MediaCapabilities,
@@ -1413,6 +1428,7 @@ impl LiveKitAdmin for RecordingAdmin {
             .expect("recording lock")
             .pop_front();
         Box::pin(async move {
+            self.record_site(AdminOp::UpdateParticipant, site);
             // Honour the configured latency so ordering tests
             // produce genuinely overlapping in-flight requests.
             if let Some(delay) = delay {
@@ -1434,11 +1450,13 @@ impl LiveKitAdmin for RecordingAdmin {
 
     fn room_occupancy<'a>(
         &'a self,
+        site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<crate::admin::RoomOccupancy, SfuError>> + Send + 'a>>
     {
         let room = room.clone();
         Box::pin(async move {
+            self.record_site(AdminOp::RoomOccupancy, site);
             self.occupancy_calls.fetch_add(1, Ordering::SeqCst);
             let in_flight = self.occupancy_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_occupancy_in_flight
@@ -3447,7 +3465,10 @@ async fn dedicated_listing_returns_only_owned_room_names_and_counts_others() {
             num_participants: None,
         },
     ]);
-    let (rooms, dropped) = sfu.list_owned_rooms().await.expect("listing");
+    let (rooms, dropped) = sfu
+        .list_owned_rooms(AdminCallSite::Reconciliation)
+        .await
+        .expect("listing");
     assert_eq!(rooms.len(), 1);
     assert_eq!(rooms[0].name.as_waddle(), Some(&owned));
     assert_eq!(dropped, 2);
@@ -5566,6 +5587,64 @@ fn authorized_replacement_can_conditionally_replace_the_previous_binding() {
 }
 
 #[tokio::test]
+async fn participant_teardown_attributes_provider_calls_to_the_removal_cause() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), admin.clone() as Arc<_>);
+    let call = CallId::try_new("attribution@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    sfu.project_call_binding(&call, binding);
+    admin.live.lock().expect("recording lock").insert(
+        call.clone(),
+        vec![crate::LiveParticipant {
+            binding_id: Some(binding),
+            identity: alice.clone(),
+            participant_sid: None,
+            media_generation: None,
+        }],
+    );
+    let executor = sfu.teardown_executor();
+    for target in [
+        TeardownTargetLite::RemovedParticipant {
+            identity: alice.clone(),
+            participant_sid: None,
+            cause: ParticipantRemovalCause::Moderation,
+        },
+        TeardownTargetLite::Participant {
+            identity: alice.clone(),
+            participant_sid: None,
+        },
+    ] {
+        let intent = CallTeardownIntentLite {
+            call_id: call.clone(),
+            binding_id: Some(binding),
+            target,
+            generation: None,
+            room_sid: None,
+            occupant_session: None,
+            unbound_occupant: UnboundOccupantPolicy::Keep,
+            session: None,
+        };
+        assert_eq!(
+            executor
+                .execute(&intent)
+                .await
+                .expect("participant removal"),
+            TeardownExecution::Executed
+        );
+    }
+    assert_eq!(
+        admin.call_sites.lock().expect("recording lock").as_slice(),
+        &[
+            (AdminOp::RoomOccupancy, AdminCallSite::HostControl),
+            (AdminOp::RemoveParticipant, AdminCallSite::HostControl),
+            (AdminOp::RoomOccupancy, AdminCallSite::DepartureTeardown),
+            (AdminOp::RemoveParticipant, AdminCallSite::DepartureTeardown),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn durable_binding_stamps_teardown_and_rejects_old_intents_after_reuse() {
     let admin = Arc::new(RecordingAdmin::default());
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
@@ -5617,7 +5696,7 @@ async fn durable_binding_stamps_teardown_and_rejects_old_intents_after_reuse() {
     }
     assert_eq!(
         executor
-            .force_end_bound_call(&call, first)
+            .force_end_bound_call(AdminCallSite::SfuDrain, &call, first)
             .await
             .expect("stale force"),
         TeardownExecution::StaleGeneration
@@ -5641,29 +5720,35 @@ async fn forced_end_requires_provider_confirmation_and_can_retry() {
     }]);
     let executor = sfu.teardown_executor();
     admin.fail_delete();
-    assert!(executor.force_end_bound_call(&call, binding).await.is_err());
+    assert!(executor
+        .force_end_bound_call(AdminCallSite::SfuDrain, &call, binding)
+        .await
+        .is_err());
     *admin.delete_errors.lock().expect("recording lock") = false;
     assert_eq!(
         executor
-            .force_end_bound_call(&call, binding)
+            .force_end_bound_call(AdminCallSite::SfuDrain, &call, binding)
             .await
             .expect("provider still has room"),
         TeardownExecution::Occupied
     );
     assert_eq!(admin.delete_snapshot(), vec![call.clone(), call.clone()]);
     admin.fail_list_rooms();
-    assert!(executor.force_end_bound_call(&call, binding).await.is_err());
+    assert!(executor
+        .force_end_bound_call(AdminCallSite::SfuDrain, &call, binding)
+        .await
+        .is_err());
     *admin.list_rooms_errors.lock().expect("recording lock") = false;
     admin.set_rooms(Vec::new());
     assert_eq!(
         executor
-            .force_end_bound_call(&call, binding)
+            .force_end_bound_call(AdminCallSite::SfuDrain, &call, binding)
             .await
             .expect("provider confirms absent"),
         TeardownExecution::Executed
     );
     assert!(executor
-        .confirm_room_absent(&call, binding)
+        .confirm_room_absent(AdminCallSite::SfuDrain, &call, binding)
         .await
         .expect("confirmed"));
 }

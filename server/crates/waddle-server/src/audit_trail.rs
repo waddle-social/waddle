@@ -4,6 +4,8 @@
 //! tenant, or the 1:1 initiator's tenant), not by an actor's or subject's home.
 //! Reading through this module is storage access only; command handlers must
 //! enforce the corresponding tenant-owner or space-moderator authorization.
+//! Call starts, ends, and participant departures identify the bound SFU by
+//! its non-secret durable identity.
 
 mod implementation;
 mod participants;

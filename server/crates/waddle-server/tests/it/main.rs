@@ -8,6 +8,39 @@
     reason = "fixture modules retain their suite-local imports, state and test identities"
 )]
 
+/// The mutating half of a `LiveKitAdmin` test double that only answers
+/// reads: every removal, deletion and grant update succeeds and does nothing.
+macro_rules! accept_admin_mutations {
+    () => {
+        fn remove_participant<'a>(
+            &'a self,
+            _: waddle_sfu::AdminCallSite,
+            _: &'a waddle_sfu::CallId,
+            _: &'a waddle_sfu::Identity,
+        ) -> AdminFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn delete_room<'a>(
+            &'a self,
+            _: waddle_sfu::AdminCallSite,
+            _: &'a waddle_sfu::CallId,
+        ) -> AdminFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn update_participant<'a>(
+            &'a self,
+            _: waddle_sfu::AdminCallSite,
+            _: &'a waddle_sfu::CallId,
+            _: &'a waddle_sfu::Identity,
+            _: waddle_sfu::MediaCapabilities,
+        ) -> AdminFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    };
+}
+
 pub mod account_coordinator_claims;
 pub mod account_coordinator_ws;
 pub mod account_jid_retirement;

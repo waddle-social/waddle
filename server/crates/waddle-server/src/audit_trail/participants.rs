@@ -10,7 +10,7 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::{
     current_trace_id, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailError,
-    AuditTrailStore, CallAuditEvent, CallParticipant, ParticipantLeaveReason,
+    AuditTrailStore, CallAuditEvent, CallParticipant, ParticipantLeaveReason, SfuId,
 };
 use crate::call_binding::{BindingId, CallBinding};
 use crate::call_teardown_outbox::CallTeardownIntentId;
@@ -547,6 +547,7 @@ fn settle_pending_departure(
         CallAuditEvent::ParticipantLeft {
             actor,
             subject: state.subject.clone(),
+            sfu: SfuId::of(binding),
             reason,
             result: AuditResult::Succeeded,
         },
@@ -671,6 +672,7 @@ fn depart(
         CallAuditEvent::ParticipantLeft {
             actor,
             subject: state.subject,
+            sfu: SfuId::of(binding),
             reason: removal_reason.unwrap_or(reason),
             result: AuditResult::Succeeded,
         },
@@ -947,6 +949,7 @@ impl AuditTrailStore {
                 CallAuditEvent::ParticipantLeft {
                     actor,
                     subject,
+                    sfu: SfuId::of(binding),
                     reason,
                     result: AuditResult::Succeeded,
                 },
@@ -1037,6 +1040,7 @@ impl AuditTrailStore {
                 CallAuditEvent::ParticipantLeft {
                     actor: actor.clone(),
                     subject,
+                    sfu: SfuId::of(binding),
                     reason,
                     result: AuditResult::Succeeded,
                 },

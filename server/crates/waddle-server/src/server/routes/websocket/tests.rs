@@ -824,12 +824,16 @@ type CallAdminFuture<'a, T> = std::pin::Pin<
 pub(crate) struct EmptyCallAdmin;
 
 impl waddle_sfu::LiveKitAdmin for EmptyCallAdmin {
-    fn list_rooms(&self) -> CallAdminFuture<'_, Vec<waddle_sfu::ListedRoom>> {
+    fn list_rooms(
+        &self,
+        _site: waddle_sfu::AdminCallSite,
+    ) -> CallAdminFuture<'_, Vec<waddle_sfu::ListedRoom>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
     fn room_occupancy<'a>(
         &'a self,
+        _site: waddle_sfu::AdminCallSite,
         _: &'a waddle_sfu::CallId,
     ) -> CallAdminFuture<'a, waddle_sfu::RoomOccupancy> {
         Box::pin(async { Ok(waddle_sfu::RoomOccupancy::default()) })
@@ -837,18 +841,24 @@ impl waddle_sfu::LiveKitAdmin for EmptyCallAdmin {
 
     fn remove_participant<'a>(
         &'a self,
+        _site: waddle_sfu::AdminCallSite,
         _: &'a waddle_sfu::CallId,
         _: &'a waddle_sfu::Identity,
     ) -> CallAdminFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 
-    fn delete_room<'a>(&'a self, _: &'a waddle_sfu::CallId) -> CallAdminFuture<'a, ()> {
+    fn delete_room<'a>(
+        &'a self,
+        _site: waddle_sfu::AdminCallSite,
+        _: &'a waddle_sfu::CallId,
+    ) -> CallAdminFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 
     fn update_participant<'a>(
         &'a self,
+        _site: waddle_sfu::AdminCallSite,
         _: &'a waddle_sfu::CallId,
         _: &'a waddle_sfu::Identity,
         _: waddle_sfu::MediaCapabilities,

@@ -13,9 +13,9 @@ use std::time::Duration;
 use jid::DomainPart;
 use tokio::sync::Mutex;
 use waddle_sfu::{
-    BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite, CallsDenial, Identity,
-    LiveKitTeardownExecutor, MediaCapabilities, ObservedCallSids, RoomSid, SfuError, SfuRouter,
-    TeardownExecution, TeardownTargetLite, TenantSfu, MAX_TOKEN_TTL_SECONDS,
+    AdminCallSite, BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite,
+    CallsDenial, Identity, LiveKitTeardownExecutor, MediaCapabilities, ObservedCallSids, RoomSid,
+    SfuError, SfuRouter, TeardownExecution, TeardownTargetLite, TenantSfu, MAX_TOKEN_TTL_SECONDS,
     RECONCILE_GRACE_SECONDS,
 };
 
@@ -436,7 +436,7 @@ impl CallBindingAuthority {
                     current_trace_id(),
                     CallAuditEvent::Started {
                         actor: starter,
-                        sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+                        sfu: SfuId::of(&binding),
                         result: AuditResult::Succeeded,
                     },
                 )?;
@@ -1479,6 +1479,7 @@ impl CallBindingAuthority {
             current_trace_id(),
             CallAuditEvent::Ended {
                 actor,
+                sfu: SfuId::of(binding),
                 reason,
                 result: AuditResult::Succeeded,
             },
@@ -1643,7 +1644,11 @@ impl CallBindingAuthority {
                 }
                 tokio::time::timeout_at(
                     deadline,
-                    executor.force_end_bound_call(&binding.call_id, binding.id),
+                    executor.force_end_bound_call(
+                        AdminCallSite::SfuDrain,
+                        &binding.call_id,
+                        binding.id,
+                    ),
                 )
                 .await
             } else {
@@ -1777,7 +1782,11 @@ impl CallBindingAuthority {
                 };
                 if let Ok(Ok(Some((sid, occupancy)))) = tokio::time::timeout(
                     DRAIN_OPERATION_TIMEOUT,
-                    executor.bound_room_snapshot(&candidate.call_id, candidate.id),
+                    executor.bound_room_snapshot(
+                        AdminCallSite::Reconciliation,
+                        &candidate.call_id,
+                        candidate.id,
+                    ),
                 )
                 .await
                 {
@@ -1832,7 +1841,11 @@ impl CallBindingAuthority {
                 };
                 if let Ok(Ok(Some(sid))) = tokio::time::timeout(
                     DRAIN_OPERATION_TIMEOUT,
-                    executor.observe_bound_room(&candidate.call_id, candidate.id),
+                    executor.observe_bound_room(
+                        AdminCallSite::Reconciliation,
+                        &candidate.call_id,
+                        candidate.id,
+                    ),
                 )
                 .await
                 {
@@ -1892,7 +1905,11 @@ impl CallBindingAuthority {
         if !matches!(
             tokio::time::timeout(
                 DRAIN_OPERATION_TIMEOUT,
-                executor.confirm_room_absent(&candidate.call_id, candidate.id)
+                executor.confirm_room_absent(
+                    AdminCallSite::Reconciliation,
+                    &candidate.call_id,
+                    candidate.id
+                )
             )
             .await,
             Ok(Ok(true))

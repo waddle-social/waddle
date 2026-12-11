@@ -1138,9 +1138,9 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Mutex;
         use waddle_sfu::{
-            ApiKey, ApiSecret, ListedRoom, LiveKitAdmin, LiveKitSfu, LiveParticipant,
-            RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost, TurnSharedSecret,
-            WebsocketUrl,
+            AdminCallSite, ApiKey, ApiSecret, ListedRoom, LiveKitAdmin, LiveKitSfu,
+            LiveParticipant, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost,
+            TurnSharedSecret, WebsocketUrl,
         };
 
         type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Send + 'a>>;
@@ -1152,10 +1152,14 @@ mod tests {
             pub(super) fail_updates: AtomicBool,
         }
         impl LiveKitAdmin for RecoveryAdmin {
-            fn list_rooms(&self) -> AdminFuture<'_, Vec<ListedRoom>> {
+            fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
                 Box::pin(async { Ok(Vec::new()) })
             }
-            fn room_occupancy<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, RoomOccupancy> {
+            fn room_occupancy<'a>(
+                &'a self,
+                _site: AdminCallSite,
+                _: &'a CallId,
+            ) -> AdminFuture<'a, RoomOccupancy> {
                 Box::pin(async {
                     Ok(RoomOccupancy {
                         waddle: self.occupants.lock().expect("occupants").clone(),
@@ -1165,6 +1169,7 @@ mod tests {
             }
             fn remove_participant<'a>(
                 &'a self,
+                _site: AdminCallSite,
                 _: &'a CallId,
                 identity: &'a Identity,
             ) -> AdminFuture<'a, ()> {
@@ -1180,11 +1185,16 @@ mod tests {
                     Ok(())
                 })
             }
-            fn delete_room<'a>(&'a self, _: &'a CallId) -> AdminFuture<'a, ()> {
+            fn delete_room<'a>(
+                &'a self,
+                _site: AdminCallSite,
+                _: &'a CallId,
+            ) -> AdminFuture<'a, ()> {
                 Box::pin(async { Ok(()) })
             }
             fn update_participant<'a>(
                 &'a self,
+                _site: AdminCallSite,
                 _: &'a CallId,
                 identity: &'a Identity,
                 capabilities: MediaCapabilities,
