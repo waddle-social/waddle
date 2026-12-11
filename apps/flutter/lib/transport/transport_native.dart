@@ -132,10 +132,7 @@ class NativeRustTransport implements RustTransport {
                 error is Map
                     ? error['code']?.toString() ?? 'rust_error'
                     : 'rust_error',
-                error is Map
-                    ? error['message']?.toString() ??
-                          'The Rust operation failed.'
-                    : 'The Rust operation failed.',
+                error is Map ? _describe(error) : 'The Rust operation failed.',
               ),
             );
           }
@@ -224,4 +221,18 @@ class NativeRustTransport implements RustTransport {
       await _events.close();
     }
   }
+}
+
+/// The runtime's message, with the server's stanza error condition and text
+/// when it refused the operation, so a refusal says what was refused.
+String _describe(Map<dynamic, dynamic> error) {
+  final message = error['message']?.toString() ?? 'The Rust operation failed.';
+  final condition = error['stanza_condition']?.toString();
+  if (condition == null || condition.isEmpty) {
+    return message;
+  }
+  final text = error['stanza_text']?.toString();
+  return text == null || text.isEmpty
+      ? '$message ($condition)'
+      : '$message ($condition: $text)';
 }
