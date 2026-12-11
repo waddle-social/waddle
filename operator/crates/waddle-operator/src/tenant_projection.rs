@@ -1159,7 +1159,9 @@ mod tests {
                 "turnHost": "turn.waddle.social",
                 "turnTlsPort": 443,
                 "turnUdpPort": 3478,
-                "turnSharedSecretFile": "livekit-turn-secret"
+                "turnSharedSecretFile": "livekit-turn-secret",
+                "tokenTtlSeconds": 180,
+                "turnTtlSeconds": 7200
             }
         });
         let wt = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
@@ -1195,7 +1197,9 @@ mod tests {
                     "turnHost": "turn.waddle.social",
                     "turnTlsPort": 443,
                     "turnUdpPort": 3478,
-                    "turnSharedSecretFile": "livekit-turn-secret"
+                    "turnSharedSecretFile": "livekit-turn-secret",
+                    "tokenTtlSeconds": 180,
+                    "turnTtlSeconds": 7200
                 }
             })
         );
