@@ -4,10 +4,19 @@ metadata:
   name: {{ include "livekit-sfu.fullname" . | quote }}
   labels:
     {{- include "livekit-sfu.labels" . | nindent 4 }}
+  {{- $endpoint := dict }}
+  {{- with .Values.signaling }}
+    {{- with .host }}
+      {{- $_ := set $endpoint "waddle.social/signaling-host" . }}
+    {{- end }}
+    {{- with .tlsSecretName }}
+      {{- $_ := set $endpoint "waddle.social/signaling-tls-secret" . }}
+    {{- end }}
+  {{- end }}
+  {{- with merge $endpoint (.Values.service.annotations | default dict) }}
   annotations:
-    {{- $signaling := .Values.signaling | default dict }}
-    {{- $endpoint := dict "waddle.social/signaling-host" $signaling.host "waddle.social/signaling-tls-secret" $signaling.tlsSecretName }}
-    {{- toYaml (merge $endpoint (.Values.service.annotations | default dict)) | nindent 4 }}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ .Values.service.type }}
   ports:

@@ -21,8 +21,7 @@ service:
   annotations: {}
   port: 7880
 
-# The external HTTPS endpoint. Supply host and tlsSecretName for each release.
-# The chart records them on the Service; it does not create a route or certificate.
+# Optional host and tlsSecretName annotations for an operator-managed HTTPS route.
 signaling: {}
 
 terminationGracePeriodSeconds: 18000

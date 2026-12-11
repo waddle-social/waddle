@@ -1,0 +1,22 @@
+# Production-equivalent media settings for CI lint and chart tests.
+apiKeys:
+  existingSecret: livekit-sfu-api-keys
+livekit:
+  rtc:
+    tcp_port: 30881
+    udp_port: 30882
+  turn:
+    enabled: true
+    domain: turn.waddle.social
+    udp_port: 30478
+    relay_range_start: 30000
+    relay_range_end: 40000
+nodePorts:
+  rtc:
+    tcp: 30881
+    udp: 30882
+  turnUdp:
+    enabled: true
+    udp: 30478
+turn:
+  secretName: turn-waddle-social-tls

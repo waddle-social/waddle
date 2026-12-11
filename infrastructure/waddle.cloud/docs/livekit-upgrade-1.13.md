@@ -22,7 +22,7 @@ before; shared coturn (#1447) and client SDK updates are separate work.
 
 From `infrastructure/waddle.cloud` at the 0.2.0 chart revision, render using
 the HelmRelease's actual `spec.values` and substitute only the secret-derived
-webhook key name. Chart 0.3.0 requires additional values (see #3645):
+webhook key name. The same inputs render with chart 0.3.0.
 
 ```sh
 helm template livekit-sfu charts/livekit-sfu \

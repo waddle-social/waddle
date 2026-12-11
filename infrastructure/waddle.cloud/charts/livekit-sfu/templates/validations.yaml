@@ -15,13 +15,6 @@
 {{- fail (printf "release name must not end in %s (reserved Service suffix)" $suffix) -}}
 {{- end -}}
 {{- end -}}
-{{- $signaling := .Values.signaling | default dict -}}
-{{- if not $signaling.host -}}
-{{- fail "signaling.host is required" -}}
-{{- end -}}
-{{- if not $signaling.tlsSecretName -}}
-{{- fail "signaling.tlsSecretName is required" -}}
-{{- end -}}
 {{- if and (not .Values.apiKeys.existingSecret) (eq (len .Values.apiKeys.values) 0) -}}
 {{- fail "livekit-sfu requires apiKeys.existingSecret or apiKeys.values to be set" -}}
 {{- end -}}

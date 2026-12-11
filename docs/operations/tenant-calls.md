@@ -415,8 +415,8 @@ must start with a letter and be a DNS label of at most 53 characters. It must
 not end in `-rtc`, `-turn` or `-turn-udp`, so the Service names remain distinct.
 Do not name a release `default` when creating its ServiceAccount.
 
-Supply the following values in `tenant-a-values.yaml`. The chart refuses to
-render if a required endpoint, port or relay range is missing. Arrange the
+Use the following example for `tenant-a-values.yaml`. The chart checks that
+the required TURN domain, ports and relay range are set. Arrange the
 external Secrets before installation: the API-key Secret contains a `keys.yaml`
 entry whose content is a map of LiveKit key IDs to secrets, including both the
 room-token and webhook signer pairs. The TURN TLS Secret contains `tls.crt`
@@ -458,13 +458,15 @@ helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/liveki
   --version 0.3.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
-The main Service records `signaling.host` and `signaling.tlsSecretName` in
-its `waddle.social/signaling-host` and `waddle.social/signaling-tls-secret`
-annotations. Use those values to configure an HTTPS listener and a WebSocket
-route to `tenant-a:7880` (also reachable for the server's admin API). The
-annotations do not create the listener or provision the certificate. Route
-TURN TLS through a TLS passthrough listener for `livekit.turn.domain` to
-`tenant-a-turn:443`. Point DNS at the correct public addresses and make the
+Configure an HTTPS listener and WebSocket route to `tenant-a:7880` and
+provision a certificate for the public host. The server also reaches the
+admin API through this route. You can record the route's host and certificate
+Secret in the optional `signaling.host` and `signaling.tlsSecretName` values.
+The chart copies each value you set to the corresponding
+`waddle.social/signaling-host` or `waddle.social/signaling-tls-secret`
+annotation on the main Service. Route TURN TLS through a TLS passthrough
+listener for `livekit.turn.domain` to `tenant-a-turn:443`.
+Point DNS at the correct public addresses and make the
 allocated media ports and TURN relay path reachable. Verify reachability and
 TLS before enabling the tenant's calls. The release has a single pod; an
 upgrade or node drain can end every active call on it.
@@ -473,7 +475,7 @@ Map the release's values and credentials to `calls.sfu` as follows:
 
 | Manifest field | Release value or output |
 | --- | --- |
-| `wsUrl` | `wss://` + `signaling.host` (`wss://livekit.a.example`). |
+| `wsUrl` | `wss://` followed by the public host of the WebSocket route you configure (`wss://livekit.a.example`). |
 | `apiKey` | Room-token key ID in `keys.yaml` (for example `APIa1b2c3`). |
 | `apiSecretFile` | Tenant secret file `livekit-api-secret`, containing the secret for that ID, not the entire `keys.yaml`. |
 | `webhookSecretFile` | Tenant secret file `livekit-webhook-secret`, containing the secret for `webhook.apiKey` (`webhook-a`). Omit only if the same pair signs room tokens and webhooks. |

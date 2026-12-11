@@ -3,8 +3,8 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,39 +12,49 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const livekitTestNamespace = "livekit-test"
-
-// Render without the baseline --set flags so missing values cannot be
-// accidentally supplied by the test helper.
-func renderLivekitRelease(t *testing.T, release string, args ...string) (string, error) {
-	t.Helper()
-	helm, err := exec.LookPath("helm")
-	if err != nil {
-		t.Skip("helm not on PATH; skipping chart-render test")
-	}
-	cmd := append([]string{"template", release, livekitChartPath, "--namespace", livekitTestNamespace}, args...)
-	out, err := exec.Command(helm, cmd...).CombinedOutput()
-	return string(out), err
-}
-
 func TestLivekitChartRequiresReleaseValues(t *testing.T) {
 	for _, field := range []string{
-		"signaling.host", "signaling.tlsSecretName", "turn.secretName",
+		"turn.secretName",
 		"livekit.rtc.tcp_port", "livekit.rtc.udp_port",
 		"livekit.turn.domain", "livekit.turn.udp_port",
 		"livekit.turn.relay_range_start", "livekit.turn.relay_range_end",
 		"nodePorts.rtc.tcp", "nodePorts.rtc.udp", "nodePorts.turnUdp.udp",
 	} {
 		t.Run(field, func(t *testing.T) {
-			var args []string
-			for _, v := range livekitBaselineValues {
-				if !strings.HasPrefix(v, field+"=") {
-					args = append(args, "--set", v)
-				}
-			}
-			out, err := renderLivekitRelease(t, "missing-value", args...)
+			// Helm removes values overridden with null.
+			out, err := renderLivekitChart(t, field+"=null")
 			if err == nil || !strings.Contains(out, field) {
 				t.Fatalf("expected render failure naming %s, got %v:\n%s", field, err, out)
+			}
+		})
+	}
+}
+
+func TestLivekitSignalingAnnotationsAreOptional(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		overrides []string
+		want      map[string]string
+	}{
+		{name: "neither"},
+		{"host only", []string{"signaling.host=sfu.example"}, map[string]string{"waddle.social/signaling-host": "sfu.example"}},
+		{"TLS secret only", []string{"signaling.tlsSecretName=sfu-tls"}, map[string]string{"waddle.social/signaling-tls-secret": "sfu-tls"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, err := renderLivekitTemplate(t, "templates/service.yaml", test.overrides...)
+			if err != nil {
+				t.Fatalf("render signaling Service: %v\n%s", err, out)
+			}
+			var service struct {
+				Metadata struct {
+					Annotations map[string]string `yaml:"annotations"`
+				} `yaml:"metadata"`
+			}
+			if err := yaml.Unmarshal([]byte(out), &service); err != nil {
+				t.Fatalf("decode signaling Service: %v\n%s", err, out)
+			}
+			if got := service.Metadata.Annotations; !maps.Equal(got, test.want) {
+				t.Fatalf("Service annotations = %v, want %v", got, test.want)
 			}
 		})
 	}
@@ -249,8 +259,12 @@ func TestLivekitReleasesDoNotClash(t *testing.T) {
 		{"resource", "tenant-a", "resource name", nil},
 		{"node port", "tenant-b", "NodePort clash: 30881", []string{"livekit.rtc.udp_port=30881", "nodePorts.rtc.udp=30881"}},
 		{"relay range", "tenant-b", "TURN relay range", []string{"livekit.turn.relay_range_start=44999"}},
-		{"hostname", "tenant-b", "hostname clash", []string{"signaling.host=turn.a.example"}},
-		{"TLS secret", "tenant-b", "TLS secret name clash", []string{"turn.secretName=sfu-a-tls"}},
+		{"TURN domain", "tenant-b", "hostname clash: turn.a.example", []string{"livekit.turn.domain=turn.a.example"}},
+		{"TURN TLS secret", "tenant-b", "TLS secret name clash: turn-a-tls", []string{"turn.secretName=turn-a-tls"}},
+		{"signaling hostname", "tenant-b", "hostname clash: sfu.a.example", []string{"signaling.host=sfu.a.example"}},
+		{"signaling TLS secret", "tenant-b", "TLS secret name clash: sfu-a-tls", []string{"signaling.tlsSecretName=sfu-a-tls"}},
+		{"signaling hostname matches TURN domain", "tenant-b", "hostname clash: turn.a.example", []string{"signaling.host=turn.a.example"}},
+		{"TURN TLS secret matches signaling TLS secret", "tenant-b", "TLS secret name clash: sfu-a-tls", []string{"turn.secretName=sfu-a-tls"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			other := renderLivekitFixture(t, test.release, "tenant-b", test.overrides...)
@@ -342,7 +356,7 @@ func TestLivekitAllowsExplicitRTCUDPRange(t *testing.T) {
 	}
 }
 
-func TestLivekitProductionValuesRenderWithMigrationOverlay(t *testing.T) {
+func TestLivekitProductionValuesRender(t *testing.T) {
 	hr := readYAML[struct {
 		Spec struct {
 			Values map[string]any `yaml:"values"`
@@ -357,13 +371,8 @@ func TestLivekitProductionValuesRenderWithMigrationOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Flux supplies the signer key from valuesFrom; do not read live secrets.
-	args := []string{"-f", path, "--set", "webhook.apiKey=test-webhook-key"}
-	out, err := renderLivekitRelease(t, "livekit-sfu", args...)
-	if err == nil || !strings.Contains(out, "signaling.host") {
-		t.Fatalf("expected 0.2.0 production values to require the #3645 overlay, got %v:\n%s", err, out)
-	}
-	out, err = renderLivekitRelease(t, "livekit-sfu", append(args, "-f", "testdata/livekit-sfu/production-0.3.0.yaml")...)
+	out, err := renderLivekitRelease(t, "livekit-sfu", "-f", path, "--set", "webhook.apiKey=test-webhook-key")
 	if err != nil {
-		t.Fatalf("render production values with #3645 overlay: %v\n%s", err, out)
+		t.Fatalf("render production values: %v\n%s", err, out)
 	}
 }

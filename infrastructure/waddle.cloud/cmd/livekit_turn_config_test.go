@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -102,32 +101,6 @@ func turnConfig(t *testing.T, config map[string]any) map[string]any {
 	return turn
 }
 
-// renderLivekitChartWithValuesFile renders the chart with the baseline
-// values plus a caller-supplied values file, returning combined output.
-// Unlike --set overrides, a values file can carry an explicit `null`
-// while keeping the key present — a distinct shape the guards must
-// also reject.
-func renderLivekitChartWithValuesFile(t *testing.T, valuesYAML string) (string, error) {
-	t.Helper()
-	helm, err := exec.LookPath("helm")
-	if err != nil {
-		t.Skip("helm not on PATH; skipping chart-render test")
-	}
-
-	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(valuesPath, []byte(valuesYAML), 0o600); err != nil {
-		t.Fatalf("write values file: %v", err)
-	}
-
-	args := []string{"template", "livekit-sfu", livekitChartPath, "--values", valuesPath}
-	for _, v := range livekitBaselineValues {
-		args = append(args, "--set", v)
-	}
-
-	out, err := exec.Command(helm, args...).CombinedOutput()
-	return string(out), err
-}
-
 // livekit-server v1.12+ authenticates TURN with time-limited credentials
 // it mints itself, valid for `turn.ttl_seconds` (default 300). The chart
 // must carry an explicit value or mid-call allocations break five minutes
@@ -162,7 +135,11 @@ func TestChartRejectsTurnWithoutRestrictedPeerCIDRPolicy(t *testing.T) {
 // if Helm ever kept the nil-valued key, the guard would silently stop
 // covering this shape.
 func TestChartRejectsTurnWithNullRestrictedPeerCIDRPolicy(t *testing.T) {
-	out, err := renderLivekitChartWithValuesFile(t, "livekit:\n  turn:\n    allow_restricted_peer_cidrs: null\n")
+	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(valuesPath, []byte("livekit:\n  turn:\n    allow_restricted_peer_cidrs: null\n"), 0o600); err != nil {
+		t.Fatalf("write values file: %v", err)
+	}
+	out, err := renderLivekitRelease(t, "livekit-sfu", "-f", livekitBaselinePath, "-f", valuesPath)
 	if err == nil {
 		t.Fatalf("chart rendered TURN with a null allow_restricted_peer_cidrs; expected failure.\n%s", out)
 	}
@@ -205,11 +182,9 @@ func TestProductionHelmReleaseStatesTurnAuthPosture(t *testing.T) {
 	}
 }
 
-// Production has run TURN-enabled since the relay went live, while the
-// chart default said `false` — drift that already misled one
-// investigation. TURN stays enabled by default, but each release must
-// supply its own domain and UDP port.
-func TestChartDefaultsMatchProductionTurnPosture(t *testing.T) {
+// TURN over UDP stays enabled by default. Each release supplies its own
+// TURN domain and UDP port.
+func TestChartEnablesTurnUDPWithoutDeploymentSpecificDefaults(t *testing.T) {
 	values := readYAML[chartValues](t, "../charts/livekit-sfu/values.yaml")
 	turn := values.Livekit.Turn
 

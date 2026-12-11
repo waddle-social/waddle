@@ -94,25 +94,10 @@ schema.#Project & {
 					GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
 					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
 					echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-					helm lint charts/livekit-sfu \
-					  --set apiKeys.existingSecret=livekit-sfu-api-keys \
-					  --set signaling.host=sfu.waddle.social \
-					  --set signaling.tlsSecretName=sfu-waddle-social-tls \
+					helm lint charts/livekit-sfu -f cmd/testdata/livekit-sfu/baseline.yaml \
 					  --set webhook.enabled=true \
 					  --set webhook.apiKey=ci-key \
-					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}' \
-					  --set turn.secretName=turn-waddle-social-tls \
-					  --set livekit.turn.enabled=true \
-					  --set livekit.turn.domain=turn.waddle.social \
-					  --set livekit.rtc.tcp_port=30881 \
-					  --set livekit.rtc.udp_port=30882 \
-					  --set livekit.turn.udp_port=30478 \
-					  --set livekit.turn.relay_range_start=30000 \
-					  --set livekit.turn.relay_range_end=40000 \
-					  --set nodePorts.rtc.tcp=30881 \
-					  --set nodePorts.rtc.udp=30882 \
-					  --set nodePorts.turnUdp.enabled=true \
-					  --set nodePorts.turnUdp.udp=30478
+					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}'
 					helm package charts/livekit-sfu -d /tmp/charts
 					chart_version="$(helm show chart charts/livekit-sfu | awk '$1 == "version:" { print $2 }')"
 					if helm show chart oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu --version "${chart_version}" >/dev/null 2>&1; then
@@ -121,7 +106,7 @@ schema.#Project & {
 					  helm push /tmp/charts/livekit-sfu-*.tgz oci://ghcr.io/waddle-social/waddle/charts
 					fi
 				"""#]
-			inputs: ["charts/livekit-sfu/**", "env.cue"]
+			inputs: ["charts/livekit-sfu/**", "cmd/testdata/livekit-sfu/baseline.yaml", "env.cue"]
 		}
 		// Render the bootstrap bundle and the directories that the operator
 		// and server pipelines publish. waddle-next is rendered the way Flux
