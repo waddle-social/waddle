@@ -56,7 +56,8 @@ impl ProviderKind {
 }
 
 /// Configuration needed to re-open a generation which is no longer current.
-/// Stores only endpoint, public API key and dedicated secret *file names*;
+/// Stores only endpoint, public API key, relay settings, credential lifetimes
+/// and dedicated secret *file names*;
 /// shared secrets are resolved from the deployment configuration, never SQL.
 /// The descriptor's identity is its canonical endpoint with immutable kind,
 /// not its credentials. A physical endpoint cannot serve as both kinds.
@@ -271,7 +272,7 @@ impl ProviderOperationKey<'_> {
 /// bounded-settlement contract, not proof of a remote cancellation.
 pub(crate) const PROVIDER_SETTLEMENT_MS: i64 = 120_000;
 
-const PROVIDER_COLUMNS: &str = "provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms";
+const PROVIDER_COLUMNS: &str = "provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms, token_ttl_seconds, turn_ttl_seconds";
 const BINDING_COLUMNS: &str = "binding_id, call_id, provider_id, started_at_ms, ended_at_ms, end_reason, termination_requested_at_ms, observed_room_sid, last_admitted_at_ms";
 
 impl CallBindingStore {
@@ -325,15 +326,17 @@ impl CallBindingStore {
         let turn_tls_port = spec.and_then(|spec| spec.turn_tls_port).map(i64::from);
         let turn_udp_port = spec.and_then(|spec| spec.turn_udp_port).map(i64::from);
         let turn_shared_secret_file = spec.map(|spec| spec.turn_shared_secret_file.as_str());
+        let token_ttl_seconds = spec.and_then(|spec| spec.token_ttl_seconds).map(i64::from);
+        let turn_ttl_seconds = spec.and_then(|spec| spec.turn_ttl_seconds).map(i64::from);
         if existing.is_some() {
             tx.execute(
-                "UPDATE call_sfu_providers SET api_key=?, api_secret_file=?, webhook_secret_file=?, turn_host=?, turn_tls_port=?, turn_udp_port=?, turn_shared_secret_file=?, state='accepting', drain_deadline_ms=NULL WHERE provider_id=?",
-                crate::db_params![descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, id.to_string()],
+                "UPDATE call_sfu_providers SET api_key=?, api_secret_file=?, webhook_secret_file=?, turn_host=?, turn_tls_port=?, turn_udp_port=?, turn_shared_secret_file=?, token_ttl_seconds=?, turn_ttl_seconds=?, state='accepting', drain_deadline_ms=NULL WHERE provider_id=?",
+                crate::db_params![descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, id.to_string()],
             )?;
         } else {
             tx.execute(
-                "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepting', ?)",
-                crate::db_params![id.to_string(), descriptor.kind().as_str(), descriptor.endpoint().as_str(), descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, created_at_ms],
+                "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, state, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepting', ?)",
+                crate::db_params![id.to_string(), descriptor.kind().as_str(), descriptor.endpoint().as_str(), descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, created_at_ms],
             )?;
         }
         Ok(Some(ProviderRecord {
@@ -919,6 +922,15 @@ fn decode_uuid(raw: &str) -> Result<Uuid, CallBindingError> {
     Uuid::parse_str(raw).map_err(|_| CallBindingError::InvalidRecord)
 }
 
+fn decode_optional_integer<T: TryFrom<i64>>(
+    row: &Row,
+    index: usize,
+) -> Result<Option<T>, CallBindingError> {
+    row.get::<Option<i64>>(index)?
+        .map(|value| T::try_from(value).map_err(|_| CallBindingError::InvalidRecord))
+        .transpose()
+}
+
 fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
     let id = ProviderId(decode_uuid(&row.get::<String>(0)?)?);
     let kind: String = row.get(1)?;
@@ -929,23 +941,18 @@ fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
             validated_endpoint(&endpoint, ProviderKind::Shared)?,
             &ApiKey::new(api_key),
         )?,
-        "dedicated" => {
-            let port = |index| -> Result<Option<u16>, CallBindingError> {
-                let raw = row.get::<Option<i64>>(index)?;
-                raw.map(|value| u16::try_from(value).map_err(|_| CallBindingError::InvalidRecord))
-                    .transpose()
-            };
-            ProviderDescriptor::dedicated(&TenantSfuSpec {
-                ws_url: endpoint,
-                api_key,
-                api_secret_file: row.get(4)?,
-                webhook_secret_file: row.get(5)?,
-                turn_host: row.get(6)?,
-                turn_tls_port: port(7)?,
-                turn_udp_port: port(8)?,
-                turn_shared_secret_file: row.get(9)?,
-            })?
-        }
+        "dedicated" => ProviderDescriptor::dedicated(&TenantSfuSpec {
+            ws_url: endpoint,
+            api_key,
+            api_secret_file: row.get(4)?,
+            webhook_secret_file: row.get(5)?,
+            turn_host: row.get(6)?,
+            turn_tls_port: decode_optional_integer(row, 7)?,
+            turn_udp_port: decode_optional_integer(row, 8)?,
+            turn_shared_secret_file: row.get(9)?,
+            token_ttl_seconds: decode_optional_integer(row, 13)?,
+            turn_ttl_seconds: decode_optional_integer(row, 14)?,
+        })?,
         _ => return Err(CallBindingError::InvalidRecord),
     };
     let state: String = row.get(10)?;

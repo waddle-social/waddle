@@ -26,8 +26,21 @@ fn dedicated(endpoint: &str, credential_file: &str) -> ProviderDescriptor {
         turn_tls_port: Some(443),
         turn_udp_port: Some(3478),
         turn_shared_secret_file: "turn-secret-file".to_owned(),
+        token_ttl_seconds: None,
+        turn_ttl_seconds: None,
     })
     .expect("dedicated provider descriptor")
+}
+
+fn with_lifetimes(
+    descriptor: ProviderDescriptor,
+    token_ttl_seconds: u32,
+    turn_ttl_seconds: u32,
+) -> ProviderDescriptor {
+    let mut spec = descriptor.dedicated_spec().expect("dedicated").clone();
+    spec.token_ttl_seconds = Some(token_ttl_seconds);
+    spec.turn_ttl_seconds = Some(turn_ttl_seconds);
+    ProviderDescriptor::dedicated(&spec).expect("valid lifetimes")
 }
 
 fn call(name: &str) -> CallId {
@@ -180,9 +193,17 @@ async fn credentials_can_rotate_and_original_binding_recovers_after_database_reo
         "restart",
         TenantDb::open(&path, opts.clone()).await.expect("open"),
     );
-    let descriptor = dedicated("wss://original.example", "old-file");
-    let rotated = dedicated("wss://original.example/", "rotated-file");
-    let replacement = dedicated("wss://replacement.example", "replacement-file");
+    let descriptor = with_lifetimes(dedicated("wss://original.example", "old-file"), 120, 7200);
+    let rotated = with_lifetimes(
+        dedicated("wss://original.example/", "rotated-file"),
+        240,
+        1800,
+    );
+    let replacement = with_lifetimes(
+        dedicated("wss://replacement.example", "replacement-file"),
+        3600,
+        86400,
+    );
     let room = call("a@muc.example");
     let (original, binding, next) = {
         let descriptor = descriptor.clone();
@@ -245,8 +266,64 @@ async fn credentials_can_rotate_and_original_binding_recovers_after_database_reo
         .await
         .expect("provider")
         .expect("record");
+    assert_eq!(recovered.descriptor, rotated);
     assert_eq!(active.state, ProviderState::Accepting);
+    assert_eq!(active.descriptor, replacement);
     assert_eq!(store.providers().await.expect("providers").len(), 2);
+}
+
+#[tokio::test]
+async fn removing_lifetimes_on_a_dedicated_sfu_restores_defaults_without_rebinding() {
+    let db = Database::in_memory("provider-lifetimes").await.expect("db");
+    let store = CallBindingStore::new(db.clone());
+    let defaults = dedicated("wss://sfu.example", "secret-file");
+    let configured = with_lifetimes(defaults.clone(), 240, 1800);
+    let room = call("room@muc.example");
+    let (provider, binding) = {
+        let configured = configured.clone();
+        let room = room.clone();
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let provider = CallBindingStore::select_provider(tx, Some(&configured), 10, 50)
+                .expect("select")
+                .expect("provider");
+            let binding = CallBindingStore::bind(tx, &room, 11).expect("bind");
+            (provider, binding)
+        })
+        .await
+    };
+    assert_eq!(
+        store
+            .provider(provider.id)
+            .await
+            .expect("provider")
+            .expect("record")
+            .descriptor,
+        configured
+    );
+    {
+        let defaults = defaults.clone();
+        let provider_id = provider.id;
+        waddle_server::test_support::commit_in(&db, move |tx| {
+            let updated = CallBindingStore::select_provider(tx, Some(&defaults), 12, 50)
+                .expect("update")
+                .expect("provider");
+            assert_eq!(updated.id, provider_id);
+        })
+        .await;
+    }
+    assert_eq!(
+        store
+            .provider(provider.id)
+            .await
+            .expect("provider")
+            .expect("record")
+            .descriptor,
+        defaults
+    );
+    assert_eq!(
+        store.active_binding(&room).await.expect("binding"),
+        Some(binding)
+    );
 }
 
 #[tokio::test]

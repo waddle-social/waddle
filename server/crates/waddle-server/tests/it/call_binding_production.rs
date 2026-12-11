@@ -46,6 +46,27 @@ const SECRET: &str = "test-only-livekit-secret-at-least-32-bytes";
 const REPLACEMENT_URL: &str = "wss://dedicated-binding.example.test/";
 const REPLACEMENT_SECRET: &str = "test-only-dedicated-secret-at-least-32-bytes";
 
+struct ExpectedProvider {
+    url: &'static str,
+    secret: &'static str,
+    token_ttl_seconds: u32,
+}
+
+const SHARED_PROVIDER: ExpectedProvider = ExpectedProvider {
+    url: PROVIDER_URL,
+    secret: SECRET,
+    token_ttl_seconds: 60,
+};
+const DEDICATED_PROVIDER: ExpectedProvider = ExpectedProvider {
+    url: REPLACEMENT_URL,
+    secret: REPLACEMENT_SECRET,
+    token_ttl_seconds: 600,
+};
+const DEDICATED_PROVIDER_WITH_CUSTOM_TTL: ExpectedProvider = ExpectedProvider {
+    token_ttl_seconds: 240,
+    ..DEDICATED_PROVIDER
+};
+
 type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Send + 'a>>;
 
 #[derive(Default)]
@@ -131,7 +152,7 @@ fn provider() -> (ProviderDescriptor, Arc<TenantSfu>, Arc<CountingAdmin>) {
         turn_tls_port: 443,
         turn_udp_port: 3478,
         turn_shared_secret: TurnSharedSecret::from_text("test-only-turn-secret"),
-        token_ttl: chrono::Duration::seconds(60),
+        token_ttl: chrono::Duration::seconds(i64::from(SHARED_PROVIDER.token_ttl_seconds)),
         turn_ttl: chrono::Duration::seconds(60),
     };
     let descriptor =
@@ -394,7 +415,7 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
             None,
         ),
         &call,
-        (PROVIDER_URL, SECRET),
+        SHARED_PROVIDER,
     )
     .await;
     let binding = store
@@ -419,7 +440,7 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
             &alice,
             jingle_iq(&bob, alice.clone().into(), sid, Action::SessionAccept, None),
             &call,
-            (PROVIDER_URL, SECRET),
+            SHARED_PROVIDER,
         )
         .await,
         binding.id
@@ -739,7 +760,7 @@ async fn forced_direct_drain_sends_xep0166_expired_to_both_local_peers() {
             None,
         ),
         &call,
-        (PROVIDER_URL, SECRET),
+        SHARED_PROVIDER,
     )
     .await;
     assert_eq!(
@@ -750,7 +771,7 @@ async fn forced_direct_drain_sends_xep0166_expired_to_both_local_peers() {
             &alice,
             jingle_iq(&bob, alice.clone().into(), sid, Action::SessionAccept, None),
             &call,
-            (PROVIDER_URL, SECRET),
+            SHARED_PROVIDER,
         )
         .await,
         binding_id
@@ -901,7 +922,7 @@ async fn assert_forwarded_bound_token(
     to: &FullJid,
     request: Iq,
     call: &CallId,
-    expected_provider: (&str, &str),
+    expected_provider: ExpectedProvider,
 ) -> CallBindingId {
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<OutboundStanza>(8);
     let _owner = register_test_connection(state, to, sender).await;
@@ -931,7 +952,7 @@ async fn assert_forwarded_bound_token(
             .and_then(|jingle| jingle.children().find(|child| child.name() == "content"))
             .and_then(|content| content.children().find(|child| child.name() == "transport"))
             .expect("forwarded media transport");
-        assert_eq!(transport.attr("url"), Some(expected_provider.0));
+        assert_eq!(transport.attr("url"), Some(expected_provider.url));
         assert_eq!(transport.attr("room"), Some(call.as_str()));
         let jwt = transport
             .children()
@@ -941,15 +962,21 @@ async fn assert_forwarded_bound_token(
         #[derive(serde::Deserialize)]
         struct Claims {
             attributes: ParticipantAttributes,
+            iat: i64,
+            exp: i64,
         }
         let claims = jsonwebtoken::decode::<Claims>(
             &jwt,
-            &jsonwebtoken::DecodingKey::from_secret(expected_provider.1.as_bytes()),
+            &jsonwebtoken::DecodingKey::from_secret(expected_provider.secret.as_bytes()),
             &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
         )
         .expect("verify token")
         .claims;
         assert_eq!(claims.attributes.binding_id, Some(binding.id));
+        assert_eq!(
+            claims.exp - claims.iat,
+            i64::from(expected_provider.token_ttl_seconds),
+        );
         binding.id
     };
     let (replies, binding) = tokio::join!(dispatch_bound_iq(state, from, request), receive);
@@ -982,6 +1009,16 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
     std::fs::write(tenant_secrets.join("turn-secret"), "fixture-turn-secret")
         .expect("dedicated TURN secret");
     let configured_drain = Duration::from_secs(137);
+    let mut dedicated_manifest = replacement_manifest();
+    let sfu = dedicated_manifest
+        .calls
+        .as_mut()
+        .expect("calls")
+        .sfu
+        .as_mut()
+        .expect("dedicated SFU");
+    sfu.token_ttl_seconds = Some(DEDICATED_PROVIDER_WITH_CUSTOM_TTL.token_ttl_seconds);
+    sfu.turn_ttl_seconds = Some(1800);
     let alice: FullJid = "alice@example.com/web".parse().expect("alice");
     let bob: FullJid = "bob@example.com/web".parse().expect("bob");
     let sid = "cold-restart-incumbent";
@@ -998,7 +1035,7 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
         let (state, database, manager) = websocket_state_with_durable_calls_on_database(
             descriptor,
             Arc::clone(&shared),
-            &replacement_manifest(),
+            &dedicated_manifest,
             Some(secrets.clone()),
             db,
             configured_drain,
@@ -1020,7 +1057,7 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
                 None,
             ),
             &call,
-            (REPLACEMENT_URL, REPLACEMENT_SECRET),
+            DEDICATED_PROVIDER_WITH_CUSTOM_TTL,
         )
         .await;
         let binding = store
@@ -1101,6 +1138,13 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
         .expect("recovered concrete route");
     assert_eq!(retained.endpoint().as_str(), REPLACEMENT_URL);
     assert!(!Arc::ptr_eq(&retained, &fresh_shared));
+    let ttl = chrono::Duration::seconds(1800);
+    let before = chrono::Utc::now();
+    let credential = retained
+        .service
+        .issue_turn_credentials(&Identity::from_jid(alice.clone()))
+        .expect("retained relay credential");
+    assert!((before + ttl..=chrono::Utc::now() + ttl).contains(&credential.expires_at));
 
     // Pending invite state is process-local, so let the client initiate again
     // with the same call identity. The real WebSocket Jingle continuation
@@ -1119,7 +1163,7 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
                 None
             ),
             &call,
-            (REPLACEMENT_URL, REPLACEMENT_SECRET),
+            DEDICATED_PROVIDER_WITH_CUSTOM_TTL,
         )
         .await,
         old_binding.id
@@ -1138,7 +1182,7 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
             None,
         ),
         &fresh,
-        (PROVIDER_URL, SECRET),
+        SHARED_PROVIDER,
     )
     .await;
     assert_ne!(fresh_id, old_binding.id);
@@ -1182,7 +1226,7 @@ async fn direct_policy_and_rate_refusals_do_not_probe_or_bind_provider() {
             None,
         ),
         &control,
-        (PROVIDER_URL, SECRET),
+        SHARED_PROVIDER,
     )
     .await;
     assert!(manager
@@ -1323,7 +1367,7 @@ async fn strict_jingle_admission_persists_before_delivery_and_retains_incumbent_
             None,
         ),
         &original,
-        (PROVIDER_URL, SECRET),
+        SHARED_PROVIDER,
     )
     .await;
     let binding = store
@@ -1363,7 +1407,7 @@ async fn strict_jingle_admission_persists_before_delivery_and_retains_incumbent_
             None,
         ),
         &fresh_on_replacement,
-        (REPLACEMENT_URL, REPLACEMENT_SECRET),
+        DEDICATED_PROVIDER,
     )
     .await;
     let replacement = store
@@ -1424,7 +1468,7 @@ async fn strict_jingle_admission_persists_before_delivery_and_retains_incumbent_
             None,
         ),
         &original,
-        (PROVIDER_URL, SECRET),
+        SHARED_PROVIDER,
     )
     .await;
     assert_eq!(second, first);

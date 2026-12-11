@@ -143,10 +143,17 @@ impl fmt::Debug for TurnSharedSecret {
 /// refresh tokens, so the JWT TTL only gates the initial connect.
 pub const DEFAULT_TOKEN_TTL_SECONDS: i64 = 600;
 
-/// Hard upper bound on the configurable join-token TTL (1 hour).
-/// Rejects misconfiguration to multi-hour/day TTLs that would leave a
-/// stolen token usable far beyond any plausible connect window.
+/// Waddle's existing one-hour cap for join tokens limits how long a stolen
+/// token can be used. Self-hosted LiveKit sets no stricter maximum.
 pub const MAX_TOKEN_TTL_SECONDS: i64 = 3600;
+
+/// Default lifetime of a TURN credential in seconds (1 hour).
+pub const DEFAULT_TURN_TTL_SECONDS: i64 = 3600;
+
+/// Waddle's 24-hour cap for TURN credentials on dedicated SFUs matches
+/// LiveKit's embedded TURN cap (`turn.ttl_seconds`, `ClampTURNTTLSeconds`).
+/// LiveKit does not limit the coturn REST credentials Waddle mints.
+pub const MAX_TURN_TTL_SECONDS: i64 = 86_400;
 
 /// Full SFU bridge configuration. A serving SFU can rotate credentials
 /// and relay settings without changing its media endpoint or registry.
@@ -173,7 +180,7 @@ pub struct SfuConfig {
     /// short. Default [`DEFAULT_TOKEN_TTL_SECONDS`], hard-capped at
     /// [`MAX_TOKEN_TTL_SECONDS`].
     pub token_ttl: Duration,
-    /// TTL of every minted TURN credential (default: 1 hour).
+    /// TTL of every minted TURN credential. Default [`DEFAULT_TURN_TTL_SECONDS`].
     pub turn_ttl: Duration,
 }
 
@@ -200,7 +207,7 @@ impl SfuConfig {
     /// `LIVEKIT_TURN_UDP_PORT` (3478),
     /// `LIVEKIT_TOKEN_TTL_SECONDS` (default 600, hard-capped at 3600;
     /// out-of-range values are rejected),
-    /// `LIVEKIT_TURN_TTL_SECONDS` (3600),
+    /// `LIVEKIT_TURN_TTL_SECONDS` ([`DEFAULT_TURN_TTL_SECONDS`]),
     /// `LIVEKIT_WEBHOOK_SECRET` (defaults to `LIVEKIT_API_SECRET` for
     /// dev parity; production should set both independently so a
     /// leaked API secret can't forge webhook deliveries).
@@ -233,7 +240,8 @@ impl SfuConfig {
         let turn_tls_port = parse_port_env("LIVEKIT_TURN_TLS_PORT", 443)?;
         let turn_udp_port = parse_port_env("LIVEKIT_TURN_UDP_PORT", 3478)?;
         let token_ttl_seconds = parse_token_ttl_env("LIVEKIT_TOKEN_TTL_SECONDS")?;
-        let turn_ttl_seconds = parse_seconds_env("LIVEKIT_TURN_TTL_SECONDS", 3600)?;
+        let turn_ttl_seconds =
+            parse_seconds_env("LIVEKIT_TURN_TTL_SECONDS", DEFAULT_TURN_TTL_SECONDS)?;
 
         // Validate the API secret first so the dedicated
         // `WeakApiSecret` error still fires when both secrets are
@@ -517,6 +525,16 @@ mod tests {
             .expect("some");
         assert_eq!(cfg.token_ttl, Duration::seconds(DEFAULT_TOKEN_TTL_SECONDS));
         assert_eq!(DEFAULT_TOKEN_TTL_SECONDS, 600);
+    }
+
+    #[test]
+    fn from_env_turn_ttl_above_dedicated_sfu_cap_is_accepted() {
+        let mut overrides = required_overrides();
+        overrides.push(("LIVEKIT_TURN_TTL_SECONDS", Some("86401")));
+        let cfg = with_env(&overrides, SfuConfig::from_env)
+            .expect("ok")
+            .expect("some");
+        assert_eq!(cfg.turn_ttl, Duration::seconds(86_401));
     }
 
     #[test]

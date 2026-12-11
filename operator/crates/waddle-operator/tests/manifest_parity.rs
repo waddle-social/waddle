@@ -119,6 +119,10 @@ struct ServerSfu {
     #[serde(default)]
     turn_udp_port: Option<u16>,
     turn_shared_secret_file: String,
+    #[serde(default)]
+    token_ttl_seconds: Option<u32>,
+    #[serde(default)]
+    turn_ttl_seconds: Option<u32>,
 }
 
 /// The server's `secret_file` name rule: a plain file name.
@@ -481,6 +485,18 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             if sfu.turn_host.trim().is_empty() {
                 errors.push("calls.sfu.turnHost".to_owned());
             }
+            if sfu
+                .token_ttl_seconds
+                .is_some_and(|s| !(30..=3600).contains(&s))
+            {
+                errors.push("calls.sfu.tokenTtlSeconds".to_owned());
+            }
+            if sfu
+                .turn_ttl_seconds
+                .is_some_and(|s| !(1..=86400).contains(&s))
+            {
+                errors.push("calls.sfu.turnTtlSeconds".to_owned());
+            }
             let names = [
                 Some(sfu.api_secret_file.as_str()),
                 sfu.webhook_secret_file.as_deref(),
@@ -764,7 +780,9 @@ fn valid_calls() -> serde_json::Value {
             "turnHost": "turn.rawkode.chat",
             "turnTlsPort": 443,
             "turnUdpPort": 3478,
-            "turnSharedSecretFile": "livekit-turn-secret"
+            "turnSharedSecretFile": "livekit-turn-secret",
+            "tokenTtlSeconds": 180,
+            "turnTtlSeconds": 7200
         }
     })
 }
@@ -860,12 +878,44 @@ fn calls_are_projected_into_a_manifest_the_server_accepts() {
 }
 
 #[test]
+fn dedicated_sfu_lifetime_bounds_and_omission_match_the_server() {
+    let (_, mut wt) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    for (token, turn) in [(30, 1), (3600, 86400)] {
+        let mut calls = valid_calls();
+        calls["sfu"]["tokenTtlSeconds"] = token.into();
+        calls["sfu"]["turnTtlSeconds"] = turn.into();
+        set_calls(&mut wt, calls.clone());
+        validate_tenant_spec(&wt.spec).expect("operator accepts boundary values");
+        wt.validate_cel().expect("CEL accepts boundary values");
+        let manifest = projected_manifest(&wt);
+        assert!(server_manifest_errors(&manifest).is_empty());
+        let projected: serde_json::Value = serde_json::from_str(&manifest).expect("manifest json");
+        assert_eq!(projected["calls"], calls);
+    }
+
+    let mut calls = valid_calls();
+    let sfu = calls["sfu"].as_object_mut().expect("sfu object");
+    sfu.remove("tokenTtlSeconds");
+    sfu.remove("turnTtlSeconds");
+    set_calls(&mut wt, calls.clone());
+    validate_tenant_spec(&wt.spec).expect("operator accepts omitted lifetimes");
+    wt.validate_cel().expect("CEL accepts omitted lifetimes");
+    let manifest = projected_manifest(&wt);
+    assert!(server_manifest_errors(&manifest).is_empty());
+    let projected: serde_json::Value = serde_json::from_str(&manifest).expect("manifest json");
+    assert_eq!(projected["calls"], calls);
+}
+
+#[test]
 fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
     let (_, base) = load_tenant_fixtures()
         .into_iter()
         .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
         .expect("rawkode.chat fixture");
-    let edits: [(&str, Option<&str>, &str, serde_json::Value); 18] = [
+    let edits: [(&str, Option<&str>, &str, serde_json::Value); 22] = [
         (
             "no recording days",
             None,
@@ -897,6 +947,25 @@ fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
         ("one participant", None, "maxParticipantsPerRoom", 1.into()),
         ("short token ttl", None, "tokenTtlSeconds", 29.into()),
         ("long token ttl", None, "tokenTtlSeconds", 3601.into()),
+        (
+            "short SFU token ttl",
+            Some("sfu"),
+            "tokenTtlSeconds",
+            29.into(),
+        ),
+        (
+            "long SFU token ttl",
+            Some("sfu"),
+            "tokenTtlSeconds",
+            3601.into(),
+        ),
+        ("zero SFU TURN ttl", Some("sfu"), "turnTtlSeconds", 0.into()),
+        (
+            "long SFU TURN ttl",
+            Some("sfu"),
+            "turnTtlSeconds",
+            86401.into(),
+        ),
         (
             "ws url",
             Some("sfu"),
