@@ -916,3 +916,123 @@ fn nonsecret_sfu_fields_are_validated_identically_before_loading_or_persisting_c
     let descriptor = ProviderDescriptor::dedicated(&spec).expect("valid descriptor");
     assert_eq!(&config.ws_url, descriptor.endpoint());
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test(start_paused = true)]
+async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_calls() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use tokio_util::sync::CancellationToken;
+    use waddle_server::server::{companion_report_for_test, spawn_companion_probes_for_test};
+    use waddle_sfu::{
+        CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionStatus,
+    };
+
+    struct Api(Arc<AtomicBool>);
+    impl CompanionProbeApi for Api {
+        fn probe<'a>(
+            &'a self,
+            sfu: &'a TenantSfu,
+            companion: Companion,
+            _worker: Option<&'a CaptionWorkerName>,
+        ) -> CompanionProbeFuture<'a> {
+            Box::pin(async move {
+                if companion == Companion::Recorder
+                    && sfu.endpoint().as_str() == "wss://livekit.a.example/"
+                    && !self.0.load(Ordering::SeqCst)
+                {
+                    CompanionStatus::failing("recorder unavailable")
+                } else {
+                    CompanionStatus::ready("verified")
+                }
+            })
+        }
+    }
+
+    async fn wait_for(mut condition: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("expected probe observation");
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let manifests = [
+        manifest("a.example", Some(sfu_block())),
+        manifest("b.example", None),
+    ];
+    let (resolver, rejected) = resolver(dir.path(), &manifests);
+    assert!(rejected.is_empty());
+    let shared = shared_sfu();
+    let shared_handle = Arc::new(TenantSfu::new(Arc::clone(&shared)));
+    let router = router(&shared, &resolver);
+    let alice: BareJid = "alice@a.example".parse().expect("jid");
+    let bob: BareJid = "bob@b.example".parse().expect("jid");
+    let recorder = Companion::Recorder;
+    assert!(!router.companion_ready(&alice, recorder));
+    assert!(!router.companion_ready(&bob, recorder));
+    let ready = Arc::new(AtomicBool::new(true));
+    let stop = CancellationToken::new();
+    let interval = Duration::from_secs(60);
+    let task = spawn_companion_probes_for_test(
+        resolver.clone(),
+        Some(shared_handle.clone()),
+        stop.clone(),
+        Api(ready.clone()),
+        None,
+        interval,
+    );
+    wait_for(|| router.companion_ready(&alice, recorder) && router.companion_ready(&bob, recorder))
+        .await;
+
+    let call_id = call("room@muc.a.example");
+    let participant = identity("alice@a.example/web");
+    router
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&call_id, &participant),
+            MediaCapabilities::direct_call_peer(),
+        )
+        .expect("token");
+    router.register_call_participant(&call_id, &participant);
+
+    // A manifest publication triggers another pass before the timer expires.
+    ready.store(false, Ordering::SeqCst);
+    let (table, rejected) = resolver.build_table_isolated(&manifests);
+    assert!(rejected.is_empty());
+    resolver.replace_table(table);
+    wait_for(|| !router.companion_ready(&alice, recorder)).await;
+    assert!(router.companion_ready(&bob, recorder));
+    assert!(router.companion_ready(&alice, Companion::Captions));
+    assert!(router.serves_calls(&alice));
+    assert!(router.has_call_participant(&call_id, &participant));
+    let report =
+        companion_report_for_test(resolver.clone(), Some(shared_handle.clone())).expect("report");
+    assert_eq!(report["companions"]["a.example"]["sfu"], "dedicated");
+    assert_eq!(
+        report["companions"]["a.example"]["recorder"],
+        json!({"state": "failing", "reason": "recorder unavailable"})
+    );
+    assert_eq!(report["companions"]["b.example"]["sfu"], "shared");
+    assert_eq!(
+        report["companions"]["b.example"]["recorder"]["state"],
+        "ready"
+    );
+
+    // The scheduled pass recovers the same gate without another manifest change.
+    ready.store(true, Ordering::SeqCst);
+    tokio::time::advance(interval).await;
+    wait_for(|| router.companion_ready(&alice, recorder)).await;
+    assert!(router.has_call_participant(&call_id, &participant));
+    let report = companion_report_for_test(resolver.clone(), Some(shared_handle)).expect("report");
+    assert_eq!(
+        report["companions"]["a.example"]["recorder"]["state"],
+        "ready"
+    );
+    stop.cancel();
+    task.await.expect("probe task stops");
+}

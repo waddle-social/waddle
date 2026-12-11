@@ -4,8 +4,10 @@
 
 use super::attributes::{
     AdminOp, CallControlRateLimitedSurface, CallSetupFailureReason, ClientCallEndReason,
-    ClientCallPlatform, ClientCallSetupOutcome, MessageKind, SfuDenialReason, TenantLabel,
+    ClientCallPlatform, ClientCallSetupOutcome, MessageKind, SfuDenialReason, SfuLabel,
+    TenantLabel,
 };
+use waddle_sfu::{Companion, CompanionState};
 use waddle_xmpp_core::waddle_call_lifecycle::{
     CallLifecycleKind, CallLifecycleReport, CallSetupOutcome,
 };
@@ -367,6 +369,71 @@ pub fn record_active_calls_snapshot_time(unix_seconds: u64) {
         "waddle.call.active.snapshot_time",
         "s",
         "Unix time of the last complete active-call snapshot.",
+        unix_seconds,
+    );
+}
+
+/// Publish one companion's probe state. `None` clears a retired series.
+/// Every gauge has only the three bounded dimensions; separate instruments
+/// express the mutually exclusive states without a fourth dimension.
+/// The shared SFU has `tenant=unknown, sfu=shared` and is sampled once.
+pub fn record_companion_status(
+    tenant: TenantLabel,
+    sfu: SfuLabel,
+    companion: Companion,
+    state: Option<CompanionState>,
+    failed_after_ready: bool,
+) {
+    crate::gauge_record!(
+        "waddle.call.companion.ready",
+        "{companion}",
+        "SFU companions whose probe is ready.",
+        u64::from(state == Some(CompanionState::Ready)),
+        tenant,
+        sfu,
+        companion,
+    );
+    crate::gauge_record!(
+        "waddle.call.companion.missing",
+        "{companion}",
+        "SFU companions whose probe is missing.",
+        u64::from(state == Some(CompanionState::Missing)),
+        tenant,
+        sfu,
+        companion,
+    );
+    crate::gauge_record!(
+        "waddle.call.companion.failing",
+        "{companion}",
+        "SFU companions whose probe is failing.",
+        u64::from(state == Some(CompanionState::Failing)),
+        tenant,
+        sfu,
+        companion,
+    );
+    crate::gauge_record!(
+        "waddle.call.companion.failed_after_ready",
+        "{companion}",
+        "SFU companions currently not ready which were previously ready.",
+        u64::from(
+            matches!(
+                state,
+                Some(CompanionState::Missing | CompanionState::Failing)
+            ) && failed_after_ready
+        ),
+        tenant,
+        sfu,
+        companion,
+    );
+}
+
+/// Record the freshness of a complete companion probe sweep, including
+/// cleared series for any SFU removed since the last sweep.
+pub fn record_companion_snapshot_time(unix_seconds: u64) {
+    crate::gauge_record!(
+        "waddle.call.companion.snapshot_time",
+        "s",
+        "Unix time of the last complete SFU companion probe snapshot.",
         unix_seconds,
     );
 }

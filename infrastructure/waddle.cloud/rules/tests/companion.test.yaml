@@ -1,0 +1,57 @@
+rule_files:
+  - waddle-reliability.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: initially failing companions stay quiet and loss after readiness alerts until recovery
+    interval: 1m
+    input_series:
+      - series: 'waddle_call_companion_failing{tenant="never.example",sfu="dedicated",companion="recorder",instance="a"}'
+        values: '1x10'
+      - series: 'waddle_call_companion_failed_after_ready{tenant="never.example",sfu="dedicated",companion="recorder",instance="a"}'
+        values: '0x10'
+      - series: 'waddle_call_companion_failed_after_ready{tenant="acme.example",sfu="dedicated",companion="recorder",instance="a"}'
+        values: '0 1x3 0x5'
+      - series: 'waddle_call_companion_failed_after_ready{tenant="acme.example",sfu="dedicated",companion="recorder",instance="b"}'
+        values: '0 1x3 0x5'
+      - series: 'waddle_call_companion_failed_after_ready{tenant="unknown",sfu="shared",companion="captions",instance="a"}'
+        values: '0x1 1x2 0x5'
+      - series: 'waddle_call_companion_snapshot_time_seconds{instance="a"}'
+        values: '0+60x10'
+      - series: 'waddle_call_companion_snapshot_time{instance="b"}'
+        values: '0+60x10'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing"}'
+        eval_time: 0m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing"}'
+        eval_time: 3m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing",companion="recorder",severity="warning",sfu="dedicated",team="waddle",tenant="acme.example"}'
+            value: 1
+          - labels: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing",companion="captions",severity="warning",sfu="shared",team="waddle",tenant="unknown"}'
+            value: 1
+      - expr: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing"}'
+        eval_time: 6m
+        exp_samples: []
+
+  - name: stale failure from one replica cannot keep a fresh recovered replica firing
+    interval: 1m
+    input_series:
+      - series: 'waddle_call_companion_failed_after_ready{tenant="acme.example",sfu="dedicated",companion="recorder",instance="stale"}'
+        values: '1x12'
+      - series: 'waddle_call_companion_failed_after_ready{tenant="acme.example",sfu="dedicated",companion="recorder",instance="fresh"}'
+        values: '0x12'
+      - series: 'waddle_call_companion_snapshot_time_seconds{instance="stale"}'
+        values: '0x12'
+      - series: 'waddle_call_companion_snapshot_time_seconds{instance="fresh"}'
+        values: '0+60x12'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing"}'
+        eval_time: 1m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing",companion="recorder",severity="warning",sfu="dedicated",team="waddle",tenant="acme.example"}'
+            value: 1
+      - expr: 'ALERTS{alertname="SfuCompanionFailingAfterReady",alertstate="firing"}'
+        eval_time: 6m
+        exp_samples: []

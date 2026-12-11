@@ -137,6 +137,79 @@ async fn push_queue_gauges_export_current_state_including_recovery_to_zero() {
 }
 
 #[tokio::test]
+async fn companion_gauges_export_labeled_states_and_clear_failure_on_recovery_or_removal() {
+    use super::attributes::{set_served_tenants, SfuLabel, TenantLabel};
+    use super::call::{record_companion_snapshot_time, record_companion_status};
+    use waddle_broker_core::identity::TenantId;
+    use waddle_sfu::{Companion, CompanionState};
+
+    let metrics = test_support::acquire().await;
+    let id = TenantId::parse("acme.example").expect("valid tenant id");
+    set_served_tenants([&id]);
+    let tenant = TenantLabel::of(&id);
+    let cases = [
+        (TenantLabel::UNKNOWN, SfuLabel::Shared, "unknown", "shared"),
+        (tenant, SfuLabel::Dedicated, "acme.example", "dedicated"),
+    ];
+    let companions = [
+        (Companion::Version, "version"),
+        (Companion::Recorder, "recorder"),
+        (Companion::Captions, "captions"),
+    ];
+    let states = [
+        (Some(CompanionState::Missing), false, [0, 1, 0, 0]),
+        (Some(CompanionState::Failing), false, [0, 0, 1, 0]),
+        (Some(CompanionState::Ready), false, [1, 0, 0, 0]),
+        (Some(CompanionState::Failing), true, [0, 0, 1, 1]),
+        (Some(CompanionState::Missing), true, [0, 1, 0, 1]),
+        (Some(CompanionState::Ready), false, [1, 0, 0, 0]),
+        (None, false, [0, 0, 0, 0]),
+    ];
+    let names = [
+        "waddle.call.companion.ready",
+        "waddle.call.companion.missing",
+        "waddle.call.companion.failing",
+        "waddle.call.companion.failed_after_ready",
+    ];
+
+    assert_eq!(metrics.gauge_samples(names[0]), None);
+    for (tick, (state, failed_after_ready, expected)) in (100..).zip(states) {
+        for (tenant, sfu, _, _) in cases {
+            for (companion, _) in companions {
+                record_companion_status(tenant, sfu, companion, state, failed_after_ready);
+            }
+        }
+        record_companion_snapshot_time(tick);
+
+        for (name, value) in names.into_iter().zip(expected) {
+            let samples = metrics.gauge_samples(name).expect("companion samples");
+            assert_eq!(samples.len(), cases.len() * companions.len(), "{name}");
+            for (_, _, tenant, sfu) in cases {
+                for (_, companion) in companions {
+                    assert!(
+                        samples.contains(&(
+                            value,
+                            vec![
+                                ("companion".into(), companion.into()),
+                                ("sfu".into(), sfu.into()),
+                                ("tenant".into(), tenant.into()),
+                            ],
+                        )),
+                        "{name}: {tenant} {sfu} {companion}"
+                    );
+                }
+            }
+            assert_eq!(metrics.metric_unit(name), Some("{companion}".into()));
+        }
+        assert_eq!(
+            metrics.gauge_samples("waddle.call.companion.snapshot_time"),
+            Some(vec![(tick, vec![])])
+        );
+    }
+    set_served_tenants([]);
+}
+
+#[tokio::test]
 async fn observed_claim_store_exports_one_sample_per_external_operation() {
     use crate::ownership::{
         verify_resume_identity, ClaimStore, Entity, EntityType, ExactReleaseOutcome,

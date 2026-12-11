@@ -80,6 +80,7 @@ and a deployment with a handful of tenants sees a small fraction of that.
 | `waddle.call.setup.failed` | counter | `reason` | as `waddle.call.setup.attempted`; includes `calls_disabled` and `calls_quota_exceeded` |
 | `waddle.call.webhook.events` | counter | `event`, `outcome` | the tenant the LiveKit room name routes to; `unknown` for a delivery that fails verification or names no served tenant |
 | `waddle.call.rooms.active`, `waddle.call.participants.active` | gauge | none | the tenant that owns the call's room, sampled every 15 s from the SFU registry (see `docs/operations/tenant-calls.md`) |
+| `waddle.call.companion.ready`, `.missing`, `.failing`, `.failed_after_ready` | gauge | `sfu`, `companion` | the tenant assigned a dedicated SFU; `unknown` for the shared SFU or the dedicated tenants past the label cap (see [SFU companion probes](tenant-calls.md#sfu-companion-probes)) |
 | `http.server.request.duration` | histogram | `route`, `status_class` | the tenant the request's `Host` resolved to; `unknown` for an unserved `Host` and for routes outside the tenant middleware (`/health`, `/metrics`, ...) |
 | `http_request` span | span | `http.route`, `http.status_code` | as above, recorded on the span as `tenant` |
 | `xmpp.stanza.dispatch` span | span | `stanza_kind`, `payload_ns` | as the stanza metrics |

@@ -1360,6 +1360,7 @@ async fn create_websocket_state(
             None
         }
     };
+    let companion_shared_sfu = current_shared.as_ref().map(|(_, sfu)| Arc::clone(sfu));
     // The shared SFU is optional (ADR-0023 decision 4). With durable calls a
     // tenant's own SFU can carry calls without one, so the router and the
     // call handlers exist regardless, and each tenant's calls follow its own
@@ -1398,6 +1399,19 @@ async fn create_websocket_state(
         tracing::info!("LiveKit call handlers registered");
     } else {
         tracing::info!("No shared SFU and no durable calls; XMPP call service disabled");
+    }
+    // Publish the current shared provider for the in-cluster admin listener,
+    // then observe it and the dedicated providers from the routing table.
+    if state
+        .companion_shared_sfu
+        .set(companion_shared_sfu.clone())
+        .is_ok()
+    {
+        super::tenant_companions::spawn(
+            Arc::clone(&state.tenant_resolver),
+            companion_shared_sfu,
+            shutdown_handle.stop_token(),
+        );
     }
     let stanza_dispatcher = Arc::new(stanza_dispatcher);
     // Open pending delivery before SM recovery so poison-source quarantine can

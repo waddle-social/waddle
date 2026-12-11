@@ -1615,6 +1615,7 @@ impl LiveKitTeardownExecutor {
 }
 
 pub struct LiveKitSfu {
+    companions: crate::CompanionProbes,
     tenant_scope: Option<CallTenantScope>,
     /// A rotation never changes the immutable media endpoint.
     ws_url: WebsocketUrl,
@@ -2105,6 +2106,7 @@ impl LiveKitSfu {
     pub fn with_admin(config: SfuConfig, admin: Arc<dyn LiveKitAdmin>) -> Self {
         let runtime = Handle::try_current().ok();
         Self {
+            companions: crate::CompanionProbes::default(),
             tenant_scope: None,
             ws_url: config.ws_url.clone(),
             credentials: Arc::new(RwLock::new(Arc::new(SfuCredentialSnapshot {
@@ -2133,6 +2135,11 @@ impl LiveKitSfu {
             },
             reconcile_pass_completed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Operational companion state, independent of the call registry.
+    pub fn companions(&self) -> &crate::CompanionProbes {
+        &self.companions
     }
 
     /// Construct the next signing keys and admin client for this media
@@ -4076,6 +4083,10 @@ impl crate::SfuReconciler for LiveKitSfu {
 }
 
 impl SfuService for LiveKitSfu {
+    fn companion_ready(&self, _account: &jid::BareJid, companion: crate::Companion) -> bool {
+        self.companions.ready(companion)
+    }
+
     fn call_binding_id(&self, call_id: &CallId) -> Option<CallBindingId> {
         self.binding_id(call_id)
     }

@@ -26,6 +26,7 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 
 mod admin;
 mod call;
+mod companions;
 mod config;
 mod correlation;
 mod error;
@@ -44,6 +45,10 @@ pub use call::{
     MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantRemovalCause,
     ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown, SidObservationDirection,
     SidObservationDisposition, TeardownDisposition, TeardownTargetLite,
+};
+pub use companions::{
+    CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes,
+    CompanionResults, CompanionSnapshot, CompanionState, CompanionStatus, LiveKitCompanionApi,
 };
 pub use config::{
     ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl,

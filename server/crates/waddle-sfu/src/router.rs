@@ -62,6 +62,11 @@ impl TenantSfu {
         self.provider.ws_url()
     }
 
+    /// Operational companion observations of this provider.
+    pub fn companions(&self) -> &crate::CompanionProbes {
+        self.provider.companions()
+    }
+
     /// The secret this provider signs its webhook deliveries with.
     pub fn webhook_secret(&self) -> ApiSecret {
         self.provider.webhook_secret()
@@ -912,6 +917,11 @@ impl SfuService for SfuRouter {
 
     fn serves_calls(&self, account: &BareJid) -> bool {
         self.account_sfu(account).is_some()
+    }
+
+    fn companion_ready(&self, account: &BareJid, companion: crate::Companion) -> bool {
+        self.account_sfu(account)
+            .is_some_and(|sfu| sfu.companions().ready(companion))
     }
 
     fn webhook_secret_for_call(&self, call_id: &CallId) -> Option<ApiSecret> {

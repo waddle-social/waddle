@@ -166,6 +166,9 @@ pub struct AppState {
     /// Startup broker credential custody service, published once the
     /// extension inference host is wired.
     broker_custody: OnceLock<Arc<waddle_broker::custody::BrokerCustodyService>>,
+    /// Current shared provider, published when HTTP call setup completes.
+    /// The internal admin listener can start before call setup.
+    pub(crate) companion_shared_sfu: super::tenant_companions::SharedSfuSlot,
     /// Authoritative tenant-local call-to-provider routing in production.
     call_binding_manager: OnceLock<Arc<crate::call_binding_runtime::CallBindingManager>>,
 }
@@ -401,6 +404,7 @@ impl AppState {
             tenant_services: std::sync::RwLock::new(std::collections::HashMap::new()),
             broker_custody: OnceLock::new(),
             call_binding_manager: OnceLock::new(),
+            companion_shared_sfu: Arc::new(OnceLock::new()),
         }
     }
 

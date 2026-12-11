@@ -201,6 +201,14 @@ groups:
           annotations:
             runbook: 'DeleteRoom returned 401 in production when the admin JWT omitted `roomCreate` (#1622); that outage measured 86-132 failures/day (3.6-5.5/h) against a healthy baseline of 0. Fires on the third failed call of one operation within a rolling 24h: for a bursty break that is the same instant a per-hour rule would fire, and for a sparse event-driven operation (RemoveParticipant, UpdateParticipant, DeleteRoom on a quiet day) it is the only shape that survives call gaps longer than an hour. One or two transient timeouts per day never page. The outer max_over_time over the last hour latches a hit so three failures spread across the window edges (t=0, 12h, 23h59m) stay active well past the notification policy group_wait instead of resolving after a single scrape. Break down by `op`, then read the matching admin-call errors in waddle-server logs. Failures are observed on the real SFU-driven operations only - there is no startup probe (removed after the #1714 review).'
             summary: A LiveKit admin operation failed three times within 24h - the SFU control plane is broken.
+        - alert: SfuCompanionFailingAfterReady
+          expr: max by (tenant, sfu, companion) ((waddle_call_companion_failed_after_ready > 0) and ignoring (tenant, sfu, companion) ((time() - (waddle_call_companion_snapshot_time_seconds or waddle_call_companion_snapshot_time)) <= 300)) > 0
+          labels:
+            severity: warning
+            team: waddle
+          annotations:
+            summary: A previously ready SFU companion is missing or failing.
+            runbook: 'Check the tenant, sfu and companion labels and the companion reason on WaddleTenant. The shared SFU has tenant="unknown" and sfu="shared". Only a fresh probe snapshot which reports missing or failing after a previous ready result triggers this rule. Companion failure disables the companion feature, not existing calls. See docs/operations/tenant-calls.md.'
     - name: waddle-ingress
       rules:
         - alert: IngressInfraDecisions

@@ -735,3 +735,103 @@ reliability alerts (`CallSetupFailureRate`, `LiveKitWebhookRejections`,
 them down by `tenant` when one fires. Per-tenant quota alerting is a follow-up:
 `sum by (tenant) (increase(waddle_call_setup_failed_total{reason="calls_quota_exceeded"}[1h]))`
 is the query to build it on once an operator picks a threshold.
+
+## SFU companion probes
+
+The supported minimum is LiveKit server **v1.13.11** and LiveKit Egress
+**v1.15.0**. Newer versions are allowed on a best-effort basis. This applies to
+both the shared SFU and every dedicated SFU. Raising a minimum or adding a
+requirement requires 60 days' notice, starting when the chart that meets it is
+published (less for a security release). Enforcement of the deadline, the
+no-grace rule for new dedicated SFUs, and durable history of prior readiness
+are #3331. A companion that was ready and later fails never shuts down calls.
+
+Each server replica observes the shared SFU once and each current dedicated
+SFU once at startup, after a manifest publication (including credential
+rotation), and 60 seconds after the last completed sweep. Each companion has
+its own five-second deadline; a timeout is `failing`. The three probes run
+concurrently for each SFU, with at most 16 SFUs in flight. A manifest change
+supersedes the old sweep. Set `WADDLE_CAPTION_WORKER_NAME` to the agreed
+captioning agent name on every replica until #1524 fixes the name.
+
+The server reports the following states, with a short reason:
+
+| State | Meaning |
+| --- | --- |
+| `ready` | The probe verified the requirement. |
+| `missing` | The companion is absent, not configured, has not been checked yet, or cannot be verified through the available API. |
+| `failing` | A probe failed, including a timeout. |
+
+### LiveKit API limits
+
+At v1.13.11 the public API cannot safely verify these three requirements.
+The [server's pinned protocol revision](https://github.com/livekit/livekit/blob/v1.13.11/go.mod)
+is `46332a036e25`. Specifically:
+
+- **Version:** [RoomService](https://github.com/livekit/protocol/blob/46332a036e25/protobufs/livekit_room.proto),
+  [Egress](https://github.com/livekit/protocol/blob/46332a036e25/protobufs/livekit_egress.proto)
+  and [AgentDispatch](https://github.com/livekit/protocol/blob/46332a036e25/protobufs/livekit_agent_dispatch.proto)
+  have no version RPC. The [HTTP health handler](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/server.go#L443-L464)
+  returns only readiness text. The RTC and agent registration handshakes do
+  carry `ServerInfo.version`, but require joining a participant session or
+  [registering a worker](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agenthandler.go#L126-L138).
+  Neither is a read-only admin query. The version probe reports `missing`;
+  minimum versions are documented, not checked or enforced at setup.
+- **Recorder:** [ListEgress](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/egress.go#L361-L369)
+  delegates to [IOInfoService.ListEgress](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/ioservice.go#L153-L180),
+  which reads the SFU's store, not a recorder worker. A successful listing
+  does not prove the recorder answers. [Starting Egress](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/egress.go#L273-L283)
+  starts real work and can return success even if the store write fails.
+  The recorder probe reports `missing`.
+- **Captions:** public [ListDispatch](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agent_dispatch_service.go#L109-L117)
+  lists room dispatches, not available workers. LiveKit's internal
+  [CheckEnabled](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agenthandler.go#L495-L508)
+  can see registered agent names but is not exposed on the public admin API.
+  The captions probe reports `missing`, with a distinct reason if the name
+  is not set.
+
+No probe creates a room, recording, worker registration or dispatch. No probe
+uses the SFU's private store or message bus. The checks can be implemented
+when a suitable API is available without changing status, scheduling or gating.
+Consequently, the recorder and captions gate currently remains closed even
+when the companion has been installed. This is not a claim it is absent.
+
+### Status, metrics and discovery
+
+The server includes `companions` in its existing in-cluster admin
+`GET /tenants` response, alongside the served tenant IDs. The operator copies
+the relevant observation to `WaddleTenant.status.sfuCompanions`, including
+`sfu` (`shared` or `dedicated`) and the `version`, `recorder` and `captions`
+objects (each with `state` and `reason`). A shared observation is copied to
+all tenants assigned the shared SFU; a dedicated configuration never
+inherits the shared observation. A report that confirms no SFU clears the
+field. If the server has not reported yet or cannot be reached, the operator
+keeps the last known observation. A normally reconciled Ready tenant is polled
+at least on its five-minute requeue. Companion status is not tenant lifecycle
+readiness.
+
+The three one-hot gauges `waddle.call.companion.ready`, `.missing` and
+`.failing` publish one or zero for each `tenant`, `sfu`, `companion` tuple.
+The fourth, `waddle.call.companion.failed_after_ready`, stays one while a
+previously verified companion is not ready and returns to zero on recovery
+or removal. History is process-local until #3331. The shared SFU uses
+`tenant="unknown", sfu="shared"`; a dedicated SFU uses the bounded tenant
+label and `sfu="dedicated"`. Dedicated tenants beyond the label budget share
+`unknown`, whose gauges reflect the worst state and any regression. No URL,
+worker name, API credential or reason is a metric label. The freshness gauge
+`waddle.call.companion.snapshot_time` is recorded last. The
+`SfuCompanionFailingAfterReady` alert fires on a regression in a fresh sweep.
+
+Recording (#1565) and caption commands (#3346) must call
+`SfuService::companion_ready(tenant, Companion::Recorder)` or
+`SfuService::companion_ready(tenant, Companion::Captions)` when listing commands
+and when starting work on the current SFU, in addition to checking feature
+policy. For discovery, use the tenant whose call service is being queried.
+For an existing call, use its owner's policy and follow its bound SFU under
+ADR-0023, not the visitor's home SFU. The current-tenant query is not a
+readiness check for a call on a draining SFU; those SFUs are not probed here.
+
+The query returns false when no SFU is available. Recovery restores command
+availability without a restart. The query does not affect `SfuService::serves_calls`
+or any active call. Storage-target probing (#3642) and terminating a
+recording on recorder failure (#3643) are separate work.

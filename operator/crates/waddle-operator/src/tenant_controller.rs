@@ -13,8 +13,8 @@ use serde_json::json;
 use waddle_operator_crd::{
     unresolved_admins, validate_tenant_calls_against_server,
     validate_tenant_ingress_against_server, validate_tenant_spec, AuthzBackendKind,
-    TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase, WaddleTenant,
-    WaddleTenantPhase, WaddleTenantStatus, TENANT_S2S_TLS_MOUNT_ROOT,
+    TenantDeletionPolicy, TenantDnsRecord, TenantSfuCompanions, WaddleServer, WaddleServerPhase,
+    WaddleTenant, WaddleTenantPhase, WaddleTenantStatus, TENANT_S2S_TLS_MOUNT_ROOT,
 };
 
 use crate::error::OperatorError;
@@ -95,6 +95,7 @@ struct TenantStatusFields {
     hostnames: Vec<String>,
     dns_records: Vec<TenantDnsRecord>,
     auth_redirect_uris: Vec<String>,
+    sfu_companions: Option<TenantSfuCompanions>,
 }
 
 impl TenantStatusFields {
@@ -106,6 +107,7 @@ impl TenantStatusFields {
             hostnames: status.map_or_else(Vec::new, |s| s.hostnames.clone()),
             dns_records: status.map_or_else(Vec::new, |s| s.dns_records.clone()),
             auth_redirect_uris: status.map_or_else(Vec::new, |s| s.auth_redirect_uris.clone()),
+            sfu_companions: status.and_then(|s| s.sfu_companions.clone()),
         }
     }
 }
@@ -612,9 +614,13 @@ pub async fn reconcile_tenant(
             requeue_secs = requeue_secs.min(PENDING_REQUEUE_SECS);
         }
     }
+    let workload = ws.metadata.name.as_deref().unwrap_or(server_name);
+    let observation = tenant_serving::tenant_state(workload, ns, &wt.spec.tenant_id).await;
+    observation
+        .companions
+        .update(&mut status_fields.sfu_companions);
     if phase == WaddleTenantPhase::Ready {
-        let workload = ws.metadata.name.as_deref().unwrap_or(server_name);
-        match tenant_serving::tenant_state(workload, ns, &wt.spec.tenant_id).await {
+        match observation.serving {
             tenant_serving::ServingState::Serving => conditions.push(scope.cond(
                 "Serving",
                 "True",
@@ -1375,6 +1381,7 @@ fn build_tenant_status(
         hostnames: fields.hostnames,
         dns_records: fields.dns_records,
         auth_redirect_uris: fields.auth_redirect_uris,
+        sfu_companions: fields.sfu_companions,
         conditions,
     })
 }
@@ -1455,6 +1462,41 @@ mod tests {
             "extensions": { "enabledPlugins": ["ai"] }
         }));
         assert_eq!(enforcement_types(&both), vec!["ExtensionPolicyEnforced"]);
+    }
+
+    #[test]
+    fn companion_results_are_projected_without_changing_tenant_phase() {
+        let snapshot = json!({
+            "sfu": "shared",
+            "version": {"state": "missing", "reason": "Not exposed"},
+            "recorder": {"state": "failing", "reason": "Timeout"},
+            "captions": {"state": "ready", "reason": "Answered"}
+        });
+        let mut fields = TenantStatusFields::default();
+        tenant_serving::CompanionObservation::Reported(Some(
+            serde_json::from_value(snapshot.clone()).expect("companion results"),
+        ))
+        .update(&mut fields.sfu_companions);
+
+        let status = build_tenant_status(WaddleTenantPhase::Ready, 1, fields, Vec::new())
+            .expect("tenant status");
+        assert_eq!(status.phase, WaddleTenantPhase::Ready);
+        assert_eq!(
+            serde_json::to_value(&status).expect("status JSON")["sfuCompanions"],
+            snapshot
+        );
+
+        let mut fields = TenantStatusFields::carried(Some(&status));
+        tenant_serving::CompanionObservation::Unreported.update(&mut fields.sfu_companions);
+        assert_eq!(fields.sfu_companions, status.sfu_companions);
+        tenant_serving::CompanionObservation::Reported(None).update(&mut fields.sfu_companions);
+        let cleared = build_tenant_status(WaddleTenantPhase::Ready, 1, fields, Vec::new())
+            .expect("tenant status");
+        assert_eq!(cleared.phase, WaddleTenantPhase::Ready);
+        assert!(serde_json::to_value(&cleared)
+            .expect("status JSON")
+            .get("sfuCompanions")
+            .is_none());
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub mod tenant_admins;
 pub(crate) mod tenant_background;
 pub mod tenant_call_settings;
 pub mod tenant_calls;
+mod tenant_companions;
 pub mod tenant_extensions;
 pub mod tenant_inference_policy;
 pub(crate) mod tenant_outboxes;
@@ -76,6 +77,8 @@ pub(crate) mod bootstrap_membership;
 pub(crate) mod managed_channel_policy;
 pub(crate) mod routes;
 
+#[cfg(feature = "test-support")]
+pub use admin_listener::companion_report_for_test;
 pub use extension_commands::decoupled_test_hooks::{
     build_websocket_state_for_test, run_extension_command_decoupled_for_test,
     DecoupledCommandDispatchHandle,
@@ -85,6 +88,8 @@ pub use routes::interpret::effects;
 /// Interpreter-only ingress planning seam, consumed by the authority cutover.
 pub use routes::interpret::{build_plan_deps, plan_message_dispatch};
 pub use routes::websocket::{spawn_decoupled_streaming_inference, StreamingInferenceSession};
+#[cfg(feature = "test-support")]
+pub use tenant_companions::spawn_companion_probes_for_test;
 pub mod xmpp_state;
 
 pub use config::{ResolvedXmppDatabaseUrl, XmppAcmeConfig};

@@ -498,6 +498,12 @@ impl TenantRoutingTable {
         Some((spec, self.sfus.get(tenant_id)))
     }
 
+    /// Valid dedicated providers in this immutable snapshot, including
+    /// providers of tenants that have temporarily disabled calls.
+    pub(crate) fn companion_sfus(&self) -> impl Iterator<Item = (&TenantId, &Arc<DedicatedSfu>)> {
+        self.sfus.iter()
+    }
+
     pub fn get_by_host(&self, normalized_host: &str) -> Option<&ResolvedTenant> {
         self.by_host.get(normalized_host)
     }
@@ -887,6 +893,24 @@ impl TenantHostResolver {
             .read()
             .map(|guard| Arc::clone(&guard))
             .map_err(|_| TenantHostError::InternalUnavailable)
+    }
+
+    /// Apply short, synchronous observations only if their routing snapshot
+    /// is still published. Credential rotations also replace the table.
+    /// The callback must not consult the resolver again.
+    pub(crate) fn with_current_table(
+        &self,
+        expected: &Arc<TenantRoutingTable>,
+        apply: impl FnOnce(),
+    ) -> bool {
+        let Ok(current) = self.table.read() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&current, expected) {
+            return false;
+        }
+        apply();
+        true
     }
 
     /// Atomically replace the active routing table.
