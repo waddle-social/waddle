@@ -6,6 +6,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -374,5 +376,55 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 	out, err := renderLivekitRelease(t, "livekit-sfu", "-f", path, "--set", "webhook.apiKey=test-webhook-key")
 	if err != nil {
 		t.Fatalf("render production values: %v\n%s", err, out)
+	}
+	// #3645 upgrades production in place: the names must not change, or Helm
+	// replaces the resources and orphans the old ones. Helm supplies the
+	// namespace at install, so the rendered resources carry none.
+	var got []livekitResourceName
+	decoder := yaml.NewDecoder(strings.NewReader(out))
+	for {
+		var resource struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name      string `yaml:"name"`
+				Namespace string `yaml:"namespace"`
+			} `yaml:"metadata"`
+		}
+		if err := decoder.Decode(&resource); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("decode production render: %v", err)
+		}
+		if resource.Kind != "" {
+			got = append(got, livekitResourceName{resource.Kind, resource.Metadata.Namespace, resource.Metadata.Name})
+		}
+	}
+	want := []livekitResourceName{
+		{"ConfigMap", "", "livekit-sfu"},
+		{"Deployment", "", "livekit-sfu"},
+		{"Service", "", "livekit-sfu"},
+		{"Service", "", "livekit-sfu-rtc"},
+		{"Service", "", "livekit-sfu-turn"},
+		{"Service", "", "livekit-sfu-turn-udp"},
+		{"ServiceAccount", "", "livekit-sfu"},
+	}
+	sort.Slice(got, func(i, j int) bool {
+		return got[i].kind+"/"+got[i].name < got[j].kind+"/"+got[j].name
+	})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("production resource names changed:\n got %v\nwant %v", got, want)
+	}
+}
+
+// A numeric or boolean value must still render as a string annotation.
+func TestLivekitSignalingAnnotationsAreStrings(t *testing.T) {
+	out, err := renderLivekitTemplate(t, "templates/service.yaml", "signaling.host=123", "signaling.tlsSecretName=true")
+	if err != nil {
+		t.Fatalf("render: %v\n%s", err, out)
+	}
+	for _, line := range []string{`waddle.social/signaling-host: "123"`, `waddle.social/signaling-tls-secret: "true"`} {
+		if !strings.Contains(out, line) {
+			t.Fatalf("want %s in:\n%s", line, out)
+		}
 	}
 }

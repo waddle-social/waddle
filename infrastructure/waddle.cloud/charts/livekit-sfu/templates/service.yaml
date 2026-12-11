@@ -7,10 +7,10 @@ metadata:
   {{- $endpoint := dict }}
   {{- with .Values.signaling }}
     {{- with .host }}
-      {{- $_ := set $endpoint "waddle.social/signaling-host" . }}
+      {{- $_ := set $endpoint "waddle.social/signaling-host" (toString .) }}
     {{- end }}
     {{- with .tlsSecretName }}
-      {{- $_ := set $endpoint "waddle.social/signaling-tls-secret" . }}
+      {{- $_ := set $endpoint "waddle.social/signaling-tls-secret" (toString .) }}
     {{- end }}
   {{- end }}
   {{- with merge $endpoint (.Values.service.annotations | default dict) }}
