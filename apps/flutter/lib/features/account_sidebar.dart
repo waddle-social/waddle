@@ -119,7 +119,8 @@ class _AccountSidebarState extends State<_AccountSidebar> {
             // server. A single server never needs scoping.
             final scoped = multi && !together && activeServer != null;
             String? domainOf(Map r) =>
-                (r['domain'] as String?) ?? bridge.home['homeDomain'] as String?;
+                (r['domain'] as String?) ??
+                bridge.home['homeDomain'] as String?;
             bool inScope(String? domain) =>
                 !scoped || domain == null || domain == activeServer;
             final roomRows = rooms
@@ -163,8 +164,7 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                   : roomRows.where((r) => domainOf(r) == domain).toList();
               final assigned = <String>{
                 for (final sp in dSpaces)
-                  for (final rj in (sp['roomJids'] as List? ?? const []))
-                    '$rj',
+                  for (final rj in (sp['roomJids'] as List? ?? const [])) '$rj',
               };
               final loose = dRooms
                   .where((r) => !assigned.contains(r['jid']))
@@ -188,6 +188,7 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                 for (final r in loose) row(r, true),
               ];
             }
+
             return Material(
               color: colors.surfaceContainerLow,
               child: Column(
@@ -472,84 +473,64 @@ class _AccountSidebarState extends State<_AccountSidebar> {
     final collapsed = _collapsedSpaces.contains(key);
     final spaceUnread = _count(space, 'unread');
     return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            onTap: () => setState(() {
-              if (!_collapsedSpaces.add(key)) {
-                _collapsedSpaces.remove(key);
-              }
-            }),
-            borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                8,
-                6,
-                4,
-                6,
-              ),
-              child: Row(
-                children: [
-                  WaddleAvatar(
-                    name: '${space['name']}',
-                    size: 22,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${space['name']}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: type.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: () => setState(() {
+            if (!_collapsedSpaces.add(key)) {
+              _collapsedSpaces.remove(key);
+            }
+          }),
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+            child: Row(
+              children: [
+                WaddleAvatar(name: '${space['name']}', size: 22),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${space['name']}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: type.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (collapsed && spaceUnread > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(
-                        right: 4,
-                      ),
-                      child: Badge(
-                        label: Text('$spaceUnread'),
-                        backgroundColor:
-                            colors.secondaryContainer,
-                        textColor:
-                            colors.onSecondaryContainer,
-                      ),
+                ),
+                if (collapsed && spaceUnread > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Badge(
+                      label: Text('$spaceUnread'),
+                      backgroundColor: colors.secondaryContainer,
+                      textColor: colors.onSecondaryContainer,
                     ),
-                  if (space['isOwner'] == true)
-                    IconButton(
-                      visualDensity:
-                          VisualDensity.compact,
-                      tooltip: 'Customize Space',
-                      icon: const Icon(
-                        Icons.edit_outlined,
-                        size: 16,
-                      ),
-                      onPressed: () =>
-                          showSpaceImageEditor(
-                            context,
-                            bridge: bridge,
-                            space: space,
-                          ),
-                    ),
-                  Icon(
-                    collapsed
-                        ? Icons.chevron_right
-                        : Icons.expand_more,
-                    size: 18,
-                    color: colors.onSurfaceVariant,
                   ),
-                ],
-              ),
+                if (space['isOwner'] == true)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Customize Space',
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    onPressed: () => showSpaceImageEditor(
+                      context,
+                      bridge: bridge,
+                      space: space,
+                    ),
+                  ),
+                Icon(
+                  collapsed ? Icons.chevron_right : Icons.expand_more,
+                  size: 18,
+                  color: colors.onSurfaceVariant,
+                ),
+              ],
             ),
           ),
-          if (!collapsed)
-            for (final r in spRooms) row(r, true),
-        ],
-      );
-
+        ),
+        if (!collapsed)
+          for (final r in spRooms) row(r, true),
+      ],
+    );
   }
 }
 
