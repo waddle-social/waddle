@@ -1326,10 +1326,8 @@ async fn create_websocket_state(
         .tenant_resolver
         .bind_teardown_failure_sink(Arc::clone(&failure_sink));
 
-    let mut turn_ports = (443, 3478);
     let current_shared = match waddle_sfu::SfuConfig::from_env() {
         Ok(Some(config)) => {
-            turn_ports = (config.turn_tls_port, config.turn_udp_port);
             let descriptor = crate::call_binding::ProviderDescriptor::shared(
                 config.ws_url.clone(),
                 &config.api_key,
@@ -1362,35 +1360,24 @@ async fn create_websocket_state(
             None
         }
     };
-    // A retained shared handle can keep old calls recoverable after the
-    // current shared configuration is removed. It is never an accepting
-    // provider. Dedicated-only discovery without any shared anchor is #3300.
-    let retained_shared = if durable_calls {
-        Some(crate::call_binding_runtime::RetainedSharedSfus::from_env(
-            &state.tenant_resolver,
-        )?)
-    } else {
-        None
-    };
-    let anchor = current_shared
-        .as_ref()
-        .map(|(_, handle)| Arc::clone(handle))
-        .or_else(|| {
-            retained_shared
-                .as_ref()
-                .and_then(crate::call_binding_runtime::RetainedSharedSfus::anchor)
-        });
-    if let Some(anchor) = anchor {
+    // The shared SFU is optional (ADR-0023 decision 4). With durable calls a
+    // tenant's own SFU can carry calls without one, so the router and the
+    // call handlers exist regardless, and each tenant's calls follow its own
+    // SFU or the shared one. A retained shared SFU never takes new calls: the
+    // binding manager reaches it through the bindings it recovers.
+    if durable_calls || current_shared.is_some() {
         let router = Arc::new(waddle_sfu::SfuRouter::new(
-            (*anchor).clone(),
+            current_shared
+                .as_ref()
+                .map(|(_, handle)| (**handle).clone()),
             Arc::clone(&state.tenant_resolver) as Arc<dyn waddle_sfu::DedicatedSfus>,
         ));
-        if let Some(retained) = retained_shared {
+        if durable_calls {
             let manager = Arc::new(crate::call_binding_runtime::CallBindingManager::new(
                 &state,
                 Arc::clone(&router),
                 current_shared,
-                retained,
+                crate::call_binding_runtime::RetainedSharedSfus::from_env(&state.tenant_resolver)?,
                 crate::call_binding_runtime::drain_max_from_env()?,
                 crate::server::tenant_calls::calls_quota_defaults_from_env()?,
             )?);
@@ -1405,14 +1392,12 @@ async fn create_websocket_state(
         waddle_xmpp::protocol::handlers::register_call_handlers(
             &mut stanza_dispatcher,
             Arc::clone(&sfu),
-            turn_ports.0,
-            turn_ports.1,
         );
         sfu_service = Some(sfu);
         sfu_reconciler = Some(reconciler);
         tracing::info!("LiveKit call handlers registered");
     } else {
-        tracing::info!("No current or retained shared SFU anchor; XMPP call service disabled");
+        tracing::info!("No shared SFU and no durable calls; XMPP call service disabled");
     }
     let stanza_dispatcher = Arc::new(stanza_dispatcher);
     // Open pending delivery before SM recovery so poison-source quarantine can

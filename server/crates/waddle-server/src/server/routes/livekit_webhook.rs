@@ -271,12 +271,18 @@ async fn livekit_webhook_handler(
                     return reject_unverified_webhook(WebhookOutcome::RetryableFailure);
                 }
             },
-            None => sfu.webhook_secret_for_room(
+            None => match sfu.webhook_secret_for_room(
                 peeked_room
                     .as_deref()
                     .and_then(CallRoomOwner::parse)
                     .as_ref(),
-            ),
+            ) {
+                Some(secret) => secret,
+                None => {
+                    warn!("LiveKit webhook secret unavailable for the delivery's tenant");
+                    return reject_unverified_webhook(WebhookOutcome::RetryableFailure);
+                }
+            },
         }
     };
 
@@ -2228,7 +2234,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let body = serde_json::to_vec(&json!({
@@ -2292,7 +2299,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let body = serde_json::to_vec(&json!({
@@ -2331,7 +2339,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let body = serde_json::to_vec(&json!({
@@ -2385,7 +2394,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let body = serde_json::to_vec(&json!({
@@ -2455,7 +2465,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("recording SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
             .as_bytes()
             .to_vec();
         let response = livekit_webhook_handler(
@@ -2520,7 +2531,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("recording SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
             .as_bytes()
             .to_vec();
         let first_response = livekit_webhook_handler(
@@ -2592,7 +2604,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("recording SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
             .as_bytes()
             .to_vec();
         let retry_response = livekit_webhook_handler(
@@ -2653,7 +2666,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("recording SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
             .as_bytes()
             .to_vec();
 
@@ -2710,7 +2724,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("recording SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
             .as_bytes()
             .to_vec();
         let response = livekit_webhook_handler(
@@ -2751,7 +2766,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let body = b"{not-json";
@@ -2799,7 +2815,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let body = serde_json::to_vec(&json!({
@@ -2858,7 +2875,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let body = b"{not-json";
@@ -3184,7 +3202,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("recording SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
             .as_bytes()
             .to_vec();
         let body = serde_json::to_vec(&json!({
@@ -3330,7 +3349,11 @@ mod tests {
             delivery["participant"] = json!({ "identity": alice.as_str(), "sid": "PA_reloaded", "attributes": attributes });
         }
         let body = serde_json::to_vec(&delivery).expect("webhook body");
-        let secret = sfu.webhook_secret().as_bytes().to_vec();
+        let secret = sfu
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
+            .as_bytes()
+            .to_vec();
         let response = livekit_webhook_handler(
             Extension(state.clone()),
             signed_webhook_headers(&secret, &body),
@@ -3451,7 +3474,11 @@ mod tests {
             "room": { "name": room_jid.as_str(), "sid": room_sid.as_str() }
         }))
         .expect("body");
-        let secret = sfu.webhook_secret().as_bytes().to_vec();
+        let secret = sfu
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
+            .as_bytes()
+            .to_vec();
         let response = livekit_webhook_handler(
             Extension(state.clone()),
             signed_webhook_headers(&secret, &body),
@@ -3593,7 +3620,11 @@ mod tests {
             .expect("Muji update")
             .expect("occupant update");
 
-        let secret = sfu.webhook_secret().as_bytes().to_vec();
+        let secret = sfu
+            .webhook_secret_for_room(None)
+            .expect("fixture webhook secret")
+            .as_bytes()
+            .to_vec();
         for (event, id) in [
             ("participant_joined", "EV_displaced_tagged_join"),
             ("participant_left", "EV_displaced_tagged_leave"),
@@ -3695,7 +3726,8 @@ mod tests {
             .sfu
             .as_ref()
             .expect("call fixture has SFU")
-            .webhook_secret()
+            .webhook_secret_for_room(None)
+            .expect("call fixture SFU has a webhook secret")
             .as_bytes()
             .to_vec();
         let joined_body = serde_json::to_vec(&json!({

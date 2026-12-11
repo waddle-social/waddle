@@ -795,22 +795,19 @@ impl waddle_sfu::SfuService for RecordingSfu {
         false
     }
 
-    fn ws_url(&self) -> &waddle_sfu::WebsocketUrl {
-        unimplemented!("not exercised by these tests")
-    }
-
-    fn turn_host(&self) -> waddle_sfu::TurnHost {
-        unimplemented!("not exercised by these tests")
-    }
-
-    fn webhook_secret(&self) -> waddle_sfu::ApiSecret {
+    fn webhook_secret_for_room(
+        &self,
+        _: Option<&waddle_sfu::CallRoomOwner>,
+    ) -> Option<waddle_sfu::ApiSecret> {
         static SECRET: std::sync::OnceLock<waddle_sfu::ApiSecret> = std::sync::OnceLock::new();
-        SECRET
-            .get_or_init(|| {
-                waddle_sfu::ApiSecret::from_text("recording-webhook-secret-32-bytes")
-                    .expect("recording webhook secret meets minimum length")
-            })
-            .clone()
+        Some(
+            SECRET
+                .get_or_init(|| {
+                    waddle_sfu::ApiSecret::from_text("recording-webhook-secret-32-bytes")
+                        .expect("recording webhook secret meets minimum length")
+                })
+                .clone(),
+        )
     }
 
     fn participants_for_call(&self, _: &waddle_sfu::CallId) -> Vec<waddle_sfu::Identity> {

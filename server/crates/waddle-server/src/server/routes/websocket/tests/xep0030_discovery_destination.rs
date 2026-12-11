@@ -143,7 +143,6 @@ async fn configured_components_are_local_and_replaced_defaults_are_foreign() {
         ("community.custom.test", "pubsub", "service"),
         ("extensions.custom.test", "pubsub", "service"),
         ("push.custom.test", "pubsub", "push"),
-        ("calls.example.com", "conference", "audio-video"),
     ] {
         let replies = dispatch(
             &state,
@@ -159,6 +158,17 @@ async fn configured_components_are_local_and_replaced_defaults_are_foreign() {
             .any(|child| child.name() == "identity"
                 && child.attr("category") == Some(category)
                 && child.attr("type") == Some(identity_type)));
+    }
+    // The call mixer is a local entity too. This state has no SFU, so the
+    // tenant offers no calls and its mixer does not exist (XEP-0030 §3.1):
+    // answered here, never routed as a foreign domain.
+    for kind in [Discovery::Info, Discovery::Items] {
+        let iq = request(kind, Some("calls.example.com"), None, None);
+        let replies = dispatch(&state, &mut conn, iq.clone()).await;
+        let [Iq::Error { error, .. }] = replies.as_slice() else {
+            panic!("{kind:?} to the mixer: {replies:?}")
+        };
+        assert_eq!(error.defined_condition, DefinedCondition::ItemNotFound);
     }
     for kind in [Discovery::Info, Discovery::Items] {
         for target in [

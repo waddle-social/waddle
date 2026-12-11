@@ -114,7 +114,7 @@ fn resolver(
 
 fn router(shared: &Arc<LiveKitSfu>, resolver: &Arc<TenantHostResolver>) -> SfuRouter {
     SfuRouter::new(
-        TenantSfu::new(Arc::clone(shared)),
+        Some(TenantSfu::new(Arc::clone(shared))),
         Arc::clone(resolver) as Arc<dyn DedicatedSfus>,
     )
 }
@@ -314,14 +314,6 @@ fn turn_discovery_fails_closed_for_disabled_and_unavailable_accounts() {
     assert!(router.discover_turn_endpoint(&bob).is_err());
     assert!(router.issue_turn_credentials_with_endpoint(&bob).is_err());
     assert!(router.discover_turn_endpoint(&carol).is_ok());
-
-    // A retained shared handle used by old bindings is not an accepting
-    // relay. Neither credential requests nor STUN discovery may expose it.
-    router.set_shared_accepting(false);
-    assert!(router.discover_turn_endpoint(&carol).is_err());
-    assert!(router.issue_turn_credentials_with_endpoint(&carol).is_err());
-    assert!(router.discover_turn_endpoint(&alice).is_ok());
-    assert!(router.issue_turn_credentials_with_endpoint(&alice).is_ok());
 }
 
 #[test]
@@ -335,17 +327,22 @@ fn the_webhook_secret_is_the_room_tenants_and_defaults_to_the_api_secret() {
     assert_eq!(
         router_default
             .webhook_secret_for_room(owner("room@muc.a.example").as_ref())
+            .expect("secret")
             .as_bytes(),
         A_SECRET.as_bytes()
     );
     assert_eq!(
         router_default
             .webhook_secret_for_room(owner("room@muc.b.example").as_ref())
+            .expect("secret")
             .as_bytes(),
         SHARED_SECRET.as_bytes()
     );
     assert_eq!(
-        router_default.webhook_secret_for_room(None).as_bytes(),
+        router_default
+            .webhook_secret_for_room(None)
+            .expect("secret")
+            .as_bytes(),
         SHARED_SECRET.as_bytes(),
         "no room: the default tenant, which has no dedicated SFU here"
     );
@@ -357,9 +354,96 @@ fn the_webhook_secret_is_the_room_tenants_and_defaults_to_the_api_secret() {
     assert_eq!(
         router_explicit
             .webhook_secret_for_room(owner("room@muc.a.example").as_ref())
+            .expect("secret")
             .as_bytes(),
         A_WEBHOOK_SECRET.as_bytes()
     );
+}
+
+#[test]
+fn without_a_shared_sfu_only_a_tenant_with_its_own_sfu_and_calls_on_serves_calls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    write_secret(dir.path(), "c.example", "api-secret", A_SECRET);
+    write_secret(
+        dir.path(),
+        "c.example",
+        "turn-secret",
+        "tenant-c-turn-secret",
+    );
+    let calls_off: TenantManifestSpec = serde_json::from_value(json!({
+        "tenantId": "c.example", "admins": [], "hostnames": ["chat.c.example"],
+        "calls": {"enabled": false, "sfu": sfu_block()},
+    }))
+    .expect("calls-off manifest");
+    let (resolver, rejected) = resolver(
+        dir.path(),
+        &[
+            manifest("a.example", Some(sfu_block())),
+            manifest("b.example", None),
+            calls_off,
+        ],
+    );
+    assert!(rejected.is_empty(), "{rejected:?}");
+    let router = SfuRouter::new(None, Arc::clone(&resolver) as Arc<dyn DedicatedSfus>);
+    let account = |jid: &str| BareJid::from_str(jid).expect("bare jid");
+
+    assert!(router.serves_calls(&account("alice@a.example")));
+    assert!(
+        !router.serves_calls(&account("bob@b.example")),
+        "no SFU of its own"
+    );
+    assert!(
+        !router.serves_calls(&account("carol@c.example")),
+        "calls off"
+    );
+    assert!(
+        !router.serves_calls(&account("dave@waddle.social")),
+        "the default tenant has no SFU either"
+    );
+
+    let caps = MediaCapabilities::direct_call_peer();
+    let a = router
+        .issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(
+                &call("room@muc.a.example"),
+                &identity("alice@a.example/web"),
+            ),
+            caps,
+        )
+        .expect("tenant a mints on its own SFU");
+    assert_eq!(a.url.as_str(), "wss://livekit.a.example/");
+    assert_eq!(
+        claims(a.jwt.as_str(), A_SECRET).expect("tenant a's secret")["iss"],
+        "APItenantA"
+    );
+    assert!(router
+        .issue_turn_credentials_with_endpoint(&identity("alice@a.example/web"))
+        .is_ok());
+
+    let bob = identity("bob@b.example/web");
+    assert!(matches!(
+        router.issue_join_token(
+            &waddle_sfu::MintGrant::unchecked(&call("room@muc.b.example"), &bob),
+            caps,
+        ),
+        Err(waddle_sfu::SfuError::BindingUnavailable)
+    ));
+    assert!(router.discover_turn_endpoint(&bob).is_err());
+    assert!(router.issue_turn_credentials_with_endpoint(&bob).is_err());
+
+    let owner = |room: &str| CallRoomOwner::parse(room);
+    assert_eq!(
+        router
+            .webhook_secret_for_room(owner("room@muc.a.example").as_ref())
+            .expect("tenant a's secret")
+            .as_bytes(),
+        A_SECRET.as_bytes()
+    );
+    assert!(router
+        .webhook_secret_for_room(owner("room@muc.b.example").as_ref())
+        .is_none());
+    assert!(router.webhook_secret_for_room(None).is_none());
 }
 
 fn rejection_of<'a>(

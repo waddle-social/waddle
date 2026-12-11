@@ -1750,8 +1750,9 @@ pub struct ProtocolServices {
     /// bodyless `<proceed/>` can author a typed call-thread anchor with
     /// the originally offered media.
     pub pending_dm_call_offers: Arc<dashmap::DashMap<DmCallThreadKey, PendingDmCallOffer>>,
-    /// LiveKit SFU bridge — `Some` iff `LIVEKIT_*` env vars are set
-    /// and `register_call_handlers` was invoked at startup. The
+    /// LiveKit SFU bridge — `Some` iff `register_call_handlers` was
+    /// invoked at startup: when a shared SFU is configured (`LIVEKIT_*`)
+    /// or durable calls run, whose tenants may have SFUs of their own. The
     /// WebSocket cleanup paths call
     /// [`waddle_sfu::SfuService::unregister_call_participant`] when a
     /// session leaves a MUC so a participant's SFU presence doesn't

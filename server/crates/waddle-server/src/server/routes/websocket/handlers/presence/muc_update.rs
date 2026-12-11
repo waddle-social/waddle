@@ -484,15 +484,18 @@ pub(crate) async fn try_handle_muc_presence_update(
         outcome.sender_muji.as_ref(),
         &outcome.session_mujis,
     );
-    // Gate the entire call-thread lifecycle on a configured SFU. The
-    // `active_call_started` flag comes from client-driven Muji presence,
-    // not the SFU; without this gate a no-SFU deployment would build,
-    // broadcast, and persist a call-thread anchor whose end path
+    // Gate the entire call-thread lifecycle on the room's tenant offering
+    // calls. The `active_call_started` flag comes from client-driven Muji
+    // presence, not the SFU; without this gate a tenant without calls would
+    // build, broadcast, and persist a call-thread anchor whose end path
     // (`maybe_broadcast_call_thread_ended` / the `call_threads` registry)
     // is itself SFU-gated — leaving a permanent call-thread row and a
     // false Join affordance that can never be ended. Per #918,
-    // call-thread tracking is disabled when no SFU bridge is configured.
-    let call_thread_anchor = if outcome.active_call_started && state.deps.protocol.sfu.is_some() {
+    // call-thread tracking is disabled where no SFU serves the room.
+    let room_serves_calls = state
+        .tenant_for_domain(room_jid.domain().as_str())
+        .is_some_and(|tenant| state.serves_calls(tenant.domain()));
+    let call_thread_anchor = if outcome.active_call_started && room_serves_calls {
         build_call_thread_anchor_message(
             room_jid,
             &sender_jid.to_bare(),

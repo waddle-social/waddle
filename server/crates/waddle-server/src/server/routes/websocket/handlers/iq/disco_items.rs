@@ -863,10 +863,12 @@ pub(super) async fn handle_disco_items_iq(
         }
 
         let calls_mixer_domain = format!("calls.{domain}");
+        // The call mixer exists only for a tenant that offers calls.
+        let serves_calls = state.serves_calls(domain);
         // The upload service and the call mixer are leaf entities with no
         // items. Any other address that reaches this point does not exist.
         if let Some(target) = target_to.filter(|target| *target != domain) {
-            if target == upload_domain || target == calls_mixer_domain {
+            if target == upload_domain || (serves_calls && target == calls_mixer_domain) {
                 let response = build_disco_items_response(request_iq, &[], None);
                 return vec![iq_to_xml(response)];
             }
@@ -899,8 +901,13 @@ pub(super) async fn handle_disco_items_iq(
             DiscoItem::community_service(community_domain, Some("Community")),
             DiscoItem::pubsub_service(extensions_domain, Some("Extensions")),
             DiscoItem::pubsub_service(push_domain, Some("Push Service")),
-            DiscoItem::calls_mixer(&calls_mixer_domain, Some("Group Call Mixer")),
         ]);
+        if serves_calls {
+            items.push(DiscoItem::calls_mixer(
+                &calls_mixer_domain,
+                Some("Group Call Mixer"),
+            ));
+        }
         let response = build_disco_items_response(request_iq, &items, None);
         return vec![iq_to_xml(response)];
     }

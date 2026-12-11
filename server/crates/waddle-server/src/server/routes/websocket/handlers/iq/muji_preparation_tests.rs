@@ -271,14 +271,11 @@ impl SfuService for PausedPreparationSfu {
     fn is_revoked(&self, jti: &Jti) -> bool {
         self.inner.is_revoked(jti)
     }
-    fn ws_url(&self) -> &WebsocketUrl {
-        self.inner.ws_url()
-    }
-    fn turn_host(&self) -> TurnHost {
-        self.inner.turn_host()
-    }
-    fn webhook_secret(&self) -> ApiSecret {
-        self.inner.webhook_secret()
+    fn webhook_secret_for_room(
+        &self,
+        owner: Option<&waddle_sfu::CallRoomOwner>,
+    ) -> Option<ApiSecret> {
+        self.inner.webhook_secret_for_room(owner)
     }
     fn participants_for_call(&self, call: &CallId) -> Vec<Identity> {
         self.inner.participants_for_call(call)

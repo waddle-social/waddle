@@ -150,7 +150,7 @@ impl RetainedSharedSfus {
             };
             let index = handles
                 .iter()
-                .position(|handle| handle.sfu.service.ws_url() == &config.ws_url);
+                .position(|handle| handle.sfu.endpoint() == &config.ws_url);
             let previous = index.map(|index| &handles[index]);
             match resolver.build_retained_sfu(config, None, previous) {
                 Ok(handle) => {
@@ -168,20 +168,12 @@ impl RetainedSharedSfus {
         }
     }
 
-    pub(crate) fn anchor(&self) -> Option<Arc<TenantSfu>> {
-        self.handles
-            .lock()
-            .ok()?
-            .first()
-            .map(|handle| Arc::clone(&handle.sfu))
-    }
-
     fn for_endpoint(&self, endpoint: &WebsocketUrl) -> Option<Arc<TenantSfu>> {
         self.handles
             .lock()
             .ok()?
             .iter()
-            .find(|handle| handle.sfu.service.ws_url() == endpoint)
+            .find(|handle| handle.sfu.endpoint() == endpoint)
             .map(|handle| Arc::clone(&handle.sfu))
     }
 }
@@ -383,11 +375,11 @@ impl TenantSelection {
     fn dedicated_index(&self, endpoint: &WebsocketUrl) -> Option<usize> {
         self.dedicated
             .iter()
-            .position(|provider| provider.sfu.service.ws_url() == endpoint)
+            .position(|provider| provider.sfu.endpoint() == endpoint)
     }
 
     fn cache_dedicated(&mut self, provider: Arc<DedicatedSfu>) {
-        if let Some(index) = self.dedicated_index(provider.sfu.service.ws_url()) {
+        if let Some(index) = self.dedicated_index(provider.sfu.endpoint()) {
             self.dedicated[index] = provider;
         } else {
             self.dedicated.push(provider);
@@ -422,7 +414,6 @@ impl CallBindingManager {
     ) -> anyhow::Result<Self> {
         let drain_max_ms = i64::try_from(drain_max.as_millis())?;
         router.require_durable_binding();
-        router.set_shared_accepting(current_shared.is_some());
         Ok(Self {
             app_state: Arc::downgrade(state),
             router,
@@ -690,7 +681,7 @@ impl CallBindingManager {
         selection.dedicated.retain(|handle| {
             records.iter().any(|record| {
                 record.state != ProviderState::Retired
-                    && record.descriptor.endpoint() == handle.sfu.service.ws_url()
+                    && record.descriptor.endpoint() == handle.sfu.endpoint()
             })
         });
         for record in records {

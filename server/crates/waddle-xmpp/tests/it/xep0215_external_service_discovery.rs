@@ -168,7 +168,7 @@ fn xep0215_services_wrapper_carries_optional_type_filter_attribute() {
 #[test]
 fn xep0215_turn_credential_budget_exhaustion_returns_policy_violation() {
     let jid = session_jid();
-    let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+    let handler = ExtDiscoHandler::new(fixture_sfu());
 
     for attempt in 0..10 {
         let events = handler.handle(
@@ -210,8 +210,6 @@ fn xep0215_turn_credential_budget_recovers_after_window() {
     let jid = session_jid();
     let handler = ExtDiscoHandler::with_turn_credential_rate_limit(
         fixture_sfu(),
-        443,
-        3478,
         Arc::new(TurnCredentialRateLimit::new(
             1,
             StdDuration::from_millis(20),
@@ -294,7 +292,7 @@ fn credentials_get(id: &str, services: &[(&str, &str, Option<&str>)]) -> Iq {
 
 fn reply_of(iq: &Iq) -> Iq {
     let jid = session_jid();
-    let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+    let handler = ExtDiscoHandler::new(fixture_sfu());
     reply_with_handler(&handler, iq, &stanza_ctx(&jid))
 }
 
@@ -312,7 +310,7 @@ fn reply_with_handler(handler: &ExtDiscoHandler, iq: &Iq, ctx: &StanzaContext<'_
 #[test]
 fn xep0215_disabled_calls_policy_refuses_all_discovery_and_credentials() {
     let jid = session_jid();
-    let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+    let handler = ExtDiscoHandler::new(fixture_sfu());
     let policy = waddle_sfu::TenantCallsPolicy {
         enabled: false,
         ..waddle_sfu::TenantCallsPolicy::UNRESTRICTED
@@ -335,9 +333,9 @@ fn xep0215_disabled_calls_policy_refuses_all_discovery_and_credentials() {
     }
 }
 
-struct SharedOnly;
+struct NoDedicatedSfu;
 
-impl DedicatedSfus for SharedOnly {
+impl DedicatedSfus for NoDedicatedSfu {
     fn for_room(&self, _: Option<&CallRoomOwner>) -> Option<Arc<TenantSfu>> {
         None
     }
@@ -350,24 +348,29 @@ impl DedicatedSfus for SharedOnly {
 }
 
 #[test]
-fn xep0215_retained_shared_provider_is_not_discoverable() {
-    let router = SfuRouter::new(TenantSfu::new(fixture_sfu()), Arc::new(SharedOnly));
-    router.set_shared_accepting(false);
-    let handler = ExtDiscoHandler::new(Arc::new(router), 443, 3478);
+fn xep0215_a_tenant_without_an_sfu_discovers_no_service() {
+    // No shared SFU, and the requester's tenant runs none of its own.
+    let router = SfuRouter::new(None, Arc::new(NoDedicatedSfu));
+    let handler = ExtDiscoHandler::new(Arc::new(router));
     let jid = session_jid();
     let ctx = stanza_ctx(&jid);
-    for request in [
-        typed_get("retired-services", "services", None),
-        typed_get("retired-stun", "services", Some("stun")),
-        credentials_get(
-            "retired-credentials",
-            &[("turn.waddle.social", "turn", None)],
-        ),
-    ] {
-        assert_eq!(
-            error_condition(reply_with_handler(&handler, &request, &ctx)),
-            DefinedCondition::ServiceUnavailable
-        );
+    // Well past the default TURN credential budget: a tenant without an SFU
+    // is never charged it, so the answer never turns into policy-violation.
+    for round in 0..15 {
+        for request in [
+            typed_get(&format!("no-sfu-services-{round}"), "services", None),
+            typed_get(&format!("no-sfu-stun-{round}"), "services", Some("stun")),
+            credentials_get(
+                &format!("no-sfu-credentials-{round}"),
+                &[("turn.waddle.social", "turn", None)],
+            ),
+        ] {
+            assert_eq!(
+                error_condition(reply_with_handler(&handler, &request, &ctx)),
+                DefinedCondition::ServiceUnavailable,
+                "round {round}"
+            );
+        }
     }
 }
 
@@ -515,8 +518,6 @@ fn xep0215_credentials_request_shares_the_turn_rate_limit() {
     let jid = session_jid();
     let handler = ExtDiscoHandler::with_turn_credential_rate_limit(
         fixture_sfu(),
-        443,
-        3478,
         Arc::new(TurnCredentialRateLimit::new(1, StdDuration::from_secs(30))),
     );
     let iq = credentials_get("c7", &[("turn.waddle.social", "turn", None)]);

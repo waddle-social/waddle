@@ -15,17 +15,20 @@ use super::{
 
 /// Handle a disco#info query targeted at `calls.<server-domain>`.
 /// Returns `None` for queries to any other JID so the dispatcher
-/// chain falls through to the next handler.
+/// chain falls through to the next handler. `serves_calls` says whether
+/// the tenant offers calls; without them its mixer does not exist.
 pub(super) fn handle_calls_mixer_disco_info<'a>(
     req: &'a DiscoInfoRequest<'a>,
+    serves_calls: bool,
 ) -> Option<DiscoInfoResponse<'a>> {
     let expected = format!("calls.{}", req.domain);
     if req.target_to != Some(expected.as_str()) {
         return None;
     }
 
-    // The mixer hosts no nodes (XEP-0030 §3.1).
-    if req.node.is_some() {
+    // XEP-0030 §3.1: a mixer of a tenant without calls does not exist, and
+    // the mixer hosts no nodes.
+    if !serves_calls || req.node.is_some() {
         return Some(DiscoInfoResponse::error(
             req.id,
             req.response_from,

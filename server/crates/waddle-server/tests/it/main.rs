@@ -32,6 +32,7 @@ pub mod call_binding_authority;
 pub mod call_binding_production;
 pub mod call_teardown_binding;
 pub mod calls_e2e_ws;
+pub mod calls_without_shared_sfu_ws;
 pub mod carbon_effect_writer;
 pub mod characterization_bind;
 pub mod characterization_resume_muc;

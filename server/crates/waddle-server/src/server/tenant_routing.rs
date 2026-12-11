@@ -1848,7 +1848,7 @@ impl TenantHostResolver {
                 }
             };
             // The already accepted manifest cannot request a provider change.
-            if &config.ws_url != serving.sfu.service.ws_url() || serving.runs(&config) {
+            if &config.ws_url != serving.sfu.endpoint() || serving.runs(&config) {
                 continue;
             }
             match build_dedicated_sfu(

@@ -322,6 +322,21 @@ impl WebSocketState {
         }
     }
 
+    /// Whether the tenant whose server domain is `domain` offers calls: they
+    /// are on for it and it has an SFU it may use, its own or the shared one
+    /// (ADR-0023 decision 4). Its call mixer and call features exist only
+    /// then.
+    pub(crate) fn serves_calls(&self, domain: &str) -> bool {
+        let Ok(tenant) = domain.parse::<BareJid>() else {
+            return false;
+        };
+        self.deps
+            .protocol
+            .sfu
+            .as_ref()
+            .is_some_and(|sfu| sfu.serves_calls(&tenant))
+    }
+
     /// The tenant of this process whose account domain, or the domain of
     /// one of whose services, `domain` is.
     pub(crate) fn tenant_for_domain(&self, domain: &str) -> Option<TenantContext> {

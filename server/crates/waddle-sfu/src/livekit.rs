@@ -1697,6 +1697,27 @@ impl std::fmt::Debug for LiveKitSfu {
 }
 
 impl LiveKitSfu {
+    /// The client-facing websocket URL of this SFU: the provider's endpoint.
+    pub fn ws_url(&self) -> &WebsocketUrl {
+        &self.ws_url
+    }
+
+    /// The TURN host this SFU's clients relay through.
+    pub fn turn_host(&self) -> TurnHost {
+        credential_snapshot(&self.credentials)
+            .config
+            .turn_host
+            .clone()
+    }
+
+    /// The secret LiveKit signs this SFU's webhook deliveries with.
+    pub fn webhook_secret(&self) -> ApiSecret {
+        credential_snapshot(&self.credentials)
+            .config
+            .webhook_secret
+            .clone()
+    }
+
     fn binding_id(&self, call_id: &CallId) -> Option<CallBindingId> {
         self.bindings.get(call_id).map(|binding| *binding)
     }
@@ -4633,22 +4654,8 @@ impl SfuService for LiveKitSfu {
         false
     }
 
-    fn ws_url(&self) -> &WebsocketUrl {
-        &self.ws_url
-    }
-
-    fn turn_host(&self) -> TurnHost {
-        credential_snapshot(&self.credentials)
-            .config
-            .turn_host
-            .clone()
-    }
-
-    fn webhook_secret(&self) -> ApiSecret {
-        credential_snapshot(&self.credentials)
-            .config
-            .webhook_secret
-            .clone()
+    fn webhook_secret_for_room(&self, _owner: Option<&crate::CallRoomOwner>) -> Option<ApiSecret> {
+        Some(self.webhook_secret())
     }
 
     fn turn_endpoint(&self, _identity: &Identity) -> Option<crate::TurnEndpoint> {

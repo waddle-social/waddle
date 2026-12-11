@@ -1770,7 +1770,7 @@ mod tests {
     use tokio::sync::mpsc;
     use waddle_sfu::{
         ApiSecret, CallId, Identity, JoinToken, Jti, Jwt, MediaCapabilities, MintGrant, SfuError,
-        SfuService, TurnCredential, TurnHost, WebsocketUrl,
+        SfuService, TurnCredential, WebsocketUrl,
     };
     use waddle_xmpp::muc::room_actor::UpsertMujiPresence;
     use waddle_xmpp::protocol::frame::{parse_frame, InboundFrame};
@@ -1886,27 +1886,19 @@ mod tests {
             false
         }
 
-        fn ws_url(&self) -> &WebsocketUrl {
-            static URL: std::sync::OnceLock<WebsocketUrl> = std::sync::OnceLock::new();
-            URL.get_or_init(|| {
-                WebsocketUrl::try_new("wss://livekit.test/".parse().expect("valid url"))
-                    .expect("valid ws url")
-            })
-        }
-
-        fn turn_host(&self) -> TurnHost {
-            static HOST: std::sync::OnceLock<TurnHost> = std::sync::OnceLock::new();
-            HOST.get_or_init(|| TurnHost::new("turn.test")).clone()
-        }
-
-        fn webhook_secret(&self) -> ApiSecret {
+        fn webhook_secret_for_room(
+            &self,
+            _: Option<&waddle_sfu::CallRoomOwner>,
+        ) -> Option<ApiSecret> {
             static SECRET: std::sync::OnceLock<ApiSecret> = std::sync::OnceLock::new();
-            SECRET
-                .get_or_init(|| {
-                    ApiSecret::from_text("recording-webhook-secret-32-bytes")
-                        .expect("recording webhook secret meets minimum length")
-                })
-                .clone()
+            Some(
+                SECRET
+                    .get_or_init(|| {
+                        ApiSecret::from_text("recording-webhook-secret-32-bytes")
+                            .expect("recording webhook secret meets minimum length")
+                    })
+                    .clone(),
+            )
         }
 
         fn participants_for_call(&self, _: &CallId) -> Vec<Identity> {

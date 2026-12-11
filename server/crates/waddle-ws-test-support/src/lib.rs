@@ -290,7 +290,10 @@ impl TestServer {
 
         let mut command = Command::new(&bin);
         for (key, _) in std::env::vars() {
-            if key.starts_with("WADDLE_") || key.starts_with("OTEL_") {
+            // A developer's own LiveKit settings would give every test
+            // server a shared SFU; a test that wants one passes it.
+            if key.starts_with("WADDLE_") || key.starts_with("OTEL_") || key.starts_with("LIVEKIT_")
+            {
                 command.env_remove(key);
             }
         }

@@ -5736,15 +5736,10 @@ impl waddle_sfu::SfuService for RecordingSfu {
         false
     }
 
-    fn ws_url(&self) -> &waddle_sfu::WebsocketUrl {
-        unimplemented!("not exercised by this test")
-    }
-
-    fn turn_host(&self) -> waddle_sfu::TurnHost {
-        unimplemented!("not exercised by this test")
-    }
-
-    fn webhook_secret(&self) -> waddle_sfu::ApiSecret {
+    fn webhook_secret_for_room(
+        &self,
+        _: Option<&waddle_sfu::CallRoomOwner>,
+    ) -> Option<waddle_sfu::ApiSecret> {
         unimplemented!("not exercised by this test")
     }
 
@@ -6250,6 +6245,61 @@ async fn active_muji_presence_without_sfu_does_not_register_call_thread_anchor()
     assert!(
         !state.deps.protocol.call_threads.contains_key(&room_jid),
         "an active <muji/> must not register a call-thread anchor when no SFU is configured"
+    );
+}
+
+/// ADR-0023 decision 4: the call service runs without a shared SFU, so the
+/// router is always installed. A room whose tenant has no SFU to use still
+/// offers no calls and gets no anchor.
+#[tokio::test]
+async fn active_muji_presence_without_an_sfu_for_the_rooms_tenant_does_not_register_call_thread_anchor(
+) {
+    let base = create_test_websocket_state().await;
+    let mut state = match std::sync::Arc::try_unwrap(base) {
+        Ok(state) => state,
+        Err(_) => panic!("test websocket state should be uniquely owned"),
+    };
+    let router = waddle_sfu::SfuRouter::new(
+        None,
+        std::sync::Arc::clone(&state.deps.app_state.tenant_resolver)
+            as std::sync::Arc<dyn waddle_sfu::DedicatedSfus>,
+    );
+    state.deps.protocol.sfu = Some(std::sync::Arc::new(router));
+    let state = std::sync::Arc::new(state);
+    let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
+    let room_jid: BareJid = "no-provider-anchor@muc.example.com"
+        .parse()
+        .expect("room jid");
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice jid");
+
+    let _ = handle_muc_join(
+        state.as_ref(),
+        "example.com",
+        &room_jid,
+        &alice,
+        "alice",
+        None,
+        Some(&owner_session.clone()),
+    )
+    .await;
+    let alice_phase = waddle_xmpp::protocol::ConnectionPhase::ready(alice.clone(), false);
+
+    let mut active = muc_presence_to(&room_jid, "alice");
+    active.payloads.push(active_muji().to_element());
+    let _ = handlers::presence::handle_presence(
+        active,
+        "example.com",
+        "muc.example.com",
+        state.as_ref(),
+        &alice_phase,
+        Some(&owner_session),
+        None,
+    )
+    .await;
+
+    assert!(
+        !state.deps.protocol.call_threads.contains_key(&room_jid),
+        "a room whose tenant has no SFU must not register a call-thread anchor"
     );
 }
 

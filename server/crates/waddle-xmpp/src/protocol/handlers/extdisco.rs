@@ -29,26 +29,19 @@ use crate::Stanza;
 #[derive(Clone)]
 pub struct ExtDiscoHandler {
     sfu: Arc<dyn SfuService>,
-    turn_tls_port: u16,
-    turn_udp_port: u16,
     turn_credential_rate_limit: Arc<TurnCredentialRateLimit>,
 }
 
 impl std::fmt::Debug for ExtDiscoHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ExtDiscoHandler")
-            .field("turn_tls_port", &self.turn_tls_port)
-            .field("turn_udp_port", &self.turn_udp_port)
-            .finish_non_exhaustive()
+        f.debug_struct("ExtDiscoHandler").finish_non_exhaustive()
     }
 }
 
 impl ExtDiscoHandler {
-    pub fn new(sfu: Arc<dyn SfuService>, turn_tls_port: u16, turn_udp_port: u16) -> Self {
+    pub fn new(sfu: Arc<dyn SfuService>) -> Self {
         Self {
             sfu,
-            turn_tls_port,
-            turn_udp_port,
             turn_credential_rate_limit: Arc::new(TurnCredentialRateLimit::with_defaults()),
         }
     }
@@ -58,14 +51,10 @@ impl ExtDiscoHandler {
     /// rate-limit wire behavior with a short window.
     pub fn with_turn_credential_rate_limit(
         sfu: Arc<dyn SfuService>,
-        turn_tls_port: u16,
-        turn_udp_port: u16,
         turn_credential_rate_limit: Arc<TurnCredentialRateLimit>,
     ) -> Self {
         Self {
             sfu,
-            turn_tls_port,
-            turn_udp_port,
             turn_credential_rate_limit,
         }
     }
@@ -99,12 +88,15 @@ impl ExtDiscoHandler {
         }
         let identity = Identity::from_jid(ctx.full_jid.clone());
         match self.sfu.issue_turn_credentials_with_endpoint(&identity) {
-            Ok((cred, endpoint)) => {
+            Ok((cred, Some(endpoint))) => {
                 record_turn_credential_outcome(RequestOutcome::Success);
-                Ok((
-                    cred,
-                    endpoint.unwrap_or_else(|| self.fallback_turn_endpoint()),
-                ))
+                Ok((cred, endpoint))
+            }
+            // An SFU that cannot say where its TURN service is has none to
+            // offer this requester; there is no deployment-wide relay.
+            Ok((_, None)) => {
+                record_turn_credential_outcome(RequestOutcome::Failure);
+                Err(unavailable_reply(iq))
             }
             Err(e) => {
                 record_turn_credential_outcome(RequestOutcome::Failure);
@@ -122,26 +114,17 @@ impl ExtDiscoHandler {
         }
     }
 
-    /// Where this requester reaches TURN: its tenant's SFU when the SFU knows
-    /// (a tenant with a dedicated SFU has its own host and ports), else the
-    /// host of the SFU and the ports this handler was built with.
+    /// Where this requester reaches TURN: the SFU of the requester's tenant,
+    /// which has its own host and ports. No SFU for that tenant: unavailable.
     fn turn_endpoint(
         &self,
         iq: &Iq,
         ctx: &StanzaContext<'_>,
     ) -> Result<TurnEndpoint, Vec<OutboundEvent>> {
         let identity = Identity::from_jid(ctx.full_jid.clone());
-        self.sfu
-            .discover_turn_endpoint(&identity)
-            .map(|endpoint| endpoint.unwrap_or_else(|| self.fallback_turn_endpoint()))
-            .map_err(|_| unavailable_reply(iq))
-    }
-
-    fn fallback_turn_endpoint(&self) -> TurnEndpoint {
-        TurnEndpoint {
-            host: self.sfu.turn_host(),
-            tls_port: self.turn_tls_port,
-            udp_port: self.turn_udp_port,
+        match self.sfu.discover_turn_endpoint(&identity) {
+            Ok(Some(endpoint)) => Ok(endpoint),
+            Ok(None) | Err(_) => Err(unavailable_reply(iq)),
         }
     }
 
@@ -319,8 +302,17 @@ impl IqHandler for ExtDiscoHandler {
                 "expected <services/> or <credentials/> in urn:xmpp:extdisco:2",
             );
         }
-        if !ctx.calls.enabled && matches!(query.name(), "services" | "credentials") {
-            return error_reply(iq, DefinedCondition::Forbidden, "calls disabled for tenant");
+        if matches!(query.name(), "services" | "credentials") {
+            // The SFU answers from the tenant's current policy and provider:
+            // a tenant that offers no calls (no SFU to use, or calls off) has
+            // no TURN service, before any rate limit is charged or a failed
+            // mint is counted.
+            if !self.sfu.serves_calls(&ctx.full_jid.to_bare()) {
+                return unavailable_reply(iq);
+            }
+            if !ctx.calls.enabled {
+                return error_reply(iq, DefinedCondition::Forbidden, "calls disabled for tenant");
+            }
         }
         match query.name() {
             "services" => self.handle_services(iq, query, ctx),
@@ -439,7 +431,7 @@ mod tests {
     #[test]
     fn handler_namespace_is_extdisco() {
         assert_eq!(
-            ExtDiscoHandler::new(fixture_sfu(), 443, 3478).namespace(),
+            ExtDiscoHandler::new(fixture_sfu()).namespace(),
             NS_EXT_DISCO
         );
     }
@@ -451,7 +443,7 @@ mod tests {
         let _metrics = crate::telemetry::test_support::acquire().await;
         let iq = services_get_iq();
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
         let events = handler.handle(&iq, &ctx(&jid));
 
         assert_eq!(events.len(), 1);
@@ -499,7 +491,7 @@ mod tests {
     async fn turn_credential_issuance_emits_success_counter() {
         let metrics = crate::telemetry::test_support::acquire().await;
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
 
         let events = handler.handle(&services_get_iq(), &ctx(&jid));
 
@@ -520,8 +512,6 @@ mod tests {
         let jid = test_jid();
         let handler = ExtDiscoHandler::with_turn_credential_rate_limit(
             fixture_sfu(),
-            443,
-            3478,
             Arc::new(TurnCredentialRateLimit::new(
                 1,
                 std::time::Duration::from_secs(30),
@@ -553,8 +543,6 @@ mod tests {
         let jid = test_jid();
         let handler = ExtDiscoHandler::with_turn_credential_rate_limit(
             fixture_sfu(),
-            443,
-            3478,
             Arc::new(TurnCredentialRateLimit::new(
                 0,
                 std::time::Duration::from_secs(30),
@@ -598,7 +586,7 @@ mod tests {
             payload: Element::builder("frobnicate", NS_EXT_DISCO).build(),
         };
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
         let events = handler.handle(&iq, &ctx(&jid));
         let OutboundEvent::SendStanza(stanza) = events.into_iter().next().unwrap() else {
             panic!()
@@ -619,7 +607,7 @@ mod tests {
             payload: Element::builder("services", "urn:xmpp:other:1").build(),
         };
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
         let events = handler.handle(&iq, &ctx(&jid));
         let OutboundEvent::SendStanza(stanza) = events.into_iter().next().unwrap() else {
             panic!()
@@ -645,7 +633,7 @@ mod tests {
                 .build(),
         };
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
         let events = handler.handle(&iq, &ctx(&jid));
         let OutboundEvent::SendStanza(stanza) = events.into_iter().next().unwrap() else {
             panic!()
@@ -676,7 +664,7 @@ mod tests {
                 .build(),
         };
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
         let events = handler.handle(&iq, &ctx(&jid));
         let OutboundEvent::SendStanza(stanza) = events.into_iter().next().unwrap() else {
             panic!()
@@ -707,7 +695,7 @@ mod tests {
                 .build(),
         };
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
         let events = handler.handle(&iq, &ctx(&jid));
         let OutboundEvent::SendStanza(stanza) = events.into_iter().next().unwrap() else {
             panic!()
@@ -728,7 +716,7 @@ mod tests {
             payload: Element::builder("services", NS_EXT_DISCO).build(),
         };
         let jid = test_jid();
-        let handler = ExtDiscoHandler::new(fixture_sfu(), 443, 3478);
+        let handler = ExtDiscoHandler::new(fixture_sfu());
         let events = handler.handle(&iq, &ctx(&jid));
         let OutboundEvent::SendStanza(stanza) = events.into_iter().next().unwrap() else {
             panic!()

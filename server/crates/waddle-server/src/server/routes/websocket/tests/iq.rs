@@ -1150,7 +1150,9 @@ async fn handle_iq_disco_info_answers_every_component_domain() {
     let alice: FullJid = "alice@example.com/web".parse().expect("alice jid");
 
     let domains = &state.deps.default_services;
-    let calls_mixer = format!("calls.{server_domain}");
+    // The call mixer exists only for a tenant that offers calls; this state
+    // has no SFU. `calls_e2e_ws` and `calls_without_shared_sfu_ws` answer
+    // for it both ways.
     let components: Vec<(&str, &str, &str)> = vec![
         // (jid, expected disco#info identity category, expected type)
         (domains.muc.as_str(), "conference", "text"),
@@ -1159,7 +1161,6 @@ async fn handle_iq_disco_info_answers_every_component_domain() {
         (domains.community.as_str(), "pubsub", "service"),
         (domains.extensions.as_str(), "pubsub", "service"),
         (domains.push.as_str(), "pubsub", "push"),
-        (calls_mixer.as_str(), "conference", "audio-video"),
     ];
 
     for (target, expected_category, expected_type) in &components {

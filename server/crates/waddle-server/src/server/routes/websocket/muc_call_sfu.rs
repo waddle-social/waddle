@@ -88,8 +88,8 @@ pub(crate) async fn resolve_sfu_for_room(
 /// configured for this deployment.
 ///
 /// No-op when:
-/// - `LIVEKIT_*` env vars were not set (then `state.deps.protocol.sfu`
-///   is `None` and there is no SFU to update),
+/// - the server registered no call service (then
+///   `state.deps.protocol.sfu` is `None` and there is no SFU to update),
 /// - the room JID cannot be converted into a valid call-id (the
 ///   call-id grammar is stricter than the JID grammar, so this can
 ///   theoretically reject some MUC bare JIDs — those are rooms with
