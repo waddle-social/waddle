@@ -29,8 +29,8 @@ use waddle_server::test_support::{
 };
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin,
-    LiveKitSfu, MediaCapabilities, ParticipantAttributes, RoomOccupancy, SfuConfig, SfuError,
-    TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
+    LiveKitSfu, ParticipantAttributes, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost,
+    TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0167::opus_audio_description;
@@ -98,28 +98,7 @@ impl LiveKitAdmin for CountingAdmin {
         })
     }
 
-    fn remove_participant<'a>(
-        &'a self,
-        _site: AdminCallSite,
-        _: &'a CallId,
-        _: &'a Identity,
-    ) -> AdminFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn delete_room<'a>(&'a self, _site: AdminCallSite, _: &'a CallId) -> AdminFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn update_participant<'a>(
-        &'a self,
-        _site: AdminCallSite,
-        _: &'a CallId,
-        _: &'a Identity,
-        _: MediaCapabilities,
-    ) -> AdminFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
+    accept_admin_mutations!();
 
     fn room_occupancy<'a>(
         &'a self,

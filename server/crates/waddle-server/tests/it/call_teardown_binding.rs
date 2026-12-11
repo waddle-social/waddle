@@ -112,9 +112,8 @@ mod webhook {
         livekit_webhook_router, websocket_state_with_durable_calls, WebSocketState,
     };
     use waddle_sfu::{
-        AdminCallSite, ApiKey, ApiSecret, CallId, Identity, ListedRoom, LiveKitAdmin, LiveKitSfu,
-        MediaCapabilities, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost,
-        TurnSharedSecret, WebsocketUrl,
+        AdminCallSite, ApiKey, ApiSecret, CallId, ListedRoom, LiveKitAdmin, LiveKitSfu,
+        RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
     };
 
     const KEY: &str = "test-binding-provider-key";
@@ -129,28 +128,7 @@ mod webhook {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn remove_participant<'a>(
-            &'a self,
-            _site: AdminCallSite,
-            _: &'a CallId,
-            _: &'a Identity,
-        ) -> AdminFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn delete_room<'a>(&'a self, _site: AdminCallSite, _: &'a CallId) -> AdminFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn update_participant<'a>(
-            &'a self,
-            _site: AdminCallSite,
-            _: &'a CallId,
-            _: &'a Identity,
-            _: MediaCapabilities,
-        ) -> AdminFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
+        accept_admin_mutations!();
 
         fn room_occupancy<'a>(
             &'a self,
