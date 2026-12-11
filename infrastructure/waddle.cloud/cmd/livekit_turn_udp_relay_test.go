@@ -90,6 +90,10 @@ const (
 	livekitTestNamespace = "livekit-test"
 )
 
+// livekitBaselineArgs are the baseline values plus the API-key Secret's
+// name, passed as a flag so the values file holds no secret-like key.
+var livekitBaselineArgs = []string{"-f", livekitBaselinePath, "--set", "apiKeys.existingSecret=livekit-sfu-api-keys"}
+
 // renderLivekitRelease runs Helm with only the caller's values and flags.
 func renderLivekitRelease(t *testing.T, release string, args ...string) (string, error) {
 	t.Helper()
@@ -113,7 +117,7 @@ func renderLivekitChart(t *testing.T, overrides ...string) (string, error) {
 // optionally restricts the output to one template.
 func renderLivekitTemplate(t *testing.T, showOnly string, overrides ...string) (string, error) {
 	t.Helper()
-	args := []string{"-f", livekitBaselinePath}
+	args := append([]string{}, livekitBaselineArgs...)
 	if showOnly != "" {
 		args = append(args, "--show-only", showOnly)
 	}

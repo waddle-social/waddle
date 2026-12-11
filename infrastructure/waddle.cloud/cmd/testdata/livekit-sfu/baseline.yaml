@@ -1,6 +1,4 @@
 # Production-equivalent media settings for CI lint and chart tests.
-apiKeys:
-  existingSecret: livekit-sfu-api-keys
 livekit:
   rtc:
     tcp_port: 30881

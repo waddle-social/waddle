@@ -139,7 +139,7 @@ func TestChartRejectsTurnWithNullRestrictedPeerCIDRPolicy(t *testing.T) {
 	if err := os.WriteFile(valuesPath, []byte("livekit:\n  turn:\n    allow_restricted_peer_cidrs: null\n"), 0o600); err != nil {
 		t.Fatalf("write values file: %v", err)
 	}
-	out, err := renderLivekitRelease(t, "livekit-sfu", "-f", livekitBaselinePath, "-f", valuesPath)
+	out, err := renderLivekitRelease(t, "livekit-sfu", append(append([]string{}, livekitBaselineArgs...), "-f", valuesPath)...)
 	if err == nil {
 		t.Fatalf("chart rendered TURN with a null allow_restricted_peer_cidrs; expected failure.\n%s", out)
 	}

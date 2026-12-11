@@ -95,6 +95,7 @@ schema.#Project & {
 					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
 					echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 					helm lint charts/livekit-sfu -f cmd/testdata/livekit-sfu/baseline.yaml \
+					  --set apiKeys.existingSecret=livekit-sfu-api-keys \
 					  --set webhook.enabled=true \
 					  --set webhook.apiKey=ci-key \
 					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}'
