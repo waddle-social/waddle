@@ -180,7 +180,28 @@ class AccountPool {
     return _startFuture ??= _serialized(_startNow);
   }
 
+  /// Any failure while opening the saved accounts must surface as a session
+  /// error with a retry, never leave the shell on "Checking session." forever.
   Future<void> _startNow() async {
+    try {
+      await _startUnguarded();
+    } catch (_) {
+      _started = false;
+      _startFuture = null;
+      if (!_disposed) {
+        _events.add({
+          'topic': 'session',
+          'data': {
+            'state': 'error',
+            'message': 'Could not open your saved accounts. Please try again.',
+          },
+          'generation': _generation,
+        });
+      }
+    }
+  }
+
+  Future<void> _startUnguarded() async {
     if (_disposed) return;
     String? raw;
     try {
