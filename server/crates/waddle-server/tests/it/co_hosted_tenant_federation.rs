@@ -1171,6 +1171,92 @@ async fn a_guest_reads_the_room_archive() {
     );
 }
 
+/// A native client pages a room's archive newest first: a data form with only
+/// its `FORM_TYPE` and an RSM `max` with an empty `before` (XEP-0059 §2.5),
+/// then `before` the `first` the previous page named.
+#[tokio::test]
+async fn a_guest_pages_back_through_the_room_archive() {
+    let server = Server::hosting().await;
+    let mut alice = server.room_owner(true).await;
+    for n in 0..3 {
+        alice
+            .groupchat(ROOM, &format!("m{n}"), &format!("message {n}"))
+            .await;
+        alice
+            .receives(ARRIVES, |stanza| {
+                stanza.name() == "message"
+                    && body(stanza).as_deref() == Some(&format!("message {n}"))
+            })
+            .await
+            .expect("the owner's own message");
+    }
+    let (mut guest, _) = guest_in_room(&server, &mut alice).await;
+    let page = |id: &str, before: &str| {
+        let form = Element::builder("x", "jabber:x:data")
+            .attr(attr!("type"), "submit")
+            .append(
+                Element::builder("field", "jabber:x:data")
+                    .attr(attr!("var"), "FORM_TYPE")
+                    .attr(attr!("type"), "hidden")
+                    .append(
+                        Element::builder("value", "jabber:x:data")
+                            .append("urn:xmpp:mam:2")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let set = Element::builder("set", "http://jabber.org/protocol/rsm")
+            .append(
+                Element::builder("max", "http://jabber.org/protocol/rsm")
+                    .append("2")
+                    .build(),
+            )
+            .append(
+                Element::builder("before", "http://jabber.org/protocol/rsm")
+                    .append(before)
+                    .build(),
+            )
+            .build();
+        Element::builder("iq", "jabber:client")
+            .attr(attr!("type"), "set")
+            .attr(attr!("id"), id.to_owned())
+            .attr(attr!("to"), ROOM)
+            .append(
+                Element::builder("query", "urn:xmpp:mam:2")
+                    .attr(attr!("queryid"), id.to_owned())
+                    .append(form)
+                    .append(set)
+                    .build(),
+            )
+            .build()
+    };
+    guest.send(page("newest", "")).await;
+    let fin = guest
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "iq" && stanza.attr("id") == Some("newest")
+        })
+        .await
+        .expect("the answer to the newest page");
+    assert_eq!(fin.attr("type"), Some("result"), "{fin:?}");
+    let text = String::from(&fin);
+    let first = text
+        .split("<first")
+        .nth(1)
+        .and_then(|rest| rest.split('>').nth(1))
+        .and_then(|rest| rest.split('<').next())
+        .expect("the page names its first item")
+        .to_owned();
+    guest.send(page("older", &first)).await;
+    let older = guest
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "iq" && stanza.attr("id") == Some("older")
+        })
+        .await
+        .expect("the answer to the older page");
+    assert_eq!(older.attr("type"), Some("result"), "{older:?}");
+}
+
 /// XEP-0313 in a non-anonymous room: a guest's archived message names its
 /// real JID (`muc#user` item), so a client reading history knows who wrote
 /// it even though the guest is seated under its bare JID. Both the host's

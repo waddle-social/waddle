@@ -266,6 +266,56 @@ impl From<StreamErrorFrame> for ResponseFrame {
     }
 }
 
+/// What a client request asked, kept to say why it was refused: the stanza
+/// error a handler answers with is otherwise visible only to the client.
+struct RefusalContext {
+    payload_ns: String,
+    to: Option<String>,
+}
+
+impl RefusalContext {
+    fn of(iq: &xmpp_parsers::iq::Iq) -> Self {
+        let payload_ns = match iq {
+            xmpp_parsers::iq::Iq::Get { payload, .. }
+            | xmpp_parsers::iq::Iq::Set { payload, .. } => payload.ns(),
+            _ => String::new(),
+        };
+        Self {
+            payload_ns,
+            to: iq.to().map(ToString::to_string),
+        }
+    }
+
+    /// Record the condition of every IQ error the request was answered with
+    /// on the dispatch span and as a log line, so an operator can tell which
+    /// handler refused and why without the client's capture.
+    fn note_refusals(&self, batch: &ResponseBatch) {
+        if self.payload_ns.is_empty() {
+            return;
+        }
+        for frame in &batch.frames {
+            let ResponseFrame::Stanza(stanza) = frame else {
+                continue;
+            };
+            let Stanza::Iq(iq) = stanza.as_ref() else {
+                continue;
+            };
+            let xmpp_parsers::iq::Iq::Error { error, .. } = iq.as_ref() else {
+                continue;
+            };
+            let condition = format!("{:?}", error.defined_condition);
+            tracing::Span::current().record("condition", condition.as_str());
+            tracing::warn!(
+                payload_ns = %self.payload_ns,
+                to = self.to.as_deref().unwrap_or(""),
+                condition = %condition,
+                text = error.texts.values().next().map_or("", String::as_str),
+                "IQ request refused"
+            );
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ResponseBatch {
     pub(super) frames: Vec<ResponseFrame>,
@@ -1424,7 +1474,8 @@ async fn handle_xmpp_frame_impl(
                             active_inference_sessions: Some(active_inference_sessions),
                             tenant: &tenant,
                         };
-                        handlers::iq::handle_iq_with_conn_state(
+                        let request = RefusalContext::of(&iq);
+                        let batch = handlers::iq::handle_iq_with_conn_state(
                             *iq,
                             domain,
                             &muc_domain,
@@ -1433,7 +1484,9 @@ async fn handle_xmpp_frame_impl(
                             phase,
                             &mut iq_conn_state,
                         )
-                        .await
+                        .await;
+                        request.note_refusals(&batch);
+                        batch
                     }
 
                     Stanza::Presence(presence) => {
