@@ -286,9 +286,15 @@ impl CompanionResults {
 pub struct CompanionSnapshot {
     pub results: CompanionResults,
     ever_ready: [bool; Companion::ALL.len()],
+    observed: bool,
 }
 
 impl CompanionSnapshot {
+    /// Whether a probe pass has published results for this SFU instance.
+    pub const fn observed(&self) -> bool {
+        self.observed
+    }
+
     pub fn status(&self, companion: Companion) -> CompanionStatus {
         self.results.status(companion)
     }
@@ -337,6 +343,7 @@ impl CompanionProbes {
                 results.status(companion).state == CompanionState::Ready;
         }
         snapshot.results = results;
+        snapshot.observed = true;
     }
 
     pub fn snapshot(&self) -> CompanionSnapshot {

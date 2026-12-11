@@ -60,7 +60,7 @@ fn serving(state: &AdminState) -> ServingTenants {
     let companions = state.shared.get().and_then(|shared| {
         table
             .as_ref()
-            .map(|table| tenant_companions::reports(table, &tenants, shared.as_ref()))
+            .and_then(|table| tenant_companions::reports(table, &tenants, shared.as_ref()))
     });
     ServingTenants {
         serving,

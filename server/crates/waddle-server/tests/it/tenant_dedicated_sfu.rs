@@ -984,6 +984,11 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
     let recorder = Companion::Recorder;
     assert!(!router.companion_ready(&alice, recorder));
     assert!(!router.companion_ready(&bob, recorder));
+    // Before the first pass the report says nothing, so the operator keeps
+    // the last status instead of a placeholder.
+    let report =
+        companion_report_for_test(resolver.clone(), Some(shared_handle.clone())).expect("report");
+    assert!(report.get("companions").is_none(), "{report}");
     let ready = Arc::new(AtomicBool::new(true));
     let caption_checks = Arc::new(AtomicUsize::new(0));
     let stop = CancellationToken::new();

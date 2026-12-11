@@ -38,34 +38,38 @@ pub(crate) struct CompanionReport {
     companions: CompanionResults,
 }
 
-fn report(sfu: &TenantSfu, kind: SfuLabel) -> CompanionReport {
-    CompanionReport {
+fn report(sfu: &TenantSfu, kind: SfuLabel) -> Option<CompanionReport> {
+    let snapshot = sfu.companions().snapshot();
+    snapshot.observed().then_some(CompanionReport {
         sfu: kind,
-        companions: sfu.companions().snapshot().results,
-    }
+        companions: snapshot.results,
+    })
 }
 
 /// Copy shared observations into each tenant's status without repeating the
 /// probes. Dedicated reports belong only to their configured tenant, even
 /// when that tenant's calls policy is off. An invalid dedicated configuration
 /// never inherits the shared SFU's report.
+///
+/// Returns `None` while any reported SFU has not been probed yet, so the
+/// operator keeps the last status instead of a placeholder: a tenant missing
+/// from the map would mean it has no SFU.
 pub(crate) fn reports(
     table: &TenantRoutingTable,
     tenants: &[ResolvedTenant],
     shared: Option<&Arc<TenantSfu>>,
-) -> BTreeMap<TenantId, CompanionReport> {
-    let shared = shared.map(|p| report(p, SfuLabel::Shared));
+) -> Option<BTreeMap<TenantId, CompanionReport>> {
     let mut reports = BTreeMap::new();
     for tenant in tenants {
         let observed = match table.configured_sfu(&tenant.tenant_id) {
-            Some((_, provider)) => provider.map(|p| report(&p.sfu, SfuLabel::Dedicated)),
-            None => shared,
+            Some((_, provider)) => provider.map(|p| (p.sfu.as_ref(), SfuLabel::Dedicated)),
+            None => shared.map(|p| (p.as_ref(), SfuLabel::Shared)),
         };
-        if let Some(observed) = observed {
-            reports.insert(tenant.tenant_id.clone(), observed);
+        if let Some((sfu, kind)) = observed {
+            reports.insert(tenant.tenant_id.clone(), report(sfu, kind)?);
         }
     }
-    reports
+    Some(reports)
 }
 
 type CaptionSchedule = HashMap<Option<TenantId>, CaptionObservation>;
