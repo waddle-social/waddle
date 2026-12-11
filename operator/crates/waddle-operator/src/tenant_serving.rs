@@ -186,7 +186,6 @@ mod tests {
             "companions": {
                 "waddle.social": {
                     "sfu": "dedicated",
-                    "version": {"state": "missing", "reason": "Not exposed"},
                     "recorder": {"state": "ready", "reason": "Answered"},
                     "captions": {"state": "failing", "reason": "Timeout"}
                 }
@@ -202,7 +201,6 @@ mod tests {
             value,
             serde_json::json!({
                 "sfu": "dedicated",
-                "version": {"state": "missing", "reason": "Not exposed"},
                 "recorder": {"state": "ready", "reason": "Answered"},
                 "captions": {"state": "failing", "reason": "Timeout"}
             })

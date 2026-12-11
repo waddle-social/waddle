@@ -1,16 +1,19 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::Utc;
 use jid::BareJid;
 
 use waddle_sfu::{
-    AccountSfuRoute, AdminCallSite, ApiKey, ApiSecret, CallId, CallRoomOwner, CaptionWorkerName,
-    Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes, CompanionState,
-    CompanionStatus, DedicatedSfus, Identity, ListedRoom, LiveKitAdmin, LiveKitCompanionApi,
-    LiveKitSfu, MediaCapabilities, ProbeRoomName, RoomOccupancy, SfuConfig, SfuError, SfuRouter,
-    SfuService, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
+    AccountSfuRoute, AdminCallSite, ApiKey, ApiSecret, CallId, CallRoomOwner, CaptionProbeAdmin,
+    CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes,
+    CompanionResults, CompanionState, CompanionStatus, DedicatedSfus, Identity, ListedProbeRoom,
+    ListedRoom, LiveKitAdmin, LiveKitCompanionApi, LiveKitSfu, MediaCapabilities, ProbeRoomName,
+    RoomOccupancy, SfuConfig, SfuError, SfuRouter, SfuService, TenantSfu, TurnHost,
+    TurnSharedSecret, WebsocketUrl,
 };
 
 struct FakeApi(Option<CompanionStatus>);
@@ -45,7 +48,16 @@ async fn every_companion_reports_all_states_and_timeout_then_recovers() {
         CompanionStatus::ready("verified"),
         CompanionStatus::failing("unreachable"),
     ] {
-        probes.publish(CompanionProbes::collect(&FakeApi(Some(status)), &sfu, None, timeout).await);
+        probes.publish(
+            CompanionProbes::collect_scheduled(
+                &FakeApi(Some(status)),
+                &sfu,
+                None,
+                timeout,
+                Some(timeout),
+            )
+            .await,
+        );
         for companion in Companion::ALL {
             assert_eq!(probes.snapshot().status(companion), status);
             assert_eq!(
@@ -59,7 +71,10 @@ async fn every_companion_reports_all_states_and_timeout_then_recovers() {
         }
     }
 
-    probes.publish(CompanionProbes::collect(&FakeApi(None), &sfu, None, timeout).await);
+    probes.publish(
+        CompanionProbes::collect_scheduled(&FakeApi(None), &sfu, None, timeout, Some(timeout))
+            .await,
+    );
     for companion in Companion::ALL {
         let snapshot = probes.snapshot();
         assert_eq!(
@@ -71,11 +86,12 @@ async fn every_companion_reports_all_states_and_timeout_then_recovers() {
     }
 
     probes.publish(
-        CompanionProbes::collect(
+        CompanionProbes::collect_scheduled(
             &FakeApi(Some(CompanionStatus::ready("recovered"))),
             &sfu,
             None,
             timeout,
+            Some(timeout),
         )
         .await,
     );
@@ -86,11 +102,12 @@ async fn every_companion_reports_all_states_and_timeout_then_recovers() {
 
     // A previously verified companion that disappears is also a regression.
     probes.publish(
-        CompanionProbes::collect(
+        CompanionProbes::collect_scheduled(
             &FakeApi(Some(CompanionStatus::missing("gone"))),
             &sfu,
             None,
             timeout,
+            Some(timeout),
         )
         .await,
     );
@@ -114,9 +131,22 @@ enum ProbeOutcome {
 struct ProbeAdmin {
     outcome: ProbeOutcome,
     requests: Mutex<Vec<(&'static str, String)>>,
+    listed_rooms: Mutex<Vec<ListedProbeRoom>>,
+    room_listings: AtomicUsize,
+    block_stale_deletions: bool,
 }
 
 impl ProbeAdmin {
+    fn new(outcome: ProbeOutcome) -> Self {
+        Self {
+            outcome,
+            requests: Mutex::default(),
+            listed_rooms: Mutex::default(),
+            room_listings: AtomicUsize::default(),
+            block_stale_deletions: false,
+        }
+    }
+
     fn record(&self, operation: &'static str, room: &ProbeRoomName) {
         self.requests
             .lock()
@@ -125,7 +155,7 @@ impl ProbeAdmin {
     }
 }
 
-impl LiveKitAdmin for ProbeAdmin {
+impl CaptionProbeAdmin for ProbeAdmin {
     fn create_probe_room<'a>(
         &'a self,
         room: &'a ProbeRoomName,
@@ -178,12 +208,33 @@ impl LiveKitAdmin for ProbeAdmin {
     fn delete_probe_room<'a>(&'a self, room: &'a ProbeRoomName) -> AdminResult<'a, ()> {
         Box::pin(async move {
             self.record("delete", room);
-            Ok(())
+            let created_in_pass = self
+                .requests
+                .lock()
+                .expect("requests")
+                .iter()
+                .any(|(op, name)| *op == "create" && name == room.as_str());
+            if self.block_stale_deletions && !created_in_pass {
+                std::future::pending().await
+            } else {
+                Ok(())
+            }
         })
     }
 
+    fn list_probe_rooms(&self) -> AdminResult<'_, Vec<ListedProbeRoom>> {
+        Box::pin(async {
+            self.room_listings.fetch_add(1, Ordering::Relaxed);
+            Ok(std::mem::take(
+                &mut *self.listed_rooms.lock().expect("rooms"),
+            ))
+        })
+    }
+}
+
+impl LiveKitAdmin for ProbeAdmin {
     fn list_rooms(&self, _: AdminCallSite) -> AdminResult<'_, Vec<ListedRoom>> {
-        panic!("a caption probe must not list all rooms")
+        panic!("a caption probe must not use the call admin")
     }
 
     fn remove_participant<'a>(
@@ -218,6 +269,86 @@ impl LiveKitAdmin for ProbeAdmin {
     }
 }
 
+fn provider_with_probe_admin(admin: &Arc<ProbeAdmin>) -> TenantSfu {
+    TenantSfu::new(Arc::new(LiveKitSfu::with_admins(
+        config("shared.example"),
+        admin.clone(),
+        Some(admin.clone()),
+    )))
+}
+
+#[tokio::test(start_paused = true)]
+async fn caption_probe_reaps_stale_rooms_and_leaves_recent_probes_alone() {
+    const STALE: &str = "waddle-probe-~f3fd8debfe7d49c6ac0f8e633e0fc89a";
+    const RECENT: &str = "waddle-probe-~e7cb558365ec4bacbdd4b77b2f376c12";
+    let admin = Arc::new(ProbeAdmin::new(ProbeOutcome::Join));
+    let now = Utc::now();
+    *admin.listed_rooms.lock().expect("rooms") = vec![
+        ListedProbeRoom {
+            name: ProbeRoomName::parse(STALE.to_owned()).expect("probe room"),
+            created_at: now - chrono::Duration::seconds(121),
+        },
+        ListedProbeRoom {
+            name: ProbeRoomName::parse(RECENT.to_owned()).expect("probe room"),
+            created_at: now - chrono::Duration::seconds(30),
+        },
+    ];
+    let sfu = provider_with_probe_admin(&admin);
+    let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
+    assert_eq!(
+        LiveKitCompanionApi
+            .probe(&sfu, Companion::Captions, Some(&worker))
+            .await
+            .state,
+        CompanionState::Ready
+    );
+
+    let requests = admin.requests.lock().expect("requests");
+    assert_eq!(admin.room_listings.load(Ordering::Relaxed), 1);
+    assert!(requests
+        .iter()
+        .any(|(op, room)| *op == "delete" && room == STALE));
+    assert!(requests.iter().all(|(_, room)| room != RECENT));
+}
+
+#[tokio::test(start_paused = true)]
+async fn caption_probe_caps_cleanup_attempts_and_ignores_cleanup_timeouts() {
+    let admin = Arc::new(ProbeAdmin {
+        block_stale_deletions: true,
+        ..ProbeAdmin::new(ProbeOutcome::Join)
+    });
+    let created_at = Utc::now() - chrono::Duration::minutes(3);
+    *admin.listed_rooms.lock().expect("rooms") = (0..8)
+        .map(|id| ListedProbeRoom {
+            name: ProbeRoomName::parse(format!(
+                "waddle-probe-~f3fd8debfe7d49c6ac0f8e633e0fc8{id:02x}"
+            ))
+            .expect("probe room"),
+            created_at,
+        })
+        .collect();
+    let sfu = provider_with_probe_admin(&admin);
+    let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
+    let started = tokio::time::Instant::now();
+    let status = LiveKitCompanionApi
+        .probe(&sfu, Companion::Captions, Some(&worker))
+        .await;
+    assert_eq!(status.state, CompanionState::Ready);
+    assert!(started.elapsed() < Duration::from_secs(6));
+    let requests = admin.requests.lock().expect("requests");
+    // Four stale rooms and the room created by this probe.
+    assert_eq!(requests.iter().filter(|(op, _)| *op == "delete").count(), 5);
+}
+
+#[test]
+fn companion_results_serialize_only_observable_requirements() {
+    let results = serde_json::to_value(CompanionResults::default()).expect("serialize results");
+    let fields = results.as_object().expect("status object");
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    assert!(fields.contains_key("captions"));
+    assert!(fields.contains_key("recorder"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn caption_probe_verifies_the_agent_join_and_deletes_the_room_on_each_outcome() {
     let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
@@ -249,14 +380,8 @@ async fn caption_probe_verifies_the_agent_join_and_deletes_the_room_on_each_outc
             &["create", "dispatch", "list"],
         ),
     ] {
-        let admin = Arc::new(ProbeAdmin {
-            outcome,
-            requests: Mutex::default(),
-        });
-        let sfu = TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
-            config("shared.example"),
-            admin.clone(),
-        )));
+        let admin = Arc::new(ProbeAdmin::new(outcome));
+        let sfu = provider_with_probe_admin(&admin);
         let started = tokio::time::Instant::now();
         let status_observed = LiveKitCompanionApi
             .probe(&sfu, Companion::Captions, Some(&worker))
@@ -286,25 +411,22 @@ async fn caption_probe_verifies_the_agent_join_and_deletes_the_room_on_each_outc
 }
 
 #[tokio::test]
-async fn read_only_statuses_and_an_unconfigured_caption_worker_make_no_requests() {
-    let admin = Arc::new(ProbeAdmin {
-        outcome: ProbeOutcome::Join,
-        requests: Mutex::default(),
-    });
-    let sfu = TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
-        config("shared.example"),
-        admin.clone(),
-    )));
-    let results =
-        CompanionProbes::collect(&LiveKitCompanionApi, &sfu, None, Duration::from_secs(1)).await;
-    assert_eq!(
-        results.status(Companion::Version),
-        CompanionStatus::missing("server version is not verifiable through the LiveKit API")
-    );
+async fn unavailable_recorder_and_unconfigured_caption_worker_make_no_requests() {
+    let admin = Arc::new(ProbeAdmin::new(ProbeOutcome::Join));
+    let sfu = provider_with_probe_admin(&admin);
+    let timeout = Duration::from_secs(1);
+    let results = CompanionProbes::collect_scheduled(
+        &LiveKitCompanionApi,
+        &sfu,
+        None,
+        timeout,
+        Some(timeout),
+    )
+    .await;
     assert_eq!(
         results.status(Companion::Recorder),
         CompanionStatus::missing(
-            "recorder readiness will be proven by a short recording to the storage target in #3642"
+            "recorder readiness is proven by a short recording to the storage target, which is not available yet"
         )
     );
     assert_eq!(
@@ -312,18 +434,13 @@ async fn read_only_statuses_and_an_unconfigured_caption_worker_make_no_requests(
         CompanionStatus::missing("caption worker name is not configured")
     );
     assert!(admin.requests.lock().expect("requests").is_empty());
+    assert_eq!(admin.room_listings.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test(start_paused = true)]
 async fn dropping_the_caption_observation_still_deletes_the_room() {
-    let admin = Arc::new(ProbeAdmin {
-        outcome: ProbeOutcome::Timeout,
-        requests: Mutex::default(),
-    });
-    let sfu = TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
-        config("shared.example"),
-        admin.clone(),
-    )));
+    let admin = Arc::new(ProbeAdmin::new(ProbeOutcome::Timeout));
+    let sfu = provider_with_probe_admin(&admin);
     let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
     let observation = tokio::spawn(async move {
         LiveKitCompanionApi
@@ -406,8 +523,16 @@ fn provider(host: &str) -> Arc<TenantSfu> {
 }
 
 async fn publish(sfu: &TenantSfu, status: CompanionStatus) {
+    let timeout = Duration::from_secs(1);
     sfu.companions().publish(
-        CompanionProbes::collect(&FakeApi(Some(status)), sfu, None, Duration::from_secs(1)).await,
+        CompanionProbes::collect_scheduled(
+            &FakeApi(Some(status)),
+            sfu,
+            None,
+            timeout,
+            Some(timeout),
+        )
+        .await,
     );
 }
 
@@ -457,8 +582,7 @@ impl CompanionProbeApi for TargetApi {
         Box::pin(async move {
             match (sfu.endpoint().as_str(), companion) {
                 ("wss://shared.example/", _) => CompanionStatus::ready("shared verified"),
-                (_, Companion::Version) => CompanionStatus::missing("no version"),
-                (_, Companion::Recorder) => CompanionStatus::failing("worker unavailable"),
+                (_, Companion::Recorder) => CompanionStatus::failing("recorder unavailable"),
                 (_, Companion::Captions)
                     if worker.is_some_and(|name| name.as_str() == "caption-worker") =>
                 {
@@ -477,8 +601,20 @@ async fn same_api_observes_each_sfu_and_companion_independently() {
     let worker = CaptionWorkerName::new("caption-worker").expect("name");
     let timeout = Duration::from_secs(1);
     let (shared_results, dedicated_results) = tokio::join!(
-        CompanionProbes::collect(&TargetApi, &shared, Some(&worker), timeout),
-        CompanionProbes::collect(&TargetApi, &dedicated, Some(&worker), timeout),
+        CompanionProbes::collect_scheduled(
+            &TargetApi,
+            &shared,
+            Some(&worker),
+            timeout,
+            Some(timeout)
+        ),
+        CompanionProbes::collect_scheduled(
+            &TargetApi,
+            &dedicated,
+            Some(&worker),
+            timeout,
+            Some(timeout)
+        ),
     );
     for companion in Companion::ALL {
         assert_eq!(
@@ -486,10 +622,6 @@ async fn same_api_observes_each_sfu_and_companion_independently() {
             CompanionState::Ready
         );
     }
-    assert_eq!(
-        dedicated_results.status(Companion::Version).state,
-        CompanionState::Missing
-    );
     assert_eq!(
         dedicated_results.status(Companion::Recorder).state,
         CompanionState::Failing

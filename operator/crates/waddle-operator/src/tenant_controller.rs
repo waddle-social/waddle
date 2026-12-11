@@ -1468,7 +1468,6 @@ mod tests {
     fn companion_results_are_projected_without_changing_tenant_phase() {
         let snapshot = json!({
             "sfu": "shared",
-            "version": {"state": "missing", "reason": "Not exposed"},
             "recorder": {"state": "failing", "reason": "Timeout"},
             "captions": {"state": "ready", "reason": "Answered"}
         });

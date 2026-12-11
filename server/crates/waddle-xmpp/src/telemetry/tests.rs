@@ -137,7 +137,7 @@ async fn push_queue_gauges_export_current_state_including_recovery_to_zero() {
 }
 
 #[tokio::test]
-async fn companion_gauges_export_labeled_states_and_clear_failure_on_recovery_or_removal() {
+async fn companion_gauges_export_labeled_states_and_clear_failure_on_recovery() {
     use super::attributes::{set_served_tenants, SfuLabel, TenantLabel};
     use super::call::{record_companion_snapshot_time, record_companion_status};
     use waddle_broker_core::identity::TenantId;
@@ -149,21 +149,25 @@ async fn companion_gauges_export_labeled_states_and_clear_failure_on_recovery_or
     let tenant = TenantLabel::of(&id);
     let cases = [
         (TenantLabel::UNKNOWN, SfuLabel::Shared, "unknown", "shared"),
+        (
+            TenantLabel::UNKNOWN,
+            SfuLabel::Dedicated,
+            "unknown",
+            "dedicated",
+        ),
         (tenant, SfuLabel::Dedicated, "acme.example", "dedicated"),
     ];
     let companions = [
-        (Companion::Version, "version"),
         (Companion::Recorder, "recorder"),
         (Companion::Captions, "captions"),
     ];
     let states = [
-        (Some(CompanionState::Missing), false, [0, 1, 0, 0]),
-        (Some(CompanionState::Failing), false, [0, 0, 1, 0]),
-        (Some(CompanionState::Ready), false, [1, 0, 0, 0]),
-        (Some(CompanionState::Failing), true, [0, 0, 1, 1]),
-        (Some(CompanionState::Missing), true, [0, 1, 0, 1]),
-        (Some(CompanionState::Ready), false, [1, 0, 0, 0]),
-        (None, false, [0, 0, 0, 0]),
+        (CompanionState::Missing, false, [0, 1, 0, 0]),
+        (CompanionState::Failing, false, [0, 0, 1, 0]),
+        (CompanionState::Ready, false, [1, 0, 0, 0]),
+        (CompanionState::Failing, true, [0, 0, 1, 1]),
+        (CompanionState::Missing, true, [0, 1, 0, 1]),
+        (CompanionState::Ready, false, [1, 0, 0, 0]),
     ];
     let names = [
         "waddle.call.companion.ready",
@@ -179,7 +183,9 @@ async fn companion_gauges_export_labeled_states_and_clear_failure_on_recovery_or
                 record_companion_status(tenant, sfu, companion, state, failed_after_ready);
             }
         }
-        record_companion_snapshot_time(tick);
+        for (tenant, sfu, _, _) in cases {
+            record_companion_snapshot_time(tenant, sfu, tick);
+        }
 
         for (name, value) in names.into_iter().zip(expected) {
             let samples = metrics.gauge_samples(name).expect("companion samples");
@@ -201,11 +207,41 @@ async fn companion_gauges_export_labeled_states_and_clear_failure_on_recovery_or
             }
             assert_eq!(metrics.metric_unit(name), Some("{companion}".into()));
         }
+        let mut timestamps = metrics
+            .gauge_samples("waddle.call.companion.snapshot_time")
+            .expect("companion snapshot times");
+        timestamps.sort();
         assert_eq!(
-            metrics.gauge_samples("waddle.call.companion.snapshot_time"),
-            Some(vec![(tick, vec![])])
+            timestamps,
+            vec![
+                (
+                    tick,
+                    vec![
+                        ("sfu".into(), "dedicated".into()),
+                        ("tenant".into(), "acme.example".into()),
+                    ],
+                ),
+                (
+                    tick,
+                    vec![
+                        ("sfu".into(), "dedicated".into()),
+                        ("tenant".into(), "unknown".into()),
+                    ],
+                ),
+                (
+                    tick,
+                    vec![
+                        ("sfu".into(), "shared".into()),
+                        ("tenant".into(), "unknown".into()),
+                    ],
+                ),
+            ],
         );
     }
+    assert_eq!(
+        metrics.metric_unit("waddle.call.companion.snapshot_time"),
+        Some("s".into())
+    );
     set_served_tenants([]);
 }
 

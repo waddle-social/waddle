@@ -208,6 +208,11 @@ async fn livekit_webhook_handler(
     // Probe names cannot be CallIds. Acknowledge without authenticating a
     // call delivery or touching tenant state, even for a probe on a retired SFU.
     if peeked_room.as_deref().is_some_and(ProbeRoomName::matches) {
+        record_webhook_outcome(
+            TenantLabel::UNKNOWN,
+            WebhookEventType::Unknown,
+            WebhookOutcome::ProbeRoom,
+        );
         return StatusCode::OK;
     }
     let Some(sfu) = state.deps.protocol.sfu.as_ref() else {

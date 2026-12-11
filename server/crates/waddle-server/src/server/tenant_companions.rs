@@ -1,7 +1,7 @@
 //! Observe the configured SFUs at startup, on manifest publication, and on a
 //! timer. Companion observations never change call routing or end calls.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -32,20 +32,13 @@ const CAPTION_WORKER_ENV: &str = "WADDLE_CAPTION_WORKER_NAME";
 pub(crate) type SharedSfuSlot = Arc<OnceLock<Option<Arc<TenantSfu>>>>;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum ReportedSfu {
-    Shared,
-    Dedicated,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct CompanionReport {
-    sfu: ReportedSfu,
+    sfu: SfuLabel,
     #[serde(flatten)]
     companions: CompanionResults,
 }
 
-fn report(sfu: &TenantSfu, kind: ReportedSfu) -> CompanionReport {
+fn report(sfu: &TenantSfu, kind: SfuLabel) -> CompanionReport {
     CompanionReport {
         sfu: kind,
         companions: sfu.companions().snapshot().results,
@@ -61,11 +54,11 @@ pub(crate) fn reports(
     tenants: &[ResolvedTenant],
     shared: Option<&Arc<TenantSfu>>,
 ) -> BTreeMap<TenantId, CompanionReport> {
-    let shared = shared.map(|p| report(p, ReportedSfu::Shared));
+    let shared = shared.map(|p| report(p, SfuLabel::Shared));
     let mut reports = BTreeMap::new();
     for tenant in tenants {
         let observed = match table.configured_sfu(&tenant.tenant_id) {
-            Some((_, provider)) => provider.map(|p| report(&p.sfu, ReportedSfu::Dedicated)),
+            Some((_, provider)) => provider.map(|p| report(&p.sfu, SfuLabel::Dedicated)),
             None => shared,
         };
         if let Some(observed) = observed {
@@ -74,8 +67,6 @@ pub(crate) fn reports(
     }
     reports
 }
-
-type MetricKey = (TenantLabel, SfuLabel, Companion);
 
 type CaptionSchedule = HashMap<Option<TenantId>, CaptionObservation>;
 
@@ -180,18 +171,11 @@ fn severity(state: CompanionState) -> u8 {
     }
 }
 
-fn sample(
-    tally: &mut HashMap<MetricKey, (CompanionState, bool)>,
-    target: &ProbeTarget,
-    snapshot: CompanionSnapshot,
-) {
-    let (tenant, sfu) = target.labels();
+fn sample(tally: &mut HashMap<Companion, (CompanionState, bool)>, snapshot: CompanionSnapshot) {
     for companion in Companion::ALL {
         let state = snapshot.status(companion).state;
         let regressed = snapshot.regressed(companion);
-        let entry = tally
-            .entry((tenant, sfu, companion))
-            .or_insert((state, regressed));
+        let entry = tally.entry(companion).or_insert((state, regressed));
         if severity(state) > severity(entry.0) {
             entry.0 = state;
         }
@@ -199,11 +183,7 @@ fn sample(
     }
 }
 
-fn publish(
-    observations: Vec<Observation>,
-    previous: &mut HashSet<MetricKey>,
-    captions: &mut CaptionSchedule,
-) {
+fn publish(observations: Vec<Observation>, captions: &mut CaptionSchedule) {
     let mut tally = HashMap::new();
     let mut current_captions = HashMap::new();
     for Observation {
@@ -214,7 +194,7 @@ fn publish(
     {
         let probes = target.sfu.companions();
         probes.publish(results);
-        sample(&mut tally, &target, probes.snapshot());
+        sample(tally.entry(target.labels()).or_default(), probes.snapshot());
         if let Some(completed) = captions_completed {
             current_captions.insert(
                 target.tenant,
@@ -228,18 +208,17 @@ fn publish(
         }
     }
     *captions = current_captions;
-    let current: HashSet<_> = tally.keys().copied().collect();
-    for &(tenant, sfu, companion) in previous.difference(&current) {
-        record_companion_status(tenant, sfu, companion, None, false);
+    for (&(tenant, sfu), states) in &tally {
+        for (&companion, &(state, regressed)) in states {
+            record_companion_status(tenant, sfu, companion, state, regressed);
+        }
     }
-    for ((tenant, sfu, companion), (state, regressed)) in tally {
-        record_companion_status(tenant, sfu, companion, Some(state), regressed);
-    }
-    *previous = current;
     let unix_seconds = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    record_companion_snapshot_time(unix_seconds);
+    for (tenant, sfu) in tally.into_keys() {
+        record_companion_snapshot_time(tenant, sfu, unix_seconds);
+    }
 }
 
 /// Launch bounded sweeps and discard observations from superseded routing.
@@ -283,7 +262,6 @@ async fn run(
     interval: Duration,
 ) {
     let mut updates = resolver.subscribe_table_updates();
-    let mut previous = HashSet::new();
     let mut captions = CaptionSchedule::new();
     loop {
         updates.borrow_and_update();
@@ -310,9 +288,7 @@ async fn run(
             if stop.is_cancelled() {
                 return;
             }
-            if !resolver
-                .with_current_table(&table, || publish(results, &mut previous, &mut captions))
-            {
+            if !resolver.with_current_table(&table, || publish(results, &mut captions)) {
                 continue;
             }
         }

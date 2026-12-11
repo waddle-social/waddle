@@ -1,12 +1,15 @@
 //! Bounded attributes for SFU companion probes. Never label an SFU URL,
 //! API key or probe reason.
 
-use super::sealed;
-use super::MetricAttribute;
+use serde::Serialize;
 use waddle_sfu::Companion;
 
+use super::sealed;
+use super::MetricAttribute;
+
 /// `sfu` — shared or dedicated to the tenant named by the `tenant` label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SfuLabel {
     Shared,
     Dedicated,
@@ -36,7 +39,6 @@ impl MetricAttribute for Companion {
 
     fn value(&self) -> &'static str {
         match self {
-            Self::Version => "version",
             Self::Recorder => "recorder",
             Self::Captions => "captions",
         }

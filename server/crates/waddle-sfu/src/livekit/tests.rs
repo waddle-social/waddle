@@ -2503,7 +2503,7 @@ async fn rotating_credentials_keeps_registry_revocations_and_existing_executor()
         ..fixture_config()
     };
     let rotation = sfu
-        .prepare_rotation_with_admin(rotated, Arc::clone(&new_admin) as Arc<_>)
+        .prepare_rotation_with_admin(rotated, Arc::clone(&new_admin) as Arc<_>, None)
         .expect("same endpoint");
     // Planning a candidate must not publish its credentials.
     assert_ne!(sfu.webhook_secret().as_bytes(), new_webhook.as_bytes());

@@ -46,9 +46,6 @@ pub enum SfuError {
     #[error("LiveKit admin request failed")]
     AdminRequest(#[source] reqwest::Error),
 
-    #[error("this LiveKit admin client does not support caption probes")]
-    CaptionProbeUnsupported,
-
     #[error("LiveKit admin call returned status {status}: {body}")]
     AdminCallFailed { status: u16, body: String },
 }

@@ -1183,8 +1183,6 @@ pub struct SfuCompanionStatus {
 pub struct TenantSfuCompanions {
     /// Which SFU the results describe.
     pub sfu: TenantSfuKind,
-    /// SFU version probe.
-    pub version: SfuCompanionStatus,
     /// Recorder probe.
     pub recorder: SfuCompanionStatus,
     /// Captioning worker probe.
@@ -1911,7 +1909,12 @@ mod tests {
             companions["properties"]["sfu"]["enum"],
             serde_json::json!(["shared", "dedicated"])
         );
-        for companion in ["version", "recorder", "captions"] {
+        assert_eq!(
+            companions["required"],
+            serde_json::json!(["captions", "recorder", "sfu"])
+        );
+        assert!(companions["properties"].get("version").is_none());
+        for companion in ["recorder", "captions"] {
             let probe = &companions["properties"][companion];
             assert_eq!(
                 probe["properties"]["state"]["enum"],

@@ -115,6 +115,7 @@ mod webhook {
         AdminCallSite, ApiKey, ApiSecret, CallId, ListedRoom, LiveKitAdmin, LiveKitSfu,
         RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
     };
+    use waddle_xmpp::telemetry::test_support;
 
     const KEY: &str = "test-binding-provider-key";
     const SECRET: &str = "test-binding-provider-secret-at-least-32-bytes";
@@ -189,6 +190,7 @@ mod webhook {
 
     #[tokio::test]
     async fn probe_room_webhooks_bypass_durable_call_processing() {
+        let metrics = test_support::acquire().await;
         let secret = ApiSecret::from_text(SECRET).expect("secret");
         let config = SfuConfig {
             api_key: ApiKey::new(KEY),
@@ -246,6 +248,20 @@ mod webhook {
             )
             .await,
             StatusCode::UNAUTHORIZED
+        );
+        let samples = metrics
+            .counter_samples("waddle.call.webhook.events")
+            .expect("webhook counter");
+        assert!(
+            samples.contains(&(
+                4,
+                vec![
+                    ("event".into(), "unknown".into()),
+                    ("outcome".into(), "probe_room".into()),
+                    ("tenant".into(), "unknown".into()),
+                ],
+            )),
+            "{samples:?}"
         );
     }
 

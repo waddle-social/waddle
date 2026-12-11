@@ -37,8 +37,8 @@ mod turn;
 mod webhook;
 
 pub use admin::{
-    AdminCallObserver, AdminCallSite, AdminOp, ListedRoom, ListedRoomName, LiveKitAdmin,
-    LiveParticipant, RoomOccupancy,
+    AdminCallObserver, AdminCallSite, AdminOp, CaptionProbeAdmin, ListedProbeRoom, ListedRoom,
+    ListedRoomName, LiveKitAdmin, LiveParticipant, RoomOccupancy,
 };
 pub use call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,

@@ -27,7 +27,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{encode, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -222,43 +222,48 @@ impl RoomOccupancy {
     }
 }
 
+/// A room created by a caption probe, with its creation time from LiveKit.
+pub struct ListedProbeRoom {
+    pub name: ProbeRoomName,
+    pub created_at: DateTime<Utc>,
+}
+
+/// LiveKit admin operations on the isolated caption probe rooms.
+pub trait CaptionProbeAdmin: Send + Sync + 'static {
+    fn create_probe_room<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        empty_timeout_secs: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>>;
+
+    fn dispatch_probe_agent<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        worker: &'a CaptionWorkerName,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>>;
+
+    fn probe_agent_joined<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        worker: &'a CaptionWorkerName,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, SfuError>> + Send + 'a>>;
+
+    fn delete_probe_room<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>>;
+
+    fn list_probe_rooms(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ListedProbeRoom>, SfuError>> + Send + '_>>;
+}
+
 /// Abstract LiveKit admin operations. Public so integration tests in
 /// consuming crates (e.g. `waddle-xmpp`'s XEP-0272 Muji suite) can
 /// inject a recording mock via [`crate::LiveKitSfu::with_admin`]; the
 /// production implementation is [`ReqwestLiveKitAdmin`] and is
 /// constructed automatically by [`crate::LiveKitSfu::try_new`].
 pub trait LiveKitAdmin: Send + Sync + 'static {
-    fn create_probe_room<'a>(
-        &'a self,
-        _room: &'a ProbeRoomName,
-        _empty_timeout_secs: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
-        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
-    }
-
-    fn dispatch_probe_agent<'a>(
-        &'a self,
-        _room: &'a ProbeRoomName,
-        _worker: &'a CaptionWorkerName,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
-        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
-    }
-
-    fn probe_agent_joined<'a>(
-        &'a self,
-        _room: &'a ProbeRoomName,
-        _worker: &'a CaptionWorkerName,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, SfuError>> + Send + 'a>> {
-        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
-    }
-
-    fn delete_probe_room<'a>(
-        &'a self,
-        _room: &'a ProbeRoomName,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
-        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
-    }
-
     /// List every active LiveKit room. This uses the cluster-wide
     /// `roomList` grant rather than a room-scoped `roomAdmin` grant.
     fn list_rooms(
@@ -565,40 +570,40 @@ impl ReqwestLiveKitAdmin {
         site: AdminCallSite,
         names: Vec<String>,
     ) -> Result<Vec<ListedRoom>, SfuError> {
-        let result = async {
-            let token = self.mint_list_rooms_token(site)?;
-            let url = self
-                .base_url
-                .join("twirp/livekit.RoomService/ListRooms")
-                .map_err(SfuError::AdminUrl)?;
-            let response = self
-                .http
-                .post(url)
-                .bearer_auth(token)
-                .json(&ListRoomsRequest { names })
-                .send()
-                .await
-                .map_err(SfuError::AdminRequest)?;
-            let status = response.status();
-            if status.is_success() {
-                return Ok(response
-                    .json::<ListRoomsResponse>()
-                    .await
-                    .map_err(SfuError::AdminRequest)?
-                    .rooms);
-            }
-            let body = response.text().await.unwrap_or_default();
-            Err(SfuError::AdminCallFailed {
-                status: status.as_u16(),
-                body: truncate(body, 256),
-            })
-        }
-        .await;
+        let result = self.fetch_room_inventory(site, names).await;
         self.observe(AdminOp::ListRooms, result)
+    }
+
+    async fn fetch_room_inventory<R: serde::de::DeserializeOwned>(
+        &self,
+        site: AdminCallSite,
+        names: Vec<String>,
+    ) -> Result<Vec<R>, SfuError> {
+        let token = self.mint_list_rooms_token(site)?;
+        let response = self
+            .send(
+                &token,
+                "twirp/livekit.RoomService/ListRooms",
+                &ListRoomsRequest { names },
+            )
+            .await?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response
+                .json::<ListRoomsResponse<R>>()
+                .await
+                .map_err(SfuError::AdminRequest)?
+                .rooms);
+        }
+        let body = response.text().await.unwrap_or_default();
+        Err(SfuError::AdminCallFailed {
+            status: status.as_u16(),
+            body: truncate(body, 256),
+        })
     }
 }
 
-impl LiveKitAdmin for ReqwestLiveKitAdmin {
+impl CaptionProbeAdmin for ReqwestLiveKitAdmin {
     fn create_probe_room<'a>(
         &'a self,
         room: &'a ProbeRoomName,
@@ -682,6 +687,24 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
         })
     }
 
+    fn list_probe_rooms(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ListedProbeRoom>, SfuError>> + Send + '_>> {
+        Box::pin(async move {
+            Ok(self
+                .fetch_room_inventory::<ListedProbeRoomWire>(
+                    AdminCallSite::CompanionProbe,
+                    Vec::new(),
+                )
+                .await?
+                .into_iter()
+                .filter_map(ListedProbeRoomWire::into_probe_room)
+                .collect())
+        })
+    }
+}
+
+impl LiveKitAdmin for ReqwestLiveKitAdmin {
     fn list_rooms(
         &self,
         site: AdminCallSite,
@@ -881,9 +904,30 @@ struct ListRoomsRequest {
 }
 
 #[derive(Deserialize)]
-struct ListRoomsResponse {
+#[serde(bound(deserialize = "R: Deserialize<'de>"))]
+struct ListRoomsResponse<R> {
     #[serde(default)]
-    rooms: Vec<ListedRoom>,
+    rooms: Vec<R>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedProbeRoomWire {
+    name: String,
+    #[serde(default, deserialize_with = "deserialize_optional_u64")]
+    creation_time: Option<u64>,
+}
+
+impl ListedProbeRoomWire {
+    fn into_probe_room(self) -> Option<ListedProbeRoom> {
+        let name = ProbeRoomName::parse(self.name)?;
+        let timestamp = i64::try_from(self.creation_time?).ok()?;
+        if timestamp == 0 {
+            return None;
+        }
+        let created_at = DateTime::from_timestamp_secs(timestamp)?;
+        Some(ListedProbeRoom { name, created_at })
+    }
 }
 
 #[derive(Deserialize)]
@@ -1510,7 +1554,7 @@ mod tests {
             {"name":"general@muc.waddle.social","sid":"RM_1","numParticipants":"2"},
             {"name":"empty@muc.waddle.social","numParticipants":0}
         ]}"#;
-        let parsed: ListRoomsResponse = serde_json::from_str(body).expect("parses");
+        let parsed: ListRoomsResponse<ListedRoom> = serde_json::from_str(body).expect("parses");
         assert_eq!(
             parsed.rooms,
             vec![
@@ -1524,6 +1568,39 @@ mod tests {
                     sid: None,
                     num_participants: Some(0),
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn probe_room_inventory_accepts_only_probe_names_and_known_creation_times() {
+        let body = r#"{"rooms":[
+            {"name":"waddle-probe-~f3fd8debfe7d49c6ac0f8e633e0fc89a","creationTime":"1782907100"},
+            {"name":"waddle-probe-~e7cb558365ec4bacbdd4b77b2f376c12","creationTime":1782907200},
+            {"name":"waddle-probe-~3951a356af70451b932ae1bc2c8cacec"},
+            {"name":"waddle-probe-~b7596e341e7649da87d2f5a5622600fc","creationTime":"0"},
+            {"name":"waddle-probe-~foreign","creationTime":"1782907100"},
+            {"name":"general@muc.waddle.social","creationTime":"1782907100"}
+        ]}"#;
+        let listed: ListRoomsResponse<ListedProbeRoomWire> =
+            serde_json::from_str(body).expect("LiveKit ListRooms JSON");
+        let probe_rooms: Vec<_> = listed
+            .rooms
+            .into_iter()
+            .filter_map(ListedProbeRoomWire::into_probe_room)
+            .map(|room| (room.name.as_str().to_owned(), room.created_at.timestamp()))
+            .collect();
+        assert_eq!(
+            probe_rooms,
+            [
+                (
+                    "waddle-probe-~f3fd8debfe7d49c6ac0f8e633e0fc89a".to_owned(),
+                    1782907100,
+                ),
+                (
+                    "waddle-probe-~e7cb558365ec4bacbdd4b77b2f376c12".to_owned(),
+                    1782907200,
+                ),
             ]
         );
     }

@@ -5,12 +5,16 @@ use std::pin::Pin;
 use std::sync::RwLock;
 use std::time::Duration;
 
+use chrono::Utc;
 use serde::Serialize;
 
-use crate::admin::LiveKitAdmin;
+use crate::admin::CaptionProbeAdmin;
+use crate::SfuError;
 
 const PROBE_ROOM_PREFIX: &str = "waddle-probe-~";
 const PROBE_ROOM_EMPTY_TIMEOUT_SECS: u32 = 30;
+const PROBE_ROOM_MAX_AGE: chrono::Duration = chrono::Duration::minutes(2);
+const MAX_STALE_ROOM_DELETIONS: usize = 4;
 const CAPTION_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 const CAPTION_JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 const CAPTION_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -19,7 +23,7 @@ const CAPTION_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const CAPTION_PROBE_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// A throwaway LiveKit room. The tilde keeps it outside the CallId namespace.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ProbeRoomName(String);
 
 impl ProbeRoomName {
@@ -34,6 +38,10 @@ impl ProbeRoomName {
         &self.0
     }
 
+    pub fn parse(name: String) -> Option<Self> {
+        Self::matches(&name).then_some(Self(name))
+    }
+
     pub fn matches(name: &str) -> bool {
         name.strip_prefix(PROBE_ROOM_PREFIX)
             .filter(|suffix| suffix.len() == 32)
@@ -45,19 +53,17 @@ impl ProbeRoomName {
 /// A requirement that the SFU's companion probe can observe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Companion {
-    Version,
     Recorder,
     Captions,
 }
 
 impl Companion {
-    pub const ALL: [Self; 3] = [Self::Version, Self::Recorder, Self::Captions];
+    pub const ALL: [Self; 2] = [Self::Recorder, Self::Captions];
 
     const fn index(self) -> usize {
         match self {
-            Self::Version => 0,
-            Self::Recorder => 1,
-            Self::Captions => 2,
+            Self::Recorder => 0,
+            Self::Captions => 1,
         }
     }
 }
@@ -139,11 +145,8 @@ impl CompanionProbeApi for LiveKitCompanionApi {
     ) -> CompanionProbeFuture<'a> {
         Box::pin(async move {
             match companion {
-                Companion::Version => CompanionStatus::missing(
-                    "server version is not verifiable through the LiveKit API",
-                ),
                 Companion::Recorder => CompanionStatus::missing(
-                    "recorder readiness will be proven by a short recording to the storage target in #3642",
+                    "recorder readiness is proven by a short recording to the storage target, which is not available yet",
                 ),
                 Companion::Captions => match worker {
                     None => CompanionStatus::missing("caption worker name is not configured"),
@@ -161,55 +164,84 @@ impl CompanionProbeApi for LiveKitCompanionApi {
 }
 
 async fn probe_captions(sfu: &crate::TenantSfu, worker: &CaptionWorkerName) -> CompanionStatus {
+    let Some(admin) = sfu.caption_probe_admin() else {
+        return CompanionStatus::failing("caption probe admin is unavailable");
+    };
     let room = ProbeRoomName::random();
-    let status = check_caption_agent(sfu.companion_admin().as_ref(), &room, worker).await;
+    // Clean up old rooms while the current probe waits for the worker.
+    let (status, ()) = tokio::join!(
+        async {
+            let status = check_caption_agent(admin.as_ref(), &room, worker).await;
+            // CreateRoom may succeed remotely after it times out here. Always
+            // attempt deletion with the latest credentials.
+            let current_admin = sfu.caption_probe_admin();
+            delete_probe_room(current_admin.as_deref().unwrap_or(admin.as_ref()), &room).await;
+            status
+        },
+        delete_stale_probe_rooms(admin.as_ref(), &room),
+    );
+    status
+}
 
-    // A timed-out CreateRoom may have succeeded remotely. Always attempt
-    // deletion, using the provider's current credentials in case they rotated.
-    let admin = sfu.companion_admin();
-    if !matches!(
-        tokio::time::timeout(CAPTION_RPC_TIMEOUT, admin.delete_probe_room(&room)).await,
-        Ok(Ok(()))
-    ) {
+async fn caption_rpc<T>(request: impl Future<Output = Result<T, SfuError>>) -> Option<T> {
+    tokio::time::timeout(CAPTION_RPC_TIMEOUT, request)
+        .await
+        .ok()?
+        .ok()
+}
+
+async fn delete_probe_room(admin: &dyn CaptionProbeAdmin, room: &ProbeRoomName) {
+    if caption_rpc(admin.delete_probe_room(room)).await.is_none() {
         tracing::warn!(
             room = room.as_str(),
             "could not delete LiveKit caption probe room"
         );
     }
-    status
+}
+
+async fn delete_stale_probe_rooms(admin: &dyn CaptionProbeAdmin, active_room: &ProbeRoomName) {
+    let Some(rooms) = caption_rpc(admin.list_probe_rooms()).await else {
+        tracing::warn!("could not list LiveKit caption probe rooms for cleanup");
+        return;
+    };
+    let cutoff = Utc::now() - PROBE_ROOM_MAX_AGE;
+    let deletions = rooms
+        .into_iter()
+        .filter(|room| room.created_at < cutoff && &room.name != active_room)
+        .take(MAX_STALE_ROOM_DELETIONS)
+        .map(|room| async move {
+            tracing::debug!(
+                room = room.name.as_str(),
+                "deleting stale LiveKit caption probe room"
+            );
+            delete_probe_room(admin, &room.name).await;
+        });
+    futures::future::join_all(deletions).await;
 }
 
 async fn check_caption_agent(
-    admin: &dyn LiveKitAdmin,
+    admin: &dyn CaptionProbeAdmin,
     room: &ProbeRoomName,
     worker: &CaptionWorkerName,
 ) -> CompanionStatus {
     // CreateDispatch auto-creates a default room only when enabled on the SFU.
-    if !matches!(
-        tokio::time::timeout(
-            CAPTION_RPC_TIMEOUT,
-            admin.create_probe_room(room, PROBE_ROOM_EMPTY_TIMEOUT_SECS),
-        )
-        .await,
-        Ok(Ok(()))
-    ) {
+    if caption_rpc(admin.create_probe_room(room, PROBE_ROOM_EMPTY_TIMEOUT_SECS))
+        .await
+        .is_none()
+    {
         return CompanionStatus::failing("could not create caption probe room");
     }
-    if !matches!(
-        tokio::time::timeout(
-            CAPTION_RPC_TIMEOUT,
-            admin.dispatch_probe_agent(room, worker)
-        )
-        .await,
-        Ok(Ok(()))
-    ) {
+    if caption_rpc(admin.dispatch_probe_agent(room, worker))
+        .await
+        .is_none()
+    {
         return CompanionStatus::failing("could not dispatch caption worker");
     }
 
     let joined = tokio::time::timeout(CAPTION_JOIN_TIMEOUT, async {
         loop {
             if admin.probe_agent_joined(room, worker).await? {
-                return Ok::<(), crate::SfuError>(());
+                return Ok::<(), SfuError>(());
             }
             tokio::time::sleep(CAPTION_POLL_INTERVAL).await;
         }
@@ -225,7 +257,6 @@ async fn check_caption_agent(
 /// One complete observation of one SFU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CompanionResults {
-    version: CompanionStatus,
     recorder: CompanionStatus,
     captions: CompanionStatus,
 }
@@ -234,7 +265,6 @@ impl Default for CompanionResults {
     fn default() -> Self {
         let pending = CompanionStatus::missing("probe has not run yet");
         Self {
-            version: pending,
             recorder: pending,
             captions: pending,
         }
@@ -244,7 +274,6 @@ impl Default for CompanionResults {
 impl CompanionResults {
     pub const fn status(&self, companion: Companion) -> CompanionStatus {
         match companion {
-            Companion::Version => self.version,
             Companion::Recorder => self.recorder,
             Companion::Captions => self.captions,
         }
@@ -256,7 +285,7 @@ impl CompanionResults {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CompanionSnapshot {
     pub results: CompanionResults,
-    ever_ready: [bool; 3],
+    ever_ready: [bool; Companion::ALL.len()],
 }
 
 impl CompanionSnapshot {
@@ -274,19 +303,8 @@ impl CompanionSnapshot {
 pub struct CompanionProbes(RwLock<CompanionSnapshot>);
 
 impl CompanionProbes {
-    /// Collect without publishing, so a caller can discard stale results after
-    /// a manifest or credential change. No lock is held across a request.
-    pub async fn collect(
-        api: &dyn CompanionProbeApi,
-        sfu: &crate::TenantSfu,
-        worker: Option<&CaptionWorkerName>,
-        timeout: Duration,
-    ) -> CompanionResults {
-        Self::collect_scheduled(api, sfu, worker, timeout, Some(timeout)).await
-    }
-
-    /// Collect the metadata statuses and keep the last caption status when
-    /// the active probe is between runs.
+    /// Collect without publishing so a caller can discard stale results.
+    /// Keep the last caption status when the active probe is between runs.
     pub async fn collect_scheduled(
         api: &dyn CompanionProbeApi,
         sfu: &crate::TenantSfu,
@@ -299,21 +317,14 @@ impl CompanionProbes {
                 .await
                 .unwrap_or(CompanionStatus::failing("probe timed out"))
         };
-        let (version, recorder, captions) = tokio::join!(
-            probe(Companion::Version, timeout),
-            probe(Companion::Recorder, timeout),
-            async {
-                match captions_timeout {
-                    Some(timeout) => probe(Companion::Captions, timeout).await,
-                    None => sfu.companions().snapshot().status(Companion::Captions),
-                }
-            },
-        );
-        CompanionResults {
-            version,
-            recorder,
-            captions,
-        }
+        let captions = async {
+            match captions_timeout {
+                Some(timeout) => probe(Companion::Captions, timeout).await,
+                None => sfu.companions().snapshot().status(Companion::Captions),
+            }
+        };
+        let (recorder, captions) = tokio::join!(probe(Companion::Recorder, timeout), captions);
+        CompanionResults { recorder, captions }
     }
 
     pub fn publish(&self, results: CompanionResults) {

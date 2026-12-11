@@ -928,6 +928,7 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
     use waddle_sfu::{
         CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionStatus,
     };
+    use waddle_xmpp::telemetry::test_support;
 
     struct Api {
         recorder_ready: Arc<AtomicBool>,
@@ -966,6 +967,7 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
         .expect("expected probe observation");
     }
 
+    let metrics = test_support::acquire().await;
     let dir = tempfile::tempdir().expect("tempdir");
     secrets_for_a(dir.path());
     let manifests = [
@@ -1025,6 +1027,7 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
     let report =
         companion_report_for_test(resolver.clone(), Some(shared_handle.clone())).expect("report");
     assert_eq!(report["companions"]["a.example"]["sfu"], "dedicated");
+    assert!(report["companions"]["a.example"].get("version").is_none());
     assert_eq!(
         report["companions"]["a.example"]["recorder"],
         json!({"state": "failing", "reason": "recorder unavailable"})
@@ -1048,6 +1051,26 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
     assert_eq!(caption_checks.load(Ordering::SeqCst), 2);
     tokio::time::advance(Duration::from_secs(300)).await;
     wait_for(|| caption_checks.load(Ordering::SeqCst) == 4).await;
+
+    let (table, rejected) = resolver.build_table_isolated(&manifests[1..]);
+    assert!(rejected.is_empty());
+    resolver.replace_table(table);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    wait_for(|| caption_checks.load(Ordering::SeqCst) == 5).await;
+
+    // The cumulative reader can retain the last observation of a retired SFU.
+    // A later sweep must leave that observation alone.
+    let ready_samples = metrics
+        .gauge_samples("waddle.call.companion.ready")
+        .expect("companion status samples");
+    assert!(ready_samples.contains(&(
+        1,
+        vec![
+            ("companion".into(), "recorder".into()),
+            ("sfu".into(), "dedicated".into()),
+            ("tenant".into(), "a.example".into()),
+        ],
+    )));
     stop.cancel();
     task.await.expect("probe task stops");
 }

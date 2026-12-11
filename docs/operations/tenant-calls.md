@@ -713,7 +713,7 @@ delivery or request no tenant owns are all `unknown`.
 | `waddle.call.setup.attempted` | counter | none | Jingle `session-initiate`s of the tenant. |
 | `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
 | `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
-| `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Deliveries that fail verification, and `unknown_tenant`, are `tenant="unknown"`. |
+| `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, and `unknown_tenant` use `tenant="unknown"`. |
 | `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant, as this replica sees them. |
 | `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
 | `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
@@ -740,15 +740,19 @@ is the query to build it on once an operator picks a threshold.
 
 The supported minimum is LiveKit server **v1.13.11** and LiveKit Egress
 **v1.15.0**. Newer versions are allowed on a best-effort basis. This applies to
-both the shared SFU and every dedicated SFU. Raising a minimum or adding a
-requirement requires 60 days' notice, starting when the chart that meets it is
-published (less for a security release). Enforcement of the deadline, the
-no-grace rule for new dedicated SFUs, and durable history of prior readiness
-are #3331. A companion that was ready and later fails never shuts down calls.
+both the shared SFU and every dedicated SFU.
+LiveKit's admin API does not expose the server version, so the server does
+not check the minimum versions. [LiveKit protocol revision](https://github.com/livekit/livekit/blob/v1.13.11/go.mod)
+
+Raising a minimum or adding a requirement requires 60 days' notice, starting
+when the chart that meets it is published (less for a security release).
+Enforcement of the deadline, the no-grace rule for new dedicated SFUs, and
+durable history of prior readiness are #3331. A companion that was ready and
+later fails never shuts down calls.
 
 Each server replica sweeps the shared SFU and each configured dedicated SFU
 at startup, after a manifest publication, and 60 seconds after the last
-completed sweep. The version and recorder checks have a five-second deadline.
+completed sweep. The recorder check has a five-second deadline.
 The captions check runs on the first sweep for an SFU configuration,
 including after credential rotation, then on the first sweep at least five
 minutes after the last captions check. Other sweeps keep the latest captions
@@ -768,11 +772,6 @@ The server reports the following states, with a short reason:
 
 ### What each probe checks
 
-- **Version** reports `missing`. The server version is
-  not verifiable through the LiveKit API. The admin RPCs expose no server
-  version, and the HTTP health handler returns readiness text. The documented minimum
-  versions apply. [LiveKit protocol revision](https://github.com/livekit/livekit/blob/v1.13.11/go.mod),
-  [HTTP health handler](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/server.go#L443-L464)
 - **Recorder** reports `missing` until #3642 proves readiness with a short
   recording to the configured storage target. `ListEgress` only reads the
   SFU's store. [LiveKit Egress listing](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/ioservice.go#L153-L180),
@@ -789,18 +788,20 @@ The server reports the following states, with a short reason:
   [LiveKit worker assignment](https://github.com/livekit/livekit/blob/v1.13.11/pkg/agent/worker.go#L407-L423)
 
 Caption probe rooms use the reserved `waddle-probe-~` prefix and a random
-UUID. They have a 30-second empty timeout and never enter call webhook
-processing. The server attempts to delete the room on success, error, and
-timeout, and logs cleanup failures. Room creation, dispatch, and cleanup
-each have a five-second deadline. Readiness covers the worker's ability to
-join a room.
+UUID. They have a 30-second empty timeout. Their webhooks are acknowledged
+before call processing and counted with `outcome="probe_room"`. The server
+attempts to delete the room on success, error, and timeout. Each active captions
+probe also lists rooms on that SFU and attempts to delete up to four probe
+rooms older than two minutes. Cleanup failures are logged. Room creation,
+dispatch, room listing, and each deletion have a five-second deadline.
+Readiness covers the worker's ability to join a room.
 
 ### Status, metrics and discovery
 
 The server includes `companions` in its existing in-cluster admin
 `GET /tenants` response, alongside the served tenant IDs. The operator copies
 the relevant observation to `WaddleTenant.status.sfuCompanions`, including
-`sfu` (`shared` or `dedicated`) and the `version`, `recorder` and `captions`
+`sfu` (`shared` or `dedicated`) and the `recorder` and `captions`
 objects (each with `state` and `reason`). A shared observation is copied to
 all tenants assigned the shared SFU; a dedicated configuration never
 inherits the shared observation. A report that confirms no SFU clears the
@@ -812,14 +813,16 @@ readiness.
 The three one-hot gauges `waddle.call.companion.ready`, `.missing` and
 `.failing` publish one or zero for each `tenant`, `sfu`, `companion` tuple.
 The fourth, `waddle.call.companion.failed_after_ready`, stays one while a
-previously verified companion is not ready and returns to zero on recovery
-or removal. History is process-local until #3331. The shared SFU uses
+previously verified companion is not ready and returns to zero on recovery.
+History is process-local until #3331. The shared SFU uses
 `tenant="unknown", sfu="shared"`; a dedicated SFU uses the bounded tenant
 label and `sfu="dedicated"`. Dedicated tenants beyond the label budget share
 `unknown`, whose gauges reflect the worst state and any regression. No URL,
-worker name, API credential or reason is a metric label. The freshness gauge
-`waddle.call.companion.snapshot_time` is recorded last. The
-`SfuCompanionFailingAfterReady` alert fires on a regression in a fresh sweep.
+worker name, API credential or reason is a metric label. Each sweep records
+`waddle.call.companion.snapshot_time` last for the observed `tenant`, `sfu`
+pairs. The exporter can retain values for a retired pair, but its snapshot
+time stops advancing. `SfuCompanionFailingAfterReady` requires ten continuous
+minutes of regression with a matching snapshot at most five minutes old.
 
 Recording (#1565) and caption commands (#3346) must call
 `SfuService::companion_ready(tenant, Companion::Recorder)` or
