@@ -96,13 +96,23 @@ schema.#Project & {
 					echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 					helm lint charts/livekit-sfu \
 					  --set apiKeys.existingSecret=livekit-sfu-api-keys \
+					  --set signaling.host=sfu.waddle.social \
+					  --set signaling.tlsSecretName=sfu-waddle-social-tls \
 					  --set webhook.enabled=true \
 					  --set webhook.apiKey=ci-key \
 					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}' \
 					  --set turn.secretName=turn-waddle-social-tls \
 					  --set livekit.turn.enabled=true \
 					  --set livekit.turn.domain=turn.waddle.social \
-					  --set nodePorts.turnUdp.enabled=true
+					  --set livekit.rtc.tcp_port=30881 \
+					  --set livekit.rtc.udp_port=30882 \
+					  --set livekit.turn.udp_port=30478 \
+					  --set livekit.turn.relay_range_start=30000 \
+					  --set livekit.turn.relay_range_end=40000 \
+					  --set nodePorts.rtc.tcp=30881 \
+					  --set nodePorts.rtc.udp=30882 \
+					  --set nodePorts.turnUdp.enabled=true \
+					  --set nodePorts.turnUdp.udp=30478
 					helm package charts/livekit-sfu -d /tmp/charts
 					chart_version="$(helm show chart charts/livekit-sfu | awk '$1 == "version:" { print $2 }')"
 					if helm show chart oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu --version "${chart_version}" >/dev/null 2>&1; then

@@ -1,0 +1,5 @@
+# Overlay for the production HelmRelease values when #3645 moves to 0.3.0.
+# These match the existing Gateway listener and certificate, not new endpoints.
+signaling:
+  host: sfu.waddle.social
+  tlsSecretName: sfu-waddle-social-tls

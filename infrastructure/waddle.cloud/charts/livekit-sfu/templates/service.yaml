@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "livekit-sfu.fullname" . }}
+  name: {{ include "livekit-sfu.fullname" . | quote }}
   labels:
     {{- include "livekit-sfu.labels" . | nindent 4 }}
-  {{- with .Values.service.annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- $signaling := .Values.signaling | default dict }}
+    {{- $endpoint := dict "waddle.social/signaling-host" $signaling.host "waddle.social/signaling-tls-secret" $signaling.tlsSecretName }}
+    {{- toYaml (merge $endpoint (.Values.service.annotations | default dict)) | nindent 4 }}
 spec:
   type: {{ .Values.service.type }}
   ports:

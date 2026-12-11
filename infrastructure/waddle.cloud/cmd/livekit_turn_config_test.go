@@ -207,7 +207,8 @@ func TestProductionHelmReleaseStatesTurnAuthPosture(t *testing.T) {
 
 // Production has run TURN-enabled since the relay went live, while the
 // chart default said `false` — drift that already misled one
-// investigation. The chart defaults must state the production posture.
+// investigation. TURN stays enabled by default, but each release must
+// supply its own domain and UDP port.
 func TestChartDefaultsMatchProductionTurnPosture(t *testing.T) {
 	values := readYAML[chartValues](t, "../charts/livekit-sfu/values.yaml")
 	turn := values.Livekit.Turn
@@ -215,14 +216,14 @@ func TestChartDefaultsMatchProductionTurnPosture(t *testing.T) {
 	if !turn.Enabled {
 		t.Fatal("values.yaml livekit.turn.enabled must default to true (production posture)")
 	}
-	if turn.Domain != "turn.waddle.social" {
-		t.Fatalf("values.yaml livekit.turn.domain = %q, want turn.waddle.social", turn.Domain)
+	if turn.Domain != "" {
+		t.Fatalf("values.yaml livekit.turn.domain = %q, want no default", turn.Domain)
 	}
 	if turn.TTL == nil || *turn.TTL != turnCredentialTTLSeconds {
 		t.Fatalf("values.yaml livekit.turn.ttl_seconds = %v, want %d (see turnCredentialTTLSeconds)", turn.TTL, turnCredentialTTLSeconds)
 	}
-	if turn.UDPPort != turnUDPPort {
-		t.Fatalf("values.yaml livekit.turn.udp_port = %d, want %d", turn.UDPPort, turnUDPPort)
+	if turn.UDPPort != 0 {
+		t.Fatalf("values.yaml livekit.turn.udp_port = %d, want no default", turn.UDPPort)
 	}
 	if !values.NodePorts.TurnUDP.Enabled {
 		t.Fatal("values.yaml nodePorts.turnUdp.enabled must default to true (production posture)")

@@ -8,7 +8,6 @@ image:
 
 imagePullSecrets: []
 nameOverride: ""
-fullnameOverride: ""
 
 serviceAccount:
   create: true
@@ -21,6 +20,10 @@ service:
   type: ClusterIP
   annotations: {}
   port: 7880
+
+# The external HTTPS endpoint. Supply host and tlsSecretName for each release.
+# The chart records them on the Service; it does not create a route or certificate.
+signaling: {}
 
 terminationGracePeriodSeconds: 18000
 
@@ -50,20 +53,13 @@ livekit:
   log_level: info
   rtc:
     use_external_ip: true
-    tcp_port: 30881
-    udp_port: 30882
-  # Defaults state the production posture (TURN live at turn.waddle.social
-  # over TLS/443 + UDP/30478): the previous `enabled: false` default,
-  # while production ran TURN-on via the Flux HelmRelease override, already
-  # misled one investigation.
+    # Supply tcp_port and udp_port to match this release's RTC NodePorts.
+  # TURN stays enabled by default. Supply the domain, udp_port, and
+  # relay_range_start/relay_range_end for each release.
   turn:
     enabled: true
-    domain: turn.waddle.social
-    udp_port: 30478
     tls_port: 443
     external_tls: false
-    relay_range_start: 30000
-    relay_range_end: 40000
     # Validity window of the TURN credentials livekit-server itself mints
     # and hands to clients in the join response; v1.12+ embeds the expiry
     # in the username and enforces it on new allocations (upstream default
@@ -89,16 +85,15 @@ nodePorts:
     enabled: true
     annotations: {}
     externalTrafficPolicy: Cluster
-    tcp: 30881
-    udp: 30882
+    # Supply tcp and udp, distinct cluster-wide NodePorts.
   turnUdp:
     enabled: true
     annotations: {}
     externalTrafficPolicy: Cluster
-    udp: 30478
+    # Supply udp, a distinct cluster-wide NodePort.
 
 turn:
-  secretName: ""
+  # Supply secretName when LiveKit terminates TURN TLS.
   mountPath: /etc/livekit/turn
   certKey: tls.crt
   keyKey: tls.key

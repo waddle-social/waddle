@@ -82,8 +82,10 @@ func TestLivekitProductionChartAndImageVersionsAgree(t *testing.T) {
 			} `yaml:"values"`
 		} `yaml:"spec"`
 	}](t, gitOpsPath("livekit-sfu", "helmrelease.yaml"))
-	if hr.Spec.Chart.Spec.Version != chart.Version {
-		t.Fatalf("production chart version = %q, want exact %q to avoid mixing image and config versions", hr.Spec.Chart.Spec.Version, chart.Version)
+	// Production intentionally stays on 0.2.0 until #3645; publishing
+	// the multi-release chart must not roll the shared SFU.
+	if hr.Spec.Chart.Spec.Version != "0.2.0" || chart.Version != "0.3.0" {
+		t.Fatalf("production chart version = %q, local chart version = %q; want 0.2.0 and 0.3.0 until #3645", hr.Spec.Chart.Spec.Version, chart.Version)
 	}
 	if chart.AppVersion != values.Image.Tag || chart.AppVersion != hr.Spec.Values.Image.Tag {
 		t.Fatalf("chart appVersion %q, default image %q, production image %q must agree", chart.AppVersion, values.Image.Tag, hr.Spec.Values.Image.Tag)

@@ -93,10 +93,20 @@ const livekitChartPath = "../charts/livekit-sfu"
 // not reject this healthy configuration.
 var livekitBaselineValues = []string{
 	"apiKeys.existingSecret=livekit-sfu-api-keys",
+	"signaling.host=sfu.waddle.social",
+	"signaling.tlsSecretName=sfu-waddle-social-tls",
 	"turn.secretName=turn-waddle-social-tls",
+	"livekit.rtc.tcp_port=30881",
+	"livekit.rtc.udp_port=30882",
 	"livekit.turn.enabled=true",
 	"livekit.turn.domain=turn.waddle.social",
+	"livekit.turn.udp_port=30478",
+	"livekit.turn.relay_range_start=30000",
+	"livekit.turn.relay_range_end=40000",
+	"nodePorts.rtc.tcp=30881",
+	"nodePorts.rtc.udp=30882",
 	"nodePorts.turnUdp.enabled=true",
+	"nodePorts.turnUdp.udp=30478",
 }
 
 // renderLivekitChart runs `helm template` against the livekit-sfu chart
