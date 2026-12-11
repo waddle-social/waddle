@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29948810,
+    "build": 29950067,
     "version": "0.1.0",
-    "length": 56790813,
-    "edSignature": "a3M703ZjfXdzTTahpHZPzuhiZjqMSX5WWpmzdGJMwPfGlLFrLdC9EHcNXgwzvVJMS7WzgYYA98GTYd5hV9fqDA==",
+    "length": 56790452,
+    "edSignature": "tE4EZGknarLvX395+I/fUCNgtjUl6IBwWAGBt2iQWEfxL8uc75yszFsJKakcPcmhKJLFb/Rwhz1JOS821u/MAg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29948810-7fd709d/waddle-macos.dmg",
-    "notes": "feat(server): event room owners and admins cancel events, with one community-owner rule (#3618)",
-    "publishedAt": "2026-12-10T19:01:12.957Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29950067-8c49d2c/waddle-macos.dmg",
+    "notes": "build(server): rebuild the Nix member layers",
+    "publishedAt": "2026-12-11T15:55:55.540Z"
   }
 }
