@@ -197,9 +197,9 @@ Future<void> _pumpMicrotasks() async {
 }
 
 void main() {
-  group('Blocking, Invites, Previews, and Trusted Hosts Runtime', () {
+  group('Blocking, Invites, Previews, and Media Preferences Runtime', () {
     test(
-      'SessionRuntime + SurfaceRuntime manage block list, MUC invitations, link preview, #3621 previews, and trustedMediaHosts',
+      'SessionRuntime + SurfaceRuntime manage block list, MUC invitations, link preview, #3621 previews, and media preferences',
       () async {
         final storage = _MemStorage();
         await storage.write('serverOrigin', 'https://example.test');
@@ -409,15 +409,22 @@ void main() {
         });
         expect((preview as Map)['title'], 'Waddle Docs');
 
-        // trustedMediaHosts canonical normalization in preferences.set
+        // Media preference normalization in preferences.set
         await runtime.invoke('preferences.set', {
-          'key': 'trustedMediaHosts',
+          'key': 'mediaDisabledServers',
           'value': ['CDN.Example.COM.', 'invalid..host', 'media.other.org'],
         });
+        await runtime.invoke('preferences.set', {
+          'key': 'mediaDisabledConversations',
+          'value': ['General@MUC.Example.test/nick', 'not-a-jid'],
+        });
         await _pumpMicrotasks();
-        expect(prefEvents.last['trustedMediaHosts'], [
+        expect(prefEvents.last['mediaDisabledServers'], [
           'cdn.example.com',
           'media.other.org',
+        ]);
+        expect(prefEvents.last['mediaDisabledConversations'], [
+          'general@muc.example.test',
         ]);
       },
     );
@@ -804,7 +811,10 @@ void main() {
         });
         bridge.acceptEvent({
           'topic': 'preferences',
-          'data': {'trustedMediaHosts': <String>[]},
+          'data': {
+            'mediaDisabledServers': ['evil.test'],
+            'mediaDisabledConversations': <String>[],
+          },
         });
         bridge.acceptEvent({
           'topic': 'home',
@@ -882,9 +892,8 @@ void main() {
         // Header shows peer activity
         expect(find.textContaining('In a call'), findsOneWidget);
 
-        // Foreign media withheld behind RemoteMediaGateCard
-        expect(find.text('Media from evil.test'), findsOneWidget);
-        expect(find.text('Always load from evil.test'), findsOneWidget);
+        // Media from a server the user turned off is withheld behind the gate
+        expect(find.text('Media is turned off for evil.test'), findsOneWidget);
 
         // Rejected reason displayed inline
         expect(find.text('Not sent · Policy violation'), findsOneWidget);
@@ -900,7 +909,7 @@ void main() {
         // Allow media for message -> opens VerifiedImage -> tap opens MediaGallery
         await tester.tap(find.text('Load media'));
         await tester.pumpAndSettle();
-        expect(find.text('Media from evil.test'), findsNothing);
+        expect(find.text('Media is turned off for evil.test'), findsNothing);
         await tester.ensureVisible(find.bySemanticsLabel('pic.png').first);
         await tester.pumpAndSettle();
         await tester.tap(find.bySemanticsLabel('pic.png').first);
@@ -909,7 +918,7 @@ void main() {
         await tester.tap(find.byTooltip('Close gallery'));
         await tester.pumpAndSettle();
 
-        // Trusted host action persists via preferences.set when re-gated
+        // A new message from the disabled server is gated again
         bridge.acceptEvent({
           'topic': 'conversation',
           'data': {
@@ -932,17 +941,9 @@ void main() {
           },
         });
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Always load from evil.test'));
+        expect(find.text('Media is turned off for evil.test'), findsOneWidget);
+        await tester.tap(find.text('Load media'));
         await tester.pumpAndSettle();
-        expect(
-          calls.any(
-            (c) =>
-                c.$1 == 'preferences.set' &&
-                c.$2['key'] == 'trustedMediaHosts' &&
-                (c.$2['value'] as List).contains('evil.test'),
-          ),
-          isTrue,
-        );
 
         // DM Pin action
         await tester.longPress(find.bySemanticsLabel('photo2.png').first);
@@ -1046,25 +1047,21 @@ void main() {
     );
 
     testWidgets(
-      'RemoteMediaGateCard invokes load once and always allow callbacks',
+      'RemoteMediaGateCard invokes the load once callback',
       (tester) async {
         var once = false;
-        var always = false;
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: RemoteMediaGateCard(
                 host: 'remote.chat',
                 onAllowOnce: () => once = true,
-                onAlwaysAllowHost: () => always = true,
               ),
             ),
           ),
         );
         await tester.tap(find.text('Load media'));
-        await tester.tap(find.text('Always load from remote.chat'));
         expect(once, isTrue);
-        expect(always, isTrue);
       },
     );
 

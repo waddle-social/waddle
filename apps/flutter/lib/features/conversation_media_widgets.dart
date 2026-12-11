@@ -16,19 +16,17 @@ class RemoteMediaGateCard extends StatelessWidget {
     super.key,
     required this.host,
     required this.onAllowOnce,
-    this.onAlwaysAllowHost,
   });
 
   final String? host;
   final VoidCallback onAllowOnce;
-  final VoidCallback? onAlwaysAllowHost;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final label = host != null && host!.isNotEmpty
-        ? 'Media from $host'
-        : 'Media from remote sender';
+        ? 'Media is turned off for $host'
+        : 'Media is turned off here';
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Card.outlined(
@@ -64,11 +62,6 @@ class RemoteMediaGateCard extends StatelessWidget {
                     onPressed: onAllowOnce,
                     child: const Text('Load media'),
                   ),
-                  if (host != null && onAlwaysAllowHost != null)
-                    TextButton(
-                      onPressed: onAlwaysAllowHost,
-                      child: Text('Always load from $host'),
-                    ),
                 ],
               ),
             ],

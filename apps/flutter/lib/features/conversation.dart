@@ -94,7 +94,6 @@ class _ConversationScreenState extends State<ConversationScreen>
   String _previousDraft = '';
   final RemoteMediaConsent _mediaConsent = RemoteMediaConsent();
   String? _mediaAccountKey;
-  String? _syncedPrefsHostsKey;
   final TextEditingController _passwordController = TextEditingController();
   bool _joiningPassword = false;
   Timer? _previewTimer;
@@ -394,7 +393,13 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (position.extentAfter < 180 &&
         _data['loadingOlder'] != true &&
         _data['reachedStart'] != true) {
-      unawaited(_command('conversation.history'));
+      // Automatic paging must not raise an error banner; the explicit
+      // "load older" control still reports failures.
+      unawaited(
+        widget.bridge
+            .invokeQuiet('conversation.history', _args)
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
     }
   }
 
@@ -829,7 +834,6 @@ class _ConversationScreenState extends State<ConversationScreen>
       _avatarEpoch++;
       _mediaConsent.clear();
       _mediaAccountKey = null;
-      _syncedPrefsHostsKey = null;
       _passwordController.clear();
       _joiningPassword = false;
       _previewTimer?.cancel();
@@ -844,7 +848,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _mentions = [];
       _autocompleteItems = [];
     }
-    _syncTrustedMediaHosts();
+    _syncMediaAccount();
     if (connected != _connected) {
       _connected = connected;
       _avatarEpoch++;
@@ -1158,6 +1162,21 @@ class _ConversationScreenState extends State<ConversationScreen>
                 if (widget.group && !_isGroupDm)
                   _menuItem('planning', 'Trip plan', Icons.map_outlined),
                 _menuItem('pins', 'Pinned messages', Icons.push_pin_outlined),
+                _menuItem(
+                  'channelMedia',
+                  _channelMediaOn
+                      ? 'Turn off media in this chat'
+                      : 'Turn on media in this chat',
+                  Icons.perm_media_outlined,
+                ),
+                if (widget.group)
+                  _menuItem(
+                    'serverMedia',
+                    _serverMediaOn
+                        ? 'Turn off media from ${_mediaServer.canonical}'
+                        : 'Turn on media from ${_mediaServer.canonical}',
+                    Icons.perm_media_outlined,
+                  ),
                 _menuItem(
                   'notifications',
                   'Notifications',
@@ -2049,28 +2068,23 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  void _syncTrustedMediaHosts() {
+  void _syncMediaAccount() {
     final accountJid = widget.bridge.session['jid'] as String?;
     if (accountJid != _mediaAccountKey) {
       _mediaAccountKey = accountJid;
-      _syncedPrefsHostsKey = null;
       _mediaConsent.clear();
     }
-    final hosts =
-        (widget.bridge.preferences['trustedMediaHosts'] as List? ?? const [])
-            .whereType<String>()
-            .toList();
-    final prefKey = hosts.join('\u0000');
-    if (prefKey != _syncedPrefsHostsKey) {
-      _syncedPrefsHostsKey = prefKey;
-      _mediaConsent.setTrustedHosts(hosts);
-    }
   }
+
+  List<String> _mediaPref(String key) =>
+      (widget.bridge.preferences[key] as List? ?? const [])
+          .whereType<String>()
+          .toList();
 
   ({bool withheld, MediaHost? host, MediaURLDigest digest}) _messageMediaStatus(
     Map<String, dynamic> message,
   ) {
-    _syncTrustedMediaHosts();
+    _syncMediaAccount();
     final emptyDigest = MediaURLDigest.fromUrls();
     final accountJid = widget.bridge.session['jid'] as String?;
     if (accountJid == null ||
@@ -2095,55 +2109,39 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (inlineImageUrl == null && !hasMediaFiles && !hasPreviewMedia) {
       return (withheld: false, host: null, digest: emptyDigest);
     }
-    final author = _str(
-      message['authorJid'],
-      _str(message['senderJid'], _str(message['from'])),
-    ).trim();
-    final correctionAuthor = _str(message['correctionAuthorJid']).trim();
-    final decision = RemoteMediaPolicy(accountJid).decision(
+    final decision = RemoteMediaPolicy(
+      disabledServers: _mediaPref('mediaDisabledServers'),
+      disabledConversations: _mediaPref('mediaDisabledConversations'),
+    ).decision(
       conversationJid: widget.jid,
-      isRoom: widget.group,
       isLocalEcho: message['isLocalEcho'] == true || message['pending'] == true,
       isEdited: message['edited'] == true,
-      authorJid: author.isEmpty ? null : author,
-      correctionAuthorJid: correctionAuthor.isEmpty ? null : correctionAuthor,
-      matchesLocalRoomSend: message['matchesLocalRoomSend'] == true,
     );
     final digest = MediaURLDigest.fromMessage(
       message,
       inlineImageUrl: inlineImageUrl,
     );
     if (decision.isAllowed ||
-        _mediaConsent.isAllowed(
-          widget.jid,
-          message,
-          digest,
-          withheldHost: decision.host,
-        )) {
+        _mediaConsent.isAllowed(widget.jid, message, digest)) {
       return (withheld: false, host: null, digest: digest);
     }
     return (withheld: true, host: decision.host, digest: digest);
   }
 
-  Future<void> _trustRemoteMediaHost(String host) async {
-    final canonical = MediaHost(host).canonical;
-    if (canonical.isEmpty) {
-      return;
-    }
-    setState(() => _mediaConsent.trustHost(canonical));
-    final next =
-        (widget.bridge.preferences['trustedMediaHosts'] as List? ?? const [])
-            .whereType<String>()
-            .map((e) => MediaHost(e).canonical)
-            .where((e) => e.isNotEmpty)
-            .toList();
-    if (!next.contains(canonical)) {
-      next.add(canonical);
-    }
-    await _command('preferences.set', {
-      'key': 'trustedMediaHosts',
-      'value': next,
-    });
+  bool get _channelMediaOn => !_mediaPref(
+    'mediaDisabledConversations',
+  ).contains(widget.jid.split('/').first.trim().toLowerCase());
+
+  MediaHost get _mediaServer =>
+      MediaHost(widget.jid.split('/').first.split('@').last).server;
+
+  bool get _serverMediaOn =>
+      !_mediaPref('mediaDisabledServers').contains(_mediaServer.canonical);
+
+  Future<void> _setMediaEnabled(String key, String entry, bool on) async {
+    final next = _mediaPref(key)..remove(entry);
+    if (!on) next.add(entry);
+    await _command('preferences.set', {'key': key, 'value': next});
   }
 
   Widget _buildMessageContent(Map<String, dynamic> message) {
@@ -2172,11 +2170,6 @@ class _ConversationScreenState extends State<ConversationScreen>
                 mediaStatus.digest,
               ),
             ),
-            onAlwaysAllowHost: mediaStatus.host == null
-                ? null
-                : () => unawaited(
-                    _trustRemoteMediaHost(mediaStatus.host!.canonical),
-                  ),
           ),
         for (final file in files)
           if (!mediaStatus.withheld || !_isMediaMime(_str(file['mimeType'])))
@@ -3608,6 +3601,18 @@ class _ConversationScreenState extends State<ConversationScreen>
         );
       case 'pins':
         await _pins();
+      case 'channelMedia':
+        await _setMediaEnabled(
+          'mediaDisabledConversations',
+          widget.jid.split('/').first.trim().toLowerCase(),
+          !_channelMediaOn,
+        );
+      case 'serverMedia':
+        await _setMediaEnabled(
+          'mediaDisabledServers',
+          _mediaServer.canonical,
+          !_serverMediaOn,
+        );
       case 'notifications':
         await _notifications();
       case 'settings':
