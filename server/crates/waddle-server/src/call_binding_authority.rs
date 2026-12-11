@@ -59,6 +59,8 @@ pub enum CallBindingAuthorityError {
     Route(#[from] BindingRouteConflict),
     #[error("call does not belong to this tenant")]
     WrongTenant,
+    #[error("active notices require a room call")]
+    NotARoomCall,
     #[error("SFU handle does not match its provider descriptor")]
     ProviderMismatch,
     #[error("the call's bound SFU is unavailable")]
@@ -763,7 +765,7 @@ impl CallBindingAuthority {
             CallRoomOwner::parse(call_id.as_str()),
             Some(CallRoomOwner::MucRoom(_))
         ) {
-            return Err(CallBindingAuthorityError::WrongTenant);
+            return Err(CallBindingAuthorityError::NotARoomCall);
         }
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;

@@ -141,6 +141,7 @@ pub use implementation::AckDestroyCompletion;
 pub use implementation::CancelDestroyCompletion;
 pub use implementation::CancelDestroyCompletionAttempt;
 pub use implementation::CancelPendingReclaimedRoomReservation;
+pub use implementation::CheckRoomActorClaim;
 pub use implementation::CreateInstantRoom;
 pub use implementation::CreateRoom;
 pub use implementation::CreateRoomWithInitialAffiliations;

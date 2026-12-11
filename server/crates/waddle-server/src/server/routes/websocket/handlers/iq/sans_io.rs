@@ -502,14 +502,24 @@ async fn publish_prepared_binding(
                             // An incumbent may still admit participants while
                             // its tenant's call settings are refused.
                             Vec::new()
-                        } else if let Some((room, Ok(language), secret)) = &notice_context {
-                            crate::call_notices::join_events(
-                                &notices, room, &full_jid, language, secret,
-                            )
                         } else {
-                            warn!("could not resolve the owning tenant's notice language");
-                            prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
-                            return None;
+                            match &notice_context {
+                                Some((room, Ok(language), secret)) => {
+                                    crate::call_notices::join_events(
+                                        &notices, room, &full_jid, language, secret,
+                                    )
+                                }
+                                Some((room, Err(error), _)) => {
+                                    warn!(%room, %error, "could not resolve the owning tenant's notice language");
+                                    prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
+                                    return None;
+                                }
+                                None => {
+                                    warn!("active consent notices require a room call");
+                                    prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
+                                    return None;
+                                }
+                            }
                         };
                         let mut publication = prepared.resume(&ctx, binding_id, sfu);
                         if publication.muji_completion.is_some() {

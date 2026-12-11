@@ -59,14 +59,25 @@ impl NoticeTexts {
     }
 
     fn readable(&self, language: &LanguageTag) -> (Lang, &str) {
+        let primary = primary_language(language);
         self.translations
             .iter()
             .find(|(tag, _)| tag.as_str().eq_ignore_ascii_case(language.as_str()))
+            .or_else(|| {
+                self.translations
+                    .iter()
+                    .find(|(tag, _)| primary_language(tag).eq_ignore_ascii_case(primary))
+            })
             .map_or_else(
                 || (Lang::from("en"), self.english.as_str()),
                 |(tag, body)| (Lang::from(tag.as_str()), body.as_str()),
             )
     }
+}
+
+fn primary_language(tag: &LanguageTag) -> &str {
+    let tag = tag.as_str();
+    tag.split_once('-').map_or(tag, |(primary, _)| primary)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -185,11 +196,7 @@ impl<'a> CallNotices<'a> {
         room: &BareJid,
         notice: &impl CallNotice,
     ) -> Result<(), CallNoticeError> {
-        if notice.consent_bearing() {
-            return Err(CallNoticeError::ConsentRequiresActivation);
-        }
-        let snapshot = ActiveNotice::from_notice(notice)?;
-        let language = owner_language(self.state, room)?;
+        let (snapshot, language) = self.prepare_one_off(room, notice)?;
         self.broadcast(room, &snapshot, &language).await
     }
 
@@ -199,11 +206,7 @@ impl<'a> CallNotices<'a> {
         recipient: &FullJid,
         notice: &impl CallNotice,
     ) -> Result<(), CallNoticeError> {
-        if notice.consent_bearing() {
-            return Err(CallNoticeError::ConsentRequiresActivation);
-        }
-        let snapshot = ActiveNotice::from_notice(notice)?;
-        let language = owner_language(self.state, room)?;
+        let (snapshot, language) = self.prepare_one_off(room, notice)?;
         let message = personal_message(
             &snapshot,
             room,
@@ -222,6 +225,19 @@ impl<'a> CallNotices<'a> {
             FullJidDeliveryOutcome::Delivered | FullJidDeliveryOutcome::QueuedDetached => Ok(()),
             _ => Err(CallNoticeError::DeliveryUnavailable),
         }
+    }
+
+    fn prepare_one_off(
+        &self,
+        room: &BareJid,
+        notice: &impl CallNotice,
+    ) -> Result<(ActiveNotice, LanguageTag), CallNoticeError> {
+        if notice.consent_bearing() {
+            return Err(CallNoticeError::ConsentRequiresActivation);
+        }
+        let snapshot = ActiveNotice::from_notice(notice)?;
+        let language = owner_language(self.state, room)?;
+        Ok((snapshot, language))
     }
 
     /// Record consent state before broadcasting it. If delivery fails, the
@@ -379,4 +395,33 @@ pub(crate) fn active_notices(
         notices.push(notice);
     }
     Ok(notices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LanguageTag, NoticeTexts};
+    use xmpp_parsers::message::Lang;
+
+    #[test]
+    fn readable_prefers_exact_then_primary_language_then_english() {
+        let tag = |value| LanguageTag::parse(value).expect("valid language tag");
+        let base = NoticeTexts::new("English").with_translation(tag("nb"), "Norsk");
+        let regional = NoticeTexts::new("English").with_translation(tag("nb-NO"), "Bokmål");
+        let both = base.clone().with_translation(tag("nb-NO"), "Bokmål");
+
+        assert_eq!(
+            both.readable(&tag("NB-no")),
+            (Lang::from("nb-NO"), "Bokmål")
+        );
+        assert_eq!(both.readable(&tag("nb")), (Lang::from("nb"), "Norsk"));
+        assert_eq!(base.readable(&tag("nb-NO")), (Lang::from("nb"), "Norsk"));
+        assert_eq!(
+            regional.readable(&tag("nb")),
+            (Lang::from("nb-NO"), "Bokmål")
+        );
+        assert_eq!(
+            regional.readable(&tag("nn-NO")),
+            (Lang::from("en"), "English")
+        );
+    }
 }

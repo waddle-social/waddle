@@ -14,7 +14,9 @@ The owning tenant governs the call, including visitors.
   or the participant's other resources. Examples are being muted, removed
   or refused, waiting, and nobody being available. They use a normal message
   from the room's bare JID, as in XEP-0045's room-authored informational
-  messages. They are not private chat from another occupant.
+  messages. They are not private chat from another occupant. Only the
+  device in the call gets the notice: it is about that device's place in
+  the call, so the person's other devices stay quiet (decided 2026-12-11).
 - Every message has a short, plain, readable body. A client that does not
   know the feature can still show it. The structured form carries the same
   meaning as a stable code and named plain-text values, for example:
@@ -39,10 +41,16 @@ The owning tenant governs the call, including visitors.
 ## Language
 
 The feature supplies English text and the translations it supports.
+For now features ship English only; a translation is added when a tenant
+asks for one (decided 2026-12-11). Waddle clients do not depend on the
+body's language, since they render the structured form.
 The component selects the owning tenant's call setting `default_language`
 (manifest `calls.defaultLanguage`), not the recipient's home tenant or
-client language. If the feature has no text for that tag it uses English.
-The body's `xml:lang` identifies the actual text language, including fallback.
+client language. It looks for an exact tag first, then the first translation
+with the same primary language subtag, then uses English. Tag comparisons
+ignore case. A tenant set to `nb-NO` can use an `nb` translation, and a tenant
+set to `nb` can use an `nb-NO` translation. The body's `xml:lang` identifies
+the selected translation's tag or `en` for the English fallback.
 
 Waddle clients render the structured code and values in the user's own
 language. If a client does not recognize the code, it still shows the body.

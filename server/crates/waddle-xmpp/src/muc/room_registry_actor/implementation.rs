@@ -1,5 +1,7 @@
 //! Implementation behind the parent module facade.
 
+use kameo::actor::ActorId;
+
 use super::metrics;
 use super::Arc;
 use super::BTreeMap;
@@ -4081,6 +4083,45 @@ impl kameo::message::Message<WireClusteringClaims> for RoomRegistryActor {
 /// Look up a room actor by JID.
 pub struct GetRoom {
     pub room_jid: BareJid,
+}
+
+/// Check the claim of the exact local actor before publishing its room effects.
+pub struct CheckRoomActorClaim {
+    pub room_jid: BareJid,
+    pub actor_id: ActorId,
+}
+
+impl kameo::message::Message<CheckRoomActorClaim> for RoomRegistryActor {
+    type Reply = Result<bool, RoomRegistryError>;
+
+    async fn handle(
+        &mut self,
+        msg: CheckRoomActorClaim,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let Some(entry) = self.rooms.get(&msg.room_jid) else {
+            return Ok(false);
+        };
+        if entry.actor_ref.id() != msg.actor_id || !entry.actor_ref.is_alive() {
+            return Ok(false);
+        }
+        let fence = &entry.claim_fence;
+        let owner = fence.owner();
+        let held = match tokio::time::timeout(
+            ROOM_OWNERSHIP_CALL_TIMEOUT,
+            self.claim_store.fence(&fence.entity, &owner, fence.epoch),
+        )
+        .await
+        {
+            Ok(Ok(held)) => held,
+            Ok(Err(error)) => {
+                warn!(room = %msg.room_jid, %error, "room claim check failed");
+                return Err(RoomRegistryError::OwnershipUnavailable(msg.room_jid));
+            }
+            Err(_) => return Err(RoomRegistryError::OwnershipUnavailable(msg.room_jid)),
+        };
+        Ok(held && self.node_identity.current() == owner)
+    }
 }
 
 /// Whether this registry is the complete, single-node room authority. Wiring

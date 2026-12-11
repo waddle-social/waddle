@@ -5,30 +5,37 @@ use std::time::Duration;
 
 use jid::{BareJid, FullJid, Jid};
 use minidom::Element;
+use waddle_db::DatabaseMamStorage;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::call_binding_runtime::CallBindingManager;
-use waddle_server::call_notices::{CallNotice, CallNotices, NoticeTexts};
+use waddle_server::call_notices::{CallNotice, CallNoticeError, CallNotices, NoticeTexts};
 use waddle_server::db::Database;
 use waddle_server::server::tenant_call_settings::LanguageTag;
 use waddle_server::server::tenant_routing::resolve_tenant_host;
 use waddle_server::test_support::{
-    make_deployment_owner, reload_tenants, router, seed_local_account,
-    websocket_state_with_durable_calls, WebSocketState,
+    broadcast_room_system_message, call_fixture_room_registry, make_deployment_owner,
+    reload_tenants, router, seed_local_account, websocket_state_with_durable_calls, WebSocketState,
 };
 use waddle_sfu::{CallBindingId, CallId, Identity, SfuService};
 use waddle_ws_test_support::iq::{bound_jid, send_iq, send_stanza, unlock_created_room};
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::mam::MAM_NS;
+use waddle_xmpp::mam::{MamStorage, MAM_NS};
 use waddle_xmpp::muc::presence::NS_MUC;
+use waddle_xmpp::muc::room_registry_actor::WireClusteringClaims;
 use waddle_xmpp::ns::JABBER_CLIENT;
+use waddle_xmpp::ownership::{
+    ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
+};
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
-use waddle_xmpp::xep::xep0334::{has_hint, Hint};
+use waddle_xmpp::xep::xep0334::{add_hint, has_hint, Hint};
 use waddle_xmpp::xep::xep_waddle_call_notice::{
     NoticeCode, NoticePayload, NoticeValue, NoticeValueName, NoticeValueText, NS_WADDLE_CALL_NOTICE,
 };
 use waddle_xmpp::xep::xep_waddle_livekit_transport::{
     WaddleLiveKitTransport, NS_WADDLE_LIVEKIT_TRANSPORT,
 };
+use waddle_xmpp_core::mam::ArchivedTombstone;
+use waddle_xmpp_core::xep0359::add_origin_id;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::Action;
 use xmpp_parsers::message::{Lang, Message, MessageType};
@@ -127,13 +134,17 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn start() -> Self {
+        Self::with_language("nb-NO").await
+    }
+
+    async fn with_language(language: &str) -> Self {
         let (descriptor, provider, _) = provider();
         let mut tenant = manifest(true);
         tenant
             .calls
             .as_mut()
             .expect("call settings")
-            .default_language = Some("nb-NO".to_owned());
+            .default_language = Some(language.to_owned());
         let (state, database, manager) =
             websocket_state_with_durable_calls(descriptor, provider, &tenant, None).await;
         state.deps.app_state.node_lifecycle.serve();
@@ -321,7 +332,7 @@ async fn assert_room_archive_empty(client: &mut WsXmppClient) {
 
 #[tokio::test]
 async fn body_only_clients_receive_room_and_personal_notices_without_archive() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::with_language("nb").await;
     let mut alice = fixture.creator().await;
     let mut bob = fixture.client("bob").await;
     let mut outsider = fixture.client("outsider").await;
@@ -361,6 +372,89 @@ async fn body_only_clients_receive_room_and_personal_notices_without_archive() {
     assert_no_notice(&mut alice).await;
     assert_no_notice(&mut outsider).await;
     assert_room_archive_empty(&mut alice).await;
+}
+
+#[tokio::test]
+async fn room_notice_is_not_fanned_out_after_ownership_loss() {
+    let fixture = Fixture::start().await;
+    let room = room();
+    let registry = call_fixture_room_registry(&fixture.state, &room);
+    let claims = Arc::new(InProcessClaimStore::new());
+    let local = NodeIdentity::new("local", "one");
+    registry
+        .ask(WireClusteringClaims {
+            claim_store: claims.clone(),
+            node_identity: SharedNodeIdentity::new(local.clone()),
+            durable_store: None,
+            rollout_backoff: None,
+        })
+        .await
+        .expect("wire room claims");
+    let mut alice = fixture.creator().await;
+    let notices = CallNotices::new(&fixture.state);
+    notices
+        .send_room(&room, &ROOM_NOTICE)
+        .await
+        .expect("current owner can send a room notice");
+    receive_body(&mut alice, ROOM_NOTICE.norwegian.expect("translated text")).await;
+
+    let entity = Entity::new(EntityType::RoomActor, room.to_string());
+    let claim = claims
+        .current_claim(&entity)
+        .await
+        .expect("read room claim")
+        .expect("local room claim");
+    claims
+        .release(&entity, &local, claim.claim_epoch)
+        .await
+        .expect("release local claim");
+    claims
+        .acquire(&entity, &NodeIdentity::new("replacement", "one"))
+        .await
+        .expect("replace room owner");
+
+    let delivery = notices.send_room(&room, &ROOM_NOTICE).await;
+    assert_no_notice(&mut alice).await;
+    assert!(matches!(
+        delivery,
+        Err(CallNoticeError::DeliveryUnavailable)
+    ));
+}
+
+#[tokio::test]
+async fn no_store_room_system_message_cannot_replay_a_tombstoned_origin() {
+    let fixture = Fixture::start().await;
+    let mut alice = fixture.creator().await;
+    let room = room();
+    let mut message = Message::new_with_type(MessageType::Groupchat, None);
+    message.from = Some(room.clone().into());
+    let body = "Room-authored message.";
+    message.bodies.insert(Lang::from("en"), body.to_owned());
+    add_origin_id(&mut message, "system-message-retry");
+    let archived = broadcast_room_system_message(&fixture.state, room.clone(), message.clone())
+        .await
+        .expect("send original system message");
+    receive_body(&mut alice, body).await;
+    let mam = DatabaseMamStorage::new(fixture.database.clone());
+    assert!(mam
+        .replace_with_tombstone(
+            &archived,
+            ArchivedTombstone {
+                retraction_id: None,
+                stamp: chrono::Utc::now(),
+                moderation: None,
+                reason: None,
+                replaces_id: None,
+                sender_scope: None,
+            },
+        )
+        .await
+        .expect("retract original system message"));
+
+    add_hint(&mut message, Hint::NoStore);
+    let delivery = broadcast_room_system_message(&fixture.state, room, message).await;
+    assert_no_notice(&mut alice).await;
+    assert!(delivery.is_none());
 }
 
 fn is_token(frame: &str) -> bool {
@@ -436,6 +530,7 @@ async fn active_consent_notices_precede_the_joiners_media_token() {
         let text = notice.norwegian.unwrap_or(notice.english);
         receive_body(&mut alice, text).await;
     }
+    assert_room_archive_empty(&mut alice).await;
     notices
         .deactivate(&room(), binding, &FINISHED.payload().code)
         .await

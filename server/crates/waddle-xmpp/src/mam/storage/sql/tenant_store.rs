@@ -96,6 +96,15 @@ impl TenantMamStorage {
 
 #[async_trait]
 impl MamStorage for TenantMamStorage {
+    async fn has_matching_origin_tombstone(
+        &self,
+        archive_jid: &BareJid,
+        message: &ArchivedMessage,
+    ) -> Result<bool, MamStorageError> {
+        let mut tx = self.read_tx().await?;
+        executor_ops::has_matching_origin_tombstone(&mut tx, archive_jid, message).await
+    }
+
     #[instrument(
         skip(self, message, archive_jid),
         err,

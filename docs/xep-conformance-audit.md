@@ -95,7 +95,7 @@ or advertises. One row per XEP. Each gap becomes an isolated PR.
 | 0317 | Hats                                                 | urn:xmpp:hats:0                    |  Y  |  Y   |   Y   | partial    | Authority stays in XEP-0045 (#611). The deployment assigns hats through `ServerHats`; every server-built occupant presence (join, late-joiner replay, role/affiliation change, leave) carries them, and client-sent hats are stripped. Today only extension bots wear one (`urn:waddle:hats:bot`). Hat list/assign commands (§3.2–3.6) are not implemented. Tests: `waddle-xmpp/tests/xep0317_hats.rs`. |
 | 0319 | Last User Interaction in Presence                    | urn:xmpp:idle:1                    |   -   |   Y    |    Y    | unaudited  | Tests: `waddle-xmpp/tests/xep0319_last_user_interaction.rs`. |
 | 0333 | Displayed Markers                                    | urn:xmpp:chat-markers:0            |   Y   |   Y    |    Y    | fixed      | Markers are read through the marked message only: a stale marker, or one for a message not in the chat, does not clear newer unread (#2741). |
-| 0334 | Message Processing Hints                             | urn:xmpp:hints                     |  -  |  Y   |   Y   | unaudited  | Hints are bypassed on bare/server JIDs, so credential lifecycle operations use `<iq/>` (`urn:waddle:credential:1`) rather than `<message/>`. |
+| 0334 | Message Processing Hints                             | urn:xmpp:hints                     |  -  |  Y   |   Y   | unaudited  | The server emits `no-store` on room-authored call notices and adds `no-copy` on personal notices addressed to a full JID. Room system messages with `no-store` bypass MAM writes. Hints are bypassed on bare/server JIDs, so credential lifecycle operations use `<iq/>` (`urn:waddle:credential:1`). |
 | 0352 | Client State Indication                              | urn:xmpp:csi:0                     |   -   |   -    |    -    | not-implemented | Neither advertised nor implemented. `Feature::csi()` has no production caller, and Bind 2 does not offer CSI inline. |
 | 0357 | Push Notifications                                   | urn:xmpp:push:0                    |   Y   |   Y    |    Y    | fixed      | Third-party push services receive publishes over S2S (#2728). Opted-in alerts can carry sender and room display names in a separate `urn:waddle:push:names:0` element under §4. APNs uses the names, and the XEP-0357 summary form retains its existing fields and serialization (#2558). |
 | 0359 | Unique and Stable Stanza IDs                         | urn:xmpp:sid:0                     |  Y  |  Y   |   Y   | unaudited  | |
@@ -146,6 +146,7 @@ or advertises. One row per XEP. Each gap becomes an isolated PR.
 | 0511 | Link Metadata                                        | rdf:Description (OGP) payload      |   -   |   Y    |    Y    | unaudited  | Tests: `waddle-xmpp/tests/xep0511_link_metadata.rs`, `waddle-server/tests/xep0511_s2s_account_link_metadata_ws.rs`. |
 | 0513 | Intentional Mention Markup                           | urn:xmpp:mentions:0                |   Y   |   Y    |    Y    | fixed      | Plus `#channel` profile. Mentions are carried as `<mention type target active/>` inside XEP-0394 `<markup><span start end>`; Waddle-only `jid`/`uri`/`noping` moved to a sibling `urn:waddle:mentions:0` element (#2683). Client sends `@everyone` as `#channel` and `@here` as `#channel` with `active='true'`; the removed permissions IQ/form (`<query/>` in `urn:xmpp:mentions:0`) is no longer answered, and the count cap is local abuse-mitigation policy. |
 | —    | (Waddle) Call lifecycle reports                      | urn:waddle:call-lifecycle:0        |  Y  |  Y   |   Y   | fixed      | Closed-set client operational reports; counted and acknowledged without call-state changes. Dedicated `xep_waddle_call_lifecycle` and `calls_e2e_ws` coverage. |
+| —    | (Waddle) Call participant notices                     | urn:waddle:call-notice:0           |  -  |  Y   |   Y   | unaudited  | Room-authored messages carry a readable body and a stable notice code with named text values. Coverage in `xep_waddle_call_notice` and `call_binding_production::participant_notices`. |
 | —    | (Waddle) Inference credential lifecycle              | urn:waddle:credential:1            |  Y  |  Y   |   Y   | fixed      | Server-domain IQ-only client-sealed credential lifecycle (subkey fetch, device enrollment, credential enroll/status/rotate/revoke, policy mutation); stripped recursively across all IQ error-bounce paths. Dedicated core + server integration suites. |
 
 ## Currently identified gaps
@@ -195,6 +196,17 @@ applies and what the wire commitment is.
   covers replies, rate limits and exported counters; core inline tests
   cover the typed wire shape, and `calls_e2e_ws` covers discovery and
   report acknowledgement over WebSocket.
+
+### `urn:waddle:call-notice:0`
+
+- **Carrier** — A groupchat message to room occupants or a normal message
+  to one full JID, sent from the room's bare JID. A `<notice/>` carries a
+  stable `code` and named plain-text values alongside the localized body.
+- **Storage** — All notices carry `no-store`. Personal notices also carry
+  `no-copy`. The current consent state is kept with the call binding.
+- **Why a Waddle namespace?** XEP-0045 provides the room-authored message,
+  but no XEP defines the structured meaning of a call participant notice.
+  See [Call participant notices](../server/docs/specs/call-participant-notices.md).
 
 ### `urn:waddle:credential:1`
 
