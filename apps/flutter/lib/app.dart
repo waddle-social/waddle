@@ -96,8 +96,14 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
   Map<String, String?> get _lastServers =>
       _serversByBridge[widget.bridge] ??= {};
   String? get _selectedServer => _lastServers[_accountScope(widget.bridge)];
-  void _selectServer(String domain) =>
-      setState(() => _lastServers[_accountScope(widget.bridge)] = domain);
+  // The narrow home page is built once per route, so it listens to this
+  // instead of relying on the navigator rebuilding it.
+  final _serverTick = ValueNotifier<int>(0);
+  void _selectServer(String domain) {
+    setState(() => _lastServers[_accountScope(widget.bridge)] = domain);
+    _serverTick.value++;
+  }
+
   final _navigator = GlobalKey<NavigatorState>();
   late var _photos = _AccountPhotos(widget.bridge);
   bool _wasOffline = false;
@@ -135,6 +141,7 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
 
   @override
   void dispose() {
+    _serverTick.dispose();
     _photos.active = false;
     widget.bridge.removeListener(_checkCall);
     unawaited(_navigation.cancel());
@@ -355,7 +362,10 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
       _ => Builder(
         builder: (context) =>
             MediaQuery.sizeOf(context).width < _sidebarBreakpoint
-            ? _sidebar()
+            ? ListenableBuilder(
+                listenable: _serverTick,
+                builder: (_, _) => _sidebar(),
+              )
             : _HomeDashboard(
                 bridge: bridge,
                 select: _select,
