@@ -26,6 +26,7 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 
 mod admin;
 mod call;
+mod companions;
 mod config;
 mod correlation;
 mod error;
@@ -36,14 +37,19 @@ mod turn;
 mod webhook;
 
 pub use admin::{
-    AdminCallObserver, AdminCallSite, AdminOp, ListedRoom, ListedRoomName, LiveKitAdmin,
-    LiveParticipant, RoomOccupancy,
+    AdminCallObserver, AdminCallSite, AdminOp, CaptionProbeAdmin, ListedProbeRoom, ListedRoom,
+    ListedRoomName, LiveKitAdmin, LiveParticipant, RoomOccupancy,
 };
 pub use call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
     MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantRemovalCause,
     ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown, SidObservationDirection,
     SidObservationDisposition, TeardownDisposition, TeardownTargetLite,
+};
+pub use companions::{
+    CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes,
+    CompanionResults, CompanionSnapshot, CompanionState, CompanionStatus, LiveKitCompanionApi,
+    ProbeRoomName, CAPTION_PROBE_TIMEOUT,
 };
 pub use config::{
     ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl,

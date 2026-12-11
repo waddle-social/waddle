@@ -854,7 +854,7 @@ delivery or request no tenant owns are all `unknown`.
 | `waddle.call.setup.attempted` | counter | none | Jingle `session-initiate`s of the tenant. |
 | `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
 | `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
-| `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Deliveries that fail verification, and `unknown_tenant`, are `tenant="unknown"`. |
+| `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, and `unknown_tenant` use `tenant="unknown"`. |
 | `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant, as this replica sees them. |
 | `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
 | `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
@@ -876,3 +876,105 @@ reliability alerts (`CallSetupFailureRate`, `LiveKitWebhookRejections`,
 them down by `tenant` when one fires. Per-tenant quota alerting is a follow-up:
 `sum by (tenant) (increase(waddle_call_setup_failed_total{reason="calls_quota_exceeded"}[1h]))`
 is the query to build it on once an operator picks a threshold.
+
+## SFU companion probes
+
+The supported minimum is LiveKit server **v1.13.11** and LiveKit Egress
+**v1.15.0**. Newer versions are allowed on a best-effort basis. This applies to
+both the shared SFU and every dedicated SFU.
+LiveKit's admin API does not expose the server version, so the server does
+not check the minimum versions. [LiveKit protocol revision](https://github.com/livekit/livekit/blob/v1.13.11/go.mod)
+
+Raising a minimum or adding a requirement requires 60 days' notice, starting
+when the chart that meets it is published (less for a security release).
+Enforcement of the deadline, the no-grace rule for new dedicated SFUs, and
+durable history of prior readiness are #3331. A companion that was ready and
+later fails never shuts down calls.
+
+Each server replica sweeps the shared SFU and each configured dedicated SFU
+at startup, after a manifest publication, and 60 seconds after the last
+completed sweep. The recorder check has a five-second deadline.
+The captions check runs on the first sweep for an SFU configuration,
+including after credential rotation, then on the first sweep at least five
+minutes after the last captions check. Other sweeps keep the latest captions
+result. At most 16 SFUs are checked at once. If the manifest changes, the
+server lets active probes clean up and discards the superseded results.
+
+Set `WADDLE_CAPTION_WORKER_NAME` to the configured captioning agent name
+on every replica until #1524 fixes the name.
+
+The server reports the following states, with a short reason:
+
+| State | Meaning |
+| --- | --- |
+| `ready` | The probe verified the requirement. |
+| `missing` | The requirement is unverified. See the reason for details. |
+| `failing` | A probe failed, including a timeout. |
+
+### What each probe checks
+
+- **Recorder** reports `missing` until #3642 proves readiness with a short
+  recording to the configured storage target. `ListEgress` only reads the
+  SFU's store. [LiveKit Egress listing](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/ioservice.go#L153-L180),
+  [Recorder and storage probe](https://github.com/waddle-social/waddle/issues/3642)
+- **Captions** reports `missing` when the worker name is unset. LiveKit
+  lists dispatches by room, so the probe creates an isolated room and
+  dispatches the configured worker using `CreateDispatch`. It polls
+  `ListParticipants` for up to 15 seconds, with 500 milliseconds between
+  requests. It reports `ready` when an agent with the configured name has
+  joined, and `failing`
+  on an RPC error or if the wait expires. LiveKit stamps the worker's name
+  on its participant, so an unnamed agent cannot satisfy the check.
+  [LiveKit dispatch service](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agent_dispatch_service.go#L52-L89),
+  [LiveKit worker assignment](https://github.com/livekit/livekit/blob/v1.13.11/pkg/agent/worker.go#L407-L423)
+
+Caption probe rooms use the reserved `waddle-probe-~` prefix and a random
+UUID. They have a 30-second empty timeout. Their webhooks are acknowledged
+before call processing and counted with `outcome="probe_room"`. The server
+attempts to delete the room on success, error, and timeout. Each active captions
+probe also lists rooms on that SFU and attempts to delete up to four probe
+rooms older than two minutes. Cleanup failures are logged. Room creation,
+dispatch, room listing, and each deletion have a five-second deadline.
+Readiness covers the worker's ability to join a room.
+
+### Status, metrics and discovery
+
+The server includes `companions` in its existing in-cluster admin
+`GET /tenants` response, alongside the served tenant IDs. The operator copies
+the relevant observation to `WaddleTenant.status.sfuCompanions`, including
+`sfu` (`shared` or `dedicated`) and the `recorder` and `captions`
+objects (each with `state` and `reason`). A shared observation is copied to
+all tenants assigned the shared SFU; a dedicated configuration never
+inherits the shared observation. A report that confirms no SFU clears the
+field. If the server has not reported yet or cannot be reached, the operator
+keeps the last known observation. A normally reconciled Ready tenant is polled
+at least on its five-minute requeue. Companion status is not tenant lifecycle
+readiness.
+
+The three one-hot gauges `waddle.call.companion.ready`, `.missing` and
+`.failing` publish one or zero for each `tenant`, `sfu`, `companion` tuple.
+The fourth, `waddle.call.companion.failed_after_ready`, stays one while a
+previously verified companion is not ready and returns to zero on recovery.
+History is process-local until #3331. The shared SFU uses
+`tenant="unknown", sfu="shared"`; a dedicated SFU uses the bounded tenant
+label and `sfu="dedicated"`. Dedicated tenants beyond the label budget share
+`unknown`, whose gauges reflect the worst state and any regression. No URL,
+worker name, API credential or reason is a metric label. Each sweep records
+`waddle.call.companion.snapshot_time` last for the observed `tenant`, `sfu`
+pairs. The exporter can retain values for a retired pair, but its snapshot
+time stops advancing. `SfuCompanionFailingAfterReady` requires ten continuous
+minutes of regression with a matching snapshot at most five minutes old.
+
+Recording (#1565) and caption commands (#3346) must call
+`SfuService::companion_ready(tenant, Companion::Recorder)` or
+`SfuService::companion_ready(tenant, Companion::Captions)` when listing commands
+and when starting work on the current SFU, in addition to checking feature
+policy. For discovery, use the tenant whose call service is being queried.
+For an existing call, use its owner's policy and follow its bound SFU under
+ADR-0023, not the visitor's home SFU. The current-tenant query is not a
+readiness check for a call on a draining SFU; those SFUs are not probed here.
+
+The query returns false when no SFU is available. Recovery restores command
+availability without a restart. The query does not affect `SfuService::serves_calls`
+or any active call. Storage-target probing (#3642) and terminating a
+recording on recorder failure (#3643) are separate work.

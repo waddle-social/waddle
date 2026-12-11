@@ -879,6 +879,55 @@ spec:
                 - Degraded
                 - Terminating
                 type: string
+              sfuCompanions:
+                description: Last companion probe results reported by the server for this tenant's SFU.
+                nullable: true
+                properties:
+                  captions:
+                    description: Captioning worker probe.
+                    properties:
+                      reason:
+                        description: Human-readable reason for this state.
+                        type: string
+                      state:
+                        description: Companion readiness.
+                        enum:
+                        - ready
+                        - missing
+                        - failing
+                        type: string
+                    required:
+                    - reason
+                    - state
+                    type: object
+                  recorder:
+                    description: Recorder probe.
+                    properties:
+                      reason:
+                        description: Human-readable reason for this state.
+                        type: string
+                      state:
+                        description: Companion readiness.
+                        enum:
+                        - ready
+                        - missing
+                        - failing
+                        type: string
+                    required:
+                    - reason
+                    - state
+                    type: object
+                  sfu:
+                    description: Which SFU the results describe.
+                    enum:
+                    - shared
+                    - dedicated
+                    type: string
+                required:
+                - captions
+                - recorder
+                - sfu
+                type: object
             required:
             - phase
             type: object

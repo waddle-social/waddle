@@ -1156,10 +1156,55 @@ pub struct WaddleTenantStatus {
     /// (`https://<hostname>/api/auth/callback`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_redirect_uris: Vec<String>,
+    /// Last companion probe results reported by the server for this tenant's SFU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sfu_companions: Option<TenantSfuCompanions>,
     /// Standard Kubernetes status conditions keyed by `type`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "conditions_schema")]
     pub conditions: Vec<Condition>,
+}
+
+/// Which SFU the server probed for a tenant.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TenantSfuKind {
+    /// The deployment's shared SFU.
+    Shared,
+    /// The SFU configured for this tenant alone.
+    Dedicated,
+}
+
+/// Result of one SFU companion probe.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SfuCompanionState {
+    /// The companion passed its probe.
+    Ready,
+    /// The companion is absent or its presence cannot be verified.
+    Missing,
+    /// The companion failed its probe, including a timeout.
+    Failing,
+}
+
+/// The state and reason of one companion as observed by the server.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SfuCompanionStatus {
+    /// Companion readiness.
+    pub state: SfuCompanionState,
+    /// Human-readable reason for this state.
+    pub reason: String,
+}
+
+/// Companion probe snapshot for the SFU assigned to a tenant.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct TenantSfuCompanions {
+    /// Which SFU the results describe.
+    pub sfu: TenantSfuKind,
+    /// Recorder probe.
+    pub recorder: SfuCompanionStatus,
+    /// Captioning worker probe.
+    pub captions: SfuCompanionStatus,
 }
 
 /// Who publishes a [`TenantDnsRecord`].
@@ -1866,6 +1911,35 @@ mod tests {
             "WaddleTenant CRD YAML size ({} bytes) exceeds 100 KiB budget",
             yaml.len()
         );
+    }
+
+    #[test]
+    fn tenant_crd_exposes_optional_companion_status_only() {
+        let schema = serde_json::to_value(WaddleTenant::crd()).expect("CRD schema");
+        let fields = &schema["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"];
+        assert!(fields["spec"]["properties"].get("sfuCompanions").is_none());
+
+        let status = &fields["status"];
+        assert_eq!(status["required"], serde_json::json!(["phase"]));
+        let companions = &status["properties"]["sfuCompanions"];
+        assert_eq!(companions["type"], "object");
+        assert_eq!(
+            companions["properties"]["sfu"]["enum"],
+            serde_json::json!(["shared", "dedicated"])
+        );
+        assert_eq!(
+            companions["required"],
+            serde_json::json!(["captions", "recorder", "sfu"])
+        );
+        assert!(companions["properties"].get("version").is_none());
+        for companion in ["recorder", "captions"] {
+            let probe = &companions["properties"][companion];
+            assert_eq!(
+                probe["properties"]["state"]["enum"],
+                serde_json::json!(["ready", "missing", "failing"])
+            );
+            assert_eq!(probe["properties"]["reason"]["type"], "string");
+        }
     }
 
     #[test]

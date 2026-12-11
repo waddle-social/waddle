@@ -613,6 +613,12 @@ pub trait SfuService: Send + Sync + 'static {
         true
     }
 
+    /// Whether the current SFU of this account's tenant has a verified companion.
+    /// Commands must use this query at discovery and execution; it never gates calls.
+    fn companion_ready(&self, _account: &BareJid, _companion: crate::Companion) -> bool {
+        false
+    }
+
     /// Where `identity`'s client reaches this SFU's TURN service, when the
     /// implementation knows. `None` leaves the caller's own host and ports.
     fn turn_endpoint(&self, _identity: &Identity) -> Option<TurnEndpoint> {

@@ -1784,6 +1784,8 @@ pub enum WebhookOutcome {
     /// A valid delivery named a room of no tenant this deployment serves, and
     /// was acknowledged without effects.
     UnknownTenant,
+    /// A delivery naming an isolated probe room, bypassing call processing.
+    ProbeRoom,
 }
 
 impl sealed::Sealed for WebhookOutcome {}
@@ -1800,6 +1802,7 @@ impl MetricAttribute for WebhookOutcome {
             Self::RetryableFailure => "retryable_failure",
             Self::PermanentFailure => "permanent_failure",
             Self::UnknownTenant => "unknown_tenant",
+            Self::ProbeRoom => "probe_room",
         }
     }
 }

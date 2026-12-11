@@ -31,8 +31,8 @@ use tokio::sync::{Notify, Semaphore};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::admin::{
-    admin_base_url_from_ws, AdminCallObserver, AdminCallSite, ListedRoom, ListedRoomName,
-    LiveKitAdmin, ReqwestLiveKitAdmin,
+    admin_base_url_from_ws, AdminCallObserver, AdminCallSite, CaptionProbeAdmin, ListedRoom,
+    ListedRoomName, LiveKitAdmin, ReqwestLiveKitAdmin,
 };
 use crate::call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
@@ -771,6 +771,7 @@ enum TeardownGuard {
 struct SfuCredentialSnapshot {
     config: SfuConfig,
     admin: Arc<dyn LiveKitAdmin>,
+    caption_probe_admin: Option<Arc<dyn CaptionProbeAdmin>>,
 }
 
 type SfuCredentialSlot = Arc<RwLock<Arc<SfuCredentialSnapshot>>>;
@@ -1615,6 +1616,7 @@ impl LiveKitTeardownExecutor {
 }
 
 pub struct LiveKitSfu {
+    companions: crate::CompanionProbes,
     tenant_scope: Option<CallTenantScope>,
     /// A rotation never changes the immutable media endpoint.
     ws_url: WebsocketUrl,
@@ -1774,6 +1776,12 @@ impl LiveKitSfu {
 
     fn admin(&self) -> Arc<dyn LiveKitAdmin> {
         Arc::clone(&credential_snapshot(&self.credentials).admin)
+    }
+
+    pub(crate) fn caption_probe_admin(&self) -> Option<Arc<dyn CaptionProbeAdmin>> {
+        credential_snapshot(&self.credentials)
+            .caption_probe_admin
+            .clone()
     }
 
     fn next_call_generation(&self, call_id: &CallId, floor: u64) -> CallGeneration {
@@ -2080,7 +2088,8 @@ impl LiveKitSfu {
             config.api_key.clone(),
             config.api_secret.clone(),
         )?;
-        Ok(Self::with_admin(config, Arc::new(admin)))
+        let admin = Arc::new(admin);
+        Ok(Self::with_admins(config, admin.clone(), Some(admin)))
     }
 
     /// Build the production admin client with a typed failure observer.
@@ -2095,21 +2104,33 @@ impl LiveKitSfu {
             config.api_secret.clone(),
             observer,
         )?;
-        Ok(Self::with_admin(config, Arc::new(admin)))
+        let admin = Arc::new(admin);
+        Ok(Self::with_admins(config, admin.clone(), Some(admin)))
     }
 
     /// Build with a caller-supplied admin client. Used by tests to
     /// inject a recording mock without standing up an HTTP server;
-    /// production code goes through [`Self::new`] which constructs a
+    /// production code goes through [`Self::try_new`] which constructs a
     /// real [`crate::admin::ReqwestLiveKitAdmin`] backed by reqwest.
     pub fn with_admin(config: SfuConfig, admin: Arc<dyn LiveKitAdmin>) -> Self {
+        Self::with_admins(config, admin, None)
+    }
+
+    /// Build with separate admin interfaces for calls and caption probes.
+    pub fn with_admins(
+        config: SfuConfig,
+        admin: Arc<dyn LiveKitAdmin>,
+        caption_probe_admin: Option<Arc<dyn CaptionProbeAdmin>>,
+    ) -> Self {
         let runtime = Handle::try_current().ok();
         Self {
+            companions: crate::CompanionProbes::default(),
             tenant_scope: None,
             ws_url: config.ws_url.clone(),
             credentials: Arc::new(RwLock::new(Arc::new(SfuCredentialSnapshot {
                 config,
                 admin,
+                caption_probe_admin,
             }))),
             calls: Arc::new(DashMap::new()),
             bindings: Arc::new(DashMap::new()),
@@ -2135,6 +2156,11 @@ impl LiveKitSfu {
         }
     }
 
+    /// Operational companion state, independent of the call registry.
+    pub fn companions(&self) -> &crate::CompanionProbes {
+        &self.companions
+    }
+
     /// Construct the next signing keys and admin client for this media
     /// endpoint without changing the live registry or publishing them yet.
     pub fn prepare_credential_rotation(
@@ -2151,20 +2177,26 @@ impl LiveKitSfu {
             config.api_secret.clone(),
             observer,
         )?;
-        self.prepare_rotation_with_admin(config, Arc::new(admin))
+        let admin = Arc::new(admin);
+        self.prepare_rotation_with_admin(config, admin.clone(), Some(admin))
     }
 
     fn prepare_rotation_with_admin(
         &self,
         config: SfuConfig,
         admin: Arc<dyn LiveKitAdmin>,
+        caption_probe_admin: Option<Arc<dyn CaptionProbeAdmin>>,
     ) -> Result<PreparedSfuRotation, SfuError> {
         if config.ws_url != self.ws_url {
             return Err(SfuError::SfuEndpointChanged);
         }
         Ok(PreparedSfuRotation {
             credentials: Arc::clone(&self.credentials),
-            next: Arc::new(SfuCredentialSnapshot { config, admin }),
+            next: Arc::new(SfuCredentialSnapshot {
+                config,
+                admin,
+                caption_probe_admin,
+            }),
         })
     }
 
@@ -4076,6 +4108,10 @@ impl crate::SfuReconciler for LiveKitSfu {
 }
 
 impl SfuService for LiveKitSfu {
+    fn companion_ready(&self, _account: &jid::BareJid, companion: crate::Companion) -> bool {
+        self.companions.ready(companion)
+    }
+
     fn call_binding_id(&self, call_id: &CallId) -> Option<CallBindingId> {
         self.binding_id(call_id)
     }

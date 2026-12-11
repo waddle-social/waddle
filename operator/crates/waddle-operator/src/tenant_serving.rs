@@ -3,7 +3,9 @@
 //! A tenant can be fully reconciled in Kubernetes and still be disabled inside the server (for
 //! example when its database lineage fails verification). The server reports its served set on an
 //! in-cluster admin listener and the operator uses it to make `Ready` truthful.
+//! The same report carries companion health independently of tenant readiness.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use http::{Method, Request};
@@ -13,6 +15,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::rt::TokioExecutor;
 use serde::Deserialize;
+use waddle_operator_crd::TenantSfuCompanions;
 
 /// Fixed in-cluster admin port exposed by the server (`WADDLE_ADMIN_ADDR`).
 pub const ADMIN_PORT: i32 = 3001;
@@ -32,19 +35,72 @@ pub enum ServingState {
     Unknown(String),
 }
 
+/// Companion health as reported by the server for one tenant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompanionObservation {
+    /// No companion report was available; keep the last observation.
+    Unreported,
+    /// The server reported a snapshot, or confirmed that this tenant has no SFU.
+    Reported(Option<TenantSfuCompanions>),
+}
+
+impl CompanionObservation {
+    /// Apply an authoritative observation, leaving the old status if none was reported.
+    pub fn update(self, status: &mut Option<TenantSfuCompanions>) {
+        if let Self::Reported(reported) = self {
+            *status = reported;
+        }
+    }
+}
+
+/// One tenant's state from the server's admin report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantObservation {
+    /// Whether the server is serving the tenant.
+    pub serving: ServingState,
+    /// Independent SFU companion status.
+    pub companions: CompanionObservation,
+}
+
+impl TenantObservation {
+    fn unreachable(reason: String) -> Self {
+        Self {
+            serving: ServingState::Unknown(reason),
+            companions: CompanionObservation::Unreported,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
-struct TenantsResponse {
+struct TenantReport {
     serving: Vec<String>,
+    companions: Option<BTreeMap<String, TenantSfuCompanions>>,
+}
+
+impl TenantReport {
+    fn observe(&self, tenant_id: &str) -> TenantObservation {
+        let companions = match &self.companions {
+            Some(reported) => CompanionObservation::Reported(
+                reported
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(tenant_id))
+                    .map(|(_, status)| status.clone()),
+            ),
+            None => CompanionObservation::Unreported,
+        };
+        TenantObservation {
+            serving: classify(&self.serving, tenant_id),
+            companions,
+        }
+    }
 }
 
 /// Parses the admin `/tenants` body.
 ///
 /// # Errors
 /// Returns a message if the body is not the expected JSON document.
-pub fn parse_served(body: &[u8]) -> Result<Vec<String>, String> {
-    serde_json::from_slice::<TenantsResponse>(body)
-        .map(|r| r.serving)
-        .map_err(|err| format!("invalid admin response: {err}"))
+fn parse_report(body: &[u8]) -> Result<TenantReport, String> {
+    serde_json::from_slice(body).map_err(|err| format!("invalid admin response: {err}"))
 }
 
 /// Classifies `tenant_id` against a served set.
@@ -67,7 +123,7 @@ pub fn admin_url(workload: &str, namespace: &str) -> String {
 ///
 /// # Errors
 /// Returns a message describing why the set could not be read.
-pub async fn fetch_served(url: &str) -> Result<Vec<String>, String> {
+async fn fetch_report(url: &str) -> Result<TenantReport, String> {
     let client: HyperClient<HttpConnector, Full<Bytes>> =
         HyperClient::builder(TokioExecutor::new()).build(HttpConnector::new());
     let request = Request::builder()
@@ -86,18 +142,18 @@ pub async fn fetch_served(url: &str) -> Result<Vec<String>, String> {
             .await
             .map_err(|e| e.to_string())?
             .to_bytes();
-        parse_served(&body)
+        parse_report(&body)
     };
     tokio::time::timeout(POLL_TIMEOUT, fut)
         .await
         .map_err(|_| "admin endpoint timed out".to_owned())?
 }
 
-/// Reads the served set and classifies one tenant.
-pub async fn tenant_state(workload: &str, namespace: &str, tenant_id: &str) -> ServingState {
-    match fetch_served(&admin_url(workload, namespace)).await {
-        Ok(served) => classify(&served, tenant_id),
-        Err(reason) => ServingState::Unknown(reason),
+/// Reads the admin report and classifies one tenant.
+pub async fn tenant_state(workload: &str, namespace: &str, tenant_id: &str) -> TenantObservation {
+    match fetch_report(&admin_url(workload, namespace)).await {
+        Ok(report) => report.observe(tenant_id),
+        Err(reason) => TenantObservation::unreachable(reason),
     }
 }
 
@@ -107,8 +163,9 @@ mod tests {
 
     #[test]
     fn parses_and_classifies() {
-        let served =
-            parse_served(br#"{"serving":["waddle.social","rawkode.chat"]}"#).expect("valid body");
+        let served = parse_report(br#"{"serving":["waddle.social","rawkode.chat"]}"#)
+            .expect("valid body")
+            .serving;
         assert_eq!(classify(&served, "rawkode.chat"), ServingState::Serving);
         assert_eq!(classify(&served, "RAWKODE.chat"), ServingState::Serving);
         assert_eq!(
@@ -119,7 +176,70 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert!(parse_served(b"nope").is_err());
+        assert!(parse_report(b"nope").is_err());
+    }
+
+    #[test]
+    fn companion_observations_report_change_clear_and_unreported() {
+        let body = br#"{
+            "serving": ["waddle.social", "rawkode.chat"],
+            "companions": {
+                "waddle.social": {
+                    "sfu": "dedicated",
+                    "recorder": {"state": "ready", "reason": "Answered"},
+                    "captions": {"state": "failing", "reason": "Timeout"}
+                }
+            }
+        }"#;
+        let report = parse_report(body).expect("valid body");
+        let tenant = report.observe("WADDLE.social");
+        assert_eq!(tenant.serving, ServingState::Serving);
+        let mut status = None;
+        tenant.companions.update(&mut status);
+        let value = serde_json::to_value(&status).expect("status JSON");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "sfu": "dedicated",
+                "recorder": {"state": "ready", "reason": "Answered"},
+                "captions": {"state": "failing", "reason": "Timeout"}
+            })
+        );
+
+        // An older server has not made an observation, so preserve the last report.
+        let previous = status.clone();
+        parse_report(br#"{"serving":["waddle.social"]}"#)
+            .expect("older response")
+            .observe("waddle.social")
+            .companions
+            .update(&mut status);
+        assert_eq!(status, previous);
+        TenantObservation::unreachable("timed out".to_owned())
+            .companions
+            .update(&mut status);
+        assert_eq!(status, previous);
+
+        // A later report can restore readiness without changing the tenant's serving state.
+        let mut recovered: serde_json::Value = serde_json::from_slice(body).expect("report JSON");
+        recovered["companions"]["waddle.social"]["captions"] =
+            serde_json::json!({"state": "ready", "reason": "Answered"});
+        parse_report(&serde_json::to_vec(&recovered).expect("report body"))
+            .expect("recovered report")
+            .observe("waddle.social")
+            .companions
+            .update(&mut status);
+        assert_eq!(
+            serde_json::to_value(&status).expect("status JSON")["captions"]["state"],
+            "ready"
+        );
+
+        // An authoritative report without this tenant's SFU clears its status.
+        parse_report(br#"{"serving":["waddle.social"],"companions":{}}"#)
+            .expect("no SFU report")
+            .observe("waddle.social")
+            .companions
+            .update(&mut status);
+        assert_eq!(status, None);
     }
 
     #[test]

@@ -41,7 +41,7 @@ use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
     peek_unverified_room_name, validate_webhook_authorization_header, verify_webhook_signature,
     AdminCallSite, CallBindingId, CallCorrelationId, CallId, CallRoomOwner, LiveKitWebhookEvent,
-    ObservedCallSids, ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler,
+    ObservedCallSids, ParticipantEnvelope, ProbeRoomName, RoomEnvelope, RoomSid, SfuReconciler,
     SidObservationDisposition, TeardownDisposition, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
 };
 use waddle_xmpp::telemetry::attributes::{
@@ -204,6 +204,17 @@ async fn livekit_webhook_handler(
     if validate_webhook_authorization_header(auth).is_err() {
         return reject_unverified_webhook(WebhookOutcome::SignatureFailed);
     }
+    let peeked_room = peek_unverified_room_name(&body);
+    // Probe names cannot be CallIds. Acknowledge without authenticating a
+    // call delivery or touching tenant state, even for a probe on a retired SFU.
+    if peeked_room.as_deref().is_some_and(ProbeRoomName::matches) {
+        record_webhook_outcome(
+            TenantLabel::UNKNOWN,
+            WebhookEventType::Unknown,
+            WebhookOutcome::ProbeRoom,
+        );
+        return StatusCode::OK;
+    }
     let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
         warn!("LiveKit webhook received but no SFU is configured; dropping");
         return StatusCode::SERVICE_UNAVAILABLE;
@@ -225,7 +236,6 @@ async fn livekit_webhook_handler(
     //   one, so a body that parses differently here and there is rejected
     //   instead of being routed on one tenant's secret and applied to
     //   another's room.
-    let peeked_room = peek_unverified_room_name(&body);
     let manager = state.deps.app_state.call_binding_manager();
     let mut bound = None;
     let secret = if let Some(manager) = manager {
