@@ -23,7 +23,7 @@ void main() {
         'waddle.social',
       );
       expect(MediaHost('waddle.social').server.canonical, 'waddle.social');
-      expect(MediaHost('muc.').server.canonical, 'muc.');
+      expect(MediaHost('muc.').server.canonical, 'muc');
     });
   });
 
