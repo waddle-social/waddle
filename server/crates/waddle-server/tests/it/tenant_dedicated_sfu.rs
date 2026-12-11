@@ -1018,28 +1018,38 @@ fn nonsecret_sfu_fields_are_validated_identically_before_loading_or_persisting_c
 fn dedicated_sfu_lifetime_bounds_are_validated_before_loading_or_persisting_credentials() {
     use waddle_server::call_binding::ProviderDescriptor;
     use waddle_server::server::tenant_sfu::sfu_config_from_spec;
+    use waddle_sfu::MIN_TENANT_TOKEN_TTL_SECONDS;
 
     let dir = tempfile::tempdir().expect("secrets");
     secrets_for_a(dir.path());
     let tenant = TenantId::parse("a.example").expect("tenant");
     let environment = TenantSfuEnvironment::new(Some(dir.path().to_path_buf()));
-    for (field, seconds, maximum, expected) in [
+    for (field, seconds, minimum, maximum, expected) in [
         (
             "tokenTtlSeconds",
-            0,
+            MIN_TENANT_TOKEN_TTL_SECONDS - 1,
+            MIN_TENANT_TOKEN_TTL_SECONDS,
             3600,
             InvalidTenantSfu::TokenTtlSeconds,
         ),
         (
             "tokenTtlSeconds",
             3601,
+            MIN_TENANT_TOKEN_TTL_SECONDS,
             3600,
             InvalidTenantSfu::TokenTtlSeconds,
         ),
-        ("turnTtlSeconds", 0, 86400, InvalidTenantSfu::TurnTtlSeconds),
+        (
+            "turnTtlSeconds",
+            0,
+            1,
+            86400,
+            InvalidTenantSfu::TurnTtlSeconds,
+        ),
         (
             "turnTtlSeconds",
             86401,
+            1,
             86400,
             InvalidTenantSfu::TurnTtlSeconds,
         ),
@@ -1051,7 +1061,7 @@ fn dedicated_sfu_lifetime_bounds_are_validated_before_loading_or_persisting_cred
         assert_eq!(err, expected);
         assert_eq!(
             err.to_string(),
-            format!("calls.sfu.{field} must be 1..={maximum} seconds")
+            format!("calls.sfu.{field} must be {minimum}..={maximum} seconds")
         );
         assert!(ProviderDescriptor::dedicated(&spec).is_err());
         let (resolver, rejected) = resolver(
@@ -1065,7 +1075,7 @@ fn dedicated_sfu_lifetime_bounds_are_validated_before_loading_or_persisting_cred
         assert!(resolver.tenant_for_account_domain("a.example").is_none());
         assert!(resolver.tenant_for_account_domain("b.example").is_some());
     }
-    for (token, turn) in [(1, 1), (3600, 86400)] {
+    for (token, turn) in [(MIN_TENANT_TOKEN_TTL_SECONDS, 1), (3600, 86400)] {
         let mut block = sfu_block();
         block["tokenTtlSeconds"] = json!(token);
         block["turnTtlSeconds"] = json!(turn);

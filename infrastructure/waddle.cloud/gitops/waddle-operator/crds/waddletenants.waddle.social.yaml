@@ -282,14 +282,14 @@ spec:
                         x-kubernetes-validations:
                         - rule: self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')
                       tokenTtlSeconds:
-                        description: Join-token lifetime in seconds, 1 to 3600 (server default 600).
+                        description: Join-token lifetime in seconds, 30 to 3600 (server default 600).
                         format: uint32
                         maximum: 3600.0
-                        minimum: 1.0
+                        minimum: 30.0
                         nullable: true
                         type: integer
                         x-kubernetes-validations:
-                        - rule: self >= 1 && self <= 3600
+                        - rule: self >= 30 && self <= 3600
                       turnHost:
                         description: TURN host advertised through XEP-0215 to this tenant's clients.
                         maxLength: 253

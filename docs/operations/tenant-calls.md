@@ -369,7 +369,7 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
 | `turnHost` | required | TURN host advertised through XEP-0215 to this tenant's clients. |
 | `turnTlsPort`, `turnUdpPort` | 443, 3478 | TURN ports advertised. |
 | `turnSharedSecretFile` | required | File name of the TURN REST shared secret (coturn `static-auth-secret`). |
-| `tokenTtlSeconds` | 600 | Join-token lifetime, 1 to 3600 seconds. The tenant's outer `calls.tokenTtlSeconds` can only shorten this. |
+| `tokenTtlSeconds` | 600 | Join-token lifetime, 30 to 3600 seconds. The tenant's outer `calls.tokenTtlSeconds` can only shorten this. |
 | `turnTtlSeconds` | 3600 | TURN credential lifetime, 1 to 86400 seconds. |
 
 The manifest never carries a secret. Each `*File` is a plain file name (no `/`,
@@ -435,7 +435,7 @@ a blank `apiKey` or `turnHost`, and a `*File` that is not a plain file name. A
 CRD value the operator refuses is reported as the tenant spec being invalid
 (`InvalidCalls`) and is never written to the manifest, so one bad tenant cannot
 make the server refuse the whole tenants reload. `turnTlsPort` and
-`turnUdpPort` must be 1 to 65535. Within `sfu`, `tokenTtlSeconds` must be 1
+`turnUdpPort` must be 1 to 65535. Within `sfu`, `tokenTtlSeconds` must be 30
 to 3600 and `turnTtlSeconds` must be 1 to 86400.
 
 As for `spec.push`, the manifest carries file names only. Put

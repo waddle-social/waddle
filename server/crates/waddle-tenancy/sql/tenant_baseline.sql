@@ -2061,7 +2061,7 @@ CREATE TABLE call_sfu_providers (
     state TEXT NOT NULL CHECK (state IN ('accepting', 'draining', 'retired')),
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
     drain_deadline_ms INTEGER,
-    token_ttl_seconds INTEGER CHECK (token_ttl_seconds IS NULL OR (kind = 'dedicated' AND token_ttl_seconds BETWEEN 1 AND 3600)),
+    token_ttl_seconds INTEGER CHECK (token_ttl_seconds IS NULL OR (kind = 'dedicated' AND token_ttl_seconds BETWEEN 30 AND 3600)),
     turn_ttl_seconds INTEGER CHECK (turn_ttl_seconds IS NULL OR (kind = 'dedicated' AND turn_ttl_seconds BETWEEN 1 AND 86400)),
     UNIQUE (ws_url),
     CHECK ((state = 'draining' AND drain_deadline_ms IS NOT NULL AND drain_deadline_ms >= created_at_ms)

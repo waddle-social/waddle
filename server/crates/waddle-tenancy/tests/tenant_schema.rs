@@ -1354,21 +1354,24 @@ async fn a_version_ten_database_migrates_to_configurable_dedicated_sfu_lifetimes
 
     let update = "UPDATE call_sfu_providers SET token_ttl_seconds=?1, turn_ttl_seconds=?2 WHERE provider_id=?3";
     for (token, turn, provider) in [
-        (0, 3600, "dedicated"),
+        (29, 3600, "dedicated"),
         (3601, 3600, "dedicated"),
         (600, 0, "dedicated"),
         (600, 86401, "dedicated"),
         (600, 3600, "shared"),
     ] {
-        assert!(migrated
-            .execute(
-                update,
-                tenant_params![i64::from(token), i64::from(turn), provider]
-            )
-            .await
-            .is_err());
+        assert!(
+            migrated
+                .execute(
+                    update,
+                    tenant_params![i64::from(token), i64::from(turn), provider]
+                )
+                .await
+                .is_err(),
+            "{provider} accepted token TTL {token} and TURN TTL {turn}"
+        );
     }
-    for (token, turn) in [(1, 1), (3600, 86400)] {
+    for (token, turn) in [(30, 1), (3600, 86400)] {
         migrated
             .execute(
                 update,

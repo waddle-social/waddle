@@ -487,7 +487,7 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             }
             if sfu
                 .token_ttl_seconds
-                .is_some_and(|s| !(1..=3600).contains(&s))
+                .is_some_and(|s| !(30..=3600).contains(&s))
             {
                 errors.push("calls.sfu.tokenTtlSeconds".to_owned());
             }
@@ -883,7 +883,7 @@ fn dedicated_sfu_lifetime_bounds_and_omission_match_the_server() {
         .into_iter()
         .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
         .expect("rawkode.chat fixture");
-    for (token, turn) in [(1, 1), (3600, 86400)] {
+    for (token, turn) in [(30, 1), (3600, 86400)] {
         let mut calls = valid_calls();
         calls["sfu"]["tokenTtlSeconds"] = token.into();
         calls["sfu"]["turnTtlSeconds"] = turn.into();
@@ -948,10 +948,10 @@ fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
         ("short token ttl", None, "tokenTtlSeconds", 29.into()),
         ("long token ttl", None, "tokenTtlSeconds", 3601.into()),
         (
-            "zero SFU token ttl",
+            "short SFU token ttl",
             Some("sfu"),
             "tokenTtlSeconds",
-            0.into(),
+            29.into(),
         ),
         (
             "long SFU token ttl",

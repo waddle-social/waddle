@@ -17,7 +17,7 @@ use waddle_sfu::{
     ApiKey, ApiSecret, CallTenantScope, LiveKitSfu, PreparedSfuRotation, SfuConfig,
     TeardownFailureSink, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
     DEFAULT_TOKEN_TTL_SECONDS, DEFAULT_TURN_TTL_SECONDS, MAX_TOKEN_TTL_SECONDS,
-    MAX_TURN_TTL_SECONDS,
+    MAX_TURN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -40,7 +40,7 @@ pub enum InvalidTenantSfu {
     TurnHost,
     #[error("calls.sfu.{field} must be a port in 1..=65535")]
     TurnPort { field: &'static str },
-    #[error("calls.sfu.tokenTtlSeconds must be 1..={MAX_TOKEN_TTL_SECONDS} seconds")]
+    #[error("calls.sfu.tokenTtlSeconds must be {MIN_TENANT_TOKEN_TTL_SECONDS}..={MAX_TOKEN_TTL_SECONDS} seconds")]
     TokenTtlSeconds,
     #[error("calls.sfu.turnTtlSeconds must be 1..={MAX_TURN_TTL_SECONDS} seconds")]
     TurnTtlSeconds,
@@ -211,11 +211,10 @@ pub(crate) fn validate_dedicated_sfu_spec(
     }
     // LiveKit v1.13.11's protocol dependency (46332a036e25,
     // auth/verifier.go) checks JWT expiry, not a maximum lifetime.
-    // Keep Waddle's shared SFU join-token bound.
-    if spec
-        .token_ttl_seconds
-        .is_some_and(|seconds| !(1..=MAX_TOKEN_TTL_SECONDS).contains(&i64::from(seconds)))
-    {
+    // Use the same join-token bounds as the tenant-wide cap.
+    if spec.token_ttl_seconds.is_some_and(|seconds| {
+        !(MIN_TENANT_TOKEN_TTL_SECONDS..=MAX_TOKEN_TTL_SECONDS).contains(&i64::from(seconds))
+    }) {
         return Err(InvalidTenantSfu::TokenTtlSeconds);
     }
     if spec

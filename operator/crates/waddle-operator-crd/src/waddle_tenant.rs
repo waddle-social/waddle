@@ -472,11 +472,11 @@ pub struct TenantSfuSpec {
         validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
     )]
     pub turn_shared_secret_file: String,
-    /// Join-token lifetime in seconds, 1 to 3600 (server default 600).
-    // Match the server's waddle-sfu MAX_TOKEN_TTL_SECONDS.
+    /// Join-token lifetime in seconds, 30 to 3600 (server default 600).
+    // Match the server's MIN_TENANT_TOKEN_TTL_SECONDS and MAX_TOKEN_TTL_SECONDS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 3600))]
-    #[x_kube(validation = "self >= 1 && self <= 3600")]
+    #[schemars(range(min = 30, max = 3600))]
+    #[x_kube(validation = "self >= 30 && self <= 3600")]
     pub token_ttl_seconds: Option<u32>,
     /// TURN credential lifetime in seconds, 1 to 86400 (server default 3600).
     // Match LiveKit v1.13.11 pkg/config/config.go's ClampTURNTTLSeconds range.
@@ -577,7 +577,7 @@ impl TenantSfuSpec {
             && self.turn_udp_port != Some(0)
             && self
                 .token_ttl_seconds
-                .is_none_or(|seconds| (1..=3600).contains(&seconds))
+                .is_none_or(|seconds| (30..=3600).contains(&seconds))
             && self
                 .turn_ttl_seconds
                 .is_none_or(|seconds| (1..=86400).contains(&seconds))
@@ -2696,8 +2696,11 @@ mod tests {
         assert_eq!(hostnames["maxItems"], 16);
         assert_eq!(hostnames["items"]["maxLength"], 253);
         let sfu = &tenant_spec["calls"]["properties"]["sfu"]["properties"];
-        for (field, maximum) in [("tokenTtlSeconds", 3600.0), ("turnTtlSeconds", 86400.0)] {
-            assert_eq!(sfu[field]["minimum"].as_f64(), Some(1.0));
+        for (field, minimum, maximum) in [
+            ("tokenTtlSeconds", 30.0, 3600.0),
+            ("turnTtlSeconds", 1.0, 86400.0),
+        ] {
+            assert_eq!(sfu[field]["minimum"].as_f64(), Some(minimum));
             assert_eq!(sfu[field]["maximum"].as_f64(), Some(maximum));
         }
 
