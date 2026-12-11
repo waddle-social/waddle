@@ -34,10 +34,14 @@ func TestTurnCredentialTTLMatchesWaddleServerMintingDefault(t *testing.T) {
 		t.Fatalf("read %s: %v", configRS, err)
 	}
 
-	m := regexp.MustCompile(`parse_seconds_env\("LIVEKIT_TURN_TTL_SECONDS",\s*(\d+)\)`).FindSubmatch(src)
-	if m == nil {
-		t.Fatalf("%s no longer contains the LIVEKIT_TURN_TTL_SECONDS default; update this test's extraction", configRS)
+	if !regexp.MustCompile(`parse_seconds_env\("LIVEKIT_TURN_TTL_SECONDS",\s*DEFAULT_TURN_TTL_SECONDS\)`).Match(src) {
+		t.Fatalf("%s no longer reads LIVEKIT_TURN_TTL_SECONDS with DEFAULT_TURN_TTL_SECONDS; update this test's extraction", configRS)
 	}
+	m := regexp.MustCompile(`pub const DEFAULT_TURN_TTL_SECONDS: i64 = ([\d_]+);`).FindSubmatch(src)
+	if m == nil {
+		t.Fatalf("%s no longer defines DEFAULT_TURN_TTL_SECONDS; update this test's extraction", configRS)
+	}
+	m[1] = []byte(strings.ReplaceAll(string(m[1]), "_", ""))
 	serverDefault, err := strconv.Atoi(string(m[1]))
 	if err != nil {
 		t.Fatalf("parse server TTL default %q: %v", m[1], err)
