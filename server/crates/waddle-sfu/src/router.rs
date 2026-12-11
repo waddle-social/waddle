@@ -67,6 +67,10 @@ impl TenantSfu {
         self.provider.companions()
     }
 
+    pub(crate) fn companion_admin(&self) -> Arc<dyn crate::LiveKitAdmin> {
+        self.provider.admin()
+    }
+
     /// The secret this provider signs its webhook deliveries with.
     pub fn webhook_secret(&self) -> ApiSecret {
         self.provider.webhook_secret()

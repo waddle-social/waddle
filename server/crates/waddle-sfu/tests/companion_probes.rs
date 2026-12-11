@@ -1,13 +1,16 @@
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jid::BareJid;
 
 use waddle_sfu::{
-    AccountSfuRoute, ApiKey, ApiSecret, CallRoomOwner, CaptionWorkerName, Companion,
-    CompanionProbeApi, CompanionProbeFuture, CompanionProbes, CompanionState, CompanionStatus,
-    DedicatedSfus, LiveKitCompanionApi, LiveKitSfu, SfuConfig, SfuRouter, SfuService, TenantSfu,
-    TurnHost, TurnSharedSecret, WebsocketUrl,
+    AccountSfuRoute, AdminCallSite, ApiKey, ApiSecret, CallId, CallRoomOwner, CaptionWorkerName,
+    Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes, CompanionState,
+    CompanionStatus, DedicatedSfus, Identity, ListedRoom, LiveKitAdmin, LiveKitCompanionApi,
+    LiveKitSfu, MediaCapabilities, ProbeRoomName, RoomOccupancy, SfuConfig, SfuError, SfuRouter,
+    SfuService, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 
 struct FakeApi(Option<CompanionStatus>);
@@ -97,21 +100,261 @@ async fn every_companion_reports_all_states_and_timeout_then_recovers() {
     }
 }
 
-#[tokio::test]
-async fn unsupported_livekit_introspection_never_claims_readiness() {
-    let timeout = Duration::from_millis(50);
-    let sfu = provider("shared.example");
-    let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
-    let without = CompanionProbes::collect(&LiveKitCompanionApi, &sfu, None, timeout).await;
-    let with = CompanionProbes::collect(&LiveKitCompanionApi, &sfu, Some(&worker), timeout).await;
-    for companion in Companion::ALL {
-        assert_eq!(with.status(companion).state, CompanionState::Missing);
-        assert_eq!(without.status(companion).state, CompanionState::Missing);
-        assert!(!with.status(companion).reason.is_empty());
+type AdminResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Send + 'a>>;
+
+#[derive(Clone, Copy)]
+enum ProbeOutcome {
+    Join,
+    CreateError,
+    DispatchError,
+    ListError,
+    Timeout,
+}
+
+struct ProbeAdmin {
+    outcome: ProbeOutcome,
+    requests: Mutex<Vec<(&'static str, String)>>,
+}
+
+impl ProbeAdmin {
+    fn record(&self, operation: &'static str, room: &ProbeRoomName) {
+        self.requests
+            .lock()
+            .expect("requests")
+            .push((operation, room.as_str().to_owned()));
     }
-    assert_ne!(
-        without.status(Companion::Captions).reason,
-        with.status(Companion::Captions).reason
+}
+
+impl LiveKitAdmin for ProbeAdmin {
+    fn create_probe_room<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        empty_timeout: u32,
+    ) -> AdminResult<'a, ()> {
+        Box::pin(async move {
+            assert_eq!(empty_timeout, 30);
+            self.record("create", room);
+            match self.outcome {
+                ProbeOutcome::CreateError => Err(SfuError::BindingUnavailable),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn dispatch_probe_agent<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        worker: &'a CaptionWorkerName,
+    ) -> AdminResult<'a, ()> {
+        Box::pin(async move {
+            assert_eq!(worker.as_str(), "caption-worker");
+            self.record("dispatch", room);
+            match self.outcome {
+                ProbeOutcome::DispatchError => Err(SfuError::BindingUnavailable),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn probe_agent_joined<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        worker: &'a CaptionWorkerName,
+    ) -> AdminResult<'a, bool> {
+        Box::pin(async move {
+            assert_eq!(worker.as_str(), "caption-worker");
+            self.record("list", room);
+            match self.outcome {
+                ProbeOutcome::ListError => Err(SfuError::BindingUnavailable),
+                ProbeOutcome::Join => {
+                    let requests = self.requests.lock().expect("requests");
+                    Ok(requests.iter().filter(|(op, _)| *op == "list").count() >= 2)
+                }
+                _ => Ok(false),
+            }
+        })
+    }
+
+    fn delete_probe_room<'a>(&'a self, room: &'a ProbeRoomName) -> AdminResult<'a, ()> {
+        Box::pin(async move {
+            self.record("delete", room);
+            Ok(())
+        })
+    }
+
+    fn list_rooms(&self, _: AdminCallSite) -> AdminResult<'_, Vec<ListedRoom>> {
+        panic!("a caption probe must not list all rooms")
+    }
+
+    fn remove_participant<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+    ) -> AdminResult<'a, ()> {
+        panic!("a caption probe must not remove call participants")
+    }
+
+    fn delete_room<'a>(&'a self, _: AdminCallSite, _: &'a CallId) -> AdminResult<'a, ()> {
+        panic!("a caption probe must not delete call rooms")
+    }
+
+    fn update_participant<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+        _: MediaCapabilities,
+    ) -> AdminResult<'a, ()> {
+        panic!("a caption probe must not update call participants")
+    }
+
+    fn room_occupancy<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+    ) -> AdminResult<'a, RoomOccupancy> {
+        panic!("a caption probe must not use call occupancy")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn caption_probe_verifies_the_agent_join_and_deletes_the_room_on_each_outcome() {
+    let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
+    let mut probe_rooms = std::collections::HashSet::new();
+    for (outcome, status, requests_before_delete) in [
+        (
+            ProbeOutcome::Join,
+            CompanionStatus::ready("caption worker joined probe room"),
+            &["create", "dispatch", "list", "list"][..],
+        ),
+        (
+            ProbeOutcome::CreateError,
+            CompanionStatus::failing("could not create caption probe room"),
+            &["create"],
+        ),
+        (
+            ProbeOutcome::DispatchError,
+            CompanionStatus::failing("could not dispatch caption worker"),
+            &["create", "dispatch"],
+        ),
+        (
+            ProbeOutcome::ListError,
+            CompanionStatus::failing("could not list caption probe participants"),
+            &["create", "dispatch", "list"],
+        ),
+        (
+            ProbeOutcome::Timeout,
+            CompanionStatus::failing("timed out waiting for caption worker to join"),
+            &["create", "dispatch", "list"],
+        ),
+    ] {
+        let admin = Arc::new(ProbeAdmin {
+            outcome,
+            requests: Mutex::default(),
+        });
+        let sfu = TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
+            config("shared.example"),
+            admin.clone(),
+        )));
+        let started = tokio::time::Instant::now();
+        let status_observed = LiveKitCompanionApi
+            .probe(&sfu, Companion::Captions, Some(&worker))
+            .await;
+        assert_eq!(status_observed, status);
+        let requests = admin.requests.lock().expect("requests");
+        let operations: Vec<_> = requests.iter().map(|(op, _)| *op).collect();
+        assert_eq!(operations.last(), Some(&"delete"));
+        assert!(operations.starts_with(requests_before_delete));
+        match outcome {
+            ProbeOutcome::Timeout => {
+                assert!((Duration::from_secs(15)..Duration::from_millis(15_010))
+                    .contains(&started.elapsed()));
+                assert!(operations[2..operations.len() - 1]
+                    .iter()
+                    .all(|op| *op == "list"));
+            }
+            _ => assert_eq!(operations.len(), requests_before_delete.len() + 1),
+        }
+        let room = &requests[0].1;
+        assert!(room.starts_with("waddle-probe-"));
+        assert!(ProbeRoomName::matches(room));
+        assert!(CallId::try_new(room.clone()).is_err());
+        assert!(requests.iter().all(|(_, name)| name == room));
+        assert!(probe_rooms.insert(room.clone()));
+    }
+}
+
+#[tokio::test]
+async fn read_only_statuses_and_an_unconfigured_caption_worker_make_no_requests() {
+    let admin = Arc::new(ProbeAdmin {
+        outcome: ProbeOutcome::Join,
+        requests: Mutex::default(),
+    });
+    let sfu = TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
+        config("shared.example"),
+        admin.clone(),
+    )));
+    let results =
+        CompanionProbes::collect(&LiveKitCompanionApi, &sfu, None, Duration::from_secs(1)).await;
+    assert_eq!(
+        results.status(Companion::Version),
+        CompanionStatus::missing("server version is not verifiable through the LiveKit API")
+    );
+    assert_eq!(
+        results.status(Companion::Recorder),
+        CompanionStatus::missing(
+            "recorder readiness will be proven by a short recording to the storage target in #3642"
+        )
+    );
+    assert_eq!(
+        results.status(Companion::Captions),
+        CompanionStatus::missing("caption worker name is not configured")
+    );
+    assert!(admin.requests.lock().expect("requests").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_caption_observation_still_deletes_the_room() {
+    let admin = Arc::new(ProbeAdmin {
+        outcome: ProbeOutcome::Timeout,
+        requests: Mutex::default(),
+    });
+    let sfu = TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
+        config("shared.example"),
+        admin.clone(),
+    )));
+    let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
+    let observation = tokio::spawn(async move {
+        LiveKitCompanionApi
+            .probe(&sfu, Companion::Captions, Some(&worker))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(
+        admin
+            .requests
+            .lock()
+            .expect("requests")
+            .last()
+            .map(|(op, _)| *op),
+        Some("list")
+    );
+    observation.abort();
+    assert!(observation
+        .await
+        .expect_err("aborted waiter")
+        .is_cancelled());
+
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert_eq!(
+        admin
+            .requests
+            .lock()
+            .expect("requests")
+            .last()
+            .map(|(op, _)| *op),
+        Some("delete")
     );
 }
 
@@ -139,9 +382,9 @@ impl DedicatedSfus for Routes {
     }
 }
 
-fn provider(host: &str) -> Arc<TenantSfu> {
+fn config(host: &str) -> SfuConfig {
     let secret = ApiSecret::from_text("fake-test-only-secret-32-bytes-long").expect("secret");
-    let config = SfuConfig {
+    SfuConfig {
         api_key: ApiKey::new(host),
         api_secret: secret.clone(),
         webhook_secret: secret,
@@ -153,9 +396,12 @@ fn provider(host: &str) -> Arc<TenantSfu> {
         turn_shared_secret: TurnSharedSecret::from_text("test-only-turn-secret"),
         token_ttl: chrono::Duration::seconds(120),
         turn_ttl: chrono::Duration::hours(1),
-    };
+    }
+}
+
+fn provider(host: &str) -> Arc<TenantSfu> {
     Arc::new(TenantSfu::new(Arc::new(
-        LiveKitSfu::try_new(config).expect("test provider"),
+        LiveKitSfu::try_new(config(host)).expect("test provider"),
     )))
 }
 

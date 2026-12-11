@@ -2,23 +2,27 @@
 //! timer. Companion observations never change call routing or end calls.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt;
 use serde::Serialize;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
     CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbes, CompanionResults,
-    CompanionSnapshot, CompanionState, LiveKitCompanionApi, TenantSfu,
+    CompanionSnapshot, CompanionState, LiveKitCompanionApi, TenantSfu, CAPTION_PROBE_TIMEOUT,
 };
 use waddle_xmpp::telemetry::attributes::{SfuLabel, TenantLabel};
 use waddle_xmpp::telemetry::call::{record_companion_snapshot_time, record_companion_status};
 
 use super::tenant_routing::{ResolvedTenant, TenantHostResolver, TenantRoutingTable};
+use super::tenant_sfu::DedicatedSfu;
 
 const PROBE_INTERVAL: Duration = Duration::from_secs(60);
+const CAPTION_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const SFU_CONCURRENCY: usize = 16;
 const CAPTION_WORKER_ENV: &str = "WADDLE_CAPTION_WORKER_NAME";
@@ -73,9 +77,17 @@ pub(crate) fn reports(
 
 type MetricKey = (TenantLabel, SfuLabel, Companion);
 
+type CaptionSchedule = HashMap<Option<TenantId>, CaptionObservation>;
+
+struct CaptionObservation {
+    dedicated: Option<Arc<DedicatedSfu>>,
+    completed: Instant,
+}
+
 struct ProbeTarget {
     tenant: Option<TenantId>,
     sfu: Arc<TenantSfu>,
+    dedicated: Option<Arc<DedicatedSfu>>,
 }
 
 impl ProbeTarget {
@@ -85,6 +97,17 @@ impl ProbeTarget {
             None => (TenantLabel::UNKNOWN, SfuLabel::Shared),
         }
     }
+
+    fn captions_due(&self, schedule: &CaptionSchedule) -> bool {
+        schedule.get(&self.tenant).is_none_or(|last| {
+            let same = match (&self.dedicated, &last.dedicated) {
+                (Some(current), Some(previous)) => Arc::ptr_eq(current, previous),
+                (None, None) => true,
+                _ => false,
+            };
+            !same || last.completed.elapsed() >= CAPTION_INTERVAL
+        })
+    }
 }
 
 fn targets(table: &TenantRoutingTable, shared: Option<&Arc<TenantSfu>>) -> Vec<ProbeTarget> {
@@ -93,6 +116,7 @@ fn targets(table: &TenantRoutingTable, shared: Option<&Arc<TenantSfu>>) -> Vec<P
         targets.push(ProbeTarget {
             tenant: None,
             sfu: Arc::clone(shared),
+            dedicated: None,
         });
     }
     targets.extend(
@@ -101,20 +125,44 @@ fn targets(table: &TenantRoutingTable, shared: Option<&Arc<TenantSfu>>) -> Vec<P
             .map(|(tenant, dedicated)| ProbeTarget {
                 tenant: Some(tenant.clone()),
                 sfu: Arc::clone(&dedicated.sfu),
+                dedicated: Some(Arc::clone(dedicated)),
             }),
     );
     targets
+}
+
+struct Observation {
+    target: ProbeTarget,
+    results: CompanionResults,
+    captions_completed: Option<Instant>,
 }
 
 async fn collect(
     targets: Vec<ProbeTarget>,
     api: &dyn CompanionProbeApi,
     worker: Option<&CaptionWorkerName>,
-) -> Vec<(ProbeTarget, CompanionResults)> {
+    captions: &CaptionSchedule,
+    superseded: impl Future<Output = ()>,
+) -> Vec<Observation> {
+    // Stop admitting work once superseded. Buffered active probes must
+    // finish deleting their rooms before this sweep can be discarded.
     futures::stream::iter(targets)
+        .take_until(superseded)
         .map(|target| async move {
-            let results = CompanionProbes::collect(api, &target.sfu, worker, PROBE_TIMEOUT).await;
-            (target, results)
+            let due = target.captions_due(captions);
+            let results = CompanionProbes::collect_scheduled(
+                api,
+                &target.sfu,
+                worker,
+                PROBE_TIMEOUT,
+                due.then_some(CAPTION_PROBE_TIMEOUT),
+            )
+            .await;
+            Observation {
+                target,
+                results,
+                captions_completed: due.then(Instant::now),
+            }
         })
         .buffer_unordered(SFU_CONCURRENCY)
         .collect()
@@ -151,13 +199,35 @@ fn sample(
     }
 }
 
-fn publish(results: Vec<(ProbeTarget, CompanionResults)>, previous: &mut HashSet<MetricKey>) {
+fn publish(
+    observations: Vec<Observation>,
+    previous: &mut HashSet<MetricKey>,
+    captions: &mut CaptionSchedule,
+) {
     let mut tally = HashMap::new();
-    for (target, results) in results {
+    let mut current_captions = HashMap::new();
+    for Observation {
+        target,
+        results,
+        captions_completed,
+    } in observations
+    {
         let probes = target.sfu.companions();
         probes.publish(results);
         sample(&mut tally, &target, probes.snapshot());
+        if let Some(completed) = captions_completed {
+            current_captions.insert(
+                target.tenant,
+                CaptionObservation {
+                    dedicated: target.dedicated,
+                    completed,
+                },
+            );
+        } else if let Some(last) = captions.remove(&target.tenant) {
+            current_captions.insert(target.tenant, last);
+        }
     }
+    *captions = current_captions;
     let current: HashSet<_> = tally.keys().copied().collect();
     for &(tenant, sfu, companion) in previous.difference(&current) {
         record_companion_status(tenant, sfu, companion, None, false);
@@ -172,9 +242,7 @@ fn publish(results: Vec<(ProbeTarget, CompanionResults)>, previous: &mut HashSet
     record_companion_snapshot_time(unix_seconds);
 }
 
-/// Launch one bounded sweep for all current SFUs. A manifest update cancels
-/// the old pass and starts a new one, even when it reuses provider handles.
-/// Discard results unless the exact routing snapshot is still current.
+/// Launch bounded sweeps and discard observations from superseded routing.
 pub(crate) fn spawn(
     resolver: Arc<TenantHostResolver>,
     shared: Option<Arc<TenantSfu>>,
@@ -216,19 +284,35 @@ async fn run(
 ) {
     let mut updates = resolver.subscribe_table_updates();
     let mut previous = HashSet::new();
+    let mut captions = CaptionSchedule::new();
     loop {
         updates.borrow_and_update();
         if let Ok(table) = resolver.snapshot() {
-            let results = tokio::select! {
-                biased;
-                () = stop.cancelled() => return,
-                result = updates.changed() => {
-                    if result.is_err() { return; }
-                    continue;
-                }
-                results = collect(targets(&table, shared.as_ref()), &api, worker.as_ref()) => results,
-            };
-            if !resolver.with_current_table(&table, || publish(results, &mut previous)) {
+            let results = collect(
+                targets(&table, shared.as_ref()),
+                &api,
+                worker.as_ref(),
+                &captions,
+                async {
+                    tokio::select! {
+                        () = stop.cancelled() => {}
+                        () = async {
+                            while updates.changed().await.is_ok() {
+                                if !resolver.with_current_table(&table, || {}) {
+                                    break;
+                                }
+                            }
+                        } => {}
+                    }
+                },
+            )
+            .await;
+            if stop.is_cancelled() {
+                return;
+            }
+            if !resolver
+                .with_current_table(&table, || publish(results, &mut previous, &mut captions))
+            {
                 continue;
             }
         }

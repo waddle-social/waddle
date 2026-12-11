@@ -1,5 +1,4 @@
 //! Companion observations are independent of call admission and live bindings.
-//! They never create a room, recording or agent dispatch to check readiness.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -7,6 +6,41 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::Serialize;
+
+use crate::admin::LiveKitAdmin;
+
+const PROBE_ROOM_PREFIX: &str = "waddle-probe-~";
+const PROBE_ROOM_EMPTY_TIMEOUT_SECS: u32 = 30;
+const CAPTION_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+const CAPTION_JOIN_TIMEOUT: Duration = Duration::from_secs(15);
+const CAPTION_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Allows the active probe's three RPC deadlines and its join window to
+/// finish, including deletion after a timeout.
+pub const CAPTION_PROBE_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// A throwaway LiveKit room. The tilde keeps it outside the CallId namespace.
+#[derive(Debug)]
+pub struct ProbeRoomName(String);
+
+impl ProbeRoomName {
+    fn random() -> Self {
+        Self(format!(
+            "{PROBE_ROOM_PREFIX}{}",
+            uuid::Uuid::new_v4().simple()
+        ))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn matches(name: &str) -> bool {
+        name.strip_prefix(PROBE_ROOM_PREFIX)
+            .filter(|suffix| suffix.len() == 32)
+            .and_then(|suffix| uuid::Uuid::try_parse(suffix).ok())
+            .is_some_and(|id| id.get_version() == Some(uuid::Version::Random))
+    }
+}
 
 /// A requirement that the SFU's companion probe can observe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,8 +117,7 @@ impl CompanionStatus {
 
 pub type CompanionProbeFuture<'a> = Pin<Box<dyn Future<Output = CompanionStatus> + Send + 'a>>;
 
-/// Read-only LiveKit API seam. A failed request must return Failing, not Missing.
-/// The caller enforces a deadline on every request.
+/// LiveKit probe seam. A request error reports Failing.
 pub trait CompanionProbeApi: Send + Sync {
     fn probe<'a>(
         &'a self,
@@ -94,31 +127,98 @@ pub trait CompanionProbeApi: Send + Sync {
     ) -> CompanionProbeFuture<'a>;
 }
 
-/// LiveKit v1.13.11 has no non-mutating public API for these requirements.
-/// The source evidence and supported version contract are in
-/// docs/operations/tenant-calls.md. In particular a successful ListEgress
-/// only reads the store; it does not contact an Egress worker.
+/// Probe the configured worker through the SFU's own admin client.
 pub struct LiveKitCompanionApi;
 
 impl CompanionProbeApi for LiveKitCompanionApi {
     fn probe<'a>(
         &'a self,
-        _sfu: &'a crate::TenantSfu,
+        sfu: &'a crate::TenantSfu,
         companion: Companion,
         worker: Option<&'a CaptionWorkerName>,
     ) -> CompanionProbeFuture<'a> {
         Box::pin(async move {
-            CompanionStatus::missing(match companion {
-                Companion::Version => "LiveKit does not expose a read-only server version API",
-                Companion::Recorder => {
-                    "LiveKit does not expose recorder worker readiness through the SFU API"
-                }
-                Companion::Captions if worker.is_none() => "caption worker name is not configured",
-                Companion::Captions => {
-                    "LiveKit does not expose registered agent workers through the public API"
-                }
-            })
+            match companion {
+                Companion::Version => CompanionStatus::missing(
+                    "server version is not verifiable through the LiveKit API",
+                ),
+                Companion::Recorder => CompanionStatus::missing(
+                    "recorder readiness will be proven by a short recording to the storage target in #3642",
+                ),
+                Companion::Captions => match worker {
+                    None => CompanionStatus::missing("caption worker name is not configured"),
+                    Some(worker) => {
+                        // A caller dropping the observation must not cancel room cleanup.
+                        let (sfu, worker) = (sfu.clone(), worker.clone());
+                        tokio::spawn(async move { probe_captions(&sfu, &worker).await })
+                            .await
+                            .unwrap_or(CompanionStatus::failing("caption probe task failed"))
+                    }
+                },
+            }
         })
+    }
+}
+
+async fn probe_captions(sfu: &crate::TenantSfu, worker: &CaptionWorkerName) -> CompanionStatus {
+    let room = ProbeRoomName::random();
+    let status = check_caption_agent(sfu.companion_admin().as_ref(), &room, worker).await;
+
+    // A timed-out CreateRoom may have succeeded remotely. Always attempt
+    // deletion, using the provider's current credentials in case they rotated.
+    let admin = sfu.companion_admin();
+    if !matches!(
+        tokio::time::timeout(CAPTION_RPC_TIMEOUT, admin.delete_probe_room(&room)).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!(
+            room = room.as_str(),
+            "could not delete LiveKit caption probe room"
+        );
+    }
+    status
+}
+
+async fn check_caption_agent(
+    admin: &dyn LiveKitAdmin,
+    room: &ProbeRoomName,
+    worker: &CaptionWorkerName,
+) -> CompanionStatus {
+    // CreateDispatch auto-creates a default room only when enabled on the SFU.
+    if !matches!(
+        tokio::time::timeout(
+            CAPTION_RPC_TIMEOUT,
+            admin.create_probe_room(room, PROBE_ROOM_EMPTY_TIMEOUT_SECS),
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        return CompanionStatus::failing("could not create caption probe room");
+    }
+    if !matches!(
+        tokio::time::timeout(
+            CAPTION_RPC_TIMEOUT,
+            admin.dispatch_probe_agent(room, worker)
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        return CompanionStatus::failing("could not dispatch caption worker");
+    }
+
+    let joined = tokio::time::timeout(CAPTION_JOIN_TIMEOUT, async {
+        loop {
+            if admin.probe_agent_joined(room, worker).await? {
+                return Ok::<(), crate::SfuError>(());
+            }
+            tokio::time::sleep(CAPTION_POLL_INTERVAL).await;
+        }
+    })
+    .await;
+    match joined {
+        Ok(Ok(())) => CompanionStatus::ready("caption worker joined probe room"),
+        Ok(Err(_)) => CompanionStatus::failing("could not list caption probe participants"),
+        Err(_) => CompanionStatus::failing("timed out waiting for caption worker to join"),
     }
 }
 
@@ -182,15 +282,32 @@ impl CompanionProbes {
         worker: Option<&CaptionWorkerName>,
         timeout: Duration,
     ) -> CompanionResults {
-        let probe = |companion| async move {
+        Self::collect_scheduled(api, sfu, worker, timeout, Some(timeout)).await
+    }
+
+    /// Collect the metadata statuses and keep the last caption status when
+    /// the active probe is between runs.
+    pub async fn collect_scheduled(
+        api: &dyn CompanionProbeApi,
+        sfu: &crate::TenantSfu,
+        worker: Option<&CaptionWorkerName>,
+        timeout: Duration,
+        captions_timeout: Option<Duration>,
+    ) -> CompanionResults {
+        let probe = |companion, timeout| async move {
             tokio::time::timeout(timeout, api.probe(sfu, companion, worker))
                 .await
                 .unwrap_or(CompanionStatus::failing("probe timed out"))
         };
         let (version, recorder, captions) = tokio::join!(
-            probe(Companion::Version),
-            probe(Companion::Recorder),
-            probe(Companion::Captions),
+            probe(Companion::Version, timeout),
+            probe(Companion::Recorder, timeout),
+            async {
+                match captions_timeout {
+                    Some(timeout) => probe(Companion::Captions, timeout).await,
+                    None => sfu.companions().snapshot().status(Companion::Captions),
+                }
+            },
         );
         CompanionResults {
             version,

@@ -746,55 +746,54 @@ published (less for a security release). Enforcement of the deadline, the
 no-grace rule for new dedicated SFUs, and durable history of prior readiness
 are #3331. A companion that was ready and later fails never shuts down calls.
 
-Each server replica observes the shared SFU once and each current dedicated
-SFU once at startup, after a manifest publication (including credential
-rotation), and 60 seconds after the last completed sweep. Each companion has
-its own five-second deadline; a timeout is `failing`. The three probes run
-concurrently for each SFU, with at most 16 SFUs in flight. A manifest change
-supersedes the old sweep. Set `WADDLE_CAPTION_WORKER_NAME` to the agreed
-captioning agent name on every replica until #1524 fixes the name.
+Each server replica sweeps the shared SFU and each configured dedicated SFU
+at startup, after a manifest publication, and 60 seconds after the last
+completed sweep. The version and recorder checks have a five-second deadline.
+The captions check runs on the first sweep for an SFU configuration,
+including after credential rotation, then on the first sweep at least five
+minutes after the last captions check. Other sweeps keep the latest captions
+result. At most 16 SFUs are checked at once. If the manifest changes, the
+server lets active probes clean up and discards the superseded results.
+
+Set `WADDLE_CAPTION_WORKER_NAME` to the configured captioning agent name
+on every replica until #1524 fixes the name.
 
 The server reports the following states, with a short reason:
 
 | State | Meaning |
 | --- | --- |
 | `ready` | The probe verified the requirement. |
-| `missing` | The companion is absent, not configured, has not been checked yet, or cannot be verified through the available API. |
+| `missing` | The requirement is unverified. See the reason for details. |
 | `failing` | A probe failed, including a timeout. |
 
-### LiveKit API limits
+### What each probe checks
 
-At v1.13.11 the public API cannot safely verify these three requirements.
-The [server's pinned protocol revision](https://github.com/livekit/livekit/blob/v1.13.11/go.mod)
-is `46332a036e25`. Specifically:
+- **Version** reports `missing`. The server version is
+  not verifiable through the LiveKit API. The admin RPCs expose no server
+  version, and the HTTP health handler returns readiness text. The documented minimum
+  versions apply. [LiveKit protocol revision](https://github.com/livekit/livekit/blob/v1.13.11/go.mod),
+  [HTTP health handler](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/server.go#L443-L464)
+- **Recorder** reports `missing` until #3642 proves readiness with a short
+  recording to the configured storage target. `ListEgress` only reads the
+  SFU's store. [LiveKit Egress listing](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/ioservice.go#L153-L180),
+  [Recorder and storage probe](https://github.com/waddle-social/waddle/issues/3642)
+- **Captions** reports `missing` when the worker name is unset. LiveKit
+  lists dispatches by room, so the probe creates an isolated room and
+  dispatches the configured worker using `CreateDispatch`. It polls
+  `ListParticipants` for up to 15 seconds, with 500 milliseconds between
+  requests. It reports `ready` when an agent with the configured name has
+  joined, and `failing`
+  on an RPC error or if the wait expires. LiveKit stamps the worker's name
+  on its participant, so an unnamed agent cannot satisfy the check.
+  [LiveKit dispatch service](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agent_dispatch_service.go#L52-L89),
+  [LiveKit worker assignment](https://github.com/livekit/livekit/blob/v1.13.11/pkg/agent/worker.go#L407-L423)
 
-- **Version:** [RoomService](https://github.com/livekit/protocol/blob/46332a036e25/protobufs/livekit_room.proto),
-  [Egress](https://github.com/livekit/protocol/blob/46332a036e25/protobufs/livekit_egress.proto)
-  and [AgentDispatch](https://github.com/livekit/protocol/blob/46332a036e25/protobufs/livekit_agent_dispatch.proto)
-  have no version RPC. The [HTTP health handler](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/server.go#L443-L464)
-  returns only readiness text. The RTC and agent registration handshakes do
-  carry `ServerInfo.version`, but require joining a participant session or
-  [registering a worker](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agenthandler.go#L126-L138).
-  Neither is a read-only admin query. The version probe reports `missing`;
-  minimum versions are documented, not checked or enforced at setup.
-- **Recorder:** [ListEgress](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/egress.go#L361-L369)
-  delegates to [IOInfoService.ListEgress](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/ioservice.go#L153-L180),
-  which reads the SFU's store, not a recorder worker. A successful listing
-  does not prove the recorder answers. [Starting Egress](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/egress.go#L273-L283)
-  starts real work and can return success even if the store write fails.
-  The recorder probe reports `missing`.
-- **Captions:** public [ListDispatch](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agent_dispatch_service.go#L109-L117)
-  lists room dispatches, not available workers. LiveKit's internal
-  [CheckEnabled](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/agenthandler.go#L495-L508)
-  can see registered agent names but is not exposed on the public admin API.
-  The captions probe reports `missing`, with a distinct reason if the name
-  is not set.
-
-No probe creates a room, recording, worker registration or dispatch. No probe
-uses the SFU's private store or message bus. The checks can be implemented
-when a suitable API is available without changing status, scheduling or gating.
-Consequently, the recorder and captions gate currently remains closed even
-when the companion has been installed. This is not a claim it is absent.
+Caption probe rooms use the reserved `waddle-probe-~` prefix and a random
+UUID. They have a 30-second empty timeout and never enter call webhook
+processing. The server attempts to delete the room on success, error, and
+timeout, and logs cleanup failures. Room creation, dispatch, and cleanup
+each have a five-second deadline. Readiness covers the worker's ability to
+join a room.
 
 ### Status, metrics and discovery
 

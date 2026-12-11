@@ -1773,7 +1773,7 @@ impl LiveKitSfu {
         self.desired_grants.retain(|key, _| &key.0 != call_id);
     }
 
-    fn admin(&self) -> Arc<dyn LiveKitAdmin> {
+    pub(crate) fn admin(&self) -> Arc<dyn LiveKitAdmin> {
         Arc::clone(&credential_snapshot(&self.credentials).admin)
     }
 

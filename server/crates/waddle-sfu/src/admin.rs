@@ -2,7 +2,8 @@
 //!
 //! Talks the Twirp JSON protocol exposed by LiveKit's `RoomService`:
 //! `POST /twirp/livekit.RoomService/{ListRooms,ListParticipants,`
-//! `RemoveParticipant,UpdateParticipant,DeleteRoom}`.
+//! `RemoveParticipant,UpdateParticipant,CreateRoom,DeleteRoom}` and the
+//! AgentDispatchService's `CreateDispatch`.
 //! Authentication is an HS256-signed admin JWT. LiveKit's
 //! `RoomService` requires `roomCreate` for `DeleteRoom`, room-scoped
 //! `roomAdmin` for participant operations, and `roomList` for
@@ -36,6 +37,7 @@ use crate::call::{
     CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes,
     ParticipantRemovalCause, ParticipantSid, RoomSid, TeardownTargetLite,
 };
+use crate::companions::{CaptionWorkerName, ProbeRoomName};
 use crate::config::{ApiKey, ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
 use crate::token::JWT_CLOCK_SKEW;
@@ -79,6 +81,8 @@ pub enum AdminCallSite {
     Admission,
     /// Signaling-side repair that reads provider occupancy (Muji clear, call thread end).
     SignalingCleanup,
+    /// An isolated companion readiness check.
+    CompanionProbe,
 }
 
 impl AdminCallSite {
@@ -93,6 +97,7 @@ impl AdminCallSite {
             Self::DepartureTeardown => "waddle:departure-teardown",
             Self::Admission => "waddle:admission",
             Self::SignalingCleanup => "waddle:signaling-cleanup",
+            Self::CompanionProbe => "waddle:companion-probe",
         }
     }
 
@@ -223,6 +228,37 @@ impl RoomOccupancy {
 /// production implementation is [`ReqwestLiveKitAdmin`] and is
 /// constructed automatically by [`crate::LiveKitSfu::try_new`].
 pub trait LiveKitAdmin: Send + Sync + 'static {
+    fn create_probe_room<'a>(
+        &'a self,
+        _room: &'a ProbeRoomName,
+        _empty_timeout_secs: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
+        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
+    }
+
+    fn dispatch_probe_agent<'a>(
+        &'a self,
+        _room: &'a ProbeRoomName,
+        _worker: &'a CaptionWorkerName,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
+        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
+    }
+
+    fn probe_agent_joined<'a>(
+        &'a self,
+        _room: &'a ProbeRoomName,
+        _worker: &'a CaptionWorkerName,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, SfuError>> + Send + 'a>> {
+        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
+    }
+
+    fn delete_probe_room<'a>(
+        &'a self,
+        _room: &'a ProbeRoomName,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
+        Box::pin(async { Err(SfuError::CaptionProbeUnsupported) })
+    }
+
     /// List every active LiveKit room. This uses the cluster-wide
     /// `roomList` grant rather than a room-scoped `roomAdmin` grant.
     fn list_rooms(
@@ -430,21 +466,60 @@ impl ReqwestLiveKitAdmin {
         path: &str,
         body: &B,
     ) -> Result<(), SfuError> {
-        let url = self.base_url.join(path).map_err(SfuError::AdminUrl)?;
-        let resp = self
-            .http
-            .post(url)
-            .bearer_auth(token)
-            .json(body)
-            .send()
-            .await
-            .map_err(SfuError::AdminRequest)?;
+        let resp = self.send(&token, path, body).await?;
         let status = resp.status();
         if status.is_success() {
             return Ok(());
         }
         let body = resp.text().await.unwrap_or_default();
         normalize_empty_response(status, body)
+    }
+
+    async fn send<B: Serialize>(
+        &self,
+        token: &str,
+        path: &str,
+        body: &B,
+    ) -> Result<reqwest::Response, SfuError> {
+        let url = self.base_url.join(path).map_err(SfuError::AdminUrl)?;
+        self.http
+            .post(url)
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await
+            .map_err(SfuError::AdminRequest)
+    }
+
+    async fn post_probe<B: Serialize>(
+        &self,
+        room: &ProbeRoomName,
+        room_create: bool,
+        path: &str,
+        body: &B,
+    ) -> Result<reqwest::Response, SfuError> {
+        let token = self.probe_token(room, room_create)?;
+        let response = self.send(&token, path, body).await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(SfuError::AdminCallFailed {
+                status: status.as_u16(),
+                body: String::new(),
+            });
+        }
+        Ok(response)
+    }
+
+    fn probe_token(&self, room: &ProbeRoomName, room_create: bool) -> Result<String, SfuError> {
+        self.mint_token(
+            AdminCallSite::CompanionProbe,
+            AdminGrant {
+                room: Some(room.as_str().to_owned()),
+                room_admin: !room_create,
+                room_create,
+                room_list: false,
+            },
+        )
     }
 
     /// Like [`Self::post`] but deserializes the response body. Returns
@@ -524,6 +599,89 @@ impl ReqwestLiveKitAdmin {
 }
 
 impl LiveKitAdmin for ReqwestLiveKitAdmin {
+    fn create_probe_room<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        empty_timeout: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.post_probe(
+                room,
+                true,
+                "twirp/livekit.RoomService/CreateRoom",
+                &CreateProbeRoomRequest {
+                    name: room.as_str(),
+                    empty_timeout,
+                },
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn dispatch_probe_agent<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        worker: &'a CaptionWorkerName,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.post_probe(
+                room,
+                false,
+                "twirp/livekit.AgentDispatchService/CreateDispatch",
+                &CreateProbeDispatchRequest {
+                    room: room.as_str(),
+                    agent_name: worker.as_str(),
+                },
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn probe_agent_joined<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+        worker: &'a CaptionWorkerName,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, SfuError>> + Send + 'a>> {
+        Box::pin(async move {
+            let result: ProbeParticipantsResponse = self
+                .post_probe(
+                    room,
+                    false,
+                    "twirp/livekit.RoomService/ListParticipants",
+                    &ListParticipantsRequest {
+                        room: room.as_str().to_owned(),
+                    },
+                )
+                .await?
+                .json()
+                .await
+                .map_err(SfuError::AdminRequest)?;
+            Ok(result
+                .participants
+                .iter()
+                .any(|participant| participant.joined_as(worker)))
+        })
+    }
+
+    fn delete_probe_room<'a>(
+        &'a self,
+        room: &'a ProbeRoomName,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
+        Box::pin(async move {
+            let token = self.probe_token(room, true)?;
+            self.post_with_token(
+                token,
+                "twirp/livekit.RoomService/DeleteRoom",
+                &DeleteRoomRequest {
+                    room: room.as_str().to_owned(),
+                },
+            )
+            .await
+        })
+    }
+
     fn list_rooms(
         &self,
         site: AdminCallSite,
@@ -853,6 +1011,72 @@ struct ListedParticipant {
     attributes: ParticipantAttributes,
 }
 
+#[derive(Serialize)]
+struct CreateProbeRoomRequest<'a> {
+    name: &'a str,
+    empty_timeout: u32,
+}
+
+#[derive(Serialize)]
+struct CreateProbeDispatchRequest<'a> {
+    room: &'a str,
+    agent_name: &'a str,
+}
+
+#[derive(Deserialize)]
+struct ProbeParticipantsResponse {
+    #[serde(default)]
+    participants: Vec<ProbeParticipant>,
+}
+
+#[derive(Deserialize)]
+struct ProbeParticipant {
+    #[serde(default)]
+    kind: ProbeParticipantKind,
+    #[serde(default)]
+    state: ProbeParticipantState,
+    #[serde(default)]
+    attributes: ProbeParticipantAttributes,
+}
+
+impl ProbeParticipant {
+    fn joined_as(&self, worker: &CaptionWorkerName) -> bool {
+        matches!(self.kind, ProbeParticipantKind::Agent)
+            && matches!(
+                self.state,
+                ProbeParticipantState::Joined | ProbeParticipantState::Active
+            )
+            && self.attributes.agent_name.as_deref() == Some(worker.as_str())
+    }
+}
+
+// LiveKit stamps this attribute when it assigns a job. The name excludes
+// unnamed agents automatically dispatched when the room opens.
+#[derive(Default, Deserialize)]
+struct ProbeParticipantAttributes {
+    #[serde(rename = "lk.agent_name")]
+    agent_name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ProbeParticipantKind {
+    Agent,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ProbeParticipantState {
+    Joined,
+    Active,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 /// Twirp error envelope: a JSON object with `code` and `msg` fields
 /// returned by LiveKit for any 4xx response. Only `code` is read
 /// here; `msg` is human-text and may carry the operator's room name
@@ -1017,6 +1241,7 @@ mod tests {
             ),
             (AdminCallSite::Admission, "waddle:admission"),
             (AdminCallSite::SignalingCleanup, "waddle:signaling-cleanup"),
+            (AdminCallSite::CompanionProbe, "waddle:companion-probe"),
         ] {
             assert_eq!(site.subject(), subject);
         }
@@ -1381,6 +1606,28 @@ mod tests {
             request.await.expect("request task"),
             serde_json::json!({ "names": ["wanted@muc.example.com"] })
         );
+    }
+
+    #[test]
+    fn caption_probe_matches_only_the_joined_agent_for_the_configured_worker() {
+        let worker = CaptionWorkerName::new("caption-worker").expect("worker name");
+        let response: ProbeParticipantsResponse = serde_json::from_value(serde_json::json!({
+            "participants": [
+                { "kind": "STANDARD", "state": "JOINED", "attributes": { "lk.agent_name": "caption-worker" } },
+                { "kind": "AGENT", "state": "JOINING", "attributes": { "lk.agent_name": "caption-worker" } },
+                { "kind": "AGENT", "state": "DISCONNECTED", "attributes": { "lk.agent_name": "caption-worker" } },
+                { "kind": "AGENT", "state": "ACTIVE", "attributes": { "lk.agent_name": "" } },
+                { "kind": "AGENT", "state": "ACTIVE" },
+                { "kind": "AGENT", "state": "JOINED", "attributes": { "lk.agent_name": "caption-worker" } },
+                { "kind": "AGENT", "state": "ACTIVE", "attributes": { "lk.agent_name": "caption-worker" } }
+            ]
+        })).expect("LiveKit ListParticipants JSON");
+        let matches: Vec<_> = response
+            .participants
+            .iter()
+            .map(|p| p.joined_as(&worker))
+            .collect();
+        assert_eq!(matches, [false, false, false, false, false, true, true]);
     }
 
     #[test]

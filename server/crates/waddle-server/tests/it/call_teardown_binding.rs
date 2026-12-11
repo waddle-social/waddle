@@ -188,6 +188,68 @@ mod webhook {
     }
 
     #[tokio::test]
+    async fn probe_room_webhooks_bypass_durable_call_processing() {
+        let secret = ApiSecret::from_text(SECRET).expect("secret");
+        let config = SfuConfig {
+            api_key: ApiKey::new(KEY),
+            api_secret: secret.clone(),
+            webhook_secret: secret,
+            ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
+                .expect("endpoint"),
+            turn_host: TurnHost::new("turn.example.test"),
+            turn_tls_port: 443,
+            turn_udp_port: 3478,
+            turn_shared_secret: TurnSharedSecret::from_text("test-only-turn"),
+            token_ttl: chrono::Duration::seconds(60),
+            turn_ttl: chrono::Duration::seconds(60),
+        };
+        let descriptor =
+            ProviderDescriptor::shared(config.ws_url.clone(), &config.api_key).expect("descriptor");
+        let sfu = Arc::new(LiveKitSfu::with_admin(config, Arc::new(EmptyAdmin)));
+        let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+            "tenantId": "example.com", "admins": [], "hostnames": ["example.com"], "calls": {"enabled": true}
+        }))
+        .expect("manifest");
+        let (state, database, _) = websocket_state_with_durable_calls(
+            descriptor,
+            Arc::new(TenantSfu::new(sfu)),
+            &manifest,
+            None,
+        )
+        .await;
+        // These events must not need a call binding or a delivery ledger.
+        database.close().await.expect("close call database");
+        let name = "waddle-probe-~55fb2d186c2c4491b60d8b497f5a9c8a";
+        for event in [
+            "room_started",
+            "participant_joined",
+            "participant_left",
+            "room_finished",
+        ] {
+            assert_eq!(
+                deliver(&state, serde_json::json!({
+                    "event": event, "id": format!("EV_probe_{event}"),
+                    "room": {"name": name, "sid": "RM_probe"},
+                    "participant": {"identity": "caption-agent", "sid": "PA_probe", "kind": "AGENT"}
+                })).await,
+                StatusCode::OK,
+                "{event}"
+            );
+        }
+        assert_eq!(
+            deliver(
+                &state,
+                serde_json::json!({
+                    "event": "room_finished", "id": "EV_non_probe",
+                    "room": {"name": "waddle-probe-fake@muc.example.com", "sid": "RM_other"}
+                })
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
     async fn clustered_terminal_sweep_defers_foreign_owner_and_clears_at_next_admission() {
         use waddle_server::call_binding::BindingEndReason;
         use waddle_server::test_support::{

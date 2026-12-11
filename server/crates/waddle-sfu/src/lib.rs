@@ -49,6 +49,7 @@ pub use call::{
 pub use companions::{
     CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes,
     CompanionResults, CompanionSnapshot, CompanionState, CompanionStatus, LiveKitCompanionApi,
+    ProbeRoomName, CAPTION_PROBE_TIMEOUT,
 };
 pub use config::{
     ApiKey, ApiSecret, FromEnvError, SfuConfig, TurnSharedSecret, WebsocketUrl,

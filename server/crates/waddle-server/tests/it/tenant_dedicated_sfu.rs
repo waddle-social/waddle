@@ -920,7 +920,7 @@ fn nonsecret_sfu_fields_are_validated_identically_before_loading_or_persisting_c
 #[cfg(feature = "test-support")]
 #[tokio::test(start_paused = true)]
 async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_calls() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use tokio_util::sync::CancellationToken;
@@ -929,7 +929,10 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
         CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionStatus,
     };
 
-    struct Api(Arc<AtomicBool>);
+    struct Api {
+        recorder_ready: Arc<AtomicBool>,
+        caption_checks: Arc<AtomicUsize>,
+    }
     impl CompanionProbeApi for Api {
         fn probe<'a>(
             &'a self,
@@ -938,9 +941,12 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
             _worker: Option<&'a CaptionWorkerName>,
         ) -> CompanionProbeFuture<'a> {
             Box::pin(async move {
+                if companion == Companion::Captions {
+                    self.caption_checks.fetch_add(1, Ordering::SeqCst);
+                }
                 if companion == Companion::Recorder
                     && sfu.endpoint().as_str() == "wss://livekit.a.example/"
-                    && !self.0.load(Ordering::SeqCst)
+                    && !self.recorder_ready.load(Ordering::SeqCst)
                 {
                     CompanionStatus::failing("recorder unavailable")
                 } else {
@@ -977,18 +983,23 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
     assert!(!router.companion_ready(&alice, recorder));
     assert!(!router.companion_ready(&bob, recorder));
     let ready = Arc::new(AtomicBool::new(true));
+    let caption_checks = Arc::new(AtomicUsize::new(0));
     let stop = CancellationToken::new();
     let interval = Duration::from_secs(60);
     let task = spawn_companion_probes_for_test(
         resolver.clone(),
         Some(shared_handle.clone()),
         stop.clone(),
-        Api(ready.clone()),
-        None,
+        Api {
+            recorder_ready: ready.clone(),
+            caption_checks: caption_checks.clone(),
+        },
+        CaptionWorkerName::new("caption-agent"),
         interval,
     );
     wait_for(|| router.companion_ready(&alice, recorder) && router.companion_ready(&bob, recorder))
         .await;
+    assert_eq!(caption_checks.load(Ordering::SeqCst), 2);
 
     let call_id = call("room@muc.a.example");
     let participant = identity("alice@a.example/web");
@@ -1006,6 +1017,7 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
     assert!(rejected.is_empty());
     resolver.replace_table(table);
     wait_for(|| !router.companion_ready(&alice, recorder)).await;
+    assert_eq!(caption_checks.load(Ordering::SeqCst), 2);
     assert!(router.companion_ready(&bob, recorder));
     assert!(router.companion_ready(&alice, Companion::Captions));
     assert!(router.serves_calls(&alice));
@@ -1033,6 +1045,9 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
         report["companions"]["a.example"]["recorder"]["state"],
         "ready"
     );
+    assert_eq!(caption_checks.load(Ordering::SeqCst), 2);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    wait_for(|| caption_checks.load(Ordering::SeqCst) == 4).await;
     stop.cancel();
     task.await.expect("probe task stops");
 }
