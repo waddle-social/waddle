@@ -139,6 +139,103 @@ fn claims(jwt: &str, secret: &str) -> Option<serde_json::Value> {
     .map(|data| data.claims)
 }
 
+fn token_lifetime(jwt: &str) -> i64 {
+    let claims = claims(jwt, A_SECRET).expect("dedicated token");
+    claims["exp"].as_i64().expect("exp") - claims["iat"].as_i64().expect("iat")
+}
+
+fn assert_turn_lifetime(router: &SfuRouter, identity: &Identity, ttl: i64) {
+    let before = chrono::Utc::now().timestamp();
+    let credential = router
+        .issue_turn_credentials(identity)
+        .expect("credentials");
+    let after = chrono::Utc::now().timestamp();
+    let expiry = credential.expires_at.timestamp();
+    assert!((before + ttl..=after + ttl).contains(&expiry));
+    let (username_expiry, _) = credential
+        .username
+        .as_str()
+        .split_once(':')
+        .expect("expiry");
+    assert_eq!(username_expiry.parse::<i64>().expect("timestamp"), expiry);
+}
+
+#[test]
+fn dedicated_credentials_use_the_sfu_lifetimes_and_the_tenant_cap_only_shortens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let alice = identity("alice@a.example/web");
+    let room = call("room@muc.a.example");
+    for (configured, cap, token_ttl, turn_ttl) in [
+        (false, None, 600, 3600),
+        (true, None, 1234, 7200),
+        (true, Some(300), 300, 7200),
+        (true, Some(1800), 1234, 7200),
+    ] {
+        let mut block = sfu_block();
+        if configured {
+            block["tokenTtlSeconds"] = json!(1234);
+            block["turnTtlSeconds"] = json!(7200);
+        }
+        let mut calls = json!({"sfu": block});
+        if let Some(cap) = cap {
+            calls["tokenTtlSeconds"] = json!(cap);
+        }
+        let manifest = serde_json::from_value(json!({
+            "tenantId": "a.example", "admins": [], "hostnames": ["chat.a.example"],
+            "calls": calls,
+        }))
+        .expect("manifest");
+        let (resolver, rejected) = resolver(dir.path(), &[manifest]);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        let router = router(&shared_sfu(), &resolver);
+        let tenant = resolver
+            .tenant_for_account_domain("a.example")
+            .expect("tenant");
+        let grant = tenant
+            .calls
+            .authorize(&router, "a.example", &room, &alice)
+            .expect("grant");
+        let token = router
+            .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
+            .expect("token");
+        assert_eq!(token_lifetime(token.jwt.as_str()), token_ttl);
+        assert_turn_lifetime(&router, &alice, turn_ttl);
+    }
+}
+
+#[test]
+fn changing_only_the_dedicated_sfu_lifetimes_preserves_its_registry_and_rotates_on_publish() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    let (resolver, _) = resolver(dir.path(), &[manifest("a.example", Some(sfu_block()))]);
+    let router = router(&shared_sfu(), &resolver);
+    let room = call("room@muc.a.example");
+    let alice = identity("alice@a.example/web");
+    let mint = || {
+        let token = router
+            .issue_join_token(
+                &waddle_sfu::MintGrant::unchecked(&room, &alice),
+                MediaCapabilities::direct_call_peer(),
+            )
+            .expect("token");
+        token_lifetime(token.jwt.as_str())
+    };
+    assert_eq!(mint(), 600);
+    router.register_call_participant(&room, &alice);
+    let mut block = sfu_block();
+    block["tokenTtlSeconds"] = json!(90);
+    block["turnTtlSeconds"] = json!(1800);
+    let (table, rejected) = resolver.build_table_isolated(&[manifest("a.example", Some(block))]);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert_eq!(mint(), 600);
+    assert_turn_lifetime(&router, &alice, 3600);
+    resolver.replace_table(table);
+    assert!(router.has_call_participant(&room, &alice));
+    assert_eq!(mint(), 90);
+    assert_turn_lifetime(&router, &alice, 1800);
+}
+
 #[test]
 fn a_dedicated_tenant_mints_with_its_own_key_and_url_and_others_use_the_shared_sfu() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1078,4 +1175,77 @@ async fn companion_sweeps_follow_manifest_changes_and_recover_without_ending_cal
     )));
     stop.cancel();
     task.await.expect("probe task stops");
+}
+
+#[test]
+fn dedicated_sfu_lifetime_bounds_are_validated_before_loading_or_persisting_credentials() {
+    use waddle_server::call_binding::ProviderDescriptor;
+    use waddle_server::server::tenant_sfu::sfu_config_from_spec;
+    use waddle_sfu::MIN_TENANT_TOKEN_TTL_SECONDS;
+
+    let dir = tempfile::tempdir().expect("secrets");
+    secrets_for_a(dir.path());
+    let tenant = TenantId::parse("a.example").expect("tenant");
+    let environment = TenantSfuEnvironment::new(Some(dir.path().to_path_buf()));
+    for (field, seconds, minimum, maximum, expected) in [
+        (
+            "tokenTtlSeconds",
+            MIN_TENANT_TOKEN_TTL_SECONDS - 1,
+            MIN_TENANT_TOKEN_TTL_SECONDS,
+            3600,
+            InvalidTenantSfu::TokenTtlSeconds,
+        ),
+        (
+            "tokenTtlSeconds",
+            3601,
+            MIN_TENANT_TOKEN_TTL_SECONDS,
+            3600,
+            InvalidTenantSfu::TokenTtlSeconds,
+        ),
+        (
+            "turnTtlSeconds",
+            0,
+            1,
+            86400,
+            InvalidTenantSfu::TurnTtlSeconds,
+        ),
+        (
+            "turnTtlSeconds",
+            86401,
+            1,
+            86400,
+            InvalidTenantSfu::TurnTtlSeconds,
+        ),
+    ] {
+        let mut block = sfu_block();
+        block[field] = json!(seconds);
+        let spec = serde_json::from_value(block.clone()).expect("spec");
+        let err = sfu_config_from_spec(&environment, &tenant, &spec).expect_err("invalid TTL");
+        assert_eq!(err, expected);
+        assert_eq!(
+            err.to_string(),
+            format!("calls.sfu.{field} must be {minimum}..={maximum} seconds")
+        );
+        assert!(ProviderDescriptor::dedicated(&spec).is_err());
+        let (resolver, rejected) = resolver(
+            dir.path(),
+            &[
+                manifest("a.example", Some(block)),
+                manifest("b.example", None),
+            ],
+        );
+        assert_eq!(rejection_of(&rejected, "a.example"), &expected);
+        assert!(resolver.tenant_for_account_domain("a.example").is_none());
+        assert!(resolver.tenant_for_account_domain("b.example").is_some());
+    }
+    for (token, turn) in [(MIN_TENANT_TOKEN_TTL_SECONDS, 1), (3600, 86400)] {
+        let mut block = sfu_block();
+        block["tokenTtlSeconds"] = json!(token);
+        block["turnTtlSeconds"] = json!(turn);
+        let spec = serde_json::from_value(block).expect("spec");
+        let config = sfu_config_from_spec(&environment, &tenant, &spec).expect("valid TTLs");
+        assert_eq!(config.token_ttl.num_seconds(), token);
+        assert_eq!(config.turn_ttl.num_seconds(), turn);
+        assert!(ProviderDescriptor::dedicated(&spec).is_ok());
+    }
 }

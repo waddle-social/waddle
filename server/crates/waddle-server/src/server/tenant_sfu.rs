@@ -16,7 +16,8 @@ use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
     ApiKey, ApiSecret, CallTenantScope, LiveKitSfu, PreparedSfuRotation, SfuConfig,
     TeardownFailureSink, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
-    DEFAULT_TOKEN_TTL_SECONDS,
+    DEFAULT_TOKEN_TTL_SECONDS, DEFAULT_TURN_TTL_SECONDS, MAX_TOKEN_TTL_SECONDS,
+    MAX_TURN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -25,8 +26,6 @@ use crate::server::tenant_extensions::{read_tenant_secret, TenantSecretFileError
 /// Default TURN-over-TLS and TURN-over-UDP ports, as the shared SFU's.
 const DEFAULT_TURN_TLS_PORT: u16 = 443;
 const DEFAULT_TURN_UDP_PORT: u16 = 3478;
-/// Lifetime of a TURN credential, as the shared SFU's default.
-const TURN_TTL_SECONDS: i64 = 3600;
 
 /// Why a manifest's `calls.sfu` block is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -41,6 +40,10 @@ pub enum InvalidTenantSfu {
     TurnHost,
     #[error("calls.sfu.{field} must be a port in 1..=65535")]
     TurnPort { field: &'static str },
+    #[error("calls.sfu.tokenTtlSeconds must be {MIN_TENANT_TOKEN_TTL_SECONDS}..={MAX_TOKEN_TTL_SECONDS} seconds")]
+    TokenTtlSeconds,
+    #[error("calls.sfu.turnTtlSeconds must be 1..={MAX_TURN_TTL_SECONDS} seconds")]
+    TurnTtlSeconds,
     #[error("calls.sfu.{field}: {source}")]
     SecretFile {
         field: &'static str,
@@ -206,6 +209,20 @@ pub(crate) fn validate_dedicated_sfu_spec(
             return Err(InvalidTenantSfu::TurnPort { field });
         }
     }
+    // LiveKit v1.13.11's protocol dependency (46332a036e25,
+    // auth/verifier.go) checks JWT expiry, not a maximum lifetime.
+    // Use the same join-token bounds as the tenant-wide cap.
+    if spec.token_ttl_seconds.is_some_and(|seconds| {
+        !(MIN_TENANT_TOKEN_TTL_SECONDS..=MAX_TOKEN_TTL_SECONDS).contains(&i64::from(seconds))
+    }) {
+        return Err(InvalidTenantSfu::TokenTtlSeconds);
+    }
+    if spec
+        .turn_ttl_seconds
+        .is_some_and(|seconds| !(1..=MAX_TURN_TTL_SECONDS).contains(&i64::from(seconds)))
+    {
+        return Err(InvalidTenantSfu::TurnTtlSeconds);
+    }
     validate_secret_file_name("apiSecretFile", &spec.api_secret_file)?;
     if let Some(name) = &spec.webhook_secret_file {
         validate_secret_file_name("webhookSecretFile", name)?;
@@ -255,8 +272,14 @@ pub fn sfu_config_from_spec(
         turn_tls_port: spec.turn_tls_port.unwrap_or(DEFAULT_TURN_TLS_PORT),
         turn_udp_port: spec.turn_udp_port.unwrap_or(DEFAULT_TURN_UDP_PORT),
         turn_shared_secret,
-        token_ttl: Duration::seconds(DEFAULT_TOKEN_TTL_SECONDS),
-        turn_ttl: Duration::seconds(TURN_TTL_SECONDS),
+        token_ttl: Duration::seconds(
+            spec.token_ttl_seconds
+                .map_or(DEFAULT_TOKEN_TTL_SECONDS, i64::from),
+        ),
+        turn_ttl: Duration::seconds(
+            spec.turn_ttl_seconds
+                .map_or(DEFAULT_TURN_TTL_SECONDS, i64::from),
+        ),
     })
 }
 

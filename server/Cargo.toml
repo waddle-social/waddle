@@ -1,3 +1,5 @@
+# Nix member layers are keyed on this file: editing it rebuilds them. Layers
+# restored from the binary cache stopped compiling waddle-server (E0463).
 [workspace]
 resolver = "2"
 exclude = ["vendor/kameo", "vendor/minidom"]

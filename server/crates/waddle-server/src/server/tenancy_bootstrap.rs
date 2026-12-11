@@ -174,6 +174,12 @@ pub struct TenantSfuSpec {
     pub turn_udp_port: Option<u16>,
     /// File holding the TURN shared secret.
     pub turn_shared_secret_file: String,
+    /// Join-token lifetime in seconds (default 600).
+    #[serde(default)]
+    pub token_ttl_seconds: Option<u32>,
+    /// TURN credential lifetime in seconds (default 3600).
+    #[serde(default)]
+    pub turn_ttl_seconds: Option<u32>,
 }
 
 fn calls_enabled_by_default() -> bool {
