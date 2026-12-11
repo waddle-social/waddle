@@ -646,9 +646,11 @@ const TENANT_BASELINE_V8_SQL: &str = include_str!("fixtures/tenant_baseline_v8.s
 /// The baseline as stamped version 9, before the observer table was rebuilt.
 const TENANT_BASELINE_V9_SQL: &str = include_str!("fixtures/tenant_baseline_v9.sql");
 
-// The checked-in v9 fixture already contains the repaired observer table.
-// It is also the exact v10 baseline; the v9 migration test downgrades it.
-const TENANT_BASELINE_V10_SQL: &str = TENANT_BASELINE_V9_SQL;
+/// The baseline as stamped version 10, before configurable dedicated SFU lifetimes.
+const TENANT_BASELINE_V10_SQL: &str = include_str!("fixtures/tenant_baseline_v10.sql");
+
+/// The baseline as stamped version 11, before the active call notices.
+const TENANT_BASELINE_V11_SQL: &str = include_str!("fixtures/tenant_baseline_v11.sql");
 
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
@@ -1330,12 +1332,12 @@ const INSERT_ACTIVE_NOTICE: &str =
      ON CONFLICT (binding_id, code) DO UPDATE SET notice_json = excluded.notice_json";
 
 #[tokio::test]
-async fn a_version_ten_database_gains_active_call_notices_and_keeps_bindings() {
+async fn a_version_eleven_database_gains_active_call_notices_and_keeps_bindings() {
     let dir = TempDir::new().expect("tmp");
     let migrated = migrated_fixture(
         &dir,
-        TENANT_BASELINE_V10_SQL,
-        10,
+        TENANT_BASELINE_V11_SQL,
+        11,
         &[INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING],
     )
     .await;
@@ -1419,6 +1421,72 @@ async fn active_call_notices_belong_only_to_a_live_binding_in_the_owning_tenant(
         .await
         .is_err());
     assert_eq!(count(&other, "call_active_notices").await, 0);
+}
+
+#[tokio::test]
+async fn a_version_ten_database_migrates_to_configurable_dedicated_sfu_lifetimes() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V10_SQL,
+        10,
+        &[
+            "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, turn_host, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms) VALUES ('dedicated', 'dedicated', 'wss://sfu.example/', 'key', 'api-file', 'turn.example', 'turn-file', 'draining', 10, 50)",
+            "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES ('binding', 'room@muc.example', 'dedicated', 11, 11)",
+            "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) VALUES ('shared', 'shared', 'wss://shared.example/', 'key', 'accepting', 20)",
+        ],
+    )
+    .await;
+    let rows = migrated
+        .query(
+            "SELECT token_ttl_seconds, turn_ttl_seconds FROM call_sfu_providers ORDER BY provider_id",
+            tenant_params![],
+        )
+        .await
+        .expect("lifetimes");
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.opt_i64(0).expect("token lifetime"), None);
+        assert_eq!(row.opt_i64(1).expect("TURN lifetime"), None);
+    }
+    let bindings = migrated
+        .query(
+            "SELECT provider_id FROM call_sfu_bindings WHERE binding_id='binding'",
+            tenant_params![],
+        )
+        .await
+        .expect("binding");
+    assert_eq!(bindings[0].text(0).expect("owner"), "dedicated");
+
+    let update = "UPDATE call_sfu_providers SET token_ttl_seconds=?1, turn_ttl_seconds=?2 WHERE provider_id=?3";
+    for (token, turn, provider) in [
+        (29, 3600, "dedicated"),
+        (3601, 3600, "dedicated"),
+        (600, 0, "dedicated"),
+        (600, 86401, "dedicated"),
+        (600, 3600, "shared"),
+    ] {
+        assert!(
+            migrated
+                .execute(
+                    update,
+                    tenant_params![i64::from(token), i64::from(turn), provider]
+                )
+                .await
+                .is_err(),
+            "{provider} accepted token TTL {token} and TURN TTL {turn}"
+        );
+    }
+    for (token, turn) in [(30, 1), (3600, 86400)] {
+        migrated
+            .execute(
+                update,
+                tenant_params![i64::from(token), i64::from(turn), "dedicated"],
+            )
+            .await
+            .expect("valid lifetimes");
+    }
+    migrated.close().await.expect("close");
 }
 
 #[tokio::test]

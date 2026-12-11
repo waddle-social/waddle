@@ -40,6 +40,8 @@ const TENANT_SFU_URL: &str = "wss://127.0.0.1:9/";
 const TENANT_SFU_KEY: &str = "APIlocalhost";
 const TENANT_SFU_SECRET: &str = "localhost-api-secret-0123456789-abcdef";
 const TENANT_TURN_HOST: &str = "turn.localhost.test";
+const TENANT_TOKEN_TTL_SECONDS: i64 = 240;
+const TENANT_TURN_TTL_SECONDS: i64 = 7200;
 
 /// The default tenant (`localhost`) with an SFU of its own and no shared
 /// SFU: the manifest names it, and its secrets are files. `calls_on` is the
@@ -66,6 +68,8 @@ impl DedicatedOnly {
                 "turnTlsPort": 5349,
                 "turnUdpPort": 3479,
                 "turnSharedSecretFile": "turn-secret",
+                "tokenTtlSeconds": TENANT_TOKEN_TTL_SECONDS,
+                "turnTtlSeconds": TENANT_TURN_TTL_SECONDS,
             }},
         });
         std::fs::write(
@@ -297,12 +301,39 @@ async fn a_tenant_whose_own_sfu_is_the_only_sfu_offers_calls_on_it() {
         "{info:?}"
     );
 
+    let before = chrono::Utc::now().timestamp();
     let services = iq(&mut alice, "get", DOMAIN, "services", services_query()).await;
+    let after = chrono::Utc::now().timestamp();
     assert_eq!(services.attr("type"), Some("result"), "{services:?}");
     assert!(
         String::from(&services).contains(TENANT_TURN_HOST),
         "TURN is the tenant's own: {services:?}"
     );
+    let relays: Vec<_> = services
+        .get_child("services", NS_EXT_DISCO)
+        .expect("services")
+        .children()
+        .filter(|service| matches!(service.attr("type"), Some("turn" | "turns")))
+        .collect();
+    assert_eq!(relays.len(), 2);
+    for relay in relays {
+        let expires = chrono::DateTime::parse_from_rfc3339(relay.attr("expires").expect("expiry"))
+            .expect("expiry timestamp")
+            .timestamp();
+        let username = relay.attr("username").expect("TURN username");
+        assert_eq!(
+            username
+                .split_once(':')
+                .expect("username expiry")
+                .0
+                .parse::<i64>()
+                .expect("timestamp"),
+            expires
+        );
+        assert!(
+            (before + TENANT_TURN_TTL_SECONDS..=after + TENANT_TURN_TTL_SECONDS).contains(&expires)
+        );
+    }
 
     let alice_full = alice.full_jid.clone().expect("alice bound");
     let bob_full = bob.full_jid.clone().expect("bob bound");
@@ -340,5 +371,9 @@ async fn a_tenant_whose_own_sfu_is_the_only_sfu_offers_calls_on_it() {
     assert_eq!(
         claims["iss"], TENANT_SFU_KEY,
         "signed by the tenant's SFU key"
+    );
+    assert_eq!(
+        claims["exp"].as_i64().expect("exp") - claims["iat"].as_i64().expect("iat"),
+        TENANT_TOKEN_TTL_SECONDS
     );
 }

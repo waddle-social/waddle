@@ -63,7 +63,8 @@ no participant is registered. Call-setup metrics count it as
 - At every mint the room's domain must belong to the requesting tenant, whatever
   the manifest says; a room name of another tenant is refused with `forbidden`.
 - `tokenTtlSeconds` shortens the token. It never extends it: the shorter of the
-  tenant's value and the SFU's own `LIVEKIT_TOKEN_TTL_SECONDS` applies.
+  tenant's value and the SFU's own lifetime applies (`calls.sfu.tokenTtlSeconds`
+  for a dedicated SFU, `LIVEKIT_TOKEN_TTL_SECONDS` for the shared SFU).
 
 ## How the quota is enforced
 
@@ -353,7 +354,9 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
       "turnHost": "turn.a.example",
       "turnTlsPort": 443,
       "turnUdpPort": 3478,
-      "turnSharedSecretFile": "livekit-turn-secret"
+      "turnSharedSecretFile": "livekit-turn-secret",
+      "tokenTtlSeconds": 600,
+      "turnTtlSeconds": 7200
     }
   }
 }
@@ -368,6 +371,8 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
 | `turnHost` | required | TURN host advertised through XEP-0215 to this tenant's clients. |
 | `turnTlsPort`, `turnUdpPort` | 443, 3478 | TURN ports advertised. |
 | `turnSharedSecretFile` | required | File name of the TURN REST shared secret (coturn `static-auth-secret`). |
+| `tokenTtlSeconds` | 600 | Join-token lifetime, 30 to 3600 seconds. The tenant's outer `calls.tokenTtlSeconds` can only shorten this. |
+| `turnTtlSeconds` | 3600 | TURN credential lifetime, 1 to 86400 seconds. |
 
 The manifest never carries a secret. Each `*File` is a plain file name (no `/`,
 no `..`) read from `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`, the directory
@@ -387,6 +392,17 @@ secret:
 TURN is required because the SFU configuration mints XEP-0215 credentials from
 it; there is no fallback to the shared TURN service, which would hand the tenant
 credentials for another tenant's relay.
+
+The 3600-second join-token maximum is Waddle's existing cap. Self-hosted
+LiveKit v1.13.11 sets no stricter maximum for these tokens.
+See the [LiveKit token verifier](https://github.com/livekit/protocol/blob/46332a036e25/auth/verifier.go#L60-L79).
+
+Waddle chose the 86400-second maximum for dedicated SFUs to match LiveKit's
+24-hour cap on its embedded TURN setting, `turn.ttl_seconds` (chart value
+`livekit.turn.ttl_seconds`). LiveKit does not limit the coturn REST
+credentials that Waddle mints. If you also use LiveKit's embedded TURN,
+configure its lifetime separately.
+See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1.13.11/pkg/config/config.go#L886-L910).
 
 ### Operator-managed tenants (`WaddleTenant.spec.calls`)
 
@@ -410,6 +426,8 @@ spec:
       apiSecretFile: livekit-api-secret
       turnHost: turn.a.example
       turnSharedSecretFile: livekit-turn-secret
+      tokenTtlSeconds: 600
+      turnTtlSeconds: 7200
 ```
 
 The CRD rejects, in the API server and again in the operator, every value the
@@ -419,7 +437,8 @@ a blank `apiKey` or `turnHost`, and a `*File` that is not a plain file name. A
 CRD value the operator refuses is reported as the tenant spec being invalid
 (`InvalidCalls`) and is never written to the manifest, so one bad tenant cannot
 make the server refuse the whole tenants reload. `turnTlsPort` and
-`turnUdpPort` must be 1 to 65535.
+`turnUdpPort` must be 1 to 65535. Within `sfu`, `tokenTtlSeconds` must be 30
+to 3600 and `turnTtlSeconds` must be 1 to 86400.
 
 As for `spec.push`, the manifest carries file names only. Put
 `livekit-api-secret`, and the other files `spec.calls.sfu` names, in a
@@ -461,10 +480,19 @@ domain), and TURN credentials to the SFU of the requester's account. An
 accepted call is bound durably to its provider in the owning tenant database;
 later tokens, provider observations and teardown use that binding instead of
 the current manifest. `calls.enabled`,
-the limits and `tokenTtlSeconds` apply as before; `LIVEKIT_TOKEN_TTL_SECONDS`
-does not (a dedicated SFU's own token lifetime is 600 s). The shared `LIVEKIT_*`
-configuration remains required to enable calls on a server at all: it serves
-every tenant without `calls.sfu`.
+the limits and `tokenTtlSeconds` apply as before. The shared
+`LIVEKIT_TOKEN_TTL_SECONDS` and `LIVEKIT_TURN_TTL_SECONDS` do not apply to a
+dedicated SFU. Its own lifetimes default to 600 s and 3600 s, respectively.
+Changing either lifetime at the same endpoint affects newly minted credentials
+without replacing the provider or its registry. Existing credentials keep their
+original expiry. The shared `LIVEKIT_*` configuration serves only tenants
+without `calls.sfu`.
+
+The tenant database schema v11 stores the optional lifetimes on durable SFU
+providers so draining calls keep their SFU's configuration through restart.
+The v10 to v11 migration leaves existing rows unset, preserving the defaults.
+Take a consistent backup before upgrading; older binaries cannot open a
+migrated tenant database.
 
 ### Invalid configuration
 
