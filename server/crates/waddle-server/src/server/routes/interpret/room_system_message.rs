@@ -12,6 +12,9 @@
 //!    room an enrolled host-grant scope manages, only to the occupants
 //!    whose canonical grants allow reading the room, decided again after
 //!    the archive write and asked again before each copy is routed.
+//!    If live audience resolution fails after one retry, a transient
+//!    message reports a delivery failure. An archived message stays
+//!    available in the archive and skips live delivery.
 //!
 //! Bypasses the occupancy gate, rich-target validation, and extension
 //! enrichment — the sender is the room itself.
@@ -277,7 +280,20 @@ pub(super) async fn broadcast_room_system_message_with_identity(
         }
     };
 
-    let audience = delivery_audience(deps, &room, &snapshot.occupants).await;
+    let audience = match delivery_audience(deps, &room, &snapshot.occupants).await {
+        Some(audience) => audience,
+        None if skip_storage => return None,
+        None => {
+            if UNDELIVERED.due() {
+                warn!(
+                    kind = "audience_undecided",
+                    "room system message live delivery skipped because the room's grants \
+                     could not be read"
+                );
+            }
+            SystemMessageAudience::default()
+        }
+    };
     if !room_claim_is_current(deps, &room_registry, &room_actor, &room).await {
         return None;
     }
@@ -362,38 +378,27 @@ struct SystemMessageAudience<'o> {
     occupants: Vec<&'o RoomChainOccupant>,
 }
 
-/// At most one warning a minute that a room's own message, already
-/// archived, was delivered to no occupant because its audience could not be
-/// decided again; only the kind of the failure is logged.
+/// At most one warning a minute when an archivable message skips live
+/// delivery because its audience is undecided. Logs only the failure kind.
 static UNDELIVERED: crate::permissions::host_grant::RateLimitedWarning =
     crate::permissions::host_grant::RateLimitedWarning::new();
 
-/// How many times the audience of an archived room message is read before
-/// it is delivered to no one.
+/// How many times to try reading the live delivery audience.
 const DELIVERY_AUDIENCE_READS: usize = 2;
 
-/// The audience of a room's own message after its archive write. When it
-/// cannot be decided it is read once more; when neither read decides, the
-/// message is delivered to no occupant and a warning naming only the kind of
-/// the failure is logged at most once a minute.
+/// Resolve the live audience after the archive or tombstone check. Retry
+/// once if the first read is unavailable. `None` means both reads failed.
 async fn delivery_audience<'o>(
     deps: &Deps<'_>,
     room: &BareJid,
     occupants: &'o [RoomChainOccupant],
-) -> SystemMessageAudience<'o> {
+) -> Option<SystemMessageAudience<'o>> {
     for _ in 0..DELIVERY_AUDIENCE_READS {
         if let Some(audience) = system_message_audience(deps, room, occupants).await {
-            return audience;
+            return Some(audience);
         }
     }
-    if UNDELIVERED.due() {
-        warn!(
-            kind = "audience_undecided",
-            "an archived room system message was delivered to no occupant: \
-             the room's grants could not be read again after the archive write"
-        );
-    }
-    SystemMessageAudience::default()
+    None
 }
 
 /// The occupants a room's own message is delivered to: every seated

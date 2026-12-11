@@ -7,8 +7,11 @@ use jid::{BareJid, FullJid, Jid};
 use minidom::Element;
 use waddle_db::DatabaseMamStorage;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
-use waddle_server::call_binding_runtime::CallBindingManager;
-use waddle_server::call_notices::{CallNotice, CallNoticeError, CallNotices, NoticeTexts};
+use waddle_server::call_binding_authority::CallBindingAuthorityError;
+use waddle_server::call_binding_runtime::{CallBindingManager, CallBindingManagerError};
+use waddle_server::call_notices::{
+    CallNotice, CallNoticeError, CallNotices, NoticeStateError, NoticeTexts,
+};
 use waddle_server::db::Database;
 use waddle_server::server::tenant_call_settings::LanguageTag;
 use waddle_server::server::tenant_routing::resolve_tenant_host;
@@ -17,7 +20,9 @@ use waddle_server::test_support::{
     reload_tenants, router, seed_local_account, websocket_state_with_durable_calls, WebSocketState,
 };
 use waddle_sfu::{CallBindingId, CallId, Identity, SfuService};
-use waddle_ws_test_support::iq::{bound_jid, send_iq, send_stanza, unlock_created_room};
+use waddle_ws_test_support::iq::{
+    bound_jid, round_trip, send_iq, send_stanza, unlock_created_room,
+};
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::mam::{MamStorage, MAM_NS};
 use waddle_xmpp::muc::presence::NS_MUC;
@@ -34,11 +39,14 @@ use waddle_xmpp::xep::xep_waddle_call_notice::{
 use waddle_xmpp::xep::xep_waddle_livekit_transport::{
     WaddleLiveKitTransport, NS_WADDLE_LIVEKIT_TRANSPORT,
 };
+use waddle_xmpp_core::carbons::CARBONS_NS;
 use waddle_xmpp_core::mam::ArchivedTombstone;
 use waddle_xmpp_core::xep0359::add_origin_id;
+use xmpp_parsers::carbons::Enable;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::Action;
 use xmpp_parsers::message::{Lang, Message, MessageType};
+use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
 
 use super::{jingle_iq, manifest, provider};
 
@@ -291,9 +299,14 @@ async fn assert_no_notice(client: &mut WsXmppClient) {
     let result = client
         .recv_matching_within(Duration::from_secs(1), |frame| {
             readable_message(frame).is_some()
+                || frame.parse::<Element>().is_ok_and(|element| {
+                    element.is("message", JABBER_CLIENT)
+                        && (element.has_child("received", CARBONS_NS)
+                            || element.has_child("sent", CARBONS_NS))
+                })
         })
         .await;
-    let error = result.expect_err("unexpected room body");
+    let error = result.expect_err("unexpected room body or carbon copy");
     assert!(error.contains("Timeout"), "connection failed: {error}");
 }
 
@@ -337,6 +350,18 @@ async fn body_only_clients_receive_room_and_personal_notices_without_archive() {
     let mut bob = fixture.client("bob").await;
     let mut outsider = fixture.client("outsider").await;
     join_room(&mut bob, "bob").await;
+    let mut bob_phone = WsXmppClient::connect_and_auth_with_host(
+        &fixture.url,
+        DOMAIN,
+        DOMAIN,
+        "bob",
+        PASSWORD,
+        "phone",
+    )
+    .await
+    .expect("authenticate Bob's other resource");
+    let enabled = round_trip(&mut bob_phone, Iq::from_set("phone-carbons", Enable)).await;
+    assert!(matches!(enabled, Iq::Result { .. }), "{enabled:?}");
 
     let notices = CallNotices::new(&fixture.state);
     notices
@@ -371,7 +396,54 @@ async fn body_only_clients_receive_room_and_personal_notices_without_archive() {
     assert!(has_hint(&message, Hint::NoCopy));
     assert_no_notice(&mut alice).await;
     assert_no_notice(&mut outsider).await;
+    assert_no_notice(&mut bob_phone).await;
     assert_room_archive_empty(&mut alice).await;
+}
+
+#[tokio::test]
+async fn notice_guards_reject_wrong_delivery_modes_and_inactive_bindings() {
+    let fixture = Fixture::start().await;
+    let mut alice = fixture.creator().await;
+    join_call(&mut alice, "notice-guard-owner").await;
+    let binding = fixture.binding().await;
+    let room = room();
+    let notices = CallNotices::new(&fixture.state);
+
+    assert!(matches!(
+        notices.send_room(&room, &RECORDING).await,
+        Err(CallNoticeError::ConsentRequiresActivation)
+    ));
+    assert!(matches!(
+        notices
+            .send_personal(&room, &full_jid(&alice), &RECORDING)
+            .await,
+        Err(CallNoticeError::ConsentRequiresActivation)
+    ));
+    assert!(matches!(
+        notices.activate(&room, binding, &ROOM_NOTICE).await,
+        Err(CallNoticeError::NotConsentBearing)
+    ));
+
+    let other_binding = CallBindingId::from_uuid(uuid::Uuid::nil());
+    for result in [
+        notices.activate(&room, other_binding, &RECORDING).await,
+        notices
+            .deactivate(&room, other_binding, &RECORDING.payload().code)
+            .await,
+    ] {
+        assert!(
+            matches!(
+                result,
+                Err(CallNoticeError::Binding(
+                    CallBindingManagerError::Authority(CallBindingAuthorityError::Notice(
+                        NoticeStateError::InactiveBinding
+                    ))
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+    assert_no_notice(&mut alice).await;
 }
 
 #[tokio::test]
@@ -566,6 +638,70 @@ async fn active_consent_notices_precede_the_joiners_media_token() {
         );
     }
     assert_no_notice(&mut bob).await;
+}
+
+#[tokio::test]
+async fn unavailable_notice_language_refuses_the_join_with_a_retryable_error() {
+    let fixture = Fixture::start().await;
+    let mut alice = fixture.creator().await;
+    join_call(&mut alice, "notice-language-owner").await;
+    let binding = fixture.binding().await;
+    let notices = CallNotices::new(&fixture.state);
+    notices
+        .activate(&room(), binding, &RECORDING)
+        .await
+        .expect("activate consent");
+    receive_body(&mut alice, RECORDING.norwegian.expect("translated text")).await;
+
+    let mut bob = fixture.client("bob").await;
+    join_room(&mut bob, "bob").await;
+
+    let mut refused = manifest(true);
+    refused
+        .calls
+        .as_mut()
+        .expect("calls block")
+        .default_language = Some("invalid language tag".to_owned());
+    let resolver = &fixture.state.deps.app_state.tenant_resolver;
+    let (table, rejections) = resolver.build_table_isolated(&[refused]);
+    assert_eq!(rejections.len(), 1, "{rejections:?}");
+    resolver.replace_table(table);
+    let owner = resolver
+        .tenant_for_muc_domain(room().domain().as_str())
+        .expect("room tenant stays active");
+    assert!(resolver.call_settings(&owner.tenant_id).is_none());
+    assert_eq!(fixture.binding().await, binding);
+
+    let frames = join_call_response(&mut bob, "notice-language-joiner").await;
+    assert!(frames.iter().all(|frame| !is_token(frame)), "{frames:?}");
+    let response = frames
+        .last()
+        .expect("error frame")
+        .parse::<Element>()
+        .expect("error XML");
+    let Iq::Error { error, .. } = Iq::try_from(response).expect("IQ response") else {
+        panic!("expected an IQ error: {frames:?}");
+    };
+    assert!(
+        matches!(error.type_, ErrorType::Wait | ErrorType::Cancel),
+        "{frames:?}"
+    );
+    assert_eq!(
+        error.defined_condition,
+        DefinedCondition::ServiceUnavailable,
+        "{frames:?}"
+    );
+    let call = CallId::try_new(ROOM).expect("call");
+    let alice_identity = Identity::from_jid(full_jid(&alice));
+    let bob_identity = Identity::from_jid(full_jid(&bob));
+    assert!(fixture
+        .manager
+        .router()
+        .has_call_participant(&call, &alice_identity));
+    assert!(!fixture
+        .manager
+        .router()
+        .has_call_participant(&call, &bob_identity));
 }
 
 #[tokio::test]
