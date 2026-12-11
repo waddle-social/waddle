@@ -458,6 +458,18 @@ class SettingsScreen extends StatelessWidget {
                 },
                 onChanged: (value) => set('timeline', value),
               ),
+              _SettingChoice(
+                title: 'Servers view',
+                icon: Icons.dns_outlined,
+                detail:
+                    'Show every server with its Spaces and rooms together, or one server at a time. Applies to this device.',
+                value: _text(prefs['serversView'], 'together'),
+                choices: const {
+                  'together': 'All servers together',
+                  'one': 'One server at a time',
+                },
+                onChanged: (value) => set('serversView', value),
+              ),
             ]),
             _Section('Notifications & privacy', [
               toggle(

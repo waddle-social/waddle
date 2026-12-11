@@ -354,6 +354,10 @@ void main() {
         'data': {'state': 'ready', 'jid': 'alice@example.test'},
       });
       bridge.acceptEvent({
+        'topic': 'preferences',
+        'data': {'serversView': 'one'},
+      });
+      bridge.acceptEvent({
         'topic': 'home',
         'data': {
           'settled': true,
@@ -486,6 +490,79 @@ void main() {
       expect(inSidebar('Coffee Club'), findsOneWidget);
       expect(inSidebar('Engineering'), findsNothing);
       expect(inSidebar('Old Builds'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'together view lists every server with its Spaces and rooms, no rail',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 860);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final bridge = WaddleBridge(
+        events: const Stream.empty(),
+        commandInvoker: (method, args) async => <String, dynamic>{},
+      );
+      addTearDown(bridge.dispose);
+      bridge.acceptEvent({
+        'topic': 'session',
+        'data': {'state': 'ready', 'jid': 'alice@example.test'},
+      });
+      bridge.acceptEvent({
+        'topic': 'home',
+        'data': {
+          'settled': true,
+          'homeDomain': 'example.test',
+          'servers': [
+            {'domain': 'example.test', 'name': 'Example Home', 'unread': 0},
+            {'domain': 'remote.test', 'name': 'remote.test', 'unread': 0},
+          ],
+          'spaces': [
+            {
+              'id': 'eng',
+              'serviceJid': 'spaces.example.test',
+              'domain': 'example.test',
+              'name': 'Engineering',
+              'roomJids': ['eng@muc.example.test'],
+            },
+          ],
+          'rooms': [
+            {
+              'jid': 'eng@muc.example.test',
+              'name': 'Builds',
+              'domain': 'example.test',
+            },
+            {
+              'jid': 'misc@muc.example.test',
+              'name': 'Misc',
+              'domain': 'example.test',
+            },
+            {
+              'jid': 'club@muc.remote.test',
+              'name': 'Coffee Club',
+              'domain': 'remote.test',
+            },
+          ],
+          'dmPeers': const <Map<String, dynamic>>[],
+          'people': const <Map<String, dynamic>>[],
+        },
+      });
+      await tester.pumpWidget(MaterialApp(home: WaddleShell(bridge: bridge)));
+      await tester.pumpAndSettle();
+      final sidebar = find.byWidgetPredicate(
+        (w) => w is SizedBox && w.width == 280,
+      );
+      Finder inSidebar(String text) =>
+          find.descendant(of: sidebar, matching: find.text(text));
+      expect(find.byType(ServerRail), findsNothing);
+      expect(inSidebar('Example Home'), findsWidgets);
+      expect(inSidebar('remote.test'), findsOneWidget);
+      expect(inSidebar('Engineering'), findsOneWidget);
+      expect(inSidebar('Builds'), findsOneWidget);
+      expect(inSidebar('Other rooms'), findsOneWidget);
+      expect(inSidebar('Misc'), findsOneWidget);
+      expect(inSidebar('Coffee Club'), findsOneWidget);
     },
   );
 

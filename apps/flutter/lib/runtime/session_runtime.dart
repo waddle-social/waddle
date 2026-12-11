@@ -1899,6 +1899,7 @@ class SessionRuntime implements RuntimeContext {
     const allowed = {
       'theme',
       'timeline',
+      'serversView',
       'wallpaperColors',
       'notificationsEnabled',
       'messageSoundsEnabled',
@@ -1924,9 +1925,10 @@ class SessionRuntime implements RuntimeContext {
               .toList()
             ..sort();
     } else if (key == 'theme' && !['system', 'light', 'dark'].contains(value) ||
-        key == 'timeline' && !['chat', 'social'].contains(value)) {
+        key == 'timeline' && !['chat', 'social'].contains(value) ||
+        key == 'serversView' && !['together', 'one'].contains(value)) {
       throw ArgumentError('Invalid preference value');
-    } else if (!['theme', 'timeline'].contains(key) &&
+    } else if (!['theme', 'timeline', 'serversView'].contains(key) &&
         value is! bool &&
         !(key == 'stayConnected' && value == null)) {
       throw ArgumentError('A boolean preference is required');
