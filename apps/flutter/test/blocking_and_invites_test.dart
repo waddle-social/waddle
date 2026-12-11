@@ -1046,24 +1046,23 @@ void main() {
       },
     );
 
-    testWidgets(
-      'RemoteMediaGateCard invokes the load once callback',
-      (tester) async {
-        var once = false;
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: RemoteMediaGateCard(
-                host: 'remote.chat',
-                onAllowOnce: () => once = true,
-              ),
+    testWidgets('RemoteMediaGateCard invokes the load once callback', (
+      tester,
+    ) async {
+      var once = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RemoteMediaGateCard(
+              host: 'remote.chat',
+              onAllowOnce: () => once = true,
             ),
           ),
-        );
-        await tester.tap(find.text('Load media'));
-        expect(once, isTrue);
-      },
-    );
+        ),
+      );
+      await tester.tap(find.text('Load media'));
+      expect(once, isTrue);
+    });
 
     test(
       'SessionRuntime preserves continuation Map, unwraps link.preview DTO, and routes file pickers to platform',

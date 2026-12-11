@@ -2109,14 +2109,16 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (inlineImageUrl == null && !hasMediaFiles && !hasPreviewMedia) {
       return (withheld: false, host: null, digest: emptyDigest);
     }
-    final decision = RemoteMediaPolicy(
-      disabledServers: _mediaPref('mediaDisabledServers'),
-      disabledConversations: _mediaPref('mediaDisabledConversations'),
-    ).decision(
-      conversationJid: widget.jid,
-      isLocalEcho: message['isLocalEcho'] == true || message['pending'] == true,
-      isEdited: message['edited'] == true,
-    );
+    final decision =
+        RemoteMediaPolicy(
+          disabledServers: _mediaPref('mediaDisabledServers'),
+          disabledConversations: _mediaPref('mediaDisabledConversations'),
+        ).decision(
+          conversationJid: widget.jid,
+          isLocalEcho:
+              message['isLocalEcho'] == true || message['pending'] == true,
+          isEdited: message['edited'] == true,
+        );
     final digest = MediaURLDigest.fromMessage(
       message,
       inlineImageUrl: inlineImageUrl,
