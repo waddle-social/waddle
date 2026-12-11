@@ -63,15 +63,19 @@ pub enum AdminCallSite {
     Reconciliation,
     /// Forced end of calls on an SFU that was replaced.
     SfuDrain,
-    /// A moderator or room authority changed what a participant may do
-    /// (voice grant change, removal by moderation).
+    /// A moderator removed a participant from the call.
     HostControl,
+    /// A participant's publish permission is brought in line with their
+    /// voice in the room: on a voice change, and re-asserted by the periodic
+    /// voice backstop.
+    VoiceGrant,
     /// A participant's authorization or token was revoked.
     AuthorizationRevoked,
     /// Media cleanup after a participant departed or was displaced by
-    /// their own newer session, including deleting the emptied room.
+    /// their own newer session, and deleting a room that any departure or
+    /// removal emptied.
     DepartureTeardown,
-    /// Checks made while admitting a participant or counting rooms for quota.
+    /// Provider checks made while admitting a participant.
     Admission,
     /// Signaling-side repair that reads provider occupancy (Muji clear, call thread end).
     SignalingCleanup,
@@ -84,6 +88,7 @@ impl AdminCallSite {
             Self::Reconciliation => "waddle:reconciliation",
             Self::SfuDrain => "waddle:sfu-drain",
             Self::HostControl => "waddle:host-control",
+            Self::VoiceGrant => "waddle:voice-grant",
             Self::AuthorizationRevoked => "waddle:authorization-revoked",
             Self::DepartureTeardown => "waddle:departure-teardown",
             Self::Admission => "waddle:admission",
@@ -1001,6 +1006,7 @@ mod tests {
             (AdminCallSite::Reconciliation, "waddle:reconciliation"),
             (AdminCallSite::SfuDrain, "waddle:sfu-drain"),
             (AdminCallSite::HostControl, "waddle:host-control"),
+            (AdminCallSite::VoiceGrant, "waddle:voice-grant"),
             (
                 AdminCallSite::AuthorizationRevoked,
                 "waddle:authorization-revoked",
@@ -1026,6 +1032,7 @@ mod tests {
             AdminCallSite::Reconciliation,
             AdminCallSite::SfuDrain,
             AdminCallSite::HostControl,
+            AdminCallSite::VoiceGrant,
             AdminCallSite::AuthorizationRevoked,
             AdminCallSite::DepartureTeardown,
             AdminCallSite::Admission,

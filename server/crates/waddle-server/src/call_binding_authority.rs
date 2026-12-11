@@ -436,7 +436,7 @@ impl CallBindingAuthority {
                     current_trace_id(),
                     CallAuditEvent::Started {
                         actor: starter,
-                        sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+                        sfu: SfuId::of(&binding),
                         result: AuditResult::Succeeded,
                     },
                 )?;
@@ -1479,7 +1479,7 @@ impl CallBindingAuthority {
             current_trace_id(),
             CallAuditEvent::Ended {
                 actor,
-                sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+                sfu: SfuId::of(binding),
                 reason,
                 result: AuditResult::Succeeded,
             },

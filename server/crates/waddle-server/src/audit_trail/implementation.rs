@@ -28,6 +28,11 @@ impl SfuId {
     pub const fn from_uuid(id: Uuid) -> Self {
         Self(id)
     }
+
+    /// The SFU a durable call incarnation is bound to.
+    pub fn of(binding: &CallBinding) -> Self {
+        Self(binding.provider_id.as_uuid())
+    }
 }
 
 /// Stable guest grant identity; never the invitation token itself.
@@ -284,10 +289,7 @@ impl AuditRecord {
         trace_id: Option<TraceId>,
         event: CallAuditEvent,
     ) -> Result<Self, AuditTrailError> {
-        if event
-            .sfu()
-            .is_some_and(|sfu| sfu != SfuId::from_uuid(binding.provider_id.as_uuid()))
-        {
+        if event.sfu().is_some_and(|sfu| sfu != SfuId::of(binding)) {
             return Err(AuditTrailError::InvalidRecord);
         }
         let mut record = Self::new_call(occurred_at_ms, binding.call_id.clone(), trace_id, event)?;

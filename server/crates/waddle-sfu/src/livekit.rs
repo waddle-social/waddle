@@ -886,7 +886,7 @@ impl LiveKitTeardownExecutor {
         }
         let admin = self.admin();
         let occupancy = admin
-            .room_occupancy(AdminCallSite::HostControl, call_id)
+            .room_occupancy(AdminCallSite::VoiceGrant, call_id)
             .await?;
         let observed = occupancy
             .waddle
@@ -922,7 +922,7 @@ impl LiveKitTeardownExecutor {
         }
         if observed.is_some() {
             admin
-                .update_participant(AdminCallSite::HostControl, call_id, identity, capabilities)
+                .update_participant(AdminCallSite::VoiceGrant, call_id, identity, capabilities)
                 .await?;
         }
         if !self.binding_matches(call_id, Some(binding_id)) {
@@ -3570,7 +3570,7 @@ impl LiveKitSfu {
             for attempt in 1..=attempts {
                 match Arc::clone(&credential_snapshot(&credentials).admin)
                     .update_participant(
-                        AdminCallSite::HostControl,
+                        AdminCallSite::VoiceGrant,
                         &call_id,
                         &identity,
                         capabilities,

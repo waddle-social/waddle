@@ -547,7 +547,7 @@ fn settle_pending_departure(
         CallAuditEvent::ParticipantLeft {
             actor,
             subject: state.subject.clone(),
-            sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+            sfu: SfuId::of(binding),
             reason,
             result: AuditResult::Succeeded,
         },
@@ -672,7 +672,7 @@ fn depart(
         CallAuditEvent::ParticipantLeft {
             actor,
             subject: state.subject,
-            sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+            sfu: SfuId::of(binding),
             reason: removal_reason.unwrap_or(reason),
             result: AuditResult::Succeeded,
         },
@@ -949,7 +949,7 @@ impl AuditTrailStore {
                 CallAuditEvent::ParticipantLeft {
                     actor,
                     subject,
-                    sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+                    sfu: SfuId::of(binding),
                     reason,
                     result: AuditResult::Succeeded,
                 },
@@ -1040,7 +1040,7 @@ impl AuditTrailStore {
                 CallAuditEvent::ParticipantLeft {
                     actor: actor.clone(),
                     subject,
-                    sfu: SfuId::from_uuid(binding.provider_id.as_uuid()),
+                    sfu: SfuId::of(binding),
                     reason,
                     result: AuditResult::Succeeded,
                 },
