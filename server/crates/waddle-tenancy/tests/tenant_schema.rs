@@ -645,6 +645,9 @@ const TENANT_BASELINE_V8_SQL: &str = include_str!("fixtures/tenant_baseline_v8.s
 /// The baseline as stamped version 9, before the observer table was rebuilt.
 const TENANT_BASELINE_V9_SQL: &str = include_str!("fixtures/tenant_baseline_v9.sql");
 
+/// The baseline as stamped version 10, before configurable dedicated SFU lifetimes.
+const TENANT_BASELINE_V10_SQL: &str = include_str!("fixtures/tenant_baseline_v10.sql");
+
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
 async fn schema_shape(db: &TenantDb) -> Vec<String> {
@@ -1311,6 +1314,69 @@ async fn a_version_nine_database_with_plugin_keyed_observers_gets_tenant_keyed_o
             .expect("the observer upsert");
     }
     assert_eq!(count(&migrated, "extension_room_observers").await, 1);
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_version_ten_database_migrates_to_configurable_dedicated_sfu_lifetimes() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V10_SQL,
+        10,
+        &[
+            "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, turn_host, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms) VALUES ('dedicated', 'dedicated', 'wss://sfu.example/', 'key', 'api-file', 'turn.example', 'turn-file', 'draining', 10, 50)",
+            "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES ('binding', 'room@muc.example', 'dedicated', 11, 11)",
+            "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) VALUES ('shared', 'shared', 'wss://shared.example/', 'key', 'accepting', 20)",
+        ],
+    )
+    .await;
+    let rows = migrated
+        .query(
+            "SELECT token_ttl_seconds, turn_ttl_seconds FROM call_sfu_providers ORDER BY provider_id",
+            tenant_params![],
+        )
+        .await
+        .expect("lifetimes");
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.opt_i64(0).expect("token lifetime"), None);
+        assert_eq!(row.opt_i64(1).expect("TURN lifetime"), None);
+    }
+    let bindings = migrated
+        .query(
+            "SELECT provider_id FROM call_sfu_bindings WHERE binding_id='binding'",
+            tenant_params![],
+        )
+        .await
+        .expect("binding");
+    assert_eq!(bindings[0].text(0).expect("owner"), "dedicated");
+
+    let update = "UPDATE call_sfu_providers SET token_ttl_seconds=?1, turn_ttl_seconds=?2 WHERE provider_id=?3";
+    for (token, turn, provider) in [
+        (0, 3600, "dedicated"),
+        (3601, 3600, "dedicated"),
+        (600, 0, "dedicated"),
+        (600, 86401, "dedicated"),
+        (600, 3600, "shared"),
+    ] {
+        assert!(migrated
+            .execute(
+                update,
+                tenant_params![i64::from(token), i64::from(turn), provider]
+            )
+            .await
+            .is_err());
+    }
+    for (token, turn) in [(1, 1), (3600, 86400)] {
+        migrated
+            .execute(
+                update,
+                tenant_params![i64::from(token), i64::from(turn), "dedicated"],
+            )
+            .await
+            .expect("valid lifetimes");
+    }
     migrated.close().await.expect("close");
 }
 
