@@ -1,0 +1,98 @@
+# Call participant notices (#3333)
+
+Every call feature sends what a participant must know through
+`waddle_server::call_notices::CallNotices`. The rule is
+[decision 5 of #3278](https://github.com/waddle-social/waddle/issues/3278).
+The owning tenant governs the call, including visitors.
+
+## Delivery
+
+- Room-wide notices go to the room's occupants as ordinary groupchat
+  messages from the room's bare JID. Examples are recording started or
+  stopped, captioning started, and an owner ending the call.
+- Personal notices go to one exact participant resource, never to the room
+  or the participant's other resources. Examples are being muted, removed
+  or refused, waiting, and nobody being available. They use a normal message
+  from the room's bare JID, as in XEP-0045's room-authored informational
+  messages. They are not private chat from another occupant. Only the
+  device in the call gets the notice: it is about that device's place in
+  the call, so the person's other devices stay quiet (decided 2026-12-11).
+- Every message has a short, plain, readable body. A client that does not
+  know the feature can still show it. The structured form carries the same
+  meaning as a stable code and named plain-text values, for example:
+
+  ```xml
+  <message from="team@muc.example.org" to="ana@example.org/web" type="groupchat">
+    <body xml:lang="en">Bea started recording this call.</body>
+    <notice xmlns="urn:waddle:call-notice:0" code="recording-started">
+      <value name="actor">Bea</value>
+    </notice>
+    <no-store xmlns="urn:xmpp:hints"/>
+  </message>
+  ```
+
+  The example code is illustrative; each feature defines its own codes and
+  named values. Clients must recognize the room's bare JID as the sender
+  before trusting the structured form as a server notice. A message from
+  an occupant's room/nick is not a server notice.
+- Notices are not kept in the room's archive. All carry XEP-0334
+  `no-store`; personal notices also carry `no-copy`.
+
+## Language
+
+The feature supplies English text and the translations it supports.
+For now features ship English only; a translation is added when a tenant
+asks for one (decided 2026-12-11). Waddle clients do not depend on the
+body's language, since they render the structured form.
+The component selects the owning tenant's call setting `default_language`
+(manifest `calls.defaultLanguage`), not the recipient's home tenant or
+client language. It looks for an exact tag first, then the first translation
+with the same primary language subtag, then uses English. Tag comparisons
+ignore case. A tenant set to `nb-NO` can use an `nb` translation, and a tenant
+set to `nb` can use an `nb-NO` translation. The body's `xml:lang` identifies
+the selected translation's tag or `en` for the English fallback.
+
+Waddle clients render the structured code and values in the user's own
+language. If a client does not recognize the code, it still shows the body.
+The same tenant language setting is the default caption language.
+
+## Consent and join
+
+Recording and captioning are consent-bearing. They apply to room calls,
+not 1:1 calls. A feature activates the current notice using the exact
+call binding ID, rather than sending it as a one-off broadcast. A change
+replaces the notice with the same code. When the state stops, the feature
+deactivates that code and sends its stopped notice if required.
+
+Active notices are state, not message history. They live in the owning
+tenant's database with their translations, scoped to the immutable call
+binding. They survive a server restart and are visible to every replica.
+Ending a binding deletes them; a successor in the same room cannot inherit them.
+
+The production Muji join path reads all active notices under the same
+tenant writer transaction as token admission. It prepares the joiner's
+personal notice stanzas before minting the token, then places them before
+the token-bearing session-accept on the same ordered response. No token is
+exposed to the joiner before those notices. A state read failure aborts
+admission. The server does not wait for a client acknowledgment.
+
+Features must record consent state before enabling the feature. They must
+serialize start, stop, their corresponding broadcasts, and call termination
+against the exact binding. The active state is durable; the live broadcast is
+not a durable delivery queue and is not atomic with updating that state.
+If the broadcast fails, activation is still recorded. A feature starting
+after join admission must notify current occupants through the room-wide
+path. Delivery does not prove that a human read or accepted a notice.
+
+## Client minimum
+
+Every client owes:
+
+- Show the recording and captioning notice.
+- Show a waiting state and allow leaving it.
+- Show why the user was muted, removed or refused.
+- Ring for an incoming call even when the user's own tenant has no call service.
+- Never show a control the server did not offer.
+
+The server never depends on a client to enforce anything. All policy,
+authorization and media enforcement stays on the server.

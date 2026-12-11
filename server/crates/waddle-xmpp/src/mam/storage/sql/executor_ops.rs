@@ -23,6 +23,16 @@ pub fn store_message_sync(
     write::store_message_sqlite_sync(conn, archive, message)
 }
 
+pub async fn has_matching_origin_tombstone(
+    conn: &mut dyn MamSqlExecutor,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+) -> Result<bool, MamStorageError> {
+    Ok(write::find_origin_tombstone_sqlite(conn, archive, message)
+        .await?
+        .is_some())
+}
+
 pub async fn count_messages(
     conn: &mut dyn MamSqlExecutor,
     archive: &BareJid,

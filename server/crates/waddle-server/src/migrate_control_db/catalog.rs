@@ -297,6 +297,7 @@ pub const CATALOG: &[TableSpec] = &[
     .indexed(&[&["call_id"]]),
     destination_only("call_sfu_providers"),
     destination_only("call_sfu_bindings"),
+    destination_only("call_active_notices"),
     // Never infer an audit trail's tenant from its subject or a migration
     // fallback. Audit records were introduced on tenant-local databases.
     destination_only("audit_records"),

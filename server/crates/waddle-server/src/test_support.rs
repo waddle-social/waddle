@@ -372,7 +372,7 @@ pub async fn publish_authorized_call_participant(
         .await
         .expect("admit authorized fixture participant");
     manager
-        .publish_for_participants(call, binding.id, identities, &subjects, |_, _| Some(()))
+        .publish_for_participants(call, binding.id, identities, &subjects, |_, _, _| Some(()))
         .await
         .expect("publish fixture admission")
         .expect("current binding");

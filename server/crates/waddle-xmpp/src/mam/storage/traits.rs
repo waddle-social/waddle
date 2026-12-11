@@ -71,6 +71,17 @@ pub trait MamStorage: Send + Sync {
         message: &ArchivedMessage,
     ) -> Result<StoreOutcome, MamStorageError>;
 
+    /// Apply the archive write's origin tombstone check without storing the message.
+    async fn has_matching_origin_tombstone(
+        &self,
+        _archive_jid: &BareJid,
+        _message: &ArchivedMessage,
+    ) -> Result<bool, MamStorageError> {
+        Err(MamStorageError::Database(
+            "origin tombstone lookup is unavailable".to_owned(),
+        ))
+    }
+
     /// Fenced variant of [`Self::store_message`] for the MUC groupchat
     /// archive write path (ADR-0017 Phase 3 Slice 7 FIX 1,
     /// council-adjudicated): the two-part demotion protocol's guaranteed

@@ -28,6 +28,8 @@ use waddle_xmpp_core::Stanza;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::{Action, Jingle, Reason, SessionId};
 
+use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
+
 use crate::audit_trail::{
     AccountSubject, AuditActor, AuthorizedParticipant, CallParticipant, ParticipantLeaveReason,
     ParticipantObservation, ParticipantSnapshot, RoomOccupant,
@@ -39,6 +41,7 @@ use crate::call_binding::{
 use crate::call_binding_authority::{
     CallBindingAuthority, CallBindingAuthorityError, RecheckedProviderAction, TokenAdmissions,
 };
+use crate::call_notices::ActiveNotice;
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxStore, CallTeardownPersistenceSupervisor,
 };
@@ -1038,7 +1041,11 @@ impl CallBindingManager {
         binding_id: BindingId,
         identities: &[Identity],
         subjects: &[AuthorizedParticipant],
-        apply: impl FnOnce(Arc<dyn waddle_sfu::SfuService>, Result<(), CallsDenial>) -> Option<T>
+        apply: impl FnOnce(
+                Arc<dyn waddle_sfu::SfuService>,
+                Result<(), CallsDenial>,
+                Vec<ActiveNotice>,
+            ) -> Option<T>
             + Send
             + 'static,
     ) -> Result<Option<T>, CallBindingManagerError> {
@@ -1053,7 +1060,7 @@ impl CallBindingManager {
         }
         Ok(entry
             .authority
-            .publish_within_participant_limit(
+            .publish_with_notices(
                 call_id,
                 binding_id,
                 crate::time::now_ms(),
@@ -1064,14 +1071,32 @@ impl CallBindingManager {
                 },
                 {
                     let (router, call_id) = (Arc::clone(&self.router), call_id.clone());
-                    move |admitted| {
+                    move |admitted, notices| {
                         router
-                            .with_binding_service(&call_id, binding_id, |sfu| apply(sfu, admitted))
+                            .with_binding_service(&call_id, binding_id, |sfu| {
+                                apply(sfu, admitted, notices)
+                            })
                             .flatten()
                     }
                 },
             )
             .await?)
+    }
+
+    pub(crate) async fn update_active_notice(
+        &self,
+        call_id: &CallId,
+        binding: BindingId,
+        code: NoticeCode,
+        notice: Option<ActiveNotice>,
+    ) -> Result<(), CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        entry
+            .authority
+            .update_active_notice(call_id, binding, code, notice)
+            .await?;
+        Ok(())
     }
 
     fn entry_for_existing(
