@@ -19,6 +19,8 @@ use waddle_sfu::{
     RECONCILE_GRACE_SECONDS,
 };
 
+use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
+
 use crate::audit_trail::{
     current_trace_id, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailError,
     AuditTrailStore, AuthorizedParticipant, CallAuditEvent, CallEndReason, ParticipantLeaveReason,
@@ -29,6 +31,7 @@ use crate::call_binding::{
     ProviderDescriptor, ProviderId, ProviderOperationClaim, ProviderOperationKey, ProviderRecord,
     ProviderState,
 };
+use crate::call_notices::{active_notices, update_active, ActiveNotice, NoticeStateError};
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxError, CallTeardownOutboxStore,
 };
@@ -50,6 +53,8 @@ pub enum CallBindingAuthorityError {
     Store(#[from] CallBindingError),
     #[error(transparent)]
     Audit(#[from] AuditTrailError),
+    #[error(transparent)]
+    Notice(#[from] NoticeStateError),
     #[error(transparent)]
     Route(#[from] BindingRouteConflict),
     #[error("call does not belong to this tenant")]
@@ -586,7 +591,7 @@ impl CallBindingAuthority {
             now_ms,
             identities,
             TokenAdmissions::default(),
-            |_| apply(),
+            |_, _| apply(),
         )
         .await
     }
@@ -631,8 +636,30 @@ impl CallBindingAuthority {
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
-        mut admissions: TokenAdmissions<'_>,
+        admissions: TokenAdmissions<'_>,
         apply: impl FnOnce(Result<(), CallsDenial>) -> Option<T> + Send + 'static,
+    ) -> Result<Option<T>, CallBindingAuthorityError> {
+        self.publish_with_notices(
+            call_id,
+            id,
+            now_ms,
+            identities,
+            admissions,
+            move |result, _| apply(result),
+        )
+        .await
+    }
+
+    /// Read active room consent state in the same writer transaction as token
+    /// admission, before running the synchronous mint continuation.
+    pub(crate) async fn publish_with_notices<T: Send + 'static>(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
+        identities: &[Identity],
+        mut admissions: TokenAdmissions<'_>,
+        apply: impl FnOnce(Result<(), CallsDenial>, Vec<ActiveNotice>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         let subjects = admissions.subjects;
         let fenced: HashSet<_> = identities.iter().collect();
@@ -662,7 +689,7 @@ impl CallBindingAuthority {
         now_ms: i64,
         identities: &[Identity],
         admissions: TokenAdmissions<'_>,
-        apply: impl FnOnce(Result<(), CallsDenial>) -> Option<T> + Send + 'static,
+        apply: impl FnOnce(Result<(), CallsDenial>, Vec<ActiveNotice>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         let TokenAdmissions {
             subjects,
@@ -695,9 +722,10 @@ impl CallBindingAuthority {
                 let seats = AuditTrailStore::seats_taken(tx, &binding, &identities)?
                     .saturating_add(identities.len());
                 if seats > limit as usize {
-                    return Ok(Settle::Rollback(apply(Err(
-                        CallsDenial::ParticipantLimit { limit },
-                    ))));
+                    return Ok(Settle::Rollback(apply(
+                        Err(CallsDenial::ParticipantLimit { limit }),
+                        Vec::new(),
+                    )));
                 }
             }
             // Validate and persist admission evidence before mutating the
@@ -706,10 +734,43 @@ impl CallBindingAuthority {
             for subject in &subjects {
                 AuditTrailStore::admit_participant(tx, &binding, subject)?;
             }
-            Ok(match apply(Ok(())) {
+            let notices = if !subjects.is_empty()
+                && matches!(
+                    CallRoomOwner::parse(call.as_str()),
+                    Some(CallRoomOwner::MucRoom(_))
+                ) {
+                active_notices(tx, binding.id)?
+            } else {
+                Vec::new()
+            };
+            Ok(match apply(Ok(()), notices) {
                 Some(output) => Settle::Commit(Some(output)),
                 None => Settle::Rollback(None),
             })
+        })
+        .await
+    }
+
+    pub(crate) async fn update_active_notice(
+        &self,
+        call_id: &CallId,
+        binding: BindingId,
+        code: NoticeCode,
+        notice: Option<ActiveNotice>,
+    ) -> Result<(), CallBindingAuthorityError> {
+        self.check_owner(call_id)?;
+        if !matches!(
+            CallRoomOwner::parse(call_id.as_str()),
+            Some(CallRoomOwner::MucRoom(_))
+        ) {
+            return Err(CallBindingAuthorityError::WrongTenant);
+        }
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let call = call_id.clone();
+        write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            update_active(tx, &call, binding, &code, notice.as_ref())?;
+            Ok(Settle::Commit(()))
         })
         .await
     }

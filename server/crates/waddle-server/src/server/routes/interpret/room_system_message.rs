@@ -6,8 +6,8 @@
 //!
 //! 1. Stamps a fresh XEP-0359 `<stanza-id by='room'/>` so the message
 //!    can be referenced by clients (jump-to-from-pin-list).
-//! 2. Persists the message to MAM via the regular groupchat archive
-//!    helper.
+//! 2. Persists archivable messages to MAM via the regular groupchat
+//!    archive helper. Transient, no-store messages skip this step.
 //! 3. Routes a copy to every joined occupant (per-resource fan-out). In a
 //!    room an enrolled host-grant scope manages, only to the occupants
 //!    whose canonical grants allow reading the room, decided again after
@@ -172,7 +172,10 @@ pub(super) async fn broadcast_room_system_message_with_identity(
     // (there is no separate batch to suppress, unlike the interpreter's
     // `ArchiveGroupchat` event arm), so an early return here is the exact
     // "not archived, not fanned out" contract.
-    if let Some(mam_storage) = deps.mam_of(&room) {
+    if let Some(mam_storage) = deps
+        .mam_of(&room)
+        .filter(|_| !waddle_xmpp::xep::xep0334::should_skip_storage(&message))
+    {
         let fence = resolve_room_claim_fence(deps, &room).await;
 
         if deps.effects.is_planning()

@@ -470,28 +470,55 @@ async fn publish_prepared_binding(
         ctx.tenant,
     );
     let binding_id = binding.id;
+    let notice_context = room.map(|room| {
+        let language = crate::call_notices::owner_language(state, &room);
+        (room, language, state.deps.occupant_id_secret.clone())
+    });
     let published = manager
         .publish_for_participants(
             &call_id,
             binding_id,
             &admission_identities,
             &subjects,
-            move |sfu, admitted| {
+            move |sfu, admitted, notices| {
                 if let Err(denial) = admitted {
                     return Some(Err(prepared.reject_policy(denial)));
                 }
-                permit.start_if_current(move || {
-                    let ctx = ProtocolStanzaContext {
-                        domain: &domain,
-                        full_jid: &full_jid,
-                        occupant_session,
-                        participant_registration,
-                        media_capabilities,
-                        calls: &calls,
-                        tenant,
-                    };
-                    Ok(prepared.resume(&ctx, binding_id, sfu))
-                })
+                permit
+                    .start_if_current(move || {
+                        let ctx = ProtocolStanzaContext {
+                            domain: &domain,
+                            full_jid: &full_jid,
+                            occupant_session,
+                            participant_registration,
+                            media_capabilities,
+                            calls: &calls,
+                            tenant,
+                        };
+                        // Build the active consent notices under the binding
+                        // fence before minting. Use the same response batch as
+                        // session-accept, not a mailbox that it could overtake.
+                        let mut notice_events = if notices.is_empty() {
+                            // An incumbent may still admit participants while
+                            // its tenant's call settings are refused.
+                            Vec::new()
+                        } else if let Some((room, Ok(language), secret)) = &notice_context {
+                            crate::call_notices::join_events(
+                                &notices, room, &full_jid, language, secret,
+                            )
+                        } else {
+                            warn!("could not resolve the owning tenant's notice language");
+                            prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
+                            return None;
+                        };
+                        let mut publication = prepared.resume(&ctx, binding_id, sfu);
+                        if publication.muji_completion.is_some() {
+                            notice_events.append(&mut publication.events);
+                            publication.events = notice_events;
+                        }
+                        Some(Ok(publication))
+                    })
+                    .flatten()
             },
         )
         .await;

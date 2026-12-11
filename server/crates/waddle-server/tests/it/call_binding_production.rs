@@ -1,6 +1,7 @@
 //! Production WebSocket Jingle gate, continuation and durable binding manager.
 #![cfg(feature = "test-support")]
 
+mod participant_notices;
 mod shared_sfu_tenant_contracts;
 
 use std::future::Future;

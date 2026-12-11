@@ -22,6 +22,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "audit_records",
     "auth_identities",
     "blocking_list",
+    "call_active_notices",
     "call_audit_admissions",
     "call_audit_participants",
     "call_settings_recorded",
@@ -644,6 +645,10 @@ const TENANT_BASELINE_V8_SQL: &str = include_str!("fixtures/tenant_baseline_v8.s
 
 /// The baseline as stamped version 9, before the observer table was rebuilt.
 const TENANT_BASELINE_V9_SQL: &str = include_str!("fixtures/tenant_baseline_v9.sql");
+
+// The checked-in v9 fixture already contains the repaired observer table.
+// It is also the exact v10 baseline; the v9 migration test downgrades it.
+const TENANT_BASELINE_V10_SQL: &str = TENANT_BASELINE_V9_SQL;
 
 /// Everything a migration must reproduce: each table's columns and foreign
 /// keys, and the SQL of every index, trigger and view.
@@ -1312,6 +1317,108 @@ async fn a_version_nine_database_with_plugin_keyed_observers_gets_tenant_keyed_o
     }
     assert_eq!(count(&migrated, "extension_room_observers").await, 1);
     migrated.close().await.expect("close");
+}
+
+const INSERT_NOTICE_PROVIDER: &str =
+    "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) \
+     VALUES ('provider', 'shared', 'wss://sfu.example', 'key', 'accepting', 10)";
+const INSERT_NOTICE_BINDING: &str =
+    "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) \
+     VALUES ('binding', 'room@muc.example', 'provider', 11, 11)";
+const INSERT_ACTIVE_NOTICE: &str =
+    "INSERT INTO call_active_notices (binding_id, code, notice_json) VALUES ('binding', ?1, ?2) \
+     ON CONFLICT (binding_id, code) DO UPDATE SET notice_json = excluded.notice_json";
+
+#[tokio::test]
+async fn a_version_ten_database_gains_active_call_notices_and_keeps_bindings() {
+    let dir = TempDir::new().expect("tmp");
+    let migrated = migrated_fixture(
+        &dir,
+        TENANT_BASELINE_V10_SQL,
+        10,
+        &[INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING],
+    )
+    .await;
+    assert_eq!(count(&migrated, "call_sfu_bindings").await, 1);
+    assert_eq!(count(&migrated, "call_active_notices").await, 0);
+    migrated
+        .execute(INSERT_ACTIVE_NOTICE, tenant_params!["test", "{}"])
+        .await
+        .expect("active binding can carry a notice after migration");
+    assert_eq!(count(&migrated, "call_active_notices").await, 1);
+    migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn active_call_notices_belong_only_to_a_live_binding_in_the_owning_tenant() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, other) = two_tenants(&dir).await;
+    db.execute(INSERT_NOTICE_PROVIDER, tenant_params![])
+        .await
+        .expect("provider");
+    db.execute(INSERT_NOTICE_BINDING, tenant_params![])
+        .await
+        .expect("binding");
+    assert!(other
+        .execute(INSERT_ACTIVE_NOTICE, tenant_params!["test", "{}"])
+        .await
+        .is_err());
+    for (code, payload) in [("one", "{}"), ("two", "{}"), ("one", "{\"updated\":true}")] {
+        db.execute(INSERT_ACTIVE_NOTICE, tenant_params![code, payload])
+            .await
+            .expect("insert or update active notice");
+    }
+    assert_eq!(count(&db, "call_active_notices").await, 2);
+    let rows = db
+        .query(
+            "SELECT notice_json FROM call_active_notices WHERE code='one'",
+            tenant_params![],
+        )
+        .await
+        .expect("updated notice");
+    assert_eq!(rows[0].text(0).expect("JSON"), "{\"updated\":true}");
+
+    db.execute(
+        "UPDATE call_sfu_bindings SET last_admitted_at_ms=12 WHERE binding_id='binding'",
+        tenant_params![],
+    )
+    .await
+    .expect("admit a participant");
+    assert_eq!(count(&db, "call_active_notices").await, 2);
+    db.execute(
+        "UPDATE call_sfu_bindings SET ended_at_ms=20, end_reason='completed' WHERE binding_id='binding'",
+        tenant_params![],
+    )
+    .await
+    .expect("end call");
+    assert_eq!(count(&db, "call_active_notices").await, 0);
+    assert!(db
+        .execute(INSERT_ACTIVE_NOTICE, tenant_params!["one", "{}"])
+        .await
+        .is_err());
+
+    db.execute(
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) \
+         VALUES ('replacement', 'room@muc.example', 'provider', 21, 21)",
+        tenant_params![],
+    )
+    .await
+    .expect("new incarnation of the same room");
+    assert_eq!(count(&db, "call_active_notices").await, 0);
+    db.execute(
+        "INSERT INTO call_active_notices (binding_id, code, notice_json) VALUES ('replacement', 'one', '{}')",
+        tenant_params![],
+    )
+    .await
+    .expect("replacement notice");
+    assert!(db
+        .execute(
+            "UPDATE call_active_notices SET binding_id='binding' WHERE binding_id='replacement'",
+            tenant_params![],
+        )
+        .await
+        .is_err());
+    assert_eq!(count(&other, "call_active_notices").await, 0);
 }
 
 #[tokio::test]
