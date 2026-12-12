@@ -135,18 +135,16 @@ pub(super) async fn route_full_jid_iq(
     match send.await {
         waddle_xmpp::registry::SendResult::Sent => Vec::new(),
         waddle_xmpp::registry::SendResult::NotConnected
-        | waddle_xmpp::registry::SendResult::ChannelClosed => fallback_iq_frames(&iq, state).await,
+        | waddle_xmpp::registry::SendResult::ChannelClosed => fallback_iq_frames(&iq, state),
     }
 }
 
-async fn fallback_iq_frames(iq: &xmpp_parsers::iq::Iq, state: &WebSocketState) -> Vec<String> {
+fn fallback_iq_frames(iq: &xmpp_parsers::iq::Iq, state: &WebSocketState) -> Vec<String> {
     let stanza = Stanza::Iq(Box::new(iq.clone()));
     let Some(reply) = crate::server::routes::interpret::bounce_undeliverable_iq(
         &stanza,
         state.deps.protocol.sfu.as_deref(),
-    )
-    .await
-    else {
+    ) else {
         return Vec::new();
     };
     let serialized = match reply {

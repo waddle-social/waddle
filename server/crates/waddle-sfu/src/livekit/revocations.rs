@@ -1,78 +1,96 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
-use chrono::Utc;
 use dashmap::DashMap;
-use tokio::sync::watch;
 
-use super::{LiveKitSfu, ParticipantKey};
+use super::LiveKitSfu;
 use crate::call::{
     CallBindingId, CallId, CallTeardownIntentLite, Identity, ParticipantRemovalCause,
     TeardownTargetLite,
 };
-use crate::revocation::{RevokedJoinToken, RevokedTokenBatch, RevokedTokenSink};
-use crate::token::Jti;
-use crate::{AdminCallSite, LiveParticipant, UnboundOccupantPolicy};
+use crate::revocation::{
+    JtiHash, RevokedJoinToken, RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink,
+};
+use crate::token::{IssuedJti, Jti};
+use crate::{AdminCallObserver, AdminCallSite, LiveParticipant, UnboundOccupantPolicy};
 
-pub(super) struct PendingEjection {
-    pub(super) binding_id: Option<CallBindingId>,
-    pub(super) tokens: Vec<RevokedJoinToken>,
-}
+const REVOCATION_COMMIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(super) type PendingEjections =
+    DashMap<(CallId, Identity, Option<CallBindingId>), Vec<RevokedJoinToken>>;
 
 #[derive(Default)]
 pub(super) struct RevocationReporter {
     sinks: DashMap<CallBindingId, Arc<dyn RevokedTokenSink>>,
-    pending: DashMap<ParticipantKey, Vec<watch::Receiver<bool>>>,
+    pending: DashMap<(CallBindingId, Identity), Vec<RevokedTokenReceipt>>,
+    observer: Option<Arc<dyn AdminCallObserver>>,
 }
 
 impl RevocationReporter {
-    pub(super) fn report(&self, batch: RevokedTokenBatch) {
-        let key = (batch.call_id.clone(), batch.identity.clone());
-        let receipt = self
-            .sinks
-            .get(&batch.binding_id)
-            .and_then(|sink| sink.submit(batch));
-        if let Some(receipt) = receipt {
-            let mut pending = self.pending.entry(key).or_default();
-            pending.retain(in_flight);
-            pending.push(receipt);
+    pub(super) fn with_observer(observer: Arc<dyn AdminCallObserver>) -> Self {
+        Self {
+            observer: Some(observer),
+            ..Self::default()
         }
+    }
+
+    pub(super) fn report(&self, batch: RevokedTokenBatch) {
+        let key = (batch.binding_id, batch.identity.clone());
+        let receipt = if let Some(sink) = self.sinks.get(&batch.binding_id) {
+            sink.submit(batch)
+        } else {
+            tracing::warn!(
+                call_id = %batch.call_id,
+                binding_id = %batch.binding_id,
+                "revoked join credential has no tenant writer"
+            );
+            if let Some(observer) = &self.observer {
+                observer.revocation_sink_missing();
+            }
+            RevokedTokenReceipt::unavailable()
+        };
+        let mut pending = self.pending.entry(key).or_default();
+        pending.retain(|receipt| !receipt.is_committed());
+        pending.push(receipt);
     }
 
     pub(super) fn wait(
         &self,
-        call_id: &CallId,
+        binding_id: Option<CallBindingId>,
         identity: &Identity,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let receipts = self
-            .pending
-            .get(&(call_id.clone(), identity.clone()))
+    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        let receipts = binding_id
+            .and_then(|id| self.pending.get(&(id, identity.clone())))
             .map(|pending| pending.value().clone())
             .unwrap_or_default();
         Box::pin(async move {
-            for mut receipt in receipts {
-                let _ = receipt.wait_for(|committed| *committed).await;
-            }
+            tokio::time::timeout(REVOCATION_COMMIT_TIMEOUT, async {
+                for receipt in receipts {
+                    if !receipt.committed().await {
+                        return false;
+                    }
+                }
+                true
+            })
+            .await
+            .unwrap_or(false)
         })
     }
 
     pub(super) fn sweep(&self) {
         self.pending.retain(|_, receipts| {
-            receipts.retain(in_flight);
+            receipts.retain(|receipt| !receipt.is_committed());
             !receipts.is_empty()
         });
     }
 
-    pub(super) fn release(&self, call_id: &CallId, binding_id: CallBindingId) {
+    pub(super) fn release(&self, binding_id: CallBindingId) {
         self.sinks.remove(&binding_id);
-        self.pending.retain(|(call, _), _| call != call_id);
+        self.pending
+            .retain(|(binding, _), _| *binding != binding_id);
     }
-}
-
-fn in_flight(receipt: &watch::Receiver<bool>) -> bool {
-    let committed = *receipt.borrow();
-    !committed && receipt.has_changed().is_ok()
 }
 
 impl LiveKitSfu {
@@ -97,22 +115,51 @@ impl LiveKitSfu {
         if tokens.is_empty() {
             return;
         }
+        self.pending_revocation_ejects
+            .entry((call_id.clone(), identity.clone(), binding_id))
+            .or_default()
+            .extend(tokens.iter().cloned());
         if let Some(binding_id) = binding_id {
             self.revocation_reporter.report(RevokedTokenBatch {
                 call_id: call_id.clone(),
                 binding_id,
                 identity: identity.clone(),
-                tokens: tokens.clone(),
+                tokens,
             });
         }
-        self.pending_revocation_ejects.insert(
-            (call_id.clone(), identity.clone()),
-            PendingEjection { binding_id, tokens },
-        );
     }
 
-    /// A new credential can come from another replica. The bound fast path
-    /// requires the provider to prove the token and participant SID.
+    pub(crate) fn has_pending_revoked_hash(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        hash: &JtiHash,
+    ) -> bool {
+        self.pending_revocation_ejects
+            .get(&(call_id.clone(), identity.clone(), Some(binding_id)))
+            .is_some_and(|tokens| tokens.iter().any(|token| &token.jti_hash == hash))
+    }
+
+    /// Retired issuance history still needs exact-token enforcement.
+    pub(super) fn retire_issued_credential(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        issued: IssuedJti,
+    ) {
+        if let Some(binding_id) = issued.binding_id {
+            self.arm_pending_revocation_eject(
+                call_id,
+                identity,
+                Some(binding_id),
+                vec![issued.revocation()],
+            );
+        }
+        self.revoked.insert(issued.jti, issued.exp);
+    }
+
+    /// A bound removal requires the provider to prove the credential and SID.
     pub(super) fn schedule_observed_revocation_eject(
         &self,
         call_id: &CallId,
@@ -122,22 +169,9 @@ impl LiveKitSfu {
             self.schedule_pending_revocation_eject_if_needed(call_id, &participant.identity);
             return;
         };
-        let Some(hash) = &participant.jti_hash else {
-            return;
-        };
-        let key = (call_id.clone(), participant.identity.clone());
-        let now = Utc::now().timestamp();
-        if participant.binding_id != Some(binding_id)
-            || !self
-                .pending_revocation_ejects
-                .get(&key)
-                .is_some_and(|pending| {
-                    pending.binding_id == Some(binding_id)
-                        && pending.tokens.iter().any(|token| {
-                            &token.jti_hash == hash && token.expires_at.timestamp() > now
-                        })
-                })
-        {
+        if !participant.jti_hash.as_ref().is_some_and(|hash| {
+            self.has_pending_revoked_hash(call_id, binding_id, &participant.identity, hash)
+        }) {
             return;
         }
         self.teardown_reporter
@@ -169,9 +203,6 @@ impl LiveKitSfu {
             else {
                 return;
             };
-            if token.expires_at.timestamp() <= Utc::now().timestamp() {
-                return;
-            }
             reporter.report(occupancy.waddle.iter().filter_map(|participant| {
                 if participant.identity != identity
                     || participant.jti_hash.as_ref() != Some(&token.jti_hash)
@@ -195,10 +226,30 @@ impl LiveKitSfu {
         };
         let issued = bucket.get_mut().remove(position);
         self.revoked.insert(jti.clone(), issued.exp);
-        if !bucket.get().is_empty() {
+        let empty = bucket.get().is_empty();
+        if empty {
+            self.last_minted_at.remove(&key);
+        }
+        if let Some(binding_id) = issued.binding_id {
+            // The exact hash can be revoked while a replacement token remains usable.
+            let token = issued.revocation();
+            self.arm_pending_revocation_eject(
+                call_id,
+                identity,
+                Some(binding_id),
+                vec![token.clone()],
+            );
+            if empty {
+                bucket.remove();
+            } else {
+                drop(bucket);
+            }
+            self.probe_revoked_credential(call_id.clone(), identity.clone(), binding_id, token);
             return;
         }
-        self.last_minted_at.remove(&key);
+        if !empty {
+            return;
+        }
         if issued.protected_from_empty_bucket_eject {
             bucket.remove();
             tracing::warn!(
@@ -209,19 +260,9 @@ impl LiveKitSfu {
             return;
         }
         // Stage under the issued bucket so duplicate bounces see the receipt.
-        let token = issued.revocation();
-        self.arm_pending_revocation_eject(
-            call_id,
-            identity,
-            issued.binding_id,
-            vec![token.clone()],
-        );
+        self.arm_pending_revocation_eject(call_id, identity, None, vec![issued.revocation()]);
         bucket.remove();
-        if let Some(binding_id) = issued.binding_id {
-            self.probe_revoked_credential(call_id.clone(), identity.clone(), binding_id, token);
-        } else {
-            self.schedule_revocation_eject(call_id, identity);
-        }
+        self.schedule_revocation_eject(call_id, identity);
     }
 }
 
@@ -240,7 +281,7 @@ fn observed_revocation(
         target: TeardownTargetLite::RemovedParticipant {
             identity: participant.identity.clone(),
             participant_sid: Some(participant_sid),
-            cause: ParticipantRemovalCause::AuthorizationRevoked,
+            cause: ParticipantRemovalCause::ObservedRevokedCredential,
         },
         generation: None,
         room_sid: None,

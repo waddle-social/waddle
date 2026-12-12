@@ -476,7 +476,6 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_to_
             return Vec::new();
         }
         plan::bounce_unavailable(deps, stanza.as_ref())
-            .await
             .into_iter()
             .collect()
     } else {
@@ -714,7 +713,6 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_to_
         {
             return if delivery == FullJidDeliveryOutcome::Unavailable {
                 bounce_undeliverable_iq(stanza.as_ref(), deps.sfu)
-                    .await
                     .into_iter()
                     .collect()
             } else {
@@ -1615,11 +1613,11 @@ pub(in crate::server::routes::interpret) fn deliver_bare_jid_via_ordered_relay<'
 /// revokes exactly the minted issuance via `sfu` (when supplied) so
 /// the credential does not outlive the failed delivery. Non-Jingle
 /// request IQs keep the verbatim echo.
-pub(crate) async fn bounce_undeliverable_iq(
+pub(crate) fn bounce_undeliverable_iq(
     stanza: &Stanza,
     sfu: Option<&dyn waddle_sfu::SfuService>,
 ) -> Option<Stanza> {
-    revoke_credential_minted_into_undeliverable_iq(stanza, sfu).await;
+    revoke_credential_minted_into_undeliverable_iq(stanza, sfu);
     undeliverable_iq_reply(stanza)
 }
 
@@ -1630,9 +1628,9 @@ pub(crate) async fn bounce_undeliverable_iq(
 /// the `(call, identity)` pair may be live in the call through an
 /// independent, successful negotiation (e.g. racing same-sid
 /// initiates), and one failed delivery must not evict it or invalidate
-/// its other tokens. The issuing node identifies the mint and waits for
-/// the owning tenant to persist any pending ejection before continuing.
-pub(in crate::server::routes::interpret::route_to_connection) async fn revoke_credential_minted_into_undeliverable_iq(
+/// its other tokens. The owning tenant persists the revocation in the
+/// background.
+pub(in crate::server::routes::interpret::route_to_connection) fn revoke_credential_minted_into_undeliverable_iq(
     stanza: &Stanza,
     sfu: Option<&dyn waddle_sfu::SfuService>,
 ) {
@@ -1646,8 +1644,6 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn revoke_cr
     };
     if let Some(jti) = &rollback.minted_jti {
         sfu.revoke_issued_token(&rollback.call_id, &rollback.identity, jti);
-        sfu.wait_for_revocation_persistence(&rollback.call_id, &rollback.identity)
-            .await;
     }
 }
 

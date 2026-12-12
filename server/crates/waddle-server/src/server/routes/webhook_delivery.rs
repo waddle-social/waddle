@@ -51,7 +51,7 @@ impl std::fmt::Display for WebhookEventId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WebhookDeliveryObservation {
-    Processing,
+    Processing { first_seen_ms: i64 },
     Done,
 }
 
@@ -167,7 +167,7 @@ impl DatabaseWebhookDeliveryStore {
         let connection = self.db.guard().await?;
         let mut rows = connection
             .query(
-                "SELECT status, attempt_count FROM webhook_deliveries WHERE event_id = ?",
+                "SELECT status, attempt_count, first_seen_ms FROM webhook_deliveries WHERE event_id = ?",
                 crate::db_params![key.as_str()],
             )
             .await?;
@@ -176,7 +176,9 @@ impl DatabaseWebhookDeliveryStore {
         };
         let observation = match row.get::<String>(0)?.as_str() {
             "done" => WebhookDeliveryObservation::Done,
-            "processing" => WebhookDeliveryObservation::Processing,
+            "processing" => WebhookDeliveryObservation::Processing {
+                first_seen_ms: row.get(2)?,
+            },
             other => return Err(WebhookDeliveryError::InvalidStatus(other.to_owned())),
         };
         Ok(Some((observation, row.get::<i64>(1)?)))
@@ -252,29 +254,29 @@ fn observe(
         crate::db_params![key, now_ms],
     )?;
     if inserted == 1 {
-        return Ok(WebhookDeliveryObservation::Processing);
+        return Ok(WebhookDeliveryObservation::Processing {
+            first_seen_ms: now_ms,
+        });
     }
 
-    let retried = tx.execute(
-        "UPDATE webhook_deliveries \
-         SET attempt_count = attempt_count + 1 \
+    tx.execute(
+        "UPDATE webhook_deliveries
+         SET attempt_count = attempt_count + 1
          WHERE event_id = ? AND status = 'processing'",
         crate::db_params![key],
     )?;
-    if retried == 1 {
-        return Ok(WebhookDeliveryObservation::Processing);
-    }
-
-    let status = tx
+    let row = tx
         .query_one(
-            "SELECT status FROM webhook_deliveries WHERE event_id = ?",
+            "SELECT status, first_seen_ms FROM webhook_deliveries WHERE event_id = ?",
             crate::db_params![key],
         )?
-        .ok_or_else(|| WebhookDeliveryError::UnknownDelivery(event_id.to_owned()))?
-        .get::<String>(0)?;
+        .ok_or_else(|| WebhookDeliveryError::UnknownDelivery(event_id.to_owned()))?;
+    let status: String = row.get(0)?;
     match status.as_str() {
         "done" => Ok(WebhookDeliveryObservation::Done),
-        "processing" => Ok(WebhookDeliveryObservation::Processing),
+        "processing" => Ok(WebhookDeliveryObservation::Processing {
+            first_seen_ms: row.get(1)?,
+        }),
         _ => Err(WebhookDeliveryError::InvalidStatus(status)),
     }
 }
@@ -314,17 +316,17 @@ mod tests {
 
         assert_eq!(
             store
-                .observe(&ev("EV_processing"))
+                .observe_at(&ev("EV_processing"), 10)
                 .await
                 .expect("first observe"),
-            WebhookDeliveryObservation::Processing
+            WebhookDeliveryObservation::Processing { first_seen_ms: 10 }
         );
         assert_eq!(
             store
-                .observe(&ev("EV_processing"))
+                .observe_at(&ev("EV_processing"), 20)
                 .await
                 .expect("retry observe"),
-            WebhookDeliveryObservation::Processing
+            WebhookDeliveryObservation::Processing { first_seen_ms: 10 }
         );
         assert_eq!(
             store
@@ -343,10 +345,10 @@ mod tests {
         let first_store = DatabaseWebhookDeliveryStore::new(db.clone(), tenant("a.example"));
         assert_eq!(
             first_store
-                .observe(&ev("EV_restart"))
+                .observe_at(&ev("EV_restart"), 30)
                 .await
                 .expect("observe"),
-            WebhookDeliveryObservation::Processing
+            WebhookDeliveryObservation::Processing { first_seen_ms: 30 }
         );
         first_store
             .complete(&ev("EV_restart"))
@@ -402,7 +404,9 @@ mod tests {
                 .observe_at(&ev("EV_old"), DONE_RETENTION_MS + PRUNE_INTERVAL_MS + 3)
                 .await
                 .expect("re-observe expired delivery"),
-            WebhookDeliveryObservation::Processing,
+            WebhookDeliveryObservation::Processing {
+                first_seen_ms: DONE_RETENTION_MS + PRUNE_INTERVAL_MS + 3
+            },
             "expired done row was deleted and can be inserted fresh"
         );
         assert_eq!(
@@ -436,7 +440,9 @@ mod tests {
                 .observe_at(&ev("EV_stuck_processing"), PROCESSING_RETENTION_MS + 2)
                 .await
                 .expect("re-observe pruned processing row"),
-            WebhookDeliveryObservation::Processing,
+            WebhookDeliveryObservation::Processing {
+                first_seen_ms: PROCESSING_RETENTION_MS + 2
+            },
             "stale processing row was deleted and can be inserted fresh"
         );
         assert_eq!(
@@ -457,22 +463,24 @@ mod tests {
         let b = DatabaseWebhookDeliveryStore::new(db, tenant("b.example"));
 
         assert_eq!(
-            a.observe(&ev("EV_shared")).await.expect("a observe"),
-            WebhookDeliveryObservation::Processing
+            a.observe_at(&ev("EV_shared"), 40).await.expect("a observe"),
+            WebhookDeliveryObservation::Processing { first_seen_ms: 40 }
         );
-        a.complete(&ev("EV_shared")).await.expect("a complete");
+        a.complete_at(&ev("EV_shared"), 45)
+            .await
+            .expect("a complete");
         assert_eq!(
-            b.observe(&ev("EV_shared")).await.expect("b observe"),
-            WebhookDeliveryObservation::Processing,
+            b.observe_at(&ev("EV_shared"), 50).await.expect("b observe"),
+            WebhookDeliveryObservation::Processing { first_seen_ms: 50 },
             "the same event id is new to a tenant that has not seen it"
         );
         assert_eq!(
-            a.observe(&ev("EV_shared")).await.expect("a again"),
+            a.observe_at(&ev("EV_shared"), 60).await.expect("a again"),
             WebhookDeliveryObservation::Done
         );
         assert_eq!(
             b.status(&ev("EV_shared")).await.expect("b status"),
-            Some(WebhookDeliveryObservation::Processing)
+            Some(WebhookDeliveryObservation::Processing { first_seen_ms: 50 })
         );
     }
 }

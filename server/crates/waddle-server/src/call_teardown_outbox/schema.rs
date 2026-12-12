@@ -22,6 +22,9 @@ pub(super) async fn initialize(db: &Database) -> Result<(), CallTeardownOutboxEr
     if !sqlite_column_present(&connection, "authorization_cause").await? {
         connection.execute("ALTER TABLE call_teardown_outbox ADD COLUMN authorization_cause INTEGER NOT NULL DEFAULT 0 CHECK (authorization_cause IN (0,1,2,3,4) AND (authorization_cause=0 OR action='recheck_muc_authorization' OR (action='remove_participant' AND authorization_cause IN (2,3))))", ()).await?;
     }
+    if !sqlite_column_present(&connection, "observed_revocation").await? {
+        connection.execute("ALTER TABLE call_teardown_outbox ADD COLUMN observed_revocation INTEGER NOT NULL DEFAULT 0 CHECK (observed_revocation IN (0,1) AND (observed_revocation=0 OR (action='remove_participant' AND authorization_cause=3 AND binding_id IS NOT NULL AND participant_sid IS NOT NULL AND participant_sid<>'')))", ()).await?;
+    }
     drop(connection);
     upgrade_retirement_action(db).await?;
     let connection = db.guard().await?;
@@ -138,6 +141,7 @@ fn table_sql(table: &'static str, timestamp_type: &str) -> String {
                     updated_at_ms {timestamp_type} NOT NULL, \
                     retirement_cause INTEGER NOT NULL DEFAULT 0 CHECK (retirement_cause IN (0,1,2) AND (retirement_cause=0 OR action='retire_displaced_participant')), \
                     authorization_cause INTEGER NOT NULL DEFAULT 0 CHECK (authorization_cause IN (0,1,2,3,4) AND (authorization_cause=0 OR action='recheck_muc_authorization' OR (action='remove_participant' AND authorization_cause IN (2,3)))), \
+                    observed_revocation INTEGER NOT NULL DEFAULT 0 CHECK (observed_revocation IN (0,1) AND (observed_revocation=0 OR (action='remove_participant' AND authorization_cause=3 AND binding_id IS NOT NULL AND participant_sid IS NOT NULL AND participant_sid<>''))), \
                     CHECK ({TARGET_CHECK}), \
                     CHECK ((thread_id IS NULL AND anchor_origin_id IS NULL AND thread_started_at_ms IS NULL AND thread_ended_at_ms IS NULL) OR action = 'call_thread_end_retry')\
                 )"
@@ -184,12 +188,12 @@ async fn upgrade_retirement_action(db: &Database) -> Result<(), CallTeardownOutb
                         room_sid, participant_sid, session_binding, thread_id, anchor_origin_id, \
                         thread_started_at_ms, thread_ended_at_ms, producing_node, status, \
                         attempt_count, last_error, next_attempt_at_ms, claimed_at_ms, claim_token, \
-                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause\
+                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause, observed_revocation\
                      ) SELECT intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, session_binding, thread_id, anchor_origin_id, \
                         thread_started_at_ms, thread_ended_at_ms, producing_node, status, \
                         attempt_count, last_error, next_attempt_at_ms, claimed_at_ms, claim_token, \
-                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause \
+                        created_at_ms, updated_at_ms, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause, observed_revocation \
                      FROM call_teardown_outbox",
                     (),
                 )?;

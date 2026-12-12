@@ -1,6 +1,8 @@
 //! Revoked provider credentials in the owning tenant's database.
 
-use waddle_sfu::{Identity, JtiHash, ObservedCallSids, RevokedTokenBatch, RoomOccupancy, RoomSid};
+use waddle_sfu::{
+    CallBindingId, Identity, JtiHash, ObservedCallSids, RevokedTokenBatch, RoomOccupancy, RoomSid,
+};
 
 use crate::call_binding::CallBinding;
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
@@ -16,40 +18,47 @@ pub(crate) async fn persist(db: &Database, batch: &RevokedTokenBatch) -> Result<
     let binding_id = binding_id.to_string();
     let identity = identity.as_livekit_identity();
     db.write(move |tx| {
-        let now_ms = crate::time::now_ms();
         for token in tokens {
-            // Match the whole-second expiry signed into the JWT.
-            let expires_at_ms = token.expires_at.timestamp().saturating_mul(1000);
-            if expires_at_ms > now_ms {
-                tx.execute(
-                    "INSERT INTO call_revoked_tokens (binding_id, identity, jti_hash, expires_at_ms) \
-                     SELECT binding_id, ?, ?, ? FROM call_sfu_bindings \
-                     WHERE binding_id = ? AND call_id = ? AND ended_at_ms IS NULL \
-                     ON CONFLICT (binding_id, identity, jti_hash) DO NOTHING",
-                    crate::db_params![
-                        identity.as_str(),
-                        token.jti_hash.as_str(),
-                        expires_at_ms,
-                        binding_id.as_str(),
-                        call_id.as_str(),
-                    ],
-                )?;
-            }
+            tx.execute(
+                "INSERT INTO call_revoked_tokens (binding_id, identity, jti_hash) \
+                 SELECT binding_id, ?, ? FROM call_sfu_bindings \
+                 WHERE binding_id = ? AND call_id = ? AND ended_at_ms IS NULL \
+                 ON CONFLICT (binding_id, identity, jti_hash) DO NOTHING",
+                crate::db_params![
+                    identity.as_str(),
+                    token.jti_hash.as_str(),
+                    binding_id.as_str(),
+                    call_id.as_str(),
+                ],
+            )?;
         }
         Ok(())
     })
     .await
 }
 
-pub(crate) async fn purge_expired(db: &Database, now_ms: i64) -> Result<(), DatabaseError> {
-    db.write(move |tx| {
-        tx.execute(
-            "DELETE FROM call_revoked_tokens WHERE expires_at_ms <= ?",
-            crate::db_params![now_ms],
-        )?;
-        Ok(())
-    })
-    .await
+pub(crate) async fn has_entries(
+    db: &Database,
+    binding_id: CallBindingId,
+) -> Result<bool, DatabaseError> {
+    let mut rows = db
+        .guard()
+        .await?
+        .query(
+            "SELECT 1 FROM call_revoked_tokens WHERE binding_id = ? LIMIT 1",
+            crate::db_params![binding_id.to_string()],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
+pub(crate) fn record_missing_sink(count: u64) {
+    waddle_xmpp::counter_add!(
+        "waddle.call.revocation.writer.missing",
+        "1",
+        "Revocation batches reported without a tenant writer.",
+        count,
+    );
 }
 
 pub(crate) fn enqueue_occupancy(
@@ -76,6 +85,7 @@ pub(crate) fn enqueue_occupancy(
             &participant.identity,
             &evidence,
             Some(hash),
+            false,
             now_ms,
         )?;
     }
@@ -88,6 +98,7 @@ pub(crate) fn enqueue_observed(
     identity: &Identity,
     evidence: &ObservedCallSids,
     jti_hash: Option<&JtiHash>,
+    pending_match: bool,
     now_ms: i64,
 ) -> Result<(), CallTeardownOutboxError> {
     let (Some(jti_hash), Some(room_sid), Some(participant_sid)) = (
@@ -104,18 +115,20 @@ pub(crate) fn enqueue_observed(
         return Ok(());
     }
 
-    let mut rows = tx.query(
-        "SELECT 1 FROM call_revoked_tokens \
-         WHERE binding_id = ? AND identity = ? AND jti_hash = ? AND expires_at_ms > ?",
-        crate::db_params![
-            binding.id.to_string(),
-            identity.as_livekit_identity(),
-            jti_hash.as_str(),
-            now_ms,
-        ],
-    )?;
-    let revoked = rows.next_row().is_some();
-    drop(rows);
+    let revoked = if pending_match {
+        true
+    } else {
+        let mut rows = tx.query(
+            "SELECT 1 FROM call_revoked_tokens \
+             WHERE binding_id = ? AND identity = ? AND jti_hash = ?",
+            crate::db_params![
+                binding.id.to_string(),
+                identity.as_livekit_identity(),
+                jti_hash.as_str(),
+            ],
+        )?;
+        rows.next_row().is_some()
+    };
     if revoked {
         CallTeardownOutboxStore::append_observed_revocation(
             tx,

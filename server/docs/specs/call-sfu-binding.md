@@ -110,20 +110,26 @@ Network I/O does not hold a tenant writer or projection mutex.
 ### Revoked media credentials
 
 Join tokens for bound calls carry a signed SHA-256 hash of their token ID in
-the LiveKit participant attributes. When token revocation arms a pending
-ejection, the owning tenant records the hash, participant identity, exact call
-binding and token expiry. The record survives a server restart. Ending the
-binding deletes its records, and reconciliation purges expired records.
+the LiveKit participant attributes. The owning tenant records the hash and
+participant identity for each revoked credential that requires ejection. A fresh credential for the
+same identity carries its own hash. Revocation records survive restarts and
+remain until the binding ends, since a participant can stay connected after
+its token expires.
 
-An authenticated join webhook or a provider occupancy snapshot can match a
-record and queue an authorization-revoked removal for the observed participant
-SID. The outbox checks that SID on the original SFU before removing the
-participant. A fresh token carries a different hash and does not match the
-record. The fallback occupancy pass runs every 60 seconds, so a missed webhook
-can delay detection by up to one interval during healthy operation.
+An authenticated join webhook can match a local revocation before the tenant
+write commits. It can also match the stored hash after a restart.
+A provider occupancy snapshot can match stored hashes when a webhook is
+missed. Both observations queue an authorization-revoked removal for the
+observed participant SID. The outbox checks that SID on the original SFU.
+The fallback occupancy pass runs every 60 seconds, so a missed webhook can
+delay detection by up to one interval during healthy operation.
 
-Tokens minted before this change lack the hash. The recovery window ends at
-the token's expiry or when the binding ends. LiveKit can still accept an
+Departure webhooks wait up to two seconds for staged revocation writes. A
+timeout or stopped writer asks LiveKit to retry. Redelivery keeps the first
+verified delivery as the cutoff for revoked mints. Stanza bounces stage the
+write in the background. Revocation writes have their own retry worker.
+
+Tokens minted before this change lack the hash. LiveKit can still accept an
 unexpired bearer, and removal is an identity-addressed RPC. A reconnect
 between the final SID check and the removal request can race the operation.
 

@@ -9,7 +9,8 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use waddle_sfu::{
-    RevokedTokenBatch, RevokedTokenSink, TeardownFailureSink, TeardownPersistenceOutcome,
+    RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink, TeardownFailureSink,
+    TeardownPersistenceOutcome,
 };
 
 use crate::call_binding_runtime::CallBindingManagerError;
@@ -37,6 +38,7 @@ pub(crate) struct CallTeardownPersistenceSupervisor {
     store: Arc<CallTeardownOutboxStore>,
     runtime: Handle,
     state: Arc<Mutex<RetryState>>,
+    revocations: Arc<Mutex<RetryState>>,
     stop: CancellationToken,
 }
 
@@ -53,7 +55,8 @@ impl CallTeardownPersistenceSupervisor {
         Self {
             store,
             runtime,
-            state: Arc::new(Mutex::new(RetryState::default())),
+            state: Arc::default(),
+            revocations: Arc::default(),
             stop,
         }
     }
@@ -77,9 +80,14 @@ impl CallTeardownPersistenceSupervisor {
         if self.stop.is_cancelled() {
             return None;
         }
+        // A teardown retry may back off indefinitely. Revocation writes
+        // use their own worker so departure webhooks can make progress.
+        let queue = match &batch {
+            PersistenceBatch::Teardown(_) => &self.state,
+            PersistenceBatch::Revocation(_) => &self.revocations,
+        };
         let completion = {
-            let mut state = self
-                .state
+            let mut state = queue
                 .lock()
                 .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             if self.stop.is_cancelled() {
@@ -98,7 +106,7 @@ impl CallTeardownPersistenceSupervisor {
         };
 
         let store = Arc::clone(&self.store);
-        let state = Arc::clone(&self.state);
+        let state = Arc::clone(queue);
         let stop = self.stop.clone();
         self.runtime.spawn(async move {
             loop {
@@ -148,8 +156,12 @@ impl CallTeardownPersistenceSupervisor {
 }
 
 impl RevokedTokenSink for CallTeardownPersistenceSupervisor {
-    fn submit(&self, batch: RevokedTokenBatch) -> Option<watch::Receiver<bool>> {
+    fn submit(&self, batch: RevokedTokenBatch) -> RevokedTokenReceipt {
         self.track_batch(PersistenceBatch::Revocation(batch))
+            .map_or_else(
+                RevokedTokenReceipt::unavailable,
+                RevokedTokenReceipt::pending,
+            )
     }
 }
 
@@ -160,16 +172,6 @@ async fn persist_with_retry(
 ) -> bool {
     let mut retry_delay = Duration::from_secs(5);
     loop {
-        if let PersistenceBatch::Revocation(batch) = batch {
-            let now = chrono::Utc::now().timestamp();
-            if batch
-                .tokens
-                .iter()
-                .all(|token| token.expires_at.timestamp() <= now)
-            {
-                return true;
-            }
-        }
         let attempt = async {
             match batch {
                 PersistenceBatch::Teardown(intents) => {

@@ -35,6 +35,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
+use chrono::{DateTime, Utc};
 use jid::{BareJid, FullJid};
 use tracing::{debug, info, warn};
 use waddle_broker_core::identity::TenantId;
@@ -419,7 +420,7 @@ async fn livekit_webhook_handler(
     };
     // Bounded: a served tenant's id or `unknown`, never the room name.
     let tenant_label = TenantLabel::of(&tenant_id);
-    if let Some(event_id) = event.event_id().and_then(WebhookEventId::try_new) {
+    let first_seen = if let Some(event_id) = event.event_id().and_then(WebhookEventId::try_new) {
         match deliveries.observe(&event_id).await {
             Ok(WebhookDeliveryObservation::Done) => {
                 record_webhook_outcome(tenant_label, event_type, WebhookOutcome::Duplicate);
@@ -431,7 +432,9 @@ async fn livekit_webhook_handler(
                 );
                 return StatusCode::OK;
             }
-            Ok(WebhookDeliveryObservation::Processing) => {}
+            Ok(WebhookDeliveryObservation::Processing { first_seen_ms }) => {
+                DateTime::from_timestamp_millis(first_seen_ms)
+            }
             Err(error) => {
                 warn!(
                     event_id = %event_id,
@@ -443,7 +446,9 @@ async fn livekit_webhook_handler(
                 return StatusCode::SERVICE_UNAVAILABLE;
             }
         }
-    }
+    } else {
+        None
+    };
     record_webhook_outcome(tenant_label, event_type, WebhookOutcome::Received);
     // One disposition line per accepted delivery (#1452): what LiveKit
     // sent, which call it belongs to, and that we took it. Paired with
@@ -479,10 +484,10 @@ async fn livekit_webhook_handler(
     } else {
         match &event {
             LiveKitWebhookEvent::ParticipantLeft(env) => {
-                process_participant_left(&state, env, bound.as_ref(), true).await
+                process_participant_left(&state, env, bound.as_ref(), true, first_seen).await
             }
             LiveKitWebhookEvent::ParticipantConnectionAborted(env) => {
-                process_participant_left(&state, env, bound.as_ref(), false).await
+                process_participant_left(&state, env, bound.as_ref(), false, first_seen).await
             }
             LiveKitWebhookEvent::RoomFinished(env) if bound.is_some() => match bound.as_ref() {
                 Some(binding) => process_bound_room_finished(&state, env, binding).await,
@@ -1116,8 +1121,10 @@ async fn process_participant_left(
     env: &ParticipantEnvelope,
     binding: Option<&CallBinding>,
     connected: bool,
+    first_seen: Option<DateTime<Utc>>,
 ) -> WebhookEffectOutcome {
-    let observed_sids = observed_sids_for_participant(env);
+    let mut observed_sids = observed_sids_for_participant(env);
+    let mut stale = false;
     if let (Some(binding), Some(manager)) = (
         binding.filter(|_| connected),
         state.deps.app_state.call_binding_manager(),
@@ -1144,11 +1151,9 @@ async fn process_participant_left(
                 | ParticipantObservation::Ambiguous,
             ) => {}
             Ok(ParticipantObservation::Stale | ParticipantObservation::HistoricalDeparture) => {
-                // The durable authority rejected this observation or accepted it only as historical audit evidence.
-                // A replica's process-local registry may not know the
-                // current media incarnation. Do not let a stale receipt
-                // mutate either registry or room state, or end a call.
-                return WebhookEffectOutcome::Stale;
+                // A retry may arrive after a successor has joined. Skip
+                // local cleanup and still check the staged revocation.
+                stale = true;
             }
             Err(error) => {
                 warn!(call_id = %binding.call_id, %error, "failed to persist participant departure");
@@ -1156,30 +1161,49 @@ async fn process_participant_left(
             }
         }
     }
-    let outcome = process_participant_left_for_identity_bound(
-        state,
-        &env.room.name,
-        &env.participant.identity,
-        Some(&observed_sids),
-        binding.map(|binding| binding.id),
-    )
-    .await;
-    if outcome != WebhookEffectOutcome::Completed {
+    // Use the first verified delivery as the mint cutoff across retries.
+    // Keep the original provider timestamp for the audit observation above.
+    if binding.is_some() {
+        observed_sids.observed_event_at = first_seen.or(observed_sids.observed_event_at);
+    }
+    let outcome = if stale {
+        WebhookEffectOutcome::Stale
+    } else {
+        process_participant_left_for_identity_bound(
+            state,
+            &env.room.name,
+            &env.participant.identity,
+            Some(&observed_sids),
+            binding.map(|binding| binding.id),
+        )
+        .await
+    };
+    if !matches!(
+        outcome,
+        WebhookEffectOutcome::Completed | WebhookEffectOutcome::Stale
+    ) {
         return outcome;
     }
     let (Some(binding), Some(manager)) = (binding, state.deps.app_state.call_binding_manager())
     else {
         return outcome;
     };
-    if let (Some(provider), Ok(jid)) = (
+    let (Some(provider), Ok(jid)) = (
         manager.router().bound_sfu(&binding.call_id, binding.id),
         env.participant.identity.parse::<FullJid>(),
-    ) {
-        let identity = waddle_sfu::Identity::from_jid(jid);
-        provider
-            .service
-            .wait_for_revocation_persistence(&binding.call_id, &identity)
-            .await;
+    ) else {
+        return WebhookEffectOutcome::Retryable("revocation_writer_unavailable");
+    };
+    let identity = waddle_sfu::Identity::from_jid(jid);
+    if !provider
+        .service
+        .wait_for_revocation_persistence(&binding.call_id, &identity)
+        .await
+    {
+        return WebhookEffectOutcome::Retryable("revocation_not_committed");
+    }
+    if outcome == WebhookEffectOutcome::Stale {
+        return outcome;
     }
     let Some(room_sid) = env.room.sid.as_ref() else {
         return outcome;
@@ -2475,15 +2499,15 @@ mod tests {
         let recorder = Arc::new(RecordingSfu::default());
         let state = create_test_websocket_state_with_sfu(recorder.clone()).await;
         let store = default_ledger(&state);
-        assert_eq!(
+        assert!(matches!(
             store
                 .observe(
                     &WebhookEventId::try_new("EV_processing_redelivery").expect("test event id")
                 )
                 .await
                 .expect("seed processing delivery"),
-            WebhookDeliveryObservation::Processing
-        );
+            WebhookDeliveryObservation::Processing { .. }
+        ));
         let body = serde_json::to_vec(&json!({
             "event": "participant_left",
             "id": "EV_processing_redelivery",
@@ -2576,7 +2600,7 @@ mod tests {
         .into_response();
 
         assert_eq!(first_response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
+        assert!(matches!(
             store
                 .status(
                     &WebhookEventId::try_new("EV_retryable_participant_left")
@@ -2584,8 +2608,8 @@ mod tests {
                 )
                 .await
                 .expect("processing status"),
-            Some(WebhookDeliveryObservation::Processing)
-        );
+            Some(WebhookDeliveryObservation::Processing { .. })
+        ));
         assert_eq!(
             store
                 .attempt_count(
@@ -3263,14 +3287,17 @@ mod tests {
         .into_response();
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            store
-                .status(
-                    &WebhookEventId::try_new("EV_room_rotation_pending").expect("test event id")
-                )
-                .await
-                .expect("processing status"),
-            Some(WebhookDeliveryObservation::Processing),
+        assert!(
+            matches!(
+                store
+                    .status(
+                        &WebhookEventId::try_new("EV_room_rotation_pending")
+                            .expect("test event id")
+                    )
+                    .await
+                    .expect("processing status"),
+                Some(WebhookDeliveryObservation::Processing { .. })
+            ),
             "the pending join must remain eligible for LiveKit redelivery"
         );
         assert!(

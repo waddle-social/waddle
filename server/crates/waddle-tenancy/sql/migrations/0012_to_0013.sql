@@ -1,14 +1,13 @@
 -- Tenant schema 12 -> 13: revoked join credentials for live call bindings.
 
+ALTER TABLE call_teardown_outbox ADD COLUMN observed_revocation INTEGER NOT NULL DEFAULT 0 CHECK (observed_revocation IN (0,1) AND (observed_revocation=0 OR (action='remove_participant' AND authorization_cause=3 AND binding_id IS NOT NULL AND participant_sid IS NOT NULL AND participant_sid<>'')));
+
 CREATE TABLE call_revoked_tokens (
     binding_id TEXT NOT NULL REFERENCES call_sfu_bindings(binding_id),
     identity TEXT NOT NULL CHECK (length(identity) > 0),
     jti_hash TEXT NOT NULL CHECK (length(jti_hash) = 64 AND jti_hash NOT GLOB '*[^0-9a-f]*'),
-    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0),
     PRIMARY KEY (binding_id, identity, jti_hash)
 );
-
-CREATE INDEX idx_call_revoked_tokens_expiry ON call_revoked_tokens (expires_at_ms);
 
 CREATE TRIGGER call_revoked_token_live_binding
 BEFORE INSERT ON call_revoked_tokens

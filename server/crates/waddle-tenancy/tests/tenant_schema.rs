@@ -881,7 +881,7 @@ async fn a_version_five_database_migrates_to_durable_call_bindings() {
         .expect("rebuilt outbox")
         .remove(0);
     assert_eq!(&rebuilt.values()[..old_values.len()], old_values.as_slice());
-    assert_eq!(rebuilt.len(), old_values.len() + 4);
+    assert_eq!(rebuilt.len(), old_values.len() + 5);
     assert_eq!(
         rebuilt.opt_text(old_values.len()).expect("binding id"),
         None
@@ -1178,7 +1178,7 @@ async fn a_version_six_database_migrates_to_the_append_only_audit_schema() {
         &migrated_retirement.values()[..before.len()],
         before.as_slice()
     );
-    assert_eq!(migrated_retirement.len(), before.len() + 2);
+    assert_eq!(migrated_retirement.len(), before.len() + 3);
     assert_eq!(
         migrated_retirement
             .i64(before.len())
@@ -1440,6 +1440,7 @@ async fn a_version_twelve_database_migrates_to_per_binding_revoked_tokens() {
     for statement in [
         "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, state, created_at_ms) VALUES ('sfu', 'shared', 'wss://sfu.example/', 'key', 'accepting', 1)",
         "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES ('call', 'room@muc.example', 'sfu', 2, 2)",
+        "INSERT INTO call_teardown_outbox (intent_id, call_id, binding_id, identity, participant_sid, action, status, created_at_ms, updated_at_ms, authorization_cause) VALUES ('removal', 'room@muc.example', 'call', 'alice@example.com/web', 'PA_old', 'remove_participant', 'queued', 2, 2, 3)",
     ] {
         v12.execute(statement, tenant_params![])
             .await
@@ -1455,7 +1456,22 @@ async fn a_version_twelve_database_migrates_to_per_binding_revoked_tokens() {
     .expect("migrate v12 to v13");
     let (fresh, _) = two_tenants(&dir).await;
     assert_eq!(schema_shape(&v13).await, schema_shape(&fresh).await);
-    let insert = "INSERT INTO call_revoked_tokens (binding_id, identity, jti_hash, expires_at_ms) VALUES ('call', 'alice@example.com/web', ?, 600002)";
+    let rows = v13
+        .query(
+            "SELECT observed_revocation FROM call_teardown_outbox WHERE intent_id = 'removal'",
+            tenant_params![],
+        )
+        .await
+        .expect("migrated removal");
+    assert_eq!(rows[0].i64(0).expect("provenance flag"), 0);
+    assert!(v13
+        .execute(
+            "UPDATE call_teardown_outbox SET observed_revocation = 1, participant_sid = NULL WHERE intent_id = 'removal'",
+            tenant_params![],
+        )
+        .await
+        .is_err(), "observed revocations require an exact participant SID");
+    let insert = "INSERT INTO call_revoked_tokens (binding_id, identity, jti_hash) VALUES ('call', 'alice@example.com/web', ?)";
     let hash = "a2".repeat(32);
     v13.execute(insert, tenant_params![hash.as_str()])
         .await

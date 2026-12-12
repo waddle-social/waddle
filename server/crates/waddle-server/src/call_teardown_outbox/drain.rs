@@ -229,14 +229,17 @@ pub(crate) async fn drain_store_at(
                 }
             }
         }
-        // Retirement and observed revocation travel across room owners.
-        // Provider fences let these execute without the room actor.
-        let observed_revocation = is_observed_revocation(&job.intent);
-        let portable = observed_revocation
-            || matches!(
-                job.intent.target,
-                TeardownTarget::DisplacedParticipant { .. }
-            );
+        let observed_revocation = matches!(
+            job.intent.target,
+            TeardownTarget::RemovedParticipant {
+                cause: ParticipantRemovalCause::ObservedRevokedCredential,
+                ..
+            }
+        );
+        let portable = matches!(
+            job.intent.target,
+            TeardownTarget::DisplacedParticipant { .. }
+        );
         let room_scope = if portable {
             None
         } else {
@@ -405,6 +408,8 @@ pub(crate) async fn drain_store_at(
         if let TeardownTarget::Participant { identity, .. }
         | TeardownTarget::RemovedParticipant { identity, .. } = &job.intent.target
         {
+            // Credential removal touches only the observed SFU participant.
+            // Missing room-actor cleanup cannot defer it.
             if !observed_revocation
                 && job.intent.room_scope().is_some()
                 && store
@@ -420,6 +425,9 @@ pub(crate) async fn drain_store_at(
             }
         }
 
+        // Registry restoration and new mints can refresh the local
+        // timestamp while the revoked SID is still the live media holder.
+        // The bound executor compares the actual participant SID.
         if !observed_revocation
             && stale_superseded_by_live_participant(
                 state.deps.protocol.sfu.as_deref(),
@@ -665,23 +673,6 @@ fn stale_superseded_by_live_participant(
     .is_some_and(|current_at| {
         current_at.timestamp_millis() > intent_created_at_ms.saturating_add(CLOCK_SKEW_MARGIN_MS)
     })
-}
-
-/// A provider-observed revocation acts on an exact media SID. Actor cleanup
-/// and later mints do not replace that SID. The executor checks it on LiveKit.
-fn is_observed_revocation(intent: &CallTeardownIntent) -> bool {
-    intent.binding_id.is_some()
-        && intent.generation.is_none()
-        && intent.occupant.is_none()
-        && intent.session.is_none()
-        && matches!(
-            intent.target,
-            TeardownTarget::RemovedParticipant {
-                cause: ParticipantRemovalCause::AuthorizationRevoked,
-                participant_sid: Some(_),
-                ..
-            }
-        )
 }
 
 /// Targets allowed to execute on a node that does not own the room

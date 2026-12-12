@@ -29,8 +29,6 @@ pub(crate) async fn execute_with_received_at(
         } => {
             if let Some(sfu) = immediate.sfu {
                 sfu.revoke_issued_token(&call_id, &identity, &jti);
-                sfu.wait_for_revocation_persistence(&call_id, &identity)
-                    .await;
             }
             EffectOutcome::Completed
         }

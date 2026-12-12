@@ -114,15 +114,16 @@ mod webhook {
     use waddle_server::db::Database;
     use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
     use waddle_server::test_support::{
-        drain_bound_call_teardown_at, livekit_webhook_router, publish_authorized_call_participant,
-        websocket_state_with_durable_calls, websocket_state_with_durable_calls_on_database,
-        WebSocketState,
+        call_teardown_failure_sink, drain_bound_call_teardown_at, livekit_webhook_router,
+        publish_authorized_call_participant, websocket_state_with_durable_calls,
+        websocket_state_with_durable_calls_on_database, WebSocketState,
     };
     use waddle_sfu::{
-        AdminCallSite, ApiKey, ApiSecret, CallId, Identity, JoinToken, JtiHash, ListedRoom,
-        ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant, MediaCapabilities, MintGrant,
-        ParticipantSid, RoomOccupancy, RoomSid, SfuConfig, SfuError, SfuService, TenantSfu,
-        TurnHost, TurnSharedSecret, WebsocketUrl,
+        AdminCallSite, ApiKey, ApiSecret, CallId, CallTeardownIntentLite, Identity, JoinToken,
+        JtiHash, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
+        MediaCapabilities, MintGrant, ParticipantSid, RoomOccupancy, RoomSid, SfuConfig, SfuError,
+        SfuService, TeardownTargetLite, TenantSfu, TurnHost, TurnSharedSecret,
+        UnboundOccupantPolicy, WebsocketUrl,
     };
     use waddle_tenancy::tenant_db::{build_template, TenantDb, TenantDbOptions};
     use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
@@ -431,6 +432,165 @@ mod webhook {
         })
     }
 
+    async fn block_revocation_writes(database: &Database) {
+        database
+            .guard()
+            .await
+            .expect("database")
+            .execute(
+                "CREATE TRIGGER fail_revocation_insert BEFORE INSERT ON call_revoked_tokens \
+             BEGIN SELECT RAISE(ABORT, 'test revocation writer outage'); END",
+                (),
+            )
+            .await
+            .expect("block revocation writes");
+    }
+
+    #[tokio::test]
+    async fn delivered_join_ejects_pending_hashes_before_revocation_commit() {
+        let fixture = RevocationFixture::new().await;
+        let call = CallId::try_new("alice@example.com::pending-commit").expect("call");
+        let identity = Identity::from_jid("alice@example.com/web".parse().expect("identity"));
+        let admin = Arc::new(RevocationAdmin::default());
+        let (state, database, manager) = fixture.start(Arc::clone(&admin)).await;
+        let binding = manager.admit(&call, true).await.expect("admit");
+        let outbox = manager.binding_outbox(&call).expect("owning outbox");
+        let first = mint(&manager, &call, &identity);
+        let second = mint(&manager, &call, &identity);
+        block_revocation_writes(&database).await;
+        for token in [&first, &second] {
+            manager
+                .router()
+                .revoke_issued_token(&call, &identity, &token.jti);
+        }
+        let fresh = mint(&manager, &call, &identity);
+        assert_eq!(revocation_count(&database, &binding).await, 0);
+
+        for (token, sid) in [(&first, "PA_pending_one"), (&second, "PA_pending_two")] {
+            admin.observe(&binding, token, sid);
+            assert_eq!(
+                deliver(&state, join_event(&binding, token, sid)).await,
+                StatusCode::OK
+            );
+            drain_bound_call_teardown_at(&state, &outbox, waddle_server::time::now_ms())
+                .await
+                .expect("drain uncommitted revocation");
+            assert_eq!(
+                admin.take_removals(),
+                vec![(
+                    AdminCallSite::AuthorizationRevoked,
+                    call.clone(),
+                    identity.clone()
+                )]
+            );
+        }
+        admin.observe(&binding, &fresh, "PA_pending_fresh");
+        assert_eq!(
+            deliver(&state, join_event(&binding, &fresh, "PA_pending_fresh")).await,
+            StatusCode::OK
+        );
+        drain_bound_call_teardown_at(&state, &outbox, waddle_server::time::now_ms())
+            .await
+            .expect("drain fresh join");
+        assert!(admin.take_removals().is_empty());
+        assert_eq!(revocation_count(&database, &binding).await, 0);
+    }
+
+    #[tokio::test]
+    async fn departure_webhook_retries_when_revocation_cannot_commit() {
+        let fixture = RevocationFixture::new().await;
+        let call = CallId::try_new("alice@example.com::revocation-retry").expect("call");
+        let identity = Identity::from_jid("alice@example.com/web".parse().expect("identity"));
+        let (state, database, manager) = fixture.start(Arc::new(RevocationAdmin::default())).await;
+        let binding = manager.admit(&call, true).await.expect("admit");
+        let token = mint(&manager, &call, &identity);
+        let mut left = join_event(&binding, &token, "PA_departing");
+        assert_eq!(deliver(&state, left.clone()).await, StatusCode::OK);
+        left["event"] = serde_json::json!("participant_left");
+        left["id"] = serde_json::json!("EV_revocation_left");
+        block_revocation_writes(&database).await;
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(4), deliver(&state, left.clone()))
+                .await
+                .expect("webhook returns within its commit budget"),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(revocation_count(&database, &binding).await, 0);
+        let _fresh = mint(&manager, &call, &identity);
+        manager.router().register_call_participant(&call, &identity);
+
+        database
+            .guard()
+            .await
+            .expect("database")
+            .execute("DROP TRIGGER fail_revocation_insert", ())
+            .await
+            .expect("restore revocation writer");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if deliver(&state, left.clone()).await == StatusCode::OK {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("redelivery succeeds after revocation commits");
+        assert_eq!(revocation_count(&database, &binding).await, 1);
+    }
+
+    #[tokio::test]
+    async fn revocation_commits_while_teardown_persistence_retries() {
+        let fixture = RevocationFixture::new().await;
+        let call = CallId::try_new("alice@example.com::teardown-outage").expect("call");
+        let identity = Identity::from_jid("alice@example.com/web".parse().expect("identity"));
+        let (state, database, manager) = fixture.start(Arc::new(RevocationAdmin::default())).await;
+        let binding = manager.admit(&call, true).await.expect("admit");
+        let token = mint(&manager, &call, &identity);
+        database
+            .guard()
+            .await
+            .expect("database")
+            .execute(
+                "CREATE TRIGGER fail_teardown_insert BEFORE INSERT ON call_teardown_outbox
+             BEGIN SELECT RAISE(ABORT, 'test teardown writer outage'); END",
+                (),
+            )
+            .await
+            .expect("block teardown inserts");
+        let sink = call_teardown_failure_sink(&state);
+        let receipt = sink(CallTeardownIntentLite {
+            call_id: call.clone(),
+            binding_id: Some(binding.id),
+            target: TeardownTargetLite::Room,
+            generation: None,
+            room_sid: None,
+            occupant_session: None,
+            unbound_occupant: UnboundOccupantPolicy::Keep,
+            session: None,
+        });
+        tokio::pin!(receipt);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut receipt)
+                .await
+                .is_err(),
+            "unrelated teardown write is retrying"
+        );
+
+        manager
+            .router()
+            .revoke_issued_token(&call, &identity, &token.jti);
+        assert!(
+            manager
+                .router()
+                .wait_for_revocation_persistence(&call, &identity)
+                .await,
+            "revocation is independent of teardown retry"
+        );
+        assert_eq!(revocation_count(&database, &binding).await, 1);
+    }
+
     #[tokio::test]
     async fn revoked_token_join_is_ejected_after_cold_restart() {
         let fixture = RevocationFixture::new().await;
@@ -440,14 +600,17 @@ mod webhook {
         let (state, database, manager) = fixture.start(Arc::clone(&admin)).await;
         let binding = manager.admit(&call, true).await.expect("admit");
         let token = mint(&manager, &call, &identity);
+        let live = mint(&manager, &call, &identity);
         manager.router().register_call_participant(&call, &identity);
         manager
             .router()
             .revoke_issued_token(&call, &identity, &token.jti);
-        manager
-            .router()
-            .wait_for_revocation_persistence(&call, &identity)
-            .await;
+        assert!(
+            manager
+                .router()
+                .wait_for_revocation_persistence(&call, &identity)
+                .await
+        );
         let outbox = manager.binding_outbox(&call).expect("owning outbox");
         drain_bound_call_teardown_at(&state, &outbox, waddle_server::time::now_ms())
             .await
@@ -461,11 +624,10 @@ mod webhook {
         let admin = Arc::new(RevocationAdmin::default());
         let (state, database, manager) = fixture.start(Arc::clone(&admin)).await;
         let outbox = manager.binding_outbox(&call).expect("owning outbox");
-        let fresh = mint(&manager, &call, &identity);
-        assert_ne!(fresh.jti, token.jti);
-        admin.observe(&binding, &fresh, "PA_fresh");
+        assert_ne!(live.jti, token.jti);
+        admin.observe(&binding, &live, "PA_fresh");
         assert_eq!(
-            deliver(&state, join_event(&binding, &fresh, "PA_fresh")).await,
+            deliver(&state, join_event(&binding, &live, "PA_fresh")).await,
             StatusCode::OK
         );
         drain_bound_call_teardown_at(&state, &outbox, waddle_server::time::now_ms())
@@ -476,6 +638,17 @@ mod webhook {
         admin.observe(&binding, &token, "PA_revoked");
         assert_eq!(
             deliver(&state, join_event(&binding, &token, "PA_revoked")).await,
+            StatusCode::OK
+        );
+        admin.observe(&binding, &live, "PA_replacement");
+        drain_bound_call_teardown_at(&state, &outbox, waddle_server::time::now_ms())
+            .await
+            .expect("drain stale observed SID");
+        assert!(admin.take_removals().is_empty());
+
+        admin.observe(&binding, &token, "PA_revoked_again");
+        assert_eq!(
+            deliver(&state, join_event(&binding, &token, "PA_revoked_again")).await,
             StatusCode::OK
         );
         drain_bound_call_teardown_at(&state, &outbox, waddle_server::time::now_ms())
@@ -516,10 +689,12 @@ mod webhook {
         manager
             .router()
             .note_participant_left(&call, &identity, None);
-        manager
-            .router()
-            .wait_for_revocation_persistence(&call, &identity)
-            .await;
+        assert!(
+            manager
+                .router()
+                .wait_for_revocation_persistence(&call, &identity)
+                .await
+        );
         drop(manager);
         drop(state);
         database.close().await.expect("close first database owner");
@@ -552,6 +727,18 @@ mod webhook {
             .await
             .expect("queue room-owner cleanup");
         assert_eq!(revocation_count(&database, &binding).await, 2);
+        let fresh = mint(&manager, &call, &identity);
+        admin.observe(&binding, &fresh, "PA_fresh");
+        let now = waddle_server::time::now_ms();
+        authority
+            .reconcile_media_bindings(now)
+            .await
+            .expect("reconcile a fresh credential");
+        drain_bound_call_teardown_at(&state, &outbox, now)
+            .await
+            .expect("drain after fresh credential");
+        assert!(admin.take_removals().is_empty());
+
         for (token, sid) in [(&first, "PA_first"), (&second, "PA_second")] {
             let now = waddle_server::time::now_ms();
             admin.observe(&binding, token, sid);
@@ -559,12 +746,22 @@ mod webhook {
                 .reconcile_media_bindings(now)
                 .await
                 .expect("reconcile without webhook");
-            // The runtime also restores the local SID registry from LiveKit.
+            // A later local restore normally supersedes work older than
+            // the 2s clock margin. It cannot supersede this exact media SID.
+            if sid == "PA_first" {
+                tokio::time::sleep(Duration::from_millis(2100)).await;
+            }
             provider
                 .reconciler
                 .reconcile_active_calls(chrono::Duration::zero())
                 .await;
-            drain_bound_call_teardown_at(&state, &outbox, now)
+            if sid == "PA_first" {
+                assert!(provider
+                    .service
+                    .participant_registered_at(&call, &identity)
+                    .is_some_and(|registered| registered.timestamp_millis() > now + 2000));
+            }
+            drain_bound_call_teardown_at(&state, &outbox, waddle_server::time::now_ms())
                 .await
                 .expect("drain");
             assert_eq!(
@@ -578,7 +775,7 @@ mod webhook {
             );
         }
 
-        let expired = second.expires_at.timestamp() * 1000;
+        let expired = second.expires_at.timestamp_millis() + 1;
         admin.observe(&binding, &second, "PA_expired");
         authority
             .reconcile_media_bindings(expired)
@@ -587,8 +784,12 @@ mod webhook {
         drain_bound_call_teardown_at(&state, &outbox, expired)
             .await
             .expect("drain at expiry");
-        assert!(admin.take_removals().is_empty());
-        assert_eq!(revocation_count(&database, &binding).await, 0);
+        assert_eq!(
+            admin.take_removals(),
+            vec![(AdminCallSite::AuthorizationRevoked, call, identity)],
+            "a connected holder outlives JWT expiry and must still be ejected"
+        );
+        assert_eq!(revocation_count(&database, &binding).await, 2);
     }
 
     #[tokio::test]

@@ -121,7 +121,7 @@ async fn bounce_account_rejection_with_carbons(
     error: StanzaError,
 ) -> Vec<Stanza> {
     if !deps.effects.is_planning() {
-        revoke_credential_minted_into_undeliverable_iq(stanza, deps.sfu).await;
+        revoke_credential_minted_into_undeliverable_iq(stanza, deps.sfu);
         return bounce_for_account_rejection(stanza, error);
     }
     if let Stanza::Message(routed) = stanza {
@@ -285,7 +285,7 @@ pub(super) async fn deliver_full(
     FullJidDeliveryOutcome::Unavailable
 }
 
-pub(super) async fn bounce_unavailable(deps: &Deps<'_>, stanza: &Stanza) -> Option<Stanza> {
+pub(super) fn bounce_unavailable(deps: &Deps<'_>, stanza: &Stanza) -> Option<Stanza> {
     if deps.effects.is_planning() {
         if !matches!(stanza, Stanza::Iq(_)) {
             return None;
@@ -295,7 +295,7 @@ pub(super) async fn bounce_unavailable(deps: &Deps<'_>, stanza: &Stanza) -> Opti
         plan_account_rejection(deps, stanza, nonexistent_error());
         None
     } else {
-        bounce_undeliverable_iq(stanza, deps.sfu).await
+        bounce_undeliverable_iq(stanza, deps.sfu)
     }
 }
 

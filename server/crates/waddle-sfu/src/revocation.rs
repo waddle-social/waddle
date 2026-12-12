@@ -43,6 +43,12 @@ pub struct RevokedJoinToken {
     pub expires_at: DateTime<Utc>,
 }
 
+impl RevokedJoinToken {
+    pub(crate) fn is_live_at(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.timestamp() > now.timestamp()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RevokedTokenBatch {
     pub call_id: CallId,
@@ -51,8 +57,34 @@ pub struct RevokedTokenBatch {
     pub tokens: Vec<RevokedJoinToken>,
 }
 
-/// Hand off to the owning tenant's asynchronous writer. The receipt is
-/// marked true after commit, or closed if the owner shuts down.
+/// A commit acknowledgement from the tenant writer.
+#[derive(Clone)]
+pub struct RevokedTokenReceipt(Option<watch::Receiver<bool>>);
+
+impl RevokedTokenReceipt {
+    pub fn pending(completion: watch::Receiver<bool>) -> Self {
+        Self(Some(completion))
+    }
+
+    pub fn unavailable() -> Self {
+        Self(None)
+    }
+
+    pub async fn committed(self) -> bool {
+        match self.0 {
+            Some(mut completion) => completion.wait_for(|committed| *committed).await.is_ok(),
+            None => false,
+        }
+    }
+
+    pub(crate) fn is_committed(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|completion| *completion.borrow())
+    }
+}
+
+/// Hand a batch to the owning tenant's asynchronous writer.
 pub trait RevokedTokenSink: Send + Sync {
-    fn submit(&self, batch: RevokedTokenBatch) -> Option<watch::Receiver<bool>>;
+    fn submit(&self, batch: RevokedTokenBatch) -> RevokedTokenReceipt;
 }

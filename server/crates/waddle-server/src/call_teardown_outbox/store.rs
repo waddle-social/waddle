@@ -167,20 +167,17 @@ impl CallTeardownOutboxStore {
         participant_sid: &ParticipantSid,
         now_ms: i64,
     ) -> Result<(), CallTeardownOutboxError> {
-        let cause = ParticipantRemovalCause::AuthorizationRevoked;
+        let cause = ParticipantRemovalCause::ObservedRevokedCredential;
         let mut existing = tx.query(
             "SELECT 1 FROM call_teardown_outbox \
              WHERE call_id = ? AND binding_id = ? AND action = 'remove_participant' \
-               AND identity = ? AND room_sid = ? AND participant_sid = ? \
-               AND generation IS NULL AND occupant IS NULL AND session_binding IS NULL \
-               AND authorization_cause = ? AND status IN (?, ?) LIMIT 1",
+               AND identity = ? AND participant_sid = ? \
+               AND observed_revocation = 1 AND status IN (?, ?) LIMIT 1",
             crate::db_params![
                 binding.call_id.as_str(),
                 binding.id.to_string(),
                 identity.as_livekit_identity(),
-                room_sid.as_str(),
                 participant_sid.as_str(),
-                AuthorizationRecheckCause::Removal(cause).as_db_value(),
                 STATUS_QUEUED,
                 STATUS_IN_PROGRESS,
             ],
@@ -226,8 +223,8 @@ impl CallTeardownOutboxStore {
                     "INSERT INTO call_teardown_outbox (\
                         intent_id, call_id, identity, room_jid, action, generation, occupant, \
                         room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause\
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause, observed_revocation\
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     crate::db_params![
                         intent_id.as_str(),
                         intent.call_id.as_str(),
@@ -253,6 +250,7 @@ impl CallTeardownOutboxStore {
                     encoded.expected_admission_ms,
                     encoded.retirement_cause,
                     encoded.authorization_cause,
+                    encoded.observed_revocation,
                     ],
                 )?;
         Ok(intent_id)
@@ -301,7 +299,7 @@ impl CallTeardownOutboxStore {
                        AND binding_id {ns} ? \
                        AND expected_admission_ms {ns} ? \
                        AND retirement_cause = ? \
-                       AND authorization_cause = ? \
+                       AND authorization_cause = ? AND observed_revocation = ? \
                      LIMIT 1"
                 ),
                 crate::db_params![
@@ -325,6 +323,7 @@ impl CallTeardownOutboxStore {
                     encoded.expected_admission_ms,
                     encoded.retirement_cause,
                     encoded.authorization_cause,
+                    encoded.observed_revocation,
                 ],
             )
             .await?;
@@ -337,8 +336,8 @@ impl CallTeardownOutboxStore {
                 "INSERT INTO call_teardown_outbox (\
                     intent_id, call_id, identity, room_jid, action, generation, occupant, \
                     room_sid, participant_sid, thread_id, anchor_origin_id, thread_started_at_ms, thread_ended_at_ms, producing_node, status, attempt_count, last_error, \
-                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause\
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    next_attempt_at_ms, claimed_at_ms, claim_token, created_at_ms, updated_at_ms, session_binding, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause, observed_revocation\
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 crate::db_params![
                     intent_id.as_str(),
                     intent.call_id.as_str(),
@@ -364,6 +363,7 @@ impl CallTeardownOutboxStore {
                     encoded.expected_admission_ms,
                     encoded.retirement_cause,
                     encoded.authorization_cause,
+                    encoded.observed_revocation,
                 ],
             )
             .await?;
@@ -624,7 +624,7 @@ pub(super) fn select_columns() -> &'static str {
     "SELECT intent_id, call_id, identity, room_jid, action, generation, \
             room_sid, participant_sid, producing_node, status, attempt_count, last_error, \
             next_attempt_at_ms, claim_token, created_at_ms, thread_id, anchor_origin_id, \
-            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause \
+            thread_started_at_ms, thread_ended_at_ms, session_binding, occupant, unbound_occupant, binding_id, expected_admission_ms, retirement_cause, authorization_cause, observed_revocation \
      FROM call_teardown_outbox"
 }
 
@@ -641,6 +641,7 @@ struct EncodedTarget<'a> {
     expected_admission_ms: Option<i64>,
     retirement_cause: i64,
     authorization_cause: i64,
+    observed_revocation: i64,
 }
 
 impl<'a> EncodedTarget<'a> {
@@ -662,6 +663,7 @@ impl<'a> EncodedTarget<'a> {
             expected_admission_ms: None,
             retirement_cause: 0,
             authorization_cause: 0,
+            observed_revocation: 0,
         }
     }
 }
@@ -696,6 +698,9 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             cause,
         } => EncodedTarget {
             authorization_cause: AuthorizationRecheckCause::Removal(*cause).as_db_value(),
+            observed_revocation: i64::from(
+                *cause == ParticipantRemovalCause::ObservedRevokedCredential,
+            ),
             ..EncodedTarget::without_thread(
                 "remove_participant",
                 Some(identity.to_string()),
@@ -769,6 +774,7 @@ fn encode_target(target: &TeardownTarget) -> EncodedTarget<'_> {
             expected_admission_ms: None,
             retirement_cause: 0,
             authorization_cause: 0,
+            observed_revocation: 0,
         },
     }
 }

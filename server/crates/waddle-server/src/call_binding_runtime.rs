@@ -19,8 +19,8 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    CallId, CallRoomOwner, CallsDenial, CallsQuotaDefaults, Identity, JtiHash, RoomSid, SfuRouter,
-    TenantCallsPolicy, TenantSfu, WebsocketUrl,
+    CallId, CallRoomOwner, CallsDenial, CallsQuotaDefaults, Identity, JtiHash, ObservedCallSids,
+    RoomSid, SfuRouter, TenantCallsPolicy, TenantSfu, WebsocketUrl,
 };
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0166;
@@ -1213,7 +1213,7 @@ impl CallBindingManager {
         &self,
         binding: &CallBinding,
         identity: &Identity,
-        evidence: &waddle_sfu::ObservedCallSids,
+        evidence: &ObservedCallSids,
         jti_hash: Option<&JtiHash>,
     ) -> Result<ParticipantObservation, CallBindingManagerError> {
         let state = self.state()?;
@@ -1235,7 +1235,7 @@ impl CallBindingManager {
         &self,
         binding: &CallBinding,
         identity: &Identity,
-        evidence: &waddle_sfu::ObservedCallSids,
+        evidence: &ObservedCallSids,
         reason: ParticipantLeaveReason,
     ) -> Result<ParticipantObservation, CallBindingManagerError> {
         let state = self.state()?;
