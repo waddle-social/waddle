@@ -416,6 +416,73 @@ async fn avatar_url_jpeg_is_transcoded_to_png_per_xep_0084_3_2() {
     let _ = admin.close().await;
 }
 
+// Deterministic high-entropy RGB produces a valid ~450 KiB PNG.
+fn large_png() -> Vec<u8> {
+    let mut seed = 1u32;
+    let img = image::RgbImage::from_fn(480, 320, |_, _| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let [r, g, b, _] = seed.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode fixture");
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn large_avatar_is_addressed_by_its_resized_hash_and_fits_federation() {
+    use waddle_s2s::s2s::config::STREAM_CODEC_LIMITS;
+    use waddle_xmpp::xep::xep0300::{compute_hash, HashAlgo};
+    use waddle_xmpp_client::avatar::{build_data_request_iq, AvatarItemId};
+
+    let _serial = TEST_SERIAL.lock().await;
+    let server = TestServer::start();
+    let mut admin = admin_client(&server, "avatar-large").await;
+    let owner = format!("{ADMIN}@{DOMAIN}");
+    let png = large_png();
+    let limit = STREAM_CODEC_LIMITS.max_stanza_bytes;
+    assert!(png.len() <= 512 * 1024);
+    assert!(png.len().div_ceil(3) * 4 > limit);
+
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(png),
+        )
+        .mount(&mock)
+        .await;
+    let response = invoke_profile_publish(
+        &server,
+        &PublishReq::for_jid(&owner).set_photo_url(mock.uri()),
+    )
+    .await;
+    let id = AvatarItemId::try_new(response.photo_sha1_hex.expect("published id")).expect("SHA-1");
+    let request = build_data_request_iq(&owner.parse().expect("owner JID"), &id);
+    let request_id = request.attr("id").expect("IQ id");
+    admin
+        .send(&String::from(&request))
+        .await
+        .expect("send avatar IQ");
+    let reply = admin
+        .recv_matching(|frame| frame.contains(request_id))
+        .await
+        .expect("avatar reply");
+    assert!(reply.len() < limit);
+    let bytes = extract_base64_data_payload(&reply)
+        .and_then(|data| base64_decode(&data))
+        .expect("PNG payload");
+    assert_eq!(response.photo_bytes_len, Some(bytes.len()));
+    assert_eq!(compute_hash(HashAlgo::Sha1, &bytes).to_hex(), id.as_str());
+    let photo = image::load_from_memory(&bytes).expect("decodable image");
+    assert_eq!((photo.width(), photo.height()), (256, 171));
+    let _ = admin.close().await;
+}
+
 /// Extract the base64 payload between `<data ...>` and `</data>`
 /// from a pubsub items response. Returns `None` if the element is
 /// absent. Whitespace is stripped because XEP-0084 §3.2 SHOULDs not

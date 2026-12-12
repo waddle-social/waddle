@@ -21,30 +21,12 @@
 //!   `reqwest::redirect::Policy`. OIDC providers typically serve
 //!   avatar URLs directly; if you see this in practice, file an
 //!   issue.
-//! - **Size cap:** 512 KB hard cap on (a) the source response body
-//!   streamed off the wire (OOM defense against an oversize /
-//!   slowloris / lying-`Content-Length` upstream) and (b) the
-//!   post-transcode PNG, enforced *during* encoding via a
-//!   [`LimitedCursor`] write wrapper so a malformed source can't
-//!   burn unbounded CPU/memory in `image::DynamicImage::write_to`
-//!   before being rejected. The cap is shared between fetch and
-//!   transcode because lossy → lossless re-encoding (e.g.
-//!   JPEG → PNG) can inflate 5–10× for photo-like content; the
-//!   transcode budget is what the publish chain actually stores.
-//!   512 KB is set with three constraints in mind:
-//!
-//!   1. **Wire-frame budget.** Avatar bytes are base64-encoded into
-//!      the `urn:xmpp:avatar:data` PEP item and shipped over the
-//!      WebSocket; the chat client's frame decoder rejects inbound
-//!      frames > 1 MiB. 512 KB raw → ~683 KB base64 + a few hundred
-//!      bytes of XML overhead, comfortably under the limit.
-//!   2. **Real-world coverage.** GitHub `?v=4` avatars max at
-//!      460×460 and transcode to PNGs typically in the 150–400 KB
-//!      range; 512 KB has 1.5–3× headroom on observed worst cases.
-//!   3. **Generic storage budget.** Per-stanza fan-out under
-//!      XEP-0163 §3 multiplies the avatar size by `|roster|`;
-//!      keeping the raw cap below ~600 KB keeps the per-publish
-//!      bandwidth predictable across deployments.
+//! - **Size caps:** stream at most 512 KiB from the identity provider.
+//!   A 512 KiB PNG fits the local WebSocket but its base64 representation
+//!   exceeds the 512 KiB federation stanza limit, including between
+//!   co-hosted tenants. Limit published PNGs to 320 KiB (427 KiB base64)
+//!   to leave room for XML and addressing. Keep smaller PNGs byte-identical
+//!   so their XEP-0084 item IDs stay stable.
 //! - **MIME:** allowlist of `image/png`, `image/jpeg`, `image/gif`,
 //!   `image/webp` at the fetch boundary. Non-PNG bodies are decoded
 //!   and re-encoded as PNG before the helper returns — XEP-0084 §3.2
@@ -82,13 +64,9 @@ use tracing::{debug, warn};
 use url::{Host, Url};
 use waddle_extensions::Sha256Digest;
 
-/// Hard cap on both the source response body (OOM defense) and
-/// the post-transcode PNG (wire-frame + per-stanza fan-out budget).
-/// Sized to fit a real GitHub avatar after JPEG → PNG re-encoding
-/// while staying under the chat client's 1 MiB WebSocket frame
-/// limit once base64-encoded. See the module-level "Size cap" note
-/// for the full rationale.
 const MAX_BYTES: usize = 512 * 1024;
+const MAX_PUBLISHED_PNG_BYTES: usize = 320 * 1024;
+const THUMBNAIL_EDGE: u32 = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -283,7 +261,9 @@ fn compute_fetch_policy_digest(
     // disjoint inputs are guaranteed to produce different digests
     // even if the new build happens to omit a previously-included
     // input.
-    hasher.update(b"v1\n");
+    hasher.update(b"v2\n");
+    hasher.update((MAX_PUBLISHED_PNG_BYTES as u64).to_le_bytes());
+    hasher.update(THUMBNAIL_EDGE.to_le_bytes());
     // Width-fix `usize` to `u64` before hashing so the digest is
     // identical across 32-bit and 64-bit targets — otherwise a
     // cross-arch redeploy (or even a debug-vs-release build with
@@ -513,30 +493,14 @@ async fn try_fetch(
     // be image/png to ensure interoperability." Non-PNG sources are
     // decoded and re-encoded as PNG here so the publish chain never
     // sees a non-conformant payload.
-    let png_bytes = match declared {
-        AllowedMime::Png => buf,
-        AllowedMime::Jpeg | AllowedMime::Gif | AllowedMime::Webp => {
-            // Decode + encode is CPU-bound; offload from the Tokio
-            // executor so a slow image doesn't starve other async
-            // tasks (OIDC publishes also run from a `tokio::spawn`
-            // alongside the chat WebSocket loop). The encoder is
-            // capped at `policy.max_bytes` via [`LimitedCursor`] so
-            // a small JPEG that would inflate to a multi-MB PNG
-            // aborts mid-encode rather than burning unbounded
-            // memory before the post-encode size check.
-            let max_bytes = policy.max_bytes;
-            tokio::task::spawn_blocking(move || transcode_to_png(&buf, declared, max_bytes))
-                .await
-                .map_err(|e| FetchError::TranscodeFailed(format!("spawn_blocking join: {e}")))??
-        }
+    let budget = policy.max_bytes.min(MAX_PUBLISHED_PNG_BYTES);
+    let png_bytes = if declared == AllowedMime::Png && buf.len() <= budget {
+        buf
+    } else {
+        tokio::task::spawn_blocking(move || transcode_to_png(&buf, declared, budget))
+            .await
+            .map_err(|e| FetchError::TranscodeFailed(format!("spawn_blocking join: {e}")))??
     };
-
-    // Source bytes that are already PNG bypass the transcode
-    // wrapper; defense-in-depth size check covers them. Non-PNG
-    // sources have already been bounded inside `transcode_to_png`.
-    if png_bytes.len() > policy.max_bytes {
-        return Err(FetchError::SizeExceeded(policy.max_bytes));
-    }
 
     debug!(url = %url, bytes = png_bytes.len(), source_mime = %declared.as_mime(), "avatar fetched and normalised to image/png");
     Ok(AvatarBytes {
@@ -593,11 +557,23 @@ fn transcode_to_png(
         .decode()
         .map_err(|e| FetchError::TranscodeFailed(format!("decode {}: {e}", source.as_mime())))?;
 
-    // Initial capacity hint covers the common case (PNG ≈ source
-    // size for already-compressed inputs); the cap is enforced at
-    // `max_bytes`. Reusing `LimitedCursor` ensures the encoder
-    // gives up early on outputs that would blow past it.
-    let mut writer = LimitedCursor::new(max_bytes, bytes.len().min(max_bytes));
+    // An oversized source PNG already failed the size check. Other formats
+    // can grow significantly on conversion, so try the full image once.
+    if source != AllowedMime::Png || bytes.len() <= max_bytes {
+        match encode_png(&img, max_bytes) {
+            Err(FetchError::SizeExceeded(_)) if max_bytes == MAX_PUBLISHED_PNG_BYTES => {}
+            result => return result,
+        }
+    }
+    // Bound the fallback to one attempt. RGBA8 at 256² uses 256 KiB
+    // before compression, with room left for PNG framing and filters.
+    let edge = THUMBNAIL_EDGE.min(img.width().max(img.height()));
+    let thumbnail = img.thumbnail(edge, edge).into_rgba8();
+    encode_png(&image::DynamicImage::ImageRgba8(thumbnail), max_bytes)
+}
+
+fn encode_png(img: &image::DynamicImage, max_bytes: usize) -> Result<Vec<u8>, FetchError> {
+    let mut writer = LimitedCursor::new(max_bytes, max_bytes.min(64 * 1024));
     match img.write_to(&mut writer, ImageFormat::Png) {
         Ok(()) => Ok(writer.into_inner()),
         Err(_) if writer.limit_exceeded() => Err(FetchError::SizeExceeded(max_bytes)),
