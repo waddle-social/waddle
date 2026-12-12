@@ -18,6 +18,7 @@ import 'conversation_media_widgets.dart';
 import 'gif_picker.dart';
 import 'media_gallery.dart';
 import 'message_media.dart';
+import 'peer_avatar.dart';
 import 'remote_host_badge.dart';
 import 'trip_plan.dart';
 import 'room_extensions.dart';
@@ -63,12 +64,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   final _focus = FocusNode();
   late final StreamSubscription<Map<String, dynamic>> _replyNavigation;
   final _images = VerifiedImageCache();
-  final _avatarBytes = <String, Uint8List>{};
-  final _avatarPending = <String, Future<Uint8List?>>{};
-  final _avatarFailed = <String>{};
   late int _accountGeneration;
   late bool _connected;
-  int _avatarEpoch = 0;
   Map<String, dynamic>? _reply;
   Map<String, dynamic>? _edit;
   String? _error;
@@ -830,10 +827,6 @@ class _ConversationScreenState extends State<ConversationScreen>
       _droppedFiles.clear();
       _dragOverComposer = false;
       _images.clear();
-      _avatarBytes.clear();
-      _avatarFailed.clear();
-      _avatarPending.clear();
-      _avatarEpoch++;
       _mediaConsent.clear();
       _mediaAccountKey = null;
       _passwordController.clear();
@@ -851,12 +844,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _autocompleteItems = [];
     }
     _syncMediaAccount();
-    if (connected != _connected) {
-      _connected = connected;
-      _avatarEpoch++;
-      _avatarPending.clear();
-      if (connected) _avatarFailed.clear();
-    }
+    _connected = connected;
     if (mounted && _active && widget.group) {
       final rooms = _maps(widget.bridge.home['rooms']);
       final room = rooms.firstWhere(
@@ -1624,7 +1612,13 @@ class _ConversationScreenState extends State<ConversationScreen>
           children: [
             if (constraints.maxWidth > 180 && (wide || !widget.group)) ...[
               if (!widget.group && widget.threadId == null)
-                WaddleAvatar(name: widget.title, size: 36, online: online)
+                PeerAvatar(
+                  bridge: widget.bridge,
+                  jid: widget.jid,
+                  name: widget.title,
+                  size: 36,
+                  online: online,
+                )
               else
                 Icon(
                   widget.threadId != null
@@ -1849,7 +1843,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                       onTap: () => _profile(message),
                       child: Align(
                         alignment: Alignment.topCenter,
-                        child: _authorAvatar(message, author, mine),
+                        child: _authorAvatar(message, author),
                       ),
                     ),
                   ),
@@ -2099,45 +2093,14 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  Widget _authorAvatar(Map<String, dynamic> message, String author, bool mine) {
-    Widget avatar(Uint8List? bytes) =>
-        WaddleAvatar(name: author, bytes: bytes, size: 36);
+  Widget _authorAvatar(Map<String, dynamic> message, String author) {
     final jid = _str(message['authorJid']);
-    if (jid.isEmpty) {
-      return avatar(null);
+    // A room nickname is not a disclosed account identity.
+    if (widget.group &&
+        jid.split('/').first.toLowerCase() == widget.jid.toLowerCase()) {
+      return WaddleAvatar(name: author, size: 36);
     }
-    final ownAvatar = widget.bridge.topic('profile')['avatar'];
-    if (jid == widget.bridge.session['jid'] && ownAvatar is Uint8List) {
-      return avatar(ownAvatar);
-    }
-    final cached = _avatarBytes[jid];
-    if (cached != null || !_connected || _avatarFailed.contains(jid)) {
-      return avatar(cached);
-    }
-    return FutureBuilder<Uint8List?>(
-      future: _avatarPending.putIfAbsent(jid, () async {
-        final epoch = _avatarEpoch;
-        try {
-          final value = await widget.bridge.invokeQuiet('profile.avatarBytes', {
-            'jid': jid,
-          });
-          final bytes = value is Uint8List
-              ? value
-              : value is List
-              ? Uint8List.fromList(value.cast<int>())
-              : null;
-          if (epoch == _avatarEpoch && bytes != null) _avatarBytes[jid] = bytes;
-          if (epoch == _avatarEpoch && bytes == null) _avatarFailed.add(jid);
-          return epoch == _avatarEpoch ? bytes : null;
-        } catch (_) {
-          if (epoch == _avatarEpoch) _avatarFailed.add(jid);
-          return null;
-        } finally {
-          if (epoch == _avatarEpoch) _avatarPending.remove(jid);
-        }
-      }),
-      builder: (context, snapshot) => avatar(snapshot.data),
-    );
+    return PeerAvatar(bridge: widget.bridge, jid: jid, name: author, size: 36);
   }
 
   void _syncMediaAccount() {
@@ -4478,14 +4441,14 @@ class _ConversationScreenState extends State<ConversationScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CircleAvatar(
-                      radius: 36,
-                      backgroundImage: profile['avatar'] is Uint8List
-                          ? MemoryImage(profile['avatar'] as Uint8List)
-                          : null,
-                      child: profile['avatar'] is Uint8List
-                          ? null
-                          : const Icon(Icons.person_outline, size: 36),
+                    PeerAvatar(
+                      bridge: widget.bridge,
+                      jid: jid,
+                      name: _str(
+                        profile['fullName'],
+                        _str(message['author'], jid),
+                      ),
+                      size: 72,
                     ),
                     const SizedBox(height: 16),
                     Text(

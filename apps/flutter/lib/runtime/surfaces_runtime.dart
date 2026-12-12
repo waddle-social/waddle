@@ -40,8 +40,8 @@ class SurfaceRuntime {
   final String? Function()? _readSessionId;
   Map<String, dynamic> _profile = {};
   bool _profileLoaded = false, _ownFullNameLocked = false, _disposed = false;
-  final _avatars = <String, Map<String, Uint8List>>{};
-  final _avatarCurrent = <String, String>{};
+  final _avatars = <String, ({String id, Uint8List data})>{};
+  int _avatarBytes = 0;
   final _forms = <String, Set<String>>{};
   Future<void> _storyReadWrite = Future.value();
   List<Map<String, dynamic>>? _commands;
@@ -642,7 +642,8 @@ class SurfaceRuntime {
       card = runtimeMap(await _rpc('fetch_vcard4', {'jid': owner}));
     }
     if (!isSelf) {
-      final avatar = await _avatar(owner);
+      // Peer photos use the same independent profile.avatarBytes lookup as
+      // chat and the sidebar. A slow photo must not block the profile card.
       return {
         'jid': owner,
         'host': owner.split('@').last.toLowerCase(),
@@ -652,7 +653,6 @@ class SurfaceRuntime {
         'pronouns': card['pronouns'],
         'note': card['note'],
         'url': card['url'],
-        'avatar': avatar,
       };
     }
     _ownFullNameLocked = ownVcardLoaded;
@@ -698,14 +698,20 @@ class SurfaceRuntime {
     return Map.of(value);
   }
 
+  void _forgetAvatar(String owner) {
+    _avatarBytes -= _avatars.remove(owner)?.data.length ?? 0;
+  }
+
   Future<Uint8List?> _avatar(String owner) async {
-    final known = _avatars[owner] ?? <String, Uint8List>{};
+    // Retain the advertised bytes for this request even if another lookup
+    // evicts the entry before Rust confirms the content ID.
+    final known = _avatars[owner];
     final result = await _rpc('request_avatar', {
       'jid': owner,
-      'known_ids': known.keys.toList(),
+      'known_ids': [if (known != null) known.id],
     });
     if (result == null) {
-      _avatarCurrent.remove(owner);
+      if (_avatars[owner] == known) _forgetAvatar(owner);
       return null;
     }
     final response = runtimeMap(result);
@@ -715,19 +721,26 @@ class SurfaceRuntime {
     }
     final avatar = runtimeMap(response['avatar']);
     final bytes = avatar['data'];
+    final Uint8List encoded;
     if (bytes is List) {
-      final encoded = Uint8List.fromList(bytes.cast<int>());
-      if (encoded.length > 4 * 1024 * 1024) {
+      if (bytes.length > 4 * 1024 * 1024) {
         throw StateError('This avatar is too large.');
       }
-      known[id] = encoded;
-      while (known.length > 4) {
-        known.remove(known.keys.first);
-      }
-      _avatars[owner] = known;
+      encoded = Uint8List.fromList(bytes.cast<int>());
+    } else if (known != null && id == known.id) {
+      encoded = known.data;
+    } else {
+      throw StateError('The avatar response was missing its image.');
     }
-    _avatarCurrent[owner] = id;
-    return known[id];
+    if (_avatars[owner] == known) {
+      _forgetAvatar(owner);
+      _avatars[owner] = (id: id, data: encoded);
+      _avatarBytes += encoded.length;
+      while (_avatars.length > 96 || _avatarBytes > 8 * 1024 * 1024) {
+        _forgetAvatar(_avatars.keys.first);
+      }
+    }
+    return encoded;
   }
 
   Future<void> _saveProfile(Map<String, dynamic> args) async {
@@ -781,7 +794,7 @@ class SurfaceRuntime {
   Future<void> _publishAvatar(bool remove) async {
     if (remove) {
       await _rpc('disable_avatar');
-      _avatarCurrent.remove(_self);
+      _forgetAvatar(_self);
       _profile['avatar'] = null;
       _emitProfile();
       return;
@@ -1144,16 +1157,20 @@ class SurfaceRuntime {
     }
     if (event['type'] == 'avatarChanged') {
       final owner = data['jid'];
-      if (owner is! String) {
+      if (owner is! String || _disposed || context.jid == null) {
         return;
       }
       final normalized = bareJid(owner);
-      if (data['avatar_id'] == null) {
-        _avatarCurrent.remove(normalized);
-        if (normalized == context.jid) {
-          _profile['avatar'] = null;
-          _emitProfile();
-        }
+      final removed = data['avatar_id'] == null;
+      if (removed) _forgetAvatar(normalized);
+      if (normalized != context.jid) {
+        // Let visible consumers coalesce the new read. A removal needs none.
+        context.emit('peerAvatar', {'jid': normalized, 'removed': removed});
+        return;
+      }
+      if (removed) {
+        _profile['avatar'] = null;
+        _emitProfile();
       } else {
         try {
           final bytes = await _avatar(normalized);
@@ -1178,7 +1195,7 @@ class SurfaceRuntime {
     _profileLoaded = false;
     _ownFullNameLocked = false;
     _avatars.clear();
-    _avatarCurrent.clear();
+    _avatarBytes = 0;
     _forms.clear();
     _roomRoutes.clear();
     _routeListRevision++;
