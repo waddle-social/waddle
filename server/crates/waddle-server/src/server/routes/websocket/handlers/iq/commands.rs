@@ -313,17 +313,36 @@ pub(super) async fn handle_command_iq(
         return Vec::new();
     }
 
+    // Cancel bypasses handlers, so check the addressed tenant before dispatch.
+    let registry = &state.deps.protocol.command_registry;
+    let tenant_id = if crate::admin::calls::is_owner_command(&node) {
+        let Some(scope) = crate::admin::calls::owner_scope(
+            &state.deps.app_state,
+            request_iq.to(),
+            &sender_full_jid.to_bare(),
+        )
+        .await
+        else {
+            return vec![build_xmpp_error_response(
+                request_iq,
+                crate::admin::calls::forbidden(),
+            )];
+        };
+        Some(scope.tenant.tenant_id().clone())
+    } else {
+        registry.tenant_id().cloned()
+    };
     let ctx = CommandContext {
         from: sender_jid,
         authenticated_user_id: principal.map(|principal| principal.user_jid.clone()),
         iq: request_iq.clone(),
         command,
-        tenant_id: state.deps.protocol.command_registry.tenant_id().cloned(),
+        tenant_id,
         placement_generation: None,
         cancel_rx: None,
         chunk_tx: None,
     };
-    let result = state.deps.protocol.command_registry.dispatch(ctx).await;
+    let result = registry.dispatch(ctx).await;
     let reply = command_result_to_stanza(request_iq, &node, session_id, result);
     let Stanza::Iq(reply_iq) = reply else {
         return Vec::new();

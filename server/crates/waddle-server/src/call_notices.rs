@@ -1,6 +1,9 @@
 //! The server-authored participant notice path. Features supply meaning and
 //! translations; this component owns localization, delivery and consent replay.
 
+mod owner_end;
+pub(crate) use owner_end::OWNER_END_BODY;
+
 use jid::{BareJid, FullJid};
 use serde::{Deserialize, Serialize};
 use waddle_sfu::{CallBindingId, CallId};

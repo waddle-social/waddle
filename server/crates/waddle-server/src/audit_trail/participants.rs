@@ -1059,6 +1059,26 @@ impl AuditTrailStore {
 }
 
 impl AuditTrailStore {
+    /// Capture the direct-call devices before terminal cleanup drops admissions.
+    pub(crate) fn admitted_devices(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+    ) -> Result<Vec<Identity>, AuditTrailError> {
+        let mut rows = tx.query(
+            "SELECT DISTINCT identity FROM call_audit_admissions WHERE binding_id=? ORDER BY identity",
+            snapshot_params(binding),
+        )?;
+        let mut devices = Vec::new();
+        while let Some(row) = rows.next_row() {
+            let jid = row
+                .get::<String>(0)?
+                .parse()
+                .map_err(|_| AuditTrailError::InvalidRecord)?;
+            devices.push(Identity::from_jid(jid));
+        }
+        Ok(devices)
+    }
+
     /// Capture the observation's DB fence before asynchronous provider I/O.
     pub fn participant_snapshot(
         tx: &mut WriteTransaction<'_, '_>,

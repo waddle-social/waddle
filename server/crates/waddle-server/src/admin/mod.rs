@@ -37,6 +37,7 @@
 //! gate denies access and logs a `warn!`. We never grant admin on a
 //! storage failure.
 
+pub(crate) mod calls;
 pub mod channels;
 pub mod delete_user;
 pub mod push;
@@ -53,13 +54,14 @@ use crate::server::AppState;
 /// Whether the command `node` administers the tenant at the domain it is
 /// addressed to, so that a configured administrator of that tenant who is an
 /// account of another tenant of this server may send it there: the channel,
-/// Space, users-list and XEP-0133 delete-user commands. Every other command
+/// Space, call, users-list and XEP-0133 delete-user commands. Every other command
 /// acts on the requester's own tenant and is answered only at the requester's
 /// own domain.
 pub(crate) fn administers_addressed_tenant(node: &str) -> bool {
     use waddle_xmpp::admin::{NS_ADMIN_DELETE_USER, NS_ADMIN_USERS_LIST};
     node == NS_ADMIN_DELETE_USER
         || node == NS_ADMIN_USERS_LIST
+        || calls::is_owner_command(node)
         || node.starts_with("urn:waddle:admin:channels:")
         || node.starts_with("urn:waddle:admin:spaces:")
 }

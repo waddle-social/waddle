@@ -551,6 +551,7 @@ where
                             Arc::clone(&push_service),
                         )
                         .await;
+                        crate::admin::calls::register(&registry, Arc::clone(&app_state)).await;
                         registry
                     },
                     extensions,

@@ -1496,6 +1496,7 @@ async fn create_websocket_state(
     // no opinion on authorization, so refusing non-owners is the
     // handler's job.
     crate::admin::users_list::register(&websocket_command_registry, Arc::clone(&state)).await;
+    crate::admin::calls::register(&websocket_command_registry, Arc::clone(&state)).await;
     // XEP-0133 Delete User: the way an account is retired.
     crate::admin::delete_user::register(&websocket_command_registry, Arc::clone(&state)).await;
     // Admin V2 ad-hoc commands. The spaces handlers delegate to the

@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
 use waddle_sfu::{ApiKey, CallId, Identity, RoomSid, WebsocketUrl};
 
+use crate::audit_trail::AccountSubject;
 use crate::call_teardown_outbox::CallTeardownIntentId;
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction, WriteTransaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -148,6 +149,7 @@ pub enum BindingEndReason {
     SfuDrained,
     SfuFailed,
     Cancelled,
+    TenantOwner,
 }
 
 impl BindingEndReason {
@@ -157,6 +159,7 @@ impl BindingEndReason {
             Self::SfuDrained => "sfu_drained",
             Self::SfuFailed => "sfu_failed",
             Self::Cancelled => "cancelled",
+            Self::TenantOwner => "tenant_owner",
         }
     }
 
@@ -166,9 +169,15 @@ impl BindingEndReason {
             "sfu_drained" => Ok(Self::SfuDrained),
             "sfu_failed" => Ok(Self::SfuFailed),
             "cancelled" => Ok(Self::Cancelled),
+            "tenant_owner" => Ok(Self::TenantOwner),
             _ => Err(CallBindingError::InvalidRecord),
         }
     }
+}
+
+pub(crate) enum TerminationCause {
+    SfuDrained,
+    TenantOwner(AccountSubject),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +216,8 @@ pub enum CallBindingError {
     ProviderKindConflict,
     #[error("invalid durable call binding or SFU generation record")]
     InvalidRecord,
+    #[error("invalid durable termination actor")]
+    TerminationActor(#[from] serde_json::Error),
     #[error("invalid call binding timestamp or drain deadline")]
     InvalidTime,
     #[error("no SFU is accepting new calls for this tenant")]
@@ -479,9 +490,49 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET termination_requested_at_ms=MAX(?, started_at_ms) WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)",
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=MAX(?, started_at_ms), termination_cause='sfu_drained' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)",
             crate::db_params![now_ms, binding_id.to_string(), now_ms],
         )? == 1)
+    }
+
+    /// Fence one live binding, or every live binding in this tenant database.
+    /// The first termination request fixes the cause and actor.
+    pub(crate) fn request_owner_termination(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: Option<BindingId>,
+        actor: &AccountSubject,
+        now_ms: i64,
+    ) -> Result<u64, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let id = binding.map(|id| id.to_string());
+        let actor = serde_json::to_string(actor)?;
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=MAX(?, started_at_ms), termination_cause='tenant_owner', termination_actor_json=? WHERE ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND (? IS NULL OR binding_id=?)",
+            crate::db_params![now_ms, actor, id.clone(), id],
+        )?)
+    }
+
+    pub(crate) fn termination_cause(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: BindingId,
+    ) -> Result<TerminationCause, CallBindingError> {
+        let row = tx.query_one(
+            "SELECT termination_cause, termination_actor_json FROM call_sfu_bindings WHERE binding_id=? AND termination_requested_at_ms IS NOT NULL",
+            crate::db_params![binding.to_string()],
+        )?
+        .ok_or(CallBindingError::InvalidRecord)?;
+        match (
+            row.get::<String>(0)?.as_str(),
+            row.get::<Option<String>>(1)?,
+        ) {
+            ("sfu_drained", None) => Ok(TerminationCause::SfuDrained),
+            ("tenant_owner", Some(actor)) => {
+                Ok(TerminationCause::TenantOwner(serde_json::from_str(&actor)?))
+            }
+            _ => Err(CallBindingError::InvalidRecord),
+        }
     }
 
     /// Reserve an exact active binding before any destructive provider I/O.
@@ -679,7 +730,7 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms, termination_requested_at_ms), end_reason='sfu_drained' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL AND provider_operation_token IS NULL",
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms, termination_requested_at_ms), end_reason=termination_cause WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, binding_id.to_string()],
         )? == 1)
     }
@@ -994,7 +1045,11 @@ fn decode_binding(row: &Row) -> Result<CallBinding, CallBindingError> {
     if termination_requested_at_ms.is_some_and(|requested| {
         requested < started_at_ms
             || end.is_some_and(|end| {
-                end.ended_at_ms < requested || end.reason != BindingEndReason::SfuDrained
+                end.ended_at_ms < requested
+                    || !matches!(
+                        end.reason,
+                        BindingEndReason::SfuDrained | BindingEndReason::TenantOwner
+                    )
             })
     }) {
         return Err(CallBindingError::InvalidRecord);

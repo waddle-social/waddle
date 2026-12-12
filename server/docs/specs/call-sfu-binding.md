@@ -124,6 +124,21 @@ requires exact terminal proof and no successor binding. Normal completions
 persist `completed`; an abandoned binding can be marked cancelled only after
 conservative token-lifetime grace and provider absence.
 
+## Tenant owner commands
+
+The owning tenant's owners can list its live bindings and request the end of
+one or all of them. The listing includes the bound SFU ID and type, UTC start
+time, and the number of accepted participants still in the call. The rooms
+quota counts all live bindings, including 1:1 calls and bindings still
+draining. Recording and captioned-call usage are both zero until those
+producers are available.
+
+An accepted end request records the termination cause and authenticated
+owner in the tenant database. The first termination fence wins. The drain
+worker retries on the original SFU and records `tenant_owner` after it
+confirms absence. A successful command response acknowledges the request.
+Participants receive the notice after the call ends.
+
 ## Operational constraints
 
 Retained dedicated descriptors contain only tenant-local credential file

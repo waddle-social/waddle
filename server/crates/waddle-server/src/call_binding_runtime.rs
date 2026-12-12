@@ -450,7 +450,7 @@ impl CallBindingManager {
 
     /// The calls policy enforced for `tenant`: its manifest's, with the
     /// deployment's default for each limit the manifest leaves out.
-    fn calls_policy(&self, tenant: &ResolvedTenant) -> TenantCallsPolicy {
+    pub(crate) fn calls_policy(&self, tenant: &ResolvedTenant) -> TenantCallsPolicy {
         tenant.calls.or_defaults(self.quota_defaults)
     }
 
@@ -1504,13 +1504,31 @@ impl CallBindingManager {
         };
         let registry = &websocket_state.deps.protocol.connection_registry;
         for binding in &summary.ended_bindings {
-            let Some(CallRoomOwner::Initiator(_)) = CallRoomOwner::parse(binding.call_id.as_str())
+            let Some(end) = binding.end else {
+                continue;
+            };
+            let Some(CallRoomOwner::Initiator(initiator)) =
+                CallRoomOwner::parse(binding.call_id.as_str())
             else {
                 continue;
             };
             let Some((_, sid)) = binding.call_id.as_str().split_once("::") else {
                 continue;
             };
+            let sid = SessionId(sid.to_owned());
+            if end.reason == BindingEndReason::TenantOwner {
+                let recipients: Vec<_> = summary
+                    .owner_ended_direct_devices
+                    .iter()
+                    .filter_map(|(id, identity)| (*id == binding.id).then_some(identity.as_jid()))
+                    .collect();
+                if let Err(error) = crate::call_notices::CallNotices::new(&websocket_state)
+                    .send_owner_ended_direct(&initiator, &sid, &recipients)
+                    .await
+                {
+                    tracing::warn!(binding_id = %binding.id, %error, "could not deliver direct owner-ended call notice");
+                }
+            }
             let participants: Vec<_> = summary
                 .direct_ended_participants
                 .iter()
@@ -1524,15 +1542,18 @@ impl CallBindingManager {
             // The notice runs on the tenant's writer thread: it owns its
             // inputs and only enqueues with `try_send`.
             let (first, second) = ((*first).clone(), (*second).clone());
-            let (registry, sid) = (Arc::clone(registry), sid.to_owned());
+            let registry = Arc::clone(registry);
+            let (condition, detail) = if end.reason == BindingEndReason::TenantOwner {
+                (Reason::Success, crate::call_notices::OWNER_END_BODY)
+            } else {
+                (Reason::Expired, end.reason.as_str())
+            };
             let publish = move || {
                 for (from, to) in [(&first, &second), (&second, &first)] {
-                    let mut reason = xep0166::reason_element(Reason::Expired);
-                    reason
-                        .texts
-                        .insert("en".into(), BindingEndReason::SfuDrained.as_str().into());
-                    let jingle = Jingle::new(Action::SessionTerminate, SessionId(sid.clone()))
-                        .set_reason(reason);
+                    let mut reason = xep0166::reason_element(condition.clone());
+                    reason.texts.insert("en".into(), detail.into());
+                    let jingle =
+                        Jingle::new(Action::SessionTerminate, sid.clone()).set_reason(reason);
                     let iq = Iq::Set {
                         from: Some(from.clone().into()),
                         to: Some(to.clone().into()),

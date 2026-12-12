@@ -29,7 +29,7 @@ use crate::audit_trail::{
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
     ProviderDescriptor, ProviderId, ProviderOperationClaim, ProviderOperationKey, ProviderRecord,
-    ProviderState,
+    ProviderState, TerminationCause,
 };
 use crate::call_notices::{active_notices, update_active, ActiveNotice, NoticeStateError};
 use crate::call_teardown_outbox::{
@@ -122,6 +122,8 @@ pub struct DrainPassSummary {
     pub ended_bindings: Vec<CallBinding>,
     /// Local direct-call participants captured before the exact registry is released.
     pub direct_ended_participants: Vec<(BindingId, Identity)>,
+    /// Devices admitted to owner-ended direct calls, recovered from the tenant store.
+    pub(crate) owner_ended_direct_devices: Vec<(BindingId, Identity)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1520,6 +1522,9 @@ impl CallBindingAuthority {
                 CallEndReason::LastParticipantLeft,
                 ParticipantLeaveReason::Left,
             ),
+            BindingEndReason::TenantOwner => {
+                (CallEndReason::TenantOwner, ParticipantLeaveReason::Removed)
+            }
             BindingEndReason::SfuDrained => {
                 (CallEndReason::SfuDrained, ParticipantLeaveReason::Removed)
             }
@@ -1528,7 +1533,16 @@ impl CallBindingAuthority {
             }
             BindingEndReason::Cancelled => (CallEndReason::Cancelled, ParticipantLeaveReason::Left),
         };
-        let actor = AuditActor::Service(service);
+        let actor = if end.reason == BindingEndReason::TenantOwner {
+            let TerminationCause::TenantOwner(owner) =
+                CallBindingStore::termination_cause(tx, binding.id)?
+            else {
+                return Err(CallBindingError::InvalidRecord.into());
+            };
+            AuditActor::TenantOwner(owner)
+        } else {
+            AuditActor::Service(service)
+        };
         AuditTrailStore::close_participants(
             tx,
             binding,
@@ -1599,15 +1613,19 @@ impl CallBindingAuthority {
         };
         for candidate in candidates {
             self.check_owner(&candidate.call_id)?;
+            let direct = matches!(
+                CallRoomOwner::parse(candidate.call_id.as_str()),
+                Some(CallRoomOwner::Initiator(_))
+            );
             let deadline = tokio::time::Instant::now() + DRAIN_OPERATION_TIMEOUT;
-            let (binding, claim, executor, destroyed, participants) = {
+            let (binding, claim, executor, destroyed, participants, site) = {
                 let mut projection = self.projection.lock().await;
                 projection.ensure_attached()?;
                 let candidate_id = candidate.id;
                 // Commit the irreversible drain fence independently
                 // of any provider operation. Missing credentials do
                 // not imply that a destructive request was issued.
-                let (binding, fenced) =
+                let (binding, site) =
                     write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
                         CallBindingStore::begin_due_drain(tx, candidate_id, now_ms)?;
                         let binding = CallBindingStore::binding_in(tx, candidate_id)?
@@ -1616,19 +1634,26 @@ impl CallBindingAuthority {
                             if binding.end.is_some()
                                 || binding.termination_requested_at_ms.is_none()
                             {
-                                Settle::Rollback((binding, false))
+                                Settle::Rollback((binding, None))
                             } else {
-                                Settle::Commit((binding, true))
+                                let site =
+                                    match CallBindingStore::termination_cause(tx, candidate_id)? {
+                                        TerminationCause::SfuDrained => AdminCallSite::SfuDrain,
+                                        TerminationCause::TenantOwner(_) => {
+                                            AdminCallSite::OwnerEndCall
+                                        }
+                                    };
+                                Settle::Commit((binding, Some(site)))
                             },
                         )
                     })
                     .await?;
-                if !fenced {
+                let Some(site) = site else {
                     if binding.end.is_some() {
                         self.release_projection(&binding, &mut projection);
                     }
                     continue;
-                }
+                };
                 self.project(&binding, &mut projection).await?;
                 let executor = self
                     .router
@@ -1682,10 +1707,7 @@ impl CallBindingAuthority {
                     Reservation::Contended => continue,
                     Reservation::Claimed(claim, destroyed) => (claim, destroyed),
                 };
-                let participants = if matches!(
-                    CallRoomOwner::parse(binding.call_id.as_str()),
-                    Some(CallRoomOwner::Initiator(_))
-                ) {
+                let participants = if direct {
                     self.router
                         .bound_sfu(&binding.call_id, binding.id)
                         .map(|sfu| sfu.service.participants_for_call(&binding.call_id))
@@ -1693,7 +1715,7 @@ impl CallBindingAuthority {
                 } else {
                     Vec::new()
                 };
-                (binding, claim, executor, destroyed, participants)
+                (binding, claim, executor, destroyed, participants, site)
             };
             summary.attempted += 1;
             let (binding_id, provider_id) = (binding.id, binding.provider_id);
@@ -1707,11 +1729,7 @@ impl CallBindingAuthority {
                 }
                 tokio::time::timeout_at(
                     deadline,
-                    executor.force_end_bound_call(
-                        AdminCallSite::SfuDrain,
-                        &binding.call_id,
-                        binding.id,
-                    ),
+                    executor.force_end_bound_call(site, &binding.call_id, binding.id),
                 )
                 .await
             } else {
@@ -1747,22 +1765,32 @@ impl CallBindingAuthority {
                             }
                             let terminal = CallBindingStore::binding_in(tx, binding_id)?
                                 .ok_or(CallBindingError::InvalidRecord)?;
+                            let devices = if direct && site == AdminCallSite::OwnerEndCall {
+                                AuditTrailStore::admitted_devices(tx, &terminal)?
+                            } else {
+                                Vec::new()
+                            };
                             Self::append_terminal_lifecycle(tx, &terminal, AuditService::SfuDrain)?;
-                            Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some(terminal)))
+                            Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some((
+                                terminal, devices,
+                            ))))
                         })
                         .await?;
-                    let Some(terminal) = settled else {
+                    let Some((terminal, devices)) = settled else {
                         summary.pending += 1;
                         continue;
                     };
                     self.release_projection(&binding, &mut projection);
-                    tracing::info!(call_id = %binding.call_id, binding_id = %binding.id, reason = BindingEndReason::SfuDrained.as_str(), "confirmed forced SFU drain");
+                    tracing::info!(call_id = %binding.call_id, binding_id = %binding.id, ?site, "confirmed forced SFU drain");
                     summary.ended += 1;
                     summary.direct_ended_participants.extend(
                         participants
                             .into_iter()
                             .map(|identity| (binding.id, identity)),
                     );
+                    summary
+                        .owner_ended_direct_devices
+                        .extend(devices.into_iter().map(|identity| (binding.id, identity)));
                     summary.ended_bindings.push(terminal);
                 }
                 Ok(Ok(_)) => {
