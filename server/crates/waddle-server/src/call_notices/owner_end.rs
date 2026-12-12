@@ -4,30 +4,20 @@ use waddle_xmpp::xep::xep_waddle_call_notice::{
 };
 use waddle_xmpp::Stanza;
 use xmpp_parsers::jingle::SessionId;
-use xmpp_parsers::message::Lang;
 
 use super::{
     build_interpret_deps, build_notice_message, deliver_direct_to_full_with_registered_remote,
-    CallNotice, CallNoticeError, CallNotices, FullJidDeliveryOutcome, NoticeStateError,
-    NoticeTexts,
+    tenant_language, CallNotice, CallNoticeError, CallNotices, FullJidDeliveryOutcome, NoticeTexts,
 };
 
-pub(crate) const OWNER_END_BODY: &str = "The tenant owner ended this call.";
+const OWNER_END_BODY: &str = "The tenant owner ended this call.";
 
-struct OwnerEnded(NoticeCode);
-
-impl OwnerEnded {
-    fn new() -> Result<Self, NoticeStateError> {
-        NoticeCode::new("call-ended-by-owner")
-            .map(Self)
-            .map_err(|_| NoticeStateError::InvalidNotice)
-    }
-}
+struct OwnerEnded;
 
 impl CallNotice for OwnerEnded {
     fn payload(&self) -> NoticePayload {
         NoticePayload {
-            code: self.0.clone(),
+            code: NoticeCode::call_ended_by_owner(),
             values: Vec::new(),
         }
     }
@@ -46,7 +36,7 @@ impl CallNotices<'_> {
         &self,
         room: &BareJid,
     ) -> Result<(), CallNoticeError> {
-        self.send_room(room, &OwnerEnded::new()?).await
+        self.send_room(room, &OwnerEnded).await
     }
 
     pub(crate) async fn send_owner_ended_direct(
@@ -56,20 +46,33 @@ impl CallNotices<'_> {
         recipients: &[&FullJid],
     ) -> Result<(), CallNoticeError> {
         let tenant = BareJid::from_parts(None, initiator.domain());
-        let mut payload = OwnerEnded::new()?.payload();
-        for (name, value) in [("initiator", initiator.as_str()), ("sid", sid.0.as_str())] {
-            payload.values.push(NoticeValue {
-                name: NoticeValueName::new(name).map_err(|_| NoticeStateError::InvalidNotice)?,
-                value: NoticeValueText::new(value),
-            });
-        }
+        let owner = self
+            .state
+            .deps
+            .app_state
+            .active_tenant_at_account_domain(tenant.as_str())
+            .ok_or(CallNoticeError::TenantUnavailable)?;
+        let language = tenant_language(self.state, &owner.tenant_id)?;
+        let texts = OwnerEnded.texts();
+        let (lang, body) = texts.readable(&language);
+        let mut payload = OwnerEnded.payload();
+        payload.values = vec![
+            NoticeValue {
+                name: NoticeValueName::initiator(),
+                value: NoticeValueText::new(initiator.as_str()),
+            },
+            NoticeValue {
+                name: NoticeValueName::sid(),
+                value: NoticeValueText::new(sid.0.as_str()),
+            },
+        ];
         let deps = build_interpret_deps(self.state, None);
         for &recipient in recipients {
             let message = build_notice_message(
                 &tenant,
                 NoticeDelivery::Personal(recipient),
-                Lang::from("en"),
-                OWNER_END_BODY.to_owned(),
+                lang.clone(),
+                body.to_owned(),
                 &payload,
             );
             let outcome = deliver_direct_to_full_with_registered_remote(

@@ -111,6 +111,21 @@ enum Reservation {
     Claimed(ProviderOperationClaim, bool),
 }
 
+struct ForcedEndOperation {
+    binding: CallBinding,
+    claim: ProviderOperationClaim,
+    executor: Option<LiveKitTeardownExecutor>,
+    destroyed: bool,
+    signaling_participants: Vec<Identity>,
+    cause: TerminationCause,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DirectEndRecipients {
+    pub(crate) signaling: Vec<Identity>,
+    pub(crate) owner_notice: Option<Vec<Identity>>,
+}
+
 /// A bounded drain pass. Unavailable or unconfirmed provider operations are
 /// pending; their durable ending fence survives until a retry can confirm.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,10 +135,8 @@ pub struct DrainPassSummary {
     pub pending: usize,
     /// Confirmed terminal binding snapshots for binding-specific actor cleanup.
     pub ended_bindings: Vec<CallBinding>,
-    /// Local direct-call participants captured before the exact registry is released.
-    pub direct_ended_participants: Vec<(BindingId, Identity)>,
-    /// Devices admitted to owner-ended direct calls, recovered from the tenant store.
-    pub(crate) owner_ended_direct_devices: Vec<(BindingId, Identity)>,
+    /// Signaling peers and notice recipients for each confirmed direct call.
+    pub(crate) direct_end_recipients: HashMap<BindingId, DirectEndRecipients>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1494,7 +1507,11 @@ impl CallBindingAuthority {
                 if ended {
                     let terminal = CallBindingStore::binding_in(tx, id)?
                         .ok_or(CallBindingError::InvalidRecord)?;
-                    Self::append_terminal_lifecycle(tx, &terminal, AuditService::SfuWebhook)?;
+                    Self::append_terminal_lifecycle(
+                        tx,
+                        &terminal,
+                        AuditActor::Service(AuditService::SfuWebhook),
+                    )?;
                 }
                 Ok(Settle::Commit(Some((binding, ended))))
             })
@@ -1514,7 +1531,7 @@ impl CallBindingAuthority {
     fn append_terminal_lifecycle(
         tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
-        service: AuditService,
+        actor: AuditActor,
     ) -> Result<(), CallBindingAuthorityError> {
         let end = binding.end.ok_or(CallBindingError::InvalidRecord)?;
         let (reason, leave_reason) = match end.reason {
@@ -1532,16 +1549,6 @@ impl CallBindingAuthority {
                 (CallEndReason::SfuFailed, ParticipantLeaveReason::Removed)
             }
             BindingEndReason::Cancelled => (CallEndReason::Cancelled, ParticipantLeaveReason::Left),
-        };
-        let actor = if end.reason == BindingEndReason::TenantOwner {
-            let TerminationCause::TenantOwner(owner) =
-                CallBindingStore::termination_cause(tx, binding.id)?
-            else {
-                return Err(CallBindingError::InvalidRecord.into());
-            };
-            AuditActor::TenantOwner(owner)
-        } else {
-            AuditActor::Service(service)
         };
         AuditTrailStore::close_participants(
             tx,
@@ -1618,14 +1625,21 @@ impl CallBindingAuthority {
                 Some(CallRoomOwner::Initiator(_))
             );
             let deadline = tokio::time::Instant::now() + DRAIN_OPERATION_TIMEOUT;
-            let (binding, claim, executor, destroyed, participants, site) = {
+            let ForcedEndOperation {
+                binding,
+                claim,
+                executor,
+                destroyed,
+                signaling_participants,
+                cause,
+            } = {
                 let mut projection = self.projection.lock().await;
                 projection.ensure_attached()?;
                 let candidate_id = candidate.id;
                 // Commit the irreversible drain fence independently
                 // of any provider operation. Missing credentials do
                 // not imply that a destructive request was issued.
-                let (binding, site) =
+                let (binding, cause) =
                     write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
                         CallBindingStore::begin_due_drain(tx, candidate_id, now_ms)?;
                         let binding = CallBindingStore::binding_in(tx, candidate_id)?
@@ -1636,19 +1650,13 @@ impl CallBindingAuthority {
                             {
                                 Settle::Rollback((binding, None))
                             } else {
-                                let site =
-                                    match CallBindingStore::termination_cause(tx, candidate_id)? {
-                                        TerminationCause::SfuDrained => AdminCallSite::SfuDrain,
-                                        TerminationCause::TenantOwner(_) => {
-                                            AdminCallSite::OwnerEndCall
-                                        }
-                                    };
-                                Settle::Commit((binding, Some(site)))
+                                let cause = CallBindingStore::termination_cause(tx, candidate_id)?;
+                                Settle::Commit((binding, Some(cause)))
                             },
                         )
                     })
                     .await?;
-                let Some(site) = site else {
+                let Some(cause) = cause else {
                     if binding.end.is_some() {
                         self.release_projection(&binding, &mut projection);
                     }
@@ -1707,7 +1715,7 @@ impl CallBindingAuthority {
                     Reservation::Contended => continue,
                     Reservation::Claimed(claim, destroyed) => (claim, destroyed),
                 };
-                let participants = if direct {
+                let signaling_participants = if direct {
                     self.router
                         .bound_sfu(&binding.call_id, binding.id)
                         .map(|sfu| sfu.service.participants_for_call(&binding.call_id))
@@ -1715,8 +1723,17 @@ impl CallBindingAuthority {
                 } else {
                     Vec::new()
                 };
-                (binding, claim, executor, destroyed, participants, site)
+                ForcedEndOperation {
+                    binding,
+                    claim,
+                    executor,
+                    destroyed,
+                    signaling_participants,
+                    cause,
+                }
             };
+            let kind = cause.kind();
+            let site = kind.admin_site();
             summary.attempted += 1;
             let (binding_id, provider_id) = (binding.id, binding.provider_id);
             let outcome = if destroyed {
@@ -1765,32 +1782,36 @@ impl CallBindingAuthority {
                             }
                             let terminal = CallBindingStore::binding_in(tx, binding_id)?
                                 .ok_or(CallBindingError::InvalidRecord)?;
-                            let devices = if direct && site == AdminCallSite::OwnerEndCall {
-                                AuditTrailStore::admitted_devices(tx, &terminal)?
-                            } else {
-                                Vec::new()
-                            };
-                            Self::append_terminal_lifecycle(tx, &terminal, AuditService::SfuDrain)?;
+                            let owner_notice = (direct && kind.sends_owner_notice())
+                                .then(|| AuditTrailStore::active_devices(tx, &terminal))
+                                .transpose()?;
+                            Self::append_terminal_lifecycle(
+                                tx,
+                                &terminal,
+                                cause.into_audit_actor(),
+                            )?;
                             Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some((
-                                terminal, devices,
+                                terminal,
+                                owner_notice,
                             ))))
                         })
                         .await?;
-                    let Some((terminal, devices)) = settled else {
+                    let Some((terminal, owner_notice)) = settled else {
                         summary.pending += 1;
                         continue;
                     };
                     self.release_projection(&binding, &mut projection);
-                    tracing::info!(call_id = %binding.call_id, binding_id = %binding.id, ?site, "confirmed forced SFU drain");
+                    tracing::info!(call_id = %binding.call_id, binding_id = %binding.id, cause = ?kind, "confirmed forced call end");
                     summary.ended += 1;
-                    summary.direct_ended_participants.extend(
-                        participants
-                            .into_iter()
-                            .map(|identity| (binding.id, identity)),
-                    );
-                    summary
-                        .owner_ended_direct_devices
-                        .extend(devices.into_iter().map(|identity| (binding.id, identity)));
+                    if direct {
+                        summary.direct_end_recipients.insert(
+                            binding.id,
+                            DirectEndRecipients {
+                                signaling: signaling_participants,
+                                owner_notice,
+                            },
+                        );
+                    }
                     summary.ended_bindings.push(terminal);
                 }
                 Ok(Ok(_)) => {
@@ -2038,7 +2059,11 @@ impl CallBindingAuthority {
             }
             let terminal = CallBindingStore::binding_in(tx, cand.id)?
                 .ok_or(CallBindingError::InvalidRecord)?;
-            Self::append_terminal_lifecycle(tx, &terminal, AuditService::SfuReconciliation)?;
+            Self::append_terminal_lifecycle(
+                tx,
+                &terminal,
+                AuditActor::Service(AuditService::SfuReconciliation),
+            )?;
             Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some(terminal)))
         })
         .await?;
@@ -2165,7 +2190,7 @@ impl CallBindingAuthority {
                     Self::append_terminal_lifecycle(
                         tx,
                         &terminal,
-                        AuditService::SfuReconciliation,
+                        AuditActor::Service(AuditService::SfuReconciliation),
                     )?;
                 }
                 Ok::<_, CallBindingAuthorityError>(ended)

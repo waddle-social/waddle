@@ -8,12 +8,13 @@ use minidom::rxml::xml_ncname;
 use minidom::Element;
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST};
+use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
+use waddle_xmpp::ns::{JABBER_CLIENT, STANZAS};
+use waddle_xmpp::xep::xep0004::{ToElement, NS_DATA_FORMS};
+use waddle_xmpp::xep::xep0050::{Command, NS_COMMANDS};
 use xmpp_parsers::iq::Iq;
 
-const COMMANDS: &str = "http://jabber.org/protocol/commands";
-const DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
-const DATA: &str = "jabber:x:data";
-const LIST: &str = "urn:waddle:admin:calls:list:0";
 const MEMBER_PASSWORD: &str = "test-member-password";
 
 async fn connect(server: &TestServer, user: &str, password: &str) -> WsXmppClient {
@@ -23,8 +24,12 @@ async fn connect(server: &TestServer, user: &str, password: &str) -> WsXmppClien
 }
 
 async fn discover(client: &mut WsXmppClient, domain: &str) -> Element {
-    let query = Element::builder("query", DISCO_ITEMS)
-        .attr(xml_ncname!("node").to_owned(), COMMANDS)
+    discover_node(client, domain, DISCO_ITEMS_NS, NS_COMMANDS).await
+}
+
+async fn discover_node(client: &mut WsXmppClient, domain: &str, ns: &str, node: &str) -> Element {
+    let query = Element::builder("query", ns)
+        .attr(xml_ncname!("node").to_owned(), node)
         .build();
     let iq = Iq::Get {
         from: None,
@@ -36,14 +41,15 @@ async fn discover(client: &mut WsXmppClient, domain: &str) -> Element {
 }
 
 async fn execute(client: &mut WsXmppClient, domain: &str, node: &str) -> Element {
-    let command = Element::builder("command", COMMANDS)
-        .attr(xml_ncname!("node").to_owned(), node)
-        .build();
+    run_command(client, domain, Command::new(node)).await
+}
+
+async fn run_command(client: &mut WsXmppClient, domain: &str, command: Command) -> Element {
     let iq = Iq::Set {
         from: None,
         to: Some(domain.parse().expect("domain JID")),
-        id: "execute".into(),
-        payload: command,
+        id: "call-admin".into(),
+        payload: command.to_element(),
     };
     Element::from(round_trip(client, iq).await)
 }
@@ -56,30 +62,48 @@ async fn list_is_owner_only_and_reports_quota_when_empty() {
 
     for (client, offered) in [(&mut owner, true), (&mut member, false)] {
         let disco = discover(client, "localhost").await;
-        let query = disco.get_child("query", DISCO_ITEMS).expect("command list");
+        let query = disco
+            .get_child("query", DISCO_ITEMS_NS)
+            .expect("command list");
         assert_eq!(
-            query.children().any(|item| item.attr("node") == Some(LIST)),
+            query
+                .children()
+                .any(|item| item.attr("node") == Some(NS_ADMIN_CALLS_LIST)),
             offered,
             "{disco:?}"
         );
     }
 
-    let denied = execute(&mut member, "localhost", LIST).await;
+    let denied = execute(&mut member, "localhost", NS_ADMIN_CALLS_LIST).await;
     assert!(denied
-        .get_child("error", "jabber:client")
+        .get_child("error", JABBER_CLIENT)
         .expect("IQ error")
-        .get_child("forbidden", "urn:ietf:params:xml:ns:xmpp-stanzas")
+        .get_child("forbidden", STANZAS)
         .is_some());
+    for node in [
+        NS_ADMIN_CALLS_LIST,
+        NS_ADMIN_CALLS_END,
+        NS_ADMIN_CALLS_END_ALL,
+    ] {
+        let hidden = discover_node(&mut member, "localhost", DISCO_INFO_NS, node).await;
+        assert!(hidden
+            .get_child("error", JABBER_CLIENT)
+            .expect("IQ error")
+            .get_child("item-not-found", STANZAS)
+            .is_some());
+    }
 
-    let reply = execute(&mut owner, "localhost", LIST).await;
+    let reply = execute(&mut owner, "localhost", NS_ADMIN_CALLS_LIST).await;
     assert_eq!(reply.attr("type"), Some("result"), "{reply:?}");
-    let command = reply.get_child("command", COMMANDS).expect("list result");
+    let command = reply
+        .get_child("command", NS_COMMANDS)
+        .expect("list result");
     assert_eq!(command.attr("status"), Some("completed"));
-    let form = command.get_child("x", DATA).expect("result form");
+    let form = command.get_child("x", NS_DATA_FORMS).expect("result form");
     assert_eq!(form.attr("type"), Some("result"));
-    assert!(form.get_child("reported", DATA).is_some());
-    assert!(form.get_child("field", DATA).is_none());
-    assert!(form.get_child("item", DATA).is_none());
+    assert!(form.get_child("reported", NS_DATA_FORMS).is_some());
+    assert!(form.get_child("field", NS_DATA_FORMS).is_none());
+    assert!(form.get_child("item", NS_DATA_FORMS).is_none());
     let notes: Vec<_> = command
         .children()
         .filter(|child| child.name() == "note")

@@ -2,38 +2,34 @@
 
 mod end;
 mod inventory;
+mod session;
+
+pub(crate) use session::dispatch;
 
 use std::sync::Arc;
 
 use jid::{BareJid, FullJid, Jid};
+use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST};
 use waddle_xmpp::commands::{CommandContext, CommandRegistry, CommandResult, Note};
 use waddle_xmpp::XmppError;
 
-use crate::audit_trail::{AccountSubject, AuditResult, OwnerCallCommand};
+use crate::audit_trail::{AccountSubject, AuditResult, OwnerCallCommand, OwnerCallNode};
 use crate::call_binding_authority::CallBindingAuthorityError;
 use crate::db::{write_settled, Database, Settle};
 use crate::server::tenant_scope::TenantScope;
 use crate::server::AppState;
 
-const LIST: &str = "urn:waddle:admin:calls:list:0";
-const END: &str = "urn:waddle:admin:calls:end:0";
-const END_ALL: &str = "urn:waddle:admin:calls:end-all:0";
-
 pub(crate) fn is_owner_command(node: &str) -> bool {
-    matches!(node, LIST | END | END_ALL)
+    OwnerCallNode::parse(node).is_some()
 }
 
-pub(crate) fn forbidden() -> XmppError {
+fn forbidden() -> XmppError {
     XmppError::forbidden(Some(
         "Call administration requires the tenant owner role".into(),
     ))
 }
 
-pub(crate) async fn owner_scope(
-    state: &AppState,
-    to: Option<&Jid>,
-    caller: &BareJid,
-) -> Option<TenantScope> {
+async fn owner_scope(state: &AppState, to: Option<&Jid>, caller: &BareJid) -> Option<TenantScope> {
     if to.is_some_and(|jid| jid.node().is_some() || jid.resource().is_some()) {
         return None;
     }
@@ -56,9 +52,9 @@ pub(crate) async fn can_discover(
 
 pub(crate) async fn register(registry: &CommandRegistry, state: Arc<AppState>) {
     for (node, name) in [
-        (LIST, "Admin · List live calls"),
-        (END, "Admin · End a live call"),
-        (END_ALL, "Admin · End all live calls"),
+        (NS_ADMIN_CALLS_LIST, "Admin · List live calls"),
+        (NS_ADMIN_CALLS_END, "Admin · End a live call"),
+        (NS_ADMIN_CALLS_END_ALL, "Admin · End all live calls"),
     ] {
         let state = Arc::clone(&state);
         registry
@@ -81,24 +77,47 @@ async fn handle(ctx: CommandContext, state: &AppState) -> Result<CommandResult, 
         .await
         .filter(|scope| ctx.tenant_id.as_ref() == Some(scope.tenant.tenant_id()))
         .ok_or_else(forbidden)?;
-    let actor_tenant = state
-        .tenant_scope_for_account(&account)
-        .ok_or_else(forbidden)?;
-    let actor = AccountSubject {
-        account,
-        tenant: actor_tenant.tenant.tenant_id().clone(),
-        room_occupant: None,
-    };
+    let actor = owner_subject(state, account)?;
     let runtime = state
         .tenant_runtime_for_scope(&scope)
         .ok_or_else(unavailable)?;
     let services = runtime.own_services().ok_or_else(unavailable)?;
     let db = services.db.global();
     match ctx.command.node.as_str() {
-        LIST => list(state, &scope, db, actor).await,
-        END | END_ALL => end::handle(&ctx.command, db, actor).await,
+        NS_ADMIN_CALLS_LIST => list(state, &scope, db, actor).await,
+        NS_ADMIN_CALLS_END | NS_ADMIN_CALLS_END_ALL => end::handle(&ctx.command, db, actor).await,
         _ => Err(XmppError::item_not_found(None)),
     }
+}
+
+fn owner_subject(state: &AppState, account: BareJid) -> Result<AccountSubject, XmppError> {
+    let home = state
+        .tenant_scope_for_account(&account)
+        .ok_or_else(forbidden)?;
+    Ok(AccountSubject {
+        account,
+        tenant: home.tenant.tenant_id().clone(),
+        room_occupant: None,
+    })
+}
+
+async fn audit_command(
+    db: &Database,
+    actor: AccountSubject,
+    event: OwnerCallCommand<'static>,
+    result: AuditResult,
+) -> Result<(), XmppError> {
+    db.write(move |tx| {
+        event.append(tx, crate::time::now_ms(), actor, result)?;
+        Ok::<_, CallBindingAuthorityError>(())
+    })
+    .await
+    .map_err(storage_error)
+}
+
+fn storage_error(error: CallBindingAuthorityError) -> XmppError {
+    tracing::warn!(%error, "tenant owner call command failed");
+    unavailable()
 }
 
 async fn list(

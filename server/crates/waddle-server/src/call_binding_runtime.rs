@@ -1468,15 +1468,15 @@ impl CallBindingManager {
                             match authority.drain_due_with_confirmed_absent(crate::time::now_ms(), &confirmed_destroyed).await {
                                 Ok(summary) => {
                                     if summary.pending != 0 {
-                                        tracing::warn!(%tenant_id, pending=summary.pending, "SFU drain work remains pending");
+                                        tracing::warn!(%tenant_id, pending=summary.pending, "forced call ends remain pending");
                                     }
                                     if let Some(manager) = weak.upgrade() {
-                                        manager.notify_direct_drains(&authority, &summary).await;
+                                        manager.notify_direct_forced_ends(&authority, &summary).await;
                                     }
                                 }
                                 Err(CallBindingAuthorityError::Detached) => return,
                                 Err(error) => {
-                                    tracing::warn!(%tenant_id, %error, "SFU drain pass failed; retrying");
+                                    tracing::warn!(%tenant_id, %error, "forced call end pass failed; retrying");
                                 }
                             }
                             if media_due {
@@ -1491,7 +1491,7 @@ impl CallBindingManager {
         });
     }
 
-    async fn notify_direct_drains(
+    async fn notify_direct_forced_ends(
         &self,
         authority: &CallBindingAuthority,
         summary: &crate::call_binding_authority::DrainPassSummary,
@@ -1504,6 +1504,9 @@ impl CallBindingManager {
         };
         let registry = &websocket_state.deps.protocol.connection_registry;
         for binding in &summary.ended_bindings {
+            let Some(recipients) = summary.direct_end_recipients.get(&binding.id) else {
+                continue;
+            };
             let Some(end) = binding.end else {
                 continue;
             };
@@ -1516,48 +1519,35 @@ impl CallBindingManager {
                 continue;
             };
             let sid = SessionId(sid.to_owned());
-            if end.reason == BindingEndReason::TenantOwner {
-                let recipients: Vec<_> = summary
-                    .owner_ended_direct_devices
-                    .iter()
-                    .filter_map(|(id, identity)| (*id == binding.id).then_some(identity.as_jid()))
-                    .collect();
+            if let Some(devices) = &recipients.owner_notice {
+                let devices: Vec<_> = devices.iter().map(Identity::as_jid).collect();
                 if let Err(error) = crate::call_notices::CallNotices::new(&websocket_state)
-                    .send_owner_ended_direct(&initiator, &sid, &recipients)
+                    .send_owner_ended_direct(&initiator, &sid, &devices)
                     .await
                 {
                     tracing::warn!(binding_id = %binding.id, %error, "could not deliver direct owner-ended call notice");
                 }
             }
-            let participants: Vec<_> = summary
-                .direct_ended_participants
-                .iter()
-                .filter_map(|(id, identity)| (*id == binding.id).then_some(identity.as_jid()))
-                .collect();
             // A direct Jingle session needs an unambiguous pair. Never invent
             // an identity for an absent peer or notify a different resource.
-            let [first, second] = participants.as_slice() else {
+            let [first, second] = recipients.signaling.as_slice() else {
                 continue;
             };
             // The notice runs on the tenant's writer thread: it owns its
             // inputs and only enqueues with `try_send`.
-            let (first, second) = ((*first).clone(), (*second).clone());
+            let (first, second) = (first.as_jid().clone(), second.as_jid().clone());
             let registry = Arc::clone(registry);
-            let (condition, detail) = if end.reason == BindingEndReason::TenantOwner {
-                (Reason::Success, crate::call_notices::OWNER_END_BODY)
-            } else {
-                (Reason::Expired, end.reason.as_str())
-            };
+            let detail = end.reason.as_str();
             let publish = move || {
                 for (from, to) in [(&first, &second), (&second, &first)] {
-                    let mut reason = xep0166::reason_element(condition.clone());
+                    let mut reason = xep0166::reason_element(Reason::Expired);
                     reason.texts.insert("en".into(), detail.into());
                     let jingle =
                         Jingle::new(Action::SessionTerminate, sid.clone()).set_reason(reason);
                     let iq = Iq::Set {
                         from: Some(from.clone().into()),
                         to: Some(to.clone().into()),
-                        id: format!("sfu-drained-{}", uuid::Uuid::new_v4()),
+                        id: format!("forced-call-end-{}", uuid::Uuid::new_v4()),
                         payload: jingle.into(),
                     };
                     let _ = registry.try_send_outbound_to_locally_hosted(
@@ -1570,7 +1560,7 @@ impl CallBindingManager {
                 .with_terminal_direct_notice(binding, publish)
                 .await
             {
-                tracing::warn!(binding_id = %binding.id, %error, "could not deliver forced-drain Jingle termination");
+                tracing::warn!(binding_id = %binding.id, reason = detail, %error, "could not deliver forced-end Jingle termination");
             }
         }
     }

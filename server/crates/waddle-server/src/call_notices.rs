@@ -2,10 +2,10 @@
 //! translations; this component owns localization, delivery and consent replay.
 
 mod owner_end;
-pub(crate) use owner_end::OWNER_END_BODY;
 
 use jid::{BareJid, FullJid};
 use serde::{Deserialize, Serialize};
+use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{CallBindingId, CallId};
 use waddle_xmpp::protocol::OutboundEvent;
 use waddle_xmpp::xep::xep0421::{
@@ -177,8 +177,18 @@ pub(crate) fn owner_language(
             room.node().is_some() && tenant.muc_domain.as_str() == room.domain().as_str()
         })
         .ok_or(CallNoticeError::TenantUnavailable)?;
-    resolver
-        .call_settings(&tenant.tenant_id)
+    tenant_language(state, &tenant.tenant_id)
+}
+
+fn tenant_language(
+    state: &WebSocketState,
+    tenant: &TenantId,
+) -> Result<LanguageTag, CallNoticeError> {
+    state
+        .deps
+        .app_state
+        .tenant_resolver
+        .call_settings(tenant)
         .map(|settings| settings.default_language)
         .ok_or(CallNoticeError::TenantUnavailable)
 }

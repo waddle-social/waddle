@@ -1,6 +1,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 use waddle_sfu::CallRoomOwner;
+use waddle_xmpp::admin::call_fields;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
 
 use crate::call_binding::{BindingId, CallBindingError, ProviderId, ProviderKind};
@@ -42,11 +43,7 @@ fn decode(row: &Row) -> Result<LiveCall, CallBindingError> {
         owner: CallRoomOwner::parse(&row.get::<String>(1)?).ok_or_else(invalid)?,
         started_at: DateTime::from_timestamp_millis(row.get(2)?).ok_or_else(invalid)?,
         provider: ProviderId::from_uuid(uuid(3)?),
-        provider_kind: match row.get::<String>(4)?.as_str() {
-            "shared" => ProviderKind::Shared,
-            "dedicated" => ProviderKind::Dedicated,
-            _ => return Err(invalid()),
-        },
+        provider_kind: ProviderKind::parse(&row.get::<String>(4)?)?,
         participants: u64::try_from(row.get::<i64>(5)?).map_err(|_| invalid())?,
     })
 }
@@ -54,13 +51,13 @@ fn decode(row: &Row) -> Result<LiveCall, CallBindingError> {
 pub(super) fn result_form(calls: Vec<LiveCall>) -> DataForm {
     let mut form = DataForm::new(FormType::Result);
     for (var, label) in [
-        ("binding_id", "Call binding"),
-        ("kind", "Call type"),
-        ("room", "Room"),
-        ("started_at", "Started at (UTC)"),
-        ("participant_count", "Participants"),
-        ("sfu_kind", "SFU type"),
-        ("sfu_id", "SFU ID"),
+        (call_fields::BINDING_ID, "Call binding"),
+        (call_fields::KIND, "Call type"),
+        (call_fields::ROOM, "Room"),
+        (call_fields::STARTED_AT, "Started at (UTC)"),
+        (call_fields::PARTICIPANT_COUNT, "Participants"),
+        (call_fields::SFU_KIND, "SFU type"),
+        (call_fields::SFU_ID, "SFU ID"),
     ] {
         form = form.add_reported(Field::new(var, FieldType::TextSingle).with_label(label));
     }
@@ -70,16 +67,19 @@ pub(super) fn result_form(calls: Vec<LiveCall>) -> DataForm {
             CallRoomOwner::Initiator(_) => ("direct", String::new()),
         };
         form = form.add_item(vec![
-            Field::text_single("binding_id", call.binding.to_string()),
-            Field::text_single("kind", kind),
-            Field::text_single("room", room),
+            Field::text_single(call_fields::BINDING_ID, call.binding.to_string()),
+            Field::text_single(call_fields::KIND, kind),
+            Field::text_single(call_fields::ROOM, room),
             Field::text_single(
-                "started_at",
+                call_fields::STARTED_AT,
                 call.started_at.to_rfc3339_opts(SecondsFormat::Millis, true),
             ),
-            Field::text_single("participant_count", call.participants.to_string()),
-            Field::text_single("sfu_kind", call.provider_kind.as_str()),
-            Field::text_single("sfu_id", call.provider.to_string()),
+            Field::text_single(
+                call_fields::PARTICIPANT_COUNT,
+                call.participants.to_string(),
+            ),
+            Field::text_single(call_fields::SFU_KIND, call.provider_kind.as_str()),
+            Field::text_single(call_fields::SFU_ID, call.provider.to_string()),
         ]);
     }
     form

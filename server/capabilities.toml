@@ -153,6 +153,7 @@ id = "spaces-and-administration"
 server_maturity = "beta"
 protocols = ["XEP-0050", "XEP-0133", "XEP-0503"]
 advertised_features = ["http://jabber.org/protocol/commands", "urn:xmpp:spaces:0"]
+# The call command suite covers tenant-scoped discovery, session isolation, and command audits.
 server_evidence = ["crates/waddle-server/tests/it/admin_spaces_ws.rs", "crates/waddle-server/tests/it/admin_channels_ws.rs", "crates/waddle-server/tests/it/admin_calls_ws.rs", "crates/waddle-server/tests/it/xep0050_ad_hoc_commands_ws.rs", "crates/waddle-server/tests/it/xep0133_delete_user_ws.rs", "crates/waddle-server/tests/it/xep0133_delete_user_tenant.rs"]
 topologies = { local = "beta", federated = "unsupported" }
 [capability.protocol_evidence]

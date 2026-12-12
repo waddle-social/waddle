@@ -130,14 +130,20 @@ transaction. Replicas that see the same change therefore record it once.
 `read_call_setting_changes` is the typed reader; the lifecycle reader does not
 return these records.
 
-Tenant owner commands append `owner_calls_listed`, `owner_call_end_requested`,
-or `owner_calls_end_all_requested` to the addressed tenant's call trail.
-Their payloads identify the authenticated owner and the result. Listing
-records the number of live calls. End commands record the number of new
-termination requests, and ending one call records the selected binding ID.
-The termination requests and command audit record commit together. Once the
-bound SFU confirms an owner end, the lifecycle event records the same owner
-with reason `tenant_owner`.
+Each authorized tenant owner command stage writes one record to the addressed
+tenant's call trail. The payload identifies the owner and the result.
+
+- Listing and the End prompt record the live call count, including zero.
+  They read the inventory and write the audit record in the same transaction.
+- End All records the confirmation prompt. Submissions to either ending
+  command record the number of new termination requests or a refused result.
+  A known binding in an End submission is searchable by call and binding ID,
+  and by room JID for room calls.
+- Cancellation and rejected command actions have their own action record.
+
+Termination requests commit with their command audit record. Once the bound
+SFU confirms an owner end, the lifecycle event records the same owner with
+reason `tenant_owner`.
 
 Like the other tenant migrations, the v6→v7 step and schema version stamp
 commit in one transaction. A failed migration leaves v6 intact. This is a

@@ -12,7 +12,7 @@ mod implementation;
 mod participants;
 mod settings;
 
-pub(crate) use call_commands::OwnerCallCommand;
+pub(crate) use call_commands::{OwnerCallCommand, OwnerCallNode};
 pub use implementation::{
     current_trace_id, AccountSubject, AuditActor, AuditRecord, AuditResult, AuditService,
     AuditTrailError, AuditTrailStore, CallAuditEvent, CallEndReason, CallParticipant,

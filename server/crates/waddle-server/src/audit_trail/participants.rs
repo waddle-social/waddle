@@ -1059,13 +1059,14 @@ impl AuditTrailStore {
 }
 
 impl AuditTrailStore {
-    /// Capture the direct-call devices before terminal cleanup drops admissions.
-    pub(crate) fn admitted_devices(
+    /// Capture joined devices before terminal cleanup closes participants.
+    pub(crate) fn active_devices(
         tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
     ) -> Result<Vec<Identity>, AuditTrailError> {
         let mut rows = tx.query(
-            "SELECT DISTINCT identity FROM call_audit_admissions WHERE binding_id=? ORDER BY identity",
+            "SELECT DISTINCT identity FROM call_audit_participants
+             WHERE binding_id=? AND departed=0 AND pending_join=0 ORDER BY identity",
             snapshot_params(binding),
         )?;
         let mut devices = Vec::new();

@@ -1,11 +1,13 @@
 use uuid::Uuid;
 use waddle_sfu::CallRoomOwner;
+use waddle_xmpp::admin::call_fields;
+use waddle_xmpp::admin::NS_ADMIN_CALLS_END_ALL;
 use waddle_xmpp::commands::{Action, AllowedActions, Command, CommandResult, Note};
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldOption, FieldType, FormType};
 use waddle_xmpp::xep::xep0050::AdHocCommandCondition;
 use waddle_xmpp::XmppError;
 
-use super::{inventory, unavailable, END_ALL};
+use super::{audit_command, inventory, storage_error};
 use crate::audit_trail::{AccountSubject, AuditResult, OwnerCallCommand};
 use crate::call_binding::{BindingId, CallBindingStore};
 use crate::call_binding_authority::CallBindingAuthorityError;
@@ -17,7 +19,7 @@ pub(super) async fn handle(
     actor: AccountSubject,
 ) -> Result<CommandResult, XmppError> {
     match command.action {
-        None | Some(Action::Execute) => prompt(command, db).await,
+        None | Some(Action::Execute) => prompt(command, db, actor).await,
         Some(Action::Complete) => submit(command, db, actor).await,
         _ => Err(XmppError::ad_hoc_command(
             AdHocCommandCondition::BadAction,
@@ -26,24 +28,40 @@ pub(super) async fn handle(
     }
 }
 
-async fn prompt(command: &Command, db: &Database) -> Result<CommandResult, XmppError> {
-    if command.node == END_ALL {
+async fn prompt(
+    command: &Command,
+    db: &Database,
+    actor: AccountSubject,
+) -> Result<CommandResult, XmppError> {
+    if command.node == NS_ADMIN_CALLS_END_ALL {
+        audit_command(
+            db,
+            actor,
+            OwnerCallCommand::EndAllPrompt,
+            AuditResult::Succeeded,
+        )
+        .await?;
         return Ok(prompt_with(
             command,
-            Field::boolean("confirm", false)
+            Field::boolean(call_fields::CONFIRM, false)
                 .with_label("End all live calls")
                 .with_required(),
         ));
     }
-    let calls = write_settled::<_, CallBindingAuthorityError, _>(db, |tx| {
-        Ok(Settle::Rollback(inventory::live_calls(tx)?))
+    let calls = write_settled::<_, CallBindingAuthorityError, _>(db, move |tx| {
+        let calls = inventory::live_calls(tx)?;
+        OwnerCallCommand::EndPrompt {
+            live_count: calls.len(),
+        }
+        .append(tx, crate::time::now_ms(), actor, AuditResult::Succeeded)?;
+        Ok(Settle::Commit(calls))
     })
     .await
     .map_err(storage_error)?;
     if calls.is_empty() {
         return Ok(completed(command, "There are no live calls."));
     }
-    let mut selection = Field::new("binding_id", FieldType::ListSingle)
+    let mut selection = Field::new(call_fields::BINDING_ID, FieldType::ListSingle)
         .with_label("Call")
         .with_required();
     for call in calls {
@@ -93,53 +111,79 @@ async fn submit(
     db: &Database,
     actor: AccountSubject,
 ) -> Result<CommandResult, XmppError> {
-    let target = if command.node == END_ALL {
-        if !matches!(submitted(command, "confirm"), Some("1" | "true")) {
+    let target = if command.node == NS_ADMIN_CALLS_END_ALL {
+        if !matches!(submitted(command, call_fields::CONFIRM), Some("1" | "true")) {
+            audit_command(
+                db,
+                actor,
+                OwnerCallCommand::EndAll { requested_count: 0 },
+                AuditResult::Refused,
+            )
+            .await?;
             return Err(XmppError::bad_request(Some(
                 "Confirm ending all live calls".into(),
             )));
         }
         None
     } else {
-        let binding = submitted(command, "binding_id")
+        let Some(binding) = submitted(command, call_fields::BINDING_ID)
             .and_then(|value| Uuid::parse_str(value).ok())
             .map(BindingId::from_uuid)
-            .ok_or_else(|| XmppError::bad_request(Some("Select a live call binding".into())))?;
+        else {
+            audit_command(
+                db,
+                actor,
+                OwnerCallCommand::End {
+                    binding_id: None,
+                    call_id: None,
+                    requested_count: 0,
+                },
+                AuditResult::Refused,
+            )
+            .await?;
+            return Err(XmppError::bad_request(Some(
+                "Select a live call binding".into(),
+            )));
+        };
         Some(binding)
     };
     let now = crate::time::now_ms();
-    let (live, count) = write_settled::<_, CallBindingAuthorityError, _>(db, move |tx| {
-        let live = match target {
-            Some(binding) => {
-                CallBindingStore::binding_in(tx, binding)?.is_some_and(|call| call.end.is_none())
-            }
-            None => true,
+    let count = write_settled::<_, CallBindingAuthorityError, _>(db, move |tx| {
+        let binding = match target {
+            Some(id) => CallBindingStore::binding_in(tx, id)?,
+            None => None,
         };
-        let count = CallBindingStore::request_owner_termination(tx, target, &actor, now)?;
-        let result = if live {
-            AuditResult::Succeeded
-        } else {
-            AuditResult::Refused
-        };
+        let (count, result) =
+            if target.is_none() || binding.as_ref().is_some_and(|call| call.end.is_none()) {
+                (
+                    Some(CallBindingStore::request_owner_termination(
+                        tx, target, &actor, now,
+                    )?),
+                    AuditResult::Succeeded,
+                )
+            } else {
+                (None, AuditResult::Refused)
+            };
         let event = match target {
             Some(binding_id) => OwnerCallCommand::End {
-                binding_id,
-                requested_count: count,
+                binding_id: Some(binding_id),
+                call_id: binding.as_ref().map(|call| &call.call_id),
+                requested_count: count.unwrap_or_default(),
             },
             None => OwnerCallCommand::EndAll {
-                requested_count: count,
+                requested_count: count.unwrap_or_default(),
             },
         };
         event.append(tx, now, actor, result)?;
-        Ok(Settle::Commit((live, count)))
+        Ok(Settle::Commit(count))
     })
     .await
     .map_err(storage_error)?;
-    if !live {
+    let Some(count) = count else {
         return Err(XmppError::item_not_found(Some(
             "Live call binding not found".into(),
         )));
-    }
+    };
     let text = match target {
         Some(_) if count == 0 => "Call is already ending.".to_owned(),
         Some(_) => "Call end requested.".to_owned(),
@@ -154,9 +198,4 @@ fn completed(command: &Command, text: &str) -> CommandResult {
         form: None,
         notes: vec![Note::info(text)],
     }
-}
-
-fn storage_error(error: CallBindingAuthorityError) -> XmppError {
-    tracing::warn!(%error, "tenant owner call end command failed");
-    unavailable()
 }

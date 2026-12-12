@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use waddle_server::audit_trail::{
     AuditActor, AuditService, AuditTrailStore, CallAuditEvent, CallEndReason,
+    ParticipantLeaveReason, ParticipantObservation,
 };
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::call_binding::{CallBindingStore, ProviderDescriptor};
@@ -37,20 +38,30 @@ use waddle_tenancy::tenant_db::{build_template, TenantDb, TenantDbOptions};
 use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_ws_test_support::iq::{bound_jid, round_trip, send_stanza, unlock_created_room};
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::xep::xep0004::{DataForm, Field, FormType, ToElement};
-use waddle_xmpp::xep::xep0050::{Action, Command};
+use waddle_xmpp::admin::call_fields;
+use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST};
+use waddle_xmpp::disco::DISCO_ITEMS_NS;
+use waddle_xmpp::muc::admin::NS_MUC_ADMIN;
+use waddle_xmpp::muc::presence::NS_MUC;
+use waddle_xmpp::ns::{JABBER_CLIENT, STANZAS};
+use waddle_xmpp::xep::xep0004::{DataForm, Field, FormType, NS_DATA_FORMS};
+use waddle_xmpp::xep::xep0050::{Action, Command, NS_COMMANDS};
 use waddle_xmpp::xep::xep0334::{has_hint, Hint};
-use waddle_xmpp::xep::xep_waddle_call_notice::NS_WADDLE_CALL_NOTICE;
+use waddle_xmpp::xep::xep_waddle_call_notice::{
+    NoticeCode, NoticeValueName, NS_WADDLE_CALL_NOTICE,
+};
 use waddle_xmpp_core::OccupancySessionGeneration;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::{Lang, Message, MessageType};
 
-use super::{discover, execute, COMMANDS, DATA, DISCO_ITEMS, LIST};
+use super::{discover, execute, run_command};
+
+#[path = "room_end.rs"]
+mod room_end;
 
 const DOMAIN: &str = "example.com";
 const PASSWORD: &str = "owner-call-command-password";
-const END: &str = "urn:waddle:admin:calls:end:0";
-const END_ALL: &str = "urn:waddle:admin:calls:end-all:0";
+
 const WAIT: Duration = Duration::from_secs(15);
 const SHARED_ENDPOINT: &str = "wss://shared.owner-fixture.example/";
 
@@ -169,7 +180,7 @@ impl Fixture {
         let (descriptor, sfu) = provider(SHARED_ENDPOINT, admin);
         let manifest = serde_json::from_value(json!({
             "tenantId": DOMAIN, "hostnames": [DOMAIN], "admins": ["owner@example.com"],
-            "calls": {"enabled": true, "maxConcurrentRooms": 5, "maxConcurrentRecordings": 0}
+            "calls": {"enabled": true, "maxConcurrentRooms": 5, "maxConcurrentRecordings": 0, "defaultLanguage": "nb-NO"}
         }))
         .expect("manifest");
         let (state, db, manager) = websocket_state_with_durable_calls_across_tenants(
@@ -240,7 +251,9 @@ async fn reopen(path: &Path) -> Database {
 
 fn successful_command(iq: &Element, status: &str) -> Element {
     assert_eq!(iq.attr("type"), Some("result"), "{iq:?}");
-    let command = iq.get_child("command", COMMANDS).expect("command payload");
+    let command = iq
+        .get_child("command", NS_COMMANDS)
+        .expect("command payload");
     assert_eq!(command.attr("status"), Some(status), "{command:?}");
     command.clone()
 }
@@ -255,7 +268,7 @@ fn selected_field(container: &Element, name: &str) -> Element {
 
 fn value(container: &Element, name: &str) -> String {
     selected_field(container, name)
-        .get_child("value", DATA)
+        .get_child("value", NS_DATA_FORMS)
         .expect("field value")
         .text()
 }
@@ -275,13 +288,7 @@ async fn submit(
                 .add_field(Field::form_type(node))
                 .add_field(field),
         );
-    let iq = Iq::Set {
-        from: None,
-        to: Some(domain.parse().expect("tenant domain")),
-        id: "submit".into(),
-        payload: command.to_element(),
-    };
-    Element::from(round_trip(client, iq).await)
+    run_command(client, domain, command).await
 }
 
 async fn owner_audits(db: &Database) -> Vec<(String, Value)> {
@@ -297,11 +304,125 @@ async fn owner_audits(db: &Database) -> Vec<(String, Value)> {
     events
 }
 
+#[tokio::test]
+async fn owner_end_audits_each_command_stage() {
+    let db = Database::in_memory("owner-stages")
+        .await
+        .expect("tenant DB");
+    let fixture = Fixture::start(db, Arc::new(RecordingAdmin::default()), &[]).await;
+    fixture.register(DOMAIN, "owner").await;
+    let mut owner = fixture.connect(DOMAIN, "owner").await;
+
+    let empty = execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_END).await;
+    successful_command(&empty, "completed");
+    let events = owner_audits(&fixture.db).await;
+    assert_eq!(events.len(), 1, "one audit for the empty end prompt");
+    assert_eq!(events[0].0, "owner_call_end_prompted");
+    assert_eq!(events[0].1["live_count"], 0);
+
+    let call = CallId::try_new("stages@muc.example.com").expect("room call");
+    let binding = fixture
+        .manager
+        .admit(&call, true)
+        .await
+        .expect("live binding");
+    let prompt = successful_command(
+        &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_END).await,
+        "executing",
+    );
+    assert_eq!(owner_audits(&fixture.db).await.len(), 2);
+    let session = prompt.attr("sessionid").expect("end session");
+    let invalid = submit(
+        &mut owner,
+        DOMAIN,
+        NS_ADMIN_CALLS_END,
+        session,
+        Field::text_single(call_fields::BINDING_ID, "invalid"),
+    )
+    .await;
+    assert_error(&invalid, "bad-request", STANZAS);
+    assert_eq!(owner_audits(&fixture.db).await.len(), 3);
+    let valid = submit(
+        &mut owner,
+        DOMAIN,
+        NS_ADMIN_CALLS_END,
+        session,
+        Field::text_single(call_fields::BINDING_ID, binding.id.to_string()),
+    )
+    .await;
+    successful_command(&valid, "completed");
+    assert_eq!(owner_audits(&fixture.db).await.len(), 4);
+
+    let prompt = successful_command(
+        &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_END_ALL).await,
+        "executing",
+    );
+    assert_eq!(owner_audits(&fixture.db).await.len(), 5);
+    let session = prompt.attr("sessionid").expect("end-all session");
+    let declined = submit(
+        &mut owner,
+        DOMAIN,
+        NS_ADMIN_CALLS_END_ALL,
+        session,
+        Field::boolean(call_fields::CONFIRM, false),
+    )
+    .await;
+    assert_error(&declined, "bad-request", STANZAS);
+    let events = owner_audits(&fixture.db).await;
+    assert_eq!(events.len(), 6);
+    assert!(events
+        .iter()
+        .all(|(_, payload)| payload["actor"]["tenant_owner"]["account"] == "owner@example.com"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(_, payload)| payload["result"] == "refused")
+            .count(),
+        2
+    );
+    let confirmed = submit(
+        &mut owner,
+        DOMAIN,
+        NS_ADMIN_CALLS_END_ALL,
+        session,
+        Field::boolean(call_fields::CONFIRM, true),
+    )
+    .await;
+    successful_command(&confirmed, "completed");
+    let events = owner_audits(&fixture.db).await;
+    assert_eq!(events.len(), 7);
+    assert!(events.iter().any(|(kind, payload)| {
+        kind == "owner_calls_end_all_requested"
+            && payload["result"] == "succeeded"
+            && payload["actor"]["tenant_owner"]["account"] == "owner@example.com"
+    }));
+
+    let conn = fixture.db.guard().await.expect("audit connection");
+    let mut rows = conn.query(
+        "SELECT room_jid, call_id, binding_id FROM audit_records WHERE event_type = 'owner_call_end_requested' AND binding_id = ?",
+        [binding.id.to_string()],
+    ).await.expect("query indexed command audit");
+    let row = rows
+        .next()
+        .await
+        .expect("audit query result")
+        .expect("indexed audit");
+    assert_eq!(
+        row.get::<String>(0).expect("room"),
+        "stages@muc.example.com"
+    );
+    assert_eq!(row.get::<String>(1).expect("call ID"), call.to_string());
+    assert_eq!(
+        row.get::<String>(2).expect("binding ID"),
+        binding.id.to_string()
+    );
+}
+
 async fn assert_notice(
     client: &mut WsXmppClient,
     from: &str,
     kind: MessageType,
-    values: &[(&str, &str)],
+    values: &[(NoticeValueName, &str)],
 ) {
     let frame = client
         .recv_matching_within(WAIT, |frame| {
@@ -331,16 +452,67 @@ async fn assert_notice(
         .find(|child| child.name() == "notice")
         .expect("structured notice");
     assert_eq!(notice.ns().as_str(), NS_WADDLE_CALL_NOTICE);
-    assert_eq!(notice.attr("code"), Some("call-ended-by-owner"));
+    assert_eq!(
+        notice.attr("code"),
+        Some(NoticeCode::call_ended_by_owner().as_str())
+    );
     assert_eq!(notice.children().count(), values.len());
     for (name, expected) in values {
         let value = notice
             .children()
             .find(|child| {
-                child.is("value", NS_WADDLE_CALL_NOTICE) && child.attr("name") == Some(name)
+                child.is("value", NS_WADDLE_CALL_NOTICE)
+                    && child.attr("name") == Some(name.as_str())
             })
             .expect("notice value");
         assert_eq!(value.text(), *expected);
+    }
+}
+
+#[tokio::test]
+async fn owner_end_audits_cancel_and_bad_action() {
+    let db = Database::in_memory("owner-actions")
+        .await
+        .expect("tenant DB");
+    let fixture = Fixture::start(db, Arc::new(RecordingAdmin::default()), &[]).await;
+    fixture.register(DOMAIN, "owner").await;
+    let mut owner = fixture.connect(DOMAIN, "owner").await;
+
+    for (action, result) in [(Action::Next, "refused"), (Action::Cancel, "succeeded")] {
+        let prompt = successful_command(
+            &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_END_ALL).await,
+            "executing",
+        );
+        let session = prompt.attr("sessionid").expect("end-all session");
+        let before = owner_audits(&fixture.db).await.len();
+        let reply = run_command(
+            &mut owner,
+            DOMAIN,
+            Command::new(NS_ADMIN_CALLS_END_ALL)
+                .with_action(action)
+                .with_session_id(session),
+        )
+        .await;
+        match action {
+            Action::Cancel => {
+                successful_command(&reply, "canceled");
+            }
+            _ => assert_error(&reply, "bad-action", NS_COMMANDS),
+        }
+        let events = owner_audits(&fixture.db).await;
+        assert_eq!(events.len(), before + 1, "one audit for {action}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(kind, payload)| {
+                    kind == "owner_call_command_action"
+                        && payload["action"] == action.as_str()
+                        && payload["result"] == result
+                        && payload["actor"]["tenant_owner"]["account"] == "owner@example.com"
+                })
+                .count(),
+            1
+        );
     }
 }
 
@@ -355,7 +527,7 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
     let call = CallId::try_new("alice@example.com::owner-end-fixture").expect("direct call");
     let binding_id = {
         let fixture = Fixture::start(reopen(&path).await, Arc::clone(&admin), &[]).await;
-        for who in ["owner", "alice", "bob"] {
+        for who in ["owner", "alice", "bob", "carol"] {
             fixture.register(DOMAIN, who).await;
         }
         let mut owner = fixture.connect(DOMAIN, "owner").await;
@@ -380,15 +552,63 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
         )
         .await;
         assert_eq!(binding.id, other.id);
-        let mut evidence = ObservedCallSids::new(
-            Some(RoomSid::try_new("RM_owner_fixture").expect("room SID")),
-            Some(ParticipantSid::try_new("PA_alice").expect("participant SID")),
-        );
-        evidence.binding_id = Some(binding.id);
+        let carol = Identity::from_jid("carol@example.com/web".parse().expect("Carol device"));
         assert_eq!(
-            accept_call_participant_observation(&fixture.state, &binding, &alice, &evidence, None)
+            publish_authorized_call_participant(
+                &fixture.state,
+                &call,
+                &carol,
+                OccupancySessionGeneration::mint(),
+            )
+            .await
+            .id,
+            binding.id,
+        );
+        let room_sid = RoomSid::try_new("RM_owner_fixture").expect("room SID");
+        for (identity, sid) in [(&alice, "PA_alice"), (&bob, "PA_bob"), (&carol, "PA_carol")] {
+            let mut evidence = ObservedCallSids::new(
+                Some(room_sid.clone()),
+                Some(ParticipantSid::try_new(sid).expect("participant SID")),
+            );
+            evidence.binding_id = Some(binding.id);
+            assert_eq!(
+                accept_call_participant_observation(
+                    &fixture.state,
+                    &binding,
+                    identity,
+                    &evidence,
+                    None
+                )
                 .await,
-            waddle_server::audit_trail::ParticipantObservation::Applied,
+                ParticipantObservation::Applied,
+            );
+            if identity == &carol {
+                assert_eq!(
+                    accept_call_participant_observation(
+                        &fixture.state,
+                        &binding,
+                        identity,
+                        &evidence,
+                        Some(ParticipantLeaveReason::Left),
+                    )
+                    .await,
+                    ParticipantObservation::Applied,
+                );
+            }
+        }
+        // A token can be issued without the device joining.
+        let unjoined =
+            Identity::from_jid("carol@example.com/other".parse().expect("unjoined device"));
+        assert_eq!(
+            publish_authorized_call_participant(
+                &fixture.state,
+                &call,
+                &unjoined,
+                OccupancySessionGeneration::mint(),
+            )
+            .await
+            .id,
+            binding.id,
         );
         admin
             .rooms
@@ -396,19 +616,25 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
             .expect("provider rooms")
             .insert(call.clone());
 
-        let list = successful_command(&execute(&mut owner, DOMAIN, LIST).await, "completed");
-        let form = list.get_child("x", DATA).expect("result form");
-        assert!(form.get_child("reported", DATA).is_some());
-        assert!(form.get_child("field", DATA).is_none());
-        let row = form.get_child("item", DATA).expect("live call");
-        assert_eq!(value(row, "binding_id"), binding.id.to_string());
-        assert_eq!(value(row, "kind"), "direct");
-        assert_eq!(value(row, "room"), "");
-        assert_eq!(value(row, "sfu_kind"), "shared");
-        assert_eq!(value(row, "sfu_id"), binding.provider_id.to_string());
-        assert_eq!(value(row, "participant_count"), "1");
+        let list = successful_command(
+            &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_LIST).await,
+            "completed",
+        );
+        let form = list.get_child("x", NS_DATA_FORMS).expect("result form");
+        assert!(form.get_child("reported", NS_DATA_FORMS).is_some());
+        assert!(form.get_child("field", NS_DATA_FORMS).is_none());
+        let row = form.get_child("item", NS_DATA_FORMS).expect("live call");
+        assert_eq!(value(row, call_fields::BINDING_ID), binding.id.to_string());
+        assert_eq!(value(row, call_fields::KIND), "direct");
+        assert_eq!(value(row, call_fields::ROOM), "");
+        assert_eq!(value(row, call_fields::SFU_KIND), "shared");
         assert_eq!(
-            chrono::DateTime::parse_from_rfc3339(&value(row, "started_at"))
+            value(row, call_fields::SFU_ID),
+            binding.provider_id.to_string()
+        );
+        assert_eq!(value(row, call_fields::PARTICIPANT_COUNT), "2");
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(&value(row, call_fields::STARTED_AT))
                 .expect("UTC date")
                 .timestamp_millis(),
             binding.started_at_ms,
@@ -423,15 +649,21 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
                 .any(|child| child.name() == "note" && child.text() == quota));
         }
 
-        let prompt = successful_command(&execute(&mut owner, DOMAIN, END).await, "executing");
-        let choice = selected_field(prompt.get_child("x", DATA).expect("end form"), "binding_id");
+        let prompt = successful_command(
+            &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_END).await,
+            "executing",
+        );
+        let choice = selected_field(
+            prompt.get_child("x", NS_DATA_FORMS).expect("end form"),
+            call_fields::BINDING_ID,
+        );
         assert_eq!(choice.attr("type"), Some("list-single"));
-        assert!(choice.get_child("required", DATA).is_some());
+        assert!(choice.get_child("required", NS_DATA_FORMS).is_some());
         assert_eq!(
             choice
-                .get_child("option", DATA)
+                .get_child("option", NS_DATA_FORMS)
                 .expect("call choice")
-                .get_child("value", DATA)
+                .get_child("value", NS_DATA_FORMS)
                 .expect("choice value")
                 .text(),
             binding.id.to_string(),
@@ -439,13 +671,13 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
         let result = submit(
             &mut owner,
             DOMAIN,
-            END,
+            NS_ADMIN_CALLS_END,
             prompt.attr("sessionid").expect("end session"),
-            Field::text_single("binding_id", binding.id.to_string()),
+            Field::text_single(call_fields::BINDING_ID, binding.id.to_string()),
         )
         .await;
         assert!(successful_command(&result, "completed")
-            .get_child("x", DATA)
+            .get_child("x", NS_DATA_FORMS)
             .is_none());
         assert!(admin.deletes.lock().expect("provider deletes").is_empty());
         let owner_audits = owner_audits(&fixture.db).await;
@@ -454,7 +686,11 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            ["owner_call_end_requested", "owner_calls_listed"],
+            [
+                "owner_call_end_prompted",
+                "owner_call_end_requested",
+                "owner_calls_listed"
+            ],
         );
         assert!(
             owner_audits
@@ -472,15 +708,37 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
     let fixture = Fixture::start(reopen(&path).await, Arc::clone(&admin), &[]).await;
     let mut alice = fixture.connect(DOMAIN, "alice").await;
     let mut bob = fixture.connect(DOMAIN, "bob").await;
+    let mut carol = fixture.connect(DOMAIN, "carol").await;
+    let mut unjoined = WsXmppClient::connect_and_auth_with_host(
+        &fixture.url,
+        DOMAIN,
+        DOMAIN,
+        "carol",
+        PASSWORD,
+        "other",
+    )
+    .await
+    .expect("connect unjoined device");
     let _stop = spawn_durable_call_maintenance(&fixture.state, &fixture.manager).drop_guard();
     let values = [
-        ("initiator", "alice@example.com"),
-        ("sid", "owner-end-fixture"),
+        (NoticeValueName::initiator(), "alice@example.com"),
+        (NoticeValueName::sid(), "owner-end-fixture"),
     ];
     tokio::join!(
         assert_notice(&mut alice, DOMAIN, MessageType::Normal, &values),
         assert_notice(&mut bob, DOMAIN, MessageType::Normal, &values),
     );
+    for client in [&mut carol, &mut unjoined] {
+        let notice = client
+            .recv_matching_within(Duration::from_millis(350), |frame| {
+                frame.parse::<Element>().is_ok_and(|element| {
+                    element.get_child("notice", NS_WADDLE_CALL_NOTICE).is_some()
+                })
+            })
+            .await;
+        let error = notice.expect_err("device outside the call received a notice");
+        assert!(error.starts_with("Timeout waiting for"), "{error}");
+    }
     let deletes = admin.deletes.lock().expect("provider deletes").clone();
     assert_eq!(deletes.len(), 1);
     assert_eq!(deletes[0].0, call);
@@ -506,16 +764,15 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
 }
 
 async fn join_room(client: &mut WsXmppClient, room: &str, nick: &str) {
-    const CLIENT: &str = "jabber:client";
-    let presence = Element::builder("presence", CLIENT)
+    let presence = Element::builder("presence", JABBER_CLIENT)
         .attr(xml_ncname!("to").to_owned(), format!("{room}/{nick}"))
-        .append(Element::builder("x", "http://jabber.org/protocol/muc").build())
+        .append(Element::builder("x", NS_MUC).build())
         .build();
     send_stanza(client, presence).await;
     let frames = client
         .recv_until(|frame| {
             frame.parse::<Element>().is_ok_and(|element| {
-                element.get_child("subject", CLIENT).is_some()
+                element.get_child("subject", JABBER_CLIENT).is_some()
                     || element.attr("type") == Some("error")
             })
         })
@@ -529,7 +786,7 @@ async fn join_room(client: &mut WsXmppClient, room: &str, nick: &str) {
 fn assert_error(iq: &Element, condition: &str, ns: &str) {
     assert_eq!(iq.attr("type"), Some("error"), "{iq:?}");
     assert!(
-        iq.get_child("error", "jabber:client")
+        iq.get_child("error", JABBER_CLIENT)
             .expect("IQ error")
             .get_child(condition, ns)
             .is_some(),
@@ -542,7 +799,6 @@ async fn end_all_is_tenant_scoped_and_uses_each_calls_provider() {
     const B_DOMAIN: &str = "other.example";
     const ROOM: &str = "owner-ended@muc.example.com";
     const DEDICATED_ENDPOINT: &str = "wss://dedicated.owner-fixture.example/";
-    const STANZAS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
 
     let shared = Arc::new(RecordingAdmin::default());
     let dedicated = Arc::new(RecordingAdmin::default());
@@ -629,14 +885,14 @@ async fn end_all_is_tenant_scoped_and_uses_each_calls_provider() {
     join_room(&mut owner, ROOM, "owner").await;
     unlock_created_room(&mut owner, ROOM).await;
     join_room(&mut member, ROOM, "member").await;
-    const MUC_ADMIN: &str = "http://jabber.org/protocol/muc#admin";
+
     let set_moderator = Iq::Set {
         from: None,
         to: Some(ROOM.parse().expect("room JID")),
         id: "make-moderator".into(),
-        payload: Element::builder("query", MUC_ADMIN)
+        payload: Element::builder("query", NS_MUC_ADMIN)
             .append(
-                Element::builder("item", MUC_ADMIN)
+                Element::builder("item", NS_MUC_ADMIN)
                     .attr(xml_ncname!("nick").to_owned(), "member")
                     .attr(xml_ncname!("role").to_owned(), "moderator")
                     .build(),
@@ -649,25 +905,85 @@ async fn end_all_is_tenant_scoped_and_uses_each_calls_provider() {
     ));
 
     let commands = discover(&mut owner, DOMAIN).await;
+    let cohosted_commands = discover(&mut owner, B_DOMAIN).await;
     let hidden = discover(&mut member, DOMAIN).await;
-    for node in [LIST, END, END_ALL] {
+    for node in [
+        NS_ADMIN_CALLS_LIST,
+        NS_ADMIN_CALLS_END,
+        NS_ADMIN_CALLS_END_ALL,
+    ] {
         let offered = |reply: &Element| {
             reply
-                .get_child("query", DISCO_ITEMS)
+                .get_child("query", DISCO_ITEMS_NS)
                 .is_some_and(|query| query.children().any(|item| item.attr("node") == Some(node)))
         };
         assert!(offered(&commands), "owner is offered {node}");
+        assert!(
+            offered(&cohosted_commands),
+            "co-hosted owner is offered {node}"
+        );
         assert!(!offered(&hidden), "room moderator cannot discover {node}");
         for client in [&mut member, &mut other] {
             assert_error(&execute(client, DOMAIN, node).await, "forbidden", STANZAS);
         }
     }
 
-    let a = successful_command(&execute(&mut owner, DOMAIN, LIST).await, "completed");
-    let b = successful_command(&execute(&mut owner, B_DOMAIN, LIST).await, "completed");
+    for (node, field) in [
+        (
+            NS_ADMIN_CALLS_END,
+            Field::text_single(call_fields::BINDING_ID, room_binding.id.to_string()),
+        ),
+        (
+            NS_ADMIN_CALLS_END_ALL,
+            Field::boolean(call_fields::CONFIRM, true),
+        ),
+    ] {
+        let prompt = successful_command(&execute(&mut owner, DOMAIN, node).await, "executing");
+        let session = prompt.attr("sessionid").expect("owner command session");
+        for client in [&mut member, &mut other] {
+            let reply = run_command(
+                client,
+                DOMAIN,
+                Command::new(node)
+                    .with_action(Action::Cancel)
+                    .with_session_id(session),
+            )
+            .await;
+            assert_error(&reply, "forbidden", STANZAS);
+        }
+        let cross_cancel = run_command(
+            &mut owner,
+            B_DOMAIN,
+            Command::new(node)
+                .with_action(Action::Cancel)
+                .with_session_id(session),
+        )
+        .await;
+        assert_error(&cross_cancel, "bad-sessionid", NS_COMMANDS);
+        let cross_continue = submit(&mut owner, B_DOMAIN, node, session, field).await;
+        assert_error(&cross_continue, "bad-sessionid", NS_COMMANDS);
+        let canceled = run_command(
+            &mut owner,
+            DOMAIN,
+            Command::new(node)
+                .with_action(Action::Cancel)
+                .with_session_id(session),
+        )
+        .await;
+        successful_command(&canceled, "canceled");
+    }
+
+    let a = successful_command(
+        &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_LIST).await,
+        "completed",
+    );
+    let b = successful_command(
+        &execute(&mut owner, B_DOMAIN, NS_ADMIN_CALLS_LIST).await,
+        "completed",
+    );
     let items = |command: &Element| {
         command
-            .get_child("x", DATA)
+            .get_child("x", NS_DATA_FORMS)
             .expect("list form")
             .children()
             .filter(|child| child.name() == "item")
@@ -678,62 +994,76 @@ async fn end_all_is_tenant_scoped_and_uses_each_calls_provider() {
     let b_rows = items(&b);
     assert_eq!(a_rows.len(), 2);
     assert_eq!(b_rows.len(), 1);
-    assert_eq!(value(&b_rows[0], "binding_id"), b_shared.id.to_string());
+    assert_eq!(
+        value(&b_rows[0], call_fields::BINDING_ID),
+        b_shared.id.to_string()
+    );
     let room_row = a_rows
         .iter()
-        .find(|row| value(row, "kind") == "room")
+        .find(|row| value(row, call_fields::KIND) == "room")
         .expect("room entry");
-    assert_eq!(value(room_row, "binding_id"), room_binding.id.to_string());
-    assert_eq!(value(room_row, "room"), ROOM);
-    assert_eq!(value(room_row, "sfu_kind"), "dedicated");
     assert_eq!(
-        value(room_row, "sfu_id"),
+        value(room_row, call_fields::BINDING_ID),
+        room_binding.id.to_string()
+    );
+    assert_eq!(value(room_row, call_fields::ROOM), ROOM);
+    assert_eq!(value(room_row, call_fields::SFU_KIND), "dedicated");
+    assert_eq!(
+        value(room_row, call_fields::SFU_ID),
         room_binding.provider_id.to_string()
     );
 
-    let b_form = successful_command(&execute(&mut other, B_DOMAIN, END).await, "executing");
+    let b_form = successful_command(
+        &execute(&mut other, B_DOMAIN, NS_ADMIN_CALLS_END).await,
+        "executing",
+    );
     let mismatch = submit(
         &mut other,
         B_DOMAIN,
-        END,
+        NS_ADMIN_CALLS_END,
         b_form.attr("sessionid").expect("end session"),
-        Field::text_single("binding_id", room_binding.id.to_string()),
+        Field::text_single(call_fields::BINDING_ID, room_binding.id.to_string()),
     )
     .await;
     assert_error(&mismatch, "item-not-found", STANZAS);
 
-    let prompt = successful_command(&execute(&mut owner, DOMAIN, END_ALL).await, "executing");
+    let prompt = successful_command(
+        &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_END_ALL).await,
+        "executing",
+    );
     let confirm = selected_field(
-        prompt.get_child("x", DATA).expect("confirmation form"),
-        "confirm",
+        prompt
+            .get_child("x", NS_DATA_FORMS)
+            .expect("confirmation form"),
+        call_fields::CONFIRM,
     );
     assert_eq!(confirm.attr("type"), Some("boolean"));
-    assert!(confirm.get_child("required", DATA).is_some());
+    assert!(confirm.get_child("required", NS_DATA_FORMS).is_some());
     let session = prompt.attr("sessionid").expect("end-all session");
     let replay = submit(
         &mut owner,
         B_DOMAIN,
-        END_ALL,
+        NS_ADMIN_CALLS_END_ALL,
         session,
-        Field::boolean("confirm", true),
+        Field::boolean(call_fields::CONFIRM, true),
     )
     .await;
-    assert_error(&replay, "bad-sessionid", COMMANDS);
+    assert_error(&replay, "bad-sessionid", NS_COMMANDS);
     let declined = submit(
         &mut owner,
         DOMAIN,
-        END_ALL,
+        NS_ADMIN_CALLS_END_ALL,
         session,
-        Field::boolean("confirm", false),
+        Field::boolean(call_fields::CONFIRM, false),
     )
     .await;
     assert_error(&declined, "bad-request", STANZAS);
     let requested = submit(
         &mut owner,
         DOMAIN,
-        END_ALL,
+        NS_ADMIN_CALLS_END_ALL,
         session,
-        Field::boolean("confirm", true),
+        Field::boolean(call_fields::CONFIRM, true),
     )
     .await;
     successful_command(&requested, "completed");
@@ -775,7 +1105,9 @@ async fn end_all_is_tenant_scoped_and_uses_each_calls_provider() {
     let events = owner_audits(&fixture.db).await;
     let (_, ended_all) = events
         .iter()
-        .find(|(kind, _)| kind == "owner_calls_end_all_requested")
+        .find(|(kind, payload)| {
+            kind == "owner_calls_end_all_requested" && payload["result"] == "succeeded"
+        })
         .expect("end-all audit");
     assert_eq!(ended_all["requested_count"], 2);
     assert_eq!(

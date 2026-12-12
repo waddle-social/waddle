@@ -16,6 +16,10 @@ pub const NS_WADDLE_CALL_NOTICE: &str = "urn:waddle:call-notice:0";
 pub struct NoticeCode(String);
 
 impl NoticeCode {
+    pub fn call_ended_by_owner() -> Self {
+        Self("call-ended-by-owner".to_owned())
+    }
+
     pub fn new(value: &str) -> Result<Self, InvalidNoticeIdentifier> {
         Self::try_from(value.to_owned())
     }
@@ -40,6 +44,14 @@ impl TryFrom<String> for NoticeCode {
 pub struct NoticeValueName(String);
 
 impl NoticeValueName {
+    pub fn initiator() -> Self {
+        Self("initiator".to_owned())
+    }
+
+    pub fn sid() -> Self {
+        Self("sid".to_owned())
+    }
+
     pub fn new(value: &str) -> Result<Self, InvalidNoticeIdentifier> {
         Self::try_from(value.to_owned())
     }
