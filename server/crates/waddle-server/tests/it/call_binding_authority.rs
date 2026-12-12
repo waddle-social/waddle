@@ -242,6 +242,7 @@ impl LiveKitAdmin for DrainAdmin {
             let present = state.room.as_ref() == Some(room);
             let waddle = if present && state.binding_id.is_some() {
                 vec![LiveParticipant {
+                    jti_hash: None,
                     identity: Identity::from_jid("alice@example.test/device".parse().expect("jid")),
                     participant_sid: state.participant_sid.clone(),
                     media_generation: None,
@@ -782,7 +783,13 @@ async fn accepted_leave_only_proves_the_room_and_cross_replica_join_fences_termi
     };
     assert_eq!(
         replica
-            .observe_participant_joined(&room, binding.id, &admission.identity, &rejoin, 20_001,)
+            .observe_join_without_credential(
+                &room,
+                binding.id,
+                &admission.identity,
+                &rejoin,
+                20_001,
+            )
             .await
             .expect("racing join"),
         ParticipantObservation::Applied
@@ -878,7 +885,7 @@ async fn missing_audit_sid_does_not_gate_bound_removal_or_add_provider_reads() {
     };
     assert_eq!(
         owner
-            .observe_participant_joined(&room, binding.id, &admission.identity, &evidence, 13,)
+            .observe_join_without_credential(&room, binding.id, &admission.identity, &evidence, 13,)
             .await
             .expect("join"),
         ParticipantObservation::Applied
@@ -988,7 +995,7 @@ async fn optional_audit_finish_failure_does_not_quarantine_confirmed_provider_op
     };
     assert_eq!(
         owner
-            .observe_participant_joined(&room, binding.id, &admission.identity, &evidence, 13,)
+            .observe_join_without_credential(&room, binding.id, &admission.identity, &evidence, 13,)
             .await
             .expect("join"),
         ParticipantObservation::Applied
@@ -1119,7 +1126,7 @@ async fn confirmed_displacement_records_removed_and_a_replayed_departure_cannot_
     };
     assert_eq!(
         authority
-            .observe_participant_joined(&room, binding.id, &admission.identity, &evidence, 13)
+            .observe_join_without_credential(&room, binding.id, &admission.identity, &evidence, 13)
             .await
             .expect("provider joined"),
         ParticipantObservation::Applied
@@ -1246,7 +1253,7 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
     };
     assert_eq!(
         owner
-            .observe_participant_joined(&room, binding.id, &admission.identity, &evidence, 13,)
+            .observe_join_without_credential(&room, binding.id, &admission.identity, &evidence, 13,)
             .await
             .expect("join"),
         ParticipantObservation::Applied
@@ -3179,7 +3186,7 @@ async fn a_rooms_seats_are_counted_across_replicas_and_freed_by_leaving_or_never
     };
     assert_eq!(
         replica
-            .observe_participant_joined(&room, binding.id, &bob.identity, &bob_media, 16)
+            .observe_join_without_credential(&room, binding.id, &bob.identity, &bob_media, 16)
             .await
             .expect("join"),
         ParticipantObservation::Applied
@@ -3310,7 +3317,7 @@ async fn a_late_departure_of_an_earlier_session_does_not_free_the_rejoining_part
     );
     assert_eq!(
         authority
-            .observe_participant_joined(&room, binding.id, &alice.identity, &first_session, 14)
+            .observe_join_without_credential(&room, binding.id, &alice.identity, &first_session, 14)
             .await
             .expect("join"),
         ParticipantObservation::Applied
@@ -3368,14 +3375,14 @@ async fn an_unresolved_join_receipt_holds_a_seat_only_for_the_pending_window() {
     );
     assert_eq!(
         authority
-            .observe_participant_joined(&room, binding.id, &alice.identity, &first, 14)
+            .observe_join_without_credential(&room, binding.id, &alice.identity, &first, 14)
             .await
             .expect("join"),
         ParticipantObservation::Applied
     );
     assert_eq!(
         authority
-            .observe_participant_joined(&room, binding.id, &alice.identity, &second, 15)
+            .observe_join_without_credential(&room, binding.id, &alice.identity, &second, 15)
             .await
             .expect("unordered second join"),
         ParticipantObservation::Ambiguous

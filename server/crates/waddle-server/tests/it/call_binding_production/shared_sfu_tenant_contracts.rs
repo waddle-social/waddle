@@ -892,6 +892,7 @@ async fn reconcile_adopts_nothing_the_shared_sfu_lists_outside_a_bound_call() {
         live.admin.set_live(
             call,
             vec![LiveParticipant {
+                jti_hash: None,
                 identity: intruder.clone(),
                 participant_sid: None,
                 media_generation: None,

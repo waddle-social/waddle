@@ -1,4 +1,5 @@
 pub(super) use super::super::effects::delivery::{ExternalDeliveryEffect, PeerDeliveryKind};
+use super::implementation::revoke_credential_minted_into_undeliverable_iq;
 use super::{
     bounce_for_account_rejection, bounce_undeliverable_iq, close_call_setup_from_outcome,
     deliver_peer_to_live_only, warn, BareJid, DefinedCondition, Deps, ErrorType, FullJid,
@@ -98,12 +99,7 @@ fn account_lookup_failed_error() -> StanzaError {
     )
 }
 
-pub(super) fn bounce_nonexistent(deps: &Deps<'_>, stanza: &Stanza) -> Vec<Stanza> {
-    bounce_account_rejection(deps, stanza, nonexistent_error())
-}
-
-/// [`bounce_nonexistent`] for the message rejection path, which also plans the
-/// `<received/>` carbon of the bounce.
+/// Reject delivery to a missing account and plan any `<received/>` carbon.
 pub(super) async fn bounce_nonexistent_with_carbons(
     deps: &Deps<'_>,
     stanza: &Stanza,
@@ -124,73 +120,67 @@ async fn bounce_account_rejection_with_carbons(
     stanza: &Stanza,
     error: StanzaError,
 ) -> Vec<Stanza> {
-    if deps.effects.is_planning() {
-        if let Stanza::Message(routed) = stanza {
-            for reply in bounce_for_account_rejection(stanza, None, error.clone()) {
-                super::super::carbon_copy_bounce(deps.connection_registry, deps, routed, &reply)
-                    .await;
+    if !deps.effects.is_planning() {
+        revoke_credential_minted_into_undeliverable_iq(stanza, deps.sfu);
+        return bounce_for_account_rejection(stanza, error);
+    }
+    if let Stanza::Message(routed) = stanza {
+        for reply in bounce_for_account_rejection(stanza, error.clone()) {
+            super::super::carbon_copy_bounce(deps.connection_registry, deps, routed, &reply).await;
+        }
+    }
+    plan_account_rejection(deps, stanza, error);
+    Vec::new()
+}
+
+/// Defer the token revocation and the reply together.
+fn plan_account_rejection(deps: &Deps<'_>, stanza: &Stanza, error: StanzaError) {
+    if deps.sfu.is_some() {
+        if let Stanza::Iq(iq) = stanza {
+            if let Some(rollback) =
+                waddle_xmpp::protocol::handlers::jingle::undeliverable_negotiation_rollback(iq)
+            {
+                if let Some(jti) = rollback.minted_jti {
+                    record(
+                        deps,
+                        ExternalDeliveryEffect::SfuRevokeToken {
+                            call_id: rollback.call_id,
+                            identity: rollback.identity,
+                            jti,
+                        },
+                    );
+                }
             }
         }
     }
-    bounce_account_rejection(deps, stanza, error)
-}
-
-/// Bounce generation may revoke a Jingle token, so defer the whole obligation.
-fn bounce_account_rejection(deps: &Deps<'_>, stanza: &Stanza, error: StanzaError) -> Vec<Stanza> {
-    if deps.effects.is_planning() {
-        if deps.sfu.is_some() {
-            if let Stanza::Iq(iq) = stanza {
-                if let Some(rollback) =
-                    waddle_xmpp::protocol::handlers::jingle::undeliverable_negotiation_rollback(iq)
+    for reply in bounce_for_account_rejection(stanza, error) {
+        if let Stanza::Message(message) = &reply {
+            if let Some(error) = message
+                .payloads
+                .iter()
+                .rev()
+                .find_map(|payload| StanzaError::try_from(payload.clone()).ok())
+                .and_then(|error| waddle_xmpp::ingress::FrozenStanzaError::from_xmpp(&error).ok())
+            {
+                deps.effects
+                    .set_rejection(super::super::effects::PlanRejection::PolicyDenied(
+                        super::super::effects::PolicyDeniedReason::StanzaError(error.clone()),
+                    ));
+                if let Some(recipient) = message.to.as_ref().and_then(|jid| jid.try_as_full().ok())
                 {
-                    if let Some(jti) = rollback.minted_jti {
-                        record(
-                            deps,
-                            ExternalDeliveryEffect::SfuRevokeToken {
-                                call_id: rollback.call_id,
-                                identity: rollback.identity,
-                                jti,
-                            },
-                        );
-                    }
+                    deps.capture_intent(IngressEffectIntent::ErrorReply {
+                        recipient: recipient.clone(),
+                        error,
+                    });
                 }
             }
         }
-        for reply in bounce_for_account_rejection(stanza, None, error) {
-            if let Stanza::Message(message) = &reply {
-                if let Some(error) = message
-                    .payloads
-                    .iter()
-                    .rev()
-                    .find_map(|payload| StanzaError::try_from(payload.clone()).ok())
-                    .and_then(|error| {
-                        waddle_xmpp::ingress::FrozenStanzaError::from_xmpp(&error).ok()
-                    })
-                {
-                    deps.effects
-                        .set_rejection(super::super::effects::PlanRejection::PolicyDenied(
-                            super::super::effects::PolicyDeniedReason::StanzaError(error.clone()),
-                        ));
-                    if let Some(recipient) =
-                        message.to.as_ref().and_then(|jid| jid.try_as_full().ok())
-                    {
-                        deps.capture_intent(IngressEffectIntent::ErrorReply {
-                            recipient: recipient.clone(),
-                            error,
-                        });
-                    }
-                }
-            }
-            record(
-                deps,
-                ExternalDeliveryEffect::UndeliverableBounce {
-                    reply: Box::new(reply),
-                },
-            );
-        }
-        Vec::new()
-    } else {
-        bounce_for_account_rejection(stanza, deps.sfu, error)
+        record(
+            deps,
+            ExternalDeliveryEffect::UndeliverableBounce {
+                reply: Box::new(reply),
+            },
+        );
     }
 }
 
@@ -302,7 +292,7 @@ pub(super) fn bounce_unavailable(deps: &Deps<'_>, stanza: &Stanza) -> Option<Sta
         }
         // Non-message stanzas use exactly the pure IQ bounce half. The shared
         // helper also records any minted-token compensation separately.
-        bounce_nonexistent(deps, stanza);
+        plan_account_rejection(deps, stanza, nonexistent_error());
         None
     } else {
         bounce_undeliverable_iq(stanza, deps.sfu)

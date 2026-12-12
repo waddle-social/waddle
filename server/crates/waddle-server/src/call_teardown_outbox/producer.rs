@@ -8,7 +8,10 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
-use waddle_sfu::{TeardownFailureSink, TeardownPersistenceOutcome};
+use waddle_sfu::{
+    RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink, TeardownFailureSink,
+    TeardownPersistenceOutcome,
+};
 
 use crate::call_binding_runtime::CallBindingManagerError;
 use crate::server::AppState;
@@ -18,7 +21,13 @@ use super::{CallTeardownIntent, CallTeardownOutboxStore};
 #[derive(Default)]
 struct RetryState {
     running: bool,
-    pending: HashMap<Vec<CallTeardownIntent>, watch::Sender<bool>>,
+    pending: HashMap<PersistenceBatch, watch::Sender<bool>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum PersistenceBatch {
+    Teardown(Vec<CallTeardownIntent>),
+    Revocation(RevokedTokenBatch),
 }
 
 /// Coalesces related teardown batches behind one retry task. Producers use
@@ -29,6 +38,7 @@ pub(crate) struct CallTeardownPersistenceSupervisor {
     store: Arc<CallTeardownOutboxStore>,
     runtime: Handle,
     state: Arc<Mutex<RetryState>>,
+    revocations: Arc<Mutex<RetryState>>,
     stop: CancellationToken,
 }
 
@@ -45,33 +55,39 @@ impl CallTeardownPersistenceSupervisor {
         Self {
             store,
             runtime,
-            state: Arc::new(Mutex::new(RetryState::default())),
+            state: Arc::default(),
+            revocations: Arc::default(),
             stop,
         }
     }
 
     pub(crate) fn retry_batch(&self, intents: Vec<CallTeardownIntent>) {
-        let _ = self.track_batch(intents);
+        let _ = self.track_batch(PersistenceBatch::Teardown(intents));
     }
 
     /// A durable media-retirement receipt must outlive even a successful
     /// in-memory handoff. All waiters on an identical batch share its commit
     /// notification. A cancelled supervisor closes it without confirmation.
     pub(crate) async fn persist_batch(&self, intents: Vec<CallTeardownIntent>) -> bool {
-        let Some(mut completion) = self.track_batch(intents) else {
+        let Some(mut completion) = self.track_batch(PersistenceBatch::Teardown(intents)) else {
             return false;
         };
         let persisted = completion.wait_for(|persisted| *persisted).await;
         persisted.is_ok()
     }
 
-    fn track_batch(&self, intents: Vec<CallTeardownIntent>) -> Option<watch::Receiver<bool>> {
+    fn track_batch(&self, batch: PersistenceBatch) -> Option<watch::Receiver<bool>> {
         if self.stop.is_cancelled() {
             return None;
         }
+        // A teardown retry may back off indefinitely. Revocation writes
+        // use their own worker so departure webhooks can make progress.
+        let queue = match &batch {
+            PersistenceBatch::Teardown(_) => &self.state,
+            PersistenceBatch::Revocation(_) => &self.revocations,
+        };
         let completion = {
-            let mut state = self
-                .state
+            let mut state = queue
                 .lock()
                 .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
             if self.stop.is_cancelled() {
@@ -79,7 +95,7 @@ impl CallTeardownPersistenceSupervisor {
             }
             let completion = state
                 .pending
-                .entry(intents)
+                .entry(batch)
                 .or_insert_with(|| watch::channel(false).0)
                 .subscribe();
             if state.running {
@@ -90,7 +106,7 @@ impl CallTeardownPersistenceSupervisor {
         };
 
         let store = Arc::clone(&self.store);
-        let state = Arc::clone(&self.state);
+        let state = Arc::clone(queue);
         let stop = self.stop.clone();
         self.runtime.spawn(async move {
             loop {
@@ -139,17 +155,39 @@ impl CallTeardownPersistenceSupervisor {
     }
 }
 
+impl RevokedTokenSink for CallTeardownPersistenceSupervisor {
+    fn submit(&self, batch: RevokedTokenBatch) -> RevokedTokenReceipt {
+        self.track_batch(PersistenceBatch::Revocation(batch))
+            .map_or_else(
+                RevokedTokenReceipt::unavailable,
+                RevokedTokenReceipt::pending,
+            )
+    }
+}
+
 async fn persist_with_retry(
     store: &CallTeardownOutboxStore,
-    intents: &[CallTeardownIntent],
+    batch: &PersistenceBatch,
     stop: &CancellationToken,
 ) -> bool {
     let mut retry_delay = Duration::from_secs(5);
     loop {
+        let attempt = async {
+            match batch {
+                PersistenceBatch::Teardown(intents) => {
+                    store.enqueue_batch(intents).await.map(|_| ())
+                }
+                PersistenceBatch::Revocation(batch) => {
+                    crate::call_revoked_tokens::persist(&store.db, batch)
+                        .await
+                        .map_err(Into::into)
+                }
+            }
+        };
         let attempt = tokio::select! {
             biased;
             () = stop.cancelled() => return false,
-            attempt = store.enqueue_batch(intents) => attempt,
+            attempt = attempt => attempt,
         };
         match attempt {
             Ok(_) => return true,

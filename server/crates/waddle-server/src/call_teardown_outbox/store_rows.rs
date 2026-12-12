@@ -1,7 +1,10 @@
 use std::str::FromStr;
 
 use jid::{BareJid, FullJid};
-use waddle_sfu::{CallBindingId, CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
+use waddle_sfu::{
+    CallBindingId, CallGeneration, CallId, ParticipantRemovalCause, ParticipantSid, RoomSid,
+    SessionBinding,
+};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::CallTeardownOutboxError;
@@ -40,6 +43,18 @@ pub(super) fn decode_job(row: &Row) -> Result<CallTeardownJob, CallTeardownOutbo
             _ => *cause == AuthorizationRecheckCause::Legacy,
         })
         .ok_or_else(|| CallTeardownOutboxError::InvalidTargetShape(action.clone()))?;
+    let authorization_cause = match row.get::<i64>(26)? {
+        0 => authorization_cause,
+        1 if action == "remove_participant"
+            && authorization_cause
+                == AuthorizationRecheckCause::Removal(
+                    ParticipantRemovalCause::AuthorizationRevoked,
+                ) =>
+        {
+            AuthorizationRecheckCause::Removal(ParticipantRemovalCause::ObservedRevokedCredential)
+        }
+        _ => return Err(CallTeardownOutboxError::InvalidTargetShape(action)),
+    };
     let target = decode_target(
         &action,
         identity,

@@ -8,6 +8,8 @@
 //! the router as their one `SfuService`.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -24,6 +26,7 @@ use crate::call::{
 use crate::config::{ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
 use crate::livekit::{LiveKitSfu, LiveKitTeardownExecutor};
+use crate::revocation::{JtiHash, RevokedTokenSink};
 use crate::service::{
     LiveParticipantsFuture, ParticipantPreparationError, ParticipantPreparationFuture,
     ParticipantRegistrationExpectation, PendingMediaRetirement, ReconcileFuture,
@@ -60,6 +63,27 @@ impl TenantSfu {
     /// The client-facing URL that identifies this provider.
     pub fn endpoint(&self) -> &WebsocketUrl {
         self.provider.ws_url()
+    }
+
+    /// Install the owning tenant's writer for the exact call incarnation.
+    pub fn bind_revoked_token_sink(
+        &self,
+        binding_id: CallBindingId,
+        sink: Arc<dyn RevokedTokenSink>,
+    ) {
+        self.provider.bind_revoked_token_sink(binding_id, sink);
+    }
+
+    /// Match a signed provider observation against revocations staged locally.
+    pub fn has_pending_revoked_hash(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        hash: &JtiHash,
+    ) -> bool {
+        self.provider
+            .has_pending_revoked_hash(call_id, binding_id, identity, hash)
     }
 
     /// Operational companion observations of this provider.
@@ -793,6 +817,36 @@ impl SfuService for SfuRouter {
             )
         })
         .unwrap_or(SessionScopedTeardown::SessionMismatch)
+    }
+
+    fn stage_departed_credential_revocation(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        jti_hash: &JtiHash,
+        observed_at: DateTime<Utc>,
+    ) {
+        if let Some(sfu) = self.bound_sfu(call_id, binding_id) {
+            sfu.service.stage_departed_credential_revocation(
+                call_id,
+                binding_id,
+                identity,
+                jti_hash,
+                observed_at,
+            );
+        }
+    }
+
+    fn wait_for_revocation_persistence(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        self.with_service(call_id, |sfu| {
+            sfu.wait_for_revocation_persistence(call_id, identity)
+        })
+        .unwrap_or_else(|| Box::pin(std::future::ready(false)))
     }
 
     fn unregister_call_participant(

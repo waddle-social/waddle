@@ -19,8 +19,8 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    CallId, CallRoomOwner, CallsDenial, CallsQuotaDefaults, Identity, RoomSid, SfuRouter,
-    TenantCallsPolicy, TenantSfu, WebsocketUrl,
+    CallId, CallRoomOwner, CallsDenial, CallsQuotaDefaults, Identity, JtiHash, ObservedCallSids,
+    RoomSid, SfuRouter, TenantCallsPolicy, TenantSfu, WebsocketUrl,
 };
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0166;
@@ -486,25 +486,29 @@ impl CallBindingManager {
         let muc = (!tenant.identity_only).then(|| tenant.muc_domain.clone());
         let entry = slot.or_insert_with(|| {
             let persistence_stop = tokio_util::sync::CancellationToken::new();
+            let persistence = CallTeardownPersistenceSupervisor::new_cancellable(
+                Arc::clone(&services.call_teardown_outbox),
+                tokio::runtime::Handle::current(),
+                persistence_stop.clone(),
+            );
             Arc::new(TenantBindingEntry {
                 account_domain: tenant.xmpp_domain.clone(),
                 muc_domain: muc.clone(),
                 services: Arc::downgrade(services),
                 outbox: Arc::clone(&services.call_teardown_outbox),
-                persistence: CallTeardownPersistenceSupervisor::new_cancellable(
-                    Arc::clone(&services.call_teardown_outbox),
-                    tokio::runtime::Handle::current(),
-                    persistence_stop.clone(),
-                ),
+                persistence: persistence.clone(),
                 persistence_stop,
                 deliveries: Arc::clone(runtime.webhook_deliveries()),
                 store: services.call_bindings.clone(),
-                authority: Arc::new(CallBindingAuthority::new(
-                    services.db.global().clone(),
-                    Arc::clone(&self.router),
-                    tenant.xmpp_domain.clone(),
-                    muc.clone(),
-                )),
+                authority: Arc::new(
+                    CallBindingAuthority::new(
+                        services.db.global().clone(),
+                        Arc::clone(&self.router),
+                        tenant.xmpp_domain.clone(),
+                        muc.clone(),
+                    )
+                    .with_revoked_token_sink(Arc::new(persistence)),
+                ),
                 selection: Mutex::new(TenantSelection::default()),
                 maintenance: TenantMaintenance::default(),
             })
@@ -1209,17 +1213,19 @@ impl CallBindingManager {
         &self,
         binding: &CallBinding,
         identity: &Identity,
-        evidence: &waddle_sfu::ObservedCallSids,
+        evidence: &ObservedCallSids,
+        jti_hash: Option<&JtiHash>,
     ) -> Result<ParticipantObservation, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
         Ok(entry
             .authority
-            .observe_participant_joined(
+            .observe_join_with_credential(
                 &binding.call_id,
                 binding.id,
                 identity,
                 evidence,
+                jti_hash,
                 crate::time::now_ms(),
             )
             .await?)
@@ -1229,7 +1235,7 @@ impl CallBindingManager {
         &self,
         binding: &CallBinding,
         identity: &Identity,
-        evidence: &waddle_sfu::ObservedCallSids,
+        evidence: &ObservedCallSids,
         reason: ParticipantLeaveReason,
     ) -> Result<ParticipantObservation, CallBindingManagerError> {
         let state = self.state()?;

@@ -5,6 +5,7 @@
 //! bridge. The XMPP layer only ever sees these; LiveKit-specific
 //! representations live in [`crate::token`] and [`crate::livekit`].
 
+use crate::revocation::JtiHash;
 use crate::UnboundOccupantPolicy;
 use jid::FullJid;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
@@ -266,6 +267,8 @@ pub struct CallTeardownIntentLite {
 pub enum ParticipantRemovalCause {
     Moderation,
     AuthorizationRevoked,
+    /// The provider observed this exact SID using a revoked join credential.
+    ObservedRevokedCredential,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -306,11 +309,9 @@ pub struct ObservedCallSids {
     pub participant_sid: Option<ParticipantSid>,
     /// Provider-observed media generation, never MUC occupancy authority.
     pub media_generation: Option<OccupancySessionGeneration>,
-    /// The producing webhook envelope's `createdAt`, when known. Orders
-    /// redelivered join events against already-learned sids so a
-    /// re-executed stale join cannot regress a newer fence (#1612
-    /// review round 12). `None` (occupancy probes, old envelopes)
-    /// keeps the prior advance semantics.
+    /// The provider event time, when known. Orders joins against learned
+    /// SIDs. Local departure processing can use the first delivery time
+    /// to keep the mint cutoff stable on retries.
     pub observed_event_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -343,6 +344,13 @@ impl ObservedCallSids {
 pub struct ParticipantAttributes {
     #[serde(
         default,
+        rename = "waddle.jti_hash",
+        deserialize_with = "deserialize_jti_hash",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub jti_hash: Option<JtiHash>,
+    #[serde(
+        default,
         rename = "waddle.call_binding_id",
         deserialize_with = "deserialize_call_binding_id",
         skip_serializing_if = "Option::is_none"
@@ -355,6 +363,14 @@ pub struct ParticipantAttributes {
         skip_serializing_if = "Option::is_none"
     )]
     pub media_generation: Option<OccupancySessionGeneration>,
+}
+
+fn deserialize_jti_hash<'de, D>(deserializer: D) -> Result<Option<JtiHash>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(JtiHash::parse))
 }
 
 fn deserialize_call_binding_id<'de, D>(deserializer: D) -> Result<Option<CallBindingId>, D::Error>

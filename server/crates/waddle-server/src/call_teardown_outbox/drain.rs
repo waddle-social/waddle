@@ -9,7 +9,7 @@ use jid::BareJid;
 use kameo::actor::ActorRef;
 use waddle_sfu::{
     CallId, CallRoomOwner, CallTeardownIntentLite, Identity, LiveKitTeardownExecutor,
-    ObservedCallSids, SfuService, TeardownExecution, TeardownTargetLite,
+    ObservedCallSids, ParticipantRemovalCause, SfuService, TeardownExecution, TeardownTargetLite,
 };
 use waddle_xmpp::muc::room_actor::GetActiveMujiSessions;
 use waddle_xmpp::muc::room_registry_actor::{
@@ -229,19 +229,23 @@ pub(crate) async fn drain_store_at(
                 }
             }
         }
-        // Only an authorized successful publication can create retirement
-        // work. Its receipt travels across room owners; provider generation
-        // and SID checks fence execution without a live room dependency.
-        let retirement = matches!(
+        let observed_revocation = matches!(
+            job.intent.target,
+            TeardownTarget::RemovedParticipant {
+                cause: ParticipantRemovalCause::ObservedRevokedCredential,
+                ..
+            }
+        );
+        let portable = matches!(
             job.intent.target,
             TeardownTarget::DisplacedParticipant { .. }
         );
-        let room_scope = if retirement {
+        let room_scope = if portable {
             None
         } else {
             job.intent.room_scope()
         };
-        let _producing_node_guard = if !retirement && room_scope.is_none() {
+        let _producing_node_guard = if !portable && room_scope.is_none() {
             let guard = match job.producing_node.as_ref() {
                 Some(producer) => store.guard_if_current_producer(producer).await,
                 None => None,
@@ -404,7 +408,10 @@ pub(crate) async fn drain_store_at(
         if let TeardownTarget::Participant { identity, .. }
         | TeardownTarget::RemovedParticipant { identity, .. } = &job.intent.target
         {
-            if job.intent.room_scope().is_some()
+            // Credential removal touches only the observed SFU participant.
+            // Missing room-actor cleanup cannot defer it.
+            if !observed_revocation
+                && job.intent.room_scope().is_some()
                 && store
                     .has_pending_muji_presence_clear(
                         &job.intent.call_id,
@@ -418,11 +425,16 @@ pub(crate) async fn drain_store_at(
             }
         }
 
-        if stale_superseded_by_live_participant(
-            state.deps.protocol.sfu.as_deref(),
-            &job.intent,
-            job.created_at_ms,
-        ) {
+        // Registry restoration and new mints can refresh the local
+        // timestamp while the revoked SID is still the live media holder.
+        // The bound executor compares the actual participant SID.
+        if !observed_revocation
+            && stale_superseded_by_live_participant(
+                state.deps.protocol.sfu.as_deref(),
+                &job.intent,
+                job.created_at_ms,
+            )
+        {
             tracing::info!(
                 call_id = %job.intent.call_id,
                 intent_id = %job.intent_id.as_str(),
