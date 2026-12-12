@@ -1,5 +1,5 @@
 // This job runs without installing workspace dependencies or building artifacts.
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 
 function run(args: string[], quiet = false): string {
@@ -26,7 +26,7 @@ function rustEdition(path: string): string | undefined {
   }
 }
 
-const [eventBase, head, prHead] = Bun.argv.slice(2);
+const [eventBase, head, prHead, outputFile] = Bun.argv.slice(2);
 if (![eventBase, head, ...(prHead ? [prHead] : [])].every(sha => /^[0-9a-f]{40}$/.test(sha ?? ""))) throw new Error("Expected full base and candidate commit IDs");
 if (run(["git", "rev-parse", "HEAD"], true).trim() !== head) throw new Error("Checkout differs from the event candidate");
 let base = eventBase;
@@ -40,6 +40,16 @@ run(["git", "merge-base", "--is-ancestor", base, head]);
 run(["git", "diff", "--check", base, head]);
 const paths = run(["git", "diff", "--no-renames", "--name-only", "-z", base, head], true).split("\0").filter(Boolean);
 const affected = (...patterns: string[]) => patterns.some(pattern => paths.some(path => new Bun.Glob(pattern).match(path)));
+// Use the same candidate diff as the source checks, including deleted and renamed inputs.
+// Only the top-level smoke invocation receives the step output path.
+if (outputFile) {
+  const drift = paths.some(path => path.endsWith(".cue")) || affected(
+    "cue.mod/**", "cuenv.lock", "flake.nix", "flake.lock", ".github/workflows/**", "ci/**",
+    "scripts/integration-ci*", "scripts/sync-*.sh", "scripts/pr-smoke.ts",
+    "scripts/test_cuenv_bootstrap.py", "scripts/test_integration_ci_project.py",
+  );
+  appendFileSync(outputFile, `ci_drift=${drift}\n`);
+}
 let checked = 0;
 for (const path of paths) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) continue;
