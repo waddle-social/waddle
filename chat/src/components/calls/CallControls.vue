@@ -26,6 +26,7 @@ import {
   Users,
   Video,
   VideoOff,
+  VolumeX,
 } from "lucide-vue-next";
 import type { CallViewMode } from "@/lib/calls/view-mode";
 import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
@@ -73,6 +74,10 @@ const props = defineProps<{
   raisedHandAvailable?: boolean;
   /** True while this client currently has its hand raised. */
   raisedHandActive?: boolean;
+  /** True when the room advertises the moderator mute-all command (#1558). */
+  muteAllAvailable?: boolean;
+  /** True while a mute-all command is in flight. */
+  muteAllPending?: boolean;
   /** True for a room huddle, which you leave; a 1:1 call is hung up. */
   huddle?: boolean;
 }>();
@@ -91,6 +96,7 @@ const emit = defineEmits<{
   toggleChat: [];
   sendReaction: [emoji: string];
   toggleRaisedHand: [];
+  muteAll: [];
   openSettings: [];
   setViewMode: [mode: CallViewMode];
   toggleSelfView: [];
@@ -495,6 +501,18 @@ onBeforeUnmount(() => {
         @click="emit('toggleRaisedHand')"
       >
         <Hand aria-hidden="true" />
+      </button>
+    </AppTooltip>
+    <AppTooltip v-if="muteAllAvailable" label="Mute all">
+      <button
+        type="button"
+        :class="ctlClass"
+        aria-label="Mute all"
+        :disabled="muteAllPending"
+        @click="emit('muteAll')"
+      >
+        <VolumeX aria-hidden="true" />
+        <span :class="isExpanded ? ctlLabelClass : srOnly">Mute all</span>
       </button>
     </AppTooltip>
     <AppTooltip :label="participantsOpen ? 'Close participants' : 'Open participants'">

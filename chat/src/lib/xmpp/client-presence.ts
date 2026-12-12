@@ -19,6 +19,7 @@ import {
 } from "./wasm-message-codecs";
 import type { WasmPresence } from "./wasm-types";
 import type { BroadcastShow } from "@/presence/effective-show";
+import { applyOwnRoomRolePresence } from "@/lib/calls/call-mute-all";
 
 /** Structural subset of the WASM client the presence module drives. */
 type PresenceWasmClient = {
@@ -249,6 +250,7 @@ export class PresenceManager {
         // XEP-0045 §7.2.9 (210): the room may have assigned a nick other
         // than the one requested; the self-presence's nick is the real one.
         if (accepted && nick) this.deps.events.emitSafe("ownOccupantNick", room, nick);
+        if (accepted) applyOwnRoomRolePresence(room, parseMucRole(presence.muc_role));
       }
       if (!nick && presence.vcard_avatar) this.deps.events.emit("roomAvatar", room, presence.vcard_avatar);
       if (!nick) return;
@@ -272,6 +274,7 @@ export class PresenceManager {
         if (destroyed || this.isOwnMucSelfPresence(presence)) {
           if (!isNickChange) {
             this.deps.onOwnUnavailable(room, presence.muc_status_codes ?? [], { destroyed });
+            applyOwnRoomRolePresence(room, null);
           }
           // The old occupant stops identifying us immediately, including
           // during a nick change before the new available self-presence.

@@ -72,7 +72,7 @@ export function buildCallRoster(input: BuildCallRosterInput): CallRosterRow[] {
     const key = fullJidIdentityKey(track.participantIdentity);
     if (!key || key === selfKey) continue;
     const media = mediaByKey.get(key) ?? { micOn: false, cameraOn: false };
-    if (track.kind === "audio" && track.source === "microphone") media.micOn = true;
+    if (track.kind === "audio" && track.source === "microphone" && track.muted !== true) media.micOn = true;
     if (track.kind === "video" && track.source === "camera") media.cameraOn = true;
     mediaByKey.set(key, media);
   }

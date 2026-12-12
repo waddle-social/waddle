@@ -192,6 +192,7 @@ export interface WasmMessage {
   is_sticker: boolean;
   call_thread?: WasmCallThreadAnchor;
   call_thread_ended?: WasmCallThreadEnded;
+  call_notice?: WasmCallNotice;
   /** XEP-0422 `urn:waddle:safety-scores:1` fastening (sender-agnostic). */
   safety_scores?: WasmSafetyScoresFastening;
   shared_files: WasmSharedFile[];
@@ -209,6 +210,16 @@ export interface WasmMessage {
    * carrying this marker is always a trustworthy carbon copy.
    */
   carbon?: { sent: boolean; received: boolean };
+}
+
+interface WasmCallNoticeValue {
+  name: string;
+  value: string;
+}
+
+export interface WasmCallNotice {
+  code: string;
+  values: WasmCallNoticeValue[];
 }
 
 export interface WasmLinkPreview {

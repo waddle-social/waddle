@@ -28,6 +28,11 @@ import {
   clearAllRaisedHands,
 } from "@/lib/calls/call-raised-hand";
 import { applyMutePresence, clearAllMuted } from "@/lib/calls/call-mute";
+import {
+  handleMutedByModeratorNotice,
+  resetMuteAllState,
+} from "@/lib/calls/call-mute-all";
+import type { XmppSendIq } from "./extension-commands/types";
 import { clearAllLiveCallParticipants } from "@/lib/calls/muc-call-live-participants";
 import { useCallEngine } from "@/lib/calls/use-call-engine";
 import { createCallTransportRecovery } from "@/lib/calls/call-transport-recovery";
@@ -572,6 +577,10 @@ export class BrowserXmppClient {
     // round 3). Only a session-ready stream is a usable sender.
     if (!this.connected) return null;
     return (this.xmpp as unknown as CallWireSender | null) ?? null;
+  }
+  callCommandTransport(): XmppSendIq | null {
+    if (!this.connected) return null;
+    return (this.xmpp as unknown as XmppSendIq | null) ?? null;
   }
   /** Terminal lifecycle latch. A disposed client is never reconnectable. */
   private disposed = false;
@@ -1765,6 +1774,7 @@ export class BrowserXmppClient {
     clearMucCallParticipants();
     clearAllRaisedHands();
     clearAllMuted();
+    resetMuteAllState();
     clearAllLiveCallParticipants();
     // Best-effort hangup: if we're in a call when the user logs out
     // we want the peer to see session-terminate before the stream
@@ -4157,6 +4167,7 @@ export class BrowserXmppClient {
     clearMucCallParticipants();
     clearAllRaisedHands();
     clearAllMuted();
+    resetMuteAllState();
     clearAllLiveCallParticipants();
     await engineDisconnected;
   }
@@ -4200,6 +4211,7 @@ export class BrowserXmppClient {
       clearMucCallParticipants();
       clearAllRaisedHands();
       clearAllMuted();
+    resetMuteAllState();
       clearAllLiveCallParticipants();
       await engineDisconnected;
     };
@@ -4437,6 +4449,18 @@ export class BrowserXmppClient {
         emoji: message.in_call.emoji,
         from: message.from ?? "",
       });
+      return;
+    }
+    if (message.call_notice?.code === "muted-by-moderator") {
+      if (!message.carbon) {
+        handleMutedByModeratorNotice({
+          notice: message.call_notice,
+          from: message.from,
+          to: message.to,
+          callState: $callState.get(),
+          selfFullJid: this.fullJid,
+        });
+      }
       return;
     }
     if (message.pin_event) {

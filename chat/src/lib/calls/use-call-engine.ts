@@ -26,6 +26,8 @@ import { clearAllMediaIssues, recordMediaIssue } from "./call-media-issues";
 import { clearDmCallActivity } from "./dm-call-activity";
 import { $callMicEnabled } from "./call-mic-state";
 import { $callCamEnabled } from "./call-cam-state";
+import { broadcastMucCallSelfMute } from "./muc-call-actions";
+import type { RawIqSender } from "./call-store";
 import { forgetDmCallJoin } from "./dm-call-join-cache";
 import {
   enumerateCallDevices,
@@ -610,6 +612,24 @@ export function useCallEngine(): {
       remoteTracks.value = remoteTracks.value.filter(
         (existing) => existing.publicationSid !== track.publicationSid,
       );
+    });
+    singletonEngine.on("localMicMuteChanged", (muted) => {
+      const enabled = !muted;
+      if ($callMicEnabled.get() === enabled) return;
+      $callMicEnabled.set(enabled);
+      const sender = currentCallWireSender();
+      if (sender) void broadcastMucCallSelfMute(sender as unknown as RawIqSender, muted);
+    });
+    singletonEngine.on("remoteTrackMuteChanged", ({ publicationSid, muted }) => {
+      let changed = false;
+      const next = remoteTracks.value.map((existing) => {
+        if (existing.publicationSid !== publicationSid || existing.muted === muted) {
+          return existing;
+        }
+        changed = true;
+        return { ...existing, muted };
+      });
+      if (changed) remoteTracks.value = next;
     });
     singletonEngine.on("localTrackPublished", (track) => {
       localTracks.value = [...localTracks.value, track];
