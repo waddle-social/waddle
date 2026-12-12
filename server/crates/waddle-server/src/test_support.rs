@@ -398,7 +398,7 @@ pub async fn accept_call_participant_observation(
     match departure {
         None => {
             manager
-                .observe_participant_joined(binding, identity, observed)
+                .observe_participant_joined(binding, identity, observed, None)
                 .await
         }
         Some(reason) => {

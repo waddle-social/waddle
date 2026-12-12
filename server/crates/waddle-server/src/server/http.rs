@@ -136,6 +136,10 @@ impl waddle_sfu::AdminCallObserver for LiveKitAdminFailureObserver {
         };
         waddle_xmpp::telemetry::call::increment_admin_call_failed(op);
     }
+
+    fn revocation_sink_missing(&self) {
+        crate::call_revoked_tokens::record_missing_sink(1);
+    }
 }
 
 /// The HTTP server's absolute exit point: its drain stage plus a small

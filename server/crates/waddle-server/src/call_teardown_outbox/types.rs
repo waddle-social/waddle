@@ -102,7 +102,10 @@ impl AuthorizationRecheckCause {
             Self::Legacy => 0,
             Self::VoiceConvergence => 1,
             Self::Removal(ParticipantRemovalCause::Moderation) => 2,
-            Self::Removal(ParticipantRemovalCause::AuthorizationRevoked) => 3,
+            Self::Removal(
+                ParticipantRemovalCause::AuthorizationRevoked
+                | ParticipantRemovalCause::ObservedRevokedCredential,
+            ) => 3,
             Self::VoluntaryDeparture => 4,
         }
     }
@@ -306,6 +309,25 @@ impl CallTeardownIntent {
         {
             return Err(CallTeardownOutboxError::InvalidTargetShape(
                 "retire_displaced_participant".into(),
+            ));
+        }
+        if matches!(
+            self.target,
+            TeardownTarget::RemovedParticipant {
+                cause: ParticipantRemovalCause::ObservedRevokedCredential,
+                ..
+            }
+        ) && (self.binding_id.is_none()
+            || matches!(
+                self.target,
+                TeardownTarget::RemovedParticipant {
+                    participant_sid: None,
+                    ..
+                }
+            ))
+        {
+            return Err(CallTeardownOutboxError::InvalidTargetShape(
+                "observed_revocation".into(),
             ));
         }
         if let TeardownTarget::MucAuthorizationRecheck { room_jid, .. } = &self.target {

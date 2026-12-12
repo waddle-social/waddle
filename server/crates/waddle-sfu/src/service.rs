@@ -2,6 +2,7 @@
 
 use super::ApiSecret;
 use super::Future;
+use super::JtiHash;
 use super::OccupancySessionGeneration;
 use super::Pin;
 use super::SfuError;
@@ -12,6 +13,7 @@ use super::{
 };
 use super::{JoinToken, Jti, MintGrant};
 use super::{TurnCredential, TurnEndpoint};
+use chrono::{DateTime, Utc};
 use jid::BareJid;
 
 /// Abstract SFU service consumed by the XMPP layer.
@@ -464,6 +466,26 @@ pub trait SfuService: Send + Sync + 'static {
     /// revocations for JTIs the server never minted would let crafted
     /// undeliverable IQs grow the revocation set without bound.
     fn revoke_issued_token(&self, call_id: &CallId, identity: &Identity, jti: &Jti);
+
+    /// Stage the credential hash from a verified departure for the exact call binding.
+    fn stage_departed_credential_revocation(
+        &self,
+        _call_id: &CallId,
+        _binding_id: CallBindingId,
+        _identity: &Identity,
+        _jti_hash: &JtiHash,
+        _observed_at: DateTime<Utc>,
+    ) {
+    }
+
+    /// Wait for revocations already staged for this participant to commit within a short deadline.
+    fn wait_for_revocation_persistence(
+        &self,
+        _call_id: &CallId,
+        _identity: &Identity,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        Box::pin(std::future::ready(true))
+    }
 
     /// Session-scoped variant of [`Self::note_participant_left`]
     /// (#1608): apply the local-only cleanup only when the stored

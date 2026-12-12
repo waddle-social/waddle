@@ -292,6 +292,7 @@ async fn drain_ownerless_retirement(
         fail_remove,
         occupancy: std::sync::Mutex::new(RoomOccupancy {
             waddle: vec![LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: identity.clone(),
                 participant_sid: Some(ParticipantSid::try_new(live_sid).expect("live SID")),

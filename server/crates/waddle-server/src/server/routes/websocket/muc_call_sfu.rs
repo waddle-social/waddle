@@ -1335,6 +1335,7 @@ mod tests {
         *old_admin.occupants.lock().expect("occupants") = [&alice, &bob]
             .into_iter()
             .map(|jid| LiveParticipant {
+                jti_hash: None,
                 identity: Identity::from_jid(jid.clone()),
                 participant_sid: None,
                 media_generation: None,
@@ -1475,6 +1476,7 @@ mod tests {
             .lock()
             .expect("occupants")
             .push(LiveParticipant {
+                jti_hash: None,
                 identity: alice_identity.clone(),
                 participant_sid: None,
                 media_generation: None,
