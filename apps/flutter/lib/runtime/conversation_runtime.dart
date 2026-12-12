@@ -1649,7 +1649,9 @@ class ConversationRuntime {
             if (_resource(_string(row['from'])) != selfNick)
               {
                 'jid': bareJid(jid).toLowerCase(),
-                'name': _names.peek(bareJid(jid)) ?? _resource(_string(row['from'])),
+                'name':
+                    _names.peek(bareJid(jid)) ??
+                    _resource(_string(row['from'])),
                 'nick': _resource(_string(row['from'])),
               },
     ];

@@ -905,17 +905,20 @@ void main() {
       await runtime.invoke('conversation.open', args);
       await _until(() => context.recorded('fetch_dm_history').isNotEmpty);
       await _flush();
-      Map<String, dynamic> message(String id, String body, [List? references]) =>
-          {
-            'id': id,
-            'origin_id': id,
-            'from': 'alice@example.org/phone',
-            'to': '$own/desktop',
-            'message_type': 'chat',
-            'body': body,
-            'timestamp': '2026-10-31T10:00:00Z',
-            'references': ?references,
-          };
+      Map<String, dynamic> message(
+        String id,
+        String body, [
+        List? references,
+      ]) => {
+        'id': id,
+        'origin_id': id,
+        'from': 'alice@example.org/phone',
+        'to': '$own/desktop',
+        'message_type': 'chat',
+        'body': body,
+        'timestamp': '2026-10-31T10:00:00Z',
+        'references': ?references,
+      };
       await runtime.onEvent({
         'type': 'message',
         'data': message('referenced', 'hey @Al look', [

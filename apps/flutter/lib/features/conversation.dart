@@ -2617,10 +2617,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                 ? null
                 : _mentionRecognizer(
                     '${message['id']}:${mention['start']}:$jid',
-                    () => _profile({
-                      'authorJid': jid,
-                      'author': label,
-                    }),
+                    () => _profile({'authorJid': jid, 'author': label}),
                   ),
           ),
         );

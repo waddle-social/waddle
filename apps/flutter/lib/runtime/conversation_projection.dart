@@ -115,8 +115,9 @@ bool _mentionWordChar(int rune) =>
     (rune >= 0x41 && rune <= 0x5a) ||
     (rune >= 0x61 && rune <= 0x7a) ||
     rune == 0x5f ||
-    rune > 0x7f && String.fromCharCode(rune).toLowerCase() !=
-        String.fromCharCode(rune).toUpperCase();
+    rune > 0x7f &&
+        String.fromCharCode(rune).toLowerCase() !=
+            String.fromCharCode(rune).toUpperCase();
 
 /// Mentions to highlight in a displayed body: XEP-0372 references first,
 /// then plain `@Name` text matching a room participant's display name or
@@ -206,7 +207,9 @@ List<Map<String, dynamic>> _displayMentions({
       }
     }
     if (hit == null ||
-        taken.any((range) => index < range.$2 && index + 1 + width > range.$1)) {
+        taken.any(
+          (range) => index < range.$2 && index + 1 + width > range.$1,
+        )) {
       index++;
       continue;
     }
@@ -227,7 +230,11 @@ List<Map<String, dynamic>> _displayMentions({
 }
 
 bool _isMentionSpace(int rune) =>
-    rune == 0x20 || rune == 0x09 || rune == 0x0a || rune == 0x0d || rune == 0xa0;
+    rune == 0x20 ||
+    rune == 0x09 ||
+    rune == 0x0a ||
+    rune == 0x0d ||
+    rune == 0xa0;
 
 List<Map<String, dynamic>> _displayMarkup(
   Map<String, dynamic> raw,
