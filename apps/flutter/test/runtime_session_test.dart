@@ -198,6 +198,51 @@ Future<void> _until(bool Function() condition, String operation) async {
 }
 
 void main() {
+  test('a refused pin lookup does not interrupt chat recovery', () async {
+    final transport = _Transport();
+    transport.handler = (method, args) async {
+      switch (method) {
+        case 'fetch_room_history':
+          return {'messages': [], 'is_complete': true};
+        case 'fetch_room_pins':
+          throw const RustTransportException('stanza_error', 'forbidden');
+        case 'discover_topology':
+          return {'channels': []};
+        default:
+          return null;
+      }
+    };
+    final runtime = SessionRuntime(
+      storage: _Storage()..values['session'] = 'private-token',
+      auth: _Auth(),
+      transportFactory: () async => transport,
+      platformInvoker: (_, _) async => null,
+    );
+    addTearDown(runtime.dispose);
+    final events = <Map<String, dynamic>>[];
+    final subscription = runtime.events.listen(events.add);
+    addTearDown(subscription.cancel);
+    await runtime.start();
+    bool called(String method) => transport.calls.any((v) => v.$1 == method);
+    await _until(() => called('connect'), 'transport subscription');
+    await runtime.conversations.invoke('conversation.open', {
+      'jid': 'chat@rooms.example',
+      'group': true,
+      'viewId': 'chat',
+      'atNewestEdge': false,
+    });
+    transport.controller.add({'type': 'connected', 'data': {}});
+    final errors = events.where((event) => event['topic'] == 'error');
+    await _until(
+      () => called('fetch_dm_bookmarks') || errors.isNotEmpty,
+      'room and home refresh',
+    );
+    expect(called('fetch_room_pins'), isTrue);
+    expect(errors, isEmpty);
+    expect(called('room_pin_permission'), isTrue);
+    expect(called('fetch_dm_bookmarks'), isTrue);
+  });
+
   test(
     'parking drains private state and restores the selected account after restart',
     () async {

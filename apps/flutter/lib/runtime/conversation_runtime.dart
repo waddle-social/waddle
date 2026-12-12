@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import '../transport/transport.dart' show RustTransportException;
 import 'context.dart';
 import 'name_cache.dart';
 
@@ -659,14 +660,20 @@ class ConversationRuntime {
       }
       await _history(view);
       if (view.group) {
-        final pins = await _rpc('fetch_room_pins', {'room_jid': view.jid});
-        if (!_valid(view)) {
-          return;
+        final lease = _RuntimeLease(context);
+        try {
+          final pins = await _rpc('fetch_room_pins', {'room_jid': view.jid});
+          if (!_valid(view)) return;
+          _pins[view.jid] = runtimeRows(pins)
+              .map((row) => _string(row['target_stanza_id']))
+              .where((id) => id.isNotEmpty)
+              .toSet();
+        } on RustTransportException catch (error) {
+          // Optional pin metadata must not abort reconnect after history loads.
+          // Keep the last known pins until a successful refresh.
+          if (error.code != 'stanza_error' && error.code != 'timeout') rethrow;
+          if (!_valid(view) || !lease.currentConnection) return;
         }
-        _pins[view.jid] = runtimeRows(pins)
-            .map((row) => _string(row['target_stanza_id']))
-            .where((id) => id.isNotEmpty)
-            .toSet();
         try {
           final permission = await _rpc('room_pin_permission', {
             'room_jid': view.jid,

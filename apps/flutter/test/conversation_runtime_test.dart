@@ -257,6 +257,33 @@ Future<void> _selfPresence(ConversationRuntime runtime) => runtime.onEvent({
 
 void main() {
   test(
+    'pin timeout preserves pins and a later refresh replaces them',
+    () async {
+      final context = _Context();
+      final runtime = ConversationRuntime(context);
+      addTearDown(runtime.dispose);
+      context.responses['fetch_room_pins'] = [
+        {'target_stanza_id': 'saved'},
+      ];
+      await runtime.invoke('conversation.open', viewArgs);
+      await _start(runtime);
+      expect(context.conversation['pinnedIds'], ['saved']);
+
+      await runtime.onEvent({'type': 'disconnected'});
+      context.callbacks['fetch_room_pins'] = (_) async =>
+          throw const RustTransportException('timeout', 'Timed out');
+      await _start(runtime);
+      expect(context.conversation['pinnedIds'], ['saved']);
+
+      await runtime.onEvent({'type': 'disconnected'});
+      context.callbacks.remove('fetch_room_pins');
+      context.responses['fetch_room_pins'] = [];
+      await _start(runtime);
+      expect(context.conversation['pinnedIds'], isEmpty);
+    },
+  );
+
+  test(
     'queued send is durable before wire and survives reconnect with the same origin',
     () async {
       final context = _Context();
