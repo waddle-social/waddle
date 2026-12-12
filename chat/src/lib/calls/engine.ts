@@ -137,6 +137,8 @@ export type RemoteMediaTrack = {
   kind: "audio" | "video";
   source: CallTrackSource;
   track: RemoteTrack;
+  /** True when the remote publication is muted on the SFU (e.g. server mute-all). */
+  muted?: boolean;
 };
 
 /**
@@ -337,6 +339,13 @@ export type CallEngineEvents = {
    * flicker. See `active-speakers.ts`.
    */
   activeSpeakersChanged: (identities: string[]) => void;
+  /** Fires when LiveKit mutes or unmutes the local microphone publication (including SFU server mute). */
+  localMicMuteChanged: (muted: boolean) => void;
+  /** Fires when LiveKit mutes or unmutes a remote microphone publication. */
+  remoteTrackMuteChanged: (info: {
+    publicationSid: string;
+    muted: boolean;
+  }) => void;
 };
 
 /**
@@ -391,6 +400,8 @@ export class CallEngine {
     transportReconnecting: new Set(),
     iceCredentialsRefreshed: new Set(),
     iceCredentialsExpired: new Set(),
+    localMicMuteChanged: new Set(),
+    remoteTrackMuteChanged: new Set(),
     activeSpeakersChanged: new Set(),
   };
 
@@ -1222,8 +1233,8 @@ export class CallEngine {
       update(RoomEvent.MediaDevicesChanged, scoped.mediaDevicesChanged);
       update(RoomEvent.MediaDevicesError, scoped.mediaDevicesError);
     }
-    update(RoomEvent.TrackMuted, this.handleTrackMuteChanged);
-    update(RoomEvent.TrackUnmuted, this.handleTrackMuteChanged);
+    update(RoomEvent.TrackMuted, this.handleTrackMuted);
+    update(RoomEvent.TrackUnmuted, this.handleTrackUnmuted);
     update(RoomEvent.ConnectionQualityChanged, this.handleConnectionQualityChanged);
     if (scoped) update(RoomEvent.ConnectionStateChanged, scoped.connectionStateChanged);
     update(RoomEvent.ActiveSpeakersChanged, this.handleActiveSpeakersChanged);
@@ -1284,6 +1295,7 @@ export class CallEngine {
       kind,
       source,
       track,
+      muted: Boolean(publication.isMuted),
     });
   };
 
@@ -1483,11 +1495,33 @@ export class CallEngine {
    * showing a stale trio for a mic that isn't capturing. Fires for
    * remote tracks too, hence the local-mic filter.
    */
-  private handleTrackMuteChanged = (
+  private handleTrackMuted = (
     publication: TrackPublication,
     participant: Participant,
   ) => {
-    if (!participant.isLocal) return;
+    this.handleTrackMuteChanged(publication, participant, true);
+  };
+
+  private handleTrackUnmuted = (
+    publication: TrackPublication,
+    participant: Participant,
+  ) => {
+    this.handleTrackMuteChanged(publication, participant, false);
+  };
+
+  private handleTrackMuteChanged = (
+    publication: TrackPublication,
+    participant: Participant,
+    muted: boolean,
+  ): void => {
+    if (!participant.isLocal) {
+      if (publication.source !== Track.Source.Microphone) return;
+      this.emit("remoteTrackMuteChanged", {
+        publicationSid: publication.trackSid,
+        muted,
+      });
+      return;
+    }
     if (publication.source === Track.Source.Camera) {
       // Camera mute stops the capture track, so an attached effect is no longer
       // live — surface the honest `no-camera` state (mirrors the mic's no-mic),
@@ -1497,6 +1531,7 @@ export class CallEngine {
       return;
     }
     if (publication.source !== Track.Source.Microphone) return;
+    this.emit("localMicMuteChanged", muted);
     this.emitMicAudioProcessing();
     // Unmute restarts the track; reconcile (idempotent) re-attaches if needed.
     void this.ensureAiNoiseFilter();

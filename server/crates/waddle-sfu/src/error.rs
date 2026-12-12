@@ -13,6 +13,12 @@ pub enum SfuError {
     #[error("invalid LiveKit participant sid")]
     InvalidParticipantSid,
 
+    #[error("invalid LiveKit track sid")]
+    InvalidTrackSid,
+
+    #[error("LiveKit returned a different track or mute state")]
+    UnexpectedTrackMuteResponse,
+
     #[error("invalid signaling-session binding")]
     InvalidSessionBinding,
 

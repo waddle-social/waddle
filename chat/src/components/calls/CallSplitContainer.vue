@@ -59,6 +59,11 @@ import {
   $mucMutedParticipants,
   mutedKeysForRoom,
 } from "@/lib/calls/call-mute";
+import {
+  $muteAllOffered,
+  $muteAllPending,
+  runRoomCallMuteAll,
+} from "@/lib/calls/call-mute-all";
 import { expectedRemoteIdentitiesForCallState } from "@/lib/calls/call-tiles";
 import {
   projectCallTiles,
@@ -272,6 +277,11 @@ const mutedParticipants = useStore($mucMutedParticipants);
 const mutedIdentityKeys = computed(() =>
   mutedKeysForRoom(normalizedRoomJid.value, mutedParticipants.value),
 );
+const muteAllOffered = useStore($muteAllOffered);
+const muteAllPending = useStore($muteAllPending);
+function onMuteAll(): void {
+  void runRoomCallMuteAll(props.xmppClient?.callCommandTransport() ?? null, state.value);
+}
 const selfSharePresentation = computed(() =>
   localScreenSharePresentation({
     screenShareEnabled: screenShareEnabled.value,
@@ -679,6 +689,8 @@ const parkingClass = css({ display: "none" });
           :raised-hand-available="isMucCall"
           :huddle="isMucCall"
           :raised-hand-active="selfHandRaised"
+          :mute-all-available="isMucCall && muteAllOffered"
+          :mute-all-pending="muteAllPending"
           @toggle-mic="toggleMic"
           @toggle-cam="toggleCam"
           @toggle-screen-share="toggleScreenShare"
@@ -690,6 +702,7 @@ const parkingClass = css({ display: "none" });
           @toggle-self-view="toggleCallSelfViewHidden"
           @send-reaction="onSendInCallReaction"
           @toggle-raised-hand="onToggleRaisedHand"
+          @mute-all="onMuteAll"
           @toggle-picture-in-picture="togglePictureInPicture"
           @hangup="onHangup"
         />

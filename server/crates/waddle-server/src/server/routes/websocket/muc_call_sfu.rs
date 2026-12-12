@@ -1155,6 +1155,24 @@ mod tests {
             fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
                 Box::pin(async { Ok(Vec::new()) })
             }
+            fn room_publications<'a>(
+                &'a self,
+                _: AdminCallSite,
+                _: &'a CallId,
+            ) -> AdminFuture<'a, Vec<waddle_sfu::ParticipantPublications>> {
+                panic!("unexpected call publication listing")
+            }
+
+            fn mute_published_track<'a>(
+                &'a self,
+                _: AdminCallSite,
+                _: &'a CallId,
+                _: &'a Identity,
+                _: &'a waddle_sfu::TrackSid,
+            ) -> AdminFuture<'a, waddle_sfu::TrackMuteOutcome> {
+                panic!("unexpected track mute")
+            }
+
             fn room_occupancy<'a>(
                 &'a self,
                 _site: AdminCallSite,

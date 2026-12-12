@@ -4,10 +4,15 @@ import {
   clearCallState,
   reportCallError,
   tearDownActiveCall,
-  type RawIqSender,
 } from "./call-store";
-import { broadcastMucCallSelfMute } from "./muc-call-actions";
-import { $callMicEnabled } from "./call-mic-state";
+import { asRawIqSender, broadcastMucCallSelfMute } from "./muc-call-actions";
+import {
+  $callMicEnabled,
+  beginLocalMicOp,
+  lastObservedLiveKitMicMuted,
+  recordLiveKitMicMuted,
+  resetLocalMicOps,
+} from "./call-mic-state";
 import { $callCamEnabled } from "./call-cam-state";
 import type { CallWireSender } from "./outbound";
 import { connectionStore } from "@/lib/connection-store";
@@ -86,26 +91,35 @@ let screenShareRequestGen = 0;
  */
 function setCallMic(next: boolean): Promise<void> {
   const gen = ++micRequestGen;
+  const finishLocalMicOp = beginLocalMicOp();
   $callMicEnabled.set(next); // optimistic
   const op = micOpChain.then(async () => {
-    if (gen !== micRequestGen) return; // a newer request superseded this one
     try {
+      if (gen !== micRequestGen) return; // a newer request superseded this one
+      recordLiveKitMicMuted(null);
       const { engine } = useCallEngine();
       await engine.setMicEnabled(next);
       if (gen !== micRequestGen) return; // superseded while awaiting the engine
+      const observedMuted = lastObservedLiveKitMicMuted();
+      const effectiveEnabled = observedMuted !== null ? !observedMuted : next;
+      if ($callMicEnabled.get() !== effectiveEnabled) {
+        $callMicEnabled.set(effectiveEnabled);
+      }
       clearMediaIssue("mic");
       // #1030: broadcast the new mute state as `urn:waddle:in-call:0`
       // presence so other participants' tiles and roster reflect it — the
       // authoritative, XMPP-native remote-mute path (no LiveKit data
       // channel). A no-op for DM calls; the broadcaster guards on an active
       // MUC call. Fire-and-forget: a failed presence self-heals on the next.
-      const sender = getSender();
-      if (sender) void broadcastMucCallSelfMute(sender as unknown as RawIqSender, !next);
+      const sender = asRawIqSender(getSender());
+      if (sender) void broadcastMucCallSelfMute(sender, !effectiveEnabled);
     } catch (err) {
       if (gen === micRequestGen) {
         $callMicEnabled.set(!next);
         recordMediaIssue("mic", err);
       }
+    } finally {
+      finishLocalMicOp();
     }
   });
   micOpChain = op;
@@ -237,6 +251,7 @@ export function resetCallControls(micEnabled: boolean, camEnabled: boolean): voi
   micRequestGen++;
   camRequestGen++;
   screenShareRequestGen++;
+  resetLocalMicOps();
   // Detach the new call's ops from any UNRESOLVED previous-call op (a
   // camera permission prompt or display picker still open): the stale
   // op is generation-dead when it finally settles, but chaining behind
@@ -272,8 +287,8 @@ export function seedCallControlsFromEngine(engine: {
   // reflects the ACTUAL published mic, re-broadcast the true mute so peers'
   // tiles/roster are accurate. No-op for DM calls; the broadcaster guards on
   // an active MUC call, and `getSender()` is null outside a live connection.
-  const sender = getSender();
-  if (sender) void broadcastMucCallSelfMute(sender as unknown as RawIqSender, !engine.micEnabled);
+  const sender = asRawIqSender(getSender());
+  if (sender) void broadcastMucCallSelfMute(sender, !engine.micEnabled);
 }
 
 /** Read the live call's peer label (`#room` for MUC, localpart for DM). */

@@ -2,7 +2,7 @@
 //!
 //! Talks the Twirp JSON protocol exposed by LiveKit's `RoomService`:
 //! `POST /twirp/livekit.RoomService/{ListRooms,ListParticipants,`
-//! `RemoveParticipant,UpdateParticipant,CreateRoom,DeleteRoom}` and the
+//! `RemoveParticipant,UpdateParticipant,MutePublishedTrack,CreateRoom,DeleteRoom}` and the
 //! AgentDispatchService's `CreateDispatch`.
 //! Authentication is an HS256-signed admin JWT. LiveKit's
 //! `RoomService` requires `roomCreate` for `DeleteRoom`, room-scoped
@@ -29,17 +29,19 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{encode, EncodingKey, Header};
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::call::{
     CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes,
-    ParticipantRemovalCause, ParticipantSid, RoomSid, TeardownTargetLite,
+    ParticipantRemovalCause, ParticipantSid, RoomSid, TeardownTargetLite, TrackSid,
 };
 use crate::companions::{CaptionWorkerName, ProbeRoomName};
 use crate::config::{ApiKey, ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
+use crate::publications::{ParticipantPublications, TrackPublication};
 use crate::token::JWT_CLOCK_SKEW;
 
 /// TTL of every admin JWT minted by [`ReqwestLiveKitAdmin`]. Each
@@ -65,7 +67,7 @@ pub enum AdminCallSite {
     Reconciliation,
     /// Forced end of calls on an SFU that was replaced.
     SfuDrain,
-    /// A moderator removed a participant from the call.
+    /// A room moderator used a call control.
     HostControl,
     /// A participant's publish permission is brought in line with their
     /// voice in the room: on a voice change, and re-asserted by the periodic
@@ -126,6 +128,15 @@ pub enum AdminOp {
     UpdateParticipant,
     ListRooms,
     RoomOccupancy,
+    RoomPublications,
+    MutePublishedTrack,
+}
+
+/// Whether LiveKit found the addressed publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackMuteOutcome {
+    Applied,
+    Missing,
 }
 
 /// Observer for final LiveKit admin failures after idempotent
@@ -314,6 +325,22 @@ pub trait LiveKitAdmin: Send + Sync + 'static {
         identity: &'a Identity,
         capabilities: MediaCapabilities,
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>>;
+
+    /// Mute only the publication named by this SID.
+    fn mute_published_track<'a>(
+        &'a self,
+        site: AdminCallSite,
+        room: &'a CallId,
+        identity: &'a Identity,
+        track_sid: &'a TrackSid,
+    ) -> Pin<Box<dyn Future<Output = Result<TrackMuteOutcome, SfuError>> + Send + 'a>>;
+
+    /// Snapshot the publications of participants with Waddle identities.
+    fn room_publications<'a>(
+        &'a self,
+        site: AdminCallSite,
+        room: &'a CallId,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ParticipantPublications>, SfuError>> + Send + 'a>>;
 
     /// Who LiveKit currently reports as connected to `room` — the
     /// authoritative cross-replica answer to "is anyone actually in
@@ -565,6 +592,27 @@ impl ReqwestLiveKitAdmin {
             body: truncate(body, 256),
         })
     }
+    async fn list_participants<T: DeserializeOwned>(
+        &self,
+        site: AdminCallSite,
+        room: &CallId,
+    ) -> Result<Vec<ListedParticipant<T>>, SfuError> {
+        self.post_returning::<_, ListParticipantsResponse<T>>(
+            site,
+            room,
+            "twirp/livekit.RoomService/ListParticipants",
+            &ListParticipantsRequest {
+                room: room.as_str(),
+            },
+        )
+        .await
+        .map(|result| {
+            result
+                .map(|response| response.participants)
+                .unwrap_or_default()
+        })
+    }
+
     async fn list_rooms_with_names(
         &self,
         site: AdminCallSite,
@@ -656,7 +704,7 @@ impl CaptionProbeAdmin for ReqwestLiveKitAdmin {
                     false,
                     "twirp/livekit.RoomService/ListParticipants",
                     &ListParticipantsRequest {
-                        room: room.as_str().to_owned(),
+                        room: room.as_str(),
                     },
                 )
                 .await?
@@ -790,50 +838,89 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
         })
     }
 
+    fn mute_published_track<'a>(
+        &'a self,
+        site: AdminCallSite,
+        room: &'a CallId,
+        identity: &'a Identity,
+        track_sid: &'a TrackSid,
+    ) -> Pin<Box<dyn Future<Output = Result<TrackMuteOutcome, SfuError>> + Send + 'a>> {
+        Box::pin(async move {
+            let result = self
+                .post_returning::<_, MutePublishedTrackResponse>(
+                    site,
+                    room,
+                    "twirp/livekit.RoomService/MutePublishedTrack",
+                    &MutePublishedTrackRequest {
+                        room: room.as_str(),
+                        identity: identity.as_livekit_identity(),
+                        track_sid: track_sid.as_str(),
+                        muted: true,
+                    },
+                )
+                .await
+                .and_then(
+                    |response| match response.and_then(|response| response.track) {
+                        Some(track) if track.sid == *track_sid && track.muted => {
+                            Ok(TrackMuteOutcome::Applied)
+                        }
+                        Some(_) => Err(SfuError::UnexpectedTrackMuteResponse),
+                        // LiveKit also returns a successful response with no
+                        // track when the participant's old SID disappeared.
+                        None => Ok(TrackMuteOutcome::Missing),
+                    },
+                );
+            self.observe(AdminOp::MutePublishedTrack, result)
+        })
+    }
+
+    fn room_publications<'a>(
+        &'a self,
+        site: AdminCallSite,
+        room: &'a CallId,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ParticipantPublications>, SfuError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let listing = self
+                .list_participants::<Vec<TrackPublication>>(site, room)
+                .await;
+            Ok(self
+                .observe(AdminOp::RoomPublications, listing)?
+                .into_iter()
+                .filter_map(|participant| {
+                    let jid = participant.identity.parse::<jid::FullJid>().ok()?;
+                    Some(ParticipantPublications {
+                        identity: Identity::from_jid(jid),
+                        binding_id: participant.attributes.binding_id,
+                        tracks: participant.tracks.unwrap_or_default(),
+                    })
+                })
+                .collect())
+        })
+    }
+
     fn room_occupancy<'a>(
         &'a self,
         site: AdminCallSite,
         room: &'a CallId,
     ) -> Pin<Box<dyn Future<Output = Result<RoomOccupancy, SfuError>> + Send + 'a>> {
-        let body = ListParticipantsRequest {
-            room: room.as_str().to_string(),
-        };
         Box::pin(async move {
-            let result = async {
-                let resp: Option<ListParticipantsResponse> = self
-                    .post_returning(
-                        site,
-                        room,
-                        "twirp/livekit.RoomService/ListParticipants",
-                        &body,
-                    )
-                    .await?;
-                // `None` => room not found on LiveKit => nobody connected.
-                let Some(resp) = resp else {
-                    return Ok(RoomOccupancy::default());
-                };
-                // LiveKit identities are the stringified FullJids we minted
-                // into the JWT `sub`. Parse each back into a typed
-                // [`Identity`]; anything that does not round-trip is a
-                // participant we did not issue (egress recorder, SIP,
-                // ingress). It can never be a ghost of ours, but it IS
-                // occupancy — count it rather than dropping it.
-                let mut occupancy = RoomOccupancy::default();
-                for participant in resp.participants {
-                    match participant.identity.parse::<jid::FullJid>() {
-                        Ok(jid) => occupancy.waddle.push(LiveParticipant {
-                            identity: Identity::from_jid(jid),
-                            participant_sid: participant.sid,
-                            media_generation: participant.attributes.media_generation,
-                            binding_id: participant.attributes.binding_id,
-                        }),
-                        Err(_) => occupancy.foreign += 1,
-                    }
+            let mut occupancy = RoomOccupancy::default();
+            // Non-JID participants count toward emptiness but are never
+            // owned Waddle sessions. Reconciliation does not need tracks.
+            let listing = self.list_participants::<IgnoredAny>(site, room).await;
+            for participant in self.observe(AdminOp::RoomOccupancy, listing)? {
+                match participant.identity.parse::<jid::FullJid>() {
+                    Ok(jid) => occupancy.waddle.push(LiveParticipant {
+                        identity: Identity::from_jid(jid),
+                        participant_sid: participant.sid,
+                        media_generation: participant.attributes.media_generation,
+                        binding_id: participant.attributes.binding_id,
+                    }),
+                    Err(_) => occupancy.foreign += 1,
                 }
-                Ok(occupancy)
             }
-            .await;
-            self.observe(AdminOp::RoomOccupancy, result)
+            Ok(occupancy)
         })
     }
 }
@@ -1027,32 +1114,43 @@ impl ParticipantPermission {
     }
 }
 
+#[derive(Serialize)]
+struct MutePublishedTrackRequest<'a> {
+    room: &'a str,
+    identity: String,
+    track_sid: &'a str,
+    muted: bool,
+}
+
+#[derive(Deserialize)]
+struct MutePublishedTrackResponse {
+    track: Option<TrackPublication>,
+}
+
 /// Twirp body for `livekit.RoomService/ListParticipants`.
 #[derive(Serialize)]
-struct ListParticipantsRequest {
-    room: String,
+struct ListParticipantsRequest<'a> {
+    room: &'a str,
 }
 
-/// Twirp response for `livekit.RoomService/ListParticipants`. LiveKit
-/// returns a `participants` array of `ParticipantInfo`; only the
-/// `identity`, `sid` and generation attributes are load-bearing for media
-/// reconciliation. Other
-/// fields (`state`, `tracks`, …) are ignored via serde's default unknown-field
-/// handling.
 #[derive(Deserialize)]
-struct ListParticipantsResponse {
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct ListParticipantsResponse<T = IgnoredAny> {
     #[serde(default)]
-    participants: Vec<ListedParticipant>,
+    participants: Vec<ListedParticipant<T>>,
 }
 
 #[derive(Deserialize)]
-struct ListedParticipant {
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct ListedParticipant<T> {
     #[serde(default)]
     identity: String,
     #[serde(default)]
     sid: Option<ParticipantSid>,
     #[serde(default)]
     attributes: ParticipantAttributes,
+    #[serde(default)]
+    tracks: Option<T>,
 }
 
 #[derive(Serialize)]
@@ -1624,7 +1722,125 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lookup_room_sends_a_names_filter_and_selects_the_exact_returned_room() {
+    async fn mute_published_track_sends_the_exact_publication_and_skips_missing_tracks() {
+        for (status, response, expected) in [
+            (
+                "400 Bad Request",
+                r#"{"code":"not_found","msg":"track gone"}"#,
+                TrackMuteOutcome::Missing,
+            ),
+            ("200 OK", "{}", TrackMuteOutcome::Missing),
+            (
+                "200 OK",
+                r#"{"track":{"sid":"TR_mic","muted":true}}"#,
+                TrackMuteOutcome::Applied,
+            ),
+        ] {
+            let (admin, request) = mock_admin_request("MutePublishedTrack", status, response).await;
+            let room = CallId::try_new("room@muc.example.com").expect("call");
+            let identity = Identity::from_jid("bob@example.com/web".parse().expect("JID"));
+            let track = TrackSid::try_new("TR_mic").expect("track");
+            let outcome = admin
+                .mute_published_track(AdminCallSite::HostControl, &room, &identity, &track)
+                .await
+                .expect("missing track is a skip");
+            assert_eq!(outcome, expected, "{status} {response}");
+            assert_eq!(
+                request.await.expect("request task"),
+                serde_json::json!({
+                    "room": "room@muc.example.com",
+                    "identity": "bob@example.com/web",
+                    "track_sid": "TR_mic",
+                    "muted": true
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn list_participants_preserves_track_types_and_proto_defaults() {
+        use crate::publications::{TrackKind, TrackSource};
+
+        let (admin, request) = mock_admin_request(
+            "ListParticipants",
+            "200 OK",
+            r#"{"participants":[{
+                "identity":"bob@example.com/web",
+                "sid":"PA_bob",
+                "tracks":[
+                    {"sid":"TR_mic","source":"MICROPHONE"},
+                    {"sid":"TR_share_audio","type":0,"source":4,"muted":true},
+                    {"sid":"TR_camera","type":"VIDEO","source":"CAMERA"}
+                ]
+            }]}"#,
+        )
+        .await;
+        let room = CallId::try_new("room@muc.example.com").expect("call");
+        let inventory = admin
+            .room_publications(AdminCallSite::HostControl, &room)
+            .await
+            .expect("publication inventory");
+        assert_eq!(
+            request.await.expect("request task"),
+            serde_json::json!({"room":"room@muc.example.com"})
+        );
+        assert_eq!(inventory.len(), 1);
+        let entry = &inventory[0];
+        assert_eq!(entry.identity.as_livekit_identity(), "bob@example.com/web");
+        assert_eq!(
+            entry
+                .tracks
+                .iter()
+                .map(|track| (track.sid.as_str(), track.kind, track.source, track.muted))
+                .collect::<Vec<_>>(),
+            [
+                ("TR_mic", TrackKind::Audio, TrackSource::Microphone, false),
+                (
+                    "TR_share_audio",
+                    TrackKind::Audio,
+                    TrackSource::ScreenShareAudio,
+                    true
+                ),
+                ("TR_camera", TrackKind::Video, TrackSource::Camera, false),
+            ]
+        );
+        let voice = entry
+            .tracks
+            .iter()
+            .filter(|track| track.is_voice())
+            .map(|track| track.sid.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(voice, ["TR_mic"]);
+    }
+
+    #[tokio::test]
+    async fn failed_publication_listing_is_observed_separately_from_occupancy() {
+        let (mut admin, request) =
+            mock_admin_request("ListParticipants", "503 Service Unavailable", "{}").await;
+        let observer = Arc::new(RecordingObserver::default());
+        admin.observer = observer.clone();
+        let call = CallId::try_new("room@muc.example.com").expect("call");
+        let result = admin
+            .room_publications(AdminCallSite::HostControl, &call)
+            .await;
+        assert!(matches!(
+            result,
+            Err(SfuError::AdminCallFailed { status: 503, .. })
+        ));
+        request.await.expect("request task");
+
+        let observed = observer.0.lock().expect("observer lock");
+        assert_eq!(observed.as_slice(), &[AdminOp::RoomPublications]);
+    }
+
+    async fn mock_admin_request(
+        method: &'static str,
+        status: &'static str,
+        response: &'static str,
+    ) -> (
+        ReqwestLiveKitAdmin,
+        tokio::task::JoinHandle<serde_json::Value>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1641,7 +1857,9 @@ mod tests {
                 bytes.extend_from_slice(&chunk[..read]);
                 if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
                     let headers = std::str::from_utf8(&bytes[..end]).expect("headers");
-                    assert!(headers.starts_with("POST /twirp/livekit.RoomService/ListRooms "));
+                    assert!(
+                        headers.starts_with(&format!("POST /twirp/livekit.RoomService/{method} "))
+                    );
                     let length = headers
                         .lines()
                         .find_map(|line| {
@@ -1662,15 +1880,24 @@ mod tests {
             let body: serde_json::Value =
                 serde_json::from_slice(&bytes[body_start..body_start + body_length])
                     .expect("request JSON");
-            let response = r#"{"rooms":[{"name":"other@muc.example.com","sid":"RM_other"},{"name":"wanted@muc.example.com","sid":"RM_wanted"}]}"#;
             stream.write_all(format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 response.len(), response,
             ).as_bytes()).await.expect("response");
             body
         });
         let mut admin = test_admin();
         admin.base_url = Url::parse(&format!("http://{address}/")).expect("test URL");
+        (admin, request)
+    }
+
+    #[tokio::test]
+    async fn lookup_room_sends_a_names_filter_and_selects_the_exact_returned_room() {
+        let (admin, request) = mock_admin_request(
+            "ListRooms",
+            "200 OK",
+            r#"{"rooms":[{"name":"other@muc.example.com","sid":"RM_other"},{"name":"wanted@muc.example.com","sid":"RM_wanted"}]}"#,
+        ).await;
         let room = CallId::try_new("wanted@muc.example.com").expect("call");
         let found = admin
             .lookup_room(AdminCallSite::Admission, &room)

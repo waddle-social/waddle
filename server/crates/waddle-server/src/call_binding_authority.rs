@@ -23,8 +23,8 @@ use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
 
 use crate::audit_trail::{
     current_trace_id, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailError,
-    AuditTrailStore, AuthorizedParticipant, CallAuditEvent, CallEndReason, ParticipantLeaveReason,
-    ParticipantObservation, ParticipantSnapshot, SfuId,
+    AuditTrailStore, AuthorizedParticipant, CallAuditEvent, CallEndReason, HostMuteTarget,
+    ParticipantLeaveReason, ParticipantObservation, ParticipantSnapshot, SfuId,
 };
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
@@ -775,6 +775,46 @@ impl CallBindingAuthority {
             Ok(Settle::Commit(()))
         })
         .await
+    }
+
+    /// Record the host's intent while the exact binding is still active.
+    pub(crate) async fn record_host_mute_all(
+        &self,
+        binding: &CallBinding,
+        actor: AuditActor,
+        targets: Vec<HostMuteTarget>,
+    ) -> Result<bool, CallBindingAuthorityError> {
+        self.check_owner(&binding.call_id)?;
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let expected = binding.clone();
+        let trace = current_trace_id();
+        self.db
+            .write(move |tx| {
+                let Some(current) =
+                    CallBindingStore::binding_in(tx, expected.id)?.filter(|current| {
+                        current.call_id == expected.call_id
+                            && current.provider_id == expected.provider_id
+                            && current.end.is_none()
+                            && current.termination_requested_at_ms.is_none()
+                    })
+                else {
+                    return Ok(false);
+                };
+                let record = AuditRecord::for_binding(
+                    crate::time::now_ms(),
+                    &current,
+                    trace,
+                    CallAuditEvent::HostMuteAll {
+                        actor,
+                        sfu: SfuId::of(&current),
+                        targets,
+                    },
+                )?;
+                AuditTrailStore::append(tx, &record)?;
+                Ok(true)
+            })
+            .await
     }
 
     /// Read an exact current binding even when its provider handle cannot

@@ -526,6 +526,38 @@ impl LiveKitAdmin for FlakyLookupAdmin {
         self.inner
             .update_participant(site, room, identity, capabilities)
     }
+    fn room_publications<'a>(
+        &'a self,
+        site: AdminCallSite,
+        room: &'a CallId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Vec<crate::ParticipantPublications>, crate::SfuError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.inner.room_publications(site, room)
+    }
+
+    fn mute_published_track<'a>(
+        &'a self,
+        site: AdminCallSite,
+        room: &'a CallId,
+        identity: &'a Identity,
+        track_sid: &'a crate::TrackSid,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<crate::TrackMuteOutcome, crate::SfuError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.inner
+            .mute_published_track(site, room, identity, track_sid)
+    }
+
     fn room_occupancy<'a>(
         &'a self,
         site: AdminCallSite,

@@ -332,7 +332,14 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
         || std::future::ready(None),
     )
     .await;
+    crate::server::routes::websocket::handlers::iq::register_mute_all(&state).await;
     (state, binding_database, manager)
+}
+
+/// Let a durable call fixture serve rooms to sessions of co-hosted tenants.
+#[cfg(feature = "test-support")]
+pub fn attach_co_hosted_room_hosts(state: &Arc<WebSocketState>) {
+    crate::server::routes::websocket::co_hosted::CoHosted::attach(state);
 }
 
 /// Exercise the production owning-tenant admission and publication seams for

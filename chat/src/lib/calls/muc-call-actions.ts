@@ -17,6 +17,7 @@ import {
   readMucCallSession,
 } from "./muc-call-session-cache";
 import type { CallMedia, LiveKitJoin } from "./types";
+import type { CallWireSender } from "./outbound";
 import {
   resumeCallAttempt,
   markCallAttemptAccepted,
@@ -383,6 +384,16 @@ export async function setMucCallHandRaised(
  * No-op (returns `false`) unless we're in an active MUC call with a known
  * nick and a wasm client that exposes the presence FFI.
  */
+/**
+ * Narrow a session-ready `CallWireSender` (backed by the same WASM client) to
+ * the MUC-call `RawIqSender` surface in one place instead of repeating casts.
+ */
+export function asRawIqSender(
+  sender: CallWireSender | RawIqSender | null,
+): RawIqSender | null {
+  return (sender as unknown as RawIqSender | null) ?? null;
+}
+
 export async function broadcastMucCallSelfMute(
   sender: RawIqSender,
   muted: boolean,

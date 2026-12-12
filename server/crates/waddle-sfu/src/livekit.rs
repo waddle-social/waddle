@@ -32,16 +32,17 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::admin::{
     admin_base_url_from_ws, AdminCallObserver, AdminCallSite, CaptionProbeAdmin, ListedRoom,
-    ListedRoomName, LiveKitAdmin, ReqwestLiveKitAdmin,
+    ListedRoomName, LiveKitAdmin, ReqwestLiveKitAdmin, TrackMuteOutcome,
 };
 use crate::call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
     MediaCapabilities, ObservedCallSids, ParticipantRemovalCause, ParticipantSid, RoomSid,
     SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
-    TeardownDisposition, TeardownTargetLite,
+    TeardownDisposition, TeardownTargetLite, TrackSid,
 };
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
+use crate::publications::ParticipantPublications;
 use crate::service::SessionPublication;
 use crate::tenant_calls::{CallRoomOwner, CallTenantScope, MintGrant};
 use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
@@ -1776,6 +1777,26 @@ impl LiveKitSfu {
 
     fn admin(&self) -> Arc<dyn LiveKitAdmin> {
         Arc::clone(&credential_snapshot(&self.credentials).admin)
+    }
+
+    pub(crate) async fn room_publications(
+        &self,
+        site: AdminCallSite,
+        call_id: &CallId,
+    ) -> Result<Vec<ParticipantPublications>, SfuError> {
+        self.admin().room_publications(site, call_id).await
+    }
+
+    pub(crate) async fn mute_published_track(
+        &self,
+        site: AdminCallSite,
+        call_id: &CallId,
+        identity: &Identity,
+        track_sid: &TrackSid,
+    ) -> Result<TrackMuteOutcome, SfuError> {
+        self.admin()
+            .mute_published_track(site, call_id, identity, track_sid)
+            .await
     }
 
     pub(crate) fn caption_probe_admin(&self) -> Option<Arc<dyn CaptionProbeAdmin>> {

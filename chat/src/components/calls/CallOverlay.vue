@@ -20,6 +20,9 @@ import {
 } from "@/lib/calls/call-controls";
 import { $callUiMode, resetCallUiModeAfterCallEnd } from "@/lib/calls/ui-mode";
 import { resetCallViewState } from "@/lib/calls/call-view-state";
+import { refreshMuteAllAvailability } from "@/lib/calls/call-mute-all";
+import { $ownRoomRoleByRoom } from "@/stores/own-room-role";
+import { bareJidKey } from "@/lib/xmpp/jid";
 
 /**
  * Engine lifecycle host for the call subsystem.
@@ -38,6 +41,7 @@ import { resetCallViewState } from "@/lib/calls/call-view-state";
  * truth. This component renders nothing visible.
  */
 const state = useStore($callState);
+const ownRoomRoles = useStore($ownRoomRoleByRoom);
 const { engine } = useCallEngine();
 
 function getSender(): CallWireSender | null {
@@ -121,6 +125,28 @@ watch(
         $callUiMode.set(resetCallUiModeAfterCallEnd());
       }
     });
+  },
+  { immediate: true },
+);
+
+// Discover whether the active room call offers urn:waddle:call:mute-all:0
+// to us. Re-checks whenever the room, call session, our live room role, or
+// connection readiness changes; clears immediately for 1:1 calls or idle.
+watch(
+  () => {
+    // A string key, so a role change in another room does not refire.
+    const current = state.value;
+    if (current.phase !== "active" || current.kind !== "muc") return "";
+    const room = bareJidKey(current.peer);
+    const role = ownRoomRoles.value[room] ?? "";
+    const ready = connectionStore.appState === "ready";
+    return `${room}|${current.sid}|${role}|${ready}`;
+  },
+  () => {
+    void refreshMuteAllAvailability(
+      connectionStore.client?.callCommandTransport() ?? null,
+      state.value,
+    );
   },
   { immediate: true },
 );
