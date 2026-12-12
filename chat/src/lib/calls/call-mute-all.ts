@@ -1,32 +1,33 @@
-import { atom, map } from "nanostores";
+import { atom } from "nanostores";
 import { toast } from "@/ui/toaster";
-import { bareJidKey, barePeerJid, resourceOf } from "@/lib/xmpp/jid";
-import type { MucRole } from "@/lib/xmpp/types";
-import type { WasmCallNotice } from "@/lib/xmpp/wasm-types";
+import { barePeerJid } from "@/lib/xmpp/jid";
 import { NS_ADHOC_COMMANDS } from "@/lib/xmpp/extension-commands/constants";
+import { rawDiscoItems } from "@/lib/xmpp/extension-commands/disco";
 import { requireRawIq } from "@/lib/xmpp/extension-commands/transport";
 import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 import {
   buildCommandIqXml,
-  escapeXml,
   parseCommandIqResponse,
-  readXmlAttr,
 } from "@/lib/xmpp/extension-commands/xml";
+import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
 import { $callState } from "./call-store";
 import { normalizeMucCallRoomJid } from "./muc-call-presence";
 import type { CallState } from "./types";
 
 export const MUTE_ALL_COMMAND_NODE = "urn:waddle:call:mute-all:0";
-const NS_DISCO_ITEMS = "http://jabber.org/protocol/disco#items";
+
 const MUTE_ALL_TOAST_ID = "call-mute-all-result";
-const MUTED_BY_MODERATOR_TOAST_ID = "call-muted-by-moderator";
-const MUTED_BY_MODERATOR_CODE = "muted-by-moderator";
 const MUTE_ALL_TOAST_DURATION_MS = 5_000;
+const DEFAULT_DISCOVERY_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000];
+
+const MUTE_ALL_SUCCESS_FALLBACK = "Muted everyone except moderators.";
+const MUTE_ALL_FORBIDDEN_MESSAGE = "Only moderators can mute everyone.";
+const MUTE_ALL_NO_CALL_MESSAGE = "There is no call to mute.";
+const MUTE_ALL_GENERIC_ERROR_MESSAGE = "Could not mute everyone. Try again.";
 
 type MuteAllNoteType = "info" | "warn" | "error";
 
 export interface MuteAllResult {
-  status: string;
   noteType: MuteAllNoteType;
   message: string;
 }
@@ -37,40 +38,21 @@ export const $muteAllOffered = atom<boolean>(false);
 /** True while a mute-all command IQ is in flight. */
 export const $muteAllPending = atom<boolean>(false);
 
-/**
- * Our own live MUC role per normalized room JID, fed by self-presence stanzas.
- * Watching this lets the call host re-run room command discovery as soon as
- * our moderator role is granted or revoked mid-call.
- */
-export const $ownRoomRoleByRoom = map<Record<string, MucRole>>({});
-
 let availabilityGen = 0;
+let discoveryRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function applyOwnRoomRolePresence(roomJid: string, role: MucRole | null): void {
-  const room = normalizeMucCallRoomJid(roomJid);
-  if (!room) return;
-  const current = $ownRoomRoleByRoom.get();
-  if (!role || role === "none") {
-    if (!(room in current)) return;
-    const next = { ...current };
-    delete next[room];
-    $ownRoomRoleByRoom.set(next);
-    return;
+function clearDiscoveryRetryTimer(): void {
+  if (discoveryRetryTimer !== null) {
+    clearTimeout(discoveryRetryTimer);
+    discoveryRetryTimer = null;
   }
-  if (current[room] === role) return;
-  $ownRoomRoleByRoom.set({ ...current, [room]: role });
-}
-
-function clearOwnRoomRoles(): void {
-  if (Object.keys($ownRoomRoleByRoom.get()).length === 0) return;
-  $ownRoomRoleByRoom.set({});
 }
 
 export function resetMuteAllState(): void {
   availabilityGen += 1;
+  clearDiscoveryRetryTimer();
   $muteAllOffered.set(false);
   $muteAllPending.set(false);
-  clearOwnRoomRoles();
 }
 
 export async function discoverRoomCallMuteAll(
@@ -79,28 +61,47 @@ export async function discoverRoomCallMuteAll(
 ): Promise<boolean> {
   const bareRoom = barePeerJid(roomJid).trim();
   if (!bareRoom) return false;
-  try {
-    if (typeof xmpp.getDiscoItems === "function") {
-      const result = await xmpp.getDiscoItems(bareRoom, NS_ADHOC_COMMANDS);
-      return (result.items ?? []).some((item) => item.node === MUTE_ALL_COMMAND_NODE);
-    }
-    if (typeof xmpp.send_raw_iq !== "function") return false;
-    const xml = `<iq type="get" id="${crypto.randomUUID()}" to="${escapeXml(bareRoom)}"><query xmlns="${NS_DISCO_ITEMS}" node="${NS_ADHOC_COMMANDS}"/></iq>`;
-    const responseXml = await xmpp.send_raw_iq(xml);
-    for (const [, attrs] of responseXml.matchAll(/<item\b([^>]*)\/?>(?:<\/item>)?/g)) {
-      if (readXmlAttr(attrs, "node") === MUTE_ALL_COMMAND_NODE) {
-        return true;
-      }
-    }
-    return false;
-  } catch {
-    return false;
-  }
+  const items = await rawDiscoItems(xmpp, bareRoom, NS_ADHOC_COMMANDS, {
+    throwOnError: true,
+  });
+  return items.some((item) => item.node === MUTE_ALL_COMMAND_NODE);
 }
 
 function normalizeNoteType(type?: string): MuteAllNoteType {
   if (type === "warn" || type === "error" || type === "info") return type;
   return "info";
+}
+
+function toastToneForNote(noteType: MuteAllNoteType): "neutral" | "warning" | "danger" {
+  if (noteType === "warn") return "warning";
+  if (noteType === "error") return "danger";
+  return "neutral";
+}
+
+function extractErrorConditionFromXml(xml: string): string | undefined {
+  if (!/<iq\b[^>]*type=["']error["']/i.test(xml)) return undefined;
+  if (/<forbidden\b/i.test(xml)) return "forbidden";
+  if (/<item-not-found\b/i.test(xml)) return "item-not-found";
+  return "unknown";
+}
+
+function stanzaErrorCondition(err: unknown): string | undefined {
+  const fromContext = stanzaErrorContext(err).condition;
+  if (fromContext) return fromContext;
+  const text =
+    err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  if (!text) return undefined;
+  const lower = text.toLowerCase();
+  if (lower.includes("forbidden")) return "forbidden";
+  if (lower.includes("item-not-found")) return "item-not-found";
+  return undefined;
+}
+
+function friendlyMuteAllErrorMessage(err: unknown): string {
+  const condition = stanzaErrorCondition(err);
+  if (condition === "forbidden") return MUTE_ALL_FORBIDDEN_MESSAGE;
+  if (condition === "item-not-found") return MUTE_ALL_NO_CALL_MESSAGE;
+  return MUTE_ALL_GENERIC_ERROR_MESSAGE;
 }
 
 export async function executeRoomCallMuteAll(
@@ -109,113 +110,108 @@ export async function executeRoomCallMuteAll(
 ): Promise<MuteAllResult> {
   const bareRoom = barePeerJid(roomJid).trim();
   if (!bareRoom) {
-    throw new Error("Cannot mute all without a room address.");
+    throw new Error("missing-room");
   }
   const sendRawIq = requireRawIq(xmpp);
   const iqXml = buildCommandIqXml(bareRoom, MUTE_ALL_COMMAND_NODE, "execute");
   const responseXml = await sendRawIq(iqXml);
+  const xmlCondition = extractErrorConditionFromXml(responseXml);
+  if (xmlCondition) {
+    throw Object.assign(new Error(xmlCondition), { condition: xmlCondition });
+  }
   const parsed = parseCommandIqResponse(responseXml);
   const note = parsed.notes[0];
-  const noteType = normalizeNoteType(note?.type);
-  const message = note?.value || (parsed.status === "completed" ? "Muted all participants." : "Could not mute all participants.");
-  return {
-    status: parsed.status ?? "completed",
-    noteType,
-    message,
-  };
+  const completed = parsed.status === undefined || parsed.status === "completed";
+  const noteType = note
+    ? normalizeNoteType(note.type)
+    : completed
+      ? "info"
+      : "error";
+  const message =
+    note?.value
+    || (completed ? MUTE_ALL_SUCCESS_FALLBACK : MUTE_ALL_GENERIC_ERROR_MESSAGE);
+  return { noteType, message };
+}
+
+function isSameActiveMucCall(targetRoom: string, targetSid: string): boolean {
+  const current = $callState.get();
+  return (
+    current.phase === "active"
+    && current.kind === "muc"
+    && current.sid === targetSid
+    && normalizeMucCallRoomJid(current.peer) === targetRoom
+  );
 }
 
 export async function refreshMuteAllAvailability(
   xmpp: XmppSendIq | null,
   callState: CallState,
-): Promise<boolean> {
+  options?: { retryDelaysMs?: readonly number[] },
+): Promise<void> {
   const gen = ++availabilityGen;
+  clearDiscoveryRetryTimer();
   if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) {
     $muteAllOffered.set(false);
-    return false;
+    return;
   }
   const targetRoom = normalizeMucCallRoomJid(callState.peer);
   const targetSid = callState.sid;
-  const offered = await discoverRoomCallMuteAll(xmpp, callState.peer);
-  if (gen !== availabilityGen) return false;
-  const current = $callState.get();
-  if (
-    current.phase !== "active"
-    || current.kind !== "muc"
-    || current.sid !== targetSid
-    || normalizeMucCallRoomJid(current.peer) !== targetRoom
-  ) {
-    $muteAllOffered.set(false);
-    return false;
-  }
-  $muteAllOffered.set(offered);
-  return offered;
+  const retryDelays = options?.retryDelaysMs ?? DEFAULT_DISCOVERY_RETRY_DELAYS_MS;
+
+  const attempt = async (retryIndex: number): Promise<void> => {
+    try {
+      const offered = await discoverRoomCallMuteAll(xmpp, callState.peer);
+      if (gen !== availabilityGen) return;
+      if (!isSameActiveMucCall(targetRoom, targetSid)) {
+        $muteAllOffered.set(false);
+        return;
+      }
+      $muteAllOffered.set(offered);
+    } catch {
+      if (gen !== availabilityGen) return;
+      if (!isSameActiveMucCall(targetRoom, targetSid)) {
+        $muteAllOffered.set(false);
+        return;
+      }
+      const delay = retryDelays[retryIndex];
+      if (delay === undefined) return;
+      discoveryRetryTimer = setTimeout(() => {
+        discoveryRetryTimer = null;
+        if (gen !== availabilityGen || !isSameActiveMucCall(targetRoom, targetSid)) {
+          return;
+        }
+        void attempt(retryIndex + 1);
+      }, delay);
+    }
+  };
+
+  await attempt(0);
 }
 
 export async function runRoomCallMuteAll(
   xmpp: XmppSendIq | null,
   callState: CallState,
-): Promise<MuteAllResult | null> {
-  if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) return null;
-  if ($muteAllPending.get()) return null;
+): Promise<void> {
+  if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) return;
+  if ($muteAllPending.get()) return;
   $muteAllPending.set(true);
   try {
     const result = await executeRoomCallMuteAll(xmpp, callState.peer);
     toast({
       id: MUTE_ALL_TOAST_ID,
       title: result.message,
-      tone: result.noteType === "error" ? "danger" : "neutral",
+      tone: toastToneForNote(result.noteType),
       duration: MUTE_ALL_TOAST_DURATION_MS,
     });
-    return result;
   } catch (err) {
-    const message = err instanceof Error && err.message
-      ? err.message
-      : "Could not mute all participants.";
     toast({
       id: MUTE_ALL_TOAST_ID,
-      title: message,
+      title: friendlyMuteAllErrorMessage(err),
       tone: "danger",
       duration: MUTE_ALL_TOAST_DURATION_MS,
     });
     void refreshMuteAllAvailability(xmpp, $callState.get());
-    return null;
   } finally {
     $muteAllPending.set(false);
   }
-}
-
-export function handleMutedByModeratorNotice(input: {
-  notice: WasmCallNotice;
-  from?: string;
-  to?: string;
-  callState: CallState;
-  selfFullJid: string;
-}): boolean {
-  if (input.notice.code !== MUTED_BY_MODERATOR_CODE) return false;
-  const { callState, from, to, selfFullJid } = input;
-  if (callState.phase !== "active" || callState.kind !== "muc") return true;
-  if (!from || from.includes("/")) return true;
-  if (normalizeMucCallRoomJid(from) !== normalizeMucCallRoomJid(callState.peer)) {
-    return true;
-  }
-  const expectedResource = resourceOf(selfFullJid);
-  const toResource = to ? resourceOf(to) : "";
-  if (!expectedResource || !toResource || toResource !== expectedResource) {
-    return true;
-  }
-  if (to && bareJidKey(to) !== bareJidKey(selfFullJid)) {
-    return true;
-  }
-  const actor = input.notice.values
-    .find((entry) => entry.name === "actor")
-    ?.value.trim();
-  const title = actor ? `${actor} muted your audio` : "A moderator muted your audio";
-  toast({
-    id: MUTED_BY_MODERATOR_TOAST_ID,
-    title,
-    tone: "neutral",
-    duration: MUTE_ALL_TOAST_DURATION_MS,
-  });
-  return true;
 }

@@ -24,10 +24,14 @@ import {
 } from "./muc-call-live-participants";
 import { clearAllMediaIssues, recordMediaIssue } from "./call-media-issues";
 import { clearDmCallActivity } from "./dm-call-activity";
-import { $callMicEnabled } from "./call-mic-state";
+import {
+  $callMicEnabled,
+  isLocalMicOpPending,
+  recordLiveKitMicMuted,
+  resetLocalMicOps,
+} from "./call-mic-state";
 import { $callCamEnabled } from "./call-cam-state";
-import { broadcastMucCallSelfMute } from "./muc-call-actions";
-import type { RawIqSender } from "./call-store";
+import { asRawIqSender, broadcastMucCallSelfMute } from "./muc-call-actions";
 import { forgetDmCallJoin } from "./dm-call-join-cache";
 import {
   enumerateCallDevices,
@@ -614,11 +618,13 @@ export function useCallEngine(): {
       );
     });
     singletonEngine.on("localMicMuteChanged", (muted) => {
+      recordLiveKitMicMuted(muted);
+      if (isLocalMicOpPending()) return;
       const enabled = !muted;
       if ($callMicEnabled.get() === enabled) return;
       $callMicEnabled.set(enabled);
-      const sender = currentCallWireSender();
-      if (sender) void broadcastMucCallSelfMute(sender as unknown as RawIqSender, muted);
+      const sender = asRawIqSender(currentCallWireSender());
+      if (sender) void broadcastMucCallSelfMute(sender, muted);
     });
     singletonEngine.on("remoteTrackMuteChanged", ({ publicationSid, muted }) => {
       let changed = false;
@@ -796,6 +802,7 @@ export function useCallEngine(): {
       // Drop the active-speaker highlight + its pending sweep so a stale
       // speaker from the call that just ended can't bleed into the next one.
       resetActiveSpeakers();
+      resetLocalMicOps();
       syncScreenShareEnabled(false);
       // Drop any "joined without mic/camera" notice — it belongs to the
       // call that just ended, not the next one.

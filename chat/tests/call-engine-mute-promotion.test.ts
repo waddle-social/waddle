@@ -95,10 +95,9 @@ describe("engine LiveKit track mute promotion", () => {
     const fakeRoom = createFakeRoom();
     attachFakeRoom(engine, fakeRoom);
 
-    const observed: Array<{ participantIdentity: string; publicationSid: string; muted: boolean }> = [];
+    const observed: Array<{ publicationSid: string; muted: boolean }> = [];
     engine.on("remoteTrackMuteChanged", (info) =>
       observed.push({
-        participantIdentity: info.participantIdentity,
         publicationSid: info.publicationSid,
         muted: info.muted,
       }),
@@ -117,8 +116,8 @@ describe("engine LiveKit track mute promotion", () => {
 
     detachFakeRoom(engine, fakeRoom);
     expect(observed).toEqual([
-      { participantIdentity: "carol@example.com/phone", publicationSid: "tr-remote-mic", muted: true },
-      { participantIdentity: "carol@example.com/phone", publicationSid: "tr-remote-mic", muted: false },
+      { publicationSid: "tr-remote-mic", muted: true },
+      { publicationSid: "tr-remote-mic", muted: false },
     ]);
   });
 
@@ -167,6 +166,59 @@ describe("engine LiveKit track mute promotion", () => {
       { identity: "carol@example.com/phone" },
     );
     detachFakeRoom(engine, fakeRoom);
+  });
+
+  test("fast mute-then-unmute does not flicker when the superseded mute emits TrackMuted", async () => {
+    const { engine } = useCallEngine();
+    const fakeRoom = createFakeRoom();
+    let releaseFirstMute!: () => void;
+    let callCount = 0;
+    fakeRoom.localParticipant.setMicrophoneEnabled = async (enabled: boolean) => {
+      callCount += 1;
+      fakeRoom.setMicrophoneCalls.push(enabled);
+      if (callCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstMute = resolve;
+        });
+        // LiveKit emits TrackMuted for the first (now-superseded) mute op.
+        fakeRoom.emit(
+          RoomEvent.TrackMuted,
+          { source: Track.Source.Microphone, trackSid: "tr-local-mic", isMuted: true },
+          { identity: "bob@example.com/web", isLocal: true },
+        );
+      } else {
+        fakeRoom.emit(
+          RoomEvent.TrackUnmuted,
+          { source: Track.Source.Microphone, trackSid: "tr-local-mic", isMuted: false },
+          { identity: "bob@example.com/web", isLocal: true },
+        );
+      }
+    };
+    attachFakeRoom(engine, fakeRoom);
+
+    try {
+      resetCallControls(true, false);
+      const states: boolean[] = [];
+      const unsubscribe = $callMicEnabled.listen((val) => states.push(val));
+
+      // Fast mute enters LiveKit, then user immediately clicks unmute while mute is in flight.
+      const muteOp = toggleMic();
+      await Promise.resolve();
+      const unmuteOp = toggleMic();
+      expect($callMicEnabled.get()).toBe(true);
+
+      // Let the first mute op finish and emit TrackMuted.
+      releaseFirstMute();
+      await Promise.all([muteOp, unmuteOp]);
+      unsubscribe();
+
+      // Only the initial optimistic false -> true; never flickered back to false.
+      expect(states).toEqual([false, true]);
+      expect($callMicEnabled.get()).toBe(true);
+      expect(fakeRoom.setMicrophoneCalls).toEqual([false, true]);
+    } finally {
+      detachFakeRoom(engine, fakeRoom);
+    }
   });
 });
 

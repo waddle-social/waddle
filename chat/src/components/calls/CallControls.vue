@@ -26,7 +26,6 @@ import {
   Users,
   Video,
   VideoOff,
-  VolumeX,
 } from "lucide-vue-next";
 import type { CallViewMode } from "@/lib/calls/view-mode";
 import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
@@ -286,6 +285,11 @@ function selectReaction(emoji: string): void {
   closeReactions(true);
 }
 
+function onMuteAllClick(): void {
+  if (props.muteAllPending) return;
+  emit("muteAll");
+}
+
 function onDocumentPointerDown(event: PointerEvent): void {
   const target = event.target as Node | null;
   if (target && reactionsWrapEl.value?.contains(target)) return;
@@ -321,6 +325,7 @@ const ctlClass = cx(huddleCtl(), css({
   position: "relative",
   "& svg": { width: "20px", height: "20px", flex: "none" },
   _expanded: { bg: "action.subtle", color: "action.text" },
+  "&[aria-disabled='true']": { opacity: 0.6 },
   _focusVisible: { outline: "focus", outlineOffset: "2px" },
   _narrow: { width: "52px", height: "52px", px: 0 },
 }));
@@ -508,11 +513,11 @@ onBeforeUnmount(() => {
         type="button"
         :class="ctlClass"
         aria-label="Mute all"
-        :disabled="muteAllPending"
-        @click="emit('muteAll')"
+        :aria-busy="muteAllPending ? 'true' : undefined"
+        :aria-disabled="muteAllPending ? 'true' : undefined"
+        @click="onMuteAllClick"
       >
-        <VolumeX aria-hidden="true" />
-        <span :class="isExpanded ? ctlLabelClass : srOnly">Mute all</span>
+        <MicOff aria-hidden="true" />
       </button>
     </AppTooltip>
     <AppTooltip :label="participantsOpen ? 'Close participants' : 'Open participants'">

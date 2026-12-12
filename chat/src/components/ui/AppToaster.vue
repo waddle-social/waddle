@@ -12,6 +12,7 @@ import { toaster, type ToastMeta } from "@/ui/toaster";
  */
 const TONE_BORDER: Record<string, string> = {
   live: "var(--colors-live)",
+  warning: "var(--colors-warning)",
   danger: "var(--colors-danger)",
   neutral: "var(--colors-elev-2)",
 };

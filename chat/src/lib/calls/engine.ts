@@ -338,16 +338,14 @@ export type CallEngineEvents = {
    * tile. LiveKit already debounces; the UI adds a brief hold on top to avoid
    * flicker. See `active-speakers.ts`.
    */
+  activeSpeakersChanged: (identities: string[]) => void;
   /** Fires when LiveKit mutes or unmutes the local microphone publication (including SFU server mute). */
   localMicMuteChanged: (muted: boolean) => void;
   /** Fires when LiveKit mutes or unmutes a remote microphone publication. */
   remoteTrackMuteChanged: (info: {
-    participantIdentity: string;
     publicationSid: string;
-    source: CallTrackSource;
     muted: boolean;
   }) => void;
-  activeSpeakersChanged: (identities: string[]) => void;
 };
 
 /**
@@ -1514,14 +1512,12 @@ export class CallEngine {
   private handleTrackMuteChanged = (
     publication: TrackPublication,
     participant: Participant,
-    muted: boolean = Boolean(publication.isMuted),
+    muted: boolean,
   ): void => {
     if (!participant.isLocal) {
       if (publication.source !== Track.Source.Microphone) return;
       this.emit("remoteTrackMuteChanged", {
-        participantIdentity: participant.identity,
         publicationSid: publication.trackSid,
-        source: "microphone",
         muted,
       });
       return;

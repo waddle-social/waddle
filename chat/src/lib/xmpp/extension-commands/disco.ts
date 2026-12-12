@@ -9,21 +9,34 @@ import { formFieldValue } from "./form-fields";
 import type { DiscoveredExtensionCommand, DiscoItem, ExtensionCommandScope, XmppSendIq } from "./types";
 import { decodeXml, escapeXml, readXmlAttr } from "./xml";
 
-async function rawDiscoItems(xmpp: XmppSendIq, jid: string, node?: string): Promise<DiscoItem[]> {
+export async function rawDiscoItems(
+  xmpp: XmppSendIq,
+  jid: string,
+  node?: string,
+  options?: { throwOnError?: boolean },
+): Promise<DiscoItem[]> {
   if (typeof xmpp.getDiscoItems === "function") {
-    const result = await xmpp.getDiscoItems(jid, node);
-    return result.items ?? [];
+    try {
+      const result = await xmpp.getDiscoItems(jid, node);
+      return result.items ?? [];
+    } catch (err) {
+      if (options?.throwOnError) throw err;
+      return [];
+    }
   }
   if (typeof xmpp.send_raw_iq !== "function") return [];
   const nodeAttr = node ? ` node="${escapeXml(node)}"` : "";
   try {
-    const responseXml = await xmpp.send_raw_iq(`<iq type="get" id="${crypto.randomUUID()}" to="${escapeXml(jid)}"><query xmlns="http://jabber.org/protocol/disco#items"${nodeAttr}/></iq>`);
+    const responseXml = await xmpp.send_raw_iq(
+      `<iq type="get" id="${crypto.randomUUID()}" to="${escapeXml(jid)}"><query xmlns="http://jabber.org/protocol/disco#items"${nodeAttr}/></iq>`,
+    );
     return Array.from(responseXml.matchAll(/<item\b([^>]*)\/?>(?:<\/item>)?/g)).map(([, attrs]) => ({
       jid: readXmlAttr(attrs, "jid"),
       node: readXmlAttr(attrs, "node"),
       name: readXmlAttr(attrs, "name"),
     }));
-  } catch {
+  } catch (err) {
+    if (options?.throwOnError) throw err;
     return [];
   }
 }

@@ -20,11 +20,9 @@ import {
 } from "@/lib/calls/call-controls";
 import { $callUiMode, resetCallUiModeAfterCallEnd } from "@/lib/calls/ui-mode";
 import { resetCallViewState } from "@/lib/calls/call-view-state";
-import {
-  $ownRoomRoleByRoom,
-  refreshMuteAllAvailability,
-} from "@/lib/calls/call-mute-all";
-import { normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
+import { refreshMuteAllAvailability } from "@/lib/calls/call-mute-all";
+import { $ownRoomRoleByRoom } from "@/stores/own-room-role";
+import { bareJidKey } from "@/lib/xmpp/jid";
 
 /**
  * Engine lifecycle host for the call subsystem.
@@ -140,7 +138,7 @@ watch(
     if (current.phase !== "active" || current.kind !== "muc") {
       return { kind: "none" as const };
     }
-    const room = normalizeMucCallRoomJid(current.peer);
+    const room = bareJidKey(current.peer);
     return {
       kind: "muc" as const,
       room,
