@@ -98,7 +98,7 @@ fun richBlocksOf(
 /**
  * Received XEP-0372 member mentions labelled by WHO they reference, not
  * by what the sender typed (#2917): the runs of one reference range read
- * `@` + [nameOf] its URI, carrying the first run's marks. A mention whose
+ * [nameOf] its URI (no `@`: the highlight marks it as a mention), carrying the first run's marks. A mention whose
  * target has no known name reads as the target's localpart, never the
  * sender's text; broadcast ranges (`everyone` / `here`) are never
  * relabelled. Adjacent runs of one range (same URI and start) are the
@@ -127,7 +127,7 @@ private fun RichBlock.Paragraph.withMentionLabels(nameOf: (String) -> String?): 
         }
         var next = index + 1
         while (next < runs.size && runs[next].mentionUri == uri && runs[next].mentionStart == run.mentionStart) next++
-        out += run.copy(text = "@$name")
+        out += run.copy(text = name)
         index = next
     }
     return RichBlock.Paragraph(out)

@@ -274,7 +274,7 @@ class RichBodyTest {
         val result = blocks(body, references = listOf(mention("xmpp:Alice@Waddle.Social", 4u, 9u)))
             .withMentionLabels { uri -> if (uri == "xmpp:Alice@Waddle.Social") "Alice Liddell" else null }
         val runs = (result[0] as RichBlock.Paragraph).runs
-        assertEquals(listOf("hey ", "@Alice Liddell", " look"), runs.map { it.text })
+        assertEquals(listOf("hey ", "Alice Liddell", " look"), runs.map { it.text })
         assertEquals("xmpp:Alice@Waddle.Social", runs[1].mentionUri)
     }
 
@@ -287,7 +287,7 @@ class RichBodyTest {
             references = listOf(mention("xmpp:alice@waddle.social", 0u, 6u)),
         ).withMentionLabels { "Alice Liddell" }
         val runs = (result[0] as RichBlock.Paragraph).runs
-        assertEquals(listOf("@Alice Liddell", "!"), runs.map { it.text })
+        assertEquals(listOf("Alice Liddell", "!"), runs.map { it.text })
         assertTrue(runs[0].bold)
     }
 
@@ -300,7 +300,7 @@ class RichBodyTest {
             references = listOf(mention("xmpp:b%23ob@waddle.social", 0u, 7u)),
             broadcasts = listOf(WaddleBroadcastSpan(kind = WaddleBroadcastKind.EVERYONE, start = 12u, end = 21u)),
         ).withMentionLabels { uri -> if (uri == BROADCAST_EVERYONE) "Everyone Else" else null }
-        assertEquals("@b#ob and @everyone", paragraphText(result[0]))
+        assertEquals("b#ob and @everyone", paragraphText(result[0]))
     }
 
     @Test
@@ -313,6 +313,6 @@ class RichBodyTest {
                 mention("xmpp:alice@waddle.social", 3u, 6u),
             ),
         ).withMentionLabels { "Alice" }
-        assertEquals(listOf("@Alice", "@Alice"), (result[0] as RichBlock.Paragraph).runs.map { it.text })
+        assertEquals(listOf("Alice", "Alice"), (result[0] as RichBlock.Paragraph).runs.map { it.text })
     }
 }

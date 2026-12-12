@@ -322,20 +322,30 @@ private fun ConversationScaffold(
                     trustedMediaOrigin = trustedMediaOrigin,
                 )
             }
-            val timeline: @Composable ColumnScope.() -> Unit = {
-                TimelineList(
-                    entries = state.entries,
-                    isLoadingOlder = state.isLoadingOlder,
-                    reachedHistoryStart = state.reachedHistoryStart,
-                    onTopReached = viewModel::loadOlder,
-                    actions = rowActions,
-                    context = rowContext,
-                    modifier = Modifier.weight(1f),
-                    onAtNewestEdgeChanged = viewModel::onAtNewestEdgeChanged,
-                    loadingFirstPage = state.awaitingFirstPage,
-                    emptyState = { TimelineEmpty(kind) },
-                    newestAtTop = state.newestFirst,
+            val mentionNames = LocalDisplayNames.current
+            val openMention: (String) -> Unit = { jid ->
+                profileTarget = MessageAuthor(
+                    name = mentionNames.labelOf(jid, fallback = jid.substringBefore('@')),
+                    jid = jid,
+                    nick = null,
                 )
+            }
+            val timeline: @Composable ColumnScope.() -> Unit = {
+                CompositionLocalProvider(LocalOpenMention provides openMention) {
+                    TimelineList(
+                        entries = state.entries,
+                        isLoadingOlder = state.isLoadingOlder,
+                        reachedHistoryStart = state.reachedHistoryStart,
+                        onTopReached = viewModel::loadOlder,
+                        actions = rowActions,
+                        context = rowContext,
+                        modifier = Modifier.weight(1f),
+                        onAtNewestEdgeChanged = viewModel::onAtNewestEdgeChanged,
+                        loadingFirstPage = state.awaitingFirstPage,
+                        emptyState = { TimelineEmpty(kind) },
+                        newestAtTop = state.newestFirst,
+                    )
+                }
             }
             val slashCommands = slashCommandHost
                 ?.let { host -> host.controller.commands.collectAsStateWithLifecycle().value }

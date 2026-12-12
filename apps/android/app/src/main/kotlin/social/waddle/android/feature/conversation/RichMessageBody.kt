@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
@@ -34,8 +35,15 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import social.waddle.android.client.RichBlock
 import social.waddle.android.client.RichInlineRun
+import social.waddle.android.client.bareJidOfMentionUri
 import social.waddle.android.theme.MonoFamily
 import social.waddle.android.theme.Waddle
+
+/**
+ * Opens the profile of a tapped @mention, given the mentioned account's
+ * bare JID. `null` (previews, goldens) leaves mentions styled but inert.
+ */
+val LocalOpenMention = staticCompositionLocalOf<((bareJid: String) -> Unit)?> { null }
 
 /**
  * Rich message body: the block/run model from `richBlocksOf` rendered
@@ -116,6 +124,7 @@ private fun BlockquoteColumn(quote: RichBlock.Blockquote) {
 @Composable
 private fun annotatedParagraph(runs: List<RichInlineRun>): AnnotatedString {
     val uriHandler = LocalUriHandler.current
+    val openMention = LocalOpenMention.current
     // Inline @mentions (web `wd-mention`): gold text on gold subtle, bold.
     val mentionColor = Waddle.colors.goldText
     val mentionBackground = Waddle.colors.goldSubtle
@@ -125,7 +134,15 @@ private fun annotatedParagraph(runs: List<RichInlineRun>): AnnotatedString {
         runs.forEach { run ->
             val style = run.spanStyle(mentionColor, mentionBackground, codeBackground)
             val linkUri = run.linkUri
-            if (linkUri != null) {
+            val mentionJid = run.mentionUri?.let(::bareJidOfMentionUri)
+            if (mentionJid != null && linkUri == null && openMention != null) {
+                // A member mention taps through to that person's profile.
+                val link = LinkAnnotation.Clickable(
+                    tag = mentionJid,
+                    styles = TextLinkStyles(style = style),
+                ) { openMention(mentionJid) }
+                withLink(link) { append(run.text) }
+            } else if (linkUri != null) {
                 val linkStyle = style.copy(
                     color = linkColor,
                     textDecoration = mergedDecoration(style.textDecoration, TextDecoration.Underline),
