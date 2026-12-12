@@ -1759,7 +1759,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_participants_preserves_track_types_and_proto_defaults() {
-        use crate::publications::TrackKind;
+        use crate::publications::{TrackKind, TrackSource};
 
         let (admin, request) = mock_admin_request(
             "ListParticipants",
@@ -1791,14 +1791,26 @@ mod tests {
             entry
                 .tracks
                 .iter()
-                .map(|track| (track.sid.as_str(), track.kind, track.muted))
+                .map(|track| (track.sid.as_str(), track.kind, track.source, track.muted))
                 .collect::<Vec<_>>(),
             [
-                ("TR_mic", TrackKind::Audio, false),
-                ("TR_share_audio", TrackKind::Audio, true),
-                ("TR_camera", TrackKind::Video, false),
+                ("TR_mic", TrackKind::Audio, TrackSource::Microphone, false),
+                (
+                    "TR_share_audio",
+                    TrackKind::Audio,
+                    TrackSource::ScreenShareAudio,
+                    true
+                ),
+                ("TR_camera", TrackKind::Video, TrackSource::Camera, false),
             ]
         );
+        let voice = entry
+            .tracks
+            .iter()
+            .filter(|track| track.is_voice())
+            .map(|track| track.sid.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(voice, ["TR_mic"]);
     }
 
     #[tokio::test]

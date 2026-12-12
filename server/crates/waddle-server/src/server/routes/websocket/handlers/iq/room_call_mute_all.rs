@@ -9,8 +9,8 @@ use jid::{BareJid, FullJid};
 use kameo::actor::ActorRef;
 use tracing::warn;
 use waddle_sfu::{
-    AdminCallSite, CallBindingId, CallId, Identity, ParticipantPublications, TrackKind,
-    TrackMuteOutcome, TrackSid,
+    AdminCallSite, CallBindingId, CallId, Identity, ParticipantPublications, TrackMuteOutcome,
+    TrackSid,
 };
 use waddle_xmpp::admin::NS_CALL_MUTE_ALL;
 use waddle_xmpp::commands::{CommandContext, CommandResult, Note};
@@ -305,7 +305,7 @@ fn mute_targets(
             let tracks: Vec<_> = participant
                 .tracks
                 .into_iter()
-                .filter(|track| track.kind == TrackKind::Audio && !track.muted)
+                .filter(|track| track.is_voice() && !track.muted)
                 .map(|track| track.sid)
                 .collect();
             (!tracks.is_empty()).then_some(MuteTarget {

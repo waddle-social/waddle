@@ -190,10 +190,11 @@ binding. Visitors can be muted. Visitor moderator support depends on
 co-hosted XEP-0050 command routing, deferred to #3349.
 
 The operation uses one publication snapshot from the SFU bound to the
-call. It sets mute on each unmuted audio publication whose signed
+call. It sets mute on each unmuted voice publication whose signed
 binding ID matches the call and whose publisher has no current moderator
-role. Audio includes microphones and screen share audio. Moderators,
-video, and subsequent publications are unaffected. LiveKit v1.13 drops
+role. A voice publication is an audio track from a microphone, or one
+that declares no source. Screen share audio is shared content and is
+left alone, as are moderators, video and later publications. LiveKit v1.13 drops
 muted media at the SFU even if a client keeps sending RTP. Its publisher
 signaling lets participants unmute from their own controls. Waddle tests
 the control path with an SFU test double. The operation leaves publish

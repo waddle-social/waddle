@@ -64,7 +64,7 @@ pub use livekit::{
     TeardownFailureSink, TeardownPersistenceOutcome, RECONCILE_CONCURRENCY,
     RECONCILE_GRACE_SECONDS,
 };
-pub use publications::{ParticipantPublications, TrackKind, TrackPublication};
+pub use publications::{ParticipantPublications, TrackKind, TrackPublication, TrackSource};
 pub use tenant_calls::{
     call_belongs_to_tenant, CallRoomOwner, CallTenantScope, CallsDenial, CallsQuotaDefaults,
     MintGrant, TenantCallsPolicy, MIN_TENANT_TOKEN_TTL_SECONDS,

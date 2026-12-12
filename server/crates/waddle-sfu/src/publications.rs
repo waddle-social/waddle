@@ -17,7 +17,19 @@ pub struct TrackPublication {
     #[serde(rename = "type", default)]
     pub kind: TrackKind,
     #[serde(default)]
+    pub source: TrackSource,
+    #[serde(default)]
     pub muted: bool,
+}
+
+impl TrackPublication {
+    /// A person's own voice: an audio track from a microphone, or one
+    /// that declares no source. Screen-share audio is shared content,
+    /// which a moderator's mute leaves alone.
+    pub fn is_voice(&self) -> bool {
+        self.kind == TrackKind::Audio
+            && matches!(self.source, TrackSource::Microphone | TrackSource::Unknown)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -28,6 +40,36 @@ pub enum TrackKind {
     Video,
     Data,
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "ProtoEnum")]
+pub enum TrackSource {
+    #[default]
+    Unknown,
+    Camera,
+    Microphone,
+    ScreenShare,
+    ScreenShareAudio,
+}
+
+impl From<ProtoEnum> for TrackSource {
+    fn from(value: ProtoEnum) -> Self {
+        match value {
+            ProtoEnum::Number(1) => Self::Camera,
+            ProtoEnum::Number(2) => Self::Microphone,
+            ProtoEnum::Number(3) => Self::ScreenShare,
+            ProtoEnum::Number(4) => Self::ScreenShareAudio,
+            ProtoEnum::Name(name) => match name.as_str() {
+                "CAMERA" => Self::Camera,
+                "MICROPHONE" => Self::Microphone,
+                "SCREEN_SHARE" => Self::ScreenShare,
+                "SCREEN_SHARE_AUDIO" => Self::ScreenShareAudio,
+                _ => Self::Unknown,
+            },
+            ProtoEnum::Number(_) => Self::Unknown,
+        }
+    }
 }
 
 // Protobuf JSON accepts the enum name or its number. Unknown values

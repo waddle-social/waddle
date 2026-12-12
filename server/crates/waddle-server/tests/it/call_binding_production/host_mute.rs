@@ -15,7 +15,8 @@ use waddle_server::db::Database;
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin,
     LiveKitSfu, ParticipantPublications, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TrackKind,
-    TrackMuteOutcome, TrackPublication, TrackSid, TurnHost, TurnSharedSecret, WebsocketUrl,
+    TrackMuteOutcome, TrackPublication, TrackSid, TrackSource, TurnHost, TurnSharedSecret,
+    WebsocketUrl,
 };
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::xep::xep0004::FromElement;
@@ -190,16 +191,17 @@ pub(super) fn publisher(
     }
 }
 
-fn track(sid: &str, kind: TrackKind, muted: bool) -> TrackPublication {
+fn track(sid: &str, kind: TrackKind, source: TrackSource, muted: bool) -> TrackPublication {
     TrackPublication {
         sid: TrackSid::try_new(sid).expect("track SID"),
         kind,
+        source,
         muted,
     }
 }
 
 pub(super) fn mic(sid: &str) -> TrackPublication {
-    track(sid, TrackKind::Audio, false)
+    track(sid, TrackKind::Audio, TrackSource::Microphone, false)
 }
 
 async fn bind_dedicated(
@@ -316,9 +318,25 @@ async fn exercise_mute_all(dedicated: bool) {
             id,
             vec![
                 mic("TR_web"),
-                track("TR_audio_share", TrackKind::Audio, false),
-                track("TR_video", TrackKind::Video, false),
-                track("TR_already_muted", TrackKind::Audio, true),
+                track(
+                    "TR_audio_share",
+                    TrackKind::Audio,
+                    TrackSource::ScreenShareAudio,
+                    false,
+                ),
+                track(
+                    "TR_sourceless",
+                    TrackKind::Audio,
+                    TrackSource::Unknown,
+                    false,
+                ),
+                track("TR_video", TrackKind::Video, TrackSource::Camera, false),
+                track(
+                    "TR_already_muted",
+                    TrackKind::Audio,
+                    TrackSource::Microphone,
+                    true,
+                ),
             ],
         ),
         publisher(&phone_jid, id, vec![mic("TR_phone")]),
@@ -345,12 +363,15 @@ async fn exercise_mute_all(dedicated: bool) {
     actual.sort();
     let mut expected = vec![
         (web_jid.clone(), "TR_web".to_owned()),
-        (web_jid, "TR_audio_share".to_owned()),
+        (web_jid, "TR_sourceless".to_owned()),
         (failed_jid, "TR_failed".to_owned()),
         (phone_jid, "TR_phone".to_owned()),
     ];
     expected.sort();
-    assert_eq!(actual, expected, "only matching unmuted audio tracks");
+    assert_eq!(
+        actual, expected,
+        "only unmuted voice tracks: screen-share audio and video are left alone"
+    );
     assert_eq!(admin.inventory_reads.load(Ordering::Relaxed), 1);
     assert_eq!(command.notes.len(), 1);
     assert_eq!(command.notes[0].note_type, NoteType::Warn);
