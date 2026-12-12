@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from check_nextest_shards import check, check_partition
+from check_nextest_shards import check, check_partition, merge_junit
 
 
 class ShardInventoryTests(unittest.TestCase):
@@ -72,6 +72,26 @@ class ShardInventoryTests(unittest.TestCase):
         if ignored or not selected:
             match = {"status": "mismatch", "reason": "ignored" if ignored else "partition"}
         return {"kind": "test", "ignored": ignored, "filter-match": match}
+
+    def test_execution_coverage(self):
+        expected = self.write("expected", self.expected)
+        output = self.root / "merged.xml"
+        reports = []
+        for binary in ("server", "xmpp"):
+            path = self.root / f"{binary}.xml"
+            path.write_text(f'<testsuites><testsuite name="{binary}">'
+                            '<testcase name="same_name"/></testsuite></testsuites>')
+            reports.append(path)
+        result = merge_junit(expected, reports, 2, output)
+        self.assertEqual(result, {"listed": 4, "executed": 2, "shard_counts": [1, 1]})
+        self.assertIn('tests="2"', output.read_text())
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            merge_junit(expected, reports[:1] * 2, 2, output)
+        with self.assertRaisesRegex(ValueError, "missing test"):
+            merge_junit(expected, reports[:1], 1, output)
+        path.write_text(path.read_text().replace('/>', '><skipped/></testcase>'))
+        with self.assertRaisesRegex(ValueError, "unsuccessful"):
+            merge_junit(expected, reports, 2, output)
 
     def run_check(self):
         paths = []

@@ -42,6 +42,7 @@ use crate::companions::{CaptionWorkerName, ProbeRoomName};
 use crate::config::{ApiKey, ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
 use crate::publications::{ParticipantPublications, TrackPublication};
+use crate::revocation::JtiHash;
 use crate::token::JWT_CLOCK_SKEW;
 
 /// TTL of every admin JWT minted by [`ReqwestLiveKitAdmin`]. Each
@@ -110,7 +111,9 @@ impl AdminCallSite {
                 ..
             } => Self::HostControl,
             TeardownTargetLite::RemovedParticipant {
-                cause: ParticipantRemovalCause::AuthorizationRevoked,
+                cause:
+                    ParticipantRemovalCause::AuthorizationRevoked
+                    | ParticipantRemovalCause::ObservedRevokedCredential,
                 ..
             } => Self::AuthorizationRevoked,
             TeardownTargetLite::Participant { .. }
@@ -143,6 +146,8 @@ pub enum TrackMuteOutcome {
 /// `not_found` responses have been normalized to success.
 pub trait AdminCallObserver: Send + Sync + 'static {
     fn admin_call_failed(&self, op: AdminOp);
+
+    fn revocation_sink_missing(&self) {}
 }
 
 impl AdminCallObserver for () {
@@ -178,6 +183,7 @@ pub struct LiveParticipant {
     pub participant_sid: Option<ParticipantSid>,
     pub media_generation: Option<OccupancySessionGeneration>,
     pub binding_id: Option<CallBindingId>,
+    pub jti_hash: Option<JtiHash>,
 }
 
 /// A LiveKit room name classified once at the admin boundary (#1612
@@ -916,6 +922,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
                         participant_sid: participant.sid,
                         media_generation: participant.attributes.media_generation,
                         binding_id: participant.attributes.binding_id,
+                        jti_hash: participant.attributes.jti_hash,
                     }),
                     Err(_) => occupancy.foreign += 1,
                 }

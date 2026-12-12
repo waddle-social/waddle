@@ -1095,7 +1095,6 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn reject_un
 /// the interpret loop, exactly like the undeliverable-IQ fallback.
 pub(in crate::server::routes::interpret::route_to_connection) fn bounce_for_account_rejection(
     stanza: &Stanza,
-    sfu: Option<&dyn waddle_sfu::SfuService>,
     error: StanzaError,
 ) -> Vec<Stanza> {
     match stanza {
@@ -1108,7 +1107,7 @@ pub(in crate::server::routes::interpret::route_to_connection) fn bounce_for_acco
             vec![Stanza::Message(reply)]
         }
         Stanza::Iq(_) => {
-            let Some(mut reply) = bounce_undeliverable_iq(stanza, sfu) else {
+            let Some(mut reply) = undeliverable_iq_reply(stanza) else {
                 return Vec::new();
             };
             if let Stanza::Iq(iq) = &mut reply {
@@ -1629,9 +1628,8 @@ pub(crate) fn bounce_undeliverable_iq(
 /// the `(call, identity)` pair may be live in the call through an
 /// independent, successful negotiation (e.g. racing same-sid
 /// initiates), and one failed delivery must not evict it or invalidate
-/// its other tokens. Revocation is process-local JTI bookkeeping; the
-/// mint happened on this node's dispatcher, so this is the right
-/// registry to compensate.
+/// its other tokens. The owning tenant persists the revocation in the
+/// background.
 pub(in crate::server::routes::interpret::route_to_connection) fn revoke_credential_minted_into_undeliverable_iq(
     stanza: &Stanza,
     sfu: Option<&dyn waddle_sfu::SfuService>,
