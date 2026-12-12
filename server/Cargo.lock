@@ -7698,6 +7698,7 @@ dependencies = [
  "waddle-extensions",
  "waddle-permissions",
  "waddle-s2s",
+ "waddle-server",
  "waddle-sfu",
  "waddle-sm",
  "waddle-tenancy",

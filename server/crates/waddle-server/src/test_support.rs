@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "test-support")]
 use crate::config::LineageConfig;
+#[cfg(feature = "test-support")]
 use crate::db::Database;
 #[cfg(feature = "test-support")]
 use crate::ingress_substrate::with_pooled_receipt_commit_ack_lost;
@@ -30,6 +31,7 @@ use crate::ingress_substrate::with_pooled_receipt_commit_ack_lost;
 use crate::ingress_uow::{EffectReceiptRepository, IngressUnitOfWork, IngressUowError};
 
 /// Run `command` as one writer transaction that commits.
+#[cfg(feature = "test-support")]
 pub async fn commit_in<T: Send + 'static>(
     db: &Database,
     command: impl FnOnce(&mut crate::db::WriteTransaction<'_, '_>) -> T + Send + 'static,
@@ -48,6 +50,7 @@ pub async fn rollback_in<T: Send + 'static>(
 
 /// Run `command` as one writer transaction that commits when `commit` holds
 /// and rolls back otherwise.
+#[cfg(feature = "test-support")]
 pub async fn settle_in<T: Send + 'static>(
     db: &Database,
     commit: bool,

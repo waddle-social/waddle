@@ -127,6 +127,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+# Integration tests link the library without cfg(test). Enable its fixture
+# API for dev targets only, including default-feature workspace Clippy.
+waddle-server = { path = ".", features = ["test-support"] }
 waddle-db = { path = "../waddle-db", features = ["test-support"] }
 waddle-s2s = { path = "../waddle-s2s", features = ["test-fixtures"] }
 waddle-sm = { path = "../waddle-sm", features = ["test-support"] }
