@@ -3,6 +3,7 @@
 //! token is published. Only an authenticated provider observation of that
 //! exact binding, generation and SID can turn it into a joined participant.
 
+use jid::FullJid;
 use opentelemetry::trace::TraceId;
 use uuid::Uuid;
 use waddle_sfu::{Identity, ObservedCallSids, ParticipantSid, RoomOccupancy, RoomSid};
@@ -1059,11 +1060,11 @@ impl AuditTrailStore {
 }
 
 impl AuditTrailStore {
-    /// Capture joined devices before terminal cleanup closes participants.
+    /// Capture joined devices when the owner first requests termination.
     pub(crate) fn active_devices(
         tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
-    ) -> Result<Vec<Identity>, AuditTrailError> {
+    ) -> Result<Vec<FullJid>, AuditTrailError> {
         let mut rows = tx.query(
             "SELECT DISTINCT identity FROM call_audit_participants
              WHERE binding_id=? AND departed=0 AND pending_join=0 ORDER BY identity",
@@ -1075,7 +1076,7 @@ impl AuditTrailStore {
                 .get::<String>(0)?
                 .parse()
                 .map_err(|_| AuditTrailError::InvalidRecord)?;
-            devices.push(Identity::from_jid(jid));
+            devices.push(jid);
         }
         Ok(devices)
     }

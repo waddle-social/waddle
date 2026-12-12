@@ -2086,6 +2086,8 @@ CREATE TABLE call_sfu_bindings (
     termination_requested_at_ms INTEGER,
     termination_cause TEXT,
     termination_actor_json TEXT,
+    -- Joined direct-call devices captured with the first owner termination request.
+    owner_end_recipients_json TEXT,
     observed_room_sid TEXT CHECK (observed_room_sid IS NULL OR length(observed_room_sid) > 0),
     last_admitted_at_ms INTEGER NOT NULL CHECK (last_admitted_at_ms >= started_at_ms),
     -- Durable provider operation reservation. A failed/abandoned RPC leaves
@@ -2100,6 +2102,9 @@ CREATE TABLE call_sfu_bindings (
     CHECK (provider_operation_identity IS NULL OR provider_operation_token IS NOT NULL),
     CHECK (provider_operation_key IS NULL OR provider_operation_key <> 'drain' OR provider_operation_identity IS NULL),
     CHECK (ended_at_ms IS NULL OR provider_operation_token IS NULL),
+    CHECK (owner_end_recipients_json IS NULL OR (
+        ended_at_ms IS NULL AND termination_cause IS NOT NULL AND termination_cause = 'tenant_owner'
+        AND length(owner_end_recipients_json) > 0)),
     CHECK ((ended_at_ms IS NULL AND end_reason IS NULL)
         OR (ended_at_ms IS NOT NULL AND ended_at_ms >= started_at_ms AND end_reason IS NOT NULL
         AND end_reason IN ('completed', 'sfu_drained', 'sfu_failed', 'cancelled', 'tenant_owner'))),
@@ -2161,7 +2166,9 @@ WHEN OLD.ended_at_ms IS NOT NULL OR NEW.binding_id IS NOT OLD.binding_id OR NEW.
     OR (OLD.termination_requested_at_ms IS NOT NULL AND (
         NEW.termination_requested_at_ms IS NOT OLD.termination_requested_at_ms
         OR NEW.termination_cause IS NOT OLD.termination_cause
-        OR NEW.termination_actor_json IS NOT OLD.termination_actor_json))
+        OR NEW.termination_actor_json IS NOT OLD.termination_actor_json
+        OR (NEW.ended_at_ms IS NULL
+            AND NEW.owner_end_recipients_json IS NOT OLD.owner_end_recipients_json)))
     OR (OLD.observed_room_sid IS NOT NULL AND NEW.observed_room_sid IS NOT OLD.observed_room_sid)
     OR NEW.last_admitted_at_ms < OLD.last_admitted_at_ms
 BEGIN

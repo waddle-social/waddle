@@ -117,6 +117,7 @@ struct ForcedEndOperation {
     executor: Option<LiveKitTeardownExecutor>,
     destroyed: bool,
     signaling_participants: Vec<Identity>,
+    owner_notice: Option<Vec<Identity>>,
     cause: TerminationCause,
 }
 
@@ -1631,6 +1632,7 @@ impl CallBindingAuthority {
                 executor,
                 destroyed,
                 signaling_participants,
+                owner_notice,
                 cause,
             } = {
                 let mut projection = self.projection.lock().await;
@@ -1639,7 +1641,7 @@ impl CallBindingAuthority {
                 // Commit the irreversible drain fence independently
                 // of any provider operation. Missing credentials do
                 // not imply that a destructive request was issued.
-                let (binding, cause) =
+                let (binding, termination) =
                     write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
                         CallBindingStore::begin_due_drain(tx, candidate_id, now_ms)?;
                         let binding = CallBindingStore::binding_in(tx, candidate_id)?
@@ -1651,12 +1653,15 @@ impl CallBindingAuthority {
                                 Settle::Rollback((binding, None))
                             } else {
                                 let cause = CallBindingStore::termination_cause(tx, candidate_id)?;
-                                Settle::Commit((binding, Some(cause)))
+                                let owner_notice = (direct && cause.kind().sends_owner_notice())
+                                    .then(|| CallBindingStore::owner_end_devices(tx, candidate_id))
+                                    .transpose()?;
+                                Settle::Commit((binding, Some((cause, owner_notice))))
                             },
                         )
                     })
                     .await?;
-                let Some(cause) = cause else {
+                let Some((cause, owner_notice)) = termination else {
                     if binding.end.is_some() {
                         self.release_projection(&binding, &mut projection);
                     }
@@ -1729,6 +1734,7 @@ impl CallBindingAuthority {
                     executor,
                     destroyed,
                     signaling_participants,
+                    owner_notice,
                     cause,
                 }
             };
@@ -1782,21 +1788,15 @@ impl CallBindingAuthority {
                             }
                             let terminal = CallBindingStore::binding_in(tx, binding_id)?
                                 .ok_or(CallBindingError::InvalidRecord)?;
-                            let owner_notice = (direct && kind.sends_owner_notice())
-                                .then(|| AuditTrailStore::active_devices(tx, &terminal))
-                                .transpose()?;
                             Self::append_terminal_lifecycle(
                                 tx,
                                 &terminal,
                                 cause.into_audit_actor(),
                             )?;
-                            Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some((
-                                terminal,
-                                owner_notice,
-                            ))))
+                            Ok::<_, CallBindingAuthorityError>(Settle::Commit(Some(terminal)))
                         })
                         .await?;
-                    let Some((terminal, owner_notice)) = settled else {
+                    let Some(terminal) = settled else {
                         summary.pending += 1;
                         continue;
                     };

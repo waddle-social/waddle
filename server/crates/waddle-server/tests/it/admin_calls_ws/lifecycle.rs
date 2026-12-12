@@ -66,11 +66,13 @@ const WAIT: Duration = Duration::from_secs(15);
 const SHARED_ENDPOINT: &str = "wss://shared.owner-fixture.example/";
 
 type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Send + 'a>>;
+type AfterDelete = Box<dyn FnOnce() -> AdminFuture<'static, ()> + Send>;
 
 #[derive(Default)]
 struct RecordingAdmin {
     rooms: Mutex<HashSet<CallId>>,
     deletes: Mutex<Vec<(CallId, AdminCallSite)>>,
+    after_delete: Mutex<Option<AfterDelete>>,
 }
 
 impl LiveKitAdmin for RecordingAdmin {
@@ -106,6 +108,10 @@ impl LiveKitAdmin for RecordingAdmin {
                 .expect("provider deletes")
                 .push((call.clone(), site));
             self.rooms.lock().expect("provider rooms").remove(call);
+            let after_delete = self.after_delete.lock().expect("delete hook").take();
+            if let Some(after_delete) = after_delete {
+                after_delete().await?;
+            }
             Ok(())
         })
     }
@@ -761,6 +767,137 @@ async fn owner_ends_a_shared_direct_call_after_restart() {
         CallAuditEvent::Ended { reason: CallEndReason::TenantOwner, actor: AuditActor::TenantOwner(actor), .. }
             if actor.account.to_string() == "owner@example.com"
     )));
+}
+
+#[tokio::test]
+async fn owner_end_notifies_device_that_leaves_during_delete() {
+    assert_owner_end_notifies_departed_device(false).await;
+}
+
+#[tokio::test]
+async fn owner_end_retry_notifies_device_that_left_during_first_delete() {
+    assert_owner_end_notifies_departed_device(true).await;
+}
+
+async fn assert_owner_end_notifies_departed_device(retry: bool) {
+    let admin = Arc::new(RecordingAdmin::default());
+    let db = Database::in_memory("owner-end-departure")
+        .await
+        .expect("tenant DB");
+    let fixture = Fixture::start(db, Arc::clone(&admin), &[]).await;
+    for account in ["owner", "alice", "bob"] {
+        fixture.register(DOMAIN, account).await;
+    }
+    let mut owner = fixture.connect(DOMAIN, "owner").await;
+    let mut alice = fixture.connect(DOMAIN, "alice").await;
+    let mut bob = fixture.connect(DOMAIN, "bob").await;
+    let call = CallId::try_new("alice@example.com::owner-end-departure").expect("direct call");
+    let room = RoomSid::try_new("RM_owner_fixture").expect("room SID");
+    let mut departure = None;
+    for (client, sid) in [(&alice, "PA_alice"), (&bob, "PA_bob")] {
+        let identity =
+            Identity::from_jid(FullJid::try_from(bound_jid(client)).expect("device JID"));
+        let binding = publish_authorized_call_participant(
+            &fixture.state,
+            &call,
+            &identity,
+            OccupancySessionGeneration::mint(),
+        )
+        .await;
+        let mut evidence = ObservedCallSids::new(
+            Some(room.clone()),
+            Some(ParticipantSid::try_new(sid).expect("participant SID")),
+        );
+        evidence.binding_id = Some(binding.id);
+        assert_eq!(
+            accept_call_participant_observation(
+                &fixture.state,
+                &binding,
+                &identity,
+                &evidence,
+                None
+            )
+            .await,
+            ParticipantObservation::Applied,
+        );
+        if sid == "PA_alice" {
+            departure = Some((binding, identity, evidence));
+        }
+    }
+    let (binding, identity, evidence) = departure.expect("Alice joined the call");
+    admin
+        .rooms
+        .lock()
+        .expect("provider rooms")
+        .insert(call.clone());
+
+    let prompt = successful_command(
+        &execute(&mut owner, DOMAIN, NS_ADMIN_CALLS_END).await,
+        "executing",
+    );
+    let reply = submit(
+        &mut owner,
+        DOMAIN,
+        NS_ADMIN_CALLS_END,
+        prompt.attr("sessionid").expect("end session"),
+        Field::text_single(call_fields::BINDING_ID, binding.id.to_string()),
+    )
+    .await;
+    successful_command(&reply, "completed");
+
+    let state = Arc::clone(&fixture.state);
+    let provider = Arc::downgrade(&admin);
+    let provider_call = call.clone();
+    *admin.after_delete.lock().expect("delete hook") = Some(Box::new(move || {
+        Box::pin(async move {
+            assert_eq!(
+                accept_call_participant_observation(
+                    &state,
+                    &binding,
+                    &identity,
+                    &evidence,
+                    Some(ParticipantLeaveReason::Left),
+                )
+                .await,
+                ParticipantObservation::Applied,
+            );
+            if retry {
+                // The provider still reports the room on the first confirmation.
+                provider
+                    .upgrade()
+                    .expect("provider")
+                    .rooms
+                    .lock()
+                    .expect("provider rooms")
+                    .insert(provider_call);
+            }
+            Ok(())
+        })
+    }));
+
+    if retry {
+        let authority = fixture
+            .manager
+            .authorities()
+            .await
+            .into_iter()
+            .find_map(|(tenant, authority)| (tenant.as_str() == DOMAIN).then_some(authority))
+            .expect("tenant authority");
+        let first = authority
+            .drain_due(waddle_server::time::now_ms())
+            .await
+            .expect("first end attempt");
+        assert_eq!((first.attempted, first.pending, first.ended), (1, 1, 0));
+        assert!(admin.rooms.lock().expect("provider rooms").remove(&call));
+    }
+
+    let _stop = spawn_durable_call_maintenance(&fixture.state, &fixture.manager).drop_guard();
+    let values = [
+        (NoticeValueName::initiator(), "alice@example.com"),
+        (NoticeValueName::sid(), "owner-end-departure"),
+    ];
+    assert_notice(&mut bob, DOMAIN, MessageType::Normal, &values).await;
+    assert_notice(&mut alice, DOMAIN, MessageType::Normal, &values).await;
 }
 
 async fn join_room(client: &mut WsXmppClient, room: &str, nick: &str) {
