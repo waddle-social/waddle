@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1019,6 +1020,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     widget.bridge.removeListener(_bridgeChanged);
     waddleRoutes.unsubscribe(this);
     _mentionTimer?.cancel();
+    for (final recognizer in _mentionRecognizers.values) {
+      recognizer.dispose();
+    }
     _previewTimer?.cancel();
     _passwordController.dispose();
     unawaited(
@@ -2483,8 +2487,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   }) {
     final body = _str(message['body']);
     final spans = _maps(message['markup']);
+    final mentions = _maps(message['mentions']);
     final files = _maps(message['files']);
-    if (spans.isEmpty) {
+    if (spans.isEmpty && mentions.isEmpty) {
       if (files.isEmpty && allowInlineMedia && isInlineImageUrl(body)) {
         return InkWell(
           onTap: () => _command('link.open', {'url': body.trim()}),
@@ -2521,12 +2526,23 @@ class _ConversationScreenState extends State<ConversationScreen>
         ((span['end'] ?? 0) as num).toInt().clamp(0, runes.length).toInt(),
       );
     }
+    for (final mention in mentions) {
+      boundaries.add((mention['start'] as num).toInt().clamp(0, runes.length));
+      boundaries.add((mention['end'] as num).toInt().clamp(0, runes.length));
+    }
     final ordered = boundaries.toList()..sort();
     final children = <TextSpan>[];
     for (var index = 0; index + 1 < ordered.length; index++) {
       final start = ordered[index];
       final end = ordered[index + 1];
       var style = const TextStyle();
+      Map<String, dynamic>? mention;
+      for (final candidate in mentions) {
+        if ((candidate['start'] as num).toInt() <= start &&
+            (candidate['end'] as num).toInt() >= end) {
+          mention = candidate;
+        }
+      }
       for (final span in spans) {
         final begin = ((span['start'] ?? span['begin'] ?? 0) as num).toInt();
         final finish = ((span['end'] ?? 0) as num).toInt();
@@ -2571,6 +2587,42 @@ class _ConversationScreenState extends State<ConversationScreen>
             );
         }
       }
+      if (mention != null) {
+        // One span per mention, on its first piece: the label replaces the
+        // typed `@Name`, coloured and tappable (to the person's profile).
+        if ((mention['start'] as num).toInt() != start) {
+          continue;
+        }
+        final colors = Theme.of(context).colorScheme;
+        final jid = _str(mention['jid']);
+        final label = mention['label'] is String
+            ? mention['label'] as String
+            : String.fromCharCodes(
+                runes.sublist(
+                  start,
+                  (mention['end'] as num).toInt().clamp(0, runes.length),
+                ),
+              );
+        children.add(
+          TextSpan(
+            text: label,
+            style: style.merge(
+              TextStyle(
+                color: colors.primary,
+                fontWeight: FontWeight.w600,
+                backgroundColor: colors.primary.withValues(alpha: 0.12),
+              ),
+            ),
+            recognizer: jid.isEmpty
+                ? null
+                : _mentionRecognizer(
+                    '${message['id']}:${mention['start']}:$jid',
+                    () => _profile({'authorJid': jid, 'author': label}),
+                  ),
+          ),
+        );
+        continue;
+      }
       children.add(
         TextSpan(
           text: String.fromCharCodes(runes.sublist(start, end)),
@@ -2589,6 +2641,11 @@ class _ConversationScreenState extends State<ConversationScreen>
       ],
     );
   }
+
+  final _mentionRecognizers = <String, TapGestureRecognizer>{};
+
+  TapGestureRecognizer _mentionRecognizer(String key, VoidCallback onTap) =>
+      (_mentionRecognizers[key] ??= TapGestureRecognizer())..onTap = onTap;
 
   Widget _bodyLinks(String body, List<Map<String, dynamic>> spans) {
     final urls =

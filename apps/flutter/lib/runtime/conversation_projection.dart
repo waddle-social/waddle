@@ -67,6 +67,175 @@ List<Map<String, dynamic>> _filePresentation(
     },
 ];
 
+/// Wire code-point range moved into the display body, or null when the
+/// range overlaps the removed XEP-0428 reply fallback or leaves the body.
+(int, int)? _displayRange(
+  int first,
+  int last,
+  Object? fallbackStart,
+  Object? fallbackEnd,
+  int displayLength,
+) {
+  final removed =
+      fallbackStart is int &&
+          fallbackEnd is int &&
+          fallbackStart >= 0 &&
+          fallbackEnd >= fallbackStart
+      ? fallbackEnd - fallbackStart
+      : 0;
+  if (first < 0 || last <= first) return null;
+  if (removed > 0) {
+    if (first >= (fallbackEnd as int)) {
+      first -= removed;
+      last -= removed;
+    } else if (last > (fallbackStart as int)) {
+      return null;
+    }
+  }
+  return last > displayLength ? null : (first, last);
+}
+
+/// The bare JID a XEP-0372 `xmpp:` mention URI names, or null.
+String? _mentionJid(String uri) {
+  if (!uri.startsWith('xmpp:')) return null;
+  var rest = uri.substring(5);
+  final query = rest.indexOf('?');
+  if (query >= 0) rest = rest.substring(0, query);
+  try {
+    rest = Uri.decodeComponent(rest);
+  } on FormatException {
+    return null;
+  }
+  final bare = rest.split('/').first;
+  return bare.contains('@') ? bare.toLowerCase() : null;
+}
+
+bool _mentionWordChar(int rune) =>
+    (rune >= 0x30 && rune <= 0x39) ||
+    (rune >= 0x41 && rune <= 0x5a) ||
+    (rune >= 0x61 && rune <= 0x7a) ||
+    rune == 0x5f ||
+    rune > 0x7f &&
+        String.fromCharCode(rune).toLowerCase() !=
+            String.fromCharCode(rune).toUpperCase();
+
+/// Mentions to highlight in a displayed body: XEP-0372 references first,
+/// then plain `@Name` text matching a room participant's display name or
+/// nick (longest name wins). `@everyone` / `@here` highlight without a
+/// target and keep their typed text. Each entry is
+/// `{start, end, jid, label}` over display code points; a null `label`
+/// keeps the typed text, otherwise the range reads as the label (the
+/// person's name, no `@`).
+List<Map<String, dynamic>> _displayMentions({
+  required String body,
+  required List<Map<String, dynamic>> references,
+  required List<Map<String, dynamic>> candidates,
+  Object? fallbackStart,
+  Object? fallbackEnd,
+}) {
+  final runes = body.runes.toList();
+  final taken = <(int, int)>[];
+  final result = <Map<String, dynamic>>[];
+  String? nameOf(String jid) {
+    for (final candidate in candidates) {
+      if (candidate['jid'] == jid) return _optional(candidate['name']);
+    }
+    return null;
+  }
+
+  for (final reference in references) {
+    final type = reference['ref_type'];
+    if ((type is Map ? type['type'] : type) != 'mention') continue;
+    final first = reference['begin'] ?? reference['start'];
+    final last = reference['end'];
+    final jid = _mentionJid(_string(reference['uri']));
+    if (first is! int || last is! int || jid == null) continue;
+    final range = _displayRange(
+      first,
+      last,
+      fallbackStart,
+      fallbackEnd,
+      runes.length,
+    );
+    if (range == null) continue;
+    taken.add(range);
+    result.add({
+      'start': range.$1,
+      'end': range.$2,
+      'jid': jid,
+      'label': nameOf(jid) ?? jid.split('@').first,
+    });
+  }
+
+  final names = <({String text, String jid})>[
+    for (final candidate in candidates)
+      for (final text in {
+        _optional(candidate['name']),
+        _optional(candidate['nick']),
+      })
+        if (text != null && text.trim().isNotEmpty)
+          (text: text.trim(), jid: _string(candidate['jid'])),
+    (text: 'everyone', jid: ''),
+    (text: 'here', jid: ''),
+  ]..sort((one, two) => two.text.length.compareTo(one.text.length));
+
+  var index = 0;
+  while (index < runes.length) {
+    if (runes[index] != 0x40 ||
+        index > 0 && !_isMentionSpace(runes[index - 1])) {
+      index++;
+      continue;
+    }
+    ({String text, String jid})? hit;
+    var width = 0;
+    for (final name in names) {
+      final nameRunes = name.text.runes.toList();
+      final end = index + 1 + nameRunes.length;
+      if (end > runes.length) continue;
+      var matches = true;
+      for (var offset = 0; offset < nameRunes.length; offset++) {
+        if (String.fromCharCode(runes[index + 1 + offset]).toLowerCase() !=
+            String.fromCharCode(nameRunes[offset]).toLowerCase()) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches && (end == runes.length || !_mentionWordChar(runes[end]))) {
+        hit = name;
+        width = nameRunes.length;
+        break;
+      }
+    }
+    if (hit == null ||
+        taken.any(
+          (range) => index < range.$2 && index + 1 + width > range.$1,
+        )) {
+      index++;
+      continue;
+    }
+    result.add({
+      'start': index,
+      'end': index + 1 + width,
+      'jid': hit.jid,
+      'label': hit.jid.isEmpty
+          ? null
+          : String.fromCharCodes(runes.sublist(index + 1, index + 1 + width)),
+    });
+    index += 1 + width;
+  }
+  result.sort(
+    (one, two) => (one['start'] as int).compareTo(two['start'] as int),
+  );
+  return result;
+}
+
+bool _isMentionSpace(int rune) =>
+    rune == 0x20 ||
+    rune == 0x09 ||
+    rune == 0x0a ||
+    rune == 0x0d ||
+    rune == 0xa0;
+
 List<Map<String, dynamic>> _displayMarkup(
   Map<String, dynamic> raw,
   int displayLength,
@@ -123,6 +292,7 @@ Map<String, dynamic> _projectRow(
   bool group,
   String ownJid,
   Set<String> pins,
+  List<Map<String, dynamic>> mentionCandidates,
 ) {
   final deleted = row['retracted'] == true;
   final body = deleted ? 'Message removed' : _string(row['body']);
@@ -175,6 +345,15 @@ Map<String, dynamic> _projectRow(
     'markup': deleted || row['edited'] == true
         ? <Map<String, dynamic>>[]
         : _displayMarkup(raw, body.runes.length),
+    'mentions': deleted
+        ? <Map<String, dynamic>>[]
+        : _displayMentions(
+            body: body,
+            references: runtimeRows(raw['references']),
+            candidates: mentionCandidates,
+            fallbackStart: raw['reply_fallback_start'],
+            fallbackEnd: raw['reply_fallback_end'],
+          ),
     'sticker': raw['is_sticker'] == true,
     'linkPreviews': deleted
         ? <Map<String, dynamic>>[]
@@ -194,7 +373,10 @@ Map<String, dynamic> _projectRow(
   };
 }
 
-Map<String, dynamic> _projectPending(_Outbound row) {
+Map<String, dynamic> _projectPending(
+  _Outbound row,
+  List<Map<String, dynamic>> mentionCandidates,
+) {
   final options = row.options;
   final fallback = runtimeMap(options['fallback']);
   return {
@@ -226,6 +408,13 @@ Map<String, dynamic> _projectPending(_Outbound row) {
       'reply_fallback_start': fallback['start'],
       'reply_fallback_end': fallback['end'],
     }, row.body.runes.length),
+    'mentions': _displayMentions(
+      body: row.body,
+      references: runtimeRows(options['references']),
+      candidates: mentionCandidates,
+      fallbackStart: fallback['start'],
+      fallbackEnd: fallback['end'],
+    ),
   };
 }
 
