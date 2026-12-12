@@ -37,7 +37,7 @@ impl CommandBoundary {
             Self::PushService
         } else if matches!(
             node,
-            waddle_xmpp::admin::NS_GROUP_DM_RENAME | super::room_call_mute_all::NODE_CALL_MUTE_ALL
+            waddle_xmpp::admin::NS_GROUP_DM_RENAME | waddle_xmpp::admin::NS_CALL_MUTE_ALL
         ) {
             Self::MucRoom
         } else {

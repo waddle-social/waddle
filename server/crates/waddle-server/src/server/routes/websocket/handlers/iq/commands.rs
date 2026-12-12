@@ -1,6 +1,6 @@
 use super::extension_forms::CommandBoundary;
 use super::permissions::stanza_error_from_parts;
-use super::room_commands::{room_command_eligibility, RoomCommandEligibility};
+use super::room_commands::room_command_eligibility;
 use super::{
     build_command_result, build_xmpp_error_response, iq_to_xml, parse_command_from_iq,
     AdHocCommandCondition, BareJid, Command, CommandContext, CommandError, CommandResult,
@@ -219,24 +219,13 @@ pub(super) async fn handle_command_iq(
         CommandBoundary::MucRoom => {
             match exact_bare_muc_room_target(request_iq, targets.muc_domain) {
                 Some(room) => {
-                    match room_command_eligibility(state, &room, bound_jid, &node).await {
-                        Ok(RoomCommandEligibility::Offered(())) => true,
-                        Ok(RoomCommandEligibility::Hidden) => false,
-                        Ok(RoomCommandEligibility::Forbidden) => {
-                            return vec![build_xmpp_error_response(
-                                request_iq,
-                                XmppError::forbidden(Some(
-                                    "A live room moderator role is required.".to_owned(),
-                                )),
-                            )];
-                        }
-                        Err(()) => {
-                            return vec![build_xmpp_error_response(
-                                request_iq,
-                                XmppError::internal_server_error(None),
-                            )];
-                        }
+                    if let Err(error) = room_command_eligibility(state, &room, bound_jid, &node)
+                        .await
+                        .and_then(|eligibility| eligibility.require_offered())
+                    {
+                        return vec![build_xmpp_error_response(request_iq, error.execute_error())];
                     }
+                    true
                 }
                 None => false,
             }

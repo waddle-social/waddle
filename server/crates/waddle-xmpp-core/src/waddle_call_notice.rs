@@ -13,6 +13,12 @@ pub const NS_WADDLE_CALL_NOTICE: &str = "urn:waddle:call-notice:0";
 pub struct NoticeCode(String);
 
 impl NoticeCode {
+    /// The SFU accepted a mute of this device's audio by a room moderator.
+    #[must_use]
+    pub fn muted_by_moderator() -> Self {
+        Self("muted-by-moderator".to_owned())
+    }
+
     /// Validate a wire identifier.
     ///
     /// # Errors
@@ -43,6 +49,12 @@ impl TryFrom<String> for NoticeCode {
 pub struct NoticeValueName(String);
 
 impl NoticeValueName {
+    /// The person responsible for the action described by the notice.
+    #[must_use]
+    pub fn actor() -> Self {
+        Self("actor".to_owned())
+    }
+
     /// Validate a wire identifier.
     ///
     /// # Errors

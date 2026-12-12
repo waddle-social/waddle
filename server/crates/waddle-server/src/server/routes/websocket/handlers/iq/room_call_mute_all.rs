@@ -9,27 +9,29 @@ use jid::{BareJid, FullJid};
 use kameo::actor::ActorRef;
 use tracing::warn;
 use waddle_sfu::{
-    AdminCallSite, CallId, Identity, ParticipantPublications, TrackKind, TrackMuteOutcome,
+    AdminCallSite, CallBindingId, CallId, Identity, ParticipantPublications, TrackKind,
+    TrackMuteOutcome, TrackSid,
 };
+use waddle_xmpp::admin::NS_CALL_MUTE_ALL;
 use waddle_xmpp::commands::{CommandContext, CommandResult, Note};
-use waddle_xmpp::muc::room_actor::{GetAdminContext, GetSnapshot, RoomActor};
+use waddle_xmpp::muc::room_actor::{GetSnapshot, RoomActor};
 use waddle_xmpp::muc::room_registry_actor::{CheckRoomActorClaim, GetRoom};
+use waddle_xmpp::muc::MucRoom;
 use waddle_xmpp::xep::xep0050::{Action, AdHocCommandCondition};
 use waddle_xmpp::xep::xep_waddle_call_notice::{
-    InvalidNoticeIdentifier, NoticeCode, NoticePayload, NoticeValue, NoticeValueName,
-    NoticeValueText,
+    NoticeCode, NoticePayload, NoticeValue, NoticeValueName, NoticeValueText,
 };
 use waddle_xmpp::XmppError;
 use waddle_xmpp_core::types::{Affiliation, Role};
 
-use super::room_commands::{RoomCommandEligibility, ROOM_COMMAND_LOOKUP_TIMEOUT};
-use crate::audit_trail::HostMuteTarget;
+use super::event_planning_access::is_private_event_room;
+use super::room_commands::{
+    check_room_command_gate, RoomCommandEligibility, RoomCommandError, ROOM_COMMAND_LOOKUP_TIMEOUT,
+};
 use crate::call_binding::CallBinding;
 use crate::call_binding_runtime::CallBindingManager;
 use crate::call_notices::{CallNotice, CallNotices, NoticeTexts};
 use crate::server::routes::websocket::WebSocketState;
-
-pub(super) const NODE_CALL_MUTE_ALL: &str = "urn:waddle:call:mute-all:0";
 
 const MUTE_CONCURRENCY: usize = 8;
 
@@ -39,7 +41,7 @@ pub(crate) async fn register_mute_all(state: &Arc<WebSocketState>) {
         .deps
         .protocol
         .command_registry
-        .register(NODE_CALL_MUTE_ALL, "Mute all audio", move |ctx| {
+        .register(NS_CALL_MUTE_ALL, "Mute all audio", move |ctx| {
             let state = weak_state.clone();
             async move {
                 let Some(state) = state.upgrade() else {
@@ -69,7 +71,9 @@ pub(super) async fn authorize(
     state: &WebSocketState,
     room: &BareJid,
     requester: &FullJid,
-) -> Result<RoomCommandEligibility<AuthorizedMute>, ()> {
+    expected_binding: Option<CallBindingId>,
+) -> Result<RoomCommandEligibility<AuthorizedMute>, RoomCommandError> {
+    check_room_command_gate(state, room).await?;
     let Some(manager) = state.deps.app_state.call_binding_manager() else {
         return Ok(RoomCommandEligibility::Hidden);
     };
@@ -83,42 +87,40 @@ pub(super) async fn authorize(
         })
         .reply_timeout(ROOM_COMMAND_LOOKUP_TIMEOUT)
         .await
-        .map_err(|error| warn!(%room, ?error, "Could not load room actor for mute-all"))?
+        .map_err(|error| {
+            warn!(%room, ?error, "Could not load room actor for mute-all");
+            RoomCommandError::RoomLookup
+        })?
     else {
         return Ok(RoomCommandEligibility::Hidden);
     };
-    let snapshot = room_actor
-        .ask(GetSnapshot)
-        .reply_timeout(ROOM_COMMAND_LOOKUP_TIMEOUT)
-        .await
-        .map_err(|error| warn!(%room, ?error, "Could not read room snapshot for mute-all"))?
-        .room;
-    let affiliation = snapshot.affiliation(&requester.to_bare());
-    let occupant = snapshot.find_occupant_by_real_jid(requester);
-    if snapshot.config.group_dm
-        || affiliation == Affiliation::Outcast
-        || (snapshot.is_locked() && affiliation != Affiliation::Owner)
-        || (!snapshot.config.public_room && affiliation < Affiliation::Member && occupant.is_none())
-    {
+    // Check room visibility before consulting its call binding.
+    if !room_visible(&room_snapshot(&room_actor, room).await?, room, requester) {
         return Ok(RoomCommandEligibility::Hidden);
     }
     let Some(binding) = manager
         .read_active_binding(&call_id)
         .await
-        .map_err(|error| warn!(%room, %error, "Could not read call binding for mute-all"))?
-        .filter(|binding| binding.termination_requested_at_ms.is_none())
+        .map_err(|error| {
+            warn!(%room, %error, "Could not read call binding for mute-all");
+            RoomCommandError::BindingLookup
+        })?
+        .filter(|binding| {
+            binding.termination_requested_at_ms.is_none()
+                && expected_binding.is_none_or(|expected| binding.id == expected)
+        })
     else {
         return Ok(RoomCommandEligibility::Hidden);
     };
-    let admin = room_actor
-        .ask(GetAdminContext {
-            sender_jid: requester.clone(),
-        })
-        .reply_timeout(ROOM_COMMAND_LOOKUP_TIMEOUT)
-        .await
-        .map_err(|error| warn!(%room, ?error, "Could not read live room role for mute-all"))?;
-    let Some(moderator) = occupant
-        .filter(|occupant| admin.role == Role::Moderator && occupant.role == Role::Moderator)
+
+    // Use the same live roster for authorizing the host and exempting moderators.
+    let snapshot = room_snapshot(&room_actor, room).await?;
+    if !room_visible(&snapshot, room, requester) {
+        return Ok(RoomCommandEligibility::Hidden);
+    }
+    let Some(moderator) = snapshot
+        .find_occupant_by_real_jid(requester)
+        .filter(|occupant| occupant.role == Role::Moderator)
     else {
         return Ok(RoomCommandEligibility::Forbidden);
     };
@@ -135,6 +137,39 @@ pub(super) async fn authorize(
         nick,
         moderators,
     }))
+}
+
+async fn room_snapshot(
+    actor: &ActorRef<RoomActor>,
+    room: &BareJid,
+) -> Result<MucRoom, RoomCommandError> {
+    actor
+        .ask(GetSnapshot)
+        .reply_timeout(ROOM_COMMAND_LOOKUP_TIMEOUT)
+        .await
+        .map(|snapshot| snapshot.room)
+        .map_err(|error| {
+            warn!(%room, ?error, "Could not read room snapshot for mute-all");
+            RoomCommandError::RoomLookup
+        })
+}
+
+fn room_visible(snapshot: &MucRoom, room: &BareJid, requester: &FullJid) -> bool {
+    let affiliation = snapshot.affiliation(&requester.to_bare());
+    if snapshot.config.group_dm
+        || affiliation == Affiliation::Outcast
+        || (snapshot.is_locked() && affiliation != Affiliation::Owner)
+    {
+        return false;
+    }
+    if affiliation >= Affiliation::Member {
+        return true;
+    }
+    if is_private_event_room(room) || snapshot.config.members_only {
+        return false;
+    }
+    (snapshot.config.public_room && !snapshot.config.password_protected())
+        || snapshot.find_occupant_by_real_jid(requester).is_some()
 }
 
 async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, XmppError> {
@@ -158,7 +193,7 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
         .from
         .try_into_full()
         .map_err(|_| XmppError::forbidden(None))?;
-    let auth = require_moderator(state, &room, &requester).await?;
+    let auth = require_moderator(state, &room, &requester, None).await?;
     let manager = state
         .deps
         .app_state
@@ -170,7 +205,9 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
         Ok(_) => return Err(command_missing()),
         Err(error) => {
             warn!(%room, %error, "Could not resolve bound SFU for mute-all");
-            return Ok(Note::error("Could not reach the call's media server."));
+            return Err(XmppError::service_unavailable(Some(
+                "Could not reach the call's media server.".to_owned(),
+            )));
         }
     }
     let participants = match manager
@@ -185,16 +222,15 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
         Ok(participants) => participants,
         Err(error) => {
             warn!(%room, %error, "Could not list call publications for mute-all");
-            return Ok(Note::error("Could not read the call's audio tracks."));
+            return Err(XmppError::service_unavailable(Some(
+                "Could not read the call's audio tracks.".to_owned(),
+            )));
         }
     };
 
     // The provider lookup can take time. Re-read live room authority and the
     // binding before accepting the action.
-    let current = require_moderator(state, &room, &requester).await?;
-    if current.binding.id != auth.binding.id {
-        return Err(command_missing());
-    }
+    let current = require_moderator(state, &room, &requester, Some(auth.binding.id)).await?;
     let current_claim = state
         .room_registry_of(&room)
         .ask(CheckRoomActorClaim {
@@ -212,14 +248,15 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
     }
 
     let targets = mute_targets(&current, participants);
-    let notice =
-        MutedByModerator::new(current.nick).map_err(|_| XmppError::internal_server_error(None))?;
+    let notice = MutedByModerator::new(current.nick);
     let committed = manager
         .record_host_mute_all(
             &current.binding,
             &Identity::from_jid(requester),
             &state.deps.occupant_id_secret,
-            &targets,
+            targets
+                .iter()
+                .map(|target| (&target.identity, target.tracks.as_slice())),
         )
         .await
         .map_err(|error| {
@@ -230,32 +267,34 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
         return Err(command_missing());
     }
 
-    Ok(mute_and_notify(state, manager, &room, &current.binding, &targets, &notice).await)
+    mute_and_notify(state, manager, &room, &current.binding, targets, &notice).await
 }
 
 async fn require_moderator(
     state: &WebSocketState,
     room: &BareJid,
     requester: &FullJid,
+    expected_binding: Option<CallBindingId>,
 ) -> Result<AuthorizedMute, XmppError> {
-    match authorize(state, room, requester).await {
-        Ok(RoomCommandEligibility::Offered(auth)) => Ok(auth),
-        Ok(RoomCommandEligibility::Forbidden) => Err(XmppError::forbidden(Some(
-            "A live room moderator role is required.".to_owned(),
-        ))),
-        Ok(RoomCommandEligibility::Hidden) => Err(command_missing()),
-        Err(()) => Err(XmppError::internal_server_error(None)),
-    }
+    authorize(state, room, requester, expected_binding)
+        .await
+        .and_then(RoomCommandEligibility::require_offered)
+        .map_err(RoomCommandError::execute_error)
 }
 
 fn command_missing() -> XmppError {
-    XmppError::item_not_found(Some("Command node not found on this service".to_owned()))
+    RoomCommandError::Hidden.execute_error()
+}
+
+struct MuteTarget {
+    identity: Identity,
+    tracks: Vec<TrackSid>,
 }
 
 fn mute_targets(
     auth: &AuthorizedMute,
     participants: Vec<ParticipantPublications>,
-) -> Vec<HostMuteTarget> {
+) -> Vec<MuteTarget> {
     participants
         .into_iter()
         .filter(|participant| {
@@ -269,8 +308,8 @@ fn mute_targets(
                 .filter(|track| track.kind == TrackKind::Audio && !track.muted)
                 .map(|track| track.sid)
                 .collect();
-            (!tracks.is_empty()).then(|| HostMuteTarget {
-                identity: participant.identity.as_jid().clone(),
+            (!tracks.is_empty()).then_some(MuteTarget {
+                identity: participant.identity,
                 tracks,
             })
         })
@@ -282,33 +321,28 @@ async fn mute_and_notify(
     manager: &CallBindingManager,
     room: &BareJid,
     binding: &CallBinding,
-    targets: &[HostMuteTarget],
+    targets: Vec<MuteTarget>,
     notice: &MutedByModerator,
-) -> Note {
-    let tracks: Vec<_> = targets
-        .iter()
-        .flat_map(|target| {
-            target
-                .tracks
-                .iter()
-                .cloned()
-                .map(move |track| (target.identity.clone(), track))
-        })
-        .collect();
+) -> Result<Note, XmppError> {
+    let tracks = targets.into_iter().flat_map(|target| {
+        target
+            .tracks
+            .into_iter()
+            .map(move |track| (target.identity.clone(), track))
+    });
     let mut outcomes = stream::iter(tracks)
-        .map(|(jid, track)| async move {
+        .map(|(identity, track)| async move {
             let outcome = manager
                 .router()
                 .mute_published_track_for_binding(
                     AdminCallSite::HostControl,
                     &binding.call_id,
                     binding.id,
-                    &Identity::from_jid(jid.clone()),
+                    &identity,
                     &track,
-                    true,
                 )
                 .await;
-            (jid, outcome)
+            (identity.as_jid().clone(), outcome)
         })
         .buffer_unordered(MUTE_CONCURRENCY);
 
@@ -336,11 +370,13 @@ async fn mute_and_notify(
         }
     }
     match (applied, failed) {
-        (_, 0) => Note::info(format!("Muted {applied} audio tracks.")),
-        (0, _) => Note::error(format!("Could not mute {failed} audio tracks.")),
-        _ => Note::warn(format!(
+        (_, 0) => Ok(Note::info(format!("Muted {applied} audio tracks."))),
+        (0, _) => Err(XmppError::internal_server_error(Some(format!(
+            "Could not mute {failed} audio tracks."
+        )))),
+        _ => Ok(Note::warn(format!(
             "Muted {applied} audio tracks. Could not mute {failed}."
-        )),
+        ))),
     }
 }
 
@@ -350,18 +386,18 @@ struct MutedByModerator {
 }
 
 impl MutedByModerator {
-    fn new(nick: NoticeValueText) -> Result<Self, InvalidNoticeIdentifier> {
+    fn new(nick: NoticeValueText) -> Self {
         let texts = NoticeTexts::new(format!("{} muted your audio.", nick.as_str()));
-        Ok(Self {
+        Self {
             payload: NoticePayload {
-                code: NoticeCode::new("muted-by-moderator")?,
+                code: NoticeCode::muted_by_moderator(),
                 values: vec![NoticeValue {
-                    name: NoticeValueName::new("actor")?,
+                    name: NoticeValueName::actor(),
                     value: nick,
                 }],
             },
             texts,
-        })
+        }
     }
 }
 

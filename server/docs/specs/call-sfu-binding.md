@@ -185,18 +185,25 @@ A live room moderator can execute the single-stage XEP-0050 node
 `urn:waddle:call:mute-all:0` on the bare room JID. Room command discovery
 offers it to moderators during an active room call. Group DMs and 1:1
 calls have no mute-all command. A tenant owner needs a live moderator
-role in the room.
+role in the room. Room access is checked before the server reads the call
+binding. Visitors can be muted. Visitor moderator support depends on
+co-hosted XEP-0050 command routing, deferred to #3349.
 
 The operation uses one publication snapshot from the SFU bound to the
 call. It sets mute on each unmuted audio publication whose signed
 binding ID matches the call and whose publisher has no current moderator
 role. Audio includes microphones and screen share audio. Moderators,
-video, and subsequent publications are unaffected. Participants can
-unmute from their own controls. The operation leaves publish permissions in
-force, including any voice restrictions.
+video, and subsequent publications are unaffected. LiveKit v1.13 drops
+muted media at the SFU even if a client keeps sending RTP. Its publisher
+signaling lets participants unmute from their own controls. Waddle tests
+the control path with an SFU test double. The operation leaves publish
+permissions in force, including any voice restrictions.
 
 The owning tenant records the intent against the active binding before
 sending the mute RPCs. Each RPC addresses the listed track SID. A missing
-publication is skipped. A completed command reports partial failure with a warning
-note and total failure with an error note. An uncertain mute is never replayed. The server sends a
-`muted-by-moderator` notice to each affected device.
+publication is skipped. All successful mutes and zero targets produce an
+informational note. Partial failure produces a warning note. If every
+attempt fails, the command returns an IQ error and retains the audit intent.
+Failure to reach the SFU or list publications returns an IQ error before an
+intent is recorded. An uncertain mute is never replayed. The server sends
+a `muted-by-moderator` notice to each device with an applied mute.

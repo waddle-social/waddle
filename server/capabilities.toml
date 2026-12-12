@@ -128,11 +128,12 @@ advertised_features = ["http://jabber.org/protocol/commands", "urn:xmpp:jingle:1
 custom_namespaces = ["urn:waddle:transports:livekit:0", "urn:waddle:call-lifecycle:0"]
 # Moderators discover urn:waddle:call:mute-all:0 as a command node on live rooms.
 # Affected devices receive urn:waddle:call-notice:0 in a personal message.
-server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/call_binding_production/xep0050_call_mute_all_ws.rs"]
+# Visitor moderators depend on co-hosted XEP-0050 support (#3349).
+server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs"]
 topologies = { local = "beta", federated = "unsupported" }
 [capability.protocol_evidence]
 XEP-0050 = [
-  "crates/waddle-server/tests/it/call_binding_production/xep0050_call_mute_all_ws.rs",
+  "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs",
   "crates/waddle-server/tests/it/call_binding_production/host_mute.rs",
 ]
 XEP-0166 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs"]

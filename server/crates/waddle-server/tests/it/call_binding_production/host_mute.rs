@@ -1,39 +1,61 @@
 //! Production routing, audit and device delivery for the room mute command.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod races;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use jid::{FullJid, Jid};
-use waddle_server::audit_trail::{AuditActor, CallAuditEvent, RoomOccupant, SfuId};
+use tokio::sync::Notify;
+use waddle_server::audit_trail::{
+    AuditActor, AuditRecord, AuditTrailStore, CallAuditEvent, CallParticipant, RoomOccupant, SfuId,
+};
 use waddle_server::call_binding::{CallBinding, ProviderDescriptor};
 use waddle_server::db::Database;
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin,
     LiveKitSfu, ParticipantPublications, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TrackKind,
-    TrackMuteOutcome, TrackPublication, TrackSid, TrackSource, TurnHost, TurnSharedSecret,
-    WebsocketUrl,
+    TrackMuteOutcome, TrackPublication, TrackSid, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
+use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::xep::xep0004::FromElement;
-use waddle_xmpp::xep::xep0050::{Command, NoteType, Status};
+use waddle_xmpp::xep::xep0050::{Command, Note, NoteType, Status};
 use waddle_xmpp::xep::xep0334::{has_hint, Hint};
 use waddle_xmpp::xep::xep0421::generate_occupant_id;
 use waddle_xmpp::xep::xep_waddle_call_notice::NS_WADDLE_CALL_NOTICE;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::MessageType;
+use xmpp_parsers::stanza_error::DefinedCondition;
 
 use super::participant_notices::{
     assert_no_notice, full_jid, join_call, join_room, receive_body, room, Fixture,
 };
-use super::xep0050_call_mute_all_ws::execute;
 use super::{audit_records, manifest, member, replacement_manifest, AdminFuture};
 use super::{PROVIDER_URL, REPLACEMENT_SECRET, SECRET};
+use crate::xep0050_call_mute_all_ws::{assert_error, execute};
 
 #[derive(Default)]
-struct MuteAdmin {
-    inventory: Mutex<Vec<ParticipantPublications>>,
-    inventory_reads: AtomicUsize,
-    muted: Mutex<Vec<(FullJid, String)>>,
-    audit_database: OnceLock<Database>,
+pub(super) struct MuteAdmin {
+    pub(super) inventory: Mutex<Vec<ParticipantPublications>>,
+    pub(super) inventory_reads: AtomicUsize,
+    fail_listing: AtomicBool,
+    pause_snapshot: Mutex<Option<Arc<SnapshotPause>>>,
+    pub(super) muted: Mutex<Vec<(FullJid, String)>>,
+    pub(super) audit_database: OnceLock<Database>,
+}
+
+#[derive(Default)]
+struct SnapshotPause {
+    captured: Notify,
+    resume: Notify,
+}
+
+impl MuteAdmin {
+    fn pause_next_snapshot(&self) -> Arc<SnapshotPause> {
+        let pause = Arc::new(SnapshotPause::default());
+        *self.pause_snapshot.lock().expect("snapshot pause") = Some(Arc::clone(&pause));
+        pause
+    }
 }
 
 impl LiveKitAdmin for MuteAdmin {
@@ -60,7 +82,19 @@ impl LiveKitAdmin for MuteAdmin {
             assert_eq!(site, AdminCallSite::HostControl);
             assert_eq!(call.as_str(), room().as_str());
             self.inventory_reads.fetch_add(1, Ordering::Relaxed);
-            Ok(self.inventory.lock().expect("track listing").clone())
+            if self.fail_listing.load(Ordering::Relaxed) {
+                return Err(SfuError::AdminCallFailed {
+                    status: 503,
+                    body: String::new(),
+                });
+            }
+            let snapshot = self.inventory.lock().expect("track listing").clone();
+            let pause = self.pause_snapshot.lock().expect("snapshot pause").take();
+            if let Some(pause) = pause {
+                pause.captured.notify_one();
+                pause.resume.notified().await;
+            }
+            Ok(snapshot)
         })
     }
 
@@ -70,19 +104,23 @@ impl LiveKitAdmin for MuteAdmin {
         call: &'a CallId,
         identity: &'a Identity,
         track: &'a TrackSid,
-        muted: bool,
     ) -> AdminFuture<'a, TrackMuteOutcome> {
         Box::pin(async move {
             assert_eq!(site, AdminCallSite::HostControl);
             assert_eq!(call.as_str(), room().as_str());
-            assert!(muted);
             let db = self.audit_database.get().expect("audit database");
-            let records = audit_records(db, call).await;
+            let records = mute_records(db, call).await;
             assert!(
                 records.iter().any(|record| matches!(
                     record.event(),
                     CallAuditEvent::HostMuteAll { targets, .. } if targets.iter().any(|target| {
-                        &target.identity == identity.as_jid() && target.tracks.contains(track)
+                        let exact_subject = match &target.subject {
+                            CallParticipant::Member(subject) | CallParticipant::Visitor(subject) => {
+                                subject.account == identity.as_jid().to_bare()
+                            }
+                            CallParticipant::Guest(subject) => &subject.temporary_jid == identity.as_jid(),
+                        };
+                        exact_subject && target.tracks.contains(track)
                     })
                 )),
                 "exact mute intent must commit before the provider request"
@@ -91,9 +129,21 @@ impl LiveKitAdmin for MuteAdmin {
                 .lock()
                 .expect("muted tracks")
                 .push((identity.as_jid().clone(), track.as_str().to_owned()));
-            match track.as_str() {
-                "TR_vanished" => Ok(TrackMuteOutcome::Missing),
-                "TR_failed" => Err(SfuError::AdminCallFailed {
+            let present =
+                self.inventory
+                    .lock()
+                    .expect("track inventory")
+                    .iter()
+                    .any(|participant| {
+                        &participant.identity == identity
+                            && participant
+                                .tracks
+                                .iter()
+                                .any(|publication| &publication.sid == track)
+                    });
+            match (present, track.as_str()) {
+                (false, _) => Ok(TrackMuteOutcome::Missing),
+                (_, "TR_failed") => Err(SfuError::AdminCallFailed {
                     status: 500,
                     body: String::new(),
                 }),
@@ -103,7 +153,7 @@ impl LiveKitAdmin for MuteAdmin {
     }
 }
 
-fn mock_sfu(
+pub(super) fn mock_sfu(
     endpoint: &WebsocketUrl,
     api_key: &str,
     secret: &str,
@@ -128,30 +178,28 @@ fn mock_sfu(
     (provider, admin)
 }
 
-fn publisher(
+pub(super) fn publisher(
     jid: &FullJid,
     binding: Option<CallBindingId>,
     tracks: Vec<TrackPublication>,
 ) -> ParticipantPublications {
     ParticipantPublications {
         identity: Identity::from_jid(jid.clone()),
-        participant_sid: None,
         binding_id: binding,
         tracks,
     }
 }
 
-fn track(sid: &str, kind: TrackKind, source: TrackSource, muted: bool) -> TrackPublication {
+fn track(sid: &str, kind: TrackKind, muted: bool) -> TrackPublication {
     TrackPublication {
         sid: TrackSid::try_new(sid).expect("track SID"),
         kind,
-        source,
         muted,
     }
 }
 
-fn mic(sid: &str) -> TrackPublication {
-    track(sid, TrackKind::Audio, TrackSource::Microphone, false)
+pub(super) fn mic(sid: &str) -> TrackPublication {
+    track(sid, TrackKind::Audio, false)
 }
 
 async fn bind_dedicated(
@@ -237,11 +285,14 @@ async fn exercise_mute_all(dedicated: bool) {
     let mut web = fixture.client("bob").await;
     let mut phone = fixture.resource("bob", "phone").await;
     let mut idle = fixture.resource("bob", "idle").await;
+    let mut failed = fixture.resource("bob", "failed").await;
     join_room(&mut web, "bob").await;
     join_room(&mut phone, "bob").await;
+    join_room(&mut failed, "bob").await;
     let host_jid = full_jid(&host);
     let web_jid = full_jid(&web);
     let phone_jid = full_jid(&phone);
+    let failed_jid = full_jid(&failed);
     let room = room();
     let call = CallId::try_new(room.as_str()).expect("room call");
     let (binding, admin) = if dedicated {
@@ -265,24 +316,13 @@ async fn exercise_mute_all(dedicated: bool) {
             id,
             vec![
                 mic("TR_web"),
-                track(
-                    "TR_audio_share",
-                    TrackKind::Audio,
-                    TrackSource::ScreenShareAudio,
-                    false,
-                ),
-                track("TR_video", TrackKind::Video, TrackSource::Camera, false),
-                track(
-                    "TR_already_muted",
-                    TrackKind::Audio,
-                    TrackSource::Microphone,
-                    true,
-                ),
-                mic("TR_vanished"),
-                mic("TR_failed"),
+                track("TR_audio_share", TrackKind::Audio, false),
+                track("TR_video", TrackKind::Video, false),
+                track("TR_already_muted", TrackKind::Audio, true),
             ],
         ),
         publisher(&phone_jid, id, vec![mic("TR_phone")]),
+        publisher(&failed_jid, id, vec![mic("TR_failed")]),
         publisher(
             &full_jid(&idle),
             Some(CallBindingId::from_uuid(uuid::Uuid::new_v4())),
@@ -305,9 +345,8 @@ async fn exercise_mute_all(dedicated: bool) {
     actual.sort();
     let mut expected = vec![
         (web_jid.clone(), "TR_web".to_owned()),
-        (web_jid.clone(), "TR_audio_share".to_owned()),
-        (web_jid.clone(), "TR_vanished".to_owned()),
-        (web_jid, "TR_failed".to_owned()),
+        (web_jid, "TR_audio_share".to_owned()),
+        (failed_jid, "TR_failed".to_owned()),
         (phone_jid, "TR_phone".to_owned()),
     ];
     expected.sort();
@@ -344,10 +383,16 @@ async fn exercise_mute_all(dedicated: bool) {
         assert_eq!(value.text(), "alice");
     }
     assert_no_notice(&mut idle).await;
+    assert_no_notice(&mut failed).await;
     assert_no_notice(&mut host).await;
 
-    let records = audit_records(&fixture.database, &call).await;
-    assert_eq!(records.len(), 2, "one start and one mute intent");
+    assert_eq!(
+        audit_records(&fixture.database, &call).await.len(),
+        1,
+        "a start in the lifecycle projection"
+    );
+    let records = mute_records(&fixture.database, &call).await;
+    assert_eq!(records.len(), 1, "a separate mute intent");
     let (record, actor, sfu, targets) = records
         .iter()
         .find_map(|record| match record.event() {
@@ -378,14 +423,26 @@ async fn exercise_mute_all(dedicated: bool) {
     let mut audited: Vec<_> = targets
         .iter()
         .flat_map(|target| {
+            let CallParticipant::Member(subject) = &target.subject else {
+                panic!("expected member target: {target:?}");
+            };
+            assert_eq!(
+                subject.room_occupant.as_ref().expect("room occupant").room,
+                room
+            );
             target
                 .tracks
                 .iter()
-                .map(|track| (target.identity.clone(), track.as_str().to_owned()))
+                .map(move |track| (subject.account.clone(), track.as_str().to_owned()))
         })
         .collect();
     audited.sort();
-    assert_eq!(audited, expected);
+    let mut expected_subjects: Vec<_> = expected
+        .into_iter()
+        .map(|(jid, sid)| (jid.to_bare(), sid))
+        .collect();
+    expected_subjects.sort();
+    assert_eq!(audited, expected_subjects);
 }
 
 #[tokio::test]
@@ -396,4 +453,102 @@ async fn host_mute_uses_the_shared_binding() {
 #[tokio::test]
 async fn host_mute_stays_with_the_dedicated_incumbent() {
     exercise_mute_all(true).await;
+}
+async fn mute_records(db: &Database, call: &CallId) -> Vec<AuditRecord> {
+    AuditTrailStore::new(db.clone())
+        .read_host_mute_all(100)
+        .await
+        .expect("read host mute audit")
+        .into_iter()
+        .filter(|record| record.call_id() == call)
+        .collect()
+}
+
+fn completion_note(reply: Iq) -> Note {
+    let Iq::Result {
+        payload: Some(payload),
+        ..
+    } = reply
+    else {
+        panic!("expected completed command: {reply:?}");
+    };
+    let result = Command::from_element(&payload).expect("typed command result");
+    assert_eq!(result.status, Some(Status::Completed));
+    assert_eq!(result.notes.len(), 1);
+    result.notes.into_iter().next().expect("completion note")
+}
+
+async fn live_mute_fixture() -> (Fixture, WsXmppClient, Arc<MuteAdmin>, CallBinding) {
+    let endpoint =
+        WebsocketUrl::try_new(PROVIDER_URL.parse().expect("shared URL")).expect("endpoint");
+    let key = ApiKey::new("fixture-shared-mute-key");
+    let descriptor = ProviderDescriptor::shared(endpoint.clone(), &key).expect("shared descriptor");
+    let (provider, admin) = mock_sfu(&endpoint, key.as_str(), SECRET);
+    let fixture = Fixture::with_provider(&manifest(true), descriptor, provider).await;
+    let mut host = fixture.creator().await;
+    join_call(&mut host, "host-mute-outcomes").await;
+    let call = CallId::try_new(room().as_str()).expect("call ID");
+    let binding = fixture
+        .manager
+        .resolve_existing(&call)
+        .await
+        .expect("resolve call")
+        .expect("live call");
+    assert!(admin.audit_database.set(fixture.database.clone()).is_ok());
+    (fixture, host, admin, binding)
+}
+
+#[tokio::test]
+async fn a_publication_listing_failure_returns_an_iq_error_without_audit_or_mute() {
+    let (fixture, mut host, admin, binding) = live_mute_fixture().await;
+    admin.fail_listing.store(true, Ordering::Relaxed);
+
+    assert_error(
+        execute(&mut host, Jid::from(room())).await,
+        DefinedCondition::ServiceUnavailable,
+    );
+
+    assert_eq!(admin.inventory_reads.load(Ordering::Relaxed), 1);
+    assert!(admin.muted.lock().expect("mute RPCs").is_empty());
+    assert!(mute_records(&fixture.database, &binding.call_id)
+        .await
+        .is_empty());
+}
+
+#[tokio::test]
+async fn zero_targets_complete_with_an_informational_note() {
+    let (fixture, mut host, admin, binding) = live_mute_fixture().await;
+    let reply = execute(&mut host, Jid::from(room())).await;
+    assert_eq!(completion_note(reply), Note::info("Muted 0 audio tracks."));
+    assert!(admin.muted.lock().expect("mute RPCs").is_empty());
+    let records = mute_records(&fixture.database, &binding.call_id).await;
+    assert!(
+        matches!(records.as_slice(), [record] if matches!(record.event(),
+            CallAuditEvent::HostMuteAll { targets, .. } if targets.is_empty()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn all_failed_mutes_return_an_iq_error_keep_the_intent_and_send_no_notice() {
+    let (fixture, mut host, admin, binding) = live_mute_fixture().await;
+    let mut participant = fixture.client("participant").await;
+    join_room(&mut participant, "participant").await;
+    *admin.inventory.lock().expect("publications") = vec![publisher(
+        &full_jid(&participant),
+        Some(binding.id),
+        vec![mic("TR_failed")],
+    )];
+    assert_error(
+        execute(&mut host, Jid::from(room())).await,
+        DefinedCondition::InternalServerError,
+    );
+    assert_eq!(admin.muted.lock().expect("mute RPCs").len(), 1);
+    assert_eq!(
+        mute_records(&fixture.database, &binding.call_id)
+            .await
+            .len(),
+        1
+    );
+    assert_no_notice(&mut participant).await;
 }

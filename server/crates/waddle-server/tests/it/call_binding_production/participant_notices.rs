@@ -48,6 +48,8 @@ use xmpp_parsers::jingle::Action;
 use xmpp_parsers::message::{Lang, Message, MessageType};
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
 
+use crate::co_hosted_tenant_federation::account_db;
+
 use super::{jingle_iq, manifest, provider};
 
 const DOMAIN: &str = "example.com";
@@ -126,10 +128,10 @@ const FINISHED: TestNotice = TestNotice {
     consent: true,
 };
 
-pub(super) struct Fixture {
+pub(crate) struct Fixture {
     pub(super) state: Arc<WebSocketState>,
     pub(super) database: Database,
-    pub(super) manager: Arc<CallBindingManager>,
+    pub(crate) manager: Arc<CallBindingManager>,
     url: String,
     server: tokio::task::JoinHandle<()>,
 }
@@ -152,8 +154,14 @@ impl Fixture {
             .as_mut()
             .expect("call settings")
             .default_language = Some(language.to_owned());
+        Self::with_tenant(&tenant).await
+    }
+
+    pub(crate) async fn with_tenant(
+        tenant: &waddle_server::server::tenancy_bootstrap::TenantManifestSpec,
+    ) -> Self {
         let (descriptor, provider, _) = provider();
-        Self::with_provider(&tenant, descriptor, provider).await
+        Self::with_provider(tenant, descriptor, provider).await
     }
 
     pub(super) async fn with_provider(
@@ -163,6 +171,14 @@ impl Fixture {
     ) -> Self {
         let (state, database, manager) =
             websocket_state_with_durable_calls(descriptor, provider, tenant, None).await;
+        Self::serve(state, database, manager).await
+    }
+
+    pub(super) async fn serve(
+        state: Arc<WebSocketState>,
+        database: Database,
+        manager: Arc<CallBindingManager>,
+    ) -> Self {
         state.deps.app_state.node_lifecycle.serve();
         let app = router(Arc::clone(&state)).layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state.deps.app_state.tenant_resolver),
@@ -184,18 +200,28 @@ impl Fixture {
         }
     }
 
-    pub(super) async fn client(&self, localpart: &str) -> WsXmppClient {
-        seed_local_account(&self.state, localpart).await;
-        NativeUserStore::new(self.state.deps.app_state.db_pool.global_actor().clone())
+    pub(crate) async fn client(&self, localpart: &str) -> WsXmppClient {
+        self.client_at(DOMAIN, localpart).await
+    }
+
+    pub(super) async fn client_at(&self, domain: &str, localpart: &str) -> WsXmppClient {
+        if domain == DOMAIN {
+            seed_local_account(&self.state, localpart).await;
+        }
+        NativeUserStore::new(account_db(&self.state, domain).global_actor().clone())
             .register(RegisterRequest {
                 username: localpart.to_owned(),
-                domain: DOMAIN.to_owned(),
+                domain: domain.to_owned(),
                 password: PASSWORD.to_owned(),
                 email: None,
             })
             .await
             .expect("register account");
-        self.resource(localpart, "web").await
+        WsXmppClient::connect_and_auth_with_host(
+            &self.url, domain, domain, localpart, PASSWORD, "web",
+        )
+        .await
+        .expect("authenticate and bind")
     }
 
     pub(super) async fn resource(&self, localpart: &str, resource: &str) -> WsXmppClient {
@@ -206,7 +232,7 @@ impl Fixture {
         .expect("authenticate and bind")
     }
 
-    pub(super) async fn creator(&self) -> WsXmppClient {
+    pub(crate) async fn creator(&self) -> WsXmppClient {
         let mut alice = self.client("alice").await;
         make_deployment_owner(&self.state, "alice").await;
         join_room(&mut alice, "alice").await;
@@ -225,15 +251,15 @@ impl Fixture {
     }
 }
 
-pub(super) fn room() -> BareJid {
+pub(crate) fn room() -> BareJid {
     ROOM.parse().expect("room JID")
 }
 
-pub(super) fn full_jid(client: &WsXmppClient) -> FullJid {
+pub(crate) fn full_jid(client: &WsXmppClient) -> FullJid {
     bound_jid(client).try_into_full().expect("full JID")
 }
 
-pub(super) async fn join_room(client: &mut WsXmppClient, nick: &str) {
+pub(crate) async fn join_room(client: &mut WsXmppClient, nick: &str) {
     let join = Element::builder("presence", JABBER_CLIENT)
         .attr(
             minidom::rxml::xml_ncname!("to").to_owned(),
@@ -583,7 +609,7 @@ async fn join_call_response(client: &mut WsXmppClient, sid: &str) -> Vec<String>
         .expect("Muji media response")
 }
 
-pub(super) async fn join_call(client: &mut WsXmppClient, sid: &str) -> Vec<String> {
+pub(crate) async fn join_call(client: &mut WsXmppClient, sid: &str) -> Vec<String> {
     let frames = join_call_response(client, sid).await;
     assert!(
         frames.last().is_some_and(|frame| is_token(frame)),

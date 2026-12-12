@@ -397,13 +397,12 @@ impl SfuRouter {
         binding: CallBindingId,
         identity: &Identity,
         track_sid: &TrackSid,
-        muted: bool,
     ) -> Result<TrackMuteOutcome, SfuError> {
         let sfu = self
             .bound_sfu(call_id, binding)
             .ok_or(SfuError::BindingUnavailable)?;
         sfu.provider
-            .mute_published_track(site, call_id, identity, track_sid, muted)
+            .mute_published_track(site, call_id, identity, track_sid)
             .await
     }
 

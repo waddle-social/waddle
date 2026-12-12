@@ -133,6 +133,9 @@ impl waddle_sfu::AdminCallObserver for LiveKitAdminFailureObserver {
             waddle_sfu::AdminOp::RoomOccupancy => {
                 waddle_xmpp::telemetry::attributes::AdminOp::RoomOccupancy
             }
+            waddle_sfu::AdminOp::RoomPublications => {
+                waddle_xmpp::telemetry::attributes::AdminOp::RoomPublications
+            }
             waddle_sfu::AdminOp::MutePublishedTrack => {
                 waddle_xmpp::telemetry::attributes::AdminOp::MutePublishedTrack
             }

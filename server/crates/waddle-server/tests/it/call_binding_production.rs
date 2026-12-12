@@ -2,9 +2,9 @@
 #![cfg(feature = "test-support")]
 
 mod host_mute;
-mod participant_notices;
+mod host_mute_visitors;
+pub(super) mod participant_notices;
 mod shared_sfu_tenant_contracts;
-mod xep0050_call_mute_all_ws;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -124,6 +124,24 @@ impl LiveKitAdmin for CountingAdmin {
 
     accept_admin_mutations!();
 
+    fn room_publications<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+    ) -> AdminFuture<'a, Vec<waddle_sfu::ParticipantPublications>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn mute_published_track<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+        _: &'a waddle_sfu::TrackSid,
+    ) -> AdminFuture<'a, waddle_sfu::TrackMuteOutcome> {
+        panic!("unexpected track mute")
+    }
+
     fn room_occupancy<'a>(
         &'a self,
         _site: AdminCallSite,
@@ -168,7 +186,7 @@ fn provider() -> (ProviderDescriptor, Arc<TenantSfu>, Arc<CountingAdmin>) {
     (descriptor, provider, admin)
 }
 
-fn manifest(enabled: bool) -> TenantManifestSpec {
+pub(super) fn manifest(enabled: bool) -> TenantManifestSpec {
     serde_json::from_value(serde_json::json!({"tenantId":"example.com", "admins":[], "hostnames":["example.com"], "calls":{"enabled":enabled}})).expect("manifest")
 }
 
@@ -273,7 +291,7 @@ fn jingle_iq(from: &FullJid, to: jid::Jid, sid: &str, action: Action, room: Opti
     }
 }
 
-fn call_id(sid: &str) -> CallId {
+pub(super) fn call_id(sid: &str) -> CallId {
     CallId::try_new(format!("alice@example.com::{sid}")).expect("call ID")
 }
 
@@ -288,7 +306,7 @@ fn assert_rejected(frames: &[String]) {
     );
 }
 
-fn member(account: &FullJid, room_occupant: Option<RoomOccupant>) -> CallParticipant {
+pub(super) fn member(account: &FullJid, room_occupant: Option<RoomOccupant>) -> CallParticipant {
     CallParticipant::Member(AccountSubject {
         account: account.to_bare(),
         tenant: TenantId::parse("example.com").expect("tenant"),

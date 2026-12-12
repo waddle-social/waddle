@@ -1448,6 +1448,26 @@ impl LiveKitAdmin for RecordingAdmin {
         })
     }
 
+    fn room_publications<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<Vec<crate::ParticipantPublications>, SfuError>> + Send + 'a>,
+    > {
+        panic!("unexpected call publication listing")
+    }
+
+    fn mute_published_track<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+        _: &'a crate::TrackSid,
+    ) -> Pin<Box<dyn Future<Output = Result<crate::TrackMuteOutcome, SfuError>> + Send + 'a>> {
+        panic!("unexpected track mute")
+    }
+
     fn room_occupancy<'a>(
         &'a self,
         site: AdminCallSite,

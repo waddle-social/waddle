@@ -1793,10 +1793,9 @@ impl LiveKitSfu {
         call_id: &CallId,
         identity: &Identity,
         track_sid: &TrackSid,
-        muted: bool,
     ) -> Result<TrackMuteOutcome, SfuError> {
         self.admin()
-            .mute_published_track(site, call_id, identity, track_sid, muted)
+            .mute_published_track(site, call_id, identity, track_sid)
             .await
     }
 

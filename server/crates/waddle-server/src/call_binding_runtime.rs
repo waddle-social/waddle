@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
     CallId, CallRoomOwner, CallsDenial, CallsQuotaDefaults, Identity, RoomSid, SfuRouter,
-    TenantCallsPolicy, TenantSfu, WebsocketUrl,
+    TenantCallsPolicy, TenantSfu, TrackSid, WebsocketUrl,
 };
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0166;
@@ -31,8 +31,8 @@ use xmpp_parsers::jingle::{Action, Jingle, Reason, SessionId};
 use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
 
 use crate::audit_trail::{
-    AccountSubject, AuditActor, AuthorizedParticipant, CallParticipant, ParticipantLeaveReason,
-    ParticipantObservation, ParticipantSnapshot, RoomOccupant,
+    AccountSubject, AuditActor, AuthorizedParticipant, CallParticipant, HostMuteTarget,
+    ParticipantLeaveReason, ParticipantObservation, ParticipantSnapshot, RoomOccupant,
 };
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
@@ -1112,31 +1112,38 @@ impl CallBindingManager {
         Ok((tenant.tenant_id, entry))
     }
 
-    pub(crate) async fn record_host_mute_all(
+    pub(crate) async fn record_host_mute_all<'a>(
         &self,
         binding: &CallBinding,
         moderator: &Identity,
         occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
-        targets: &[crate::audit_trail::HostMuteTarget],
+        targets: impl IntoIterator<Item = (&'a Identity, &'a [TrackSid])>,
     ) -> Result<bool, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
-        let subject = self
-            .audit_subjects(
-                &binding.call_id,
-                std::slice::from_ref(moderator),
-                None,
-                occupant_secret,
-            )?
-            .pop()
+        let targets: Vec<_> = targets.into_iter().collect();
+        let identities: Vec<_> = std::iter::once(moderator)
+            .chain(targets.iter().map(|(identity, _)| *identity))
+            .cloned()
+            .collect();
+        let mut subjects = self
+            .audit_subjects(&binding.call_id, &identities, None, occupant_secret)?
+            .into_iter()
+            .map(|participant| participant.subject);
+        let moderator = subjects
+            .next()
             .ok_or(CallBindingManagerError::UnknownParticipantTenant)?;
+        let targets = targets
+            .into_iter()
+            .zip(subjects)
+            .map(|((_, tracks), subject)| HostMuteTarget {
+                subject,
+                tracks: tracks.to_vec(),
+            })
+            .collect();
         Ok(entry
             .authority
-            .record_host_mute_all(
-                binding,
-                AuditActor::Participant(subject.subject),
-                targets.to_vec(),
-            )
+            .record_host_mute_all(binding, AuditActor::Participant(moderator), targets)
             .await?)
     }
 

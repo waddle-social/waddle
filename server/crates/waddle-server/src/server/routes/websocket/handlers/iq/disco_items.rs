@@ -282,12 +282,12 @@ pub(super) async fn handle_disco_items_iq(
                             item_not_found_iq_error("Requested item not found."),
                         )];
                     }
-                    Err(()) => {
+                    Err(error) => {
                         return vec![build_iq_error_xml_typed(
                             id,
                             response_from,
                             response_to,
-                            internal_server_error_iq_error("Internal server error."),
+                            error.stanza_error("Requested item not found."),
                         )];
                     }
                 }

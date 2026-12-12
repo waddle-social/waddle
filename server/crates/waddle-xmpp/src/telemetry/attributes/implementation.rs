@@ -1860,18 +1860,20 @@ pub enum AdminOp {
     UpdateParticipant,
     ListRooms,
     RoomOccupancy,
+    RoomPublications,
     MutePublishedTrack,
 }
 
 impl AdminOp {
     /// Every allowed value. Startup zero-registration iterates this so
     /// every admin-failure series exists before the first real error.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::DeleteRoom,
         Self::RemoveParticipant,
         Self::UpdateParticipant,
         Self::ListRooms,
         Self::RoomOccupancy,
+        Self::RoomPublications,
         Self::MutePublishedTrack,
     ];
 }
@@ -1888,6 +1890,7 @@ impl MetricAttribute for AdminOp {
             Self::UpdateParticipant => "update_participant",
             Self::ListRooms => "list_rooms",
             Self::RoomOccupancy => "room_occupancy",
+            Self::RoomPublications => "room_publications",
             Self::MutePublishedTrack => "mute_published_track",
         }
     }

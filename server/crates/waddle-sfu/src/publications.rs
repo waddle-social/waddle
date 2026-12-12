@@ -2,12 +2,11 @@
 
 use serde::Deserialize;
 
-use crate::call::{CallBindingId, Identity, ParticipantSid, TrackSid};
+use crate::call::{CallBindingId, Identity, TrackSid};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParticipantPublications {
     pub identity: Identity,
-    pub participant_sid: Option<ParticipantSid>,
     pub binding_id: Option<CallBindingId>,
     pub tracks: Vec<TrackPublication>,
 }
@@ -17,8 +16,6 @@ pub struct TrackPublication {
     pub sid: TrackSid,
     #[serde(rename = "type", default)]
     pub kind: TrackKind,
-    #[serde(default)]
-    pub source: TrackSource,
     #[serde(default)]
     pub muted: bool,
 }
@@ -31,17 +28,6 @@ pub enum TrackKind {
     Video,
     Data,
     Unknown,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(from = "ProtoEnum")]
-pub enum TrackSource {
-    #[default]
-    Unknown,
-    Camera,
-    Microphone,
-    ScreenShare,
-    ScreenShareAudio,
 }
 
 // Protobuf JSON accepts the enum name or its number. Unknown values
@@ -63,25 +49,6 @@ impl From<ProtoEnum> for TrackKind {
                 "AUDIO" => Self::Audio,
                 "VIDEO" => Self::Video,
                 "DATA" => Self::Data,
-                _ => Self::Unknown,
-            },
-            ProtoEnum::Number(_) => Self::Unknown,
-        }
-    }
-}
-
-impl From<ProtoEnum> for TrackSource {
-    fn from(value: ProtoEnum) -> Self {
-        match value {
-            ProtoEnum::Number(1) => Self::Camera,
-            ProtoEnum::Number(2) => Self::Microphone,
-            ProtoEnum::Number(3) => Self::ScreenShare,
-            ProtoEnum::Number(4) => Self::ScreenShareAudio,
-            ProtoEnum::Name(name) => match name.as_str() {
-                "CAMERA" => Self::Camera,
-                "MICROPHONE" => Self::Microphone,
-                "SCREEN_SHARE" => Self::ScreenShare,
-                "SCREEN_SHARE_AUDIO" => Self::ScreenShareAudio,
                 _ => Self::Unknown,
             },
             ProtoEnum::Number(_) => Self::Unknown,

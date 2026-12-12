@@ -5,7 +5,7 @@
 //! node; a room recreated at the same JID cannot read that data.
 use std::time::Duration;
 
-use jid::FullJid;
+use jid::{BareJid, FullJid};
 use kameo::actor::ActorRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -30,6 +30,11 @@ impl EventPlanningAccess {
     pub(super) fn storage_node(self) -> String {
         format!("{NODE_EVENT_PLANNING}:{}", self.generation.0)
     }
+}
+
+pub(super) fn is_private_event_room(room: &BareJid) -> bool {
+    room.node()
+        .is_some_and(|node| node.as_str().starts_with("event-"))
 }
 
 /// Snapshot affiliation and room incarnation in a single room-actor turn.

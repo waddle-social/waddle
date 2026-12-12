@@ -19,9 +19,6 @@ pub enum SfuError {
     #[error("LiveKit returned a different track or mute state")]
     UnexpectedTrackMuteResponse,
 
-    #[error("the SFU does not support track moderation")]
-    TrackModerationUnsupported,
-
     #[error("invalid signaling-session binding")]
     InvalidSessionBinding,
 

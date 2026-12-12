@@ -23,8 +23,8 @@ use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
 
 use crate::audit_trail::{
     current_trace_id, AuditActor, AuditRecord, AuditResult, AuditService, AuditTrailError,
-    AuditTrailStore, AuthorizedParticipant, CallAuditEvent, CallEndReason, ParticipantLeaveReason,
-    ParticipantObservation, ParticipantSnapshot, SfuId,
+    AuditTrailStore, AuthorizedParticipant, CallAuditEvent, CallEndReason, HostMuteTarget,
+    ParticipantLeaveReason, ParticipantObservation, ParticipantSnapshot, SfuId,
 };
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
@@ -782,7 +782,7 @@ impl CallBindingAuthority {
         &self,
         binding: &CallBinding,
         actor: AuditActor,
-        targets: Vec<crate::audit_trail::HostMuteTarget>,
+        targets: Vec<HostMuteTarget>,
     ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(&binding.call_id)?;
         let projection = self.projection.lock().await;
