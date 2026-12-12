@@ -471,7 +471,7 @@ pub(crate) enum PendingNotificationPreparation {
 }
 
 impl RecoveryReceiptRepository {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     async fn attach_existing_candidate_lineage(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
@@ -490,7 +490,7 @@ impl RecoveryReceiptRepository {
         .await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub(crate) async fn attach_existing_pending_notification(
         tx: &mut IngressUowTransaction<'_>,
         message: MessageKey,
