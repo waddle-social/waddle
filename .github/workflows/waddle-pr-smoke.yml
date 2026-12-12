@@ -29,10 +29,11 @@ jobs:
           bun-version: 1.4.4
           no-cache: true
       - name: Check changed sources and project contracts
+        id: sources
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        run: bun scripts/pr-smoke.ts "$BASE_SHA" "$GITHUB_SHA" "$PR_HEAD_SHA"
+        run: bun scripts/pr-smoke.ts "$BASE_SHA" "$GITHUB_SHA" "$PR_HEAD_SHA" "$GITHUB_OUTPUT"
       - name: Check server release source policies
         working-directory: server
         run: |
@@ -45,6 +46,22 @@ jobs:
         uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
         with:
           extra-conf: accept-flake-config = true
+      # Merge groups already run rootSyncChecks. On PRs, reuse just the pinned
+      # bootstrap script from that lane, without its environment or credentials.
+      - name: Install pinned cuenv for workflow checks
+        if: github.event_name == 'pull_request' && steps.sources.outputs.ci_drift == 'true'
+        run: |
+          bun -e '
+            const workflow = Bun.YAML.parse(await Bun.file(".github/workflows/waddle-server-rootsync.yml").text());
+            const setup = workflow.jobs.rootSyncChecks.steps.filter(step => step.name === "Setup cuenv (release)");
+            if (setup.length !== 1 || !setup[0].run) throw new Error("Missing unique cuenv bootstrap");
+            const result = Bun.spawnSync(["bash", "-c", setup[0].run], { stdout: "inherit", stderr: "inherit" });
+            if (result.exitCode !== 0) throw new Error("cuenv bootstrap failed");
+          '
+      - name: Check generated workflows and locks across projects
+        if: github.event_name == 'pull_request' && steps.sources.outputs.ci_drift == 'true'
+        working-directory: server
+        run: cuenv task checkAllCiDrift --skip-dependencies
       - name: Code quality (fast tier)
         # Only rust-code-analysis is needed; the lock's nixpkgs supplies it from
         # the binary cache without evaluating the rest of the flake.
