@@ -888,6 +888,71 @@ void main() {
   });
 
   test(
+    'real timeline projects mention ranges from references and plain @Name text',
+    () async {
+      final transport = NativeRustTransport(FfiRustBindings.load());
+      addTearDown(transport.close);
+      final context = _Context(realTimeline: transport)..transport = transport;
+      final runtime = ConversationRuntime(context);
+      addTearDown(runtime.dispose);
+      const args = {
+        'jid': 'alice@example.org',
+        'group': false,
+        'viewId': 'dm',
+        'atNewestEdge': false,
+      };
+      await _start(runtime);
+      await runtime.invoke('conversation.open', args);
+      await _until(() => context.recorded('fetch_dm_history').isNotEmpty);
+      await _flush();
+      Map<String, dynamic> message(String id, String body, [List? references]) =>
+          {
+            'id': id,
+            'origin_id': id,
+            'from': 'alice@example.org/phone',
+            'to': '$own/desktop',
+            'message_type': 'chat',
+            'body': body,
+            'timestamp': '2026-10-31T10:00:00Z',
+            'references': ?references,
+          };
+      await runtime.onEvent({
+        'type': 'message',
+        'data': message('referenced', 'hey @Al look', [
+          {
+            'ref_type': {'type': 'mention'},
+            'uri': 'xmpp:alice@example.org',
+            'begin': 4,
+            'end': 7,
+            'anchor': null,
+          },
+        ]),
+      });
+      await runtime.onEvent({
+        'type': 'message',
+        'data': message('plain', '@Alice hi and @everyone, not a@alice'),
+      });
+      final rows = runtimeRows(context.conversation['messages']);
+      final referenced = runtimeRows(
+        rows.singleWhere((row) => row['id'] == 'referenced')['mentions'],
+      ).single;
+      expect(referenced['start'], 4);
+      expect(referenced['end'], 7);
+      expect(referenced['jid'], 'alice@example.org');
+      expect(referenced['label'], 'alice');
+      final plain = runtimeRows(
+        rows.singleWhere((row) => row['id'] == 'plain')['mentions'],
+      );
+      expect(plain, hasLength(2));
+      expect(plain[0]['start'], 0);
+      expect(plain[0]['end'], 6);
+      expect(plain[0]['label'], 'Alice');
+      expect(plain[1]['jid'], '');
+      expect(plain[1]['label'], isNull);
+    },
+  );
+
+  test(
     'real timeline retains metadata for resource-qualified direct messages',
     () async {
       final transport = NativeRustTransport(FfiRustBindings.load());

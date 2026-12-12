@@ -1631,6 +1631,30 @@ class ConversationRuntime {
         .toList();
   }
 
+  /// Who a plain `@Name` can mean in [view]: the DM peer, or the room's
+  /// occupants (display name and nick), each with a real bare JID when known.
+  List<Map<String, dynamic>> _mentionCandidates(_View view) {
+    final own = bareJid(context.jid!).toLowerCase();
+    if (!view.group) {
+      final peer = bareJid(view.jid).toLowerCase();
+      return [
+        {'jid': peer, 'name': _names.peek(peer) ?? _localName(peer)},
+      ];
+    }
+    final selfNick = _selfNicks[view.jid];
+    return [
+      for (final row in (_occupants[view.jid] ?? {}).values)
+        if (_optional(row['muc_jid']) case final jid?)
+          if (bareJid(jid).toLowerCase() != own)
+            if (_resource(_string(row['from'])) != selfNick)
+              {
+                'jid': bareJid(jid).toLowerCase(),
+                'name': _names.peek(bareJid(jid)) ?? _resource(_string(row['from'])),
+                'nick': _resource(_string(row['from'])),
+              },
+    ];
+  }
+
   Future<String> _xmppUri(String bare) async {
     try {
       final res = await _rpc('xmpp_uri', {'jid': bare});
@@ -2447,6 +2471,7 @@ class ConversationRuntime {
               )
               .toList();
     final rows = <Map<String, dynamic>>[];
+    final candidates = _mentionCandidates(view);
     final hiddenArchives = _equivalentArchives(view, stored);
     for (final row in stored) {
       if (hiddenArchives.contains(row)) continue;
@@ -2475,6 +2500,7 @@ class ConversationRuntime {
         view.group,
         context.jid!,
         _pins[view.jid] ?? {},
+        candidates,
       );
       final kind = _optional(row['identity_kind']);
       if (kind != null) {
@@ -2491,9 +2517,10 @@ class ConversationRuntime {
       if (local != null &&
           local.jid == view.jid &&
           local.owner == context.jid) {
-        final preserved = _projectPending(local);
+        final preserved = _projectPending(local, candidates);
         projected['files'] = preserved['files'];
         projected['markup'] = preserved['markup'];
+        projected['mentions'] = preserved['mentions'];
         projected['sticker'] = local.options['sticker'] != null;
       }
       rows.add(projected);
@@ -2505,7 +2532,7 @@ class ConversationRuntime {
               ? row.thread == null
               : row.thread == view.thread),
     )) {
-      rows.add(_projectPending(send));
+      rows.add(_projectPending(send, candidates));
     }
     final positions = {
       for (var index = 0; index < rows.length; index++) rows[index]: index,
