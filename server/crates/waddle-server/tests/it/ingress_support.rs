@@ -83,7 +83,9 @@ impl IngressFixture {
         let options = TenantDbOptions::default()
             .with_expected_schema_version(TENANT_SCHEMA_VERSION)
             .with_group_commit_budget(std::time::Duration::MAX);
-        let tenant = TenantDb::open(&path, options).await.expect("batch database");
+        let tenant = TenantDb::open(&path, options)
+            .await
+            .expect("batch database");
         let mut fixture = Self::initialize(Database::from_tenant_db("ingress-test", tenant)).await;
         fixture.sqlite_directory = Some(directory);
         fixture
