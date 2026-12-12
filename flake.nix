@@ -1402,6 +1402,73 @@
               ${layerNextest} ${defaultTestCommand}
             '';
           };
+          # Only compilation may retry. A test failure always fails the gate.
+          defaultArchive = craneLib.cargoNextest (
+            defaultTestArgs
+            // {
+              pname = "waddle-server-default-test";
+              doInstallCargoArtifacts = false;
+              NIX_NO_SELF_RPATH = "1";
+              cargoArtifacts = defaultMemberArtifacts;
+              checkPhase = ''
+                runHook preCheck
+                ${testLinkerSetup}
+                compile_tests() {
+                  cargo nextest archive ${defaultTestCommand} --archive-file "$out/tests.tar.zst" \
+                    --cargo-message-format json-render-diagnostics > "$TMPDIR/compile-messages.jsonl"
+                }
+                if ! compile_tests 2>"$TMPDIR/compile.log"; then
+                  cat "$TMPDIR/compile.log" >&2
+                  grep -qF 'error[E0463]' "$TMPDIR/compile.log" "$TMPDIR/compile-messages.jsonl" || exit 1
+                  echo "WADDLE_CI_METRIC phase=compile member_layer_fallback=1"
+                  cargo clean
+                  inheritCargoArtifacts ${workspaceAllFeaturesArtifacts}
+                  compile_tests
+                else
+                  cat "$TMPDIR/compile.log" >&2
+                fi
+                cargo nextest list ${defaultTestCommand} --message-format json > "$out/inventory.json"
+                mkdir -p "$out"
+                ${pkgs.python3}/bin/python3 ${./server/scripts/check_member_layer_reuse.py} \
+                  "$TMPDIR/compile-messages.jsonl" --root "$PWD" --report-only --output "$out/member-reuse.json"
+                runHook postCheck
+              '';
+            }
+          );
+          # The Linux profile has eight cores. Keep the two test processes
+          # on disjoint CPUs for suites that reserve all available threads.
+          defaultShardCount = if pkgs.stdenv.hostPlatform.isLinux then 2 else 1;
+          defaultShards = lib.genList (
+            index:
+            let
+              partition = toString (index + 1);
+            in
+            pkgs.stdenvNoCC.mkDerivation (testRuntimeEnv // {
+              inherit (defaultTestArgs) version src strictDeps postUnpack preBuild;
+              pname = "waddle-server-default-shard-${partition}";
+              dontConfigure = true;
+              dontFixup = true;
+              buildPhase = ''
+                runHook preBuild
+                ${lib.optionalString (defaultShardCount > 1) ''
+                  cores=$(( $(nproc) / ${toString defaultShardCount} ))
+                  if (( cores > 0 )); then
+                    ${pkgs.python3}/bin/python3 ${./server/scripts/pin-nextest-shard.py} \
+                      --parent-pid "$$" --partition ${partition} --count ${toString defaultShardCount} --cores "$cores"
+                  fi
+                ''}
+                mkdir -p "$TMPDIR/extracted"
+                ${pkgs.cargo-nextest}/bin/cargo-nextest nextest run --profile ci \
+                  --archive-file ${defaultArchive}/tests.tar.zst --extract-to "$TMPDIR/extracted" \
+                  --workspace-remap "$PWD" --partition hash:${partition}/${toString defaultShardCount}
+                runHook postBuild
+              '';
+              installPhase = ''
+                mkdir -p "$out"
+                cp target/nextest/ci/junit.xml "$out/"
+              '';
+            })
+          ) defaultShardCount;
           # The production test archive's environment (packages
           # mkServerTestArchive): no self RPATH, mold.
           archiveMemberArtifacts = mkMemberLayers {
@@ -1480,40 +1547,15 @@
               CARGO_BUILD_JOBS = "1";
             }
           );
-          # Only compilation may retry. A test failure always fails the gate.
-          waddle-server-default-test = craneLib.cargoNextest (
-            defaultTestArgs
-            // {
-              pname = "waddle-server-default-test";
-              doInstallCargoArtifacts = false;
-              NIX_NO_SELF_RPATH = "1";
-              cargoArtifacts = defaultMemberArtifacts;
-              checkPhase = ''
-                runHook preCheck
-                ${testLinkerSetup}
-                compile_tests() {
-                  cargo nextest run --no-run ${defaultTestCommand} \
-                    --cargo-message-format json-render-diagnostics > "$TMPDIR/compile-messages.jsonl"
-                }
-                if ! compile_tests 2>"$TMPDIR/compile.log"; then
-                  cat "$TMPDIR/compile.log" >&2
-                  grep -qF 'error[E0463]' "$TMPDIR/compile.log" "$TMPDIR/compile-messages.jsonl" || exit 1
-                  echo "WADDLE_CI_METRIC phase=compile member_layer_fallback=1"
-                  cargo clean
-                  inheritCargoArtifacts ${workspaceAllFeaturesArtifacts}
-                  compile_tests
-                else
-                  cat "$TMPDIR/compile.log" >&2
-                fi
-                cargo nextest run ${defaultTestCommand}
-                mkdir -p "$out"
-                ${pkgs.python3}/bin/python3 ${./server/scripts/check_member_layer_reuse.py} \
-                  "$TMPDIR/compile-messages.jsonl" --root "$PWD" --report-only --output "$out/member-reuse.json"
-                cp "''${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml" "$out/junit.xml"
-                runHook postCheck
-              '';
-            }
-          );
+          waddle-server-default-test = pkgs.runCommand "waddle-server-default-test" { } ''
+            set -o pipefail
+            mkdir -p "$out"
+            cp ${defaultArchive}/member-reuse.json "$out/"
+            ${pkgs.python3}/bin/python3 ${./server/scripts/check_nextest_shards.py} \
+              --merge-junit "$out/junit.xml" --count ${toString defaultShardCount} \
+              ${defaultArchive}/inventory.json ${lib.concatMapStringsSep " " (shard: "${shard}/junit.xml") defaultShards} \
+              | tee "$out/coverage.json"
+          '';
           waddle-server-doctest = craneLib.cargoTest (
             baseArgs
             // testRuntimeEnv

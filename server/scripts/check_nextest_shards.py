@@ -7,6 +7,7 @@ listed in multiple shards. Every selected test must still occur exactly once.
 """
 
 import argparse
+import xml.etree.ElementTree as ET
 import gzip
 from dataclasses import dataclass
 import json
@@ -132,6 +133,35 @@ def check_partition(expected_path, actual_path):
     return {"binaries": len(actual.listed), "selected_tests": len(actual.selected)}
 
 
+def merge_junit(expected_path, reports, count, output):
+    """Require the actual test results to cover the unpartitioned selection once."""
+    expected = inventory(expected_path)
+    if len(reports) != count or not expected.selected:
+        raise ValueError("expected all shard reports and a non-empty test selection")
+    seen = set()
+    counts = []
+    merged = ET.Element("testsuites", name="nextest-run")
+    for path in reports:
+        root = ET.parse(path).getroot()
+        before = len(seen)
+        for suite in root.findall("testsuite"):
+            for case in suite.findall("testcase"):
+                key = (suite.attrib["name"], case.attrib["name"])
+                if key in seen or key not in expected.selected:
+                    raise ValueError(f"{path}: duplicate or unexpected test {key}")
+                if any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+                    raise ValueError(f"{path}: unsuccessful test {key}")
+                seen.add(key)
+            merged.append(suite)
+        counts.append(len(seen) - before)
+    missing = expected.selected - seen
+    if missing:
+        raise ValueError(f"missing test results: {sorted(missing)[:5]}")
+    merged.attrib.update(tests=str(len(seen)), failures="0", errors="0", skipped="0")
+    ET.ElementTree(merged).write(output, encoding="utf-8", xml_declaration=True)
+    return {"listed": len(expected.cases), "executed": len(seen), "shard_counts": counts}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("expected", type=Path)
@@ -139,15 +169,18 @@ def main():
     parser.add_argument("--count", type=int, default=4)
     parser.add_argument("--shared-binary", action="append", default=[])
     parser.add_argument("--compare-partition", action="store_true")
+    parser.add_argument("--merge-junit", type=Path)
     args = parser.parse_args()
     try:
-        if args.compare_partition:
+        if args.merge_junit:
+            report = merge_junit(args.expected, args.shards, args.count, args.merge_junit)
+        elif args.compare_partition:
             if len(args.shards) != 1:
                 raise ValueError("partition comparison requires exactly one actual inventory")
             report = check_partition(args.expected, args.shards[0])
         else:
             report = check(args.expected, args.shards, args.count, args.shared_binary)
-    except (KeyError, TypeError, ValueError, OSError) as error:
+    except (KeyError, TypeError, ValueError, OSError, ET.ParseError) as error:
         parser.exit(1, f"nextest shard inventory mismatch: {error}\n")
     print(json.dumps(report, indent=2))
 
