@@ -68,11 +68,32 @@ impl IngressFixture {
         fixture
     }
 
+    /// Keep queued commands in one transaction for commit-outcome tests.
+    /// The normal 10 ms admission budget can split the batch on a busy runner.
+    #[cfg(feature = "test-support")]
+    pub async fn single_batch() -> Self {
+        use waddle_tenancy::tenant_db::{build_template, TenantDb, TenantDbOptions};
+        use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+
+        let directory = tempfile::tempdir().expect("batch fixture directory");
+        let path = directory.path().join("ingress.db");
+        build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+            .await
+            .expect("tenant baseline");
+        let options = TenantDbOptions::default()
+            .with_expected_schema_version(TENANT_SCHEMA_VERSION)
+            .with_group_commit_budget(std::time::Duration::MAX);
+        let tenant = TenantDb::open(&path, options).await.expect("batch database");
+        let mut fixture = Self::initialize(Database::from_tenant_db("ingress-test", tenant)).await;
+        fixture.sqlite_directory = Some(directory);
+        fixture
+    }
+
     /// Build the schema from the baseline, then open the stores whose
     /// constructors check their own tables. The baseline expects an empty
     /// schema, so it runs first.
     async fn initialize(db: Database) -> Self {
-        waddle_server::inbox::DatabaseInboxStorage::open(Some(db.database_url()))
+        waddle_server::inbox::DatabaseInboxStorage::from_database(db.clone())
             .await
             .expect("inbox schema");
         waddle_server::notification_activity::NotificationActivityStore::try_new(db.clone())

@@ -77,7 +77,7 @@ async fn failure_of_the_commands_own_statement_is_not_ambiguous() {
 /// for the others), and a command that failed on its own keeps its error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_batch_commit_reaches_every_member_by_its_own_mapping() {
-    let fixture = IngressFixture::sqlite().await;
+    let fixture = IngressFixture::single_batch().await;
     let gate = fixture.db.begin().await.expect("hold the writer");
 
     let queue = |uow: waddle_server::ingress_uow::IngressUnitOfWork, kind: u8| {
@@ -139,7 +139,7 @@ async fn a_failed_batch_commit_reaches_every_member_by_its_own_mapping() {
 /// ambiguous commit. The member that hit the error keeps its own error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_batch_rolled_back_by_a_later_member_is_not_ambiguous() {
-    let fixture = IngressFixture::sqlite().await;
+    let fixture = IngressFixture::single_batch().await;
     let gate = fixture.db.begin().await.expect("hold the writer");
     let bound = Duration::from_secs(5);
 
