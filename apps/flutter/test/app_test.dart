@@ -271,6 +271,24 @@ void main() {
       commands.where((command) => command.$1 == 'preferences.set').single.$2,
       {'key': 'wallpaperColors', 'value': true},
     );
+    await tester.tap(find.text('Newest first'));
+    await tester.pumpAndSettle();
+    expect(commands.last.$2, {'key': 'timeline', 'value': 'social'});
+
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 740);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpAndSettle();
+    final oneServer = find.widgetWithText(
+      RadioListTile<String>,
+      'One at a time',
+    );
+    await tester.ensureVisible(oneServer);
+    await tester.pumpAndSettle();
+    await tester.tap(oneServer);
+    await tester.pumpAndSettle();
+    expect(commands.last.$2, {'key': 'serversView', 'value': 'one'});
   });
   testWidgets('Activity opens the selected unread thread', (tester) async {
     final bridge = WaddleBridge(

@@ -165,6 +165,67 @@ class _SettingIcon extends StatelessWidget {
   );
 }
 
+class _SettingsGroup extends StatelessWidget {
+  const _SettingsGroup(this.title, this.children);
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 4, bottom: 10),
+            child: Semantics(
+              header: true,
+              child: Text(title, style: theme.textTheme.titleMedium),
+            ),
+          ),
+          Material(
+            color: colors.surfaceContainer,
+            borderRadius: BorderRadius.circular(20),
+            clipBehavior: Clip.antiAlias,
+            child: ListTileTheme(
+              data: ListTileThemeData(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
+                ),
+                minLeadingWidth: 24,
+                horizontalTitleGap: 12,
+                iconColor: colors.primary,
+                titleTextStyle: theme.textTheme.titleSmall,
+                subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              child: Column(
+                children: [
+                  for (final (index, child) in children.indexed) ...[
+                    if (index > 0)
+                      Divider(
+                        height: 1,
+                        indent: 16,
+                        endIndent: 16,
+                        color: colors.outlineVariant.withValues(alpha: .55),
+                      ),
+                    child,
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SettingChoice extends StatelessWidget {
   const _SettingChoice({
     required this.title,
@@ -180,58 +241,86 @@ class _SettingChoice extends StatelessWidget {
   final Map<String, String> choices;
   final ValueChanged<String> onChanged;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(18),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _SettingIcon(icon),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: Theme.of(context).textTheme.titleMedium),
-                  if (detail != null) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      detail!,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: colors.primary),
+              const SizedBox(width: 12),
+              Expanded(child: Text(title, style: theme.textTheme.titleSmall)),
+            ],
+          ),
+          if (detail != null)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 36, top: 4),
+              child: Text(detail!, style: theme.textTheme.bodySmall),
             ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: choices.entries
-              .map(
-                (entry) => ChoiceChip(
-                  selected: value == entry.key,
-                  label: Text(entry.value),
-                  showCheckmark: false,
-                  visualDensity: VisualDensity.standard,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final stacked =
+                  choices.length > 3 ||
+                  constraints.maxWidth <
+                      MediaQuery.textScalerOf(context).scale(14) * 20;
+              if (stacked) {
+                return RadioGroup<String>(
+                  groupValue: value,
+                  onChanged: (selection) {
+                    if (selection != null) onChanged(selection);
+                  },
+                  child: Column(
+                    children: [
+                      for (final entry in choices.entries)
+                        RadioListTile<String>(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(entry.value),
+                          value: entry.key,
+                        ),
+                    ],
                   ),
-                  onSelected: (_) => onChanged(entry.key),
+                );
+              }
+              return SegmentedButton<String>(
+                expandedInsets: EdgeInsets.zero,
+                style: SegmentedButton.styleFrom(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  side: BorderSide.none,
+                  foregroundColor: colors.onSurfaceVariant,
+                  backgroundColor: colors.surfaceContainerHigh,
+                  selectedBackgroundColor: colors.primary,
+                  selectedForegroundColor: colors.onPrimary,
+                  minimumSize: const Size(0, 48),
+                  textStyle: theme.textTheme.labelLarge,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 8,
+                  ),
                 ),
-              )
-              .toList(),
-        ),
-      ],
-    ),
-  );
+                selectedIcon: const Icon(Icons.check_rounded, size: 16),
+                segments: [
+                  for (final entry in choices.entries)
+                    ButtonSegment(
+                      value: entry.key,
+                      label: Text(entry.value, textAlign: TextAlign.center),
+                    ),
+                ],
+                selected: {value},
+                onSelectionChanged: (selection) => onChanged(selection.single),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _Empty extends StatelessWidget {
@@ -408,7 +497,7 @@ class SettingsScreen extends StatelessWidget {
         String key, {
         bool fallback = true,
       }) => SwitchListTile(
-        secondary: _SettingIcon(switch (key) {
+        secondary: Icon(switch (key) {
           'wallpaperColors' => Icons.color_lens_outlined,
           'notificationsEnabled' => Icons.notifications_none_rounded,
           'messageSoundsEnabled' => Icons.volume_up_outlined,
@@ -419,17 +508,16 @@ class SettingsScreen extends StatelessWidget {
         value: prefs[key] as bool? ?? fallback,
         onChanged: (value) => set(key, value),
       );
+      final inset = ((MediaQuery.sizeOf(context).width - 680) / 2).clamp(
+        0.0,
+        double.infinity,
+      );
       return Scaffold(
-        appBar: AppBar(title: const WaddleBrand(compact: true)),
+        appBar: AppBar(title: const Text('Preferences')),
         body: ListView(
-          padding: const EdgeInsets.only(bottom: 32),
+          padding: EdgeInsets.fromLTRB(inset, 0, inset, 32),
           children: [
-            const _PageIntro(
-              'Make yourself\nat home.',
-              'A little more you. A little less noise.',
-              eyebrow: 'Your preferences',
-            ),
-            _Section('Appearance', [
+            _SettingsGroup('Appearance', [
               _SettingChoice(
                 title: 'Theme',
                 icon: Icons.contrast_rounded,
@@ -443,35 +531,32 @@ class SettingsScreen extends StatelessWidget {
               ),
               toggle(
                 'Wallpaper colors',
-                'Use your device’s Material You palette.',
+                'Match your device palette.',
                 'wallpaperColors',
                 fallback: false,
               ),
               _SettingChoice(
                 title: 'Timeline',
                 icon: Icons.swap_vert_rounded,
-                detail: 'Choose where new messages appear.',
                 value: _text(prefs['timeline'], 'chat'),
                 choices: const {
-                  'chat': 'Chat · newest last',
-                  'social': 'Social · newest first',
+                  'chat': 'Newest last',
+                  'social': 'Newest first',
                 },
                 onChanged: (value) => set('timeline', value),
               ),
               _SettingChoice(
-                title: 'Servers view',
+                title: 'Servers on this device',
                 icon: Icons.dns_outlined,
-                detail:
-                    'Show every server with its Spaces and rooms together, or one server at a time. Applies to this device.',
                 value: _text(prefs['serversView'], 'together'),
                 choices: const {
-                  'together': 'All servers together',
-                  'one': 'One server at a time',
+                  'together': 'All together',
+                  'one': 'One at a time',
                 },
                 onChanged: (value) => set('serversView', value),
               ),
             ]),
-            _Section('Notifications & privacy', [
+            _SettingsGroup('Notifications & privacy', [
               toggle(
                 'Notifications',
                 'Notify me about new messages.',
@@ -495,7 +580,7 @@ class SettingsScreen extends StatelessWidget {
                   onTap: () => _command(context, bridge, 'push.settings'),
                 ),
             ]),
-            _Section('Background delivery', [
+            _SettingsGroup('Background delivery', [
               ListTile(
                 leading: const Icon(Icons.cloud_done_outlined),
                 title: Text(
@@ -549,6 +634,7 @@ class SettingsScreen extends StatelessWidget {
               ),
               if (delivery['stayConnectedSupported'] == true)
                 SwitchListTile(
+                  secondary: const Icon(Icons.sync_rounded),
                   title: const Text('Stay connected'),
                   subtitle: const Text(
                     'Keep a background connection for immediate delivery.',
@@ -557,7 +643,7 @@ class SettingsScreen extends StatelessWidget {
                   onChanged: (value) => set('stayConnected', value),
                 ),
             ]),
-            _Section('Availability', [
+            _SettingsGroup('Availability', [
               _SettingChoice(
                 title: 'Account status',
                 icon: Icons.circle_outlined,
@@ -579,6 +665,7 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ),
               ListTile(
+                leading: const Icon(Icons.sensors_rounded),
                 title: const Text('Current presence'),
                 subtitle: Text(switch (bridge.topic('presence')['show']) {
                   'chat' => 'Free to chat',
@@ -596,7 +683,7 @@ class SettingsScreen extends StatelessWidget {
                     (bridge.home['blockedJids'] as List? ?? const [])
                         .whereType<String>()
                         .toList();
-                return _Section('Blocked users', [
+                return _SettingsGroup('Blocked users', [
                   if (blocked.isEmpty)
                     const ListTile(
                       leading: Icon(Icons.shield_outlined),
@@ -627,7 +714,7 @@ class SettingsScreen extends StatelessWidget {
                 ]);
               },
             ),
-            _Section('Account', [
+            _SettingsGroup('Account', [
               ListTile(
                 leading: const Icon(Icons.person_outline_rounded),
                 title: Text(_text(bridge.session['username'], 'Your profile')),

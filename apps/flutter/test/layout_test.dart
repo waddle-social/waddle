@@ -59,6 +59,11 @@ WaddleBridge _fixture(
   });
   event('home', {
     'settled': true,
+    'homeDomain': 'example.org',
+    'servers': [
+      {'domain': 'example.org', 'name': 'Weekend Club'},
+      {'domain': 'example.net', 'name': 'Outdoors'},
+    ],
     'canCreate': true,
     'rooms': [
       {
@@ -80,7 +85,8 @@ WaddleBridge _fixture(
         'description': 'What have you got on repeat?',
       },
       {
-        'jid': 'weekend@rooms.example.org',
+        'jid': 'weekend@rooms.example.net',
+        'domain': 'example.net',
         'name': 'Weekend plans',
         'description': 'Small plans. Good company.',
       },
@@ -188,6 +194,11 @@ WaddleBridge _fixture(
       },
       {
         "id": "message-6",
+        "replyTo": "message-5",
+        "replyPreview": {
+          "author": "Sam",
+          "body": "Could we make it a little later?",
+        },
         "body": "Of course. How about 10:30 at the bridge?",
         "author": "Alex",
         "authorJid": "alex@example.org",
@@ -221,6 +232,7 @@ WaddleBridge _fixture(
       },
       {
         "id": "message-8",
+        "unreadDivider": true,
         "body": "The more the merrier.",
         "author": "Alex",
         "authorJid": "alex@example.org",
@@ -364,6 +376,7 @@ void main() {
     for (final screen in [
       'home',
       'conversation',
+      'conversation-options',
       'conversation-social',
       'conversation-wallpaper',
       'settings',
@@ -521,6 +534,11 @@ Future<void> _render(
         'data': {'jid': _room, 'title': 'General', 'group': true},
       });
       await tester.pumpAndSettle();
+    }
+    if (screen == 'conversation-options') {
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Members'), findsOneWidget);
     }
     if (keyboard) {
       final message = find.byKey(const ValueKey<dynamic>('message-9'));
