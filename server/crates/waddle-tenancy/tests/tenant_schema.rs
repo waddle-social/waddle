@@ -1099,7 +1099,7 @@ async fn call_binding_constraints_are_tenant_local_and_preserve_incarnations() {
         "the room SID proof cannot be overwritten"
     );
     db.execute(
-        "UPDATE call_sfu_bindings SET termination_requested_at_ms=50 WHERE binding_id='second'",
+        "UPDATE call_sfu_bindings SET termination_requested_at_ms=50, termination_cause='sfu_drained' WHERE binding_id='second'",
         tenant_params![],
     )
     .await
@@ -1330,6 +1330,77 @@ const INSERT_NOTICE_BINDING: &str =
 const INSERT_ACTIVE_NOTICE: &str =
     "INSERT INTO call_active_notices (binding_id, code, notice_json) VALUES ('binding', ?1, ?2) \
      ON CONFLICT (binding_id, code) DO UPDATE SET notice_json = excluded.notice_json";
+
+#[tokio::test]
+async fn owner_end_migration_preserves_admissions_notices_and_existing_drains() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("owner-ends.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let db = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(12),
+    )
+    .await
+    .expect("open v12");
+    for sql in [
+        INSERT_NOTICE_PROVIDER,
+        INSERT_NOTICE_BINDING,
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms, termination_requested_at_ms) VALUES ('pending-drain', 'other@muc.example', 'provider', 11, 11, 20)",
+        "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES ('binding', 'alice@example/web', '', '{}', 11)",
+        "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, accepted_at_ms, departed) VALUES ('binding', 'alice@example/web', '', 'room', 'participant', 11, 0)",
+        "INSERT INTO call_active_notices (binding_id, code, notice_json) VALUES ('binding', 'test-notice', '{}')",
+    ] {
+        db.execute(sql, tenant_params![]).await.expect("seed v12");
+    }
+    db.close().await.expect("close v12");
+
+    let db = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("open current schema");
+    for table in [
+        "call_audit_admissions",
+        "call_audit_participants",
+        "call_active_notices",
+    ] {
+        assert_eq!(count(&db, table).await, 1, "{table}");
+    }
+    let rows = db
+        .query(
+            "SELECT termination_cause FROM call_sfu_bindings WHERE binding_id='pending-drain'",
+            tenant_params![],
+        )
+        .await
+        .expect("read migrated drain");
+    assert_eq!(rows[0].text(0).expect("drain cause"), "sfu_drained");
+    assert_eq!(
+        db.execute(
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=30, termination_cause='tenant_owner', termination_actor_json='{}' WHERE binding_id='binding'",
+            tenant_params![],
+        )
+        .await
+        .expect("fence owner termination"),
+        1
+    );
+    for sql in [
+        "UPDATE call_sfu_bindings SET termination_actor_json='{\"different\":true}' WHERE binding_id='binding'",
+        "UPDATE call_sfu_bindings SET ended_at_ms=31, end_reason='sfu_drained' WHERE binding_id='binding'",
+    ] {
+        assert!(db.execute(sql, tenant_params![]).await.is_err(), "{sql}");
+    }
+    db.execute(
+        "UPDATE call_sfu_bindings SET ended_at_ms=31, end_reason='tenant_owner' WHERE binding_id='binding'",
+        tenant_params![],
+    )
+    .await
+    .expect("confirm owner termination");
+    assert_eq!(count(&db, "call_active_notices").await, 0);
+    db.close().await.expect("close");
+}
 
 #[tokio::test]
 async fn a_version_eleven_database_gains_active_call_notices_and_keeps_bindings() {

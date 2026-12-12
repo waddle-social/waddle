@@ -6,6 +6,7 @@
 //! Muji state and broadcast the XEP-0272 leave marker to remaining
 //! occupants. Centralising the logic keeps the wire shape identical.
 
+use crate::call_binding::TerminationKind;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
@@ -91,14 +92,13 @@ pub(crate) async fn clear_terminal_muji_room(
     let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
         return WebhookEffectOutcome::Permanent("invalid_call_id");
     };
-    let exact_terminal = match manager.binding(&call_id, binding_id).await {
-        Ok(Some(binding)) => binding.end.is_some(),
-        Ok(None) => false,
+    let end = match manager.binding(&call_id, binding_id).await {
+        Ok(binding) => binding.and_then(|binding| binding.end),
         Err(_) => return WebhookEffectOutcome::Retryable("call_binding_unavailable"),
     };
-    if !exact_terminal {
+    let Some(end) = end else {
         return WebhookEffectOutcome::Stale;
-    }
+    };
     let no_successor = || async {
         match manager.resolve_existing(&call_id).await {
             Ok(None) => Ok(()),
@@ -185,8 +185,40 @@ pub(crate) async fn clear_terminal_muji_room(
     {
         return WebhookEffectOutcome::Retryable("room_cleanup_pending");
     }
-    super::call_thread_end::maybe_broadcast_terminal_call_thread_ended(state, room_jid, binding_id)
+    let outcome = super::call_thread_end::maybe_broadcast_terminal_call_thread_ended(
+        state, room_jid, binding_id,
+    )
+    .await;
+    if !end
+        .reason
+        .forced_termination()
+        .is_some_and(TerminationKind::sends_owner_notice)
+        || !matches!(
+            outcome,
+            WebhookEffectOutcome::Completed | WebhookEffectOutcome::Permanent(_)
+        )
+    {
+        return outcome;
+    }
+    match terminal_room_authority(&registry, room_jid).await {
+        TerminalMujiRoomAuthority::Local(current) if current.id() == actor.id() => {}
+        TerminalMujiRoomAuthority::Absent => return outcome,
+        _ => return WebhookEffectOutcome::Retryable("room_owner_changed"),
+    }
+    if !store.renew_terminal_muji_claim(job).await.unwrap_or(false) {
+        return WebhookEffectOutcome::Retryable("room_cleanup_claim_unavailable");
+    }
+    if let Err(outcome) = no_successor().await {
+        return outcome;
+    }
+    if let Err(error) = crate::call_notices::CallNotices::new(state)
+        .send_owner_ended_room(room_jid)
         .await
+    {
+        warn!(%room_jid, %binding_id, %error, "could not broadcast owner-ended call notice");
+        waddle_xmpp::telemetry::call::increment_owner_end_room_notice_failed();
+    }
+    outcome
 }
 
 /// A local miss is not ownership evidence. Only the registry's exact

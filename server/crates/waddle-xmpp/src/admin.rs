@@ -35,6 +35,25 @@ pub const NS_ADMIN_PUSH_INSPECT: &str = "urn:waddle:admin:push:inspect:0";
 /// Explicitly confirmed push-node retirement over XEP-0050.
 pub const NS_ADMIN_PUSH_RETIRE: &str = "urn:waddle:admin:push:retire:0";
 
+/// Inventory of live calls in the addressed tenant (owner only).
+pub const NS_ADMIN_CALLS_LIST: &str = "urn:waddle:admin:calls:list:0";
+/// Request termination of one live call in the addressed tenant (owner only).
+pub const NS_ADMIN_CALLS_END: &str = "urn:waddle:admin:calls:end:0";
+/// Request termination of all live calls in the addressed tenant (owner only).
+pub const NS_ADMIN_CALLS_END_ALL: &str = "urn:waddle:admin:calls:end-all:0";
+
+/// XEP-0004 field variables used by the tenant call commands.
+pub mod call_fields {
+    pub const BINDING_ID: &str = "binding_id";
+    pub const CONFIRM: &str = "confirm";
+    pub const KIND: &str = "kind";
+    pub const ROOM: &str = "room";
+    pub const STARTED_AT: &str = "started_at";
+    pub const PARTICIPANT_COUNT: &str = "participant_count";
+    pub const SFU_KIND: &str = "sfu_kind";
+    pub const SFU_ID: &str = "sfu_id";
+}
+
 // ---------------------------------------------------------------------------
 // Admin V2 — Spaces + Channels CRUD command namespaces.
 //

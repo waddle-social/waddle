@@ -38,6 +38,30 @@ The owning tenant governs the call, including visitors.
 - Notices are not kept in the room's archive. All carry XEP-0334
   `no-store`; personal notices also carry `no-copy`.
 
+### Owner-ended calls
+
+`call-ended-by-owner` has the English body
+`The tenant owner ended this call.`
+
+- For a room call, the terminal Muji sweep sends a groupchat message from
+  the room's bare JID to each current room occupant's full JID. It carries
+  `no-store` and no named values. If a successor binding exists, the sweep
+  skips the notice because the room has a new call.
+- For a 1:1 call, the transaction recording the owner's termination request
+  saves the currently joined devices across teardown attempts. The server
+  sends a normal message from the owning tenant's domain JID to each of those
+  full JIDs. It carries `no-store` and `no-copy`.
+  The values `initiator` and `sid` identify the initiator's bare JID and
+  the Jingle session ID so the client can associate the notice with that call.
+
+The room notice element is
+`<notice xmlns="urn:waddle:call-notice:0" code="call-ended-by-owner"/>`.
+Both paths select the readable body using the owning tenant's call language.
+Delivery is best effort after terminal state commits. A room broadcast error
+logs a warning and increments `waddle.call.owner_end.room_notice.failed`.
+The sweep can finish after this error, so a failed broadcast cannot delay
+the next call.
+
 ## Language
 
 The feature supplies English text and the translations it supports.

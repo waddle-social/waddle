@@ -4,10 +4,14 @@
 
 use std::fmt;
 
+use jid::FullJid;
 use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
-use waddle_sfu::{ApiKey, CallId, Identity, RoomSid, WebsocketUrl};
+use waddle_sfu::{AdminCallSite, ApiKey, CallId, CallRoomOwner, Identity, RoomSid, WebsocketUrl};
 
+use crate::audit_trail::{
+    AccountSubject, AuditActor, AuditService, AuditTrailError, AuditTrailStore,
+};
 use crate::call_teardown_outbox::CallTeardownIntentId;
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction, WriteTransaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -47,10 +51,21 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    const SHARED: &str = "shared";
+    const DEDICATED: &str = "dedicated";
+
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Shared => "shared",
-            Self::Dedicated => "dedicated",
+            Self::Shared => Self::SHARED,
+            Self::Dedicated => Self::DEDICATED,
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self, CallBindingError> {
+        match raw {
+            Self::SHARED => Ok(Self::Shared),
+            Self::DEDICATED => Ok(Self::Dedicated),
+            _ => Err(CallBindingError::InvalidRecord),
         }
     }
 }
@@ -148,25 +163,79 @@ pub enum BindingEndReason {
     SfuDrained,
     SfuFailed,
     Cancelled,
+    TenantOwner,
 }
 
 impl BindingEndReason {
+    const SFU_DRAINED: &str = "sfu_drained";
+    const TENANT_OWNER: &str = "tenant_owner";
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
-            Self::SfuDrained => "sfu_drained",
+            Self::SfuDrained => Self::SFU_DRAINED,
             Self::SfuFailed => "sfu_failed",
             Self::Cancelled => "cancelled",
+            Self::TenantOwner => Self::TENANT_OWNER,
         }
     }
 
     fn parse(raw: &str) -> Result<Self, CallBindingError> {
         match raw {
             "completed" => Ok(Self::Completed),
-            "sfu_drained" => Ok(Self::SfuDrained),
+            Self::SFU_DRAINED => Ok(Self::SfuDrained),
             "sfu_failed" => Ok(Self::SfuFailed),
             "cancelled" => Ok(Self::Cancelled),
+            Self::TENANT_OWNER => Ok(Self::TenantOwner),
             _ => Err(CallBindingError::InvalidRecord),
+        }
+    }
+
+    pub(crate) fn forced_termination(self) -> Option<TerminationKind> {
+        match self {
+            Self::SfuDrained => Some(TerminationKind::SfuDrain),
+            Self::TenantOwner => Some(TerminationKind::TenantOwner),
+            Self::Completed | Self::SfuFailed | Self::Cancelled => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TerminationKind {
+    SfuDrain,
+    TenantOwner,
+}
+
+impl TerminationKind {
+    pub(crate) fn admin_site(self) -> AdminCallSite {
+        match self {
+            Self::SfuDrain => AdminCallSite::SfuDrain,
+            Self::TenantOwner => AdminCallSite::OwnerEndCall,
+        }
+    }
+
+    pub(crate) fn sends_owner_notice(self) -> bool {
+        matches!(self, Self::TenantOwner)
+    }
+}
+
+pub(crate) enum TerminationCause {
+    SfuDrained,
+    TenantOwner(AccountSubject),
+}
+
+impl TerminationCause {
+    pub(crate) fn kind(&self) -> TerminationKind {
+        match self {
+            Self::SfuDrained => TerminationKind::SfuDrain,
+            Self::TenantOwner(_) => TerminationKind::TenantOwner,
+        }
+    }
+
+    pub(crate) fn into_audit_actor(self) -> AuditActor {
+        match self {
+            Self::SfuDrained => AuditActor::Service(AuditService::SfuDrain),
+            Self::TenantOwner(owner) => AuditActor::TenantOwner(owner),
         }
     }
 }
@@ -207,6 +276,12 @@ pub enum CallBindingError {
     ProviderKindConflict,
     #[error("invalid durable call binding or SFU generation record")]
     InvalidRecord,
+    #[error("invalid durable termination actor")]
+    TerminationActor(#[from] serde_json::Error),
+    #[error("invalid durable owner-end recipient snapshot")]
+    OwnerEndRecipients(#[source] serde_json::Error),
+    #[error(transparent)]
+    Audit(#[from] AuditTrailError),
     #[error("invalid call binding timestamp or drain deadline")]
     InvalidTime,
     #[error("no SFU is accepting new calls for this tenant")]
@@ -479,9 +554,92 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET termination_requested_at_ms=MAX(?, started_at_ms) WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)",
-            crate::db_params![now_ms, binding_id.to_string(), now_ms],
+            "UPDATE call_sfu_bindings SET termination_requested_at_ms=MAX(?, started_at_ms), termination_cause=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_id IN (SELECT provider_id FROM call_sfu_providers WHERE state='draining' AND drain_deadline_ms<=?)",
+            crate::db_params![now_ms, BindingEndReason::SfuDrained.as_str(), binding_id.to_string(), now_ms],
         )? == 1)
+    }
+
+    /// Fence one live binding, or every live binding in this tenant database.
+    /// The first termination request fixes the cause, actor, and direct notice recipients.
+    pub(crate) fn request_owner_termination(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: Option<BindingId>,
+        actor: &AccountSubject,
+        now_ms: i64,
+    ) -> Result<u64, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let id = binding.map(|id| id.to_string());
+        let bindings = all_bindings(tx.query(
+            &format!(
+                "SELECT {BINDING_COLUMNS} FROM call_sfu_bindings
+                      WHERE ended_at_ms IS NULL AND termination_requested_at_ms IS NULL
+                            AND (? IS NULL OR binding_id=?)"
+            ),
+            crate::db_params![id.clone(), id],
+        )?)?;
+        let actor = serde_json::to_string(actor)?;
+        let mut requested = 0;
+        for binding in bindings {
+            let recipients = if matches!(
+                CallRoomOwner::parse(binding.call_id.as_str()),
+                Some(CallRoomOwner::Initiator(_))
+            ) {
+                let devices = AuditTrailStore::active_devices(tx, &binding)?;
+                Some(
+                    serde_json::to_string(&devices)
+                        .map_err(CallBindingError::OwnerEndRecipients)?,
+                )
+            } else {
+                None
+            };
+            requested += tx.execute(
+                "UPDATE call_sfu_bindings
+                 SET termination_requested_at_ms=MAX(?, started_at_ms), termination_cause=?,
+                     termination_actor_json=?, owner_end_recipients_json=?
+                 WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL",
+                crate::db_params![now_ms, BindingEndReason::TenantOwner.as_str(), actor.as_str(), recipients, binding.id.to_string()],
+            )?;
+        }
+        Ok(requested)
+    }
+
+    pub(crate) fn owner_end_devices(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: BindingId,
+    ) -> Result<Vec<Identity>, CallBindingError> {
+        let row = tx
+            .query_one(
+                "SELECT owner_end_recipients_json FROM call_sfu_bindings
+             WHERE binding_id=? AND owner_end_recipients_json IS NOT NULL",
+                crate::db_params![binding.to_string()],
+            )?
+            .ok_or(CallBindingError::InvalidRecord)?;
+        let devices: Vec<FullJid> = serde_json::from_str(&row.get::<String>(0)?)
+            .map_err(CallBindingError::OwnerEndRecipients)?;
+        Ok(devices.into_iter().map(Identity::from_jid).collect())
+    }
+
+    pub(crate) fn termination_cause(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: BindingId,
+    ) -> Result<TerminationCause, CallBindingError> {
+        let row = tx.query_one(
+            "SELECT termination_cause, termination_actor_json FROM call_sfu_bindings WHERE binding_id=? AND termination_requested_at_ms IS NOT NULL",
+            crate::db_params![binding.to_string()],
+        )?
+        .ok_or(CallBindingError::InvalidRecord)?;
+        match (
+            BindingEndReason::parse(&row.get::<String>(0)?)?,
+            row.get::<Option<String>>(1)?,
+        ) {
+            (BindingEndReason::SfuDrained, None) => Ok(TerminationCause::SfuDrained),
+            (BindingEndReason::TenantOwner, Some(actor)) => {
+                Ok(TerminationCause::TenantOwner(serde_json::from_str(&actor)?))
+            }
+            _ => Err(CallBindingError::InvalidRecord),
+        }
     }
 
     /// Reserve an exact active binding before any destructive provider I/O.
@@ -679,7 +837,7 @@ impl CallBindingStore {
             return Err(CallBindingError::InvalidTime);
         }
         Ok(tx.execute(
-            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms, termination_requested_at_ms), end_reason='sfu_drained' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL AND provider_operation_token IS NULL",
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms, termination_requested_at_ms), end_reason=termination_cause, owner_end_recipients_json=NULL WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, binding_id.to_string()],
         )? == 1)
     }
@@ -933,15 +1091,15 @@ fn decode_optional_integer<T: TryFrom<i64>>(
 
 fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
     let id = ProviderId(decode_uuid(&row.get::<String>(0)?)?);
-    let kind: String = row.get(1)?;
+    let kind = ProviderKind::parse(&row.get::<String>(1)?)?;
     let endpoint: String = row.get(2)?;
     let api_key: String = row.get(3)?;
-    let descriptor = match kind.as_str() {
-        "shared" => ProviderDescriptor::shared(
+    let descriptor = match kind {
+        ProviderKind::Shared => ProviderDescriptor::shared(
             validated_endpoint(&endpoint, ProviderKind::Shared)?,
             &ApiKey::new(api_key),
         )?,
-        "dedicated" => ProviderDescriptor::dedicated(&TenantSfuSpec {
+        ProviderKind::Dedicated => ProviderDescriptor::dedicated(&TenantSfuSpec {
             ws_url: endpoint,
             api_key,
             api_secret_file: row.get(4)?,
@@ -953,7 +1111,6 @@ fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
             token_ttl_seconds: decode_optional_integer(row, 13)?,
             turn_ttl_seconds: decode_optional_integer(row, 14)?,
         })?,
-        _ => return Err(CallBindingError::InvalidRecord),
     };
     let state: String = row.get(10)?;
     let created_at_ms: i64 = row.get(11)?;
@@ -994,7 +1151,11 @@ fn decode_binding(row: &Row) -> Result<CallBinding, CallBindingError> {
     if termination_requested_at_ms.is_some_and(|requested| {
         requested < started_at_ms
             || end.is_some_and(|end| {
-                end.ended_at_ms < requested || end.reason != BindingEndReason::SfuDrained
+                end.ended_at_ms < requested
+                    || !matches!(
+                        end.reason,
+                        BindingEndReason::SfuDrained | BindingEndReason::TenantOwner
+                    )
             })
     }) {
         return Err(CallBindingError::InvalidRecord);

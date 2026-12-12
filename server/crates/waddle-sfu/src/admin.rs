@@ -65,6 +65,8 @@ pub enum AdminCallSite {
     Reconciliation,
     /// Forced end of calls on an SFU that was replaced.
     SfuDrain,
+    /// A tenant owner requested the end of a live call.
+    OwnerEndCall,
     /// A moderator removed a participant from the call.
     HostControl,
     /// A participant's publish permission is brought in line with their
@@ -91,6 +93,7 @@ impl AdminCallSite {
             Self::WebhookTeardown => "waddle:webhook-teardown",
             Self::Reconciliation => "waddle:reconciliation",
             Self::SfuDrain => "waddle:sfu-drain",
+            Self::OwnerEndCall => "waddle:owner-end-call",
             Self::HostControl => "waddle:host-control",
             Self::VoiceGrant => "waddle:voice-grant",
             Self::AuthorizationRevoked => "waddle:authorization-revoked",
@@ -1273,6 +1276,7 @@ mod tests {
             (AdminCallSite::WebhookTeardown, "waddle:webhook-teardown"),
             (AdminCallSite::Reconciliation, "waddle:reconciliation"),
             (AdminCallSite::SfuDrain, "waddle:sfu-drain"),
+            (AdminCallSite::OwnerEndCall, "waddle:owner-end-call"),
             (AdminCallSite::HostControl, "waddle:host-control"),
             (AdminCallSite::VoiceGrant, "waddle:voice-grant"),
             (

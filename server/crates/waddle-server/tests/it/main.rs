@@ -48,6 +48,7 @@ pub mod account_jid_retirement;
 pub mod account_resource_authority;
 pub mod account_retirement_sessions;
 pub mod actor_telemetry;
+pub mod admin_calls_ws;
 pub mod admin_channel_space_link_ws;
 pub mod admin_channels_ws;
 pub mod admin_push_commands_ws;

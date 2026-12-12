@@ -124,6 +124,23 @@ requires exact terminal proof and no successor binding. Normal completions
 persist `completed`; an abandoned binding can be marked cancelled only after
 conservative token-lifetime grace and provider absence.
 
+## Tenant owner commands
+
+The owning tenant's owners can list its live bindings and request the end of
+one or all of them. The listing includes the bound SFU ID and type, UTC start
+time, and the number of accepted participants still in the call. The rooms
+quota counts all live bindings, including 1:1 calls and bindings still
+draining. Recording and captioned-call usage are both zero until those
+producers are available.
+
+An accepted end request records the termination cause and authenticated
+owner in the tenant database. The first termination fence wins. The drain
+worker retries on the original SFU and records `tenant_owner` after it
+confirms absence. A successful command response acknowledges the request.
+If an SFU drain fenced the binding first, the End command reports that the
+call is already ending and the terminal reason remains `sfu_drained`.
+Owner-ended calls use the participant notice after terminal commit.
+
 ## Operational constraints
 
 Retained dedicated descriptors contain only tenant-local credential file
@@ -172,9 +189,10 @@ serve media before setting this option. Remove it after the drain settles.
 This explicit attestation never applies to a successor binding or converts
 transient provider failures to success.
 
-Direct-call forced drains also deliver a best-effort XEP-0166
-`session-terminate` with `expired` and text `sfu_drained` to an unambiguous locally
-known peer pair when no successor has been admitted. A short transaction fences
-the synchronous enqueue against a successor admission. The terminal binding
+Forced ends of 1:1 calls also deliver a best-effort XEP-0166
+`session-terminate` with `expired` and the persisted end reason as text
+(`sfu_drained` or `tenant_owner`). The server sends it to an unambiguous
+locally known peer pair when no successor has been admitted. A short
+transaction fences synchronous enqueue against a successor admission. The terminal binding
 is the durable outcome even if a peer is disconnected, not locally known after
 restart, or cannot receive the signaling frame.

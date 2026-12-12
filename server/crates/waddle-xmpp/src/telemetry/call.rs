@@ -90,6 +90,16 @@ pub fn increment_sfu_token_minted() {
     );
 }
 
+/// Count a failed best-effort broadcast after an owner ends a room call.
+pub fn increment_owner_end_room_notice_failed() {
+    crate::counter_add!(
+        "waddle.call.owner_end.room_notice.failed",
+        "1",
+        "Room broadcasts that failed after a tenant owner ended the call.",
+        1,
+    );
+}
+
 /// Count an SFU token denial by reason.
 pub fn increment_sfu_token_denied(reason: SfuDenialReason) {
     crate::counter_add!(

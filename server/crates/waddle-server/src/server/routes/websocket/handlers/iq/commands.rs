@@ -313,17 +313,22 @@ pub(super) async fn handle_command_iq(
         return Vec::new();
     }
 
+    let registry = &state.deps.protocol.command_registry;
     let ctx = CommandContext {
         from: sender_jid,
         authenticated_user_id: principal.map(|principal| principal.user_jid.clone()),
         iq: request_iq.clone(),
         command,
-        tenant_id: state.deps.protocol.command_registry.tenant_id().cloned(),
+        tenant_id: registry.tenant_id().cloned(),
         placement_generation: None,
         cancel_rx: None,
         chunk_tx: None,
     };
-    let result = state.deps.protocol.command_registry.dispatch(ctx).await;
+    let result = if crate::admin::calls::is_owner_command(&node) {
+        crate::admin::calls::dispatch(registry, &state.deps.app_state, ctx).await
+    } else {
+        registry.dispatch(ctx).await
+    };
     let reply = command_result_to_stanza(request_iq, &node, session_id, result);
     let Stanza::Iq(reply_iq) = reply else {
         return Vec::new();
