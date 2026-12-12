@@ -242,131 +242,54 @@ describe("room call mute-all discovery and execution", () => {
     expect(toastToneOf(toastItem!)).toBe("neutral");
   });
 
-  test("uses moderator-excluding fallback text when completed response has no note", async () => {
-    const xmpp = {
-      async send_raw_iq() {
-        return (
-          `<iq type="result" from="room@muc.example.com">`
-          + `<command xmlns="http://jabber.org/protocol/commands" node="${MUTE_ALL_COMMAND_NODE}" status="completed"/>`
-          + `</iq>`
-        );
-      },
-    };
+  // Run mute-all against `respond` and return the toast with `title`.
+  async function toastAfterMuteAll(
+    respond: (xml: string) => Promise<string>,
+    title: string,
+  ): Promise<ToastMeta | undefined> {
     $callState.set(activeRoomCall);
+    await runRoomCallMuteAll({ send_raw_iq: respond }, activeRoomCall);
+    return toaster.getVisibleToasts().find((item) => item.title === title);
+  }
 
-    await runRoomCallMuteAll(xmpp, activeRoomCall);
+  const completed = (inner: string) => async () =>
+    `<iq type="result" from="room@muc.example.com">`
+    + `<command xmlns="http://jabber.org/protocol/commands" node="${MUTE_ALL_COMMAND_NODE}" status="completed">`
+    + `${inner}</command></iq>`;
 
-    const toastItem = toaster
-      .getVisibleToasts()
-      .find((item) => item.title === "Muted everyone except moderators.");
+  const notes: [string, string, string, "neutral" | "warning" | "danger", string][] = [
+    ["no note", "", "Muted everyone except moderators.", "neutral", "info"],
+    ["a warn note", `<note type="warn">Muted 2 microphones. Could not mute 1.</note>`, "Muted 2 microphones. Could not mute 1.", "warning", "warning"],
+    ["an error note", `<note type="error">LiveKit rejected the request.</note>`, "LiveKit rejected the request.", "danger", "error"],
+  ];
+  test.each(notes)("shows a completed result with %s in its tone", async (_, inner, title, tone, type) => {
+    const toastItem = await toastAfterMuteAll(completed(inner), title);
+
     expect(toastItem).toBeDefined();
-    expect(toastToneOf(toastItem!)).toBe("neutral");
+    expect(toastToneOf(toastItem!)).toBe(tone);
+    if (type !== "info") expect(toastItem?.type).toBe(type);
   });
 
-  test("shows warning note in the warning tone", async () => {
-    const xmpp = {
-      async send_raw_iq() {
-        return (
-          `<iq type="result" from="room@muc.example.com">`
-          + `<command xmlns="http://jabber.org/protocol/commands" node="${MUTE_ALL_COMMAND_NODE}" status="completed">`
-          + `<note type="warn">Muted 2 microphones. Could not mute 1.</note></command></iq>`
-        );
-      },
-    };
-    $callState.set(activeRoomCall);
+  const rejecting = (error: Error) => async (xml: string) => {
+    if (xml.includes("disco#items")) {
+      return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#items"/></iq>`;
+    }
+    throw error;
+  };
+  const condition = (name: string) =>
+    Object.assign(new Error(`raw wasm error: ${name}`), { condition: name });
 
-    await runRoomCallMuteAll(xmpp, activeRoomCall);
+  const rejections: [string, Error, string][] = [
+    ["forbidden", condition("forbidden"), "Only moderators can mute everyone."],
+    ["item-not-found", condition("item-not-found"), "There is no call to mute."],
+    ["an unknown transport error", new Error("WasmClient::send_raw_iq internal panic 0xdeadbeef"), "Could not mute everyone. Try again."],
+  ];
+  test.each(rejections)("maps %s to friendly text", async (_, error, title) => {
+    const toastItem = await toastAfterMuteAll(rejecting(error), title);
 
-    const toastItem = toaster
-      .getVisibleToasts()
-      .find((item) => item.title === "Muted 2 microphones. Could not mute 1.");
-    expect(toastItem).toBeDefined();
-    expect(toastToneOf(toastItem!)).toBe("warning");
-    expect(toastItem?.type).toBe("warning");
-  });
-
-  test("shows error note in the error tone", async () => {
-    const xmpp = {
-      async send_raw_iq() {
-        return (
-          `<iq type="result" from="room@muc.example.com">`
-          + `<command xmlns="http://jabber.org/protocol/commands" node="${MUTE_ALL_COMMAND_NODE}" status="completed">`
-          + `<note type="error">LiveKit rejected the request.</note></command></iq>`
-        );
-      },
-    };
-    $callState.set(activeRoomCall);
-
-    await runRoomCallMuteAll(xmpp, activeRoomCall);
-
-    const toastItem = toaster
-      .getVisibleToasts()
-      .find((item) => item.title === "LiveKit rejected the request.");
     expect(toastItem).toBeDefined();
     expect(toastToneOf(toastItem!)).toBe("danger");
-    expect(toastItem?.type).toBe("error");
-  });
-
-  test("maps forbidden rejection to friendly text", async () => {
-    const xmpp = {
-      async send_raw_iq(xml: string) {
-        if (xml.includes("disco#items")) {
-          return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#items"/></iq>`;
-        }
-        throw Object.assign(new Error("raw wasm error: forbidden"), {
-          condition: "forbidden",
-        });
-      },
-    };
-    $callState.set(activeRoomCall);
-
-    await runRoomCallMuteAll(xmpp, activeRoomCall);
-
-    const toastItem = toaster
-      .getVisibleToasts()
-      .find((item) => item.title === "Only moderators can mute everyone.");
-    expect(toastItem).toBeDefined();
-    expect(toastToneOf(toastItem!)).toBe("danger");
-  });
-
-  test("maps item-not-found rejection to friendly text", async () => {
-    const xmpp = {
-      async send_raw_iq(xml: string) {
-        if (xml.includes("disco#items")) {
-          return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#items"/></iq>`;
-        }
-        throw Object.assign(new Error("raw wasm error: item-not-found"), {
-          condition: "item-not-found",
-        });
-      },
-    };
-    $callState.set(activeRoomCall);
-
-    await runRoomCallMuteAll(xmpp, activeRoomCall);
-
-    const toastItem = toaster
-      .getVisibleToasts()
-      .find((item) => item.title === "There is no call to mute.");
-    expect(toastItem).toBeDefined();
-    expect(toastToneOf(toastItem!)).toBe("danger");
-  });
-
-  test("maps unknown transport error to friendly fallback without leaking raw error text", async () => {
-    const xmpp = {
-      async send_raw_iq(xml: string) {
-        if (xml.includes("disco#items")) {
-          return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#items"/></iq>`;
-        }
-        throw new Error("WasmClient::send_raw_iq internal panic 0xdeadbeef");
-      },
-    };
-    $callState.set(activeRoomCall);
-
-    await runRoomCallMuteAll(xmpp, activeRoomCall);
-
-    const visible = toaster.getVisibleToasts();
-    expect(visible.some((item) => item.title === "Could not mute everyone. Try again.")).toBe(true);
-    expect(visible.some((item) => String(item.title).includes("deadbeef"))).toBe(false);
+    expect(toaster.getVisibleToasts().some((item) => String(item.title).includes("deadbeef"))).toBe(false);
   });
 
   test("ignores repeated mute-all clicks while a command is pending", async () => {
