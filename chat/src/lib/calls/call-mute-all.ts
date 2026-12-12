@@ -94,11 +94,15 @@ function extractErrorConditionFromXml(xml: string): string | undefined {
   return "unknown";
 }
 
+function errorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return typeof err === "string" ? err : "";
+}
+
 function stanzaErrorCondition(err: unknown): string | undefined {
   const fromContext = stanzaErrorContext(err).condition;
   if (fromContext) return fromContext;
-  const text =
-    err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const text = errorText(err);
   if (!text) return undefined;
   const lower = text.toLowerCase();
   if (lower.includes("forbidden")) return "forbidden";
@@ -131,11 +135,8 @@ export async function executeRoomCallMuteAll(
   const parsed = parseCommandIqResponse(responseXml);
   const note = parsed.notes[0];
   const completed = parsed.status === undefined || parsed.status === "completed";
-  const noteType = note
-    ? normalizeNoteType(note.type)
-    : completed
-      ? "info"
-      : "error";
+  const fallbackNoteType = completed ? "info" : "error";
+  const noteType = note ? normalizeNoteType(note.type) : fallbackNoteType;
   const message =
     note?.value
     || (completed ? MUTE_ALL_SUCCESS_FALLBACK : MUTE_ALL_GENERIC_ERROR_MESSAGE);
