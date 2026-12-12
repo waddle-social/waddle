@@ -63,6 +63,11 @@ void main() {
         'topic': 'session',
         'data': {'state': 'ready', 'jid': 'second@example.org'},
       });
+      bridge.acceptEvent({
+        'generation': 2,
+        'topic': 'connection',
+        'data': {'state': 'ready'},
+      });
       bridge.acceptEvent({'generation': 2, 'topic': 'home', 'data': home});
       await tester.pumpAndSettle();
       expect(reads, hasLength(2));
@@ -239,6 +244,10 @@ Future<WaddleBridge> _mount(
         {'jid': 'sasha@example.org', 'name': 'Sasha', 'show': 'dnd'},
       ],
     },
+  });
+  bridge.acceptEvent({
+    'topic': 'connection',
+    'data': {'state': 'ready'},
   });
   await tester.pumpWidget(MaterialApp(home: WaddleShell(bridge: bridge)));
   await tester.pumpAndSettle();

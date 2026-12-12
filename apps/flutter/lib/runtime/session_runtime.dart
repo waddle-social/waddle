@@ -163,7 +163,8 @@ class SessionRuntime implements RuntimeContext {
     if (_disposed) {
       return;
     }
-    if (topic != 'navigate') {
+    // One-shot events must not be replayed when switching accounts.
+    if (topic != 'navigate' && topic != 'peerAvatar') {
       _snapshots[topic] = data;
     }
     _events.add({'topic': topic, 'data': data, 'generation': _generation});

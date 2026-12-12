@@ -2,8 +2,15 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:waddle_flutter/runtime/context.dart';
+import 'package:waddle_flutter/runtime/session_auth.dart';
+import 'package:waddle_flutter/runtime/session_runtime.dart';
+import 'package:waddle_flutter/runtime/storage.dart';
 import 'package:waddle_flutter/runtime/surfaces_runtime.dart';
 import 'package:waddle_flutter/transport/transport.dart';
+
+class _UnusedStorage extends Fake implements RuntimeStorage {}
+
+class _UnusedAuth extends Fake implements AuthGateway {}
 
 class _Context implements RuntimeContext {
   @override
@@ -51,6 +58,108 @@ class _Context implements RuntimeContext {
 }
 
 void main() {
+  test('remote profile reads do not wait for a photo', () async {
+    final context = _Context()
+      ..responses['fetch_remote_vcard4'] = {'full_name': 'Alex'};
+    final surface = SurfaceRuntime(context);
+    addTearDown(surface.dispose);
+    final profile = await surface.invoke('profile.load', {
+      'jid': 'alex@remote.example/phone',
+    });
+    expect(profile['fullName'], 'Alex');
+    expect(profile['isRemote'], isTrue);
+    expect(context.calls.single.$1, 'fetch_remote_vcard4');
+  });
+
+  test('peer avatar events invalidate the bare JID without fetching', () async {
+    final context = _Context();
+    final surface = SurfaceRuntime(context);
+    addTearDown(surface.dispose);
+    for (final id in ['new', null]) {
+      await surface.onEvent({
+        'type': 'avatarChanged',
+        'data': {'jid': 'Alex@Remote.Example/mobile', 'avatar_id': id},
+      });
+      expect(context.snapshots['peerAvatar'], {
+        'jid': 'alex@remote.example',
+        'removed': id == null,
+      });
+    }
+    expect(context.calls, isEmpty);
+    expect(context.snapshots, isNot(contains('profile')));
+  });
+
+  test('peer avatar changes are delivered once, never replayed', () async {
+    final runtime = SessionRuntime(
+      storage: _UnusedStorage(),
+      auth: _UnusedAuth(),
+      transportFactory: () async => throw UnimplementedError(),
+      platformInvoker: (_, _) async => throw UnimplementedError(),
+    );
+    addTearDown(runtime.dispose);
+    final event = runtime.events.first;
+    const change = {'jid': 'alex@remote.example', 'removed': true};
+    runtime.emit('peerAvatar', change);
+    expect((await event)['data'], change);
+    expect(runtime.snapshots, isNot(contains('peerAvatar')));
+  });
+
+  test('an avatar response cannot populate the successor account', () async {
+    final context = _Context();
+    final fetch = Completer<dynamic>();
+    context.handler = (_, _) => fetch.future;
+    final surface = SurfaceRuntime(context);
+    addTearDown(surface.dispose);
+    const args = {'jid': 'alex@remote.example'};
+    final pending = surface.invoke('profile.avatarBytes', args);
+    final assertion = expectLater(pending, throwsA(isA<AccountChanged>()));
+    context.generation++;
+    context.jid = 'successor@example.org';
+    surface.onAccountChanged();
+    fetch.complete({
+      'id': 'old',
+      'avatar': {
+        'data': [1, 2, 3],
+      },
+    });
+    await assertion;
+    context.handler = null;
+    await surface.invoke('profile.avatarBytes', args);
+    expect(context.calls.last.$2['known_ids'], isEmpty);
+  });
+
+  test(
+    'in-flight avatar hits survive eviction without advertising lost IDs',
+    () async {
+      final context = _Context();
+      final surface = SurfaceRuntime(context);
+      addTearDown(surface.dispose);
+      Future<dynamic> read(int index) => surface.invoke('profile.avatarBytes', {
+        'jid': 'peer$index@remote.example',
+      });
+      final confirmed = Completer<dynamic>();
+      context.handler = (_, args) async {
+        if ((args['known_ids'] as List).isNotEmpty) return confirmed.future;
+        return {
+          'id': 'hash',
+          'avatar': {
+            'data': [1, 2, 3],
+          },
+        };
+      };
+      final original = await read(0);
+      final pending = read(0);
+      expect(context.calls.last.$2['known_ids'], ['hash']);
+      for (var i = 1; i <= 96; i++) {
+        await read(i);
+      }
+      confirmed.complete({'id': 'hash'});
+      expect(await pending, same(original));
+      await read(0);
+      expect(context.calls.last.$2['known_ids'], isEmpty);
+    },
+  );
+
   test(
     'group creation includes self and joins returned room through Rust',
     () async {

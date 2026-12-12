@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../bridge.dart';
 import '../design.dart';
 import '../runtime/name_cache.dart';
+import 'peer_avatar.dart';
 import 'remote_host_badge.dart';
 import 'surfaces_vocabulary.dart';
 import 'call_quality_sheet.dart';
@@ -411,6 +412,8 @@ class PersonAvatar extends StatelessWidget {
 
 class _DirectoryRow extends StatelessWidget {
   const _DirectoryRow({
+    required this.bridge,
+    required this.jid,
     required this.name,
     required this.detail,
     this.remoteHost,
@@ -418,7 +421,8 @@ class _DirectoryRow extends StatelessWidget {
     this.onTap,
     this.online = false,
   });
-  final String name, detail;
+  final WaddleBridge bridge;
+  final String jid, name, detail;
   final String? remoteHost;
   final Widget? trailing;
   final VoidCallback? onTap;
@@ -431,7 +435,13 @@ class _DirectoryRow extends StatelessWidget {
       onTap: onTap,
       child: Row(
         children: [
-          WaddleAvatar(name: name, size: 46, online: online),
+          PeerAvatar(
+            bridge: bridge,
+            jid: jid,
+            name: name,
+            size: 46,
+            online: online,
+          ),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
@@ -1041,9 +1051,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           AnimatedBuilder(
                             animation: widget.bridge,
                             builder: (context, _) {
-                              final bytes = _self
-                                  ? widget.bridge.topic('profile')['avatar']
-                                  : _profile['avatar'];
+                              if (!_self) {
+                                return PeerAvatar(
+                                  bridge: widget.bridge,
+                                  jid: widget.jid!,
+                                  name: _fields['fullName']!.text.isEmpty
+                                      ? widget.jid!
+                                      : _fields['fullName']!.text,
+                                  size: 84,
+                                );
+                              }
+                              final bytes = widget.bridge.topic(
+                                'profile',
+                              )['avatar'];
                               return PersonAvatar(
                                 name: _fields['fullName']!.text.isNotEmpty
                                     ? _fields['fullName']!.text
@@ -1692,6 +1712,8 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   : activityLabel)
                             : _text(person['show'], jid);
                         return _DirectoryRow(
+                          bridge: widget.bridge,
+                          jid: jid,
                           name: name,
                           remoteHost: remoteHost,
                           detail: detailText,

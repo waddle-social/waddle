@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'bridge.dart';
 import 'design.dart';
 import 'features/account_rail.dart';
+import 'features/peer_avatar.dart';
 import 'features/conversation.dart';
 import 'features/login.dart';
 import 'features/server_rail.dart';
@@ -105,8 +106,6 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
   }
 
   final _navigator = GlobalKey<NavigatorState>();
-  late var _photos = _AccountPhotos(widget.bridge);
-  bool _wasOffline = false;
   late final _observer = _AccountObserver(_routeChanged);
   String _page = '/';
   String? _selectedJid;
@@ -142,7 +141,6 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
   @override
   void dispose() {
     _serverTick.dispose();
-    _photos.active = false;
     widget.bridge.removeListener(_checkCall);
     unawaited(_navigation.cancel());
     super.dispose();
@@ -380,11 +378,6 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= _sidebarBreakpoint;
     final connection = widget.bridge.topic('connection')['state'];
-    if (!_photos._current || (connection == 'ready' && _wasOffline)) {
-      _photos.active = false;
-      _photos = _AccountPhotos(widget.bridge);
-    }
-    _wasOffline = connection != null && connection != 'ready';
     final mac = defaultTargetPlatform == TargetPlatform.macOS;
     void switchIndex(int index) {
       final list = records(widget.bridge.topic('accounts')['accounts']);
@@ -421,7 +414,7 @@ class _AccountNavigatorState extends State<_AccountNavigator> {
       LogicalKeyboardKey.digit9,
     ];
     return _PhotoScope(
-      photos: _photos,
+      bridge: widget.bridge,
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.keyK, control: true): _jump,

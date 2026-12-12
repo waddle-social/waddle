@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 
 import 'page_coverage_observer.dart';
+import 'peer_photos.dart';
+import 'runtime/context.dart' show bareJid;
 
 final waddleRoutes = PageCoverageObserver();
 
@@ -57,6 +59,16 @@ class WaddleBridge extends ChangeNotifier {
   Stream<Map<String, dynamic>> get navigation => _navigation.stream;
   String? get error => _error;
 
+  late final photos = ValueNotifier(_newPhotos());
+  PeerPhotos _newPhotos() => PeerPhotos((jid) async {
+    final data = await invokeQuiet('profile.avatarBytes', {'jid': jid});
+    if (data is! List || data.isEmpty) return null;
+    return data is Uint8List ? data : Uint8List.fromList(data.cast<int>());
+  }, connected: topic('connection')['state'] == 'ready');
+
+  (int, Object?, Object?) get _photoScope =>
+      (generation, session['serverOrigin'], session['jid']);
+
   /// Normalize platform and Rust boundary maps while preserving binary data.
   static dynamic normalize(dynamic value) {
     if (value is TypedData) {
@@ -78,6 +90,7 @@ class WaddleBridge extends ChangeNotifier {
     if (_disposed || event is! Map) {
       return;
     }
+    final previousScope = _photoScope;
     final envelope = normalize(event) as Map<String, dynamic>;
     final generation = envelope['generation'] as int?;
     if (generation != null) {
@@ -127,13 +140,27 @@ class WaddleBridge extends ChangeNotifier {
       _conversations.clear();
       _error = null;
     }
-    if (name == 'navigate') {
+    if (name == 'peerAvatar') {
+      if (previousScope == _photoScope) {
+        if (data['jid'] case final String jid) {
+          photos.value.changed(bareJid(jid), removed: data['removed'] == true);
+        }
+        return;
+      }
+    } else if (name == 'navigate') {
       _topics[name] = data;
       _navigation.add(data);
     } else if (name == 'conversation' && data['jid'] is String) {
       _conversations[data['jid'] as String] = data;
     } else {
       _topics[name] = data;
+    }
+    if (previousScope != _photoScope ||
+        name == 'session' && data['state'] == 'signedOut') {
+      photos.value.dispose();
+      photos.value = _newPhotos();
+    } else if (name == 'connection') {
+      photos.value.setConnected(data['state'] == 'ready');
     }
     if (name == 'error') {
       _error =
@@ -196,6 +223,8 @@ class WaddleBridge extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    photos.value.dispose();
+    photos.dispose();
     _onDispose?.call();
     unawaited(_subscription.cancel());
     unawaited(_navigation.close());
