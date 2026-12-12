@@ -31,6 +31,7 @@ mod config;
 mod correlation;
 mod error;
 mod livekit;
+mod publications;
 mod tenant_calls;
 mod token;
 mod turn;
@@ -38,13 +39,13 @@ mod webhook;
 
 pub use admin::{
     AdminCallObserver, AdminCallSite, AdminOp, CaptionProbeAdmin, ListedProbeRoom, ListedRoom,
-    ListedRoomName, LiveKitAdmin, LiveParticipant, RoomOccupancy,
+    ListedRoomName, LiveKitAdmin, LiveParticipant, RoomOccupancy, TrackMuteOutcome,
 };
 pub use call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
     MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantRemovalCause,
     ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown, SidObservationDirection,
-    SidObservationDisposition, TeardownDisposition, TeardownTargetLite,
+    SidObservationDisposition, TeardownDisposition, TeardownTargetLite, TrackSid,
 };
 pub use companions::{
     CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes,
@@ -63,6 +64,7 @@ pub use livekit::{
     TeardownFailureSink, TeardownPersistenceOutcome, RECONCILE_CONCURRENCY,
     RECONCILE_GRACE_SECONDS,
 };
+pub use publications::{ParticipantPublications, TrackKind, TrackPublication, TrackSource};
 pub use tenant_calls::{
     call_belongs_to_tenant, CallRoomOwner, CallTenantScope, CallsDenial, CallsQuotaDefaults,
     MintGrant, TenantCallsPolicy, MIN_TENANT_TOKEN_TTL_SECONDS,

@@ -101,14 +101,19 @@ receipt without a propagated trace has no trace ID. The database rejects
 audit updates and replacement, while deletion authority is restricted by
 the retention/purge service boundary rather than a SQL DELETE trigger.
 
+A `host_mute_all` record names the room moderator, the bound SFU, and
+the device and track SIDs selected for mute. It records intent in a transaction
+that verifies the binding is still active. The command sends track mute RPCs
+after the commit and reports provider outcomes in its completion note.
+
 ## Storage contract
 
 Schema version 7 introduces `audit_records` and transient call admission and
 participant observation tables, including pending exact join evidence, plus
 explicit removal and retirement provenance on the teardown outbox. Ordinary audit producers have only an
 append operation taking their existing write transaction. The database rejects
-updates and replacement of existing IDs. The lifecycle reader selects its four
-event types within the call kind; tenant-scope call records (such as policy
+updates and replacement of existing IDs. The call reader selects lifecycle and
+host-mute events within the call kind; tenant-scope call records (such as policy
 changes) can have no call ID and will have their own typed readers. Moderation
 queries select only the moderation kind and an exact space
 JID (the room JID is optional, e.g. for a DM report). These are storage

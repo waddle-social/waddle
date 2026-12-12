@@ -1,15 +1,14 @@
+use super::room_commands::offered_room_commands;
 use super::{
     bad_request_iq_error, build_command_items, build_disco_items_response,
     build_iq_error_xml_typed, command_refs_by_boundary, debug, extension_route_disco_node,
-    get_managed_channel_for_room, get_room_actor, get_room_actor_result,
-    internal_server_error_iq_error, iq_to_xml, item_not_found_iq_error, list_xmpp_channels,
-    muc_occupant_disco, parse_disco_items_query, resolve_muc_room_archive_access,
-    space_details_from_node, spaces_service_bare_jid, warn, Affiliation, BareJid, CheckPermission,
-    CommandBoundary, ConnectionPhase, DbQuery, DiscoItem, FullJid, GetSnapshot, IqHandlerContext,
-    Jid, Object, ObjectType, Permission, Relation, RoomArchiveAccess, RsmRequest, RsmResponse,
-    Subject, SubjectType, WebSocketState, NODE_COMMANDS,
+    get_managed_channel_for_room, get_room_actor_result, internal_server_error_iq_error, iq_to_xml,
+    item_not_found_iq_error, list_xmpp_channels, muc_occupant_disco, parse_disco_items_query,
+    resolve_muc_room_archive_access, space_details_from_node, spaces_service_bare_jid, warn,
+    BareJid, CommandBoundary, ConnectionPhase, DbQuery, DiscoItem, GetSnapshot, IqHandlerContext,
+    Jid, Object, ObjectType, Relation, RoomArchiveAccess, RsmRequest, RsmResponse, SubjectType,
+    WebSocketState, NODE_COMMANDS,
 };
-use crate::admin::channels::has_durable_group_dm_membership;
 use crate::permissions::host_grant::{Enrollment, HostGrantGate, RoomGate};
 use crate::permissions::ListSubjects;
 use crate::server::routes::websocket::handlers::tenant_stores;
@@ -30,103 +29,6 @@ use xmpp_parsers::rsm::{First, SetQuery, SetResult};
 /// Snapshot-ask deadline for the instant-room scan: a wedged room
 /// actor must not stall service discovery.
 const DISCO_ITEMS_SNAPSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-enum RoomCommandTarget {
-    GroupDm,
-    NotGroupDm,
-    NotMember,
-    Missing,
-    Failed,
-}
-
-async fn classify_room_command_target(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-    requester: Option<&FullJid>,
-) -> RoomCommandTarget {
-    let Some(requester_bare) = requester.map(|jid| jid.to_bare()) else {
-        return RoomCommandTarget::NotMember;
-    };
-    if let Some(room_actor) = get_room_actor(state, room_jid).await {
-        let snapshot = match room_actor.ask(GetSnapshot).await {
-            Ok(snapshot) => snapshot.room,
-            Err(error) => {
-                warn!(
-                    room = %room_jid,
-                    error = ?error,
-                    "Failed to load room snapshot for disco#items"
-                );
-                return RoomCommandTarget::Failed;
-            }
-        };
-        return if snapshot.config.group_dm {
-            if snapshot.affiliation(&requester_bare) >= Affiliation::Member {
-                RoomCommandTarget::GroupDm
-            } else {
-                if has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
-                    .await
-                {
-                    RoomCommandTarget::GroupDm
-                } else {
-                    RoomCommandTarget::NotMember
-                }
-            }
-        } else {
-            RoomCommandTarget::NotGroupDm
-        };
-    }
-
-    match get_managed_channel_for_room(state, room_jid).await {
-        Ok(Some(channel)) if channel.channel_type == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM => {
-            let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
-                return RoomCommandTarget::Missing;
-            };
-            if requester_has_group_dm_membership_tuple(
-                state,
-                room_jid,
-                &requester_bare,
-                &channel_id,
-            )
-            .await
-            .is_some_and(|allowed| allowed)
-                || has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
-                    .await
-            {
-                return RoomCommandTarget::GroupDm;
-            }
-            match group_dm_member_check(state, room_jid, &requester_bare, channel_id).await {
-                Err(kameo::error::SendError::HandlerError(error)) => {
-                    warn!(
-                        room = %room_jid,
-                        error = ?error,
-                        "Failed to check persisted group-DM membership for disco#items"
-                    );
-                    RoomCommandTarget::Failed
-                }
-                Ok(response) if response.allowed => RoomCommandTarget::GroupDm,
-                Ok(_) => RoomCommandTarget::NotMember,
-                Err(error) => {
-                    warn!(
-                        room = %room_jid,
-                        error = ?error,
-                        "Failed to ask permission actor for disco#items"
-                    );
-                    RoomCommandTarget::Failed
-                }
-            }
-        }
-        Ok(Some(_)) => RoomCommandTarget::NotGroupDm,
-        Ok(None) => RoomCommandTarget::Missing,
-        Err(error) => {
-            warn!(
-                room = %room_jid,
-                error = ?error,
-                "Failed to load persisted room for disco#items"
-            );
-            RoomCommandTarget::Failed
-        }
-    }
-}
 
 /// The bots that have posted in `room`, for anyone who may enter it
 /// (XEP-0313 §5.1's archive gate: the bots are what the archive shows).
@@ -195,39 +97,6 @@ async fn room_bot_items(
         })
         .map(|(bot, installed)| DiscoItem::new(bot.as_str(), Some(installed.name.as_str()), None))
         .collect())
-}
-
-/// Whether the requester is a member of the group DM's channel, as the store
-/// of the room's tenant holds its relations.
-async fn group_dm_member_check(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-    requester_bare: &BareJid,
-    channel_id: String,
-) -> Result<crate::permissions::CheckResponse, crate::server::room_permissions::RoomPermissionError>
-{
-    state
-        .deps
-        .app_state
-        .room_permissions(room_jid)?
-        .check(CheckPermission {
-            subject: Subject::user(requester_bare.to_string()),
-            permission: Permission::Member,
-            object: Object::new(ObjectType::Channel, channel_id),
-        })
-        .await
-}
-
-async fn requester_has_group_dm_membership_tuple(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-    requester_bare: &BareJid,
-    channel_id: &str,
-) -> Option<bool> {
-    group_dm_member_check(state, room_jid, requester_bare, channel_id.to_string())
-        .await
-        .ok()
-        .map(|response| response.allowed)
 }
 
 /// `disco#items` of the `commands` node of the server JID `domain` of
@@ -394,21 +263,18 @@ pub(super) async fn handle_disco_items_iq(
         }
 
         if query.node.as_deref() == Some(NODE_COMMANDS) {
-            if let Some(room_jid) = target_to
-                .filter(|target| !target.contains('/'))
-                .and_then(|target| target.parse::<BareJid>().ok())
-                .filter(|room_jid| room_jid.domain().as_str() == muc_domain)
+            if let Some(room) = request_iq
+                .to()
+                .filter(|jid| jid.resource().is_none() && jid.domain().as_str() == muc_domain)
+                .map(|jid| jid.to_bare())
             {
-                match classify_room_command_target(state, &room_jid, phase.bound_jid()).await {
-                    RoomCommandTarget::GroupDm => {
-                        let commands = state.deps.protocol.command_registry.list_commands().await;
-                        let command_refs =
-                            command_refs_by_boundary(&commands, CommandBoundary::MucRoom);
-                        let response =
-                            build_command_items(request_iq, &command_refs, target_to.unwrap());
+                match offered_room_commands(state, &room, phase.bound_jid()).await {
+                    Ok(commands) if !commands.is_empty() => {
+                        let refs = command_refs_by_boundary(&commands, CommandBoundary::MucRoom);
+                        let response = build_command_items(request_iq, &refs, room.as_str());
                         return vec![iq_to_xml(response)];
                     }
-                    RoomCommandTarget::NotGroupDm | RoomCommandTarget::NotMember => {
+                    Ok(_) => {
                         return vec![build_iq_error_xml_typed(
                             id,
                             response_from,
@@ -416,15 +282,7 @@ pub(super) async fn handle_disco_items_iq(
                             item_not_found_iq_error("Requested item not found."),
                         )];
                     }
-                    RoomCommandTarget::Missing => {
-                        return vec![build_iq_error_xml_typed(
-                            id,
-                            response_from,
-                            response_to,
-                            item_not_found_iq_error("Requested room not found."),
-                        )];
-                    }
-                    RoomCommandTarget::Failed => {
+                    Err(()) => {
                         return vec![build_iq_error_xml_typed(
                             id,
                             response_from,

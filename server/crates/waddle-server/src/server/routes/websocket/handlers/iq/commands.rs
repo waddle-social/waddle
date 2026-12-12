@@ -1,13 +1,11 @@
 use super::extension_forms::CommandBoundary;
 use super::permissions::stanza_error_from_parts;
+use super::room_commands::{room_command_eligibility, RoomCommandEligibility};
 use super::{
-    build_command_result, build_xmpp_error_response, get_managed_channel_for_room, get_room_actor,
-    iq_to_xml, parse_command_from_iq, AdHocCommandCondition, Affiliation, BareJid, CheckPermission,
-    Command, CommandContext, CommandError, CommandResult, CommandStatus, FullJid, GetSnapshot, Jid,
-    Object, ObjectType, Permission, StanzaErrorCondition, StanzaErrorType, Subject, WebSocketState,
-    XmppError,
+    build_command_result, build_xmpp_error_response, iq_to_xml, parse_command_from_iq,
+    AdHocCommandCondition, BareJid, Command, CommandContext, CommandError, CommandResult,
+    CommandStatus, FullJid, Jid, StanzaErrorCondition, StanzaErrorType, WebSocketState, XmppError,
 };
-use crate::admin::channels::has_durable_group_dm_membership;
 use crate::server::routes::interpret::{deliver_direct_to_full, FullJidDeliveryOutcome};
 use crate::server::routes::websocket::frame_backstop::{
     spawn_tracked_decoupled_streaming_inference, StreamingInferenceSession,
@@ -220,7 +218,26 @@ pub(super) async fn handle_command_iq(
         CommandBoundary::PushService => target.as_str() == targets.push_domain,
         CommandBoundary::MucRoom => {
             match exact_bare_muc_room_target(request_iq, targets.muc_domain) {
-                Some(room_jid) => room_command_available(state, &room_jid, bound_jid).await,
+                Some(room) => {
+                    match room_command_eligibility(state, &room, bound_jid, &node).await {
+                        Ok(RoomCommandEligibility::Offered(())) => true,
+                        Ok(RoomCommandEligibility::Hidden) => false,
+                        Ok(RoomCommandEligibility::Forbidden) => {
+                            return vec![build_xmpp_error_response(
+                                request_iq,
+                                XmppError::forbidden(Some(
+                                    "A live room moderator role is required.".to_owned(),
+                                )),
+                            )];
+                        }
+                        Err(()) => {
+                            return vec![build_xmpp_error_response(
+                                request_iq,
+                                XmppError::internal_server_error(None),
+                            )];
+                        }
+                    }
+                }
                 None => false,
             }
         }
@@ -339,53 +356,4 @@ fn exact_bare_muc_room_target(
         let bare = jid.to_bare();
         (jid.resource().is_none() && bare.domain().as_str() == muc_domain).then_some(bare)
     })
-}
-
-async fn room_command_available(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-    requester: Option<&FullJid>,
-) -> bool {
-    let Some(requester_bare) = requester.map(|jid| jid.to_bare()) else {
-        return false;
-    };
-    if let Some(room_actor) = get_room_actor(state, room_jid).await {
-        let Ok(snapshot) = room_actor.ask(GetSnapshot).await else {
-            return false;
-        };
-        if !snapshot.room.config.group_dm {
-            return false;
-        }
-        if snapshot.room.affiliation(&requester_bare) >= Affiliation::Member {
-            return true;
-        }
-        return has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
-            .await;
-    }
-
-    let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
-        return false;
-    };
-    let Ok(Some(channel)) = get_managed_channel_for_room(state, room_jid).await else {
-        return false;
-    };
-    if channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
-        return false;
-    }
-    let Ok(permissions) = state.deps.app_state.room_permissions(room_jid) else {
-        return false;
-    };
-    if permissions
-        .check(CheckPermission {
-            subject: Subject::user(requester_bare.to_string()),
-            permission: Permission::Member,
-            object: Object::new(ObjectType::Channel, &channel_id),
-        })
-        .await
-        .ok()
-        .is_some_and(|response| response.allowed)
-    {
-        return true;
-    }
-    has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare).await
 }

@@ -200,6 +200,32 @@ impl std::fmt::Display for ParticipantSid {
     }
 }
 
+/// Opaque LiveKit SID for one published track.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct TrackSid(String);
+
+impl TrackSid {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, SfuError> {
+        Self::try_from(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for TrackSid {
+    type Error = SfuError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if !is_valid_printable_ascii_sid(&value) {
+            return Err(SfuError::InvalidTrackSid);
+        }
+        Ok(Self(value))
+    }
+}
+
 /// Monotonically increasing generation for one [`CallId`]'s concrete
 /// room incarnations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

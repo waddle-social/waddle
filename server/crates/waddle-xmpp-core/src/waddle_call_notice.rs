@@ -1,0 +1,167 @@
+//! Structured call notice payloads shared by the server and clients.
+
+use jid::BareJid;
+use minidom::Element;
+use serde::{Deserialize, Serialize};
+
+/// Namespace of a call notice payload.
+pub const NS_WADDLE_CALL_NOTICE: &str = "urn:waddle:call-notice:0";
+
+/// A stable notice identifier, owned by the feature that defines the notice.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct NoticeCode(String);
+
+impl NoticeCode {
+    /// Validate a wire identifier.
+    ///
+    /// # Errors
+    /// Returns an error if the identifier has an invalid character or is empty.
+    pub fn new(value: &str) -> Result<Self, InvalidNoticeIdentifier> {
+        Self::try_from(value.to_owned())
+    }
+
+    /// Borrow the wire text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for NoticeCode {
+    type Error = InvalidNoticeIdentifier;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        validate_identifier(&value)?;
+        Ok(Self(value))
+    }
+}
+
+/// The name of a value in a notice's structured form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct NoticeValueName(String);
+
+impl NoticeValueName {
+    /// Validate a wire identifier.
+    ///
+    /// # Errors
+    /// Returns an error if the identifier has an invalid character or is empty.
+    pub fn new(value: &str) -> Result<Self, InvalidNoticeIdentifier> {
+        Self::try_from(value.to_owned())
+    }
+
+    /// Borrow the wire text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for NoticeValueName {
+    type Error = InvalidNoticeIdentifier;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        validate_identifier(&value)?;
+        Ok(Self(value))
+    }
+}
+
+/// A notice code or value name was empty or malformed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid call notice identifier")]
+pub struct InvalidNoticeIdentifier;
+
+fn validate_identifier(value: &str) -> Result<(), InvalidNoticeIdentifier> {
+    let mut bytes = value.bytes();
+    if bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+    {
+        Ok(())
+    } else {
+        Err(InvalidNoticeIdentifier)
+    }
+}
+
+/// A plain-text argument for client-side interpolation, not XML or markup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NoticeValueText(String);
+
+impl NoticeValueText {
+    /// Wrap a plain-text argument.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrow the wire text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A named notice argument.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticeValue {
+    /// Identifier used for localized interpolation.
+    pub name: NoticeValueName,
+    /// Plain-text argument for the named value.
+    pub value: NoticeValueText,
+}
+
+/// The structured portion of a call notice message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticePayload {
+    /// Stable identifier for the notice.
+    pub code: NoticeCode,
+    /// Named interpolation values in wire order.
+    pub values: Vec<NoticeValue>,
+}
+
+impl NoticePayload {
+    /// Parse a notice from a bare sender on a normal or groupchat message.
+    /// Consumers verify the addresses against the active call.
+    #[must_use]
+    pub fn from_message(message: &Element) -> Option<Self> {
+        let notice = message.get_child("notice", NS_WADDLE_CALL_NOTICE)?;
+        if !matches!(message.attr("type"), None | Some("normal" | "groupchat")) {
+            return None;
+        }
+        BareJid::new(message.attr("from")?).ok()?;
+        let code = NoticeCode::new(notice.attr("code")?).ok()?;
+        let mut values = Vec::new();
+        for value in notice.children() {
+            if !value.is("value", NS_WADDLE_CALL_NOTICE) || value.children().next().is_some() {
+                return None;
+            }
+            values.push(NoticeValue {
+                name: NoticeValueName::new(value.attr("name")?).ok()?,
+                value: NoticeValueText::new(value.text()),
+            });
+        }
+        Some(Self { code, values })
+    }
+
+    /// Build the structured XML child of a notice message.
+    #[must_use]
+    pub fn to_element(&self) -> Element {
+        let mut builder = Element::builder("notice", NS_WADDLE_CALL_NOTICE).attr(
+            minidom::rxml::xml_ncname!("code").to_owned(),
+            self.code.as_str(),
+        );
+        for value in &self.values {
+            builder = builder.append(
+                Element::builder("value", NS_WADDLE_CALL_NOTICE)
+                    .attr(
+                        minidom::rxml::xml_ncname!("name").to_owned(),
+                        value.name.as_str(),
+                    )
+                    .append(value.value.as_str())
+                    .build(),
+            );
+        }
+        builder.build()
+    }
+}

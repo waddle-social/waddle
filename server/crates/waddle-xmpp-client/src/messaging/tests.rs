@@ -32,6 +32,23 @@ fn assert_no_origin_id(stanza: &Element) {
 }
 
 #[test]
+fn occupant_call_notice_preserves_the_body_without_the_structured_payload() {
+    let stanza = el("<message xmlns='jabber:client' type='groupchat' \
+                  from='general@muc.waddle.test/ana' to='alice@waddle.test/web'>\
+           <body>Message from Ana.</body>\
+           <notice xmlns='urn:waddle:call-notice:0' code='muted-by-moderator'>\
+             <value name='actor'>Ana</value>\
+           </notice>\
+         </message>");
+    let Some(MessagingEvent::Message(message)) = parse(&stanza) else {
+        panic!("expected the occupant message");
+    };
+
+    assert!(message.call_notice.is_none());
+    assert_eq!(message.body.as_deref(), Some("Message from Ana."));
+}
+
+#[test]
 fn parse_message_with_body() {
     let e = el("<message xmlns='jabber:client' \
          from='room@conf.example/alice' \

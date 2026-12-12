@@ -2,124 +2,14 @@
 //! body and a structured code and values for localized client rendering.
 
 use jid::{BareJid, FullJid, Jid};
-use minidom::Element;
-use serde::{Deserialize, Serialize};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
 use super::xep0334::{add_hint, Hint};
 
-pub const NS_WADDLE_CALL_NOTICE: &str = "urn:waddle:call-notice:0";
-
-/// A stable notice identifier, owned by the feature that defines the notice.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String")]
-pub struct NoticeCode(String);
-
-impl NoticeCode {
-    pub fn new(value: &str) -> Result<Self, InvalidNoticeIdentifier> {
-        Self::try_from(value.to_owned())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for NoticeCode {
-    type Error = InvalidNoticeIdentifier;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        validate_identifier(&value)?;
-        Ok(Self(value))
-    }
-}
-
-/// The name of a value in a notice's structured form.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String")]
-pub struct NoticeValueName(String);
-
-impl NoticeValueName {
-    pub fn new(value: &str) -> Result<Self, InvalidNoticeIdentifier> {
-        Self::try_from(value.to_owned())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for NoticeValueName {
-    type Error = InvalidNoticeIdentifier;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        validate_identifier(&value)?;
-        Ok(Self(value))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("invalid call notice identifier")]
-pub struct InvalidNoticeIdentifier;
-
-fn validate_identifier(value: &str) -> Result<(), InvalidNoticeIdentifier> {
-    let mut bytes = value.bytes();
-    if bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
-    {
-        Ok(())
-    } else {
-        Err(InvalidNoticeIdentifier)
-    }
-}
-
-/// A plain-text argument for client-side interpolation, not XML or markup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct NoticeValueText(String);
-
-impl NoticeValueText {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoticeValue {
-    pub name: NoticeValueName,
-    pub value: NoticeValueText,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoticePayload {
-    pub code: NoticeCode,
-    pub values: Vec<NoticeValue>,
-}
-
-impl NoticePayload {
-    pub fn to_element(&self) -> Element {
-        let mut builder = Element::builder("notice", NS_WADDLE_CALL_NOTICE).attr(
-            minidom::rxml::xml_ncname!("code").to_owned(),
-            self.code.as_str(),
-        );
-        for value in &self.values {
-            builder = builder.append(
-                Element::builder("value", NS_WADDLE_CALL_NOTICE)
-                    .attr(
-                        minidom::rxml::xml_ncname!("name").to_owned(),
-                        value.name.as_str(),
-                    )
-                    .append(value.value.as_str())
-                    .build(),
-            );
-        }
-        builder.build()
-    }
-}
+pub use waddle_xmpp_core::waddle_call_notice::{
+    InvalidNoticeIdentifier, NoticeCode, NoticePayload, NoticeValue, NoticeValueName,
+    NoticeValueText, NS_WADDLE_CALL_NOTICE,
+};
 
 /// Room-wide templates are addressed separately to each occupant by the
 /// room broadcaster. Personal notices name exactly one connected resource.
@@ -164,6 +54,7 @@ mod tests {
     use super::*;
     use crate::protocol::room::archive::is_archivable;
     use crate::xep::xep0334::has_hint;
+    use minidom::Element;
 
     fn payload() -> NoticePayload {
         NoticePayload {

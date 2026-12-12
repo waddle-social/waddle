@@ -126,10 +126,10 @@ const FINISHED: TestNotice = TestNotice {
     consent: true,
 };
 
-struct Fixture {
-    state: Arc<WebSocketState>,
-    database: Database,
-    manager: Arc<CallBindingManager>,
+pub(super) struct Fixture {
+    pub(super) state: Arc<WebSocketState>,
+    pub(super) database: Database,
+    pub(super) manager: Arc<CallBindingManager>,
     url: String,
     server: tokio::task::JoinHandle<()>,
 }
@@ -146,15 +146,23 @@ impl Fixture {
     }
 
     async fn with_language(language: &str) -> Self {
-        let (descriptor, provider, _) = provider();
         let mut tenant = manifest(true);
         tenant
             .calls
             .as_mut()
             .expect("call settings")
             .default_language = Some(language.to_owned());
+        let (descriptor, provider, _) = provider();
+        Self::with_provider(&tenant, descriptor, provider).await
+    }
+
+    pub(super) async fn with_provider(
+        tenant: &waddle_server::server::tenancy_bootstrap::TenantManifestSpec,
+        descriptor: waddle_server::call_binding::ProviderDescriptor,
+        provider: Arc<waddle_sfu::TenantSfu>,
+    ) -> Self {
         let (state, database, manager) =
-            websocket_state_with_durable_calls(descriptor, provider, &tenant, None).await;
+            websocket_state_with_durable_calls(descriptor, provider, tenant, None).await;
         state.deps.app_state.node_lifecycle.serve();
         let app = router(Arc::clone(&state)).layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state.deps.app_state.tenant_resolver),
@@ -176,7 +184,7 @@ impl Fixture {
         }
     }
 
-    async fn client(&self, localpart: &str) -> WsXmppClient {
+    pub(super) async fn client(&self, localpart: &str) -> WsXmppClient {
         seed_local_account(&self.state, localpart).await;
         NativeUserStore::new(self.state.deps.app_state.db_pool.global_actor().clone())
             .register(RegisterRequest {
@@ -187,14 +195,18 @@ impl Fixture {
             })
             .await
             .expect("register account");
+        self.resource(localpart, "web").await
+    }
+
+    pub(super) async fn resource(&self, localpart: &str, resource: &str) -> WsXmppClient {
         WsXmppClient::connect_and_auth_with_host(
-            &self.url, DOMAIN, DOMAIN, localpart, PASSWORD, "web",
+            &self.url, DOMAIN, DOMAIN, localpart, PASSWORD, resource,
         )
         .await
         .expect("authenticate and bind")
     }
 
-    async fn creator(&self) -> WsXmppClient {
+    pub(super) async fn creator(&self) -> WsXmppClient {
         let mut alice = self.client("alice").await;
         make_deployment_owner(&self.state, "alice").await;
         join_room(&mut alice, "alice").await;
@@ -213,15 +225,15 @@ impl Fixture {
     }
 }
 
-fn room() -> BareJid {
+pub(super) fn room() -> BareJid {
     ROOM.parse().expect("room JID")
 }
 
-fn full_jid(client: &WsXmppClient) -> FullJid {
+pub(super) fn full_jid(client: &WsXmppClient) -> FullJid {
     bound_jid(client).try_into_full().expect("full JID")
 }
 
-async fn join_room(client: &mut WsXmppClient, nick: &str) {
+pub(super) async fn join_room(client: &mut WsXmppClient, nick: &str) {
     let join = Element::builder("presence", JABBER_CLIENT)
         .attr(
             minidom::rxml::xml_ncname!("to").to_owned(),
@@ -258,7 +270,7 @@ fn readable_message(frame: &str) -> Option<Message> {
         .then_some(message)
 }
 
-async fn receive_body(client: &mut WsXmppClient, expected: &str) -> Message {
+pub(super) async fn receive_body(client: &mut WsXmppClient, expected: &str) -> Message {
     let frame = client
         .recv_matching_within(WAIT, |frame| {
             readable_message(frame)
@@ -295,7 +307,7 @@ fn assert_notice(
     );
 }
 
-async fn assert_no_notice(client: &mut WsXmppClient) {
+pub(super) async fn assert_no_notice(client: &mut WsXmppClient) {
     let result = client
         .recv_matching_within(Duration::from_secs(1), |frame| {
             readable_message(frame).is_some()
@@ -571,7 +583,7 @@ async fn join_call_response(client: &mut WsXmppClient, sid: &str) -> Vec<String>
         .expect("Muji media response")
 }
 
-async fn join_call(client: &mut WsXmppClient, sid: &str) -> Vec<String> {
+pub(super) async fn join_call(client: &mut WsXmppClient, sid: &str) -> Vec<String> {
     let frames = join_call_response(client, sid).await;
     assert!(
         frames.last().is_some_and(|frame| is_token(frame)),

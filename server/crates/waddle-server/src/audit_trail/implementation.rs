@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
-use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner};
+use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner, TrackSid};
 use waddle_xmpp::xep::xep0421::OccupantId;
 
 use crate::call_binding::{BindingId, CallBinding};
@@ -174,6 +174,13 @@ pub enum ParticipantLeaveReason {
     RemovedDisplacedDevice,
 }
 
+/// The exact device and audio publications named by a mute intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostMuteTarget {
+    pub identity: FullJid,
+    pub tracks: Vec<TrackSid>,
+}
+
 /// Typed lifecycle payload with no call content, caption text, or media statistics.
 /// Starts, ends, and participant departures name the durable SFU identity;
 /// participant joins do not carry a separate SFU field.
@@ -203,6 +210,12 @@ pub enum CallAuditEvent {
         reason: ParticipantLeaveReason,
         result: AuditResult,
     },
+    /// Recorded before the provider requests. This is an intent, not a result.
+    HostMuteAll {
+        actor: AuditActor,
+        sfu: SfuId,
+        targets: Vec<HostMuteTarget>,
+    },
 }
 
 impl CallAuditEvent {
@@ -212,6 +225,7 @@ impl CallAuditEvent {
             Self::Ended { .. } => "call_ended",
             Self::ParticipantJoined { .. } => "participant_joined",
             Self::ParticipantLeft { .. } => "participant_left",
+            Self::HostMuteAll { .. } => "host_mute_all",
         }
     }
 
@@ -220,7 +234,8 @@ impl CallAuditEvent {
             Self::Started { actor, .. }
             | Self::Ended { actor, .. }
             | Self::ParticipantJoined { actor, .. }
-            | Self::ParticipantLeft { actor, .. } => actor,
+            | Self::ParticipantLeft { actor, .. }
+            | Self::HostMuteAll { actor, .. } => actor,
         }
     }
 
@@ -228,7 +243,8 @@ impl CallAuditEvent {
         match self {
             Self::Started { sfu, .. }
             | Self::Ended { sfu, .. }
-            | Self::ParticipantLeft { sfu, .. } => Some(*sfu),
+            | Self::ParticipantLeft { sfu, .. }
+            | Self::HostMuteAll { sfu, .. } => Some(*sfu),
             Self::ParticipantJoined { .. } => None,
         }
     }
@@ -238,7 +254,7 @@ impl CallAuditEvent {
             Self::ParticipantJoined { subject, .. } | Self::ParticipantLeft { subject, .. } => {
                 Some(subject)
             }
-            Self::Started { .. } | Self::Ended { .. } => None,
+            Self::Started { .. } | Self::Ended { .. } | Self::HostMuteAll { .. } => None,
         }
     }
 }
@@ -501,8 +517,8 @@ impl AuditTrailStore {
     }
 
     /// Caller must already be authorized to read the tenant's call trail.
-    /// This projection contains lifecycle records only; future call-kind
-    /// producers (e.g. tenant policy changes) provide their own typed readers.
+    /// This projection contains call lifecycle and host mute records. Tenant-wide
+    /// call records (e.g. policy changes) have their own typed readers.
     pub async fn read_call_lifecycle(
         &self,
         limit: u32,
@@ -510,7 +526,7 @@ impl AuditTrailStore {
         let conn = self.db.guard().await?;
         let mut rows = conn.query(
             "SELECT record_id, occurred_at_ms, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id, binding_id \
-             FROM audit_records WHERE kind = 'call' AND event_type IN ('call_started', 'call_ended', 'participant_joined', 'participant_left') \
+             FROM audit_records WHERE kind = 'call' AND event_type IN ('call_started', 'call_ended', 'participant_joined', 'participant_left', 'host_mute_all') \
              ORDER BY occurred_at_ms DESC, record_id DESC LIMIT ?",
             crate::db_params![i64::from(limit.min(MAX_READ_PAGE))],
         ).await?;

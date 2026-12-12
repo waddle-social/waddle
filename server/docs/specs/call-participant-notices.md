@@ -38,6 +38,13 @@ The owning tenant governs the call, including visitors.
 - Notices are not kept in the room's archive. All carry XEP-0334
   `no-store`; personal notices also carry `no-copy`.
 
+## Muted by a moderator
+
+The personal notice code is `muted-by-moderator`. Its `actor` value is the
+moderator's room nickname. The English body is “{actor} muted your audio.”
+Send it once to each call device whose audio publication the SFU accepted
+for mute.
+
 ## Language
 
 The feature supplies English text and the translations it supports.

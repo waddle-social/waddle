@@ -178,3 +178,25 @@ known peer pair when no successor has been admitted. A short transaction fences
 the synchronous enqueue against a successor admission. The terminal binding
 is the durable outcome even if a peer is disconnected, not locally known after
 restart, or cannot receive the signaling frame.
+
+## Moderator mute-all
+
+A live room moderator can execute the single-stage XEP-0050 node
+`urn:waddle:call:mute-all:0` on the bare room JID. Room command discovery
+offers it to moderators during an active room call. Group DMs and 1:1
+calls have no mute-all command. A tenant owner needs a live moderator
+role in the room.
+
+The operation uses one publication snapshot from the SFU bound to the
+call. It sets mute on each unmuted audio publication whose signed
+binding ID matches the call and whose publisher has no current moderator
+role. Audio includes microphones and screen share audio. Moderators,
+video, and subsequent publications are unaffected. Participants can
+unmute from their own controls. The operation leaves publish permissions in
+force, including any voice restrictions.
+
+The owning tenant records the intent against the active binding before
+sending the mute RPCs. Each RPC addresses the listed track SID. A missing
+publication is skipped. A completed command reports partial failure with a warning
+note and total failure with an error note. An uncertain mute is never replayed. The server sends a
+`muted-by-moderator` notice to each affected device.

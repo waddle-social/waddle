@@ -16,14 +16,16 @@ use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use jid::BareJid;
 
+use crate::admin::{AdminCallSite, TrackMuteOutcome};
 use crate::call::{
     CallBindingId, CallId, Identity, MediaCapabilities, ObservedCallSids, ParticipantRemovalCause,
     SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
-    TeardownDisposition,
+    TeardownDisposition, TrackSid,
 };
 use crate::config::{ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
 use crate::livekit::{LiveKitSfu, LiveKitTeardownExecutor};
+use crate::publications::ParticipantPublications;
 use crate::service::{
     LiveParticipantsFuture, ParticipantPreparationError, ParticipantPreparationFuture,
     ParticipantRegistrationExpectation, PendingMediaRetirement, ReconcileFuture,
@@ -372,6 +374,37 @@ impl SfuRouter {
 
     pub fn bound_sfu(&self, call_id: &CallId, id: CallBindingId) -> Option<Arc<TenantSfu>> {
         self.routes.exact(call_id, id)
+    }
+
+    /// List tracks on the exact durable binding, without a manifest fallback.
+    pub async fn room_publications_for_binding(
+        &self,
+        site: AdminCallSite,
+        call_id: &CallId,
+        binding: CallBindingId,
+    ) -> Result<Vec<ParticipantPublications>, SfuError> {
+        let sfu = self
+            .bound_sfu(call_id, binding)
+            .ok_or(SfuError::BindingUnavailable)?;
+        sfu.provider.room_publications(site, call_id).await
+    }
+
+    /// Track SIDs fence this one-shot operation against room name reuse.
+    pub async fn mute_published_track_for_binding(
+        &self,
+        site: AdminCallSite,
+        call_id: &CallId,
+        binding: CallBindingId,
+        identity: &Identity,
+        track_sid: &TrackSid,
+        muted: bool,
+    ) -> Result<TrackMuteOutcome, SfuError> {
+        let sfu = self
+            .bound_sfu(call_id, binding)
+            .ok_or(SfuError::BindingUnavailable)?;
+        sfu.provider
+            .mute_published_track(site, call_id, identity, track_sid, muted)
+            .await
     }
 
     /// Only remove the projection of the exact ended incarnation.

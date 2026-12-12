@@ -1,8 +1,10 @@
 //! Production WebSocket Jingle gate, continuation and durable binding manager.
 #![cfg(feature = "test-support")]
 
+mod host_mute;
 mod participant_notices;
 mod shared_sfu_tenant_contracts;
+mod xep0050_call_mute_all_ws;
 
 use std::future::Future;
 use std::pin::Pin;

@@ -1572,6 +1572,20 @@ async fn group_dm_room_advertises_rename_command() {
         "group-DM room command list should advertise rename: {items}"
     );
 
+    let mute_all = "urn:waddle:call:mute-all:0";
+    assert!(
+        !items.contains(mute_all),
+        "group DM exposed host mute: {items}"
+    );
+    let mute_info = disco_info_node(
+        &mut alice,
+        &room_jid,
+        "group-dm-mute-command-info",
+        Some(mute_all),
+    )
+    .await;
+    assert!(mute_info.contains("item-not-found"), "{mute_info}");
+
     let command_list_info = disco_info_node(
         &mut alice,
         &room_jid,

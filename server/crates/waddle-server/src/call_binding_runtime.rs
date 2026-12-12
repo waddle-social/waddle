@@ -1112,6 +1112,34 @@ impl CallBindingManager {
         Ok((tenant.tenant_id, entry))
     }
 
+    pub(crate) async fn record_host_mute_all(
+        &self,
+        binding: &CallBinding,
+        moderator: &Identity,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+        targets: &[crate::audit_trail::HostMuteTarget],
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        let subject = self
+            .audit_subjects(
+                &binding.call_id,
+                std::slice::from_ref(moderator),
+                None,
+                occupant_secret,
+            )?
+            .pop()
+            .ok_or(CallBindingManagerError::UnknownParticipantTenant)?;
+        Ok(entry
+            .authority
+            .record_host_mute_all(
+                binding,
+                AuditActor::Participant(subject.subject),
+                targets.to_vec(),
+            )
+            .await?)
+    }
+
     pub(crate) async fn read_active_binding(
         &self,
         call_id: &CallId,
