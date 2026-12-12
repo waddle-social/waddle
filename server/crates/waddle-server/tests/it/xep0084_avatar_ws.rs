@@ -416,6 +416,7 @@ async fn avatar_url_jpeg_is_transcoded_to_png_per_xep_0084_3_2() {
     let _ = admin.close().await;
 }
 
+#[cfg(feature = "test-support")]
 // Deterministic high-entropy RGB produces a valid ~450 KiB PNG.
 fn large_png() -> Vec<u8> {
     let mut seed = 1u32;
@@ -432,16 +433,27 @@ fn large_png() -> Vec<u8> {
     out.into_inner()
 }
 
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn large_avatar_is_addressed_by_its_resized_hash_and_fits_federation() {
+    use super::co_hosted_tenant_federation::{Server, ARRIVES};
     use waddle_s2s::s2s::config::STREAM_CODEC_LIMITS;
-    use waddle_xmpp::xep::xep0300::{compute_hash, HashAlgo};
-    use waddle_xmpp_client::avatar::{build_data_request_iq, AvatarItemId};
+    use waddle_server::profile::{
+        ensure_pep_profile_published, FetchPolicy, NameIntent, PhotoIntent, ProfilePublishDeps,
+        ProfileSource,
+    };
+    use waddle_xmpp_client::avatar::{request_avatar_with_iq, AvatarId, AvatarRequestFailure};
 
-    let _serial = TEST_SERIAL.lock().await;
-    let server = TestServer::start();
-    let mut admin = admin_client(&server, "avatar-large").await;
-    let owner = format!("{ADMIN}@{DOMAIN}");
+    let server = Server::hosting().await;
+    let _owner = server
+        .client("example.com", "example.com", "alex", "web")
+        .await;
+    let owner = "alex@example.com".parse().expect("owner JID");
+    let reader = Mutex::new(
+        server
+            .client("waddle.rawkode.chat", "rawkode.chat", "gus", "phone")
+            .await,
+    );
     let png = large_png();
     let limit = STREAM_CODEC_LIMITS.max_stanza_bytes;
     assert!(png.len() <= 512 * 1024);
@@ -456,31 +468,51 @@ async fn large_avatar_is_addressed_by_its_resized_hash_and_fits_federation() {
         )
         .mount(&mock)
         .await;
-    let response = invoke_profile_publish(
-        &server,
-        &PublishReq::for_jid(&owner).set_photo_url(mock.uri()),
+    let deps = ProfilePublishDeps {
+        state: server.state.clone(),
+        fetch_policy: FetchPolicy {
+            block_non_global_ips: false,
+            allow_http_for_tests: true,
+            ..FetchPolicy::default()
+        },
+    };
+    let published = ensure_pep_profile_published(
+        &deps,
+        &owner,
+        ProfileSource::Oidc {
+            photo: PhotoIntent::SetFromUrl(mock.uri().parse().expect("mock URL")),
+            name: NameIntent::Skip,
+        },
     )
-    .await;
-    let id = AvatarItemId::try_new(response.photo_sha1_hex.expect("published id")).expect("SHA-1");
-    let request = build_data_request_iq(&owner.parse().expect("owner JID"), &id);
-    let request_id = request.attr("id").expect("IQ id");
-    admin
-        .send(&String::from(&request))
-        .await
-        .expect("send avatar IQ");
-    let reply = admin
-        .recv_matching(|frame| frame.contains(request_id))
-        .await
-        .expect("avatar reply");
-    assert!(reply.len() < limit);
-    let bytes = extract_base64_data_payload(&reply)
-        .and_then(|data| base64_decode(&data))
-        .expect("PNG payload");
-    assert_eq!(response.photo_bytes_len, Some(bytes.len()));
-    assert_eq!(compute_hash(HashAlgo::Sha1, &bytes).to_hex(), id.as_str());
-    let photo = image::load_from_memory(&bytes).expect("decodable image");
+    .await
+    .expect("publish avatar");
+
+    // Drive the same metadata and data exchange as Flutter across two tenants.
+    let avatar = request_avatar_with_iq(&owner, |iq| {
+        let reader = &reader;
+        async move {
+            let mut client = reader.lock().await;
+            let id = iq.attr("id").expect("IQ id").to_owned();
+            client.send(iq).await;
+            let reply = client
+                .receives(ARRIVES, |stanza| stanza.attr("id") == Some(id.as_str()))
+                .await
+                .expect("avatar reply");
+            assert_eq!(reply.attr("type"), Some("result"));
+            assert!(String::from(&reply).len() < limit);
+            Ok::<_, AvatarRequestFailure<()>>(reply)
+        }
+    })
+    .await
+    .expect("avatar request")
+    .expect("remote photo");
+    let AvatarId::Item(id) = avatar.id else {
+        panic!("expected a PEP avatar")
+    };
+    assert_eq!(published.photo_sha1_hex.as_deref(), Some(id.as_str()));
+    assert_eq!(published.photo_bytes_len, Some(avatar.data.len()));
+    let photo = image::load_from_memory(&avatar.data).expect("decodable image");
     assert_eq!((photo.width(), photo.height()), (256, 171));
-    let _ = admin.close().await;
 }
 
 /// Extract the base64 payload between `<data ...>` and `</data>`
