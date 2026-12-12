@@ -465,6 +465,15 @@ pub trait SfuService: Send + Sync + 'static {
     /// undeliverable IQs grow the revocation set without bound.
     fn revoke_issued_token(&self, call_id: &CallId, identity: &Identity, jti: &Jti);
 
+    /// Wait for revocations already staged for this participant to commit.
+    fn wait_for_revocation_persistence(
+        &self,
+        _call_id: &CallId,
+        _identity: &Identity,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// Session-scoped variant of [`Self::note_participant_left`]
     /// (#1608): apply the local-only cleanup only when the stored
     /// session binding accepts `presented` (unbound accepts any, bound

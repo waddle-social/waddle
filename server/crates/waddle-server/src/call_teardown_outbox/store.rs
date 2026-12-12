@@ -1,5 +1,8 @@
 use jid::FullJid;
-use waddle_sfu::{CallBindingId, CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
+use waddle_sfu::{
+    CallBindingId, CallGeneration, CallId, Identity, ParticipantRemovalCause, ParticipantSid,
+    RoomSid, SessionBinding, UnboundOccupantPolicy,
+};
 use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, NodeIdentity, SharedNodeIdentity};
 
 use super::store_rows::decode_job;
@@ -9,7 +12,8 @@ use super::{
     CallTeardownProducingNode, CallTeardownQueueStats, RetirementCause, TeardownTarget,
 };
 use crate::audit_trail::AuditTrailStore;
-use crate::db::Database;
+use crate::call_binding::CallBinding;
+use crate::db::{Database, WriteTransaction};
 
 pub const MAX_ATTEMPTS: i64 = 20;
 pub const BASE_RETRY_DELAY_MS: i64 = 5_000;
@@ -150,6 +154,59 @@ impl CallTeardownOutboxStore {
         drop(existing);
         if !already_owed {
             Self::insert_in_tx(tx, &intent, now_ms, None)?;
+        }
+        Ok(())
+    }
+
+    /// Authenticated SID evidence makes this removal portable across nodes.
+    pub(crate) fn append_observed_revocation(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        identity: &Identity,
+        room_sid: &RoomSid,
+        participant_sid: &ParticipantSid,
+        now_ms: i64,
+    ) -> Result<(), CallTeardownOutboxError> {
+        let cause = ParticipantRemovalCause::AuthorizationRevoked;
+        let mut existing = tx.query(
+            "SELECT 1 FROM call_teardown_outbox \
+             WHERE call_id = ? AND binding_id = ? AND action = 'remove_participant' \
+               AND identity = ? AND room_sid = ? AND participant_sid = ? \
+               AND generation IS NULL AND occupant IS NULL AND session_binding IS NULL \
+               AND authorization_cause = ? AND status IN (?, ?) LIMIT 1",
+            crate::db_params![
+                binding.call_id.as_str(),
+                binding.id.to_string(),
+                identity.as_livekit_identity(),
+                room_sid.as_str(),
+                participant_sid.as_str(),
+                AuthorizationRecheckCause::Removal(cause).as_db_value(),
+                STATUS_QUEUED,
+                STATUS_IN_PROGRESS,
+            ],
+        )?;
+        let already_owed = existing.next_row().is_some();
+        drop(existing);
+        if !already_owed {
+            Self::insert_in_tx(
+                tx,
+                &CallTeardownIntent {
+                    call_id: binding.call_id.clone(),
+                    binding_id: Some(binding.id),
+                    target: TeardownTarget::RemovedParticipant {
+                        identity: identity.as_jid().clone(),
+                        participant_sid: Some(participant_sid.clone()),
+                        cause,
+                    },
+                    generation: None,
+                    occupant: None,
+                    unbound_occupant: UnboundOccupantPolicy::Keep,
+                    room_sid: Some(room_sid.clone()),
+                    session: None,
+                },
+                now_ms,
+                None,
+            )?;
         }
         Ok(())
     }

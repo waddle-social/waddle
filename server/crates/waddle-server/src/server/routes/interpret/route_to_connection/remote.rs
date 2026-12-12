@@ -70,7 +70,7 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_uns
     stanza: Stanza,
     call_setup: Option<PendingCallSetupRoute>,
 ) -> Vec<Stanza> {
-    revoke_credential_minted_into_undeliverable_iq(&stanza, deps.sfu);
+    revoke_credential_minted_into_undeliverable_iq(&stanza, deps.sfu).await;
     // The error comes from the sender's own home.
     let home_domain = stanza_sender(&stanza)
         .filter(|sender| deps.hosts_account_domain(sender.domain()))

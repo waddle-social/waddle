@@ -8,6 +8,8 @@
 //! the router as their one `SfuService`.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -60,6 +62,15 @@ impl TenantSfu {
     /// The client-facing URL that identifies this provider.
     pub fn endpoint(&self) -> &WebsocketUrl {
         self.provider.ws_url()
+    }
+
+    /// Install the owning tenant's writer for the exact call incarnation.
+    pub fn bind_revoked_token_sink(
+        &self,
+        binding_id: CallBindingId,
+        sink: Arc<dyn crate::RevokedTokenSink>,
+    ) {
+        self.provider.bind_revoked_token_sink(binding_id, sink);
     }
 
     /// Operational companion observations of this provider.
@@ -793,6 +804,17 @@ impl SfuService for SfuRouter {
             )
         })
         .unwrap_or(SessionScopedTeardown::SessionMismatch)
+    }
+
+    fn wait_for_revocation_persistence(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.with_service(call_id, |sfu| {
+            sfu.wait_for_revocation_persistence(call_id, identity)
+        })
+        .unwrap_or_else(|| Box::pin(std::future::ready(())))
     }
 
     fn unregister_call_participant(

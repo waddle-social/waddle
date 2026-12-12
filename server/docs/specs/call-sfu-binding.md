@@ -107,6 +107,26 @@ Unscoped admissions cannot pass any outstanding token. Any live
 provider-operation reservation still fences terminal transitions.
 Network I/O does not hold a tenant writer or projection mutex.
 
+### Revoked media credentials
+
+Join tokens for bound calls carry a signed SHA-256 hash of their token ID in
+the LiveKit participant attributes. When token revocation arms a pending
+ejection, the owning tenant records the hash, participant identity, exact call
+binding and token expiry. The record survives a server restart. Ending the
+binding deletes its records, and reconciliation purges expired records.
+
+An authenticated join webhook or a provider occupancy snapshot can match a
+record and queue an authorization-revoked removal for the observed participant
+SID. The outbox checks that SID on the original SFU before removing the
+participant. A fresh token carries a different hash and does not match the
+record. The fallback occupancy pass runs every 60 seconds, so a missed webhook
+can delay detection by up to one interval during healthy operation.
+
+Tokens minted before this change lack the hash. The recovery window ends at
+the token's expiry or when the binding ends. LiveKit can still accept an
+unexpired bearer, and removal is an identity-addressed RPC. A reconnect
+between the final SID check and the removal request can race the operation.
+
 ## Drain operation
 
 A provider replacement/disable writes the first drain deadline; existing

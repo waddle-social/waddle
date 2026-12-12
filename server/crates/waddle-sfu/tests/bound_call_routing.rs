@@ -115,6 +115,7 @@ impl LiveKitAdmin for ListingAdmin {
                     .iter()
                     .filter(|(id, _)| id == room)
                     .map(|(_, identity)| LiveParticipant {
+                        jti_hash: None,
                         identity: identity.clone(),
                         participant_sid: None,
                         media_generation: None,

@@ -476,6 +476,7 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_to_
             return Vec::new();
         }
         plan::bounce_unavailable(deps, stanza.as_ref())
+            .await
             .into_iter()
             .collect()
     } else {
@@ -713,6 +714,7 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_to_
         {
             return if delivery == FullJidDeliveryOutcome::Unavailable {
                 bounce_undeliverable_iq(stanza.as_ref(), deps.sfu)
+                    .await
                     .into_iter()
                     .collect()
             } else {
@@ -1095,7 +1097,6 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn reject_un
 /// the interpret loop, exactly like the undeliverable-IQ fallback.
 pub(in crate::server::routes::interpret::route_to_connection) fn bounce_for_account_rejection(
     stanza: &Stanza,
-    sfu: Option<&dyn waddle_sfu::SfuService>,
     error: StanzaError,
 ) -> Vec<Stanza> {
     match stanza {
@@ -1108,7 +1109,7 @@ pub(in crate::server::routes::interpret::route_to_connection) fn bounce_for_acco
             vec![Stanza::Message(reply)]
         }
         Stanza::Iq(_) => {
-            let Some(mut reply) = bounce_undeliverable_iq(stanza, sfu) else {
+            let Some(mut reply) = undeliverable_iq_reply(stanza) else {
                 return Vec::new();
             };
             if let Stanza::Iq(iq) = &mut reply {
@@ -1614,11 +1615,11 @@ pub(in crate::server::routes::interpret) fn deliver_bare_jid_via_ordered_relay<'
 /// revokes exactly the minted issuance via `sfu` (when supplied) so
 /// the credential does not outlive the failed delivery. Non-Jingle
 /// request IQs keep the verbatim echo.
-pub(crate) fn bounce_undeliverable_iq(
+pub(crate) async fn bounce_undeliverable_iq(
     stanza: &Stanza,
     sfu: Option<&dyn waddle_sfu::SfuService>,
 ) -> Option<Stanza> {
-    revoke_credential_minted_into_undeliverable_iq(stanza, sfu);
+    revoke_credential_minted_into_undeliverable_iq(stanza, sfu).await;
     undeliverable_iq_reply(stanza)
 }
 
@@ -1629,10 +1630,9 @@ pub(crate) fn bounce_undeliverable_iq(
 /// the `(call, identity)` pair may be live in the call through an
 /// independent, successful negotiation (e.g. racing same-sid
 /// initiates), and one failed delivery must not evict it or invalidate
-/// its other tokens. Revocation is process-local JTI bookkeeping; the
-/// mint happened on this node's dispatcher, so this is the right
-/// registry to compensate.
-pub(in crate::server::routes::interpret::route_to_connection) fn revoke_credential_minted_into_undeliverable_iq(
+/// its other tokens. The issuing node identifies the mint and waits for
+/// the owning tenant to persist any pending ejection before continuing.
+pub(in crate::server::routes::interpret::route_to_connection) async fn revoke_credential_minted_into_undeliverable_iq(
     stanza: &Stanza,
     sfu: Option<&dyn waddle_sfu::SfuService>,
 ) {
@@ -1646,6 +1646,8 @@ pub(in crate::server::routes::interpret::route_to_connection) fn revoke_credenti
     };
     if let Some(jti) = &rollback.minted_jti {
         sfu.revoke_issued_token(&rollback.call_id, &rollback.identity, jti);
+        sfu.wait_for_revocation_persistence(&rollback.call_id, &rollback.identity)
+            .await;
     }
 }
 

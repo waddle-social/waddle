@@ -14,9 +14,9 @@ use jid::DomainPart;
 use tokio::sync::Mutex;
 use waddle_sfu::{
     AdminCallSite, BindingRouteConflict, CallId, CallRoomOwner, CallTeardownIntentLite,
-    CallsDenial, Identity, LiveKitTeardownExecutor, MediaCapabilities, ObservedCallSids, RoomSid,
-    SfuError, SfuRouter, TeardownExecution, TeardownTargetLite, TenantSfu, MAX_TOKEN_TTL_SECONDS,
-    RECONCILE_GRACE_SECONDS,
+    CallsDenial, Identity, JtiHash, LiveKitTeardownExecutor, MediaCapabilities, ObservedCallSids,
+    RoomSid, SfuError, SfuRouter, TeardownExecution, TeardownTargetLite, TenantSfu,
+    MAX_TOKEN_TTL_SECONDS, RECONCILE_GRACE_SECONDS,
 };
 
 use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
@@ -150,6 +150,7 @@ pub struct CallBindingAuthority {
     // A single local authority serializes projection writes with transaction
     // acceptance. The database uniqueness constraints arbitrate replicas.
     projection: Mutex<Projection>,
+    revocation_sink: Option<Arc<dyn waddle_sfu::RevokedTokenSink>>,
 }
 
 #[derive(Default)]
@@ -185,7 +186,16 @@ impl CallBindingAuthority {
             account_domain,
             muc_domain,
             projection: Mutex::new(Projection::default()),
+            revocation_sink: None,
         }
+    }
+
+    pub(crate) fn with_revoked_token_sink(
+        mut self,
+        sink: Arc<dyn waddle_sfu::RevokedTokenSink>,
+    ) -> Self {
+        self.revocation_sink = Some(sink);
+        self
     }
 
     /// Stop the process-local authority before tenant eviction/purge.
@@ -370,6 +380,9 @@ impl CallBindingAuthority {
         handle: Option<Arc<TenantSfu>>,
         projection: &mut Projection,
     ) -> Result<(), CallBindingAuthorityError> {
+        if let (Some(provider), Some(sink)) = (&handle, &self.revocation_sink) {
+            provider.bind_revoked_token_sink(binding.id, Arc::clone(sink));
+        }
         if let Some(cached) = self
             .router
             .binding_id(&binding.call_id)
@@ -1250,10 +1263,24 @@ impl CallBindingAuthority {
         evidence: &ObservedCallSids,
         now_ms: i64,
     ) -> Result<ParticipantObservation, CallBindingAuthorityError> {
+        self.observe_join_with_credential(call_id, id, identity, evidence, None, now_ms)
+            .await
+    }
+
+    pub(crate) async fn observe_join_with_credential(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        identity: &Identity,
+        evidence: &ObservedCallSids,
+        jti_hash: Option<&JtiHash>,
+        now_ms: i64,
+    ) -> Result<ParticipantObservation, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let (call, identity, evidence) = (call_id.clone(), identity.clone(), evidence.clone());
+        let jti_hash = jti_hash.cloned();
         write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
             let Some(binding) = CallBindingStore::binding_in(tx, id)? else {
                 return Ok(Settle::Rollback(ParticipantObservation::Stale));
@@ -1272,6 +1299,14 @@ impl CallBindingAuthority {
                 // binding does not replace the SID used by terminal CAS.
                 CallBindingStore::observe_room(tx, id, room_sid)?;
             }
+            crate::call_revoked_tokens::enqueue_observed(
+                tx,
+                &binding,
+                &identity,
+                &evidence,
+                jti_hash.as_ref(),
+                now_ms,
+            )?;
             let observation = if evidence.binding_id == Some(id)
                 && evidence.room_sid.is_some()
                 && evidence.participant_sid.is_some()
@@ -1827,6 +1862,7 @@ impl CallBindingAuthority {
         let candidates = {
             let projection = self.projection.lock().await;
             projection.ensure_attached()?;
+            crate::call_revoked_tokens::purge_expired(&self.db, now_ms).await?;
             self.store.active_bindings().await?
         };
         for candidate in candidates {
@@ -1880,6 +1916,13 @@ impl CallBindingAuthority {
                             }
                             let observed_binding = CallBindingStore::binding_in(tx, cand.id)?
                                 .ok_or(CallBindingError::InvalidRecord)?;
+                            crate::call_revoked_tokens::enqueue_occupancy(
+                                tx,
+                                &observed_binding,
+                                &sid,
+                                &occupancy,
+                                now_ms,
+                            )?;
                             AuditTrailStore::reconcile_participants(
                                 tx,
                                 &observed_binding,

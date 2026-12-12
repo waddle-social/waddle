@@ -564,10 +564,8 @@ async fn livekit_webhook_handler(
                 // session-initiate → `register_call_participant`, but after
                 // a process restart this webhook is also the authoritative
                 // recovery signal that restores local registry membership.
-                // It is the ONLY moment
-                // we learn that a specific token was actually redeemed —
-                // and therefore the only place a stale token can be
-                // caught.
+                // The verified participant attributes identify the
+                // credential that was redeemed.
                 //
                 // Self-hosted LiveKit derives permissions from the JWT at
                 // join and does not invalidate previously-minted tokens
@@ -651,7 +649,12 @@ async fn process_participant_joined(
         // writer before any in-memory projection or acknowledged delivery.
         // An audit write failure leaves the durable observation unapplied.
         match manager
-            .observe_participant_joined(binding, &identity, &observed_sids)
+            .observe_participant_joined(
+                binding,
+                &identity,
+                &observed_sids,
+                env.participant.attributes.jti_hash.as_ref(),
+            )
             .await
         {
             Ok(ParticipantObservation::Applied | ParticipantObservation::Duplicate) => {}
@@ -1164,11 +1167,21 @@ async fn process_participant_left(
     if outcome != WebhookEffectOutcome::Completed {
         return outcome;
     }
-    let (Some(binding), Some(manager), Some(room_sid)) = (
-        binding,
-        state.deps.app_state.call_binding_manager(),
-        env.room.sid.as_ref(),
-    ) else {
+    let (Some(binding), Some(manager)) = (binding, state.deps.app_state.call_binding_manager())
+    else {
+        return outcome;
+    };
+    if let (Some(provider), Ok(jid)) = (
+        manager.router().bound_sfu(&binding.call_id, binding.id),
+        env.participant.identity.parse::<FullJid>(),
+    ) {
+        let identity = waddle_sfu::Identity::from_jid(jid);
+        provider
+            .service
+            .wait_for_revocation_persistence(&binding.call_id, &identity)
+            .await;
+    }
+    let Some(room_sid) = env.room.sid.as_ref() else {
         return outcome;
     };
     // A participant departure can also prove a natural end when the
@@ -1864,6 +1877,7 @@ mod tests {
         let current_generation = waddle_xmpp_core::OccupancySessionGeneration::mint();
         let admin = Arc::new(CachedMediaAdmin {
             participant: waddle_sfu::LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: identity.clone(),
                 participant_sid: Some(ParticipantSid::try_new("PA_cached").expect("SID")),
@@ -2022,6 +2036,7 @@ mod tests {
         let generation = waddle_xmpp_core::OccupancySessionGeneration::mint();
         let admin = Arc::new(CachedMediaAdmin {
             participant: waddle_sfu::LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: if target_is_live {
                     identity.clone()
@@ -3178,6 +3193,7 @@ mod tests {
                 sid: Some(ParticipantSid::try_new("PA_joined").expect("participant sid")),
                 state: None,
                 attributes: waddle_sfu::ParticipantAttributes {
+                    jti_hash: None,
                     binding_id: None,
                     media_generation: Some(media_generation),
                 },

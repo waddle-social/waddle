@@ -9,7 +9,7 @@ use jid::BareJid;
 use kameo::actor::ActorRef;
 use waddle_sfu::{
     CallId, CallRoomOwner, CallTeardownIntentLite, Identity, LiveKitTeardownExecutor,
-    ObservedCallSids, SfuService, TeardownExecution, TeardownTargetLite,
+    ObservedCallSids, ParticipantRemovalCause, SfuService, TeardownExecution, TeardownTargetLite,
 };
 use waddle_xmpp::muc::room_actor::GetActiveMujiSessions;
 use waddle_xmpp::muc::room_registry_actor::{
@@ -229,19 +229,20 @@ pub(crate) async fn drain_store_at(
                 }
             }
         }
-        // Only an authorized successful publication can create retirement
-        // work. Its receipt travels across room owners; provider generation
-        // and SID checks fence execution without a live room dependency.
-        let retirement = matches!(
-            job.intent.target,
-            TeardownTarget::DisplacedParticipant { .. }
-        );
-        let room_scope = if retirement {
+        // Retirement and observed revocation travel across room owners.
+        // Provider fences let these execute without the room actor.
+        let observed_revocation = is_observed_revocation(&job.intent);
+        let portable = observed_revocation
+            || matches!(
+                job.intent.target,
+                TeardownTarget::DisplacedParticipant { .. }
+            );
+        let room_scope = if portable {
             None
         } else {
             job.intent.room_scope()
         };
-        let _producing_node_guard = if !retirement && room_scope.is_none() {
+        let _producing_node_guard = if !portable && room_scope.is_none() {
             let guard = match job.producing_node.as_ref() {
                 Some(producer) => store.guard_if_current_producer(producer).await,
                 None => None,
@@ -404,7 +405,8 @@ pub(crate) async fn drain_store_at(
         if let TeardownTarget::Participant { identity, .. }
         | TeardownTarget::RemovedParticipant { identity, .. } = &job.intent.target
         {
-            if job.intent.room_scope().is_some()
+            if !observed_revocation
+                && job.intent.room_scope().is_some()
                 && store
                     .has_pending_muji_presence_clear(
                         &job.intent.call_id,
@@ -418,11 +420,13 @@ pub(crate) async fn drain_store_at(
             }
         }
 
-        if stale_superseded_by_live_participant(
-            state.deps.protocol.sfu.as_deref(),
-            &job.intent,
-            job.created_at_ms,
-        ) {
+        if !observed_revocation
+            && stale_superseded_by_live_participant(
+                state.deps.protocol.sfu.as_deref(),
+                &job.intent,
+                job.created_at_ms,
+            )
+        {
             tracing::info!(
                 call_id = %job.intent.call_id,
                 intent_id = %job.intent_id.as_str(),
@@ -661,6 +665,23 @@ fn stale_superseded_by_live_participant(
     .is_some_and(|current_at| {
         current_at.timestamp_millis() > intent_created_at_ms.saturating_add(CLOCK_SKEW_MARGIN_MS)
     })
+}
+
+/// A provider-observed revocation acts on an exact media SID. Actor cleanup
+/// and later mints do not replace that SID. The executor checks it on LiveKit.
+fn is_observed_revocation(intent: &CallTeardownIntent) -> bool {
+    intent.binding_id.is_some()
+        && intent.generation.is_none()
+        && intent.occupant.is_none()
+        && intent.session.is_none()
+        && matches!(
+            intent.target,
+            TeardownTarget::RemovedParticipant {
+                cause: ParticipantRemovalCause::AuthorizationRevoked,
+                participant_sid: Some(_),
+                ..
+            }
+        )
 }
 
 /// Targets allowed to execute on a node that does not own the room

@@ -14,6 +14,7 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 use crate::call::{CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes};
 use crate::config::{ApiKey, ApiSecret, WebsocketUrl};
 use crate::error::SfuError;
+use crate::revocation::{JtiHash, RevokedJoinToken};
 
 /// Backdate `nbf` by this much when minting LiveKit JWTs so a
 /// LiveKit pod whose wall clock is slightly ahead of ours does not
@@ -114,6 +115,7 @@ impl std::fmt::Debug for Jwt {
 pub(crate) struct IssuedJti {
     pub jti: Jti,
     pub exp: DateTime<Utc>,
+    pub binding_id: Option<CallBindingId>,
     pub protected_from_empty_bucket_eject: bool,
     /// When this token was minted. Departure-driven revocation uses it
     /// to fence the sweep to the departed incarnation: a token minted
@@ -122,6 +124,15 @@ pub(crate) struct IssuedJti {
     pub minted_at: DateTime<Utc>,
     /// Occupancy authority that published this credential; absent for 1:1 calls.
     pub occupant_session: Option<waddle_xmpp_core::OccupancySessionGeneration>,
+}
+
+impl IssuedJti {
+    pub(crate) fn revocation(&self) -> RevokedJoinToken {
+        RevokedJoinToken {
+            jti_hash: JtiHash::of(&self.jti),
+            expires_at: self.exp,
+        }
+    }
 }
 
 /// Fully-issued join credential. Returned by
@@ -236,6 +247,7 @@ pub(crate) fn mint_join_token(inputs: MintInputs<'_>) -> Result<JoinToken, SfuEr
             ParticipantAttributes {
                 media_generation: inputs.occupant_session,
                 binding_id: inputs.binding_id,
+                jti_hash: inputs.binding_id.map(|_| JtiHash::of(&jti)),
             },
         ),
         room_config: inputs

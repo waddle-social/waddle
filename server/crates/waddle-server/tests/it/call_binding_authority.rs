@@ -242,6 +242,7 @@ impl LiveKitAdmin for DrainAdmin {
             let present = state.room.as_ref() == Some(room);
             let waddle = if present && state.binding_id.is_some() {
                 vec![LiveParticipant {
+                    jti_hash: None,
                     identity: Identity::from_jid("alice@example.test/device".parse().expect("jid")),
                     participant_sid: state.participant_sid.clone(),
                     media_generation: None,

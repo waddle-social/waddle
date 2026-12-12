@@ -48,6 +48,9 @@ use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
 use crate::turn::{mint_turn_credential, TurnCredential, TurnHost};
 use crate::SfuService;
 
+mod revocations;
+use self::revocations::{PendingEjection, RevocationReporter};
+
 /// Upper bound on outstanding (un-revoked) JTIs tracked per
 /// `(call, identity)`. A participant should never be sitting on more
 /// than a handful of concurrent tokens — every explicit setup mints a
@@ -1677,7 +1680,8 @@ pub struct LiveKitSfu {
     /// `participant_joined` / SID observation / reconcile adoption
     /// will re-arm the guarded eject until either a fresh authorized
     /// issuance clears this key or the revoked token lapses.
-    pending_revocation_ejects: DashMap<ParticipantKey, DateTime<Utc>>,
+    pending_revocation_ejects: DashMap<ParticipantKey, PendingEjection>,
+    revocation_reporter: RevocationReporter,
     /// Latest media grants that SHOULD be in effect per
     /// `(call, identity)`, written before a push task is spawned and
     /// consumed by whichever task wins that key's lock. Last writer
@@ -1934,7 +1938,7 @@ impl LiveKitSfu {
                 .insert((call_id.clone(), identity.clone()), now);
             self.absent_streak
                 .remove(&(call_id.clone(), identity.clone()));
-            self.schedule_pending_revocation_eject_if_needed(call_id, identity);
+            self.schedule_observed_revocation_eject(call_id, participant);
         }
         true
     }
@@ -2071,7 +2075,7 @@ impl LiveKitSfu {
             let key = (call_id.clone(), identity.clone());
             self.registered_at.entry(key.clone()).or_insert(now);
             self.absent_streak.remove(&key);
-            self.schedule_pending_revocation_eject_if_needed(call_id, identity);
+            self.schedule_observed_revocation_eject(call_id, participant);
         }
         merged
     }
@@ -2142,6 +2146,7 @@ impl LiveKitSfu {
             absent_streak: DashMap::new(),
             revoked: Arc::new(DashMap::new()),
             pending_revocation_ejects: DashMap::new(),
+            revocation_reporter: RevocationReporter::default(),
             desired_grants: Arc::new(DashMap::new()),
             grant_locks: Arc::new(DashMap::new()),
             runtime: runtime.clone(),
@@ -2349,23 +2354,21 @@ impl LiveKitSfu {
     /// bounded under steady call churn.
     fn sweep_expired_revoked(&self, now: DateTime<Utc>) {
         self.revoked.retain(|_, exp| *exp > now);
-        self.pending_revocation_ejects.retain(|_, exp| *exp > now);
-    }
-
-    fn arm_pending_revocation_eject(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
-        expires_at: DateTime<Utc>,
-    ) {
-        self.pending_revocation_ejects
-            .insert((call_id.clone(), identity.clone()), expires_at);
+        self.pending_revocation_ejects.retain(|_, pending| {
+            pending.tokens.retain(|token| token.expires_at > now);
+            !pending.tokens.is_empty()
+        });
+        self.revocation_reporter.sweep();
     }
 
     fn has_pending_revocation_eject(&self, call_id: &CallId, identity: &Identity) -> bool {
+        let now = Utc::now();
         self.pending_revocation_ejects
             .get(&(call_id.clone(), identity.clone()))
-            .is_some_and(|entry| *entry.value() > Utc::now())
+            .is_some_and(|pending| {
+                pending.binding_id.is_none()
+                    && pending.tokens.iter().any(|token| token.expires_at > now)
+            })
     }
 
     fn clear_pending_revocation_eject(&self, call_id: &CallId, identity: &Identity) {
@@ -2399,6 +2402,9 @@ impl LiveKitSfu {
                     None,
                 )
             };
+        if binding_id.is_some() {
+            return;
+        }
         self.schedule_remote_teardown(
             call_id.clone(),
             identity.clone(),
@@ -2994,7 +3000,7 @@ impl LiveKitSfu {
                     }
                 });
             }
-            if let Some((token, _)) = publication {
+            if let Some((token, expected)) = publication {
                 while issued.len() >= MAX_ISSUED_PER_PARTICIPANT {
                     let evicted = issued.remove(0);
                     self.revoked.insert(evicted.jti, evicted.exp);
@@ -3004,6 +3010,7 @@ impl LiveKitSfu {
                 issued.push(IssuedJti {
                     jti: token.jti.clone(),
                     exp: token.expires_at,
+                    binding_id: expected.call_binding_id,
                     protected_from_empty_bucket_eject,
                     minted_at: now,
                     occupant_session,
@@ -3264,13 +3271,11 @@ impl LiveKitSfu {
             // wrongly revoking a replacement disconnects an authorized
             // caller, while wrongly sparing a departed token only leaves
             // a JWT that lapses on its own `exp` (#1612 review round 9).
-            let (departed_tokens, fresh_tokens): (Vec<IssuedJti>, Vec<IssuedJti>) =
-                issued.into_iter().partition(|token| token.minted_at < now);
-            let mut latest_exp = None;
+            let (departed_tokens, fresh_tokens): (Vec<IssuedJti>, Vec<IssuedJti>) = issued
+                .into_iter()
+                .partition(|token| token.binding_id == binding_id && token.minted_at < now);
+            let revocations = departed_tokens.iter().map(IssuedJti::revocation).collect();
             for issued in departed_tokens {
-                latest_exp = Some(
-                    latest_exp.map_or(issued.exp, |current: DateTime<Utc>| current.max(issued.exp)),
-                );
                 self.revoked.insert(issued.jti, issued.exp);
             }
             if !fresh_tokens.is_empty() {
@@ -3292,11 +3297,11 @@ impl LiveKitSfu {
             // has not run yet — in which case its own eject clear, and
             // the registration's clear after it, erase the arm we make
             // here. No check/act gap remains.
-            if let (Some(latest_exp), false) = (latest_exp, replacement_minted) {
+            if !replacement_minted {
                 let key = (call_id.clone(), identity.clone());
                 let bucket = self.issued.entry(key.clone()).or_default();
                 if bucket.is_empty() {
-                    self.arm_pending_revocation_eject(call_id, identity, latest_exp);
+                    self.arm_pending_revocation_eject(call_id, identity, binding_id, revocations);
                 }
                 drop(bucket);
                 self.issued.remove_if(&key, |_, bucket| bucket.is_empty());
@@ -4137,6 +4142,7 @@ impl SfuService for LiveKitSfu {
             return;
         }
         self.clear_incarnation_state(call_id);
+        self.revocation_reporter.release(call_id, binding_id);
         self.bindings.remove(call_id);
     }
 
@@ -4176,8 +4182,8 @@ impl SfuService for LiveKitSfu {
         capabilities: MediaCapabilities,
     ) -> Result<JoinToken, SfuError> {
         let (call_id, identity) = (grant.call_id(), grant.identity());
-        let token =
-            self.mint_participant_token(grant, capabilities, None, self.binding_id(call_id))?;
+        let binding_id = self.binding_id(call_id);
+        let token = self.mint_participant_token(grant, capabilities, None, binding_id)?;
         // Track the (jti, exp) pair against `(call, identity)` so a
         // subsequent unregister revokes every JWT this participant
         // ever held for the call. Bound active history; revoke FIFO evictions
@@ -4205,6 +4211,7 @@ impl SfuService for LiveKitSfu {
         entry.push(IssuedJti {
             jti: token.jti.clone(),
             exp: token.expires_at,
+            binding_id,
             protected_from_empty_bucket_eject,
             minted_at,
             occupant_session: None,
@@ -4471,48 +4478,15 @@ impl SfuService for LiveKitSfu {
     }
 
     fn revoke_issued_token(&self, call_id: &CallId, identity: &Identity, jti: &Jti) {
-        let key = (call_id.clone(), identity.clone());
-        let mut revoked_issuance = None;
-        if let Some(mut issued) = self.issued.get_mut(&key) {
-            if let Some(position) = issued.iter().position(|entry| entry.jti == *jti) {
-                revoked_issuance = Some(issued.remove(position));
-            }
-        }
-        // Only a JTI we can prove we minted (still present in the
-        // pair's issued window) is recorded. The jti reaches this
-        // method from an UNVERIFIED claim inside the bounced stanza,
-        // so unconditionally inserting would let crafted undeliverable
-        // IQs grow the revocation map without bound. The bounce's
-        // fresh mint is always still in the window at bounce time, so
-        // the #1444 compensation is unaffected.
-        let Some(revoked_issuance) = revoked_issuance else {
-            return;
-        };
-        // The ejection decision must be the ATOMIC removal result:
-        // a fresh mint can repopulate the bucket between a plain read
-        // and the removal, and a stale pre-read would then eject the
-        // newly authorized participant (#1449 codex round 3).
-        // `remove_if` re-checks under the shard lock, so a concurrent
-        // mint that repopulated the vec both survives and suppresses
-        // the ejection.
-        let bucket_emptied = self
-            .issued
-            .remove_if(&key, |_, issuances| issuances.is_empty())
-            .is_some();
-        self.revoked.insert(jti.clone(), revoked_issuance.exp);
-        if bucket_emptied {
-            self.last_minted_at.remove(&key);
-            if revoked_issuance.protected_from_empty_bucket_eject {
-                tracing::warn!(
-                    call_id = %call_id,
-                    identity = %identity.as_livekit_identity(),
-                    "Skipping empty-bucket revocation eject for participant restored without a locally minted token"
-                );
-                return;
-            }
-            self.arm_pending_revocation_eject(call_id, identity, revoked_issuance.exp);
-            self.schedule_revocation_eject(call_id, identity);
-        }
+        self.revoke_credential(call_id, identity, jti);
+    }
+
+    fn wait_for_revocation_persistence(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.revocation_reporter.wait(call_id, identity)
     }
 
     fn unregister_call_participant(

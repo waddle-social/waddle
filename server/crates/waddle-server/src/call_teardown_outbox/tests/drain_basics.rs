@@ -312,6 +312,7 @@ async fn occupied_room_intent_is_requeued_not_consumed() {
     let admin = Arc::new(RecordingAdmin {
         occupancy: Mutex::new(RoomOccupancy {
             waddle: vec![LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: alice,
                 participant_sid: None,

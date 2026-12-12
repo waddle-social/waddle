@@ -18,7 +18,8 @@ use super::{
 };
 use crate::config::{ApiKey, ApiSecret, TurnSharedSecret};
 use crate::{
-    MintGrant, ParticipantRemovalCause, SessionPublication, SidEvidence, UnboundOccupantPolicy,
+    JtiHash, MintGrant, ParticipantRemovalCause, RevokedJoinToken, SessionPublication, SidEvidence,
+    UnboundOccupantPolicy,
 };
 use chrono::Duration as ChronoDuration;
 use chrono::Duration;
@@ -1248,6 +1249,7 @@ impl RecordingAdmin {
             identities
                 .into_iter()
                 .map(|identity| crate::LiveParticipant {
+                    jti_hash: None,
                     binding_id: None,
                     identity,
                     participant_sid: None,
@@ -1267,6 +1269,7 @@ impl RecordingAdmin {
             participants
                 .into_iter()
                 .map(|(identity, participant_sid)| crate::LiveParticipant {
+                    jti_hash: None,
                     binding_id: None,
                     identity,
                     participant_sid,
@@ -2068,6 +2071,7 @@ async fn confirmed_bound_grant_requires_provider_attribution_and_revokes_local_t
         admin.live.lock().expect("recording lock").insert(
             call.clone(),
             vec![crate::LiveParticipant {
+                jti_hash: None,
                 identity: alice.clone(),
                 participant_sid: None,
                 media_generation: None,
@@ -2125,6 +2129,7 @@ async fn confirmed_bound_grant_propagates_provider_errors_for_durable_retry() {
     admin.live.lock().expect("recording lock").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            jti_hash: None,
             identity: alice.clone(),
             participant_sid: None,
             media_generation: None,
@@ -2163,6 +2168,7 @@ async fn confirmed_bound_grant_never_overwrites_a_newer_queued_grant() {
     admin.live.lock().expect("recording lock").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            jti_hash: None,
             identity: alice.clone(),
             participant_sid: None,
             media_generation: None,
@@ -3696,6 +3702,7 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
         &call,
         Some(fixture_room_sid("RM_adopted")),
         &[crate::LiveParticipant {
+            jti_hash: None,
             binding_id: None,
             identity: alice.clone(),
             participant_sid: None,
@@ -3988,6 +3995,7 @@ fn reconciliation_listing_never_regresses_an_already_known_participant_sid() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(stale_listed_sid),
@@ -4108,6 +4116,7 @@ fn equal_event_time_join_contests_lineage_and_defers_matching_leave() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(twin_sid),
@@ -4177,6 +4186,7 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid.clone()),
@@ -4199,6 +4209,7 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid),
@@ -4252,6 +4263,7 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
         sfu.merge_live_identities(
             &call,
             &[crate::LiveParticipant {
+                jti_hash: None,
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(fixture_participant_sid("PA_rearm")),
@@ -5029,7 +5041,15 @@ fn stale_authorized_initiate_cannot_publish_over_a_replacement() {
         .expect("register replacement");
     let minted_at = sfu.participant_last_minted_at(&call, &alice);
     let registered_at = sfu.participant_registered_at(&call, &alice);
-    sfu.arm_pending_revocation_eject(&call, &alice, replacement_token.expires_at);
+    sfu.arm_pending_revocation_eject(
+        &call,
+        &alice,
+        None,
+        vec![RevokedJoinToken {
+            jti_hash: JtiHash::of(&replacement_token.jti),
+            expires_at: replacement_token.expires_at,
+        }],
+    );
     // The late g1 authorization result must fail at the publication boundary.
     assert!(sfu
         .issue_join_token_with_session(
@@ -5406,7 +5426,15 @@ fn assert_stale_registration_preserves_participant(
             })
     };
     let tokens = issued_jtis();
-    sfu.arm_pending_revocation_eject(call, identity, Utc::now() + Duration::hours(1));
+    sfu.arm_pending_revocation_eject(
+        call,
+        identity,
+        None,
+        vec![RevokedJoinToken {
+            jti_hash: JtiHash::of(&Jti::new()),
+            expires_at: Utc::now() + Duration::hours(1),
+        }],
+    );
     assert!(
         sfu.issue_join_token_with_session(
             &MintGrant::unchecked(call, identity),
@@ -5597,6 +5625,7 @@ async fn participant_teardown_attributes_provider_calls_to_the_removal_cause() {
     admin.live.lock().expect("recording lock").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            jti_hash: None,
             binding_id: Some(binding),
             identity: alice.clone(),
             participant_sid: None,
@@ -5784,6 +5813,7 @@ async fn same_name_reuse_ignores_old_binding_provider_evidence() {
     admin.live.lock().expect("recording lock").insert(
         call.clone(),
         vec![crate::LiveParticipant {
+            jti_hash: None,
             identity: alice.clone(),
             binding_id: Some(first),
             participant_sid: old.participant_sid.clone(),

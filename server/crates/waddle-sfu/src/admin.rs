@@ -167,6 +167,7 @@ pub struct LiveParticipant {
     pub participant_sid: Option<ParticipantSid>,
     pub media_generation: Option<OccupancySessionGeneration>,
     pub binding_id: Option<CallBindingId>,
+    pub jti_hash: Option<crate::JtiHash>,
 }
 
 /// A LiveKit room name classified once at the admin boundary (#1612
@@ -826,6 +827,7 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
                             participant_sid: participant.sid,
                             media_generation: participant.attributes.media_generation,
                             binding_id: participant.attributes.binding_id,
+                            jti_hash: participant.attributes.jti_hash,
                         }),
                         Err(_) => occupancy.foreign += 1,
                     }
