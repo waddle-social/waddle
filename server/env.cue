@@ -1320,55 +1320,53 @@ schema.#Project & {
 					python3 scripts/publish_chart.py "${chart_package}"
 					echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
-					declare -a EXTENSIONS=(
-					  "link-board:link_board:urn:waddle:link-board:1"
-					  "ai-chatbot:ai_chatbot:urn:waddle:ai-chatbot:1"
-					  "decision-polls:decision_polls:urn:waddle:decision-polls:1"
-					  "github:github:urn:waddle:web-integration:1"
-					)
-
-					link_board_digest=""
-					ai_chatbot_digest=""
-					decision_polls_digest=""
-					github_digest=""
 					# Observer identity binds the exact released guest to its generation.
 					# A host rebuild must not promote an incidental new observer binary.
 					jev_judgments_digest="$(python3 scripts/observer_release.py digest)"
 					python3 scripts/observer_release.py fetch > ../target/digests/jev-released.wasm
 					modules_yaml="../target/digests/extensions-modules.json"
-					for extension_spec in "${EXTENSIONS[@]}"; do
-					  IFS=: read -r extension_name crate_name _namespace_scheme _namespace_rest <<< "${extension_spec}"
-					  wasm_path="target/wasm32-wasip2/release/${crate_name}.wasm"
-					  extension_ref="ghcr.io/waddle-social/waddle/extensions/${extension_name}:sha-${SHORT_SHA}"
+					# Check the installed guest before starting any extension push.
+					wasm_dir=target/wasm32-wasip2/release
+					if grep -aE "AI provider unavailable|WADDLE_AI_PROVIDER|OPENROUTER_API_KEY|OPENAI_API_KEY" "$wasm_dir/ai_chatbot.wasm" >/dev/null; then
+					  echo "Refusing to publish ai-chatbot WASM with legacy server-provider fallback strings" >&2
+					  exit 1
+					else
+					  test "$?" -eq 1 # Only a clean no-match is safe.
+					fi
 
-					  test -s "${wasm_path}"
-					  if [ "${extension_name}" = "ai-chatbot" ]; then
-					    if grep -aE "AI provider unavailable|WADDLE_AI_PROVIDER|OPENROUTER_API_KEY|OPENAI_API_KEY" "${wasm_path}" >/dev/null; then
-					      echo "Refusing to publish ai-chatbot WASM with legacy server-provider fallback strings" >&2
+					# Workers write isolated results. Never reuse digests from a previous run.
+					results="$(mktemp -d)"
+					trap 'rm -rf "$results"' EXIT
+					pids=()
+					for extension_name in link-board ai-chatbot decision-polls github; do
+					  (
+					    wasm_path="$wasm_dir/${extension_name//-/_}.wasm"
+					    extension_ref="ghcr.io/waddle-social/waddle/extensions/${extension_name}:sha-${SHORT_SHA}"
+					    test -s "$wasm_path"
+					    oras push \
+					      --artifact-type "application/vnd.waddle.extension.wasm.v1+wasm" \
+					      "${extension_ref}" \
+					      "${wasm_path}:application/wasm"
+					    extension_digest="$(oras resolve "${extension_ref}")"
+					    if ! [[ "${extension_digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || [ "${extension_digest}" = "${placeholder_digest}" ]; then
+					      echo "Invalid digest for ${extension_name}: ${extension_digest}" >&2
 					      exit 1
 					    fi
-					  fi
-					  oras push \
-					    --artifact-type "application/vnd.waddle.extension.wasm.v1+wasm" \
-					    "${extension_ref}" \
-					    "${wasm_path}:application/wasm"
-					  extension_digest="$(oras resolve "${extension_ref}")"
-					  if ! [[ "${extension_digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-					    echo "Invalid digest for ${extension_name}: ${extension_digest}" >&2
-					    exit 1
-					  fi
-					  if [ "${extension_digest}" = "${placeholder_digest}" ]; then
-					    echo "Refusing to pin all-zero digest placeholder for ${extension_name}" >&2
-					    exit 1
-					  fi
-					  case "${extension_name}" in
-					    link-board) link_board_digest="${extension_digest}" ;;
-					    ai-chatbot) ai_chatbot_digest="${extension_digest}" ;;
-					    decision-polls) decision_polls_digest="${extension_digest}" ;;
-					    github) github_digest="${extension_digest}" ;;
-					    *) echo "unknown extension ${extension_name}" >&2; exit 1 ;;
-					  esac
+					    printf '%s\n' "$extension_digest" > "$results/$extension_name"
+					  ) &
+					  pids+=("$!")
 					done
+					# Bare wait masks failures. Reap every worker before export or cleanup.
+					failed=0
+					for pid in "${pids[@]}"; do
+					  wait "$pid" || failed=1
+					done
+					if (( failed )); then exit 1; fi
+
+					link_board_digest="$(<"$results/link-board")"
+					ai_chatbot_digest="$(<"$results/ai-chatbot")"
+					decision_polls_digest="$(<"$results/decision-polls")"
+					github_digest="$(<"$results/github")"
 					cue export . -e '#PublishedExtensionModules' --out json \
 					  -t linkBoardDigest="${link_board_digest:?missing link-board digest}" \
 					  -t aiChatbotDigest="${ai_chatbot_digest:?missing ai-chatbot digest}" \
