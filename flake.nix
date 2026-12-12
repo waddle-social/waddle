@@ -1887,8 +1887,6 @@
               pkgs.cargo-fuzz
               pkgs.rust-code-analysis
               pkgs.wasm-pack
-              # Headless browser for chat/scripts/lib-smoke.mjs (libSmoke task).
-              pkgs.chromium
               pkgs.teleport
               pkgs.openssl
               pkgs.pkg-config
@@ -1914,6 +1912,9 @@
               pkgs.quint
               verus
               p-lang
+            ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              # Headless browser for chat smoke tests. Nixpkgs only ships it on Linux.
+              pkgs.chromium
             ];
 
             env.JAVA_HOME = "${pkgs.temurin-bin-21}";

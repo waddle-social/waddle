@@ -71,13 +71,44 @@ async fn failure_of_the_commands_own_statement_is_not_ambiguous() {
     fixture.close().await;
 }
 
+/// These tests need one transaction. The normal 10 ms admission budget can
+/// split already queued commands on a busy runner. Keep the command deadlines
+/// and batch size cap, and remove only the elapsed-time cutoff for this owner.
+async fn batch_fixture(directory: &tempfile::TempDir) -> IngressFixture {
+    use waddle_server::config::LineageConfig;
+    use waddle_server::db::{lineage, Database};
+    use waddle_tenancy::tenant_db::{build_template, TenantDb, TenantDbOptions};
+    use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+
+    let path = directory.path().join("ingress.db");
+    build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+        .await
+        .expect("tenant baseline");
+    let options = TenantDbOptions::default()
+        .with_expected_schema_version(TENANT_SCHEMA_VERSION)
+        .with_group_commit_budget(Duration::MAX);
+    let tenant = TenantDb::open(&path, options)
+        .await
+        .expect("batch database");
+    let db = Database::from_tenant_db("ingress-test", tenant);
+    let lineage = LineageConfig {
+        deployment_uuid: Some(lineage::DeploymentUuid(uuid::Uuid::new_v4())),
+        action: None,
+    };
+    lineage::enroll(&db, &lineage)
+        .await
+        .expect("enroll lineage");
+    IngressFixture::existing(db, lineage).await
+}
+
 /// Commands queued behind a held writer share one transaction. When its
 /// COMMIT fails, each command that had succeeded gets the failure its own
 /// entry point reports (ambiguous for the ingress commit, a database error
 /// for the others), and a command that failed on its own keeps its error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_batch_commit_reaches_every_member_by_its_own_mapping() {
-    let fixture = IngressFixture::sqlite().await;
+    let directory = tempfile::tempdir().expect("batch fixture directory");
+    let fixture = batch_fixture(&directory).await;
     let gate = fixture.db.begin().await.expect("hold the writer");
 
     let queue = |uow: waddle_server::ingress_uow::IngressUnitOfWork, kind: u8| {
@@ -139,7 +170,8 @@ async fn a_failed_batch_commit_reaches_every_member_by_its_own_mapping() {
 /// ambiguous commit. The member that hit the error keeps its own error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_batch_rolled_back_by_a_later_member_is_not_ambiguous() {
-    let fixture = IngressFixture::sqlite().await;
+    let directory = tempfile::tempdir().expect("batch fixture directory");
+    let fixture = batch_fixture(&directory).await;
     let gate = fixture.db.begin().await.expect("hold the writer");
     let bound = Duration::from_secs(5);
 
