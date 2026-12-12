@@ -1124,6 +1124,7 @@ async fn process_participant_left(
     first_seen: Option<DateTime<Utc>>,
 ) -> WebhookEffectOutcome {
     let mut observed_sids = observed_sids_for_participant(env);
+    let departure_observed_at = first_seen.or(observed_sids.observed_event_at);
     let mut stale = false;
     if let (Some(binding), Some(manager)) = (
         binding.filter(|_| connected),
@@ -1133,6 +1134,23 @@ async fn process_participant_left(
             return WebhookEffectOutcome::Permanent("invalid_participant_jid");
         };
         let identity = waddle_sfu::Identity::from_jid(full_jid);
+        let attributes = &env.participant.attributes;
+        if let (true, Some(jti_hash)) = (
+            attributes.binding_id == Some(binding.id),
+            attributes.jti_hash.as_ref(),
+        ) {
+            let Some(provider) = manager.router().bound_sfu(&binding.call_id, binding.id) else {
+                return WebhookEffectOutcome::Retryable("revocation_writer_unavailable");
+            };
+            // A redelivery can outlive the SFU's local issuance history.
+            provider.service.stage_departed_credential_revocation(
+                &binding.call_id,
+                binding.id,
+                &identity,
+                jti_hash,
+                departure_observed_at.unwrap_or_else(Utc::now),
+            );
+        }
         // Connection-aborted events do not prove media participation.
         // Duplicate observations can still retry the projection cleanup.
         match manager
@@ -1164,7 +1182,7 @@ async fn process_participant_left(
     // Use the first verified delivery as the mint cutoff across retries.
     // Keep the original provider timestamp for the audit observation above.
     if binding.is_some() {
-        observed_sids.observed_event_at = first_seen.or(observed_sids.observed_event_at);
+        observed_sids.observed_event_at = departure_observed_at;
     }
     let outcome = if stale {
         WebhookEffectOutcome::Stale

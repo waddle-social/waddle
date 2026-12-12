@@ -541,6 +541,72 @@ mod webhook {
     }
 
     #[tokio::test]
+    async fn departure_webhook_redelivery_restores_revocation_after_cold_restart() {
+        let fixture = RevocationFixture::new().await;
+        let call = CallId::try_new("alice@example.com::departure-restart").expect("call");
+        let identity = Identity::from_jid("alice@example.com/web".parse().expect("identity"));
+        let (state, database, manager) = fixture.start(Arc::new(RevocationAdmin::default())).await;
+        let binding = manager.admit(&call, true).await.expect("admit");
+        let token = mint(&manager, &call, &identity);
+        let mut left = join_event(&binding, &token, "PA_departed_before_restart");
+        assert_eq!(deliver(&state, left.clone()).await, StatusCode::OK);
+        left["event"] = serde_json::json!("participant_left");
+        left["id"] = serde_json::json!("EV_departed_before_restart");
+        block_revocation_writes(&database).await;
+        assert_eq!(
+            deliver(&state, left.clone()).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(revocation_count(&database, &binding).await, 0);
+        drop(manager);
+        drop(state);
+        database.close().await.expect("close first database owner");
+
+        let (state, database, _) = fixture.start(Arc::new(RevocationAdmin::default())).await;
+        assert_eq!(
+            deliver(&state, left.clone()).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "redelivery must wait for the departing credential to commit after restart"
+        );
+        assert_eq!(revocation_count(&database, &binding).await, 0);
+        database
+            .guard()
+            .await
+            .expect("database")
+            .execute("DROP TRIGGER fail_revocation_insert", ())
+            .await
+            .expect("restore revocation writer");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if deliver(&state, left.clone()).await == StatusCode::OK {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("redelivery succeeds after revocation commits");
+
+        let connection = database.guard().await.expect("tenant database");
+        let mut rows = connection
+            .query(
+                "SELECT jti_hash FROM call_revoked_tokens WHERE binding_id=? AND identity=?",
+                waddle_server::db_params![binding.id.to_string(), identity.as_livekit_identity()],
+            )
+            .await
+            .expect("query revoked departure credential");
+        let hash: String = rows
+            .next()
+            .await
+            .expect("SQL row")
+            .expect("revocation")
+            .get(0)
+            .expect("stored hash");
+        assert_eq!(hash, JtiHash::of(&token.jti).as_str());
+        assert!(rows.next().await.expect("SQL row").is_none());
+    }
+
+    #[tokio::test]
     async fn revocation_commits_while_teardown_persistence_retries() {
         let fixture = RevocationFixture::new().await;
         let call = CallId::try_new("alice@example.com::teardown-outage").expect("call");

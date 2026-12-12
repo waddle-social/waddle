@@ -1,11 +1,13 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 
-use super::LiveKitSfu;
+use super::{credential_snapshot, LiveKitSfu};
 use crate::call::{
     CallBindingId, CallId, CallTeardownIntentLite, Identity, ParticipantRemovalCause,
     TeardownTargetLite,
@@ -19,7 +21,7 @@ use crate::{AdminCallObserver, AdminCallSite, LiveParticipant, UnboundOccupantPo
 const REVOCATION_COMMIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) type PendingEjections =
-    DashMap<(CallId, Identity, Option<CallBindingId>), Vec<RevokedJoinToken>>;
+    DashMap<(CallId, Identity, Option<CallBindingId>), HashSet<RevokedJoinToken>>;
 
 #[derive(Default)]
 pub(super) struct RevocationReporter {
@@ -94,6 +96,36 @@ impl RevocationReporter {
 }
 
 impl LiveKitSfu {
+    pub(super) fn stage_departed_credential(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        jti_hash: &JtiHash,
+        observed_at: DateTime<Utc>,
+    ) {
+        let _guard = self
+            .binding_changes
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        if self.binding_id(call_id) != Some(binding_id) {
+            return;
+        }
+        let credentials = credential_snapshot(&self.credentials);
+        // The credential was minted before departure. Adding the full SFU
+        // TTL can overestimate its expiry, and call end clears the rows.
+        let expires_at = observed_at.min(Utc::now()) + credentials.config.effective_token_ttl(None);
+        self.arm_pending_revocation_eject(
+            call_id,
+            identity,
+            Some(binding_id),
+            vec![RevokedJoinToken {
+                jti_hash: jti_hash.clone(),
+                expires_at,
+            }],
+        );
+    }
+
     pub(crate) fn bind_revoked_token_sink(
         &self,
         binding_id: CallBindingId,

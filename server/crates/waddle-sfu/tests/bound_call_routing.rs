@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio::sync::Notify;
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, DedicatedSfus,
-    Identity, JtiHash, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
+    Identity, Jti, JtiHash, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
     MediaCapabilities, MintGrant, ObservedCallSids, RevokedTokenBatch, RevokedTokenReceipt,
     RevokedTokenSink, RoomOccupancy, SessionBinding, SessionPublication, SessionScopedTeardown,
     SfuConfig, SfuError, SfuReconciler, SfuRouter, SfuService, SidObservationDisposition,
@@ -440,6 +440,33 @@ fn a_bound_credential_evicted_from_issuance_history_is_reported() {
     assert_eq!(batches.len(), 1);
     assert_eq!(batches[0].binding_id, id);
     assert_eq!(batches[0].tokens[0].jti_hash, JtiHash::of(&first.jti));
+}
+
+#[tokio::test(start_paused = true)]
+async fn departed_credential_without_local_issuance_waits_for_revocation_commit() {
+    let call = call("departed-credential");
+    let alice = identity("alice");
+    let id = binding();
+    let hash = JtiHash::of(&Jti::new());
+    let provider = provider("revocation.test", Arc::new(ListingAdmin::default()));
+    let router = SfuRouter::new(None, Arc::new(MutableDedicated::default()));
+    router
+        .install_binding(call.clone(), id, provider.clone())
+        .expect("restore durable binding on a fresh SFU");
+    let (writer, receipt) = watch::channel(false);
+    provider.bind_revoked_token_sink(id, Arc::new(HeldRevocations(receipt)));
+
+    router.stage_departed_credential_revocation(&call, id, &alice, &hash, chrono::Utc::now());
+    assert!(
+        !router.wait_for_revocation_persistence(&call, &alice).await,
+        "a departure without local issuance must wait for its revocation receipt"
+    );
+    assert!(provider.has_pending_revoked_hash(&call, id, &alice, &hash));
+    tokio::spawn(async move {
+        tokio::time::sleep(StdDuration::from_secs(1)).await;
+        writer.send_replace(true);
+    });
+    assert!(router.wait_for_revocation_persistence(&call, &alice).await);
 }
 
 #[tokio::test(start_paused = true)]

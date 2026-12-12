@@ -42,6 +42,7 @@ use crate::call::{
 };
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
+use crate::revocation::JtiHash;
 use crate::service::SessionPublication;
 use crate::tenant_calls::{CallRoomOwner, CallTenantScope, MintGrant};
 use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
@@ -4470,6 +4471,17 @@ impl SfuService for LiveKitSfu {
 
     fn revoke_issued_token(&self, call_id: &CallId, identity: &Identity, jti: &Jti) {
         self.revoke_credential(call_id, identity, jti);
+    }
+
+    fn stage_departed_credential_revocation(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        jti_hash: &JtiHash,
+        observed_at: DateTime<Utc>,
+    ) {
+        self.stage_departed_credential(call_id, binding_id, identity, jti_hash, observed_at);
     }
 
     fn wait_for_revocation_persistence(

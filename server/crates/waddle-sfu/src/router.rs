@@ -819,6 +819,25 @@ impl SfuService for SfuRouter {
         .unwrap_or(SessionScopedTeardown::SessionMismatch)
     }
 
+    fn stage_departed_credential_revocation(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        jti_hash: &JtiHash,
+        observed_at: DateTime<Utc>,
+    ) {
+        if let Some(sfu) = self.bound_sfu(call_id, binding_id) {
+            sfu.service.stage_departed_credential_revocation(
+                call_id,
+                binding_id,
+                identity,
+                jti_hash,
+                observed_at,
+            );
+        }
+    }
+
     fn wait_for_revocation_persistence(
         &self,
         call_id: &CallId,
