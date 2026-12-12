@@ -150,7 +150,7 @@ pub(crate) use waddle_db::ingress_epoch::{
 };
 #[cfg(test)]
 pub(crate) use waddle_db::typed_entry::acquire_within_deadline;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer;
 #[cfg(test)]
 pub(crate) use waddle_db::typed_entry::begin_unattested_raw_writer_at;
