@@ -16,6 +16,8 @@ on:
     - infrastructure/waddle.cloud/*.cue
     - infrastructure/waddle.cloud/charts/**
     - infrastructure/waddle.cloud/charts/livekit-sfu/**
+    - infrastructure/waddle.cloud/cmd/testdata/livekit-sfu/baseline.yaml
+    - infrastructure/waddle.cloud/cmd/testdata/livekit-sfu/baseline.yaml/**
     - infrastructure/waddle.cloud/dashboards/**
     - infrastructure/waddle.cloud/env.cue
     - infrastructure/waddle.cloud/env.cue/**
