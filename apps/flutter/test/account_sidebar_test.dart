@@ -14,6 +14,36 @@ import 'package:waddle_flutter/features/remote_communities.dart';
 import 'package:waddle_flutter/features/trip_plan.dart';
 
 void main() {
+  testWidgets('mobile sidebar disambiguates peers with the same name', (
+    tester,
+  ) async {
+    final bridge = await _mount(tester, width: 390);
+    addTearDown(bridge.dispose);
+    expect(find.text('sasha@example.org'), findsNothing);
+    bridge.acceptEvent({
+      'topic': 'home',
+      'data': {
+        ...bridge.home,
+        'dmPeers': [
+          ...records(bridge.home['dmPeers']),
+          {'jid': 'sasha@remote.org', 'name': 'Sasha'},
+        ],
+      },
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('sasha@example.org'), findsOneWidget);
+    final remote = find.text('sasha@remote.org');
+    expect(remote, findsOneWidget);
+    await tester.tap(remote);
+    await tester.pumpAndSettle();
+    final conversation = tester.widget<ConversationScreen>(
+      find.byType(ConversationScreen),
+    );
+    expect(conversation.jid, 'sasha@remote.org');
+    expect(conversation.group, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'roster photos coalesce and a previous account cannot fill a new avatar',
     (tester) async {

@@ -171,6 +171,53 @@ Map<String, dynamic> _message(
 Finder _groupHeader(String id) => find.byKey(ValueKey('message-header:$id'));
 
 void main() {
+  testWidgets('preview replaces only the matching link shortcut', (
+    tester,
+  ) async {
+    const url = 'https://maps.example.org/route';
+    final harness = _ConversationHarness()
+      ..timeline([
+        {
+          ..._message('route', 1),
+          'body': 'Walk $url and https://club.example.org',
+          'linkPreviews': [
+            {'url': url, 'title': 'Riverside walk'},
+          ],
+        },
+      ]);
+    await _mount(tester, harness);
+    expect(find.text('maps.example.org'), findsOneWidget);
+    expect(find.text('club.example.org'), findsOneWidget);
+    await tester.tap(find.text('Riverside walk'));
+    await tester.pumpAndSettle();
+    expect(harness.calls('link.open').single['url'], url);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('room options scroll at large type and confirm leaving', (
+    tester,
+  ) async {
+    final harness = _ConversationHarness()
+      ..snapshot(messages: true)
+      ..textScale = 2;
+    await _mount(tester, harness);
+    tester.view.physicalSize = const Size(320, 720);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Conversation options'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('Room settings'), findsNothing);
+    expect(find.text('Media in this chat'), findsOneWidget);
+    await tester.ensureVisible(find.text('Leave room'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Leave room'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave this room?'), findsOneWidget);
+    expect(harness.calls('room.leaveHome'), isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'compact conversation keeps its tools reachable at double text size',
     (tester) async {
@@ -224,7 +271,7 @@ void main() {
       final day = find.text(
         MaterialLocalizations.of(
           tester.element(_body('Older message')),
-        ).formatMediumDate(DateTime(2026, 10, 31)).toUpperCase(),
+        ).formatMediumDate(DateTime(2026, 10, 31)),
       );
       expect(tester.getCenter(day).dx, closeTo(composer.center.dx, 1));
       expect(find.byTooltip('Pinned messages'), findsOneWidget);

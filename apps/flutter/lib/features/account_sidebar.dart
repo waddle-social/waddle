@@ -137,17 +137,26 @@ class _AccountSidebarState extends State<_AccountSidebar> {
               ...rooms.where((r) => r['groupDm'] == true),
               ...peers,
             ];
+            final nameCounts = <String, int>{};
+            for (final peer in direct) {
+              final key = _entryName(peer).toLowerCase();
+              nameCounts[key] = (nameCounts[key] ?? 0) + 1;
+            }
             Widget row(
               Map<String, dynamic> r,
               bool group, {
               bool avatar = false,
             }) => _SidebarRow(
               title: _entryName(r),
+              subtitle:
+                  avatar && (nameCounts[_entryName(r).toLowerCase()] ?? 0) > 1
+                  ? r['jid'] as String?
+                  : null,
               leading: avatar && r['groupDm'] != true
                   ? _AccountAvatar(
                       jid: r['jid'] as String,
                       name: _entryName(r),
-                      size: 28,
+                      size: 30,
                       online: _around(r),
                     )
                   : Icon(_roomIcon(r), size: 19),
@@ -190,11 +199,11 @@ class _AccountSidebarState extends State<_AccountSidebar> {
             }
 
             return Material(
-              color: colors.surfaceContainerLow,
+              color: desktop ? colors.surfaceContainerLow : colors.surface,
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 8, 7),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 12, 10),
                     child: Row(
                       children: [
                         Expanded(
@@ -202,7 +211,7 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                             onTap: () => select('/'),
                             borderRadius: BorderRadius.circular(8),
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 5),
+                              padding: const EdgeInsets.symmetric(vertical: 6),
                               child: Row(
                                 children: [
                                   Container(
@@ -211,7 +220,7 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                                     alignment: Alignment.center,
                                     decoration: BoxDecoration(
                                       color: const Color(0xfffff4e1),
-                                      borderRadius: BorderRadius.circular(8),
+                                      borderRadius: BorderRadius.circular(12),
                                     ),
                                     child: const WaddleMark(size: 27),
                                   ),
@@ -220,10 +229,9 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                                     child: Text(
                                       '$community',
                                       overflow: TextOverflow.ellipsis,
-                                      style: type.titleMedium?.copyWith(
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w800,
-                                      ),
+                                      style: desktop
+                                          ? type.titleMedium
+                                          : type.titleLarge,
                                     ),
                                   ),
                                 ],
@@ -233,19 +241,25 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                         ),
                         PopupMenuButton<String>(
                           tooltip: 'Community menu',
-                          icon: const Icon(Icons.keyboard_arrow_down, size: 18),
+                          icon: const Icon(Icons.keyboard_arrow_down_rounded),
                           onSelected: select,
                           itemBuilder: (_) => [
                             for (final dest in _more)
                               PopupMenuItem(
                                 value: dest.route,
-                                child: Text(dest.label),
+                                child: Row(
+                                  children: [
+                                    Icon(dest.icon, size: 20),
+                                    const SizedBox(width: 12),
+                                    Flexible(child: Text(dest.label)),
+                                  ],
+                                ),
                               ),
                           ],
                         ),
-                        IconButton(
+                        IconButton.filled(
                           tooltip: 'New message',
-                          icon: const Icon(Icons.edit_square, size: 19),
+                          icon: const Icon(Icons.edit_square, size: 20),
                           onPressed: () => select('people'),
                         ),
                       ],
@@ -258,21 +272,22 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                       onSelectServer: widget.onSelectServer!,
                     ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                    child: OutlinedButton(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                    child: TextButton(
                       onPressed: jump,
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: colors.surfaceContainer,
+                      style: TextButton.styleFrom(
+                        backgroundColor: colors.surfaceContainerHigh,
+                        textStyle: type.bodyMedium,
                         foregroundColor: colors.onSurfaceVariant,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(16),
                         ),
-                        padding: const EdgeInsets.symmetric(horizontal: 11),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.search, size: 19),
-                          const SizedBox(width: 8),
+                          const Icon(Icons.search_rounded, size: 21),
+                          const SizedBox(width: 10),
                           const Expanded(
                             child: Text(
                               'Search or jump to…',
@@ -295,18 +310,23 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                   ),
                   Expanded(
                     child: ListView(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
                       children: [
-                        for (final item in _views)
-                          _SidebarRow(
-                            title: item.label,
-                            leading: Icon(item.icon, size: 20),
-                            selected:
-                                page == item.route ||
-                                item.route == 'inbox' && page == 'threads',
-                            onTap: () => select(item.route),
-                            count: item.route == 'inbox' ? unread : 0,
-                          ),
+                        if (!desktop &&
+                            MediaQuery.sizeOf(context).width >=
+                                MediaQuery.textScalerOf(context).scale(12) * 27)
+                          _MobileDestinations(unread: unread, select: select)
+                        else
+                          for (final item in _views)
+                            _SidebarRow(
+                              title: item.label,
+                              leading: Icon(item.icon, size: 20),
+                              selected:
+                                  page == item.route ||
+                                  item.route == 'inbox' && page == 'threads',
+                              onTap: () => select(item.route),
+                              count: item.route == 'inbox' ? unread : 0,
+                            ),
                         _SideHeading(
                           'Rooms',
                           action: IconButton(
@@ -407,48 +427,61 @@ class _AccountSidebarState extends State<_AccountSidebar> {
                       ),
                       onTap: () => select('call'),
                     ),
-                  const Divider(height: 1),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
-                    child: Row(
-                      children: [
-                        _AccountAvatar(
-                          jid: '${bridge.session['jid']}',
-                          name: name,
-                          size: 32,
-                          online:
-                              bridge.topic('connection')['state'] == 'ready',
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextButton(
-                            onPressed: () => select('profile'),
-                            style: TextButton.styleFrom(
-                              alignment: Alignment.centerLeft,
-                              foregroundColor: colors.onSurface,
-                              padding: EdgeInsets.zero,
+                  Material(
+                    color: colors.surfaceContainerHigh,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextButton(
+                              onPressed: () => select('profile'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: colors.onSurface,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  _AccountAvatar(
+                                    jid: '${bridge.session['jid']}',
+                                    name: name,
+                                    size: 34,
+                                    online:
+                                        bridge.topic('connection')['state'] ==
+                                        'ready',
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      name,
+                                      style: type.titleSmall,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            child: Text(name, overflow: TextOverflow.ellipsis),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: 'Settings',
-                          icon: const Icon(Icons.settings_outlined, size: 19),
-                          onPressed: () => select('settings'),
-                        ),
-                        if (bridge.home['isCommunityOwner'] == true ||
-                            (bridge.home['administeredTenants'] as List? ??
-                                    const [])
-                                .isNotEmpty)
                           IconButton(
-                            tooltip: 'Community administration',
-                            icon: const Icon(
-                              Icons.admin_panel_settings_outlined,
-                              size: 19,
-                            ),
-                            onPressed: () => select('admin'),
+                            tooltip: 'Settings',
+                            icon: const Icon(Icons.settings_outlined),
+                            onPressed: () => select('settings'),
                           ),
-                      ],
+                          if (bridge.home['isCommunityOwner'] == true ||
+                              (bridge.home['administeredTenants'] as List? ??
+                                      const [])
+                                  .isNotEmpty)
+                            IconButton(
+                              tooltip: 'Community administration',
+                              icon: const Icon(
+                                Icons.admin_panel_settings_outlined,
+                              ),
+                              onPressed: () => select('admin'),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -482,53 +515,107 @@ class _AccountSidebarState extends State<_AccountSidebar> {
             }
           }),
           borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
-            child: Row(
-              children: [
-                WaddleAvatar(name: '${space['name']}', size: 22),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '${space['name']}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: type.labelLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 8, 0),
+              child: Row(
+                children: [
+                  Icon(
+                    collapsed ? Icons.chevron_right : Icons.expand_more,
+                    size: 20,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '${space['name']}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: type.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                ),
-                if (collapsed && spaceUnread > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 4),
-                    child: Badge(
-                      label: Text('$spaceUnread'),
-                      backgroundColor: colors.secondaryContainer,
-                      textColor: colors.onSecondaryContainer,
+                  if (collapsed && spaceUnread > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Badge(
+                        label: Text('$spaceUnread'),
+                        backgroundColor: colors.secondaryContainer,
+                        textColor: colors.onSecondaryContainer,
+                      ),
                     ),
-                  ),
-                if (space['isOwner'] == true)
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Customize Space',
-                    icon: const Icon(Icons.edit_outlined, size: 16),
-                    onPressed: () => showSpaceImageEditor(
-                      context,
-                      bridge: bridge,
-                      space: space,
+                  if (space['isOwner'] == true)
+                    IconButton(
+                      tooltip: 'Customize Space',
+                      icon: Icon(
+                        Icons.edit_outlined,
+                        size: 18,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      onPressed: () => showSpaceImageEditor(
+                        context,
+                        bridge: bridge,
+                        space: space,
+                      ),
                     ),
-                  ),
-                Icon(
-                  collapsed ? Icons.chevron_right : Icons.expand_more,
-                  size: 18,
-                  color: colors.onSurfaceVariant,
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
         if (!collapsed)
-          for (final r in spRooms) row(r, true),
+          for (final r in spRooms)
+            Padding(
+              padding: const EdgeInsets.only(left: 18),
+              child: row(r, true),
+            ),
+      ],
+    );
+  }
+}
+
+/// The phone sidebar is itself the home route. Keep the other destinations
+/// within reach without pushing conversations below the fold.
+class _MobileDestinations extends StatelessWidget {
+  const _MobileDestinations({required this.unread, required this.select});
+
+  final int unread;
+  final ValueChanged<String> select;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        for (final item in _views)
+          Expanded(
+            child: Semantics(
+              selected: item.route == '/',
+              child: TextButton(
+                onPressed: () => select(item.route),
+                style: TextButton.styleFrom(
+                  foregroundColor: item.route == '/'
+                      ? colors.primary
+                      : colors.onSurfaceVariant,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  textStyle: Theme.of(context).textTheme.labelMedium,
+                ),
+                child: Column(
+                  children: [
+                    Badge.count(
+                      count: unread,
+                      isLabelVisible: item.route == 'inbox' && unread > 0,
+                      child: Icon(item.icon, size: 22),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(item.label),
+                  ],
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -539,10 +626,12 @@ class _SidebarRow extends StatelessWidget {
     required this.title,
     required this.leading,
     required this.onTap,
+    this.subtitle,
     this.selected = false,
     this.count = 0,
   });
   final String title;
+  final String? subtitle;
   final Widget leading;
   final bool selected;
   final int count;
@@ -553,84 +642,80 @@ class _SidebarRow extends StatelessWidget {
     return Semantics(
       selected: selected,
       button: true,
-      child: Stack(
-        children: [
-          Material(
-            color: selected
-                ? c.onSurface.withValues(alpha: .10)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-            child: InkWell(
-              onTap: onTap,
-              borderRadius: BorderRadius.circular(8),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight:
-                      MediaQuery.sizeOf(context).width < _sidebarBreakpoint
-                      ? 48
-                      : 36,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 28,
-                        child: IconTheme(
-                          data: IconThemeData(
-                            color: selected ? c.onSurface : c.onSurfaceVariant,
-                          ),
-                          child: leading,
-                        ),
+      child: Material(
+        color: selected ? c.primaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: MediaQuery.sizeOf(context).width < _sidebarBreakpoint
+                  ? 48
+                  : 36,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 30,
+                    child: IconTheme(
+                      data: IconThemeData(
+                        color: selected
+                            ? c.onPrimaryContainer
+                            : count > 0
+                            ? c.primary
+                            : c.onSurfaceVariant,
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
+                      child: leading,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: c.onSurface,
-                            fontSize: 15,
-                            fontWeight: count > 0 || selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: selected
+                                    ? c.onPrimaryContainer
+                                    : c.onSurface,
+                                fontWeight: count > 0 || selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                        ),
+                        if (subtitle != null)
+                          Text(
+                            subtitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: selected
+                                      ? c.onPrimaryContainer
+                                      : c.onSurfaceVariant,
+                                ),
                           ),
-                        ),
-                      ),
-                      if (count > 0)
-                        Badge(
-                          label: Text('$count'),
-                          backgroundColor: c.secondaryContainer,
-                          textColor: c.onSecondaryContainer,
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
+                  if (count > 0)
+                    Badge(
+                      label: Text(count > 99 ? '99+' : '$count'),
+                      backgroundColor: c.primary,
+                      textColor: c.onPrimary,
+                    ),
+                ],
               ),
             ),
           ),
-          if (selected)
-            Positioned(
-              left: 0,
-              top: 8,
-              bottom: 8,
-              child: IgnorePointer(
-                child: Container(
-                  width: 3,
-                  decoration: BoxDecoration(
-                    color: c.onSurface,
-                    borderRadius: const BorderRadius.horizontal(
-                      right: Radius.circular(3),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -642,16 +727,18 @@ class _SideHeading extends StatelessWidget {
   final Widget? action;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 14, 2, 4),
+    padding: EdgeInsets.fromLTRB(
+      8,
+      action == null ? 20 : 6,
+      0,
+      action == null ? 8 : 0,
+    ),
     child: Row(
       children: [
         Expanded(
-          child: Text(
-            text,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.bold,
-            ),
+          child: Semantics(
+            header: true,
+            child: Text(text, style: Theme.of(context).textTheme.titleMedium),
           ),
         ),
         ?action,
@@ -692,7 +779,7 @@ class _SubHeading extends StatelessWidget {
 }
 
 /// A server's title block in the all-servers view: tile, name from disco#info
-/// (the domain when it has none), the domain in mono beneath, and its unread.
+/// (the domain when it has none), the domain beneath, and its unread.
 class _ServerHeader extends StatelessWidget {
   const _ServerHeader({required this.server, this.onTap});
   final Map<String, dynamic> server;
@@ -706,21 +793,19 @@ class _ServerHeader extends StatelessWidget {
     final unread = _count(server, 'unread');
     final unreachable = server['unreachable'] == true;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 14, 0, 4),
-      child: Container(
-        decoration: BoxDecoration(
-          border: Border.all(color: colors.outlineVariant),
-          borderRadius: BorderRadius.circular(10),
-        ),
+      padding: const EdgeInsets.fromLTRB(2, 8, 2, 4),
+      child: Material(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(16),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(16),
           child: Padding(
-            padding: const EdgeInsets.all(8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             child: Row(
               children: [
-                WaddleAvatar(name: name, size: 32),
-                const SizedBox(width: 10),
+                WaddleAvatar(name: name, size: 34),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -729,18 +814,14 @@ class _ServerHeader extends StatelessWidget {
                         name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: type.titleMedium?.copyWith(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                        ),
+                        style: type.titleSmall,
                       ),
                       if (name != domain || unreachable)
                         Text(
                           unreachable ? '$domain · unreachable' : domain,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: type.labelSmall?.copyWith(
-                            fontFamily: 'Atkinson Hyperlegible Mono',
+                          style: type.bodySmall?.copyWith(
                             color: unreachable
                                 ? colors.error
                                 : colors.onSurfaceVariant,
@@ -752,8 +833,8 @@ class _ServerHeader extends StatelessWidget {
                 if (unread > 0)
                   Badge(
                     label: Text(unread > 99 ? '99+' : '$unread'),
-                    backgroundColor: colors.error,
-                    textColor: colors.onError,
+                    backgroundColor: colors.primary,
+                    textColor: colors.onPrimary,
                   ),
               ],
             ),

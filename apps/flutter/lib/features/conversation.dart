@@ -24,6 +24,7 @@ import 'room_extensions.dart';
 import 'verified_image.dart';
 
 part 'conversation_chrome.dart';
+part 'conversation_options.dart';
 
 /// Presentation only. Native conversation view models retain ownership of
 /// delivery, encryption, history cursors, read markers and XMPP action IDs.
@@ -1039,6 +1040,146 @@ class _ConversationScreenState extends State<ConversationScreen>
     super.dispose();
   }
 
+  List<List<_ChatOption>> _optionGroups(bool canConfigure) {
+    final groupDm = _isGroupDm;
+    final room = widget.group && !groupDm;
+    final blocked = (widget.bridge.home['blockedJids'] as List? ?? const [])
+        .contains(widget.jid);
+    return [
+      [
+        if (widget.group)
+          const _ChatOption('members', 'Members', Icons.people_outline_rounded),
+        if (room)
+          const _ChatOption(
+            'inviteRoom',
+            'Invite someone',
+            Icons.person_add_alt_1_outlined,
+          ),
+        if (groupDm)
+          const _ChatOption(
+            'invite',
+            'Invite to group',
+            Icons.person_add_alt_1_outlined,
+          ),
+        const _ChatOption('threads', 'Threads', Icons.forum_outlined),
+        const _ChatOption('pins', 'Pinned messages', Icons.push_pin_outlined),
+        if (room) ...[
+          const _ChatOption('planning', 'Trip plan', Icons.map_outlined),
+          const _ChatOption(
+            'extensions',
+            'Room extensions',
+            Icons.extension_outlined,
+          ),
+        ],
+      ],
+      [
+        const _ChatOption(
+          'notifications',
+          'Notifications',
+          Icons.notifications_none_rounded,
+        ),
+        if (room && canConfigure)
+          const _ChatOption('settings', 'Room settings', Icons.tune_rounded),
+        if (groupDm)
+          const _ChatOption('rename', 'Rename group', Icons.edit_outlined),
+        _ChatOption(
+          'channelMedia',
+          'Media in this chat',
+          Icons.perm_media_outlined,
+          enabled: _channelMediaOn,
+        ),
+        if (widget.group)
+          _ChatOption(
+            'serverMedia',
+            'Media from ${_mediaServer.canonical}',
+            Icons.dns_outlined,
+            enabled: _serverMediaOn,
+          ),
+      ],
+      [
+        if (_roomCallState['canLeaveRetained'] == true)
+          const _ChatOption(
+            'leaveRoomCall',
+            'Leave room call',
+            Icons.call_end_outlined,
+            destructive: true,
+          ),
+        if (!widget.group && widget.threadId == null)
+          _ChatOption(
+            'blockPeer',
+            blocked ? 'Unblock user' : 'Block user',
+            blocked ? Icons.lock_open_outlined : Icons.block_outlined,
+            destructive: !blocked,
+          ),
+        if (room)
+          const _ChatOption(
+            'leaveHome',
+            'Leave room',
+            Icons.logout_outlined,
+            destructive: true,
+          ),
+        if (groupDm)
+          const _ChatOption(
+            'leave',
+            'Leave group',
+            Icons.logout_rounded,
+            destructive: true,
+          ),
+      ],
+    ];
+  }
+
+  Widget _conversationOptions(bool wide, bool canConfigure) {
+    const calls = [
+      _ChatOption('audio', 'Start audio call', Icons.call_outlined),
+      _ChatOption('video', 'Start video call', Icons.videocam_outlined),
+    ];
+    void refresh() {
+      if (widget.group) unawaited(_refreshRoomCallState());
+    }
+
+    if (wide) {
+      return PopupMenuButton<String>(
+        tooltip: 'Conversation options',
+        icon: const Icon(Icons.more_horiz_rounded),
+        onOpened: refresh,
+        onSelected: _menu,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        itemBuilder: (context) => [
+          for (final call in calls) _menuItem(call.id, call.label, call.icon),
+          for (final group in _optionGroups(canConfigure))
+            if (group.isNotEmpty) ...[
+              const PopupMenuDivider(),
+              for (final option in group)
+                _menuItem(option.id, option.actionLabel, option.icon),
+            ],
+        ],
+      );
+    }
+    return IconButton(
+      tooltip: 'Conversation options',
+      icon: const Icon(Icons.more_horiz_rounded),
+      onPressed: () async {
+        refresh();
+        final title = widget.title;
+        final groups = _optionGroups(canConfigure);
+        final selected = await showModalBottomSheet<String>(
+          context: context,
+          useSafeArea: true,
+          isScrollControlled: true,
+          showDragHandle: true,
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .9,
+            maxWidth: 600,
+          ),
+          builder: (_) =>
+              _ChatOptionsSheet(title: title, calls: calls, groups: groups),
+        );
+        if (mounted && selected != null) await _menu(selected);
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) =>
       LayoutBuilder(builder: _conversationPane);
@@ -1142,90 +1283,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                 icon: const Icon(Icons.people_outline_rounded),
                 onPressed: () => _menu('members'),
               ),
-            PopupMenuButton<String>(
-              tooltip: 'Conversation options',
-              icon: const Icon(Icons.more_horiz_rounded),
-              onOpened: () {
-                if (widget.group) {
-                  unawaited(_refreshRoomCallState());
-                }
-              },
-              onSelected: _menu,
-              itemBuilder: (context) => [
-                _menuItem('audio', 'Start audio call', Icons.call_outlined),
-                _menuItem('video', 'Start video call', Icons.videocam_outlined),
-                if (widget.group)
-                  _menuItem('members', 'Members', Icons.people_outline_rounded),
-                _menuItem('threads', 'Threads', Icons.forum_outlined),
-                if (widget.group && !_isGroupDm)
-                  _menuItem(
-                    'extensions',
-                    'Room extensions',
-                    Icons.extension_outlined,
-                  ),
-                if (widget.group && !_isGroupDm)
-                  _menuItem('planning', 'Trip plan', Icons.map_outlined),
-                _menuItem('pins', 'Pinned messages', Icons.push_pin_outlined),
-                _menuItem(
-                  'channelMedia',
-                  _channelMediaOn
-                      ? 'Turn off media in this chat'
-                      : 'Turn on media in this chat',
-                  Icons.perm_media_outlined,
-                ),
-                if (widget.group)
-                  _menuItem(
-                    'serverMedia',
-                    _serverMediaOn
-                        ? 'Turn off media from ${_mediaServer.canonical}'
-                        : 'Turn on media from ${_mediaServer.canonical}',
-                    Icons.perm_media_outlined,
-                  ),
-                _menuItem(
-                  'notifications',
-                  'Notifications',
-                  Icons.notifications_none_rounded,
-                ),
-                if (widget.group && !_isGroupDm)
-                  _menuItem(
-                    'inviteRoom',
-                    'Invite someone',
-                    Icons.person_add_alt_1_outlined,
-                  ),
-                if (widget.group && !_isGroupDm && data['canConfigure'] == true)
-                  _menuItem('settings', 'Room settings', Icons.tune_rounded),
-                if (!widget.group && widget.threadId == null)
-                  _menuItem(
-                    'blockPeer',
-                    (widget.bridge.home['blockedJids'] as List? ?? const [])
-                            .contains(widget.jid)
-                        ? 'Unblock user'
-                        : 'Block user',
-                    (widget.bridge.home['blockedJids'] as List? ?? const [])
-                            .contains(widget.jid)
-                        ? Icons.lock_open_outlined
-                        : Icons.block_outlined,
-                  ),
-                if (_isGroupDm)
-                  _menuItem('rename', 'Rename group', Icons.edit_outlined),
-                if (_isGroupDm)
-                  _menuItem(
-                    'invite',
-                    'Invite to group',
-                    Icons.person_add_alt_1_outlined,
-                  ),
-                if (widget.group && !_isGroupDm)
-                  _menuItem('leaveHome', 'Leave room', Icons.logout_outlined),
-                if (_isGroupDm)
-                  _menuItem('leave', 'Leave group', Icons.logout_rounded),
-                if (_roomCallState['canLeaveRetained'] == true)
-                  _menuItem(
-                    'leaveRoomCall',
-                    'Leave room call',
-                    Icons.call_end_outlined,
-                  ),
-              ],
-            ),
+            _conversationOptions(wide, data['canConfigure'] == true),
             const SizedBox(width: 8),
           ],
         ),
@@ -1536,13 +1594,13 @@ class _ConversationScreenState extends State<ConversationScreen>
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w700,
-              fontSize: wide ? 18 : 16,
+              fontSize: 18,
             ),
           ),
         ),
         if (remotePeerHost != null) ...[
           const SizedBox(width: 6),
-          RemoteHostBadge(host: remotePeerHost, compact: true),
+          Flexible(child: RemoteHostBadge(host: remotePeerHost, compact: true)),
         ],
       ],
     );
@@ -1564,7 +1622,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             MediaQuery.textScalerOf(context).scale(16) < 25;
         return Row(
           children: [
-            if (wide && constraints.maxWidth > 180) ...[
+            if (constraints.maxWidth > 180 && (wide || !widget.group)) ...[
               if (!widget.group && widget.threadId == null)
                 WaddleAvatar(name: widget.title, size: 36, online: online)
               else
@@ -1618,13 +1676,11 @@ class _ConversationScreenState extends State<ConversationScreen>
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 child: Text(
-                  label.toUpperCase(),
+                  label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Atkinson Hyperlegible Mono',
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: .8,
+                    fontWeight: FontWeight.w600,
                     color: colors.onSurfaceVariant,
                   ),
                 ),
@@ -1637,20 +1693,28 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  Widget _unreadDivider(Map<String, dynamic> message) => Padding(
-    key: ValueKey('unread-divider:${message['id']}'),
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    child: const Row(
-      children: [
-        Expanded(child: Divider()),
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: 12),
-          child: Text('New messages'),
-        ),
-        Expanded(child: Divider()),
-      ],
-    ),
-  );
+  Widget _unreadDivider(Map<String, dynamic> message) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
+    final line = Expanded(child: Divider(color: accent.withValues(alpha: .48)));
+    return Padding(
+      key: ValueKey('unread-divider:${message['id']}'),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          line,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              'New messages',
+              style: theme.textTheme.labelMedium?.copyWith(color: accent),
+            ),
+          ),
+          line,
+        ],
+      ),
+    );
+  }
 
   bool _sameDay(DateTime? one, DateTime? two) =>
       one != null &&
@@ -1733,12 +1797,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         message['pinned'] == true ||
         (_data['pinnedIds'] as List? ?? const []).contains(message['id']);
     final actions = IconButton(
-      tooltip: 'Message actions',
+      tooltip: grouped && time.isNotEmpty
+          ? 'Message actions · $time'
+          : 'Message actions',
       onPressed: () => _actions(message),
       icon: Icon(
         Icons.more_horiz_rounded,
         size: 18,
-        color: colors.onSurfaceVariant,
+        color: colors.onSurfaceVariant.withValues(alpha: .78),
       ),
     );
     return _MessageFrame(
@@ -1763,38 +1829,26 @@ class _ConversationScreenState extends State<ConversationScreen>
       ],
       padding: EdgeInsets.fromLTRB(
         wide ? 16 : 8,
-        grouped ? 0 : 8,
+        grouped ? 0 : 12,
         wide ? 16 : 4,
-        grouped ? 2 : 6,
+        grouped ? 2 : 5,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
             width: wide ? 40 : 48,
-            height: desktopActions ? (grouped ? 24 : 40) : 48,
+            height: grouped ? 24 : (desktopActions ? 40 : 48),
             child: grouped
-                ? (!desktopActions && hasActions
-                      ? IconButton(
-                          tooltip: time.isEmpty
-                              ? 'Message actions'
-                              : 'Message actions · $time',
-                          padding: EdgeInsets.zero,
-                          onPressed: () => _actions(message),
-                          icon: Icon(
-                            Icons.more_horiz_rounded,
-                            size: 16,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        )
-                      : null)
+                ? null
                 : Semantics(
                     label: 'Profile of $author',
                     button: true,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(16),
                       onTap: () => _profile(message),
-                      child: Center(
+                      child: Align(
+                        alignment: Alignment.topCenter,
                         child: _authorAvatar(message, author, mine),
                       ),
                     ),
@@ -1823,7 +1877,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                               author,
                               style: theme.textTheme.bodyLarge?.copyWith(
                                 fontWeight: FontWeight.w700,
-                                color: colors.onSurface,
+                                color: mine ? colors.primary : colors.onSurface,
                               ),
                             ),
                           ),
@@ -1837,6 +1891,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                             Text(
                               time,
                               style: theme.textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w400,
                                 color: colors.onSurfaceVariant,
                               ),
                             ),
@@ -1860,14 +1915,25 @@ class _ConversationScreenState extends State<ConversationScreen>
                       ),
                     ),
                   if (message['replyTo'] != null && !deleted)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
+                    Container(
+                      margin: const EdgeInsets.only(top: 2, bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.secondary.withValues(alpha: .09),
+                        border: BorderDirectional(
+                          start: BorderSide(color: colors.secondary, width: 3),
+                        ),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
                       child: Row(
                         children: [
                           Icon(
                             Icons.reply_rounded,
                             size: 15,
-                            color: colors.onSurfaceVariant,
+                            color: colors.secondary,
                           ),
                           const SizedBox(width: 6),
                           Expanded(
@@ -1981,19 +2047,21 @@ class _ConversationScreenState extends State<ConversationScreen>
                           FilterChip(
                             selected: reaction['mine'] == true,
                             showCheckmark: false,
-                            backgroundColor: colors.surfaceContainerLowest,
-                            selectedColor: colors.primaryContainer,
+                            backgroundColor: colors.surfaceContainerHigh,
+                            selectedColor: colors.primary.withValues(
+                              alpha: .14,
+                            ),
                             side: BorderSide(
                               color: reaction['mine'] == true
-                                  ? colors.primary
-                                  : colors.outlineVariant,
+                                  ? colors.primary.withValues(alpha: .48)
+                                  : Colors.transparent,
                             ),
                             shape: const StadiumBorder(),
                             label: Text(
                               '${_str(reaction['emoji'])}  ${reaction['count'] ?? 0}',
                               style: theme.textTheme.labelMedium?.copyWith(
                                 color: reaction['mine'] == true
-                                    ? colors.onPrimaryContainer
+                                    ? colors.primary
                                     : colors.onSurface,
                               ),
                             ),
@@ -2024,7 +2092,7 @@ class _ConversationScreenState extends State<ConversationScreen>
               ),
             ),
           ),
-          if (!desktopActions && !grouped && hasActions)
+          if (!desktopActions && hasActions)
             SizedBox(width: 48, height: 48, child: actions),
         ],
       ),
@@ -2164,7 +2232,13 @@ class _ConversationScreenState extends State<ConversationScreen>
         if (_str(message['body']).isNotEmpty)
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
-            child: _richBody(message, allowInlineMedia: !mediaStatus.withheld),
+            child: _richBody(
+              message,
+              allowInlineMedia: !mediaStatus.withheld,
+              previewUrls: previews
+                  .map((preview) => _str(preview['url']))
+                  .toSet(),
+            ),
           ),
         if (mediaStatus.withheld)
           RemoteMediaGateCard(
@@ -2400,38 +2474,75 @@ class _ConversationScreenState extends State<ConversationScreen>
         ? _str(preview['imageUrl'], _str(preview['image_url'])).trim()
         : '';
     final safeImageUrl = isSafeHttpsUrl(imageUrl) ? imageUrl : '';
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final url = _str(preview['url']);
+    final host = Uri.tryParse(url)?.host ?? '';
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Card.filled(
-        margin: EdgeInsets.zero,
-        child: ListTile(
-          leading: safeImageUrl.isEmpty
-              ? null
-              : ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.network(
-                    safeImageUrl,
-                    width: 48,
-                    height: 48,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, error, stack) =>
-                        const Icon(Icons.link_rounded),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Material(
+          color: colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(16),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => _command('link.open', {'url': url}),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          host,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: colors.secondary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.open_in_new_rounded,
+                        size: 16,
+                        color: colors.secondary,
+                      ),
+                    ],
                   ),
-                ),
-          title: Text(
-            _str(preview['title'], _str(preview['url'])),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+                  const SizedBox(height: 6),
+                  if (safeImageUrl.isNotEmpty)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.network(
+                        safeImageUrl,
+                        width: double.infinity,
+                        height: 132,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, error, stack) =>
+                            const SizedBox.shrink(),
+                      ),
+                    ),
+                  Text(
+                    _str(preview['title'], url),
+                    style: theme.textTheme.titleSmall,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (preview['description'] != null)
+                    Text(
+                      _str(preview['description']),
+                      style: theme.textTheme.bodySmall,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                ],
+              ),
+            ),
           ),
-          subtitle: preview['description'] == null
-              ? null
-              : Text(
-                  _str(preview['description']),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-          trailing: const Icon(Icons.open_in_new),
-          onTap: () => _command('link.open', {'url': preview['url']}),
         ),
       ),
     );
@@ -2483,6 +2594,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   Widget _richBody(
     Map<String, dynamic> message, {
+    required Set<String> previewUrls,
     bool allowInlineMedia = true,
   }) {
     final body = _str(message['body']);
@@ -2510,7 +2622,10 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [_buildPlainTextBody(body), _bodyLinks(body, spans)],
+        children: [
+          _buildPlainTextBody(body),
+          _bodyLinks(body, spans, previewUrls),
+        ],
       );
     }
     final runes = body.runes.toList();
@@ -2637,7 +2752,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           TextSpan(children: children),
           style: Theme.of(context).textTheme.bodyLarge,
         ),
-        _bodyLinks(body, spans),
+        _bodyLinks(body, spans, previewUrls),
       ],
     );
   }
@@ -2647,7 +2762,11 @@ class _ConversationScreenState extends State<ConversationScreen>
   TapGestureRecognizer _mentionRecognizer(String key, VoidCallback onTap) =>
       (_mentionRecognizers[key] ??= TapGestureRecognizer())..onTap = onTap;
 
-  Widget _bodyLinks(String body, List<Map<String, dynamic>> spans) {
+  Widget _bodyLinks(
+    String body,
+    List<Map<String, dynamic>> spans,
+    Set<String> previewUrls,
+  ) {
     final urls =
         <String>{
           for (final match in RegExp(r'https?://[^\s<>]+').allMatches(body))
@@ -2655,6 +2774,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           for (final span in spans)
             if (span['uri'] != null) _str(span['uri']),
         }.where((url) {
+          if (previewUrls.contains(url)) return false;
           final uri = Uri.tryParse(url);
           return uri != null &&
               (uri.scheme == 'https' || uri.scheme == 'http') &&
@@ -2962,28 +3082,25 @@ class _ConversationScreenState extends State<ConversationScreen>
         wide ? 24 : 12,
         wide ? 20 : 12,
       ),
-      decoration: BoxDecoration(
-        color: wide ? colors.surface : colors.surfaceContainerLow,
-        border: wide
-            ? null
-            : Border(top: BorderSide(color: colors.outlineVariant)),
-      ),
+      color: colors.surface,
       child: ListenableBuilder(
         listenable: _focus,
-        builder: (context, child) => DecoratedBox(
+        builder: (context, child) => AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
           decoration: BoxDecoration(
-            color: colors.surfaceContainer,
-            borderRadius: BorderRadius.circular(14),
+            color: colors.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(24),
             border: Border.all(
-              color: _focus.hasFocus ? colors.primary : colors.outline,
-              width: _focus.hasFocus ? 2 : 1,
+              color: _focus.hasFocus
+                  ? colors.primary
+                  : colors.outlineVariant.withValues(alpha: .45),
             ),
           ),
           child: child,
         ),
         child: Material(
           color: Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -3156,11 +3273,12 @@ class _ConversationScreenState extends State<ConversationScreen>
                   child: SizedBox(width: double.infinity, child: editor),
                 ),
               Padding(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
                 child: Row(
                   children: [
                     IconButton(
                       tooltip: 'Attach encrypted file',
+                      color: colors.primary,
                       icon: const Icon(Icons.add_rounded),
                       onPressed: _sending || !canSpeak
                           ? null
@@ -3256,10 +3374,10 @@ class _ConversationScreenState extends State<ConversationScreen>
                             : _send,
                         style: IconButton.styleFrom(
                           minimumSize: const Size(48, 48),
-                          disabledBackgroundColor: Colors.transparent,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
+                          disabledBackgroundColor: colors.onSurface.withValues(
+                            alpha: .08,
                           ),
+                          shape: const CircleBorder(),
                         ),
                         icon: _sending
                             ? SizedBox(
@@ -3272,7 +3390,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                               )
                             : Icon(
                                 _edit == null
-                                    ? Icons.send_rounded
+                                    ? Icons.arrow_upward_rounded
                                     : Icons.check_rounded,
                               ),
                       ),
