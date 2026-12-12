@@ -1387,7 +1387,10 @@
             inherit craneLib lib;
             pname = "waddle-server-default-test";
             cargoArtifacts = workspaceAllFeaturesArtifacts;
-            basePaths = memberLayerPaths.domain;
+            # Only waddle-server's integration harness uses this dev dependency.
+            # Compile it alongside its caller so a fixture edit leaves the
+            # non-server snapshot reusable, without adding another archive.
+            basePaths = lib.remove "crates/waddle-ws-test-support" memberLayerPaths.domain;
             includeXmppLayer = false;
             args = defaultTestArgs // {
               nativeBuildInputs = defaultTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
