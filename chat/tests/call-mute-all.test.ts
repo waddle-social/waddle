@@ -158,6 +158,27 @@ describe("room call mute-all discovery and execution", () => {
     expect($muteAllOffered.get()).toBe(true);
   });
 
+  test("an item-not-found answer withdraws the control at once, without retries", async () => {
+    let queries = 0;
+    const xmpp = {
+      async send_raw_iq() {
+        queries += 1;
+        // The WASM client rejects any IQ error with its condition.
+        throw { condition: "item-not-found", errorType: "cancel" };
+      },
+    };
+    $callState.set(activeRoomCall);
+    $muteAllOffered.set(true);
+
+    await refreshMuteAllAvailability(xmpp, activeRoomCall, {
+      retryDelaysMs: [5, 5, 5],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect($muteAllOffered.get()).toBe(false);
+    expect(queries).toBe(1);
+  });
+
   test("reruns discovery when own room role changes mid-call", async () => {
     let offered = false;
     let queries = 0;

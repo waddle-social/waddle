@@ -134,18 +134,13 @@ watch(
 // connection readiness changes; clears immediately for 1:1 calls or idle.
 watch(
   () => {
+    // A string key, so a role change in another room does not refire.
     const current = state.value;
-    if (current.phase !== "active" || current.kind !== "muc") {
-      return { kind: "none" as const };
-    }
+    if (current.phase !== "active" || current.kind !== "muc") return "";
     const room = bareJidKey(current.peer);
-    return {
-      kind: "muc" as const,
-      room,
-      sid: current.sid,
-      role: ownRoomRoles.value[room] ?? null,
-      connected: connectionStore.appState === "ready",
-    };
+    const role = ownRoomRoles.value[room] ?? "";
+    const ready = connectionStore.appState === "ready";
+    return `${room}|${current.sid}|${role}|${ready}`;
   },
   () => {
     void refreshMuteAllAvailability(

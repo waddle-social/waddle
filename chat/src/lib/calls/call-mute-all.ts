@@ -61,11 +61,20 @@ export async function discoverRoomCallMuteAll(
 ): Promise<boolean> {
   const bareRoom = barePeerJid(roomJid).trim();
   if (!bareRoom) return false;
-  const items = await rawDiscoItems(xmpp, bareRoom, NS_ADHOC_COMMANDS, {
-    throwOnError: true,
-  });
-  return items.some((item) => item.node === MUTE_ALL_COMMAND_NODE);
+  try {
+    const items = await rawDiscoItems(xmpp, bareRoom, NS_ADHOC_COMMANDS, {
+      throwOnError: true,
+    });
+    return items.some((item) => item.node === MUTE_ALL_COMMAND_NODE);
+  } catch (err) {
+    // The server answers item-not-found when the room offers us no
+    // command. That is a definite "not offered"; retry anything else.
+    if (DEFINITE_REFUSALS.has(stanzaErrorCondition(err) ?? "")) return false;
+    throw err;
+  }
 }
+
+const DEFINITE_REFUSALS = new Set(["item-not-found", "forbidden", "feature-not-implemented"]);
 
 function normalizeNoteType(type?: string): MuteAllNoteType {
   if (type === "warn" || type === "error" || type === "info") return type;
