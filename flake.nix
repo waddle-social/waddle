@@ -1379,6 +1379,26 @@
             # compile can use most of it.
             CARGO_BUILD_JOBS = "1";
           };
+          # Keep the frequently edited server out of a single, complete
+          # snapshot. Overlaying several incremental tarballs can restore
+          # obsolete stub artifacts alongside real workspace libraries.
+          defaultTestCommand = ''--cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs}'';
+          defaultMemberArtifacts = mkMemberLayers {
+            inherit craneLib lib;
+            pname = "waddle-server-default-test";
+            cargoArtifacts = workspaceAllFeaturesArtifacts;
+            basePaths = memberLayerPaths.domain;
+            includeXmppLayer = false;
+            args = defaultTestArgs // {
+              nativeBuildInputs = defaultTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
+              doCompressAndInstallFullArchive = true;
+              NIX_NO_SELF_RPATH = "1";
+            };
+            buildPhaseCargoCommand = ''
+              ${testLinkerSetup}
+              ${layerNextest} ${defaultTestCommand}
+            '';
+          };
           # The production test archive's environment (packages
           # mkServerTestArchive): no self RPATH, mold.
           archiveMemberArtifacts = mkMemberLayers {
@@ -1418,7 +1438,7 @@
               # The server library and its test build each need several GiB.
               CARGO_BUILD_JOBS = "1";
               # No member layers: substituted layers fail to resolve the
-              # workspace crates (E0463), as in waddle-server-default-test.
+              # workspace crates (E0463) in this lane.
               cargoArtifacts = workspaceAllFeaturesArtifacts;
               cargoExtraArgs = clippyCargoArgs;
               cargoClippyExtraArgs = clippyExtraArgs;
@@ -1457,22 +1477,32 @@
               CARGO_BUILD_JOBS = "1";
             }
           );
-          # Full `--all-features` workspace test suite (including test-support)
-          # with workspace debug assertions and overflow checks enabled, reusing
-          # workspaceAllFeaturesArtifacts. It does not use member layers: with
-          # the layers substituted from the cache, every workspace member
-          # failed to resolve (E0463) in the main test build.
+          # Only compilation may retry. A test failure always fails the gate.
           waddle-server-default-test = craneLib.cargoNextest (
             defaultTestArgs
             // {
               pname = "waddle-server-default-test";
               doInstallCargoArtifacts = false;
-              cargoArtifacts = workspaceAllFeaturesArtifacts;
+              NIX_NO_SELF_RPATH = "1";
+              cargoArtifacts = defaultMemberArtifacts;
               checkPhase = ''
                 runHook preCheck
                 ${testLinkerSetup}
-                cargo nextest run --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs} \
-                  --cargo-message-format json-render-diagnostics > "$TMPDIR/compile-messages.jsonl"
+                compile_tests() {
+                  cargo nextest run --no-run ${defaultTestCommand} \
+                    --cargo-message-format json-render-diagnostics > "$TMPDIR/compile-messages.jsonl"
+                }
+                if ! compile_tests 2>"$TMPDIR/compile.log"; then
+                  cat "$TMPDIR/compile.log" >&2
+                  grep -qF 'error[E0463]' "$TMPDIR/compile.log" "$TMPDIR/compile-messages.jsonl" || exit 1
+                  echo "WADDLE_CI_METRIC phase=compile member_layer_fallback=1"
+                  cargo clean
+                  inheritCargoArtifacts ${workspaceAllFeaturesArtifacts}
+                  compile_tests
+                else
+                  cat "$TMPDIR/compile.log" >&2
+                fi
+                cargo nextest run ${defaultTestCommand}
                 mkdir -p "$out"
                 ${pkgs.python3}/bin/python3 ${./server/scripts/check_member_layer_reuse.py} \
                   "$TMPDIR/compile-messages.jsonl" --root "$PWD" --report-only --output "$out/member-reuse.json"
