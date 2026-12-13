@@ -47,6 +47,7 @@ export function useDmMessageActions(deps: UseDmMessageActionsDeps) {
   async function toggleReaction(messageId: string, emoji: string) {
     if (!xmppClient.value || !activePeerJid.value || !session.value) return;
     const msg = findMessageById(messages.value, messageId);
+    if (msg?.isRetracted) return;
     const peerJid = activePeerJid.value;
     const scope = conversationScope?.(peerJid) ?? "account";
     const targetId = msg?.replyableId ?? msg?.id ?? messageId;

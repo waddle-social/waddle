@@ -51,6 +51,18 @@ function harness(opts: { client?: BrowserXmppClient } = {}) {
 }
 
 describe("toggleReaction (XEP-0444)", () => {
+  test("a retracted message cannot receive a reaction even from a stale action", async () => {
+    const h = harness();
+    h.messages.value = [
+      { id: "removed", reactionTargetId: "sid-1", isRetracted: true, body: "", nick: "", timestamp: 0 } as TimelineMessage,
+    ];
+    await h.actions.toggleReaction("removed", "👍");
+
+    expect(h.xmppClient.value!.sendReaction).not.toHaveBeenCalled();
+    expect(h.applyReaction).not.toHaveBeenCalled();
+    expect(h.actionError.value).toBe("");
+  });
+
   test("adds an emoji to the local user's reaction set with replace semantics", async () => {
     const h = harness();
     h.messages.value = [
