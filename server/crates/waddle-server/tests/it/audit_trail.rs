@@ -694,6 +694,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
                 ParticipantObservation::Stale
             );
             let third = LiveParticipant {
+                jti_hash: None,
                 identity: identity.clone(),
                 participant_sid: Some(ParticipantSid::try_new("PA_third").expect("sid")),
                 media_generation: Some(generation),
@@ -1031,6 +1032,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
             );
             let occupancy = RoomOccupancy {
                 waddle: vec![LiveParticipant {
+                    jti_hash: None,
                     identity: identity.clone(),
                     participant_sid: fifth.participant_sid.clone(),
                     media_generation: Some(generation),

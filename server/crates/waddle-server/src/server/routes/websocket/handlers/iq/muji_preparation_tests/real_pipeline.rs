@@ -256,6 +256,7 @@ async fn real_muji_pipeline_persists_and_retires_old_media_then_rejects_unfenced
     );
     let old_sid = ParticipantSid::try_new("PA_pipeline_old").expect("old SID");
     *provider.live.lock().expect("provider inventory") = vec![LiveParticipant {
+        jti_hash: None,
         identity: identity.clone(),
         participant_sid: Some(old_sid.clone()),
         media_generation: first_claims.attributes.media_generation,
@@ -381,6 +382,7 @@ async fn real_muji_pipeline_persists_and_retires_old_media_then_rejects_unfenced
 
     let new_sid = ParticipantSid::try_new("PA_pipeline_successor").expect("new SID");
     *provider.live.lock().expect("provider inventory") = vec![LiveParticipant {
+        jti_hash: None,
         identity: identity.clone(),
         participant_sid: Some(new_sid.clone()),
         media_generation: second_claims.attributes.media_generation,

@@ -8,9 +8,9 @@
 //! Two layers are exposed:
 //!
 //! 1. The [`SfuService`] trait — the abstract surface consumed by
-//!    [`waddle_xmpp`]'s Jingle / `extdisco:2` handlers. It is sync
-//!    except for an explicit preparation seam that discovers connected media
-//!    before Muji authorization. Publication itself uses a synchronous CAS.
+//!    [`waddle_xmpp`]'s Jingle / `extdisco:2` handlers. Publication
+//!    uses a synchronous CAS. The async seams observe connected media before
+//!    Muji authorization and wait for the tenant's revocation writes.
 //! 2. The [`LiveKitSfu`] impl — the concrete bridge that signs JWTs
 //!    against the `livekit-sfu-api-keys` Secret and tracks MUC focus
 //!    state in-memory.
@@ -31,6 +31,7 @@ mod config;
 mod correlation;
 mod error;
 mod livekit;
+mod revocation;
 mod tenant_calls;
 mod token;
 mod turn;
@@ -62,6 +63,9 @@ pub use livekit::{
     LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation, TeardownExecution,
     TeardownFailureSink, TeardownPersistenceOutcome, RECONCILE_CONCURRENCY,
     RECONCILE_GRACE_SECONDS,
+};
+pub use revocation::{
+    JtiHash, RevokedJoinToken, RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink,
 };
 pub use tenant_calls::{
     call_belongs_to_tenant, CallRoomOwner, CallTenantScope, CallsDenial, CallsQuotaDefaults,

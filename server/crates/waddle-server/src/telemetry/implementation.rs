@@ -389,6 +389,7 @@ pub fn init() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // deploys a day the `increase(...) > 0` alerts evaluate to no-data
     // instead of 0 (#1436).
     waddle_xmpp::telemetry::reliability::register_reliability_counters();
+    crate::call_revoked_tokens::record_missing_sink(0);
 
     // Per-call-site writer hold times of the tenant databases (#3312).
     waddle_xmpp::telemetry::db_writer::install_db_writer_observer();

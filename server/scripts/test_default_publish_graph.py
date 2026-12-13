@@ -359,6 +359,80 @@ class PublishGraphTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(tasks=tasks)
 
+    def test_extension_uploads_overlap_and_fail_closed(self):
+        # Execute the exported task from the observer fetch onward, without
+        # credentials. Every fake push waits for the other three to begin.
+        script = self.tasks[PUBLISH]["args"][-1]
+        options = script.splitlines()[0]
+        uploads = script[script.index('jev_judgments_digest='):]
+        stubs = r"""
+SHORT_SHA=abc
+placeholder_digest="$(printf 'sha256:%064d' 0)"
+python3() { printf 'sha256:%064d\n' 5; }
+cue() { printf '%s\n' "$@" > exported; }
+oras() {
+  local ref name n
+  case "$1" in
+    push) ref="$4" ;;
+    resolve) ref="$2" ;;
+    *) return 2 ;;
+  esac
+  name="${ref##*/}"
+  name="${name%:sha-abc}"
+  case "$name" in
+    link-board) n=1 ;;
+    ai-chatbot) n=2 ;;
+    decision-polls) n=3 ;;
+    github) n=4 ;;
+    *) return 2 ;;
+  esac
+  if [[ "$1" = push ]]; then
+    [[ "$5" = "target/wasm32-wasip2/release/${name//-/_}.wasm:application/wasm" ]] || return 2
+    touch "started-$name"
+    for i in {1..200}; do
+      started=(started-*)
+      if (( ${#started[@]} == 4 )); then break; fi
+      sleep 0.01
+    done
+    (( ${#started[@]} == 4 )) || return 3
+    [[ "$failure:$name" != push:link-board ]]
+    return
+  fi
+  case "$failure:$name" in
+    resolve:ai-chatbot) return 4 ;;
+    zero:decision-polls) n=0 ;;
+    malformed:github) echo bad; return ;;
+  esac
+  printf 'sha256:%064d\n' "$n"
+}
+"""
+        for failure in ("", "push", "resolve", "zero", "malformed", "legacy"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "target/digests").mkdir(parents=True)
+                server = root / "server"
+                wasm = server / "target/wasm32-wasip2/release"
+                wasm.mkdir(parents=True)
+                for name in ("link_board", "ai_chatbot", "decision_polls", "github"):
+                    legacy = failure == "legacy" and name == "ai_chatbot"
+                    (wasm / f"{name}.wasm").write_bytes(b"OPENAI_API_KEY" if legacy else b"guest")
+                result = subprocess.run(
+                    ["bash", "-c", options + stubs + uploads],
+                    cwd=server, env={"failure": failure, "PATH": os.environ["PATH"]},
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(len(list(server.glob("started-*"))), 0 if failure == "legacy" else 4)
+                exported = server / "exported"
+                if failure:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(exported.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    tags = exported.read_text().splitlines()
+                    names = ("linkBoard", "aiChatbot", "decisionPolls", "github", "jevJudgments")
+                    for i, name in enumerate(names, 1):
+                        self.assertIn(f"{name}Digest=sha256:{i:064d}", tags)
+
     def test_legacy_publication_runs_only_for_exact_main_branch(self):
         with tempfile.TemporaryDirectory() as directory:
             for executable in ("docker", "oras", "helm", "nix", "git"):

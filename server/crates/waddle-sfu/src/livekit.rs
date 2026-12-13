@@ -42,11 +42,15 @@ use crate::call::{
 };
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
+use crate::revocation::JtiHash;
 use crate::service::SessionPublication;
 use crate::tenant_calls::{CallRoomOwner, CallTenantScope, MintGrant};
 use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
 use crate::turn::{mint_turn_credential, TurnCredential, TurnHost};
 use crate::SfuService;
+
+mod revocations;
+use self::revocations::{PendingEjections, RevocationReporter};
 
 /// Upper bound on outstanding (un-revoked) JTIs tracked per
 /// `(call, identity)`. A participant should never be sitting on more
@@ -1304,10 +1308,9 @@ impl LiveKitTeardownExecutor {
         })
     }
 
-    /// The persisted job is proof of an authorized takeover. Provider evidence,
-    /// rather than present room membership, determines whether its old media
-    /// still exists. This remains executable after the room owner disappears.
-    async fn retire_displaced_participant<F, Fut>(
+    /// Resolve the exact media incarnation using provider evidence. Local
+    /// membership may still name a different SID after a missed webhook.
+    async fn remove_exact_participant<F, Fut>(
         &self,
         site: AdminCallSite,
         intent: &CallTeardownIntentLite,
@@ -1321,10 +1324,10 @@ impl LiveKitTeardownExecutor {
     {
         let finish = |execution, reason: &'static str| {
             tracing::info!(
-                action = "retire_displaced_participant", call_id = %intent.call_id,
+                site = site.subject(), call_id = %intent.call_id,
                 identity = %identity.as_livekit_identity(),
                 expected_generation = ?intent.occupant_session, expected_sid = ?participant_sid,
-                outcome = ?execution, reason, "displaced media retirement decision"
+                outcome = ?execution, reason, "exact media removal decision"
             );
             Ok(execution)
         };
@@ -1366,7 +1369,7 @@ impl LiveKitTeardownExecutor {
             // Unknown legacy media is deliberately outside the attributed
             // takeover contract. A missing tag never proves old authority.
             if live.media_generation.is_none() {
-                tracing::warn!(action = "retire_displaced_participant", call_id = %intent.call_id,
+                tracing::warn!(site = site.subject(), call_id = %intent.call_id,
                     identity = %identity.as_livekit_identity(), expected_generation = ?intent.occupant_session,
                     "provider did not echo generation attribute; retrying attributed media retirement");
                 return finish(TeardownExecution::Occupied, "generation_unattributed");
@@ -1532,7 +1535,7 @@ impl LiveKitTeardownExecutor {
                 identity,
                 participant_sid,
             } => {
-                self.retire_displaced_participant(
+                self.remove_exact_participant(
                     site,
                     intent,
                     identity,
@@ -1541,6 +1544,24 @@ impl LiveKitTeardownExecutor {
                 )
                 .await
             }
+            TeardownTargetLite::RemovedParticipant {
+                identity,
+                participant_sid: Some(participant_sid),
+                cause: ParticipantRemovalCause::ObservedRevokedCredential,
+            } if intent.binding_id.is_some() => {
+                self.remove_exact_participant(
+                    site,
+                    intent,
+                    identity,
+                    Some(participant_sid),
+                    observe,
+                )
+                .await
+            }
+            TeardownTargetLite::RemovedParticipant {
+                cause: ParticipantRemovalCause::ObservedRevokedCredential,
+                ..
+            } => Ok(TeardownExecution::StaleGeneration),
             TeardownTargetLite::Participant {
                 identity,
                 participant_sid,
@@ -1670,14 +1691,10 @@ pub struct LiveKitSfu {
     /// guarded admin-side convergence (`RemoveParticipant` for
     /// revoke-to-nothing, `UpdateParticipant` for downgrades).
     revoked: RevokedTokens,
-    /// Participant identities that must be ejected if they become
-    /// observable again before their revoked token would have expired.
-    /// This closes the late-join hole where `RemoveParticipant` runs
-    /// before the holder of a now-revoked token actually connects:
-    /// `participant_joined` / SID observation / reconcile adoption
-    /// will re-arm the guarded eject until either a fresh authorized
-    /// issuance clears this key or the revoked token lapses.
-    pending_revocation_ejects: DashMap<ParticipantKey, DateTime<Utc>>,
+    /// Bound revocations match exact signed hashes until binding end.
+    /// Legacy unbound revocations expire or clear on authorized issuance.
+    pending_revocation_ejects: PendingEjections,
+    revocation_reporter: RevocationReporter,
     /// Latest media grants that SHOULD be in effect per
     /// `(call, identity)`, written before a push task is spawned and
     /// consumed by whichever task wins that key's lock. Last writer
@@ -1934,7 +1951,7 @@ impl LiveKitSfu {
                 .insert((call_id.clone(), identity.clone()), now);
             self.absent_streak
                 .remove(&(call_id.clone(), identity.clone()));
-            self.schedule_pending_revocation_eject_if_needed(call_id, identity);
+            self.schedule_observed_revocation_eject(call_id, participant);
         }
         true
     }
@@ -2071,7 +2088,7 @@ impl LiveKitSfu {
             let key = (call_id.clone(), identity.clone());
             self.registered_at.entry(key.clone()).or_insert(now);
             self.absent_streak.remove(&key);
-            self.schedule_pending_revocation_eject_if_needed(call_id, identity);
+            self.schedule_observed_revocation_eject(call_id, participant);
         }
         merged
     }
@@ -2102,10 +2119,12 @@ impl LiveKitSfu {
             admin_base,
             config.api_key.clone(),
             config.api_secret.clone(),
-            observer,
+            Arc::clone(&observer),
         )?;
         let admin = Arc::new(admin);
-        Ok(Self::with_admins(config, admin.clone(), Some(admin)))
+        let mut sfu = Self::with_admins(config, admin.clone(), Some(admin));
+        sfu.revocation_reporter = RevocationReporter::with_observer(observer);
+        Ok(sfu)
     }
 
     /// Build with a caller-supplied admin client. Used by tests to
@@ -2142,6 +2161,7 @@ impl LiveKitSfu {
             absent_streak: DashMap::new(),
             revoked: Arc::new(DashMap::new()),
             pending_revocation_ejects: DashMap::new(),
+            revocation_reporter: RevocationReporter::default(),
             desired_grants: Arc::new(DashMap::new()),
             grant_locks: Arc::new(DashMap::new()),
             runtime: runtime.clone(),
@@ -2349,28 +2369,26 @@ impl LiveKitSfu {
     /// bounded under steady call churn.
     fn sweep_expired_revoked(&self, now: DateTime<Utc>) {
         self.revoked.retain(|_, exp| *exp > now);
-        self.pending_revocation_ejects.retain(|_, exp| *exp > now);
-    }
-
-    fn arm_pending_revocation_eject(
-        &self,
-        call_id: &CallId,
-        identity: &Identity,
-        expires_at: DateTime<Utc>,
-    ) {
         self.pending_revocation_ejects
-            .insert((call_id.clone(), identity.clone()), expires_at);
+            .retain(|(_, _, binding), tokens| {
+                if binding.is_none() {
+                    tokens.retain(|token| token.is_live_at(now));
+                }
+                !tokens.is_empty()
+            });
+        self.revocation_reporter.sweep();
     }
 
     fn has_pending_revocation_eject(&self, call_id: &CallId, identity: &Identity) -> bool {
+        let now = Utc::now();
         self.pending_revocation_ejects
-            .get(&(call_id.clone(), identity.clone()))
-            .is_some_and(|entry| *entry.value() > Utc::now())
+            .get(&(call_id.clone(), identity.clone(), None))
+            .is_some_and(|tokens| tokens.iter().any(|token| token.is_live_at(now)))
     }
 
-    fn clear_pending_revocation_eject(&self, call_id: &CallId, identity: &Identity) {
+    fn clear_unbound_revocation_eject(&self, call_id: &CallId, identity: &Identity) {
         self.pending_revocation_ejects
-            .remove(&(call_id.clone(), identity.clone()));
+            .remove(&(call_id.clone(), identity.clone(), None));
     }
 
     /// A revoked JTI is only local state until LiveKit is told to act
@@ -2399,6 +2417,9 @@ impl LiveKitSfu {
                     None,
                 )
             };
+        if binding_id.is_some() {
+            return;
+        }
         self.schedule_remote_teardown(
             call_id.clone(),
             identity.clone(),
@@ -2412,7 +2433,7 @@ impl LiveKitSfu {
                 unbound_occupant: UnboundOccupantPolicy::Keep,
                 // Revocation authority is token state, not a signaling
                 // terminate: rejoin protection here is the
-                // registration's own clear_pending_revocation_eject,
+                // registration's own clear_unbound_revocation_eject,
                 // so no session evidence is attached.
                 session: None,
             },
@@ -2985,30 +3006,28 @@ impl LiveKitSfu {
         });
         if let Some(mut issued) = issued {
             if let Some(displaced) = displaced_generation {
-                issued.retain(|credential| {
-                    if credential.occupant_session == Some(displaced) {
-                        self.revoked.insert(credential.jti.clone(), credential.exp);
-                        false
-                    } else {
-                        true
-                    }
-                });
+                for credential in issued.extract_if(.., |credential| {
+                    credential.occupant_session == Some(displaced)
+                }) {
+                    self.retire_issued_credential(call_id, identity, credential);
+                }
             }
-            if let Some((token, _)) = publication {
+            if let Some((token, expected)) = publication {
                 while issued.len() >= MAX_ISSUED_PER_PARTICIPANT {
                     let evicted = issued.remove(0);
-                    self.revoked.insert(evicted.jti, evicted.exp);
+                    self.retire_issued_credential(call_id, identity, evicted);
                 }
                 self.last_minted_at
                     .insert((call_id.clone(), identity.clone()), now);
                 issued.push(IssuedJti {
                     jti: token.jti.clone(),
                     exp: token.expires_at,
+                    binding_id: expected.call_binding_id,
                     protected_from_empty_bucket_eject,
                     minted_at: now,
                     occupant_session,
                 });
-                self.clear_pending_revocation_eject(call_id, identity);
+                self.clear_unbound_revocation_eject(call_id, identity);
             }
         }
         // This registration is only reachable through the authorized
@@ -3020,7 +3039,7 @@ impl LiveKitSfu {
         // missed — so the authorized registration clears it again
         // (#1612 review round 9).
         if publication.is_none() {
-            self.clear_pending_revocation_eject(call_id, identity);
+            self.clear_unbound_revocation_eject(call_id, identity);
         }
         // Stamp (or refresh) the registration time so the
         // reconciliation backstop's grace window is measured from the
@@ -3257,60 +3276,35 @@ impl LiveKitSfu {
         // the NEW incarnation — capturing it here would revoke it and arm
         // a pending eject that later disconnects the newly authorized
         // caller once their `participant_joined` arrives.
-        let mut replacement_minted = false;
-        if let Some((_, issued)) = self.issued.remove(&(call_id.clone(), identity.clone())) {
-            // Strict `<`: a mint in the SAME clock tick as the departure
-            // observation is ambiguous, and the safe reading is "fresh" —
-            // wrongly revoking a replacement disconnects an authorized
-            // caller, while wrongly sparing a departed token only leaves
-            // a JWT that lapses on its own `exp` (#1612 review round 9).
-            let (departed_tokens, fresh_tokens): (Vec<IssuedJti>, Vec<IssuedJti>) =
-                issued.into_iter().partition(|token| token.minted_at < now);
-            let mut latest_exp = None;
-            for issued in departed_tokens {
-                latest_exp = Some(
-                    latest_exp.map_or(issued.exp, |current: DateTime<Utc>| current.max(issued.exp)),
-                );
-                self.revoked.insert(issued.jti, issued.exp);
+        let revocation_cutoff = binding_id
+            .and_then(|_| observed_sids.and_then(|sids| sids.observed_event_at))
+            .map_or(now, |cutoff| cutoff.min(now));
+        let key = (call_id.clone(), identity.clone());
+        if let dashmap::Entry::Occupied(mut bucket) = self.issued.entry(key.clone()) {
+            // A same-tick mint is ambiguous. Preserve it and any tokens
+            // belonging to another binding.
+            let mut revocations = Vec::new();
+            for token in bucket.get_mut().extract_if(.., |token| {
+                token.binding_id == binding_id && token.minted_at < revocation_cutoff
+            }) {
+                revocations.push(token.revocation());
+                self.revoked.insert(token.jti, token.exp);
             }
-            if !fresh_tokens.is_empty() {
-                replacement_minted = true;
-                // Merge-preserve: an even newer mint may already have
-                // repopulated the bucket after the `remove` above.
-                self.issued
-                    .entry((call_id.clone(), identity.clone()))
-                    .or_default()
-                    .extend(fresh_tokens);
+            let replacement_minted = bucket
+                .get()
+                .iter()
+                .any(|token| token.binding_id == binding_id);
+            // Only the legacy identity-wide eject is superseded by a mint.
+            if binding_id.is_some() || !replacement_minted {
+                self.arm_pending_revocation_eject(call_id, identity, binding_id, revocations);
             }
-            // A surviving replacement token proves a concurrent
-            // re-authorization: arming the eject would disconnect it.
-            // The live-bucket recheck and the arm are ATOMIC under the
-            // `issued` entry guard (#1612 review rounds 12-13): the
-            // mint path holds this same guard across its eject clear
-            // and token push, so under the guard either the fresh token
-            // is already visible (we skip the arm) or the racing mint
-            // has not run yet — in which case its own eject clear, and
-            // the registration's clear after it, erase the arm we make
-            // here. No check/act gap remains.
-            if let (Some(latest_exp), false) = (latest_exp, replacement_minted) {
-                let key = (call_id.clone(), identity.clone());
-                let bucket = self.issued.entry(key.clone()).or_default();
-                if bucket.is_empty() {
-                    self.arm_pending_revocation_eject(call_id, identity, latest_exp);
-                }
-                drop(bucket);
-                self.issued.remove_if(&key, |_, bucket| bucket.is_empty());
+            // Keep the mint timestamp update under the same guard as the mint.
+            if bucket.get().is_empty() {
+                self.last_minted_at.remove(&key);
+                bucket.remove();
             }
         }
-        self.registered_at
-            .remove(&(call_id.clone(), identity.clone()));
-        // The replacement mint refreshed `last_minted_at`; clearing it
-        // would blind the durable-teardown supersession fence to the
-        // rejoin it exists to detect.
-        if !replacement_minted {
-            self.last_minted_at
-                .remove(&(call_id.clone(), identity.clone()));
-        }
+        self.registered_at.remove(&key);
         self.absent_streak
             .remove(&(call_id.clone(), identity.clone()));
         // Dropping a queued grant intent here is correct, and load-bearing
@@ -4121,8 +4115,11 @@ impl SfuService for LiveKitSfu {
             .binding_changes
             .lock()
             .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-        if self.binding_id(call_id) == Some(binding_id) {
-            return;
+        if let Some(previous) = self.binding_id(call_id) {
+            if previous == binding_id {
+                return;
+            }
+            self.revocation_reporter.release(previous);
         }
         self.clear_incarnation_state(call_id);
         self.bindings.insert(call_id.clone(), binding_id);
@@ -4137,6 +4134,7 @@ impl SfuService for LiveKitSfu {
             return;
         }
         self.clear_incarnation_state(call_id);
+        self.revocation_reporter.release(binding_id);
         self.bindings.remove(call_id);
     }
 
@@ -4176,8 +4174,8 @@ impl SfuService for LiveKitSfu {
         capabilities: MediaCapabilities,
     ) -> Result<JoinToken, SfuError> {
         let (call_id, identity) = (grant.call_id(), grant.identity());
-        let token =
-            self.mint_participant_token(grant, capabilities, None, self.binding_id(call_id))?;
+        let binding_id = self.binding_id(call_id);
+        let token = self.mint_participant_token(grant, capabilities, None, binding_id)?;
         // Track the (jti, exp) pair against `(call, identity)` so a
         // subsequent unregister revokes every JWT this participant
         // ever held for the call. Bound active history; revoke FIFO evictions
@@ -4186,7 +4184,7 @@ impl SfuService for LiveKitSfu {
             .issued
             .entry((call_id.clone(), identity.clone()))
             .or_default();
-        self.clear_pending_revocation_eject(call_id, identity);
+        self.clear_unbound_revocation_eject(call_id, identity);
         let minted_at = Utc::now();
         self.last_minted_at
             .insert((call_id.clone(), identity.clone()), minted_at);
@@ -4200,11 +4198,12 @@ impl SfuService for LiveKitSfu {
         }
         while entry.len() >= MAX_ISSUED_PER_PARTICIPANT {
             let evicted = entry.remove(0);
-            self.revoked.insert(evicted.jti, evicted.exp);
+            self.retire_issued_credential(call_id, identity, evicted);
         }
         entry.push(IssuedJti {
             jti: token.jti.clone(),
             exp: token.expires_at,
+            binding_id,
             protected_from_empty_bucket_eject,
             minted_at,
             occupant_session: None,
@@ -4471,48 +4470,27 @@ impl SfuService for LiveKitSfu {
     }
 
     fn revoke_issued_token(&self, call_id: &CallId, identity: &Identity, jti: &Jti) {
-        let key = (call_id.clone(), identity.clone());
-        let mut revoked_issuance = None;
-        if let Some(mut issued) = self.issued.get_mut(&key) {
-            if let Some(position) = issued.iter().position(|entry| entry.jti == *jti) {
-                revoked_issuance = Some(issued.remove(position));
-            }
-        }
-        // Only a JTI we can prove we minted (still present in the
-        // pair's issued window) is recorded. The jti reaches this
-        // method from an UNVERIFIED claim inside the bounced stanza,
-        // so unconditionally inserting would let crafted undeliverable
-        // IQs grow the revocation map without bound. The bounce's
-        // fresh mint is always still in the window at bounce time, so
-        // the #1444 compensation is unaffected.
-        let Some(revoked_issuance) = revoked_issuance else {
-            return;
-        };
-        // The ejection decision must be the ATOMIC removal result:
-        // a fresh mint can repopulate the bucket between a plain read
-        // and the removal, and a stale pre-read would then eject the
-        // newly authorized participant (#1449 codex round 3).
-        // `remove_if` re-checks under the shard lock, so a concurrent
-        // mint that repopulated the vec both survives and suppresses
-        // the ejection.
-        let bucket_emptied = self
-            .issued
-            .remove_if(&key, |_, issuances| issuances.is_empty())
-            .is_some();
-        self.revoked.insert(jti.clone(), revoked_issuance.exp);
-        if bucket_emptied {
-            self.last_minted_at.remove(&key);
-            if revoked_issuance.protected_from_empty_bucket_eject {
-                tracing::warn!(
-                    call_id = %call_id,
-                    identity = %identity.as_livekit_identity(),
-                    "Skipping empty-bucket revocation eject for participant restored without a locally minted token"
-                );
-                return;
-            }
-            self.arm_pending_revocation_eject(call_id, identity, revoked_issuance.exp);
-            self.schedule_revocation_eject(call_id, identity);
-        }
+        self.revoke_credential(call_id, identity, jti);
+    }
+
+    fn stage_departed_credential_revocation(
+        &self,
+        call_id: &CallId,
+        binding_id: CallBindingId,
+        identity: &Identity,
+        jti_hash: &JtiHash,
+        observed_at: DateTime<Utc>,
+    ) {
+        self.stage_departed_credential(call_id, binding_id, identity, jti_hash, observed_at);
+    }
+
+    fn wait_for_revocation_persistence(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        self.revocation_reporter
+            .wait(self.binding_id(call_id), identity)
     }
 
     fn unregister_call_participant(

@@ -6,14 +6,15 @@ use std::time::Duration as StdDuration;
 
 use chrono::Duration;
 use jid::BareJid;
+use tokio::sync::watch;
 use tokio::sync::Notify;
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, DedicatedSfus,
-    Identity, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
-    MediaCapabilities, MintGrant, ObservedCallSids, RoomOccupancy, SessionBinding,
-    SessionPublication, SessionScopedTeardown, SfuConfig, SfuError, SfuReconciler, SfuRouter,
-    SfuService, SidObservationDisposition, TeardownDisposition, TenantCallsPolicy, TenantSfu,
-    TurnHost, TurnSharedSecret, WebsocketUrl,
+    Identity, Jti, JtiHash, ListedRoom, ListedRoomName, LiveKitAdmin, LiveKitSfu, LiveParticipant,
+    MediaCapabilities, MintGrant, ObservedCallSids, RevokedTokenBatch, RevokedTokenReceipt,
+    RevokedTokenSink, RoomOccupancy, SessionBinding, SessionPublication, SessionScopedTeardown,
+    SfuConfig, SfuError, SfuReconciler, SfuRouter, SfuService, SidObservationDisposition,
+    TeardownDisposition, TenantCallsPolicy, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp_core::OccupancySessionGeneration;
 
@@ -115,6 +116,7 @@ impl LiveKitAdmin for ListingAdmin {
                     .iter()
                     .filter(|(id, _)| id == room)
                     .map(|(_, identity)| LiveParticipant {
+                        jti_hash: None,
                         identity: identity.clone(),
                         participant_sid: None,
                         media_generation: None,
@@ -393,6 +395,121 @@ fn provider(host: &str, admin: Arc<ListingAdmin>) -> Arc<TenantSfu> {
     Arc::new(TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
         config, admin,
     ))))
+}
+
+struct HeldRevocations(watch::Receiver<bool>);
+
+impl RevokedTokenSink for HeldRevocations {
+    fn submit(&self, _: RevokedTokenBatch) -> RevokedTokenReceipt {
+        RevokedTokenReceipt::pending(self.0.clone())
+    }
+}
+
+#[derive(Default)]
+struct RecordedRevocations(Mutex<Vec<RevokedTokenBatch>>);
+
+impl RevokedTokenSink for RecordedRevocations {
+    fn submit(&self, batch: RevokedTokenBatch) -> RevokedTokenReceipt {
+        self.0.lock().expect("revocation batches").push(batch);
+        RevokedTokenReceipt::unavailable()
+    }
+}
+
+#[test]
+fn a_bound_credential_evicted_from_issuance_history_is_reported() {
+    let call = call("revoked-fifo");
+    let alice = identity("alice");
+    let id = binding();
+    let provider = provider("revocation.test", Arc::new(ListingAdmin::default()));
+    let service = provider.service.as_ref();
+    service.project_call_binding(&call, id);
+    let sink = Arc::new(RecordedRevocations::default());
+    provider.bind_revoked_token_sink(id, sink.clone());
+    let grant = grant(service, &call, &alice);
+    let mint = || {
+        service
+            .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
+            .expect("mint")
+    };
+    let first = mint();
+    // The issued-token bucket retains the 16 most recent credentials.
+    for _ in 0..16 {
+        mint();
+    }
+    let batches = sink.0.lock().expect("revocation batches");
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].binding_id, id);
+    assert_eq!(batches[0].tokens[0].jti_hash, JtiHash::of(&first.jti));
+}
+
+#[tokio::test(start_paused = true)]
+async fn departed_credential_without_local_issuance_waits_for_revocation_commit() {
+    let call = call("departed-credential");
+    let alice = identity("alice");
+    let id = binding();
+    let hash = JtiHash::of(&Jti::new());
+    let provider = provider("revocation.test", Arc::new(ListingAdmin::default()));
+    let router = SfuRouter::new(None, Arc::new(MutableDedicated::default()));
+    router
+        .install_binding(call.clone(), id, provider.clone())
+        .expect("restore durable binding on a fresh SFU");
+    let (writer, receipt) = watch::channel(false);
+    provider.bind_revoked_token_sink(id, Arc::new(HeldRevocations(receipt)));
+
+    router.stage_departed_credential_revocation(&call, id, &alice, &hash, chrono::Utc::now());
+    assert!(
+        !router.wait_for_revocation_persistence(&call, &alice).await,
+        "a departure without local issuance must wait for its revocation receipt"
+    );
+    assert!(provider.has_pending_revoked_hash(&call, id, &alice, &hash));
+    tokio::spawn(async move {
+        tokio::time::sleep(StdDuration::from_secs(1)).await;
+        writer.send_replace(true);
+    });
+    assert!(router.wait_for_revocation_persistence(&call, &alice).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn revocation_wait_distinguishes_timeout_commit_and_closed_writer() {
+    let call = call("revocation-receipt");
+    let alice = identity("alice");
+    let id = binding();
+    let provider = provider("revocation.test", Arc::new(ListingAdmin::default()));
+    let service = provider.service.as_ref();
+    service.project_call_binding(&call, id);
+    let (writer, receipt) = watch::channel(false);
+    let sink = Arc::new(HeldRevocations(receipt));
+    provider.bind_revoked_token_sink(id, sink.clone());
+    let stage = |identity| {
+        let token = service
+            .issue_join_token(
+                &grant(service, &call, identity),
+                MediaCapabilities::direct_call_peer(),
+            )
+            .expect("mint");
+        service.revoke_issued_token(&call, identity, &token.jti);
+    };
+    stage(&alice);
+    assert!(!tokio::time::timeout(
+        StdDuration::from_secs(3),
+        service.wait_for_revocation_persistence(&call, &alice)
+    )
+    .await
+    .expect("bounded commit wait"));
+    writer.send_replace(true);
+    assert!(service.wait_for_revocation_persistence(&call, &alice).await);
+    writer.send_replace(false);
+    let bob = identity("bob");
+    stage(&bob);
+    drop(writer);
+    assert!(!service.wait_for_revocation_persistence(&call, &bob).await);
+
+    service.project_call_binding(&call, binding());
+    assert_eq!(
+        Arc::strong_count(&sink),
+        1,
+        "rebinding releases the old writer"
+    );
 }
 
 #[tokio::test]

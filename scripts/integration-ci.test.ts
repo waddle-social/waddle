@@ -255,6 +255,16 @@ test("every ordinary PR has exactly one unfiltered read-only smoke job", () => {
   expect(Object.keys(smoke.jobs)).toEqual(["smoke"]);
   expect(smoke.jobs.smoke["runs-on"]).toBe("ubuntu-24.04");
   expect(readLanes().some(lane => lane.file === pullRequests[0])).toBe(false);
+  const steps = smoke.jobs.smoke.steps;
+  expect(steps.find((step: any) => step.id === "sources").run).toContain('"$GITHUB_OUTPUT"');
+  const gate = steps.findIndex((step: any) => step.run === "cuenv task checkAllCiDrift --skip-dependencies");
+  expect(gate).toBeGreaterThan(0);
+  expect(steps[gate]["working-directory"]).toBe("server");
+  expect(steps[gate - 1].run).toContain("waddle-server-rootsync.yml");
+  for (const step of [steps[gate - 1], steps[gate]]) {
+    expect(step.if).toBe("github.event_name == 'pull_request' && steps.sources.outputs.ci_drift == 'true'");
+    expect(JSON.stringify(step)).not.toContain("secrets.");
+  }
 });
 
 test("the smoke checks the exact diff, filenames and strict JSON", () => {
@@ -290,8 +300,21 @@ test("the smoke checks the exact diff, filenames and strict JSON", () => {
     git("checkout", "-q", "--detach", newerBase);
     git("merge", "--no-ff", "-qm", "synthetic candidate", contribution);
     const merged = git("rev-parse", "HEAD");
-    expect(run([process.execPath, script, base, merged, contribution]).exitCode).toBe(0);
+    const output = join(directory, ".git", "step-output");
+    expect(run([process.execPath, script, base, merged, contribution, output]).exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe("ci_drift=false\n");
     expect(run([process.execPath, script, base, merged, newerBase]).exitCode).not.toBe(0);
+
+    mkdirSync(join(directory, "other"));
+    writeFileSync(join(directory, "other/env.cue"), "package cuenv\n");
+    git("add", "other/env.cue");
+    git("commit", "-qm", "change another project");
+    const changed = git("rev-parse", "HEAD");
+    expect(run([process.execPath, script, merged, changed, "", output]).exitCode).toBe(0);
+    git("mv", "other/env.cue", "other/notes.md");
+    git("commit", "-qm", "remove project manifest");
+    expect(run([process.execPath, script, changed, git("rev-parse", "HEAD"), "", output]).exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe("ci_drift=false\nci_drift=true\nci_drift=true\n");
 
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
