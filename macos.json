@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29951682,
+    "build": 29952034,
     "version": "0.1.0",
-    "length": 56788206,
-    "edSignature": "K5BuRv8R51viCw74vscOfltqbMUoH2WyjbFJ0pKW3wEB459aOEMZnfK5tJLTyfOZmqxEIpuEWYwWcBYzDwUPAA==",
+    "length": 56787482,
+    "edSignature": "iCiSV/mnsD8fwSVwKmSxmnA3Iak/Bnx9GhA/qaM9abSMVJpnLMjIycAkuHxMO72/Da3RygdNqBh3Oh+UtHKyDA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29951682-0ca1df4/waddle-macos.dmg",
-    "notes": "fix(server): align transaction helpers with default unit tests (#3663)",
-    "publishedAt": "2026-12-12T18:56:36.493Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952034-2edc120/waddle-macos.dmg",
+    "notes": "feat(server): mute-all host control for room calls (#3656)",
+    "publishedAt": "2026-12-13T00:44:38.131Z"
   }
 }
