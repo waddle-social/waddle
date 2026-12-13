@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createSSRApp, h, nextTick, shallowReactive } from "vue";
+import { createSSRApp, getCurrentScope, h, nextTick, shallowReactive, type EffectScope } from "vue";
 import { parse, compileScript } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
 import ts from "typescript";
@@ -39,7 +39,9 @@ import { loadAppChunk } from "../src/lib/app-chunk";
 import { useServiceWorkerUpdate } from "../src/shell/service-worker-update";
 import { connectionStore } from "../src/lib/connection-store";
 
+const setupScopes: EffectScope[] = [];
 afterEach(() => {
+  for (const scope of setupScopes.splice(0)) scope.stop();
   clearCallState();
   clearMucCallParticipants();
   clearAllMucCallSessionCacheForTests();
@@ -3109,13 +3111,19 @@ async function setupVueComponent(
       },
     ) => Record<string, unknown>;
   };
-  if (!component.setup) throw new Error(`${path} has no setup function`);
-  return component.setup(props, {
-    emit,
-    expose: () => undefined,
-    attrs: {},
-    slots: {},
-  });
+  const setup = component.setup;
+  if (!setup) throw new Error(`${path} has no setup function`);
+  // Run providers and disposal hooks in an actual component scope while
+  // exposing its bindings to the test without rendering the full shell.
+  let bindings!: Record<string, unknown>;
+  await renderToString(createSSRApp({
+    setup() {
+      setupScopes.push(getCurrentScope()!);
+      bindings = setup(props, { emit, expose: () => undefined, attrs: {}, slots: {} });
+      return () => null;
+    },
+  }));
+  return bindings;
 }
 
 function setupBindingFunction(
