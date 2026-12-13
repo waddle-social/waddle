@@ -6,7 +6,7 @@
 //! Muji state and broadcast the XEP-0272 leave marker to remaining
 //! occupants. Centralising the logic keeps the wire shape identical.
 
-use crate::call_binding::TerminationKind;
+use crate::call_binding::AdminEnd;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
@@ -189,15 +189,13 @@ pub(crate) async fn clear_terminal_muji_room(
         state, room_jid, binding_id,
     )
     .await;
-    if !end
-        .reason
-        .forced_termination()
-        .is_some_and(TerminationKind::sends_owner_notice)
-        || !matches!(
-            outcome,
-            WebhookEffectOutcome::Completed | WebhookEffectOutcome::Permanent(_)
-        )
-    {
+    let Some(notice) = end.reason.admin_end() else {
+        return outcome;
+    };
+    if !matches!(
+        outcome,
+        WebhookEffectOutcome::Completed | WebhookEffectOutcome::Permanent(_)
+    ) {
         return outcome;
     }
     match terminal_room_authority(&registry, room_jid).await {
@@ -212,11 +210,18 @@ pub(crate) async fn clear_terminal_muji_room(
         return outcome;
     }
     if let Err(error) = crate::call_notices::CallNotices::new(state)
-        .send_owner_ended_room(room_jid)
+        .send_room(room_jid, &notice)
         .await
     {
-        warn!(%room_jid, %binding_id, %error, "could not broadcast owner-ended call notice");
-        waddle_xmpp::telemetry::call::increment_owner_end_room_notice_failed();
+        warn!(%room_jid, %binding_id, ?notice, %error, "could not broadcast admin-ended call notice");
+        match notice {
+            AdminEnd::TenantOwner => {
+                waddle_xmpp::telemetry::call::increment_owner_end_room_notice_failed()
+            }
+            AdminEnd::DeploymentOperator => {
+                waddle_xmpp::telemetry::call::increment_operator_end_room_notice_failed()
+            }
+        }
     }
     outcome
 }

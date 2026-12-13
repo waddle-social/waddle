@@ -1459,6 +1459,88 @@ async fn owner_end_migration_keeps_revoked_tokens_of_live_calls() {
 }
 
 #[tokio::test]
+async fn operator_end_migration_preserves_the_first_admin_and_direct_notice_recipients() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("v14.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let v14 = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(14),
+    )
+    .await
+    .expect("open v14");
+    for sql in [
+        INSERT_NOTICE_PROVIDER,
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms)
+           VALUES ('binding', 'bob@example::call', 'provider', 11, 11)",
+        r#"INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms,
+             termination_requested_at_ms, termination_cause, termination_actor_json, owner_end_recipients_json)
+           VALUES ('pending', 'alice@example::call', 'provider', 11, 11, 20, 'tenant_owner', '{"account":"owner@example","tenant":"example","room_occupant":null}', '["alice@example/web"]')"#,
+    ] {
+        v14.execute(sql, tenant_params![]).await.expect("seed v14");
+    }
+    v14.close().await.expect("close v14");
+
+    let db = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("migrate owner requests");
+    let pending = db
+        .query(
+            "SELECT termination_cause, termination_actor_json, owner_end_recipients_json \
+             FROM call_sfu_bindings WHERE binding_id='pending'",
+            tenant_params![],
+        )
+        .await
+        .expect("retained owner request");
+    assert_eq!(pending[0].text(0).expect("cause"), "tenant_owner");
+    assert_eq!(
+        pending[0].text(1).expect("owner"),
+        r#"{"account":"owner@example","tenant":"example","room_occupant":null}"#
+    );
+    assert_eq!(
+        pending[0].text(2).expect("devices"),
+        r#"["alice@example/web"]"#
+    );
+
+    for sql in [
+        "UPDATE call_sfu_bindings SET termination_requested_at_ms=20, termination_cause='deployment_operator' WHERE binding_id='binding'",
+        "UPDATE call_sfu_bindings SET ended_at_ms=20, end_reason='deployment_operator' WHERE binding_id='binding'",
+    ] {
+        assert!(db.execute(sql, tenant_params![]).await.is_err(), "{sql}");
+    }
+    let request = r#"UPDATE call_sfu_bindings SET termination_requested_at_ms=20,
+        termination_cause='deployment_operator', termination_actor_json='"a1047ad6-16aa-42c5-a67b-8d98e294d7ce"',
+        owner_end_recipients_json='["bob@example/web"]' WHERE binding_id=?1"#;
+    assert!(db
+        .execute(request, tenant_params!["pending"])
+        .await
+        .is_err());
+    db.execute(request, tenant_params!["binding"])
+        .await
+        .expect("operator request");
+    for sql in [
+        "UPDATE call_sfu_bindings SET termination_actor_json='{}' WHERE binding_id='binding'",
+        "UPDATE call_sfu_bindings SET owner_end_recipients_json=NULL WHERE binding_id='binding'",
+        "UPDATE call_sfu_bindings SET ended_at_ms=21, end_reason='tenant_owner', owner_end_recipients_json=NULL WHERE binding_id='binding'",
+    ] {
+        assert!(db.execute(sql, tenant_params![]).await.is_err(), "{sql}");
+    }
+    db.execute(
+        "UPDATE call_sfu_bindings SET ended_at_ms=21, end_reason='deployment_operator', \
+         owner_end_recipients_json=NULL WHERE binding_id='binding'",
+        tenant_params![],
+    )
+    .await
+    .expect("finish operator request");
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
 async fn a_version_eleven_database_gains_active_call_notices_and_keeps_bindings() {
     let dir = TempDir::new().expect("tmp");
     let migrated = migrated_fixture(

@@ -70,6 +70,8 @@ pub enum AdminCallSite {
     SfuDrain,
     /// A tenant owner requested the end of a live call.
     OwnerEndCall,
+    /// A deployment operator requested the end of a live call.
+    OperatorEndCall,
     /// A room moderator used a call control.
     HostControl,
     /// A participant's publish permission is brought in line with their
@@ -97,6 +99,7 @@ impl AdminCallSite {
             Self::Reconciliation => "waddle:reconciliation",
             Self::SfuDrain => "waddle:sfu-drain",
             Self::OwnerEndCall => "waddle:owner-end-call",
+            Self::OperatorEndCall => "waddle:operator-end-call",
             Self::HostControl => "waddle:host-control",
             Self::VoiceGrant => "waddle:voice-grant",
             Self::AuthorizationRevoked => "waddle:authorization-revoked",
@@ -1382,6 +1385,7 @@ mod tests {
             (AdminCallSite::Reconciliation, "waddle:reconciliation"),
             (AdminCallSite::SfuDrain, "waddle:sfu-drain"),
             (AdminCallSite::OwnerEndCall, "waddle:owner-end-call"),
+            (AdminCallSite::OperatorEndCall, "waddle:operator-end-call"),
             (AdminCallSite::HostControl, "waddle:host-control"),
             (AdminCallSite::VoiceGrant, "waddle:voice-grant"),
             (
@@ -1409,6 +1413,8 @@ mod tests {
             AdminCallSite::WebhookTeardown,
             AdminCallSite::Reconciliation,
             AdminCallSite::SfuDrain,
+            AdminCallSite::OwnerEndCall,
+            AdminCallSite::OperatorEndCall,
             AdminCallSite::HostControl,
             AdminCallSite::VoiceGrant,
             AdminCallSite::AuthorizationRevoked,

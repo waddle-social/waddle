@@ -330,7 +330,7 @@ pub(super) async fn handle_command_iq(
         cancel_rx: None,
         chunk_tx: None,
     };
-    let result = if crate::admin::calls::is_owner_command(&node) {
+    let result = if crate::admin::calls::is_call_admin_command(&node) {
         crate::admin::calls::dispatch(registry, &state.deps.app_state, ctx).await
     } else {
         registry.dispatch(ctx).await

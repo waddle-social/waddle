@@ -38,16 +38,20 @@ The owning tenant governs the call, including visitors.
 - Notices are not kept in the room's archive. All carry XEP-0334
   `no-store`; personal notices also carry `no-copy`.
 
-### Owner-ended calls
+### Calls ended by a tenant owner or deployment operator
 
 `call-ended-by-owner` has the English body
 `The tenant owner ended this call.`
+`call-ended-by-operator` has the English body
+`A deployment operator ended this call.`
+Both codes follow the same delivery rules. The operator's UUID stays in
+the owning tenant's audit trail.
 
 - For a room call, the terminal Muji sweep sends a groupchat message from
   the room's bare JID to each current room occupant's full JID. It carries
   `no-store` and no named values. If a successor binding exists, the sweep
   skips the notice because the room has a new call.
-- For a 1:1 call, the transaction recording the owner's termination request
+- For a 1:1 call, the transaction recording the administrator's termination request
   saves the currently joined devices across teardown attempts. The server
   sends a normal message from the owning tenant's domain JID to each of those
   full JIDs. It carries `no-store` and `no-copy`.
@@ -56,9 +60,15 @@ The owning tenant governs the call, including visitors.
 
 The room notice element is
 `<notice xmlns="urn:waddle:call-notice:0" code="call-ended-by-owner"/>`.
+When both signaling devices are known, direct administrative ends use
+XEP-0166 `session-terminate` with `success` and the readable explanation.
+This changes the earlier tenant-owner reason from `expired`. XEP-0166
+reserves `expired` for exceeding a predefined time limit. SFU drain
+signaling is unchanged.
 Both paths select the readable body using the owning tenant's call language.
 Delivery is best effort after terminal state commits. A room broadcast error
-logs a warning and increments `waddle.call.owner_end.room_notice.failed`.
+logs a warning and increments `waddle.call.owner_end.room_notice.failed`
+for an owner or `waddle.call.operator_end.room_notice.failed` for an operator.
 The sweep can finish after this error, so a failed broadcast cannot delay
 the next call.
 

@@ -4,10 +4,9 @@
 //! Hard rules:
 //!
 //! - **No REST**: admin actions flow over XMPP, specifically XEP-0050.
-//! - **Owner gate**: the async helper [`is_community_owner`] is the single
-//!   source of truth for "may this JID see admin surfaces?" — every
-//!   `urn:waddle:admin:*` command handler MUST call it before doing
-//!   anything else and refuse non-owners with `<forbidden/>`.
+//! - **Owner gate**: require ownership of the addressed tenant. Only the
+//!   three live-call commands also admit a configured deployment operator.
+//!   That check lives in `calls` and never confers community ownership.
 //! - **Custom namespace**: no XEP defines "list users with prefix
 //!   search," so the V1 command lives under
 //!   `urn:waddle:admin:users:list:0` per the
@@ -61,7 +60,7 @@ pub(crate) fn administers_addressed_tenant(node: &str) -> bool {
     use waddle_xmpp::admin::{NS_ADMIN_DELETE_USER, NS_ADMIN_USERS_LIST};
     node == NS_ADMIN_DELETE_USER
         || node == NS_ADMIN_USERS_LIST
-        || calls::is_owner_command(node)
+        || calls::is_call_admin_command(node)
         || node.starts_with("urn:waddle:admin:channels:")
         || node.starts_with("urn:waddle:admin:spaces:")
 }

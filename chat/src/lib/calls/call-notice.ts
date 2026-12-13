@@ -1,6 +1,7 @@
 import { toast } from "@/ui/toaster";
-import { bareJidKey, resourceOf } from "@/lib/xmpp/jid";
-import type { WasmCallNotice } from "@/lib/xmpp/wasm-types";
+import { bareJidKey, fullJidIdentityKey, jidDomainOrEmpty, resourceOf } from "@/lib/xmpp/jid";
+import type { WasmCallNotice, WasmMessage } from "@/lib/xmpp/wasm-types";
+import { $callState, $lastCallError, clearLastCallError } from "./call-store";
 import { normalizeMucCallRoomJid } from "./muc-call-presence";
 import type { CallState } from "./types";
 
@@ -8,6 +9,87 @@ export const MUTED_BY_MODERATOR_CODE = "muted-by-moderator";
 
 const MUTED_BY_MODERATOR_TOAST_ID = "call-muted-by-moderator";
 const MUTED_BY_MODERATOR_TOAST_DURATION_MS = 5_000;
+
+function noticeTarget(call: Extract<CallState, { phase: "active" }>) {
+  return {
+    kind: call.kind,
+    room: call.kind === "muc" ? call.peer : call.join.room,
+    sid: call.sid,
+    recipient: call.join.identity,
+  };
+}
+
+// LiveKit can disconnect before the XMPP notice arrives. Remember only the
+// last call's addressing data, never its join token, until the next call.
+let recentEnd: ReturnType<typeof noticeTarget> | undefined;
+let explained = false;
+const ROOM_CLOSED = "The call room was closed.";
+
+export function clearRecentCallEnd(): void {
+  recentEnd = undefined;
+  explained = false;
+}
+
+/** A trusted administrative notice takes precedence in either arrival order. */
+export function handleRoomClosure(call: Extract<CallState, { phase: "active" }>): string | null {
+  if (explained) return null;
+  // Room broadcasts have no session ID. Only wait for one if the SFU
+  // actually closed the room, never when we chose to leave it.
+  recentEnd = noticeTarget(call);
+  return ROOM_CLOSED;
+}
+
+$callState.listen((next, previous) => {
+  if (next.phase !== "idle" && next.phase !== "ended") {
+    if (next.phase !== "active" || previous?.phase !== "active" || next.sid !== previous.sid) {
+      clearRecentCallEnd();
+    }
+  } else if (previous?.phase === "active" && previous.kind === "dm" && !explained) {
+    recentEnd = noticeTarget(previous);
+  }
+});
+
+// The initiator's tenant owns the 1:1 call, even for a visiting peer.
+function matchesDirectCall(
+  call: ReturnType<typeof noticeTarget>,
+  notice: WasmCallNotice,
+  from: string,
+): boolean {
+  if (call.kind !== "dm" || notice.values.length !== 2) return false;
+  const initiator = notice.values.find((item) => item.name === "initiator")?.value;
+  const sid = notice.values.find((item) => item.name === "sid")?.value;
+  if (!initiator || !sid) return false;
+  return jidDomainOrEmpty(initiator) === from && sid === call.sid
+    && call.room === `${initiator}::${sid}`;
+}
+
+/** Consume service notices even when stale, so they never become conversations.
+ * A notice only explains the end. LiveKit and Jingle still own teardown. */
+export function consumeCallEndNotice(message: WasmMessage, selfFullJid: string): boolean {
+  const { call_notice: notice, from, to } = message;
+  if (notice?.code !== "call-ended-by-owner" && notice?.code !== "call-ended-by-operator") return false;
+  if (!from || from.includes("/")) return false;
+  const roomNotice = message.message_type === "groupchat" && from.includes("@");
+  const directNotice = message.message_type === "normal" && !from.includes("@");
+  if (!roomNotice && !directNotice) return false;
+  const self = fullJidIdentityKey(selfFullJid);
+  if (message.carbon || !resourceOf(selfFullJid) || fullJidIdentityKey(to) !== self) return true;
+  const state = $callState.get();
+  const call = state.phase === "active" ? noticeTarget(state) : recentEnd;
+  if (!call || fullJidIdentityKey(call.recipient) !== self) return true;
+  const matches = roomNotice
+    ? call.kind === "muc" && bareJidKey(call.room) === bareJidKey(from)
+    : matchesDirectCall(call, notice, from);
+  if (!matches || explained) return true;
+  explained = true;
+  recentEnd = undefined;
+  if ($lastCallError.get() === ROOM_CLOSED) clearLastCallError();
+  const title = notice.code === "call-ended-by-owner"
+    ? "The tenant owner ended this call."
+    : "A deployment operator ended this call.";
+  toast({ id: "call-ended-by-admin", title, duration: 5_000 });
+  return true;
+}
 
 export function handleMutedByModeratorNotice(input: {
   notice: WasmCallNotice;

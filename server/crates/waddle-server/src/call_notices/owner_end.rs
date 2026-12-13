@@ -9,15 +9,24 @@ use super::{
     build_interpret_deps, build_notice_message, deliver_direct_to_full_with_registered_remote,
     tenant_language, CallNotice, CallNoticeError, CallNotices, FullJidDeliveryOutcome, NoticeTexts,
 };
+use crate::call_binding::AdminEnd;
 
-const OWNER_END_BODY: &str = "The tenant owner ended this call.";
+impl AdminEnd {
+    pub(crate) fn explanation(self) -> &'static str {
+        match self {
+            Self::TenantOwner => "The tenant owner ended this call.",
+            Self::DeploymentOperator => "A deployment operator ended this call.",
+        }
+    }
+}
 
-struct OwnerEnded;
-
-impl CallNotice for OwnerEnded {
+impl CallNotice for AdminEnd {
     fn payload(&self) -> NoticePayload {
         NoticePayload {
-            code: NoticeCode::call_ended_by_owner(),
+            code: match self {
+                Self::TenantOwner => NoticeCode::call_ended_by_owner(),
+                Self::DeploymentOperator => NoticeCode::call_ended_by_operator(),
+            },
             values: Vec::new(),
         }
     }
@@ -27,20 +36,14 @@ impl CallNotice for OwnerEnded {
     }
 
     fn texts(&self) -> NoticeTexts {
-        NoticeTexts::new(OWNER_END_BODY)
+        NoticeTexts::new(self.explanation())
     }
 }
 
 impl CallNotices<'_> {
-    pub(crate) async fn send_owner_ended_room(
+    pub(crate) async fn send_admin_ended_direct(
         &self,
-        room: &BareJid,
-    ) -> Result<(), CallNoticeError> {
-        self.send_room(room, &OwnerEnded).await
-    }
-
-    pub(crate) async fn send_owner_ended_direct(
-        &self,
+        end: AdminEnd,
         initiator: &BareJid,
         sid: &SessionId,
         recipients: &[&FullJid],
@@ -53,9 +56,9 @@ impl CallNotices<'_> {
             .active_tenant_at_account_domain(tenant.as_str())
             .ok_or(CallNoticeError::TenantUnavailable)?;
         let language = tenant_language(self.state, &owner.tenant_id)?;
-        let texts = OwnerEnded.texts();
+        let texts = end.texts();
         let (lang, body) = texts.readable(&language);
-        let mut payload = OwnerEnded.payload();
+        let mut payload = end.payload();
         payload.values = vec![
             NoticeValue {
                 name: NoticeValueName::initiator(),
@@ -85,7 +88,7 @@ impl CallNotices<'_> {
                 outcome,
                 FullJidDeliveryOutcome::Delivered | FullJidDeliveryOutcome::QueuedDetached
             ) {
-                tracing::debug!(?outcome, "owner-ended call notice recipient unavailable");
+                tracing::debug!(?outcome, "admin-ended call notice recipient unavailable");
             }
         }
         Ok(())

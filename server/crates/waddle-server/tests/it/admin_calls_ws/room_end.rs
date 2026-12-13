@@ -26,7 +26,7 @@ use super::{
 };
 
 impl Fixture {
-    async fn authority(&self) -> Arc<CallBindingAuthority> {
+    pub(super) async fn authority(&self) -> Arc<CallBindingAuthority> {
         self.manager
             .authorities()
             .await
@@ -35,7 +35,7 @@ impl Fixture {
             .expect("tenant call authority")
     }
 
-    async fn live_room(
+    pub(super) async fn live_room(
         &self,
         admin: &RecordingAdmin,
         owner: &mut WsXmppClient,
@@ -49,7 +49,7 @@ impl Fixture {
         binding
     }
 
-    async fn sweep_terminal_rooms(&self) {
+    pub(super) async fn sweep_terminal_rooms(&self) {
         let store = CallTeardownOutboxStore::try_new(self.db.clone())
             .await
             .expect("outbox store");
@@ -247,11 +247,48 @@ async fn first_termination_cause_wins_for_owner_and_sfu_drain() {
 
 #[tokio::test]
 async fn failed_room_owner_notice_is_counted_without_blocking_the_sweep() {
-    const ROOM: &str = "notice-failure@muc.example.com";
-    let metrics = acquire().await;
     let (fixture, admin, mut owner) = room_fixture().await;
-    let old = fixture.live_room(&admin, &mut owner, ROOM).await;
-    request_end(&mut owner, &old).await;
+    let old = fixture
+        .live_room(&admin, &mut owner, "notice-failure@muc.example.com")
+        .await;
+    assert_failed_notice(
+        &fixture,
+        &mut owner,
+        old,
+        "waddle.call.owner_end.room_notice.failed",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_room_operator_notice_is_counted_without_blocking_the_sweep() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let (file, fixture, _) = super::operators::setup(Arc::clone(&admin)).await;
+    fixture.register(DOMAIN, "owner").await;
+    make_deployment_owner(&fixture.state, "owner").await;
+    let mut owner = fixture.connect(DOMAIN, "owner").await;
+    let old = fixture
+        .live_room(&admin, &mut owner, "operator-failure@muc.example.com")
+        .await;
+    super::operators::grant(&file);
+    let mut operator = fixture.connect(DOMAIN, "alice").await;
+    assert_failed_notice(
+        &fixture,
+        &mut operator,
+        old,
+        "waddle.call.operator_end.room_notice.failed",
+    )
+    .await;
+}
+
+async fn assert_failed_notice(
+    fixture: &Fixture,
+    actor: &mut WsXmppClient,
+    old: CallBinding,
+    counter: &'static str,
+) {
+    let metrics = acquire().await;
+    request_end(actor, &old).await;
     assert_eq!(
         fixture
             .authority()
@@ -278,10 +315,7 @@ async fn failed_room_owner_notice_is_counted_without_blocking_the_sweep() {
     resolver.replace_table(snapshot);
     assert!(resolver.call_settings(&tenant).is_none());
     fixture.sweep_terminal_rooms().await;
-    assert_eq!(
-        metrics.counter_samples("waddle.call.owner_end.room_notice.failed"),
-        Some(vec![(1, vec![])]),
-    );
+    assert_eq!(metrics.counter_samples(counter), Some(vec![(1, vec![])]),);
 
     let (snapshot, _) = resolver.build_table_isolated(&[original]);
     resolver.replace_table(snapshot);

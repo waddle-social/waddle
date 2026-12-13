@@ -8,7 +8,7 @@ use waddle_xmpp::xep::xep0050::AdHocCommandCondition;
 use waddle_xmpp::XmppError;
 
 use super::{audit_command, inventory, storage_error};
-use crate::audit_trail::{AccountSubject, AuditResult, OwnerCallCommand};
+use crate::audit_trail::{AuditResult, CallAdmin, OwnerCallCommand};
 use crate::call_binding::{BindingId, CallBindingStore};
 use crate::call_binding_authority::CallBindingAuthorityError;
 use crate::db::{write_settled, Database, Settle};
@@ -16,7 +16,7 @@ use crate::db::{write_settled, Database, Settle};
 pub(super) async fn handle(
     command: &Command,
     db: &Database,
-    actor: AccountSubject,
+    actor: CallAdmin,
 ) -> Result<CommandResult, XmppError> {
     match command.action {
         None | Some(Action::Execute) => prompt(command, db, actor).await,
@@ -31,7 +31,7 @@ pub(super) async fn handle(
 async fn prompt(
     command: &Command,
     db: &Database,
-    actor: AccountSubject,
+    actor: CallAdmin,
 ) -> Result<CommandResult, XmppError> {
     if command.node == NS_ADMIN_CALLS_END_ALL {
         audit_command(
@@ -109,7 +109,7 @@ fn submitted<'a>(command: &'a Command, field: &str) -> Option<&'a str> {
 async fn submit(
     command: &Command,
     db: &Database,
-    actor: AccountSubject,
+    actor: CallAdmin,
 ) -> Result<CommandResult, XmppError> {
     let target = if command.node == NS_ADMIN_CALLS_END_ALL {
         if !matches!(submitted(command, call_fields::CONFIRM), Some("1" | "true")) {
@@ -156,7 +156,7 @@ async fn submit(
         let (count, result) =
             if target.is_none() || binding.as_ref().is_some_and(|call| call.end.is_none()) {
                 (
-                    Some(CallBindingStore::request_owner_termination(
+                    Some(CallBindingStore::request_admin_termination(
                         tx, target, &actor, now,
                     )?),
                     AuditResult::Succeeded,

@@ -7,6 +7,7 @@ mod call_tenant_gauge;
 pub(crate) mod caps_resolution;
 mod config;
 pub mod declared_rooms;
+mod deployment_operators;
 pub(crate) mod dual_registration;
 pub(crate) mod durable_membership;
 pub(crate) mod extension_bot;

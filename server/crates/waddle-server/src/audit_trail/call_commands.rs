@@ -9,6 +9,22 @@ use super::{current_trace_id, AccountSubject, AuditActor, AuditResult, AuditTrai
 use crate::call_binding::BindingId;
 use crate::db::WriteTransaction;
 
+/// Only these two actors can run live-call administration commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CallAdmin {
+    TenantOwner(AccountSubject),
+    DeploymentOperator(Uuid),
+}
+
+impl From<CallAdmin> for AuditActor {
+    fn from(admin: CallAdmin) -> Self {
+        match admin {
+            CallAdmin::TenantOwner(owner) => Self::TenantOwner(owner),
+            CallAdmin::DeploymentOperator(id) => Self::DeploymentOperator(id),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum OwnerCallNode {
@@ -71,7 +87,7 @@ impl OwnerCallCommand<'_> {
         self,
         tx: &mut WriteTransaction<'_, '_>,
         occurred_at_ms: i64,
-        actor: AccountSubject,
+        actor: CallAdmin,
         result: AuditResult,
     ) -> Result<(), AuditTrailError> {
         let record_id = Uuid::new_v4();
@@ -107,7 +123,7 @@ impl OwnerCallCommand<'_> {
                 call_id,
                 binding_id: call_id.and(binding_id),
                 payload_json: serde_json::to_string(&Payload {
-                    actor: AuditActor::TenantOwner(actor),
+                    actor: actor.into(),
                     result,
                     command: self,
                 })?,
