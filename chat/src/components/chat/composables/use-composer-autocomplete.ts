@@ -140,7 +140,7 @@ export function useComposerAutocomplete(input: {
   }
 
   function updateEmojiTrigger(textBefore: string, pos: number): boolean {
-    const match = textBefore.match(/(?:^|\s):([a-z0-9_+-]*)$/i);
+    const match = /(?:^|\s):([a-z0-9_+-]*)$/i.exec(textBefore);
     if (match && !showEmoji.value) void loadEmojiSearch();
     if (!match || match[1].length < 2) {
       showEmoji.value = false;
