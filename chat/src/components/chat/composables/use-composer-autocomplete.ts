@@ -139,6 +139,21 @@ export function useComposerAutocomplete(input: {
     return firstChild.textContent ?? "";
   }
 
+  function updateEmojiTrigger(textBefore: string, pos: number): boolean {
+    const match = textBefore.match(/(?:^|\s):([a-z0-9_+-]*)$/i);
+    if (match && !showEmoji.value) void loadEmojiSearch();
+    if (!match || match[1].length < 2) {
+      showEmoji.value = false;
+      return false;
+    }
+    emojiQuery.value = match[1];
+    selectedIndex.value = 0;
+    showEmoji.value = true;
+    showSlash.value = false;
+    triggerRange.value = { from: pos - match[0].trimStart().length, to: pos };
+    return true;
+  }
+
   function checkAutocompleteFromEditor() {
     // Access the underlying TipTap editor to get ProseMirror state
     const tiptapEditor = input.getTiptapEditor();
@@ -183,20 +198,7 @@ export function useComposerAutocomplete(input: {
     }
     showMentions.value = false;
 
-    const emojiMatch = textBefore.match(/(?:^|\s):([a-z0-9_+-]*)$/i);
-    if (emojiMatch && !showEmoji.value) void loadEmojiSearch();
-    if (emojiMatch && emojiMatch[1].length >= 2) {
-      emojiQuery.value = emojiMatch[1];
-      selectedIndex.value = 0;
-      showEmoji.value = true;
-      showSlash.value = false;
-      triggerRange.value = {
-        from: pos - emojiMatch[0].trimStart().length,
-        to: pos,
-      };
-      return;
-    }
-    showEmoji.value = false;
+    if (updateEmojiTrigger(textBefore, pos)) return;
 
     // Slash autocomplete is anchored to paragraph 0; if the cursor is in a
     // later paragraph, an earlier `/word` must not arm the slash submit path.

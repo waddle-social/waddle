@@ -272,9 +272,9 @@ const cellPopover = css({ width: "target.min", height: "target.min", fontSize: "
             >{{ e }}</button>
           </div>
         </template>
-        <div v-else-if="query.trim().length >= 2 && !emojiSearch" role="status" :class="pickerSearch.state">
+        <output v-else-if="query.trim().length >= 2 && !emojiSearch" :class="pickerSearch.state">
           {{ emojiSearchLoading ? "Loading emoji…" : "Emoji search unavailable" }}
-        </div>
+        </output>
         <template v-else-if="query.trim().length >= 2">
           <div :class="pickerSearch.state">
             <SearchX aria-hidden="true" />
