@@ -3,7 +3,7 @@ import { BrowserXmppClient, type LiveDmMessage } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { WasmMessage } from "../src/lib/xmpp/wasm-types";
 import { nullResumePersistence } from "../src/lib/xmpp/resume-persistence";
-import { $callState, $lastCallError, clearCallState } from "../src/lib/calls/call-store";
+import { $callState, $lastCallError, clearCallState, tearDownActiveCall } from "../src/lib/calls/call-store";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { DisconnectReason } from "./helpers/connected-livekit";
 import { MUTED_BY_MODERATOR_CODE } from "../src/lib/calls/call-notice";
@@ -156,17 +156,21 @@ describe("administrative call endings", () => {
 		expect(dms).toHaveLength(0);
 	});
 
-	test("the explanation still arrives if LiveKit disconnected before the room notice", async () => {
-		const { toasts } = await deliver(activeRoomCall, (to) => {
-			clearCallState();
-			return {
-				to,
+	test("a voluntary hangup does not claim a later room-wide notice", async () => {
+		const client = new BrowserXmppClient(session, nullResumePersistence);
+		try {
+			$callState.set({ ...activeRoomCall, join: { ...join, identity: client.fullJid } });
+			await tearDownActiveCall(null, "success");
+			deliverInboundMessage(client, makeMuteNoticeMessage({
+				to: client.fullJid,
 				message_type: "groupchat",
 				is_muc: true,
 				call_notice: { code: "call-ended-by-operator", values: [] },
-			};
-		});
-		expect(toasts.map((item) => item.title)).toEqual(["A deployment operator ended this call."]);
+			}));
+			expect(toaster.getVisibleToasts()).toHaveLength(0);
+		} finally {
+			await client.disconnect();
+		}
 	});
 
 	test.each(["notice first", "disconnect first"] as const)("room closure has one explanation (%s)", async (order) => {

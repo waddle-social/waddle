@@ -31,8 +31,12 @@ export function clearRecentCallEnd(): void {
 }
 
 /** A trusted administrative notice takes precedence in either arrival order. */
-export function roomClosedMessage(): string | null {
-  return explained ? null : ROOM_CLOSED;
+export function handleRoomClosure(call: Extract<CallState, { phase: "active" }>): string | null {
+  if (explained) return null;
+  // Room broadcasts have no session ID. Only wait for one if the SFU
+  // actually closed the room, never when we chose to leave it.
+  recentEnd = noticeTarget(call);
+  return ROOM_CLOSED;
 }
 
 $callState.listen((next, previous) => {
@@ -40,7 +44,7 @@ $callState.listen((next, previous) => {
     if (next.phase !== "active" || previous?.phase !== "active" || next.sid !== previous.sid) {
       clearRecentCallEnd();
     }
-  } else if (previous?.phase === "active" && !explained) {
+  } else if (previous?.phase === "active" && previous.kind === "dm" && !explained) {
     recentEnd = noticeTarget(previous);
   }
 });

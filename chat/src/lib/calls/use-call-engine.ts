@@ -1,6 +1,7 @@
 import { ref, type Ref } from "vue";
 import { $callState, clearCallState, reportCallError, tearDownActiveCall } from "./call-store";
-import { roomClosedMessage } from "./call-notice";
+import { handleRoomClosure } from "./call-notice";
+import type { CallState } from "./types";
 import type { CallWireSender } from "./outbound";
 import { connectionStore } from "@/lib/connection-store";
 import type { DisconnectReason } from "livekit-client";
@@ -116,7 +117,10 @@ function currentCallWireSender(): CallWireSender | null {
   return connectionStore.client?.callWireSender() ?? null;
 }
 
-function transportDisconnectMessage(reason?: DisconnectReason): string | null {
+function transportDisconnectMessage(
+  call: Extract<CallState, { phase: "active" }>,
+  reason?: DisconnectReason,
+): string | null {
   const { DisconnectReason } = liveKit();
   switch (reason) {
     case DisconnectReason.DUPLICATE_IDENTITY:
@@ -125,7 +129,7 @@ function transportDisconnectMessage(reason?: DisconnectReason): string | null {
       return "You were removed from the call.";
     case DisconnectReason.ROOM_DELETED:
     case DisconnectReason.ROOM_CLOSED:
-      return roomClosedMessage();
+      return handleRoomClosure(call);
     case DisconnectReason.SERVER_SHUTDOWN:
       return "The call service shut down unexpectedly.";
     case DisconnectReason.USER_UNAVAILABLE:
@@ -799,7 +803,7 @@ export function useCallEngine(): {
             });
           }
         }
-        const message = transportDisconnectMessage(reason);
+        const message = transportDisconnectMessage(disconnectedCall, reason);
         if (message) reportCallError(new Error(message));
       }
       remoteTracks.value = [];
