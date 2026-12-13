@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29952034,
+    "build": 29952066,
     "version": "0.1.0",
-    "length": 56787482,
-    "edSignature": "iCiSV/mnsD8fwSVwKmSxmnA3Iak/Bnx9GhA/qaM9abSMVJpnLMjIycAkuHxMO72/Da3RygdNqBh3Oh+UtHKyDA==",
+    "length": 56787808,
+    "edSignature": "23t+b3NYaJDHkLq029M+8oV/TaHB1GzYJp/rbjWpdafVQg04mr+h8S+bShVq3+VwIZbltQM3SupZOkPBVb3lBA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952034-2edc120/waddle-macos.dmg",
-    "notes": "feat(server): mute-all host control for room calls (#3656)",
-    "publishedAt": "2026-12-13T00:44:38.131Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952066-f71b9a6/waddle-macos.dmg",
+    "notes": "feat(server): tenant owner commands to list and end live calls (#3657)",
+    "publishedAt": "2026-12-13T01:19:15.758Z"
   }
 }
