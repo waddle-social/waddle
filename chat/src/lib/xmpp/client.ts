@@ -31,6 +31,8 @@ import { applyMutePresence, clearAllMuted } from "@/lib/calls/call-mute";
 import { resetMuteAllState } from "@/lib/calls/call-mute-all";
 import {
   MUTED_BY_MODERATOR_CODE,
+  clearRecentCallEnd,
+  consumeCallEndNotice,
   handleMutedByModeratorNotice,
 } from "@/lib/calls/call-notice";
 import { clearOwnRoomRoles, setOwnRoomRole } from "@/stores/own-room-role";
@@ -1789,6 +1791,7 @@ export class BrowserXmppClient {
     // closes. `tearDownActiveCall` handles every phase and clears
     // `$callState`.
     await tearDownActiveCall(xmpp as unknown as CallWireSender | null, "success");
+    clearRecentCallEnd();
     this.xmpp = null;
     if (xmpp?.leave_room) {
       for (const roomJid of joinedRooms) {
@@ -4461,6 +4464,7 @@ export class BrowserXmppClient {
       });
       return;
     }
+    if (message.call_notice && consumeCallEndNotice(message, this.fullJid)) return;
     if (
       message.call_notice?.code === MUTED_BY_MODERATOR_CODE
       && this.isBareRoomJid(message.from)
