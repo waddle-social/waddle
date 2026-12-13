@@ -49,6 +49,20 @@ $callState.listen((next, previous) => {
   }
 });
 
+// The initiator's tenant owns the 1:1 call, even for a visiting peer.
+function matchesDirectCall(
+  call: ReturnType<typeof noticeTarget>,
+  notice: WasmCallNotice,
+  from: string,
+): boolean {
+  if (call.kind !== "dm" || notice.values.length !== 2) return false;
+  const initiator = notice.values.find((item) => item.name === "initiator")?.value;
+  const sid = notice.values.find((item) => item.name === "sid")?.value;
+  if (!initiator || !sid) return false;
+  return jidDomainOrEmpty(initiator) === from && sid === call.sid
+    && call.room === `${initiator}::${sid}`;
+}
+
 /** Consume service notices even when stale, so they never become conversations.
  * A notice only explains the end. LiveKit and Jingle still own teardown. */
 export function consumeCallEndNotice(message: WasmMessage, selfFullJid: string): boolean {
@@ -63,17 +77,10 @@ export function consumeCallEndNotice(message: WasmMessage, selfFullJid: string):
   const state = $callState.get();
   const call = state.phase === "active" ? noticeTarget(state) : recentEnd;
   if (!call || fullJidIdentityKey(call.recipient) !== self) return true;
-  if (roomNotice) {
-    if (call.kind !== "muc" || bareJidKey(call.room) !== bareJidKey(from)) return true;
-  } else {
-    // The initiator's tenant owns the 1:1 call, even for a visiting peer.
-    const initiator = notice.values.find((item) => item.name === "initiator")?.value;
-    const sid = notice.values.find((item) => item.name === "sid")?.value;
-    if (call.kind !== "dm" || !initiator || !sid || notice.values.length !== 2
-      || jidDomainOrEmpty(initiator) !== from || sid !== call.sid
-      || call.room !== `${initiator}::${sid}`) return true;
-  }
-  if (explained) return true;
+  const matches = roomNotice
+    ? call.kind === "muc" && bareJidKey(call.room) === bareJidKey(from)
+    : matchesDirectCall(call, notice, from);
+  if (!matches || explained) return true;
   explained = true;
   recentEnd = undefined;
   if ($lastCallError.get() === ROOM_CLOSED) clearLastCallError();
