@@ -101,6 +101,43 @@ final class AnimatedImageDecoderTests: XCTestCase {
 
 @MainActor
 final class AnimatedImagePlaybackTests: XCTestCase {
+    func testPlaybackCrossesBatchBoundariesLoopsAndStopsOnReplacement() async throws {
+        let gif = try encodedPicture(.gif, size: CGSize(width: 48, height: 32), delays: Array(repeating: 0.1, count: 7))
+        let result = await AnimatedImageDecoder.decodeInBackground(gif, animated: true, maxPixelSize: 48)
+        let image = try XCTUnwrap(result)
+        let window = try makeWindow()
+        defer { window.close() }
+        let view = PassthroughImageView(frame: try XCTUnwrap(window.contentView).bounds)
+        window.contentView?.addSubview(view)
+        try await show(window)
+        view.update(image: image, animates: true)
+        let layer = try XCTUnwrap(view.layer?.sublayers?.first)
+
+        // Observe actual layer changes. Allow more than one loop on a busy runner.
+        var last: AnyObject? = image.poster
+        var changes = 0
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            guard let picture = layer.contents as AnyObject?, picture !== last else { continue }
+            last = picture
+            if picture === image.poster {
+                if changes >= 4 { break }
+                changes = 0
+            } else {
+                changes += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(changes, 4)
+        XCTAssertTrue(last === image.poster, "Playback did not wrap to the first frame")
+
+        let replacement = await AnimatedImageDecoder.decodeInBackground(gif, animated: false, maxPixelSize: 24)
+        let still = try XCTUnwrap(replacement)
+        view.update(image: still, animates: false)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(layer.contents as AnyObject? === still.poster, "A cancelled loop overwrote its replacement")
+    }
+
     func testPlaybackFollowsAnimationSettingAndWindowMembership() async throws {
         let image = try await decodedGIF()
         let window = try makeWindow()
