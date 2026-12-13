@@ -48,6 +48,8 @@ struct TimelineLiveChunk: View, Equatable {
                   width != nil, sample.size.width > 0, sample.size.height > 0 else { return }
             if measured != sample { measured = sample }
         }
-        .frame(width: pin?.width, height: pin?.height, alignment: .topLeading)
+        // The scroll view proposes a new width before its geometry callback runs.
+        // Pinning the old width here can keep layout cycling as the call pane closes.
+        .frame(height: pin?.height, alignment: .topLeading)
     }
 }
