@@ -5,6 +5,7 @@ import WaddleKit
 /// A XEP-0448 file, shown like a plain attachment from its plaintext
 /// `<file/>` metadata once decrypted.
 struct EncryptedAttachmentView: View {
+    @Environment(\.messageMediaLoading) private var loading
     @State private var model: EncryptedAttachmentModel
     @Binding private var openRequested: Bool
     let kind: MessageAttachmentKind
@@ -19,8 +20,19 @@ struct EncryptedAttachmentView: View {
     }
 
     var body: some View {
-        MessageMediaLoadGate(openRequested: openRequested) { canLoad in
-            content.task { if canLoad { await model.loadImage() } }
+        let fixedSize = loading == .liveTimeline && !isSticker && model.hasFixedImageSize
+        MessageMediaLoadGate(fixedSize: fixedSize) { canLoad in
+            let needsImage = canLoad || model.openWhenLoaded
+            content(fixedSize: fixedSize, needsImage: needsImage).task(id: needsImage) {
+                if needsImage {
+                    await model.loadImage()
+                } else if fixedSize, case .decrypted = model.phase {
+                    // A brief excursion beyond the warm region should not
+                    // force another download on the way back.
+                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                    model.releaseImage()
+                }
+            }
         }
             .onChange(of: openRequested, initial: true) { _, requested in
                 guard requested else { return }
@@ -36,14 +48,24 @@ struct EncryptedAttachmentView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(fixedSize: Bool, needsImage: Bool) -> some View {
         switch model.phase {
         case .idle:
             EncryptedAttachmentIdleCard(file: model.file, kind: kind) {
                 Task { await model.openFile() }
             }
-        case .loading:
-            EncryptedAttachmentLoadingCard(file: model.file, kind: kind)
+        case .loading, .opening:
+            if fixedSize {
+                SizedMessageImage(file: model.file) { _ in
+                    Color.clear.overlay {
+                        if needsImage {
+                            ProgressView().accessibilityLabel(Text("Decrypting \(model.file.displayName)"))
+                        }
+                    }
+                }
+            } else {
+                EncryptedAttachmentLoadingCard(file: model.file, kind: kind)
+            }
         case .failed:
             EncryptedAttachmentFailedCard(file: model.file) {
                 Task { await model.retry() }

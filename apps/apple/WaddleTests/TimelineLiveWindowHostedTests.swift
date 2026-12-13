@@ -29,34 +29,23 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
 
     func testFixedMediaReleasesItsContentFarFromTheViewportAndRestoresIt() throws {
         var loaded = false
-        let content = ScrollView {
-            VStack(spacing: 0) {
-                MessageMediaLoadGate(fixedSize: true) { canLoad in
-                    Color.clear.onChange(of: canLoad, initial: true) { loaded = canLoad }
-                }
-                .frame(width: 120, height: 120)
-                Color.clear.frame(height: 2_000)
+        let content = VStack(spacing: 0) {
+            MessageMediaLoadGate(fixedSize: true) { canLoad in
+                Color.clear.onChange(of: canLoad, initial: true) { loaded = canLoad }
             }
+            .frame(width: 120, height: 120)
+            Color.clear.frame(height: 2_000)
         }
         .environment(\.messageMediaLoading, .liveTimeline)
-        .frame(width: 240, height: 320)
-        let window = NSWindow(
-            contentRect: CGRect(x: -20_000, y: -20_000, width: 240, height: 320),
-            styleMask: [.titled], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: content)
-        window.orderFront(nil)
-        defer { HostedSplitShell.close(window) }
-        let view = try XCTUnwrap(window.contentView)
-        XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { loaded })
-        let scroll = try XCTUnwrap(HostedSplitShell.timelineScrollView(in: view))
-        let height = scroll.contentView.documentRect.height
-        HostedSplitShell.scrollTimeline(scroll, to: .bottom)
-        XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { !loaded })
-        XCTAssertEqual(scroll.contentView.documentRect.height, height, accuracy: 1)
-        HostedSplitShell.scrollTimeline(scroll, to: .top)
-        XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { loaded })
+        try HostedSplitShell.withScrollWindow(content) { view, scroll in
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { loaded })
+            let height = scroll.contentView.documentRect.height
+            HostedSplitShell.scrollTimeline(scroll, to: .bottom)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { !loaded })
+            XCTAssertEqual(scroll.contentView.documentRect.height, height, accuracy: 1)
+            HostedSplitShell.scrollTimeline(scroll, to: .top)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { loaded })
+        }
     }
 
     func testOpensAtNewestAndFillsWithoutShowingThePill() throws {
@@ -96,12 +85,16 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
     }
 
     func testReturningToLiveEdgeTrimsFiveHundredArrivalsWithoutMovingNewestRow() throws {
-        try withTimelineHostedRoom(keepsRowsLive: true) { room in
+        try withTimelineHostedRoom(keepsRowsLive: true, recordsEntries: true) { room in
             room.scroll(to: .bottom, inset: room.viewportHeight * 2)
             XCTAssertTrue(room.settle { room.state?.isAtLiveEdge == false })
+            let anchor = try XCTUnwrap(room.rowFrames.first)
             publishArrivals(500, in: room)
             XCTAssertTrue(room.settle { room.state?.renderedRange == 1_880..<2_500 })
             XCTAssertEqual(room.state?.mode, .live)
+            XCTAssertEqual(room.state?.unseenCount, 500)
+            XCTAssertEqual(try XCTUnwrap(room.frame(of: anchor.id)).top, anchor.top, accuracy: 1)
+            XCTAssertLessThanOrEqual(room.rows.entries.count, 150, "Distant arrivals must not all mount while reading history")
             let newest = room.timeline.feedIndex.id(at: 2_499)
             let revision = room.timeline.revision
             // Observe the newest row before the marker is visible. The clip scrolls
@@ -135,6 +128,20 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
             XCTAssertEqual(room.state?.range, 1_730..<2_000)
             XCTAssertEqual(room.state?.mode, .lazy)
             XCTAssertTrue(room.sample.port.historyRequests.isEmpty)
+        }
+    }
+
+    func testCanRevealAnArrivalOutsideTheMountedChunks() throws {
+        try withTimelineHostedRoom(keepsRowsLive: true, recordsEntries: true) { room in
+            room.scroll(to: .bottom, inset: room.viewportHeight * 2)
+            XCTAssertTrue(room.settle { room.state?.isAtLiveEdge == false })
+            publishArrivals(500, in: room)
+            let id = room.timeline.feedIndex.id(at: 2_250)
+            XCTAssertTrue(room.settle { room.state?.unseenCount == 500 })
+            XCTAssertNil(room.rows.entries[id])
+            try room.reveal(position: 2_250)
+            XCTAssertNotNil(room.rows.entries[id])
+            XCTAssertEqual(room.state?.mode, .live)
         }
     }
 

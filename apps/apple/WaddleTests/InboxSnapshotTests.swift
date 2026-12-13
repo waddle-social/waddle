@@ -81,6 +81,35 @@ final class InboxSnapshotTests: XCTestCase {
         let decryptedProbe = AttachmentSizeProbe()
         XCTAssertNotNil(renderHuddle(MeasureAttachment(probe: decryptedProbe) { decrypted }, theme: .daylight, width: 375))
         XCTAssertEqual(decryptedProbe.size, CGSize(width: 253, height: 126.5))
+
+        let source = try EncryptedUpload(sealing: InboxImageProtocol.landscape).source(at: file.url)
+        let pending = EncryptedAttachmentView(
+            file: file, source: source, kind: .image, isSticker: false, openRequested: .constant(false)
+        )
+        let pendingProbe = AttachmentSizeProbe()
+        let live = MeasureAttachment(probe: pendingProbe) { pending }.environment(\.messageMediaLoading, .liveTimeline)
+        XCTAssertNotNil(renderHuddle(live, theme: .daylight, width: 375))
+        XCTAssertEqual(pendingProbe.size, decryptedProbe.size)
+    }
+
+    func testLivePhotoReleasesDecryptedBytesAndOpensAgainFromTheMenu() async throws {
+        let upload = try EncryptedUpload(sealing: InboxImageProtocol.landscape)
+        let url = try XCTUnwrap(URL(string: "https://media.inbox.test/photo.enc"))
+        let file = SharedFile(url: url, mediaType: "image/png", width: 1200, height: 600, disposition: .inline)
+        let model = EncryptedAttachmentModel(file: file, source: upload.source(at: url))
+        await model.loadImage { _, _ in upload.ciphertext }
+        guard case .decrypted = model.phase else { return XCTFail("Expected the decrypted photo") }
+
+        model.releaseImage()
+        guard case .loading = model.phase else { return XCTFail("The row still holds the photo") }
+        await model.requestOpen()
+        XCTAssertTrue(model.openWhenLoaded)
+        await model.loadImage { _, _ in upload.ciphertext }
+        let preview = try XCTUnwrap(model.previewURL)
+        defer { DecryptedFileStore.remove(preview) }
+        model.releaseImage()
+        XCTAssertEqual(try Data(contentsOf: preview), InboxImageProtocol.landscape)
+        XCTAssertEqual(model.previewURL, preview)
     }
 
     func testCompactThreadLandscape() async throws {

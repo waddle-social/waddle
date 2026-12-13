@@ -1,12 +1,30 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import XCTest
 import WaddleKit
 @testable import Waddle
 
 /// Hosts the split shell in a real window so SwiftUI installs the AppKit toolbar.
 @MainActor
 enum HostedSplitShell {
+    /// Host a media slot in a real viewport without building a whole conversation.
+    static func withScrollWindow(
+        _ content: some View, check: (NSView, NSScrollView) throws -> Void
+    ) throws {
+        let window = NSWindow(
+            contentRect: CGRect(x: -20_000, y: -20_000, width: 240, height: 320),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: ScrollView { content }.frame(width: 240, height: 320))
+        window.orderFront(nil)
+        defer { close(window) }
+        let view = try XCTUnwrap(window.contentView)
+        XCTAssertTrue(settleLayout(of: view) { true })
+        try check(view, XCTUnwrap(timelineScrollView(in: view)))
+    }
+
     static func makeWindow(
         for sample: SampleSession, imageStore: RemoteImageStore = .shared,
         timelineKeepsNewestRowsLive: Bool = false,

@@ -66,17 +66,15 @@ extension EnvironmentValues {
     @Entry var messageMediaLoading = MessageMediaLoading.immediate
 }
 
-/// A lazy stack can prefetch rows, and a visible row can extend below its
-/// viewport. Start each automatic media load when its own slot comes into view.
+/// Defer automatic loads for distant media. A slot that can change size
+/// stays loaded once seen, so removing it cannot move the reader.
 struct MessageMediaLoadGate<Content: View>: View {
     @Environment(\.messageMediaLoading) private var loading
     @State private var canLoad = false
-    private let openRequested: Bool
     private let fixedSize: Bool
     private let content: (Bool) -> Content
 
-    init(openRequested: Bool = false, fixedSize: Bool = false, @ViewBuilder content: @escaping (Bool) -> Content) {
-        self.openRequested = openRequested
+    init(fixedSize: Bool = false, @ViewBuilder content: @escaping (Bool) -> Content) {
         self.fixedSize = fixedSize
         self.content = content
     }
@@ -94,10 +92,6 @@ struct MessageMediaLoadGate<Content: View>: View {
                 }
         } else if loading != .immediate, !canLoad {
             content(false)
-                .onChange(of: openRequested, initial: true) {
-                    // The message menu can open a file below the viewport.
-                    if openRequested { canLoad = true }
-                }
                 .onGeometryChange(for: Bool.self) { geometry in
                     let space = NamedCoordinateSpace.scrollView(axis: .vertical)
                     return MessageMediaVisibility.allowsLoad(

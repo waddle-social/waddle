@@ -6,6 +6,29 @@ import XCTest
 
 @MainActor
 final class MessageAttachmentPlayerSnapshotTests: XCTestCase {
+    #if os(macOS)
+    func testScrollingAwayStopsPlaybackOnlyInLiveRows() throws {
+        var playing = true
+        var ordinary = true
+        let content = VStack(spacing: 0) {
+            Color.clear.frame(height: 120)
+                .modifier(MessagePlaybackLifetime(hasPlayer: true) { playing = false })
+                .environment(\.messageMediaLoading, .liveTimeline)
+            Color.clear.frame(height: 120)
+                .modifier(MessagePlaybackLifetime(hasPlayer: true) { ordinary = false })
+            Color.clear.frame(height: 2_000)
+        }
+        try HostedSplitShell.withScrollWindow(content) { view, scroll in
+            HostedSplitShell.scrollTimeline(scroll, to: .top, inset: 60)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { true })
+            XCTAssertTrue(playing, "Partial visibility keeps playback alive")
+            HostedSplitShell.scrollTimeline(scroll, to: .bottom)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { !playing })
+            XCTAssertTrue(ordinary, "Outside live rows, disappearance still owns playback")
+        }
+    }
+    #endif
+
     func testIdleAudio() throws {
         #if os(macOS)
         // The audio scrubber is an AppKit slider; macOS before the goldens'
