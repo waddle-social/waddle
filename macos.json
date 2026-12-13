@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29952718,
+    "build": 29953084,
     "version": "0.1.0",
-    "length": 56781272,
-    "edSignature": "1vfscWtjmqvtLvZLXGyJ/8OMzErMBIz9IdIG8MRWziw6bA+UybVoEuA4NpzBaBR+6Si400RdvTTj/eMMJyiaDw==",
+    "length": 56781813,
+    "edSignature": "JPLTUmnME28LSNjOqzfwpUTccidZvCiyJS3Amvv9ZdnFGaquddkFAQwlkrBJg7S72fBV0vkh3lbZs1BIStQwBA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952718-078958d/waddle-macos.dmg",
-    "notes": "fix(clients): keep thread history, inbox reads and notifications consistent after retractions (#3673)",
-    "publishedAt": "2026-12-13T12:08:30.758Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29953084-4ed50ec/waddle-macos.dmg",
+    "notes": "fix(apple): let the live timeline expand when a Mac call ends (#3675)",
+    "publishedAt": "2026-12-13T18:15:24.035Z"
   }
 }
