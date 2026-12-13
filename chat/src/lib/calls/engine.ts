@@ -1,25 +1,26 @@
-import {
+import type {
   ConnectionQuality,
   ConnectionState,
   DisconnectReason,
   Room,
   RoomEvent,
   Track,
-  type LocalParticipant,
-  type LocalTrack,
-  type LocalTrackPublication,
-  type Participant,
-  type RemoteParticipant,
-  type RemoteTrack,
-  type RemoteTrackPublication,
-  type TrackPublication,
-  type AudioCaptureOptions,
-  type RoomConnectOptions,
-  type RoomOptions,
-  type RoomEventCallbacks,
-  type TrackPublishOptions,
-  type VideoCaptureOptions,
+  LocalParticipant,
+  LocalTrack,
+  LocalTrackPublication,
+  Participant,
+  RemoteParticipant,
+  RemoteTrack,
+  RemoteTrackPublication,
+  TrackPublication,
+  AudioCaptureOptions,
+  RoomConnectOptions,
+  RoomOptions,
+  RoomEventCallbacks,
+  TrackPublishOptions,
+  VideoCaptureOptions,
 } from "livekit-client";
+import { liveKit, loadLiveKit } from "./livekit";
 import { videoPublishPlan, type CameraPublishPlan } from "./video-codec/video-publish";
 import { audioPublishOptions } from "./audio-publish";
 import {
@@ -477,7 +478,10 @@ export class CallEngine {
     this.makeAiNoiseProcessor = opts?.makeAiNoiseProcessor ?? makeNoiseProcessor;
     this.backgroundOps = opts?.backgroundOps ?? cameraBackgroundOps;
     this.codecSupport = opts?.videoCodecSupport ?? videoCodecSupport(currentVideoCodecSupportEnv());
-    this.makeRoom = opts?.makeRoom ?? ((options) => new Room(options));
+    this.makeRoom = opts?.makeRoom ?? ((options) => {
+      const { Room } = liveKit();
+      return new Room(options);
+    });
     this.iceRefreshClock = opts?.iceRefreshClock;
   }
 
@@ -550,9 +554,9 @@ export class CallEngine {
     this.connecting = true;
     const generation = ++this.connectGeneration;
     try {
-      // Preserve the synchronous all-default path: only an actual saved id
-      // needs enumeration. This keeps disconnect-during-connect semantics from
-      // acquiring an extra microtask window before the Room is constructed.
+      // A hangup during the first SDK download must not open an orphan room.
+      await loadLiveKit();
+      if (this.connectGeneration !== generation) return;
       let resolvedMic = defaultCallDevicePreference();
       let resolvedCam = defaultCallDevicePreference();
       let resolvedSpeaker = defaultCallDevicePreference();
@@ -803,7 +807,7 @@ export class CallEngine {
     room: Room,
     generation: number,
   ): Promise<void> {
-    const publication = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+    const publication = room.localParticipant.getTrackPublication(liveKit().Track.Source.Microphone);
     if (!publication || publication.isMuted) return;
     const track = publication.track;
     if (!track) return;
@@ -872,7 +876,7 @@ export class CallEngine {
    * the mic is muted (nothing to attach to).
    */
   private micProcessorTrack(): ProcessorCapableTrack | null {
-    const publication = this.room?.localParticipant.getTrackPublication(Track.Source.Microphone);
+    const publication = this.room?.localParticipant.getTrackPublication(liveKit().Track.Source.Microphone);
     if (!publication || publication.isMuted) return null;
     const track = publication.track as unknown as ProcessorCapableTrack | undefined;
     return track && typeof track.getProcessor === "function" ? track : null;
@@ -981,7 +985,7 @@ export class CallEngine {
    * live / it is muted (nothing to attach to).
    */
   private cameraProcessorTrack(): CameraProcessorTrack | null {
-    const publication = this.room?.localParticipant.getTrackPublication(Track.Source.Camera);
+    const publication = this.room?.localParticipant.getTrackPublication(liveKit().Track.Source.Camera);
     if (!publication || publication.isMuted) return null;
     const track = publication.track as unknown as CameraProcessorTrack | undefined;
     return track && typeof track.getProcessor === "function" ? track : null;
@@ -1220,6 +1224,7 @@ export class CallEngine {
       };
       this.scopedRoomListeners.set(room, scoped);
     }
+    const { RoomEvent } = liveKit();
     update(RoomEvent.TrackSubscribed, this.handleTrackSubscribed);
     update(RoomEvent.TrackUnsubscribed, this.handleTrackUnsubscribed);
     update(RoomEvent.LocalTrackPublished, this.handleLocalTrackPublished);
@@ -1244,6 +1249,7 @@ export class CallEngine {
   private stopRoomProcessors(room: Room): Promise<void> {
     const stops: Array<Promise<unknown>> = [];
     const seen = new Set<ProcessorCapableTrack | CameraProcessorTrack>();
+    const { Track } = liveKit();
     const sources = [Track.Source.Microphone, Track.Source.Camera] as const;
     for (const source of sources) {
       const track = room.localParticipant?.getTrackPublication?.(source)
@@ -1367,6 +1373,7 @@ export class CallEngine {
     publication: LocalTrackPublication,
     participant: LocalParticipant,
   ) => {
+    const { Track } = liveKit();
     // Recompute the mic-processing readout FIRST, decoupled from the
     // track-dependent event below. LiveKit can deliver an unpublish whose
     // `publication.track` is already detached (the underlying
@@ -1514,6 +1521,7 @@ export class CallEngine {
     participant: Participant,
     muted: boolean,
   ): void => {
+    const { Track } = liveKit();
     if (!participant.isLocal) {
       if (publication.source !== Track.Source.Microphone) return;
       this.emit("remoteTrackMuteChanged", {
@@ -1549,7 +1557,7 @@ export class CallEngine {
   private computeMicAudioProcessing(): MicAudioProcessing {
     const room = this.room;
     if (!room) return { kind: "no-mic" };
-    const publication = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+    const publication = room.localParticipant.getTrackPublication(liveKit().Track.Source.Microphone);
     if (!publication || publication.isMuted) return { kind: "no-mic" };
     const mediaStreamTrack = publication.track?.mediaStreamTrack;
     if (!mediaStreamTrack || mediaStreamTrack.readyState !== "live") {
@@ -1577,7 +1585,7 @@ export class CallEngine {
   };
 
   private handleConnectionStateChanged = (state: ConnectionState): void => {
-    if (state === ConnectionState.Reconnecting) {
+    if (state === liveKit().ConnectionState.Reconnecting) {
       // No public live-update API exists in livekit-client 2.19. Refresh now
       // so the retained rtcConfig is ready if this reconnect becomes a full
       // PeerConnection rebuild; the active PC itself is not reconfigured.
@@ -1647,6 +1655,7 @@ function normalizeParticipantAudioVolume(volume: number | undefined): number {
 }
 
 function mapKind(kind: Track.Kind): "audio" | "video" | null {
+  const { Track } = liveKit();
   if (kind === Track.Kind.Audio) return "audio";
   if (kind === Track.Kind.Video) return "video";
   return null;
@@ -1656,6 +1665,7 @@ export function mapTrackSource(
   source: Track.Source,
   fallbackKind: "audio" | "video" = "video",
 ): CallTrackSource {
+  const { Track } = liveKit();
   if (source === Track.Source.Microphone) return "microphone";
   if (source === Track.Source.ScreenShare) return "screen_share";
   if (source === Track.Source.ScreenShareAudio) return "screen_share_audio";
@@ -1670,6 +1680,7 @@ export function mapTrackSource(
 export function mapLiveKitConnectionQuality(
   quality: ConnectionQuality,
 ): CallConnectionQuality {
+  const { ConnectionQuality } = liveKit();
   switch (quality) {
     case ConnectionQuality.Excellent:
       return "excellent";
@@ -1694,6 +1705,7 @@ export function mapLiveKitConnectionQuality(
 export function mapLiveKitConnectionState(
   state: ConnectionState,
 ): CallConnectionPhase {
+  const { ConnectionState } = liveKit();
   switch (state) {
     case ConnectionState.Connected:
       return "connected";

@@ -50,7 +50,7 @@ import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { connectionStore } from "../src/lib/connection-store";
 import { occupantJidDirectory } from "../src/lib/avatars/author-jid";
-import { DisconnectReason } from "livekit-client";
+import { DisconnectReason } from "./helpers/connected-livekit";
 import type { WaddleSession } from "../src/lib/server-auth";
 import { __resetCallLifecycleTelemetryForTesting } from "../src/lib/calls/call-lifecycle-telemetry";
 import { __setFaroForTesting } from "../src/lib/telemetry";

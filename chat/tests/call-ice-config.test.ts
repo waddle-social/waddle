@@ -169,6 +169,18 @@ describe("XEP-0215 credential refresh scheduling", () => {
 });
 
 describe("CallEngine.connect — XEP-0215 ICE injection", () => {
+  test("a hangup while loading LiveKit prevents connection and permits a fresh call", async () => {
+    const room = stubRoom();
+    const engine = engineWith(room);
+    const first = engine.connect(join(), { audio: false, video: false });
+    await engine.disconnect();
+    await first;
+    expect(room.connectCalls).toHaveLength(0);
+    await engine.connect(join(), { audio: false, video: false });
+    expect(room.connectCalls).toHaveLength(1);
+    await engine.disconnect();
+  });
+
   test("passes the mapped iceServers via rtcConfig at connect", async () => {
     const room = stubRoom();
     await engineWith(room).connect(join(), { audio: false, video: false, iceServers });
@@ -334,6 +346,7 @@ describe("CallEngine.connect — XEP-0215 ICE injection", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const connecting = Promise.withResolvers<void>();
     let built = 0;
     let roomsDisconnected = 0;
     const makeRoom = () => {
@@ -344,6 +357,7 @@ describe("CallEngine.connect — XEP-0215 ICE injection", () => {
         },
         removeAllListeners() {},
         async connect() {
+          connecting.resolve();
           await gate;
         },
         async disconnect() {
@@ -364,6 +378,7 @@ describe("CallEngine.connect — XEP-0215 ICE injection", () => {
     });
 
     const first = engine.connect(join(), { audio: false, video: false });
+    await connecting.promise;
     await engine.disconnect(); // cancel mid-connect, before the Room is published
     release();
     await first; // resolves but must abandon (tear down) its Room, not publish it

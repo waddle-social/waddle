@@ -46,7 +46,7 @@ import {
 } from "../src/lib/calls/muc-call-live-participants";
 import { connectionStore } from "../src/lib/connection-store";
 import type { LiveKitJoin } from "../src/lib/calls/types";
-import { Track } from "livekit-client";
+import { Track } from "./helpers/connected-livekit";
 import { renderVueComponent as renderSfcComponent } from "./helpers/render-vue-sfc";
 import { $callUiMode } from "../src/lib/calls/ui-mode";
 import {

@@ -54,3 +54,22 @@ Previously started
 operations and queued messages with an already captured room JID retain that
 exact destination. This does not migrate routes or stored state, qualify space
 identities, define new JID canonicalization, or enable federation.
+
+### Checking release recovery
+
+Run `bun run build:lib` and `bun run smoke:lib` with Chromium installed
+(set `CHROMIUM_PATH` to its executable if needed). The smoke test makes
+the first WASM module request return 404 during server lookup, clicks
+Refresh and checks that the next lookup fetches the module successfully.
+
+In a signed-in tab, leave an update waiting while joining a call. Refresh
+should appear only after leaving. Dismiss the notice and check that
+Settings → About still offers Refresh. The worker keeps previously fetched
+hashed assets for one extra release. An asset never fetched by that tab
+may require a refresh if the deployment no longer serves it.
+
+When Faro is configured, sum the `count` values of
+`chat.client.chunk.failed` by release and `chunk` (`wasm`, `calls`, `emoji`).
+Investigate three or more failures for one release in five minutes by
+checking its asset availability and cache headers. The counter includes
+network failures and does not establish that a deployment removed a file.

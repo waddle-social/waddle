@@ -24,7 +24,7 @@ import {
 } from "../src/lib/calls/call-lifecycle-telemetry";
 import { __setFaroForTesting } from "../src/lib/telemetry";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
-import { DisconnectReason, type Room } from "livekit-client";
+import { DisconnectReason, type Room } from "./helpers/connected-livekit";
 import {
   $mucCallLeavingRooms,
   $mucCallLiveParticipants,

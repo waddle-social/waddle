@@ -71,6 +71,20 @@ watch(
     if (!sid) return;
     const active = state.value;
     if (active.phase !== "active" || active.sid !== sid) return;
+    // Hangup or redial can happen while ICE, the SDK or Room.connect is pending.
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+      $callConnecting.set(false);
+      void engine.disconnect();
+      // Fresh call starts in split mode — expanded is per-call, not
+      // a sticky preference. Otherwise hanging up an expanded call
+      // would leave the next call's split surface invisible because
+      // the mode was still "expanded".
+      if ($callUiMode.get() !== "split") {
+        $callUiMode.set(resetCallUiModeAfterCallEnd());
+      }
+    });
     $callConnecting.set(true);
     // Optimistic baseline shown while connecting; also clears any media
     // notice left over from the previous call.
@@ -84,7 +98,7 @@ watch(
       // same active call before connecting — a hang-up + redial during the
       // fetch would otherwise open a LiveKit session against a stale join/sid.
       const current = state.value;
-      if (current.phase !== "active" || current.sid !== sid) return;
+      if (cancelled || current.phase !== "active" || current.sid !== sid) return;
       await engine.connect(current.join, {
         ...current.media,
         iceServers: iceServerBundle.servers,
@@ -96,8 +110,10 @@ watch(
       // receive-only participant and the engine emits `mediaDevicesError`
       // (surfaced as a non-blocking notice). Reconcile the toggle UI to
       // what ACTUALLY published rather than the requested media.
-      seedCallControlsFromEngine(engine);
+      if (!cancelled) seedCallControlsFromEngine(engine);
     } catch (err) {
+      const current = $callState.get();
+      if (cancelled || current.phase !== "active" || current.sid !== sid) return;
       // Only GENUINE join failures reach here now — failures that happen
       // BEFORE or DURING room.connect(): an invalid LiveKit grant, or a
       // dead/rejected transport. Capture (mic/cam) runs AFTER connect and
@@ -113,18 +129,8 @@ watch(
       await engineDisconnected.catch(reportCallError);
       reportCallError(err);
     } finally {
-      $callConnecting.set(false);
+      if (!cancelled) $callConnecting.set(false);
     }
-    onCleanup(() => {
-      void engine.disconnect();
-      // Fresh call starts in split mode — expanded is per-call, not
-      // a sticky preference. Otherwise hanging up an expanded call
-      // would leave the next call's split surface invisible because
-      // the mode was still "expanded".
-      if ($callUiMode.get() !== "split") {
-        $callUiMode.set(resetCallUiModeAfterCallEnd());
-      }
-    });
   },
   { immediate: true },
 );

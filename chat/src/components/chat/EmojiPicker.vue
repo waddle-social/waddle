@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } f
 import { css } from "styled-system/css";
 import { iconbtn } from "styled-system/recipes";
 import { Search, SearchX, X } from "lucide-vue-next";
-import { searchEmoji } from "@/lib/emoji";
+import { emojiSearch, emojiSearchLoading, loadEmojiSearch } from "@/lib/emoji-search";
 import { pickerSearch } from "./composer-classes";
 
 const props = withDefaults(
@@ -85,7 +85,7 @@ function saveRecent(emoji: string) {
 const searchResults = computed(() => {
   const q = query.value.trim();
   if (q.length < 2) return [];
-  return searchEmoji(q, 60).map((r) => r.emoji);
+  return emojiSearch.value?.(q, 60).map((r) => r.emoji) ?? [];
 });
 
 const panelEl = ref<HTMLElement | null>(null);
@@ -165,6 +165,7 @@ watch(
   () => props.open,
   (open) => {
     if (open) {
+      void loadEmojiSearch();
       loadRecents();
       attachWindowListeners();
       query.value = "";
@@ -271,6 +272,9 @@ const cellPopover = css({ width: "target.min", height: "target.min", fontSize: "
             >{{ e }}</button>
           </div>
         </template>
+        <div v-else-if="query.trim().length >= 2 && !emojiSearch" role="status" :class="pickerSearch.state">
+          {{ emojiSearchLoading ? "Loading emoji…" : "Emoji search unavailable" }}
+        </div>
         <template v-else-if="query.trim().length >= 2">
           <div :class="pickerSearch.state">
             <SearchX aria-hidden="true" />

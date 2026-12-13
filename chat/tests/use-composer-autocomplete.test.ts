@@ -1,5 +1,5 @@
 import { describe, expect, test, mock } from "bun:test";
-import { effectScope, nextTick } from "vue";
+import { effectScope, nextTick, watch } from "vue";
 import { useComposerAutocomplete } from "../src/components/chat/composables/use-composer-autocomplete";
 import type { MentionCandidate } from "../src/lib/mentions";
 import { displayNameDirectory } from "../src/lib/display-names";
@@ -209,18 +209,30 @@ describe("useComposerAutocomplete directory mentions", () => {
 });
 
 describe("useComposerAutocomplete emoji trigger", () => {
-  test("arms only once the shortcode query has two characters", () => {
+  test("holds Enter during the first lookup and completes only the current shortcode", async () => {
     const short = makeEditor(["ok :s"], { para: 0, offset: 5 });
     const { api: apiShort, stop: stopShort } = makeHarness({ editor: short.editor });
     apiShort.checkAutocompleteFromEditor();
     expect(apiShort.showEmoji.value).toBe(false);
     stopShort();
 
-    const long = makeEditor(["ok :smile"], { para: 0, offset: 9 });
+    const text = ["ok :smile"];
+    const long = makeEditor(text, { para: 0, offset: 9 });
     const { api, stop } = makeHarness({ editor: long.editor });
     api.checkAutocompleteFromEditor();
     expect(api.showEmoji.value).toBe(true);
-    expect(api.emojiResults.value.length).toBeGreaterThan(0);
+    expect(api.emojiResults.value).toEqual([]);
+    expect(api.selectAutocompleteResult()).toBe(true);
+    expect(long.chains).toHaveLength(0);
+
+    text[0] = "ok :pizza";
+    api.checkAutocompleteFromEditor();
+    await new Promise<void>((resolve) => {
+      watch(api.emojiResults, () => resolve(), { once: true });
+    });
+    expect(api.emojiResults.value[0]?.emoji).toBe("🍕");
+    expect(api.selectAutocompleteResult()).toBe(true);
+    expect(long.chains[0]?.insertContentAt?.content).toBe("🍕 ");
     stop();
   });
 });

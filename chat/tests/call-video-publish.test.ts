@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BackupCodecPolicy } from "livekit-client";
+import { BackupCodecPolicy } from "./helpers/connected-livekit";
 import { videoCodecSupport } from "../src/lib/calls/video-codec/support";
 import { videoPublishPlan } from "../src/lib/calls/video-codec/video-publish";
 

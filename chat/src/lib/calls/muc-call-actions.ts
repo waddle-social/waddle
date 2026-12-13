@@ -1,3 +1,4 @@
+import { atom } from "nanostores";
 import {
   $callState,
   beginMucCall,
@@ -23,6 +24,9 @@ import {
   markCallAttemptAccepted,
   reportFailedCallAttempt,
 } from "./call-lifecycle-telemetry";
+
+// Joining the room can take place before the call enters muc-pending.
+export const $startingRoomCalls = atom(0);
 
 type MucCallStartActionOptions = {
   roomJid: string;
@@ -73,6 +77,7 @@ export async function startMucCallAction({
     return false;
   }
   setStarting(true);
+  $startingRoomCalls.set($startingRoomCalls.get() + 1);
   try {
     await ensureJoined?.();
     if (tryResumeFirst) {
@@ -99,6 +104,7 @@ export async function startMucCallAction({
     reportCallError(err);
     return false;
   } finally {
+    $startingRoomCalls.set($startingRoomCalls.get() - 1);
     setStarting(false);
   }
 }

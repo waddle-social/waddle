@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { RoomEvent, Track } from "livekit-client";
+import { RoomEvent, Track } from "./helpers/connected-livekit";
 import { CallEngine, type RemoteMediaTrack } from "../src/lib/calls/engine";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { $callMicEnabled, resetCallControls, toggleMic } from "../src/lib/calls/call-controls";

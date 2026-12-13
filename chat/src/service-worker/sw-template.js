@@ -15,22 +15,32 @@ const PRECACHE_URLS = [
   "/android-chrome-512x512.png",
 ];
 
+// Record the two most recently activated releases. A long-lived tab can
+// outlast many waiting workers, none of which should displace either build.
+const RELEASES = "waddle-releases";
+async function pruneReleases(activating) {
+  const releases = await caches.open(RELEASES);
+  const active = await releases.match("/sw.js");
+  const keys = (await caches.keys()).filter((key) =>
+    key.startsWith("waddle-") && key !== RELEASES && key !== CACHE_NAME,
+  );
+  // On first upgrade the previous worker has no activation record.
+  let keep = active ? await active.json() : keys.slice(0, 1);
+  if (activating && keep[0] !== CACHE_NAME) {
+    keep = [CACHE_NAME, ...keep.slice(0, 1)];
+    await releases.put("/sw.js", Response.json(keep));
+  }
+  await Promise.all(keys.filter((key) => !keep.includes(key)).map((key) => caches.delete(key)));
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)),
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).then(() => pruneReleases(false)),
   );
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key.startsWith("waddle-") && key !== CACHE_NAME)
-          .map((key) => caches.delete(key)),
-      ),
-    ).then(() => self.clients.claim()),
-  );
+  event.waitUntil(pruneReleases(true).then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -43,35 +53,26 @@ self.addEventListener("fetch", (event) => {
   // Navigation requests: network-first, offline fallback
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(() => caches.match("/offline.html")),
+      fetch(request).catch(() => caches.match("/offline.html", { cacheName: CACHE_NAME })),
     );
     return;
   }
 
-  // Static assets (Astro bundles, icons, manifest): cache-first
-  if (
-    url.pathname.startsWith("/_astro/") ||
-    url.pathname === "/manifest.webmanifest" ||
-    url.pathname === "/waddle-logo.svg" ||
-    url.pathname === "/favicon.ico" ||
-    url.pathname === "/favicon-16x16.png" ||
-    url.pathname === "/favicon-32x32.png" ||
-    url.pathname === "/apple-touch-icon.png" ||
-    url.pathname === NOTIFICATION_ICON_URL ||
-    url.pathname === "/android-chrome-512x512.png"
-  ) {
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/_astro/") || PRECACHE_URLS.includes(url.pathname)) {
+    // Only content-addressed files are interchangeable between releases.
+    const hashed = /^\/_astro\/.+\.[\w-]{8}\.\w+$/.test(url.pathname);
     event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
-            if (response.ok) {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-            }
-            return response;
-          }),
-      ),
+      caches.match(request, hashed ? {} : { cacheName: CACHE_NAME }).then(async (cached) => {
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response.ok) {
+          const clone = response.clone();
+          // A full cache must not turn a successful download into a failure.
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {}));
+        }
+        return response;
+      }),
     );
     return;
   }

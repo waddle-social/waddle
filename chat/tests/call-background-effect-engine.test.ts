@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { Track } from "livekit-client";
+import { Track } from "./helpers/connected-livekit";
 import { CallEngine } from "../src/lib/calls/engine";
 import {
   BACKGROUND_OFF,

@@ -28,6 +28,7 @@
  * tracing context in its URL; any `fetch` issued inside a `withSpan`
  * callback is propagated through normal HTTP headers.
  */
+import type { AppChunk } from "./app-chunk";
 import {
   initializeFaro,
   getWebInstrumentations,
@@ -153,6 +154,10 @@ const SENSITIVE_ERROR_CONTEXT_KEYS = new Set([
 ]);
 const DROPPED_MEASUREMENT_TYPE = "chat.telemetry.measurement.dropped";
 const SAFE_MEASUREMENT_SCHEMAS = {
+  "chat.client.chunk.failed": {
+    context: { chunk: ["wasm", "emoji", "calls"] },
+    values: ["count"],
+  },
   "chat.client.heap": {
     context: {
       hidden_bucket: ["visible", "lt_1m", "1m_5m", "5m_15m", "15m_1h", "gt_1h"],
@@ -1272,6 +1277,13 @@ function safePushError(
 ): void {
   if (!faro) return;
   safelyUseTelemetrySink(() => faro?.api.pushError(error, options));
+}
+
+export function reportChunkFailure(chunk: AppChunk): void {
+  safePushMeasurement({
+    type: "chat.client.chunk.failed",
+    values: { count: 1 },
+  }, { context: { chunk } });
 }
 
 export function reportMessageFailed(payload: {

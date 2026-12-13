@@ -1,3 +1,5 @@
+import { loadAppChunk } from "../app-chunk";
+
 export type WasmModule = typeof import("@waddle/xmpp-client-wasm");
 
 let wasmModulePromise: Promise<WasmModule> | null = null;
@@ -5,7 +7,8 @@ let wasmModulePromise: Promise<WasmModule> | null = null;
 /** Load and initialize the shared Rust client once per page. */
 export async function loadWasmModule(): Promise<WasmModule> {
   if (!wasmModulePromise) {
-    wasmModulePromise = import("@waddle/xmpp-client-wasm").then(async (mod) => {
+    wasmModulePromise = loadAppChunk("wasm", async () => {
+      const mod = await import("@waddle/xmpp-client-wasm");
       if (typeof mod.default === "function") {
         await mod.default();
       }
@@ -14,6 +17,9 @@ export async function loadWasmModule(): Promise<WasmModule> {
       const { setConsistentColorBackend } = await import("@/lib/chat-ui");
       setConsistentColorBackend(mod.xep0392_consistent_color);
       return mod;
+    }).catch((error) => {
+      wasmModulePromise = null;
+      throw error;
     });
   }
   return wasmModulePromise;

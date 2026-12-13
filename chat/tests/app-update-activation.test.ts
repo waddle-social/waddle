@@ -1,4 +1,10 @@
+import { effectScope, nextTick } from "vue";
+import { toaster } from "../src/ui/toaster";
+import { useUpdateNotice } from "../src/shell/update-notice";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { $callState } from "../src/lib/calls/call-store";
+import { startMucCallAction } from "../src/lib/calls/muc-call-actions";
+import { loadAppChunk } from "../src/lib/app-chunk";
 import { useServiceWorkerUpdate } from "../src/shell/service-worker-update";
 
 class FakeServiceWorker extends EventTarget {
@@ -104,6 +110,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	$callState.set({ phase: "idle" });
 	useServiceWorkerUpdate().stop();
 	Date.now = originalDateNow;
 
@@ -362,4 +369,119 @@ describe("useServiceWorkerUpdate activation flow", () => {
 		expect(appUpdate.isApplyingUpdate.value).toBe(false);
 		expect(appUpdate.canApplyUpdate.value).toBe(true);
 	});
+});
+
+const media = { audio: true, video: false };
+const outgoing = { phase: "outgoing", sid: "call", to: "bob@example.test", media } as const;
+
+async function pendingUpdate() {
+	const app = useServiceWorkerUpdate();
+	const worker = new FakeServiceWorker("installed");
+	const registration = new FakeServiceWorkerRegistration();
+	registration.waiting = worker as unknown as ServiceWorker;
+	serviceWorker.registration = registration as unknown as ServiceWorkerRegistration;
+	await app.start();
+	return { app, worker, registration };
+}
+
+test("refresh waits for call setup to end before activating the worker", async () => {
+	const { app, worker } = await pendingUpdate();
+	$callState.set(outgoing);
+	expect(app.canApplyUpdate.value).toBe(false);
+	expect(await app.applyUpdate()).toBe(false);
+	expect(worker.postMessage).not.toHaveBeenCalled();
+	$callState.set({ phase: "ended", sid: "call", reason: null });
+	expect(app.canApplyUpdate.value).toBe(true);
+	expect(await app.applyUpdate()).toBe(true);
+});
+
+test("joining the room for a call already blocks refresh", async () => {
+	const { app, worker } = await pendingUpdate();
+	const join = Promise.withResolvers<void>();
+	const starting = startMucCallAction({
+		roomJid: "room@muc.example.test", media, isBusy: () => false, setStarting: () => {},
+		getSender: () => ({} as never), getSelfNick: () => "alice", ensureJoined: () => join.promise,
+	});
+	try {
+		expect(await app.applyUpdate()).toBe(false);
+		expect(worker.postMessage).not.toHaveBeenCalled();
+	} finally {
+		join.reject(new Error("room unavailable"));
+		await starting;
+	}
+	expect(app.canApplyUpdate.value).toBe(true);
+});
+
+test("if a call starts during activation, only a fresh click after the call reloads", async () => {
+	const { app, registration } = await pendingUpdate();
+	await app.applyUpdate();
+	registration.waiting = null;
+	$callState.set({ phase: "active", kind: "dm", peer: outgoing.to, sid: outgoing.sid, media,
+		join: { room: "test", url: "wss://calls.example.test", token: "stub", identity: "alice" } });
+	serviceWorker.dispatchEvent(new Event("controllerchange"));
+	expect(reload).not.toHaveBeenCalled();
+	expect(app.canApplyUpdate.value).toBe(false);
+	$callState.set({ phase: "idle" });
+	expect(reload).not.toHaveBeenCalled();
+	expect(app.canApplyUpdate.value).toBe(true);
+	expect(await app.applyUpdate()).toBe(true);
+	expect(reload).toHaveBeenCalledTimes(1);
+});
+
+test("a stale import offers a manual refresh before registration, never mid-call", async () => {
+	const app = useServiceWorkerUpdate();
+	await loadAppChunk("wasm", async () => { throw new TypeError("Failed to fetch dynamically imported module"); }).catch(() => {});
+	try {
+		expect(app.updateAvailable.value).toBe(true);
+		expect(reload).not.toHaveBeenCalled();
+		$callState.set(outgoing);
+		expect(await app.applyUpdate()).toBe(false);
+		expect(reload).not.toHaveBeenCalled();
+		$callState.set({ phase: "idle" });
+		expect(await app.applyUpdate()).toBe(true);
+		expect(reload).toHaveBeenCalledTimes(1);
+	} finally {
+		await loadAppChunk("wasm", async () => "restored");
+	}
+});
+
+test("a dismissible update waits until after the call and leaves Refresh available in settings", async () => {
+	const scope = effectScope();
+	try {
+		$callState.set(outgoing);
+		const { app, worker } = await pendingUpdate();
+		scope.run(useUpdateNotice);
+		await nextTick();
+		expect(toaster.getVisibleToasts()).toHaveLength(0);
+		$callState.set({ phase: "idle" });
+		await nextTick();
+		const [notice] = toaster.getVisibleToasts();
+		expect(notice?.title).toBe("Update ready");
+		expect(notice?.action?.label).toBe("Refresh");
+		toaster.remove(notice!.id);
+		expect(app.canApplyUpdate.value).toBe(true);
+		expect(await app.applyUpdate()).toBe(true);
+		expect(worker.postMessage).toHaveBeenCalledTimes(1);
+	} finally {
+		scope.stop();
+		toaster.remove();
+	}
+});
+
+test("another failed sign-in lookup can offer recovery again after dismissal", async () => {
+	const scope = effectScope();
+	try {
+		scope.run(useUpdateNotice);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			await loadAppChunk("wasm", async () => { throw new TypeError("missing chunk"); }).catch(() => {});
+			await nextTick();
+			const [notice] = toaster.getVisibleToasts();
+			expect(notice?.action?.label).toBe("Refresh");
+			toaster.remove(notice!.id);
+		}
+	} finally {
+		await loadAppChunk("wasm", async () => "restored");
+		scope.stop();
+		toaster.remove();
+	}
 });

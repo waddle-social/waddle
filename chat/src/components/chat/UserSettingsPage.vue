@@ -13,6 +13,7 @@ import ConsistentColorSwitcher from "@/components/chat/ConsistentColorSwitcher.v
 import ReadReceiptSwitcher from "@/components/chat/ReadReceiptSwitcher.vue";
 import ScrollDirectionSwitcher from "@/components/chat/ScrollDirectionSwitcher.vue";
 import VCardEditor from "@/components/chat/VCardEditor.vue";
+import { useServiceWorkerUpdate } from "@/shell/service-worker-update";
 import VersionFooter from "@/components/chat/VersionFooter.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import CallSettingsDialog from "@/components/calls/CallSettingsDialog.vue";
@@ -33,6 +34,8 @@ import {
   type ActivityValidationErrors,
   type MoodStatusDraft,
 } from "@/lib/status-publication-ui";
+
+const { canApplyUpdate, applyUpdate } = useServiceWorkerUpdate();
 
 const props = defineProps<{
   session: WaddleSession;
@@ -667,6 +670,9 @@ async function clearActivityStatus() {
       <section id="about" :class="sc.card" aria-labelledby="about-title">
         <h2 id="about-title" :class="sc.heading">About this build</h2>
         <VersionFooter :web-commit-sha="webCommitSha" :server-version="serverVersion" layout="detail" />
+        <button v-if="canApplyUpdate" type="button" :class="sc.secondary" @click="applyUpdate">
+          Refresh to load the latest version
+        </button>
       </section>
 
       <section id="sign-out" :class="sc.card" aria-label="Sign out">

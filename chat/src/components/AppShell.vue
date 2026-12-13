@@ -6,6 +6,9 @@ import CallAudioSink from "@/components/calls/CallAudioSink.vue";
 import ChatAccountScope from "@/components/ChatAccountScope.vue";
 import { connectionStore } from "@/lib/connection-store";
 import { onBeforeUnmount, onMounted } from "vue";
+import { useUpdateNotice } from "@/shell/update-notice";
+
+useUpdateNotice();
 
 // Alt+Shift+1..9 shows the nth signed-in account, as listed in the profile menu.
 function onKeydown(event: KeyboardEvent) {

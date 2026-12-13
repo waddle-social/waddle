@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
-import { searchEmoji } from "@/lib/emoji";
+import { emojiSearch, emojiSearchLoading, loadEmojiSearch } from "@/lib/emoji-search";
 import { getComposerAutocompleteAction } from "@/lib/reply-ux";
 import { searchRoomLinks, type RoomLinkCandidate } from "@/lib/room-links";
 import { mentionCandidateMatches, mentionInsertionLabel, type MentionCandidate } from "@/lib/mentions";
@@ -76,7 +76,7 @@ export function useComposerAutocomplete(input: {
     ? []
     : searchRoomLinks(input.roomCandidates?.() ?? [], roomQuery.value));
 
-  const emojiResults = computed(() => searchEmoji(emojiQuery.value));
+  const emojiResults = computed(() => showEmoji.value ? emojiSearch.value?.(emojiQuery.value) ?? [] : []);
 
   watch(
     () => (showMentions.value ? mentionQuery.value : ""),
@@ -184,6 +184,7 @@ export function useComposerAutocomplete(input: {
     showMentions.value = false;
 
     const emojiMatch = textBefore.match(/(?:^|\s):([a-z0-9_+-]*)$/i);
+    if (emojiMatch && !showEmoji.value) void loadEmojiSearch();
     if (emojiMatch && emojiMatch[1].length >= 2) {
       emojiQuery.value = emojiMatch[1];
       selectedIndex.value = 0;
@@ -327,6 +328,9 @@ export function useComposerAutocomplete(input: {
   }
 
   function selectAutocompleteResult(action = autocompleteAction.value): boolean {
+    // A cold lookup has no candidates yet. Don't send the unfinished shortcode.
+    if (showEmoji.value && emojiSearchLoading.value) return true;
+
     if (action === "select-room") {
       const room = roomResults.value[selectedIndex.value];
       if (room) insertRoomLink(room);
