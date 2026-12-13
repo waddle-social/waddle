@@ -109,10 +109,20 @@ final class ConversationPerformanceTests: XCTestCase {
                 SampleSession.performanceLiveMessage(in: room.timeline.conversation.jid, index: index, body: url.absoluteString)
             }
             room.sample.coordinator.timelines.ingest(contentsOf: messages)
+            // Position the sweep after the burst has been published. As
+            // each URL acquires dimensions, the document's end can move
+            // past the offset reached by the automatic arrival scroll.
+            let revision = room.timeline.revision
+            XCTAssertTrue(room.settle { room.state?.revision == revision })
             let newest = try XCTUnwrap(urls.last)
-            guard room.settle(until: { room.newestIsVisible && room.imageStore.cached(newest) == gif }) else {
-                return XCTFail("The newest GIF did not load at the live edge")
+            for _ in 0..<4 {
+                room.scroll(to: .bottom)
+                room.rest()
+                if room.newestIsVisible && room.imageStore.cached(newest) == gif { break }
             }
+            let height = room.scrollView.contentView.documentRect.height
+            XCTAssertTrue(room.newestIsVisible, "Expected the last row at offset \(room.offset) of \(height)")
+            XCTAssertEqual(room.imageStore.cached(newest), gif, "The newest GIF did not load")
 
             let sweep = TimelineScrollSweep(scrollView: room.scrollView, hostView: room.content)
             let result = sweep.run(.up, steps: 9)
