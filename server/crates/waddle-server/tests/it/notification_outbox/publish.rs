@@ -1338,7 +1338,7 @@ async fn room_retraction_during_publication_suppresses_the_only_message() {
 async fn job_of_only_retracted_messages_is_suppressed_not_published() {
     let recipient = bare("alice@example.com");
     let blocking = waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new();
-    for (live_sibling, suppressed) in [(false, true), (true, false)] {
+    for (live_sibling, cancellation_pending) in [(false, false), (true, false), (false, true)] {
         let store = store().await;
         let (push_service, push_store, target) = first_party_push_setup(&recipient).await;
         enqueue_jobs_for_test(
@@ -1350,16 +1350,27 @@ async fn job_of_only_retracted_messages_is_suppressed_not_published() {
         if live_sibling {
             enqueue_jobs_for_test(&store, &candidate("archive-2"), &[target]).await;
         }
-        store
-            .cancel_retracted_message(
-                &bare("bob@example.com"),
-                &waddle_xmpp_core::xep0359::StanzaId::new(
-                    "archive-1",
-                    Jid::from(recipient.clone()),
-                ),
-            )
-            .await
-            .expect("cancel");
+        if cancellation_pending {
+            // MAM committed the tombstone. Its notification effect has not run yet.
+            store.execute(
+                r#"INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, archive_seq, rich_payload)
+                   VALUES ('archive-1', 'alice@example.com', '2026-01-01T00:00:00Z',
+                           'bob@example.com/phone', 'alice@example.com', 1,
+                           '{"payload":{"Tombstone":{"stamp":"2026-01-01T00:00:01Z","retraction_id":"withdrawn"}}}')"#,
+                (),
+            ).await.expect("committed retraction");
+        } else {
+            store
+                .cancel_retracted_message(
+                    &bare("bob@example.com"),
+                    &waddle_xmpp_core::xep0359::StanzaId::new(
+                        "archive-1",
+                        Jid::from(recipient.clone()),
+                    ),
+                )
+                .await
+                .expect("cancel");
+        }
         let claimed = store
             .claim_due_outbox_jobs(DrainScope::All, 16)
             .await
@@ -1392,8 +1403,8 @@ async fn job_of_only_retracted_messages_is_suppressed_not_published() {
                     ..
                 }
             ),
-            suppressed,
-            "live sibling {live_sibling}: got {outcome:?}"
+            !live_sibling,
+            "live sibling {live_sibling}, pending cancellation {cancellation_pending}: got {outcome:?}"
         );
     }
 }

@@ -40,6 +40,7 @@ mod publish;
 mod publisher_persistence;
 mod remote;
 mod retraction;
+pub(crate) use retraction::job_retracted_messages_in_write;
 mod schema;
 mod summary_body;
 pub(crate) use summary_body::selected_message_body;

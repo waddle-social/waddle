@@ -733,12 +733,8 @@ impl DatabasePushServiceStore {
         Ok(())
     }
 
-    /// Applicability and a call's receipt-time expiry authoritatively settle custody.
-    /// Neither disposition can initiate a provider request, even after an uncertain claim.
-    /// Whether any, and whether every, message behind `job` was retracted
-    /// (`notification_candidates.retracted_at_ms`), read through the outbox
-    /// job that published it. A job from another server, or one without
-    /// lineage, has none.
+    /// Recheck the same candidate and archive state used at first publication.
+    /// A remote job or a job without local outbox lineage has neither.
     ///
     /// ponytail: read once per job, right before its device fan-out, not per
     /// device; the stored `payload_xml` keeps the text until the job is
@@ -754,23 +750,11 @@ impl DatabasePushServiceStore {
             if !super::publish_jobs::has_notification_lineage_in_write(tx)? {
                 return Ok((false, false));
             }
-            let row = tx
-                .query_one(
-                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN c.retracted_at_ms IS NOT NULL \
-                         THEN 1 ELSE 0 END), 0) \
-                     FROM notification_outbox_lineage l \
-                     LEFT JOIN notification_candidates c \
-                       ON c.delivery_id = l.candidate_delivery_id \
-                     WHERE l.job_id = ?",
-                    crate::db_params![outbox_job.to_string()],
-                )
-                .map_err(database_error)?;
-            let Some(row) = row else {
-                return Ok((false, false));
-            };
-            let total: i64 = row.get(0).map_err(database_error)?;
-            let retracted: i64 = row.get(1).map_err(database_error)?;
-            Ok((retracted > 0, total > 0 && total == retracted))
+            crate::notification_outbox::job_retracted_messages_in_write(
+                tx,
+                &outbox_job.to_string().into(),
+            )
+            .map_err(database_error)
         })
         .await
     }

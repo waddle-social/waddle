@@ -21,7 +21,7 @@
 //! Call candidates are left alone: a retracted call invite is what creates
 //! the missed-call notification.
 
-use crate::db::WriteTransaction;
+use crate::db::{DatabaseError, WriteTransaction};
 use jid::BareJid;
 use waddle_xmpp_core::xep0359::StanzaId;
 
@@ -121,17 +121,36 @@ impl NotificationOutboxStore {
 
 /// Whether any, and whether every, message in the job was retracted.
 /// A job whose candidates are no longer known publishes as before.
-pub(super) fn job_retracted_messages_in_write(
+pub(crate) fn job_retracted_messages_in_write(
     tx: &mut WriteTransaction<'_, '_>,
     job_id: &NotificationOutboxJobId,
-) -> Result<(bool, bool), NotificationOutboxError> {
+) -> Result<(bool, bool), DatabaseError> {
+    // The MAM write can commit before the cancellation effect, including
+    // when the latter needs a retry. Check the candidate's archive authority
+    // and ID together. A standalone push store may have no local MAM table.
+    let has_archive = tx
+        .query_one(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mam_messages'",
+            (),
+        )?
+        .is_some();
+    let archive_check = if has_archive {
+        " OR (c.class NOT IN ('call', 'missed_call') AND EXISTS (
+            SELECT 1 FROM mam_messages m
+            WHERE m.room_jid = c.stanza_id_by AND m.id = c.stanza_id
+              AND json_extract(m.rich_payload, '$.payload.Tombstone') IS NOT NULL
+        ))"
+    } else {
+        ""
+    };
     let Some(row) = tx.query_one(
-        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN c.retracted_at_ms IS NOT NULL \
-             THEN 1 ELSE 0 END), 0) \
-         FROM notification_outbox_lineage l \
-         LEFT JOIN notification_candidates c \
-           ON c.delivery_id = l.candidate_delivery_id \
-         WHERE l.job_id = ?",
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN c.retracted_at_ms IS NOT NULL {archive_check}
+                 THEN 1 ELSE 0 END), 0)
+             FROM notification_outbox_lineage l
+             LEFT JOIN notification_candidates c ON c.delivery_id = l.candidate_delivery_id
+             WHERE l.job_id = ?"
+        ),
         crate::db_params![job_id.as_str()],
     )?
     else {
