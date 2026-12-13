@@ -19,6 +19,7 @@ use waddle_server::call_binding::{CallBindingStore, ProviderDescriptor};
 use waddle_server::call_binding_authority::CallBindingAuthority;
 use waddle_server::call_binding_runtime::CallBindingManager;
 use waddle_server::call_teardown_outbox::CallTeardownOutboxStore;
+use waddle_server::config::MultiTenantConfig;
 use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::{TenantManifestSpec, TenantSfuSpec};
 use waddle_server::server::tenant_routing::resolve_tenant_host;
@@ -58,6 +59,9 @@ use super::{discover, execute, run_command};
 
 #[path = "room_end.rs"]
 mod room_end;
+
+#[path = "operators.rs"]
+mod operators;
 
 const DOMAIN: &str = "example.com";
 const PASSWORD: &str = "owner-call-command-password";
@@ -201,6 +205,15 @@ impl Fixture {
         admin: Arc<RecordingAdmin>,
         others: &[(TenantManifestSpec, Database)],
     ) -> Self {
+        Self::with_deployment(db, admin, others, MultiTenantConfig::default()).await
+    }
+
+    async fn with_deployment(
+        db: Database,
+        admin: Arc<RecordingAdmin>,
+        others: &[(TenantManifestSpec, Database)],
+        deployment: MultiTenantConfig,
+    ) -> Self {
         let (descriptor, sfu) = provider(SHARED_ENDPOINT, admin);
         let manifest = serde_json::from_value(json!({
             "tenantId": DOMAIN, "hostnames": [DOMAIN], "admins": ["owner@example.com"],
@@ -211,7 +224,7 @@ impl Fixture {
             descriptor,
             sfu,
             &manifest,
-            None,
+            deployment,
             db,
             Duration::from_secs(60),
             others,

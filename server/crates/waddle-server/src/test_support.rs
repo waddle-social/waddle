@@ -211,7 +211,10 @@ pub async fn websocket_state_with_durable_calls_on_database(
         descriptor,
         provider,
         manifest,
-        secrets_dir,
+        crate::config::MultiTenantConfig {
+            tenant_secrets_dir: secrets_dir,
+            ..Default::default()
+        },
         database,
         drain_max,
         &[],
@@ -226,7 +229,7 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
     descriptor: crate::call_binding::ProviderDescriptor,
     provider: Arc<waddle_sfu::TenantSfu>,
     manifest: &crate::server::tenancy_bootstrap::TenantManifestSpec,
-    secrets_dir: Option<std::path::PathBuf>,
+    deployment: crate::config::MultiTenantConfig,
     database: crate::db::Database,
     drain_max: std::time::Duration,
     others: &[(
@@ -260,11 +263,12 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
     let manifests: Vec<_> = std::iter::once(manifest.clone())
         .chain(others.iter().map(|(manifest, _)| manifest.clone()))
         .collect();
+    app_state.deployment_operators_file = deployment.deployment_operators_file;
     app_state.tenant_resolver = Arc::new(
         TenantHostResolver::multi_tenant_in(
             fallback,
             &manifests,
-            crate::server::tenant_sfu::TenantSfuEnvironment::new(secrets_dir),
+            crate::server::tenant_sfu::TenantSfuEnvironment::new(deployment.tenant_secrets_dir),
             crate::server::tenant_call_settings::DeploymentCallSettings::default(),
         )
         .expect("fixture manifest"),

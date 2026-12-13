@@ -48,7 +48,7 @@ async fn setup() -> (Fixture, Database, Arc<MuteAdmin>) {
         descriptor,
         provider,
         &manifest(true),
-        None,
+        Default::default(),
         owner_db,
         Duration::from_secs(60),
         &[(visitor_manifest, visitor_db.clone())],

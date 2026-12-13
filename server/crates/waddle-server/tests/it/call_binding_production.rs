@@ -672,7 +672,7 @@ async fn visitor_lifecycle_is_attributed_to_home_but_written_only_to_call_owner(
         descriptor,
         provider,
         &manifest(true),
-        None,
+        Default::default(),
         owner_db,
         Duration::from_secs(60),
         &[(visitor_manifest, visitor_db.clone())],

@@ -55,6 +55,13 @@ pub async fn start_with_config(
     lineage_config: crate::config::LineageConfig,
     mut inherited: Option<waddle_ecdysis::ListenerSet>,
 ) -> Result<crate::telemetry::MetricsFlush> {
+    if let Some(path) = &server_config.tenancy.deployment_operators_file {
+        super::deployment_operators::read(path)
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!("invalid WADDLE_DEPLOYMENT_OPERATORS_FILE: {error}")
+            })?;
+    }
     // Set up Ecdysis graceful shutdown coordinator
     let shutdown = waddle_ecdysis::GracefulShutdown::from_env();
     let stop_token = shutdown.stop_token();
@@ -481,6 +488,7 @@ pub async fn start_with_config(
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();
     state.tenant_resolver = Arc::clone(&tenant_resolver);
+    state.deployment_operators_file = server_config.tenancy.deployment_operators_file.clone();
     // Each tenant runtime is built on its own database from the start.
     if let Ok(mut own) = state.tenant_services.write() {
         own.insert(default_tenant.clone(), Arc::clone(&default_services));

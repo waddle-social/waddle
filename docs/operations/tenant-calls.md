@@ -42,6 +42,45 @@ calls off", lists every such tenant and its reason in tenant order. Other
 tenants are unaffected. A `calls.sfu` that cannot be built is the exception: it
 disables the whole tenant, see [Invalid configuration](#invalid-configuration).
 
+## Administering live calls
+
+An owner addresses the tenant's bare server JID with one of three XEP-0050
+commands. A deployment operator can use the same commands on any active tenant
+served here. The target domain selects the inventory, quotas and audit trail.
+
+| Command | Effect |
+| --- | --- |
+| `urn:waddle:admin:calls:list:0` | Show live calls, their bound SFUs, participant counts and tenant quota use. |
+| `urn:waddle:admin:calls:end:0` | Select one binding and request its termination. |
+| `urn:waddle:admin:calls:end-all:0` | Confirm termination of the tenant's live calls. |
+
+To grant operator access, set `WADDLE_DEPLOYMENT_OPERATORS_FILE` to the path of
+a deployment-managed JSON file on each replica. Keep the file outside
+tenant-controlled directories. Leave the variable unset to disable operators.
+
+```json
+[
+  {"account": "alex@a.example", "id": "a59ac544-75ba-451d-a94a-451db1a5c25b"}
+]
+```
+
+Use a canonical bare account JID from a hosted tenant and a unique, stable,
+nonzero UUID. Keep the UUID when the operator changes account and never reuse
+it for another person. The server validates the whole file at startup and
+reads it again at discovery and on each command step. Replace it atomically
+on every replica to grant or revoke access. Use `[]` to revoke all operators.
+An unreadable or invalid file, including duplicate accounts or IDs, grants
+no operator access. Independent tenant owner rights still apply.
+
+This role grants no server affiliation, room permissions, media tokens or
+other administration commands. When a caller holds both roles, the call
+command records the operator UUID. Each command stage is audited in the
+addressed tenant only. The first accepted termination fixes the actor and
+reason through retries, even after revocation. The bound SFU receives an
+admin token with subject `waddle:operator-end-call` or `waddle:owner-end-call`.
+Participants see the [role that ended the call](../../server/docs/specs/call-participant-notices.md)
+without the operator's account or UUID.
+
 ## What is refused, and how
 
 | Condition | Stanza error |

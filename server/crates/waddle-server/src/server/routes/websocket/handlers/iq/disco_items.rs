@@ -107,6 +107,7 @@ pub(super) async fn administered_tenant_command_items(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
     domain: &str,
+    owner: bool,
 ) -> Option<Vec<String>> {
     let query = parse_disco_items_query(iq).ok()?;
     if query.node.as_deref() != Some(NODE_COMMANDS) {
@@ -116,7 +117,13 @@ pub(super) async fn administered_tenant_command_items(
     let command_refs: Vec<(&str, &str)> =
         command_refs_by_boundary(&commands, CommandBoundary::Server)
             .into_iter()
-            .filter(|(node, _)| crate::admin::administers_addressed_tenant(node))
+            .filter(|(node, _)| {
+                if owner {
+                    crate::admin::administers_addressed_tenant(node)
+                } else {
+                    crate::admin::calls::is_call_admin_command(node)
+                }
+            })
             .collect();
     Some(vec![iq_to_xml(build_command_items(
         iq,
@@ -296,7 +303,7 @@ pub(super) async fn handle_disco_items_iq(
 
         if target_to == Some(domain) && query.node.as_deref() == Some(NODE_COMMANDS) {
             let commands = state.deps.protocol.command_registry.list_commands().await;
-            let owner = crate::admin::calls::can_discover(
+            let can_administer_calls = crate::admin::calls::can_discover(
                 &state.deps.app_state,
                 request_iq.to(),
                 phase.bound_jid(),
@@ -304,7 +311,9 @@ pub(super) async fn handle_disco_items_iq(
             .await;
             let command_refs: Vec<_> = command_refs_by_boundary(&commands, CommandBoundary::Server)
                 .into_iter()
-                .filter(|(node, _)| owner || !crate::admin::calls::is_owner_command(node))
+                .filter(|(node, _)| {
+                    can_administer_calls || !crate::admin::calls::is_call_admin_command(node)
+                })
                 .collect();
             let response = build_command_items(request_iq, &command_refs, domain);
             return vec![iq_to_xml(response)];

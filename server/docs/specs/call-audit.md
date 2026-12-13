@@ -87,13 +87,11 @@ call; lifecycle records also carry the exact durable binding ID. The subject's
 account home is resolved separately from the addressed call owner. An account
 from another served tenant is a visitor, and only the owner's database receives
 the record. Existing signaling restrictions still apply; the audit layer
-does not add cross-domain Jingle or guest access. Guest grants and tenant-owner/
-deployment-operator termination powers belong to their own feature tickets, as
-do the call settings other than audit retention (#3334 carries them; each
-feature enforces its own). Human moderator/operator attribution
-for room-effect-driven removals requires the authenticated actor to be
-carried through those producers (#1570); this foundation records the actual
-service actor and explicit removal cause rather than inventing a person.
+does not add cross-domain Jingle or guest access. Room participants retain
+the room and XEP-0421 occupant ID in the record. Guest subjects retain the
+invitation ID and temporary JID independently of the grant's lifetime.
+Room-effect removals without an authenticated human actor record the
+responsible service and the removal cause.
 
 The call correlation key is stable for the reusable call ID; an action's
 OpenTelemetry trace ID is stored separately when available. A provider
@@ -136,8 +134,10 @@ transaction. Replicas that see the same change therefore record it once.
 `read_call_setting_changes` is the typed reader; the lifecycle reader does not
 return these records.
 
-Each authorized tenant owner command stage writes one record to the addressed
-tenant's call trail. The payload identifies the owner and the result.
+Each authorized live-call command stage writes one record to the addressed
+tenant's call trail. The `owner_call*` event names describe the commands.
+The payload identifies the actor as a tenant owner account or a deployment
+operator UUID and records the result.
 
 - Listing and the End prompt record the live call count, including zero.
   They read the inventory and write the audit record in the same transaction.
@@ -148,8 +148,11 @@ tenant's call trail. The payload identifies the owner and the result.
 - Cancellation and rejected command actions have their own action record.
 
 Termination requests commit with their command audit record. Once the bound
-SFU confirms an owner end, the lifecycle event records the same owner with
-reason `tenant_owner`.
+SFU confirms an administrative end, the lifecycle event records its SFU ID,
+the original actor, and reason `tenant_owner` or `deployment_operator`.
+Schema v15 preserves pending owner requests and adds operator attribution
+to the termination fence. Removing a grant cannot change the attribution
+of an accepted request.
 
 Like the other tenant migrations, the v6→v7 step and schema version stamp
 commit in one transaction. A failed migration leaves v6 intact. This is a

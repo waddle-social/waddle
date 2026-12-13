@@ -256,7 +256,7 @@ async fn two_tenants_with_admin() -> (
         descriptor,
         provider,
         &manifest(true),
-        None,
+        Default::default(),
         default_db,
         Duration::from_secs(60),
         &[(other, other_db.clone())],

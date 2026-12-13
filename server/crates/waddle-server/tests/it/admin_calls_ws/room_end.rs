@@ -26,7 +26,7 @@ use super::{
 };
 
 impl Fixture {
-    async fn authority(&self) -> Arc<CallBindingAuthority> {
+    pub(super) async fn authority(&self) -> Arc<CallBindingAuthority> {
         self.manager
             .authorities()
             .await
@@ -35,7 +35,7 @@ impl Fixture {
             .expect("tenant call authority")
     }
 
-    async fn live_room(
+    pub(super) async fn live_room(
         &self,
         admin: &RecordingAdmin,
         owner: &mut WsXmppClient,
@@ -49,7 +49,7 @@ impl Fixture {
         binding
     }
 
-    async fn sweep_terminal_rooms(&self) {
+    pub(super) async fn sweep_terminal_rooms(&self) {
         let store = CallTeardownOutboxStore::try_new(self.db.clone())
             .await
             .expect("outbox store");

@@ -1560,13 +1560,14 @@ impl CallBindingManager {
                 continue;
             };
             let sid = SessionId(sid.to_owned());
-            if let Some(devices) = &recipients.owner_notice {
+            let admin_end = end.reason.admin_end();
+            if let (Some(notice), Some(devices)) = (admin_end, &recipients.admin_notice) {
                 let devices: Vec<_> = devices.iter().map(Identity::as_jid).collect();
                 if let Err(error) = crate::call_notices::CallNotices::new(&websocket_state)
-                    .send_owner_ended_direct(&initiator, &sid, &devices)
+                    .send_admin_ended_direct(notice, &initiator, &sid, &devices)
                     .await
                 {
-                    tracing::warn!(binding_id = %binding.id, %error, "could not deliver direct owner-ended call notice");
+                    tracing::warn!(binding_id = %binding.id, %error, "could not deliver direct admin-ended call notice");
                 }
             }
             // A direct Jingle session needs an unambiguous pair. Never invent
@@ -1578,10 +1579,16 @@ impl CallBindingManager {
             // inputs and only enqueues with `try_send`.
             let (first, second) = (first.as_jid().clone(), second.as_jid().clone());
             let registry = Arc::clone(registry);
-            let detail = end.reason.as_str();
+            // XEP-0166: an administrative end is ordinary state management,
+            // not a call exceeding its allotted time.
+            let detail = admin_end.map_or(end.reason.as_str(), |notice| notice.explanation());
             let publish = move || {
                 for (from, to) in [(&first, &second), (&second, &first)] {
-                    let mut reason = xep0166::reason_element(Reason::Expired);
+                    let mut reason = xep0166::reason_element(if admin_end.is_some() {
+                        Reason::Success
+                    } else {
+                        Reason::Expired
+                    });
                     reason.texts.insert("en".into(), detail.into());
                     let jingle =
                         Jingle::new(Action::SessionTerminate, sid.clone()).set_reason(reason);

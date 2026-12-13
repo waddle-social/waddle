@@ -5,7 +5,9 @@
 //! server hosts. Such an administrator addresses the tenant it administers by
 //! its server JID: its `disco#info` carries the `waddle#server_affiliation`
 //! field that drives the chat client's `canManageCommunity`, and its
-//! `disco#items` lists the commands that administer it. Any other stanza for
+//! `disco#items` lists the commands that administer it. Deployment operators
+//! without ownership may discover only the call administration commands.
+//! Any other stanza for
 //! another tenant's domain stays refused at the boundary between tenants, and
 //! so does this one for a session that does not administer that tenant: the
 //! answer then does not differ from the refusal of any other request for it.
@@ -15,7 +17,7 @@
 
 use super::disco_info::administered_tenant_disco_info;
 use super::disco_items::administered_tenant_command_items;
-use super::{ConnectionPhase, Session, WebSocketState};
+use super::{ConnectionPhase, Session, WebSocketState, NODE_COMMANDS};
 use crate::server::routes::websocket::frame::ResponseBatch;
 use crate::server::routes::websocket::tenancy::TenantContext;
 
@@ -48,14 +50,22 @@ pub(super) async fn answer(
     let app_state = &state.deps.app_state;
     let resolved = app_state.active_tenant_at_account_domain(to.domain().as_str())?;
     let scope = app_state.tenant_scope(&resolved);
-    if !crate::admin::is_tenant_community_owner(app_state, &scope, &sender.to_bare()).await {
-        return None;
+    let account = sender.to_bare();
+    let owner = crate::admin::is_tenant_community_owner(app_state, &scope, &account).await;
+    if !owner {
+        let node = payload.attr("node")?;
+        if !(node == NODE_COMMANDS
+            || (payload_ns == DISCO_INFO_NS && crate::admin::calls::is_call_admin_command(node)))
+        {
+            return None;
+        }
+        app_state.deployment_operator(&account).await?;
     }
     let tenant: TenantContext = state.tenant_for_domain(to.domain().as_str())?;
     let frames = if payload_ns == DISCO_INFO_NS {
         administered_tenant_disco_info(iq, state, phase, &tenant, authenticated_session).await
     } else {
-        administered_tenant_command_items(iq, state, tenant.domain()).await?
+        administered_tenant_command_items(iq, state, tenant.domain(), owner).await?
     };
     Some(ResponseBatch::from_frames(frames))
 }

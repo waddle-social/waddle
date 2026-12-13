@@ -25,6 +25,12 @@ impl NoticeCode {
         Self("call-ended-by-owner".to_owned())
     }
 
+    /// A deployment operator ended the call.
+    #[must_use]
+    pub fn call_ended_by_operator() -> Self {
+        Self("call-ended-by-operator".to_owned())
+    }
+
     /// Validate a wire identifier.
     ///
     /// # Errors

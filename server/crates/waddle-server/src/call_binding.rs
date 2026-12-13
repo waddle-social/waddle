@@ -9,9 +9,7 @@ use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
 use waddle_sfu::{AdminCallSite, ApiKey, CallId, CallRoomOwner, Identity, RoomSid, WebsocketUrl};
 
-use crate::audit_trail::{
-    AccountSubject, AuditActor, AuditService, AuditTrailError, AuditTrailStore,
-};
+use crate::audit_trail::{AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin};
 use crate::call_teardown_outbox::CallTeardownIntentId;
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction, WriteTransaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -164,11 +162,13 @@ pub enum BindingEndReason {
     SfuFailed,
     Cancelled,
     TenantOwner,
+    DeploymentOperator,
 }
 
 impl BindingEndReason {
     const SFU_DRAINED: &str = "sfu_drained";
     const TENANT_OWNER: &str = "tenant_owner";
+    const DEPLOYMENT_OPERATOR: &str = "deployment_operator";
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -177,6 +177,7 @@ impl BindingEndReason {
             Self::SfuFailed => "sfu_failed",
             Self::Cancelled => "cancelled",
             Self::TenantOwner => Self::TENANT_OWNER,
+            Self::DeploymentOperator => Self::DEPLOYMENT_OPERATOR,
         }
     }
 
@@ -187,55 +188,45 @@ impl BindingEndReason {
             "sfu_failed" => Ok(Self::SfuFailed),
             "cancelled" => Ok(Self::Cancelled),
             Self::TENANT_OWNER => Ok(Self::TenantOwner),
+            Self::DEPLOYMENT_OPERATOR => Ok(Self::DeploymentOperator),
             _ => Err(CallBindingError::InvalidRecord),
         }
     }
 
-    pub(crate) fn forced_termination(self) -> Option<TerminationKind> {
+    pub(crate) fn admin_end(self) -> Option<AdminEnd> {
         match self {
-            Self::SfuDrained => Some(TerminationKind::SfuDrain),
-            Self::TenantOwner => Some(TerminationKind::TenantOwner),
-            Self::Completed | Self::SfuFailed | Self::Cancelled => None,
+            Self::TenantOwner => Some(AdminEnd::TenantOwner),
+            Self::DeploymentOperator => Some(AdminEnd::DeploymentOperator),
+            Self::Completed | Self::SfuDrained | Self::SfuFailed | Self::Cancelled => None,
         }
     }
 }
 
+/// Only the role is disclosed in participant notices, never the actor's identity.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum TerminationKind {
-    SfuDrain,
+pub(crate) enum AdminEnd {
     TenantOwner,
-}
-
-impl TerminationKind {
-    pub(crate) fn admin_site(self) -> AdminCallSite {
-        match self {
-            Self::SfuDrain => AdminCallSite::SfuDrain,
-            Self::TenantOwner => AdminCallSite::OwnerEndCall,
-        }
-    }
-
-    pub(crate) fn sends_owner_notice(self) -> bool {
-        matches!(self, Self::TenantOwner)
-    }
+    DeploymentOperator,
 }
 
 pub(crate) enum TerminationCause {
     SfuDrained,
-    TenantOwner(AccountSubject),
+    Admin(CallAdmin),
 }
 
 impl TerminationCause {
-    pub(crate) fn kind(&self) -> TerminationKind {
+    pub(crate) fn admin_site(&self) -> AdminCallSite {
         match self {
-            Self::SfuDrained => TerminationKind::SfuDrain,
-            Self::TenantOwner(_) => TerminationKind::TenantOwner,
+            Self::SfuDrained => AdminCallSite::SfuDrain,
+            Self::Admin(CallAdmin::TenantOwner(_)) => AdminCallSite::OwnerEndCall,
+            Self::Admin(CallAdmin::DeploymentOperator(_)) => AdminCallSite::OperatorEndCall,
         }
     }
 
     pub(crate) fn into_audit_actor(self) -> AuditActor {
         match self {
             Self::SfuDrained => AuditActor::Service(AuditService::SfuDrain),
-            Self::TenantOwner(owner) => AuditActor::TenantOwner(owner),
+            Self::Admin(actor) => actor.into(),
         }
     }
 }
@@ -278,8 +269,8 @@ pub enum CallBindingError {
     InvalidRecord,
     #[error("invalid durable termination actor")]
     TerminationActor(#[from] serde_json::Error),
-    #[error("invalid durable owner-end recipient snapshot")]
-    OwnerEndRecipients(#[source] serde_json::Error),
+    #[error("invalid durable admin-end recipient snapshot")]
+    AdminEndRecipients(#[source] serde_json::Error),
     #[error(transparent)]
     Audit(#[from] AuditTrailError),
     #[error("invalid call binding timestamp or drain deadline")]
@@ -561,10 +552,10 @@ impl CallBindingStore {
 
     /// Fence one live binding, or every live binding in this tenant database.
     /// The first termination request fixes the cause, actor, and direct notice recipients.
-    pub(crate) fn request_owner_termination(
+    pub(crate) fn request_admin_termination(
         tx: &mut WriteTransaction<'_, '_>,
         binding: Option<BindingId>,
-        actor: &AccountSubject,
+        actor: &CallAdmin,
         now_ms: i64,
     ) -> Result<u64, CallBindingError> {
         if now_ms < 0 {
@@ -579,7 +570,15 @@ impl CallBindingStore {
             ),
             crate::db_params![id.clone(), id],
         )?)?;
-        let actor = serde_json::to_string(actor)?;
+        let (reason, actor) = match actor {
+            CallAdmin::TenantOwner(owner) => {
+                (BindingEndReason::TenantOwner, serde_json::to_string(owner)?)
+            }
+            CallAdmin::DeploymentOperator(id) => (
+                BindingEndReason::DeploymentOperator,
+                serde_json::to_string(id)?,
+            ),
+        };
         let mut requested = 0;
         for binding in bindings {
             let recipients = if matches!(
@@ -589,7 +588,7 @@ impl CallBindingStore {
                 let devices = AuditTrailStore::active_devices(tx, &binding)?;
                 Some(
                     serde_json::to_string(&devices)
-                        .map_err(CallBindingError::OwnerEndRecipients)?,
+                        .map_err(CallBindingError::AdminEndRecipients)?,
                 )
             } else {
                 None
@@ -599,13 +598,13 @@ impl CallBindingStore {
                  SET termination_requested_at_ms=MAX(?, started_at_ms), termination_cause=?,
                      termination_actor_json=?, owner_end_recipients_json=?
                  WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL",
-                crate::db_params![now_ms, BindingEndReason::TenantOwner.as_str(), actor.as_str(), recipients, binding.id.to_string()],
+                crate::db_params![now_ms, reason.as_str(), actor.as_str(), recipients, binding.id.to_string()],
             )?;
         }
         Ok(requested)
     }
 
-    pub(crate) fn owner_end_devices(
+    pub(crate) fn admin_end_devices(
         tx: &mut WriteTransaction<'_, '_>,
         binding: BindingId,
     ) -> Result<Vec<Identity>, CallBindingError> {
@@ -617,7 +616,7 @@ impl CallBindingStore {
             )?
             .ok_or(CallBindingError::InvalidRecord)?;
         let devices: Vec<FullJid> = serde_json::from_str(&row.get::<String>(0)?)
-            .map_err(CallBindingError::OwnerEndRecipients)?;
+            .map_err(CallBindingError::AdminEndRecipients)?;
         Ok(devices.into_iter().map(Identity::from_jid).collect())
     }
 
@@ -635,9 +634,12 @@ impl CallBindingStore {
             row.get::<Option<String>>(1)?,
         ) {
             (BindingEndReason::SfuDrained, None) => Ok(TerminationCause::SfuDrained),
-            (BindingEndReason::TenantOwner, Some(actor)) => {
-                Ok(TerminationCause::TenantOwner(serde_json::from_str(&actor)?))
-            }
+            (BindingEndReason::TenantOwner, Some(actor)) => Ok(TerminationCause::Admin(
+                CallAdmin::TenantOwner(serde_json::from_str(&actor)?),
+            )),
+            (BindingEndReason::DeploymentOperator, Some(actor)) => Ok(TerminationCause::Admin(
+                CallAdmin::DeploymentOperator(serde_json::from_str(&actor)?),
+            )),
             _ => Err(CallBindingError::InvalidRecord),
         }
     }
@@ -1154,7 +1156,9 @@ fn decode_binding(row: &Row) -> Result<CallBinding, CallBindingError> {
                 end.ended_at_ms < requested
                     || !matches!(
                         end.reason,
-                        BindingEndReason::SfuDrained | BindingEndReason::TenantOwner
+                        BindingEndReason::SfuDrained
+                            | BindingEndReason::TenantOwner
+                            | BindingEndReason::DeploymentOperator
                     )
             })
     }) {

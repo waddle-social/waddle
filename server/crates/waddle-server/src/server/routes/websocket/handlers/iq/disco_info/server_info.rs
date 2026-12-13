@@ -26,7 +26,7 @@ pub(super) async fn handle_command_disco_info<'a>(
 
     if req.target_to == Some(req.domain) {
         if let Some(node) = req.node {
-            if crate::admin::calls::is_owner_command(node)
+            if crate::admin::calls::is_call_admin_command(node)
                 && !crate::admin::calls::can_discover(
                     &state.deps.app_state,
                     req.request_iq.to(),

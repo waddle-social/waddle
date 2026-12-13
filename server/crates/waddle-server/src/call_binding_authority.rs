@@ -117,14 +117,14 @@ struct ForcedEndOperation {
     executor: Option<LiveKitTeardownExecutor>,
     destroyed: bool,
     signaling_participants: Vec<Identity>,
-    owner_notice: Option<Vec<Identity>>,
+    admin_notice: Option<Vec<Identity>>,
     cause: TerminationCause,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectEndRecipients {
     pub(crate) signaling: Vec<Identity>,
-    pub(crate) owner_notice: Option<Vec<Identity>>,
+    pub(crate) admin_notice: Option<Vec<Identity>>,
 }
 
 /// A bounded drain pass. Unavailable or unconfirmed provider operations are
@@ -1627,6 +1627,10 @@ impl CallBindingAuthority {
             BindingEndReason::TenantOwner => {
                 (CallEndReason::TenantOwner, ParticipantLeaveReason::Removed)
             }
+            BindingEndReason::DeploymentOperator => (
+                CallEndReason::DeploymentOperator,
+                ParticipantLeaveReason::Removed,
+            ),
             BindingEndReason::SfuDrained => {
                 (CallEndReason::SfuDrained, ParticipantLeaveReason::Removed)
             }
@@ -1716,7 +1720,7 @@ impl CallBindingAuthority {
                 executor,
                 destroyed,
                 signaling_participants,
-                owner_notice,
+                admin_notice,
                 cause,
             } = {
                 let mut projection = self.projection.lock().await;
@@ -1737,15 +1741,18 @@ impl CallBindingAuthority {
                                 Settle::Rollback((binding, None))
                             } else {
                                 let cause = CallBindingStore::termination_cause(tx, candidate_id)?;
-                                let owner_notice = (direct && cause.kind().sends_owner_notice())
-                                    .then(|| CallBindingStore::owner_end_devices(tx, candidate_id))
-                                    .transpose()?;
-                                Settle::Commit((binding, Some((cause, owner_notice))))
+                                let admin_notice =
+                                    if direct && matches!(cause, TerminationCause::Admin(_)) {
+                                        Some(CallBindingStore::admin_end_devices(tx, candidate_id)?)
+                                    } else {
+                                        None
+                                    };
+                                Settle::Commit((binding, Some((cause, admin_notice))))
                             },
                         )
                     })
                     .await?;
-                let Some((cause, owner_notice)) = termination else {
+                let Some((cause, admin_notice)) = termination else {
                     if binding.end.is_some() {
                         self.release_projection(&binding, &mut projection);
                     }
@@ -1818,12 +1825,11 @@ impl CallBindingAuthority {
                     executor,
                     destroyed,
                     signaling_participants,
-                    owner_notice,
+                    admin_notice,
                     cause,
                 }
             };
-            let kind = cause.kind();
-            let site = kind.admin_site();
+            let site = cause.admin_site();
             summary.attempted += 1;
             let (binding_id, provider_id) = (binding.id, binding.provider_id);
             let outcome = if destroyed {
@@ -1885,14 +1891,14 @@ impl CallBindingAuthority {
                         continue;
                     };
                     self.release_projection(&binding, &mut projection);
-                    tracing::info!(call_id = %binding.call_id, binding_id = %binding.id, cause = ?kind, "confirmed forced call end");
+                    tracing::info!(call_id = %binding.call_id, binding_id = %binding.id, cause = ?site, "confirmed forced call end");
                     summary.ended += 1;
                     if direct {
                         summary.direct_end_recipients.insert(
                             binding.id,
                             DirectEndRecipients {
                                 signaling: signaling_participants,
-                                owner_notice,
+                                admin_notice,
                             },
                         );
                     }

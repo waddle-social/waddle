@@ -1,4 +1,4 @@
-//! Owner-only XEP-0050 commands on the tenant's domain JID.
+//! Tenant owner and deployment operator XEP-0050 commands on the tenant's domain JID.
 
 mod end;
 mod inventory;
@@ -13,30 +13,47 @@ use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CA
 use waddle_xmpp::commands::{CommandContext, CommandRegistry, CommandResult, Note};
 use waddle_xmpp::XmppError;
 
-use crate::audit_trail::{AccountSubject, AuditResult, OwnerCallCommand, OwnerCallNode};
+use crate::audit_trail::{AccountSubject, AuditResult, CallAdmin, OwnerCallCommand, OwnerCallNode};
 use crate::call_binding_authority::CallBindingAuthorityError;
 use crate::db::{write_settled, Database, Settle};
 use crate::server::tenant_scope::TenantScope;
 use crate::server::AppState;
 
-pub(crate) fn is_owner_command(node: &str) -> bool {
+pub(crate) fn is_call_admin_command(node: &str) -> bool {
     OwnerCallNode::parse(node).is_some()
 }
 
 fn forbidden() -> XmppError {
     XmppError::forbidden(Some(
-        "Call administration requires the tenant owner role".into(),
+        "Call administration requires a tenant owner or deployment operator".into(),
     ))
 }
 
-async fn owner_scope(state: &AppState, to: Option<&Jid>, caller: &BareJid) -> Option<TenantScope> {
+/// Only the live-call nodes use this grant. An operator who also owns the
+/// target tenant acts under their deployment identity for these commands.
+async fn authorize(
+    state: &AppState,
+    to: Option<&Jid>,
+    caller: BareJid,
+) -> Option<(TenantScope, CallAdmin)> {
     if to.is_some_and(|jid| jid.node().is_some() || jid.resource().is_some()) {
         return None;
     }
-    let scope = state.tenant_scope_for_command(to, caller)?;
-    super::is_tenant_community_owner(state, &scope, caller)
-        .await
-        .then_some(scope)
+    let scope = state.tenant_scope_for_command(to, &caller)?;
+    let actor = if let Some(id) = state.deployment_operator(&caller).await {
+        CallAdmin::DeploymentOperator(id)
+    } else {
+        if !super::is_tenant_community_owner(state, &scope, &caller).await {
+            return None;
+        }
+        let home = state.tenant_scope_for_account(&caller)?;
+        CallAdmin::TenantOwner(AccountSubject {
+            account: caller,
+            tenant: home.tenant.tenant_id().clone(),
+            room_occupant: None,
+        })
+    };
+    Some((scope, actor))
 }
 
 pub(crate) async fn can_discover(
@@ -45,7 +62,7 @@ pub(crate) async fn can_discover(
     requester: Option<&FullJid>,
 ) -> bool {
     match requester {
-        Some(jid) => owner_scope(state, to, &jid.to_bare()).await.is_some(),
+        Some(jid) => authorize(state, to, jid.to_bare()).await.is_some(),
         None => false,
     }
 }
@@ -72,12 +89,10 @@ pub(crate) async fn register(registry: &CommandRegistry, state: Arc<AppState>) {
 }
 
 async fn handle(ctx: CommandContext, state: &AppState) -> Result<CommandResult, XmppError> {
-    let account = ctx.from.to_bare();
-    let scope = owner_scope(state, ctx.iq.to(), &account)
+    let (scope, actor) = authorize(state, ctx.iq.to(), ctx.from.to_bare())
         .await
-        .filter(|scope| ctx.tenant_id.as_ref() == Some(scope.tenant.tenant_id()))
+        .filter(|(scope, _)| ctx.tenant_id.as_ref() == Some(scope.tenant.tenant_id()))
         .ok_or_else(forbidden)?;
-    let actor = owner_subject(state, account)?;
     let runtime = state
         .tenant_runtime_for_scope(&scope)
         .ok_or_else(unavailable)?;
@@ -90,20 +105,9 @@ async fn handle(ctx: CommandContext, state: &AppState) -> Result<CommandResult, 
     }
 }
 
-fn owner_subject(state: &AppState, account: BareJid) -> Result<AccountSubject, XmppError> {
-    let home = state
-        .tenant_scope_for_account(&account)
-        .ok_or_else(forbidden)?;
-    Ok(AccountSubject {
-        account,
-        tenant: home.tenant.tenant_id().clone(),
-        room_occupant: None,
-    })
-}
-
 async fn audit_command(
     db: &Database,
-    actor: AccountSubject,
+    actor: CallAdmin,
     event: OwnerCallCommand<'static>,
     result: AuditResult,
 ) -> Result<(), XmppError> {
@@ -116,7 +120,7 @@ async fn audit_command(
 }
 
 fn storage_error(error: CallBindingAuthorityError) -> XmppError {
-    tracing::warn!(%error, "tenant owner call command failed");
+    tracing::warn!(%error, "live call command failed");
     unavailable()
 }
 
@@ -124,7 +128,7 @@ async fn list(
     state: &AppState,
     scope: &TenantScope,
     db: &Database,
-    actor: AccountSubject,
+    actor: CallAdmin,
 ) -> Result<CommandResult, XmppError> {
     let tenant = state
         .active_tenant_at_account_domain(scope.tenant.as_str())
