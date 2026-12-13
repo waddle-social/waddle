@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29952066,
+    "build": 29952566,
     "version": "0.1.0",
-    "length": 56787808,
-    "edSignature": "23t+b3NYaJDHkLq029M+8oV/TaHB1GzYJp/rbjWpdafVQg04mr+h8S+bShVq3+VwIZbltQM3SupZOkPBVb3lBA==",
+    "length": 56630838,
+    "edSignature": "FTj5iSAD2q8Qx4rNhRKq/sy8iLlaJsY7jpgMrzuOqwlY+emToT8P1Zqx2OdgptBy2vbARmhKbh3wP5v2l0+SCQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952066-f71b9a6/waddle-macos.dmg",
-    "notes": "feat(server): tenant owner commands to list and end live calls (#3657)",
-    "publishedAt": "2026-12-13T01:19:15.758Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952566-223bce1/waddle-macos.dmg",
+    "notes": "perf(apple): smooth Mac conversation scrolling and GIF playback (#3672)",
+    "publishedAt": "2026-12-13T09:36:19.819Z"
   }
 }
