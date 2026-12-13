@@ -280,6 +280,29 @@ applies and what the wire commitment is.
   `server/crates/waddle-server/src/admin/users_list.rs::tests` cover
   arg parsing + result-form shape.
 
+### `urn:waddle:admin:calls:*` — Tenant owner controls (#3335)
+
+These XEP-0050 nodes are addressed to the owning tenant's domain JID.
+Discovery and execution require that tenant's owner role. A command session
+is scoped to the addressed tenant and the authenticated full JID. Non-owners
+receive `item-not-found` on node-info queries and `forbidden` on execution
+or cancel requests.
+
+- `urn:waddle:admin:calls:list:0` returns an XEP-0004 result with
+  `<reported/>` and zero or more `<item/>` rows. There are no top-level
+  fields. XEP-0050 info notes report quota usage even when the list is empty.
+- `urn:waddle:admin:calls:end:0` prompts for a required `binding_id` with
+  type `list-single`.
+- `urn:waddle:admin:calls:end-all:0` prompts for a required `confirm` boolean.
+  The ending commands complete once the request is durable. The drain
+  worker confirms termination on each binding's SFU.
+
+The addressed tenant records each authorized command stage in its audit trail,
+including empty results, prompts, cancellation, and refused submissions.
+
+The dedicated WebSocket suite is
+`server/crates/waddle-server/tests/it/admin_calls_ws.rs`.
+
 ### `urn:waddle:admin:spaces:*` — Admin V2 Spaces panel (PR #685)
 
 Six XEP-0050 ad-hoc commands keyed by the namespace URI (which doubles

@@ -19,6 +19,12 @@ impl NoticeCode {
         Self("muted-by-moderator".to_owned())
     }
 
+    /// The tenant owner ended the call.
+    #[must_use]
+    pub fn call_ended_by_owner() -> Self {
+        Self("call-ended-by-owner".to_owned())
+    }
+
     /// Validate a wire identifier.
     ///
     /// # Errors
@@ -53,6 +59,18 @@ impl NoticeValueName {
     #[must_use]
     pub fn actor() -> Self {
         Self("actor".to_owned())
+    }
+
+    /// The bare JID of the person who started a 1:1 call.
+    #[must_use]
+    pub fn initiator() -> Self {
+        Self("initiator".to_owned())
+    }
+
+    /// The Jingle session ID of a 1:1 call.
+    #[must_use]
+    pub fn sid() -> Self {
+        Self("sid".to_owned())
     }
 
     /// Validate a wire identifier.

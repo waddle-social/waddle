@@ -26,6 +26,16 @@ pub(super) async fn handle_command_disco_info<'a>(
 
     if req.target_to == Some(req.domain) {
         if let Some(node) = req.node {
+            if crate::admin::calls::is_owner_command(node)
+                && !crate::admin::calls::can_discover(
+                    &state.deps.app_state,
+                    req.request_iq.to(),
+                    req.requester,
+                )
+                .await
+            {
+                return None;
+            }
             let commands = state.deps.protocol.command_registry.list_commands().await;
             if let Some(name) = command_name_by_boundary(&commands, node, CommandBoundary::Server) {
                 let identities = vec![Identity::automation(Some(name))];
