@@ -2086,7 +2086,7 @@ CREATE TABLE call_sfu_bindings (
     termination_requested_at_ms INTEGER,
     termination_cause TEXT,
     termination_actor_json TEXT,
-    -- Joined direct-call devices captured with the first owner termination request.
+    -- Joined direct-call devices captured with the first owner or operator termination request.
     owner_end_recipients_json TEXT,
     observed_room_sid TEXT CHECK (observed_room_sid IS NULL OR length(observed_room_sid) > 0),
     last_admitted_at_ms INTEGER NOT NULL CHECK (last_admitted_at_ms >= started_at_ms),
@@ -2103,20 +2103,22 @@ CREATE TABLE call_sfu_bindings (
     CHECK (provider_operation_key IS NULL OR provider_operation_key <> 'drain' OR provider_operation_identity IS NULL),
     CHECK (ended_at_ms IS NULL OR provider_operation_token IS NULL),
     CHECK (owner_end_recipients_json IS NULL OR (
-        ended_at_ms IS NULL AND termination_cause IS NOT NULL AND termination_cause = 'tenant_owner'
+        ended_at_ms IS NULL AND termination_cause IS NOT NULL
+        AND termination_cause IN ('tenant_owner', 'deployment_operator')
         AND length(owner_end_recipients_json) > 0)),
     CHECK ((ended_at_ms IS NULL AND end_reason IS NULL)
         OR (ended_at_ms IS NOT NULL AND ended_at_ms >= started_at_ms AND end_reason IS NOT NULL
-        AND end_reason IN ('completed', 'sfu_drained', 'sfu_failed', 'cancelled', 'tenant_owner'))),
+        AND end_reason IN ('completed', 'sfu_drained', 'sfu_failed', 'cancelled', 'tenant_owner', 'deployment_operator'))),
     CHECK ((termination_requested_at_ms IS NULL AND termination_cause IS NULL AND termination_actor_json IS NULL)
         OR (termination_requested_at_ms IS NOT NULL AND termination_requested_at_ms >= started_at_ms
         AND termination_cause IS NOT NULL
         AND ((termination_cause = 'sfu_drained' AND termination_actor_json IS NULL)
-            OR (termination_cause = 'tenant_owner' AND termination_actor_json IS NOT NULL
+            OR (termination_cause IN ('tenant_owner', 'deployment_operator')
+                AND termination_actor_json IS NOT NULL
                 AND length(termination_actor_json) > 0))
         AND (ended_at_ms IS NULL OR (ended_at_ms >= termination_requested_at_ms AND end_reason = termination_cause)))),
-    CHECK (end_reason IS NULL OR end_reason <> 'tenant_owner'
-        OR (termination_cause IS NOT NULL AND termination_cause = 'tenant_owner'))
+    CHECK (end_reason IS NULL OR end_reason NOT IN ('tenant_owner', 'deployment_operator')
+        OR (termination_cause IS NOT NULL AND termination_cause = end_reason))
 );
 
 CREATE UNIQUE INDEX call_sfu_one_active_binding ON call_sfu_bindings (call_id) WHERE ended_at_ms IS NULL;
