@@ -137,6 +137,38 @@ final class InboxSnapshotTests: XCTestCase {
         XCTAssertTrue(InboxImageProtocol.requests.contains("landscape.png"))
     }
 
+    func testURLOnlyGIFReleasesItsPlayerWithoutMovingTheTimeline() throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PerformanceImageProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let url = PerformanceImageProtocol.file.url.deletingLastPathComponent().appendingPathComponent("landscape.gif")
+        let content = VStack(spacing: 0) {
+            MessageImageAttachment(file: MessageContent.inlineImageFile(url), open: {})
+                .frame(width: 200)
+            Color.clear.frame(height: 2_000)
+        }
+        .environment(\.messageMediaLoading, .liveTimeline)
+        .environment(\.remoteImageStore, RemoteImageStore(session: session))
+
+        func hasPlayer(_ view: NSView) -> Bool {
+            view is PassthroughImageView || view.subviews.contains(where: hasPlayer)
+        }
+
+        try HostedSplitShell.withScrollWindow(content) { view, scroll in
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { hasPlayer(view) })
+            let height = scroll.contentView.documentRect.height
+            XCTAssertEqual(height, 2_150, accuracy: 1, "The 480 × 360 GIF fits the 200-point column")
+            HostedSplitShell.scrollTimeline(scroll, to: .bottom)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { true })
+            XCTAssertFalse(hasPlayer(view))
+            XCTAssertEqual(scroll.contentView.documentRect.height, height, accuracy: 1)
+            HostedSplitShell.scrollTimeline(scroll, to: .top)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { hasPlayer(view) })
+            XCTAssertEqual(scroll.contentView.documentRect.height, height, accuracy: 1)
+        }
+    }
+
     func testVisibleInboxImageLoads() async throws {
         let sample = emptyInbox()
         let url = try XCTUnwrap(URL(string: "https://media.inbox.test/visible.gif"))

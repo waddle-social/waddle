@@ -10,22 +10,102 @@ struct DecodedAnimatedImage: @unchecked Sendable {
     #if os(iOS)
     let image: UIImage
     #elseif os(macOS)
-    let frames: [CGImage]
-    let delays: [Double]
-
-    var duration: Double { delays.reduce(0, +) }
+    let poster: CGImage
+    let animation: AnimatedImageDecoder.Animation?
     #endif
     /// The aspect ratio and unconstrained size used for layout.
     let size: CGSize
 }
 
-/// Downsamples image frames and drops them evenly to fit the playback budget
-/// while preserving the loop length.
+/// Keep decoded frames within the playback budget on each platform.
 enum AnimatedImageDecoder {
     /// Twice the timeline's media width, in pixels.
     static let defaultMaxPixelSize: CGFloat = 720
-    static let frameLimit = 200
     static let byteBudget = 16 * 1024 * 1024
+
+    #if os(macOS)
+    // Both poster requests and playback share two serial workers. A long
+    // picker list cannot start a separate full decode for every cell.
+    fileprivate actor Worker {
+        func prepare(_ data: Data, animated: Bool, maxPixelSize: CGFloat) -> DecodedAnimatedImage? {
+            guard !Task.isCancelled,
+                let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+            else { return nil }
+            let count = CGImageSourceGetCount(source)
+            guard count > 0 else { return nil }
+            let size = naturalSize(source)
+            let plays = animated && count > 1
+            let budget = plays ? Animation.frameByteLimit : byteBudget
+            var limit = maxPixelSize
+            if let size {
+                let scale = sqrt(CGFloat(budget) / (size.width * size.height * 4))
+                if scale < 1 { limit = min(limit, max(1, floor(max(size.width, size.height) * scale))) }
+            }
+            guard !Task.isCancelled, var poster = frame(source, at: 0, maxPixelSize: limit) else { return nil }
+            // Account for padding and pixel formats wider than four bytes.
+            while pixelBytes(poster) > budget {
+                let longest = max(poster.width, poster.height)
+                guard !Task.isCancelled, longest > 1 else { return nil }
+                let scale = sqrt(CGFloat(budget) / CGFloat(pixelBytes(poster)))
+                limit = max(1, min(CGFloat(longest - 1), floor(CGFloat(longest) * scale)))
+                guard let smaller = frame(source, at: 0, maxPixelSize: limit),
+                    max(smaller.width, smaller.height) < longest
+                else { return nil }
+                poster = smaller
+            }
+            guard !Task.isCancelled else { return nil }
+            let animation = plays ? Animation(worker: self, source: source, count: count, limit: limit, poster: poster) : nil
+            return DecodedAnimatedImage(
+                poster: poster, animation: animation,
+                size: size ?? CGSize(width: poster.width, height: poster.height)
+            )
+        }
+
+        func batch(_ animation: Animation, startingAt start: Int) -> [Frame] {
+            var frames: [Frame] = []
+            for index in start..<min(start + Animation.batchSize, animation.count) {
+                guard !Task.isCancelled else { return [] }
+                let delay = AnimationFrameTiming.normalized(AnimatedImageDecoder.delay(animation.source, at: index))
+                let image = index == 0 ? animation.poster : frame(animation.source, at: index, maxPixelSize: animation.limit)
+                // Hold the last picture through a corrupt or oversized frame.
+                frames.append(Frame(image: image.flatMap { pixelBytes($0) <= Animation.frameByteLimit ? $0 : nil }, delay: delay))
+            }
+            return frames
+        }
+    }
+
+    struct Frame: @unchecked Sendable {
+        let image: CGImage?
+        let delay: Double
+    }
+
+    // ImageIO access stays on the worker that opened the source.
+    struct Animation: @unchecked Sendable {
+        static let batchSize = 3
+        // Poster, displayed frame, current batch and one prefetched batch.
+        static let frameByteLimit = byteBudget / (2 + 2 * batchSize)
+        fileprivate let worker: Worker
+        fileprivate let source: CGImageSource
+        let count: Int
+        fileprivate let limit: CGFloat
+        fileprivate let poster: CGImage
+
+        func batch(startingAt start: Int) async -> [Frame] {
+            await worker.batch(self, startingAt: start)
+        }
+    }
+
+    private static let workers = [Worker(), Worker()]
+    @MainActor private static var nextWorker = 0
+
+    @MainActor
+    static func decodeInBackground(_ data: Data, animated: Bool, maxPixelSize: CGFloat) async -> DecodedAnimatedImage? {
+        let worker = workers[nextWorker]
+        nextWorker = (nextWorker + 1) % workers.count
+        return await worker.prepare(data, animated: animated, maxPixelSize: maxPixelSize)
+    }
+    #else
+    static let frameLimit = 200
 
     /// Decodes off the main actor.
     static func decodeInBackground(_ data: Data, animated: Bool, maxPixelSize: CGFloat) async -> DecodedAnimatedImage? {
@@ -95,13 +175,8 @@ enum AnimatedImageDecoder {
         return frames
     }
 
-    private static func pixelBytes(_ image: CGImage) -> Int {
-        image.bytesPerRow * image.height
-    }
-
     private static func decoded(_ frames: [CGImage], delays: [Double], naturalSize: CGSize?) -> DecodedAnimatedImage {
         let first = frames[0]
-        #if os(iOS)
         let still = UIImage(cgImage: first)
         let playback = AnimationFrameTiming.playback(delays)
         var slots: [UIImage] = []
@@ -118,13 +193,11 @@ enum AnimatedImageDecoder {
             return DecodedAnimatedImage(image: still, size: still.size)
         }
         return DecodedAnimatedImage(image: animation, size: still.size)
-        #elseif os(macOS)
-        return DecodedAnimatedImage(
-            frames: frames,
-            delays: frames.count > 1 ? delays : [],
-            size: naturalSize ?? CGSize(width: first.width, height: first.height)
-        )
-        #endif
+    }
+    #endif
+
+    private static func pixelBytes(_ image: CGImage) -> Int {
+        image.bytesPerRow * image.height
     }
 
     private static func naturalSize(_ source: CGImageSource) -> CGSize? {

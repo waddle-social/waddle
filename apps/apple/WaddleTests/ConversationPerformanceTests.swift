@@ -2,6 +2,7 @@
 import AppKit
 import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 import WaddleKit
 import XCTest
 @testable import Waddle
@@ -94,6 +95,41 @@ final class ConversationPerformanceTests: XCTestCase {
 
     func testScrollingUpWithLiveRows() throws {
         try measureTimelineScrolling(.up, liveRows: true)
+    }
+
+    /// GIFs arrive as bare links with no dimensions. The offscreen host
+    /// measures scrolling and image realization. Playback needs a visible window.
+    func testScrollingThroughInlineGIFsWithLiveRows() throws {
+        let gif = try XCTUnwrap(PerformanceImageProtocol.gifData)
+        XCTAssertTrue(AnimatedImageMedia.isAnimated(data: gif))
+        try withTimelineHostedRoom(keepsRowsLive: true, rowCount: 64) { room in
+            let directory = PerformanceImageProtocol.file.url.deletingLastPathComponent()
+            let urls = (0..<24).map { directory.appendingPathComponent("motion-\($0).gif") }
+            let messages = urls.enumerated().map { index, url in
+                SampleSession.performanceLiveMessage(in: room.timeline.conversation.jid, index: index, body: url.absoluteString)
+            }
+            room.sample.coordinator.timelines.ingest(contentsOf: messages)
+            let newest = try XCTUnwrap(urls.last)
+            guard room.settle(until: { room.newestIsVisible && room.imageStore.cached(newest) == gif }) else {
+                return XCTFail("The newest GIF did not load at the live edge")
+            }
+
+            let sweep = TimelineScrollSweep(scrollView: room.scrollView, hostView: room.content)
+            let result = sweep.run(.up, steps: 9)
+            recordScrollSweep(result)
+            XCTAssertTrue(result.checkNotClamped("Inline GIFs", allowingTheEnd: false))
+            XCTAssertTrue(
+                room.settle {
+                    !room.newestIsVisible
+                        && room.rowFrames.contains { frame in
+                            guard let position = room.timeline.feedIndex.position(of: frame.id),
+                                let url = MessageMedia.inlineImageURL(of: room.timeline.feedItem(at: position))
+                            else { return false }
+                            return room.imageStore.cached(url) == gif
+                        }
+                })
+            XCTAssertEqual(room.state?.mode, .live)
+        }
     }
 
     func testScrollingBackDownWithLiveRows() throws {
@@ -565,7 +601,7 @@ private struct TimelineScrollSweep {
         let sign: CGFloat = (direction == .up) == clip.isFlipped ? -1 : 1
         var steps: [Step] = []
         steps.reserveCapacity(count)
-        for index in 0..<count {
+        for _ in 0..<count {
             let started = ProcessInfo.processInfo.systemUptime
             // From wherever the last step's layout left the list: a lazy stack re-estimates the
             // document as it builds rows, so an offset planned at the start means nothing later.
@@ -591,12 +627,14 @@ private final class OpenCounter: @unchecked Sendable {
     var count = 0
 }
 
-/// Lets rows decode a small still image through the normal preview loader without network traffic.
+/// Lets rows decode still and animated images through the normal preview loader without network traffic.
 final class PerformanceImageProtocol: URLProtocol {
     static let file = SharedFile(
         url: URL(string: "https://media.waddle.test/performance.png")!,
         mediaType: "image/png", width: 96, height: 64, disposition: .inline
     )
+
+    static let gifData = try? encodedPicture(.gif, size: CGSize(width: 480, height: 360), delays: Array(repeating: 0.04, count: 100))
 
     private static let imageData: Data = {
         let width = 96
@@ -625,10 +663,14 @@ final class PerformanceImageProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }
-        let data = Self.imageData
+        let animated = url.pathExtension == "gif"
+        guard let data = animated ? Self.gifData : Self.imageData else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotDecodeContentData))
+            return
+        }
         let response = HTTPURLResponse(
             url: url, statusCode: 200, httpVersion: nil,
-            headerFields: ["Content-Type": "image/png", "Content-Length": "\(data.count)"]
+            headerFields: ["Content-Type": animated ? "image/gif" : "image/png", "Content-Length": "\(data.count)"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
