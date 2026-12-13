@@ -63,6 +63,19 @@ struct DiscussionTests {
         #expect(session.unread.count(for: roomConversation) == 4)
     }
 
+    @Test func aNewPushPreventsAStaleDiscussionRead() async {
+        let (session, port) = fixture()
+        let discussion = Discussion(partner: room, threadID: "focus", title: "Plan", author: nil, lastActivity: date(1),
+                                    unread: 1, replyCount: 1, call: nil, lastStanzaID: "old")
+        session.handle(.inboxPush(InboxEntry(
+            partner: room, kind: .room, lastStanzaID: "new", lastUpdated: Int64(date(2).timeIntervalSince1970), unread: 2,
+            preview: "Another reply", thread: .init(id: "focus", title: "Plan", replyCount: 2)
+        )))
+        await #expect(throws: PortError.rejected) { try await session.markDiscussionRead(discussion) }
+        #expect(port.inboxReadRequests.isEmpty)
+        #expect(session.unread.threadCount(for: ThreadKey(room: room, threadID: "focus")) == 2)
+    }
+
     @Test func roomReadPagesUnreadDiscussionsAndLeavesOtherRoomsAlone() async throws {
         let (session, port) = fixture()
         session.handle(.inboxPush(roomRow(unread: 4, last: "latest", updated: 2)))

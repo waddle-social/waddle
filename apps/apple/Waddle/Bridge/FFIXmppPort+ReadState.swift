@@ -118,7 +118,7 @@ extension FFIXmppPort {
             return Discussion(
                 partner: partner, threadID: entry.threadId, title: title, author: entry.rootAuthor,
                 lastActivity: FFIRFC3339.date(from: entry.lastActivity), unread: Int(entry.unread),
-                replyCount: Int(entry.replyCount), call: call
+                replyCount: Int(entry.replyCount), call: call, lastStanzaID: entry.lastStanzaId
             )
         }
         return DiscussionPage(entries: entries, total: Int(clamping: page.total),

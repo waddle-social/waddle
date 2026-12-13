@@ -3,6 +3,13 @@ extension SessionCoordinator {
     /// when the discussion list was fetched more recently than the badges.
     public func markDiscussionRead(_ discussion: Discussion) async throws {
         guard connection == .online, !isStopped, !Task.isCancelled else { throw PortError.notConnected }
+        // A scoped IQ clears the whole row. If a push now names another
+        // message, only proceed when the global list is demonstrably newer.
+        if let current = inbox.entry(for: discussion.partner, threadID: discussion.threadID),
+           current.lastStanzaID != discussion.lastStanzaID {
+            guard let latest = discussion.lastActivity, let cached = current.lastUpdatedDate, latest > cached
+            else { throw PortError.rejected }
+        }
         let key = InboxReadKey(partner: discussion.partner, threadID: discussion.threadID)
         unread.clearThread(ThreadKey(room: discussion.partner, threadID: discussion.threadID))
         let covered = inbox.markRead(discussion.partner, threadID: discussion.threadID)

@@ -46,10 +46,11 @@ public struct Discussion: Identifiable, Sendable {
     public let unread: Int
     public let replyCount: Int
     public let call: Call?
+    public let lastStanzaID: String?
     public var id: ID { ID(partner: partner, thread: threadID) }
 
     public init(partner: BareJID, threadID: String, title: String, author: String?, lastActivity: Date?,
-                unread: Int, replyCount: Int, call: Call?) {
+                unread: Int, replyCount: Int, call: Call?, lastStanzaID: String? = nil) {
         self.partner = partner
         self.threadID = threadID
         self.title = title
@@ -58,6 +59,7 @@ public struct Discussion: Identifiable, Sendable {
         self.unread = unread
         self.replyCount = replyCount
         self.call = call
+        self.lastStanzaID = lastStanzaID
     }
 }
 

@@ -131,7 +131,7 @@ struct DiscussionsView: View {
         let conversation = session.conversation(for: entry)
         return HStack(spacing: Theme.Spacing.s) {
             Button {
-                if let conversation { open(entry, in: conversation) }
+                navigation.openDiscussion(entry, style: style, session: session)
             } label: {
                 HStack(spacing: Theme.Spacing.m) {
                     if let author = entry.author {
@@ -193,20 +193,11 @@ struct DiscussionsView: View {
             defer { markingRead = nil }
             do {
                 try await session.markDiscussionRead(entry)
-                await list.load(query, in: session)
             } catch {
                 readFailed = true
             }
-        }
-    }
-
-    private func open(_ entry: Discussion, in conversation: ConversationID) {
-        switch style {
-        case .phone:
-            navigation.inboxPath.append(.thread(conversation, rootID: entry.threadID))
-        case .sidebar:
-            navigation.open(conversation)
-            navigation.openThread(entry.threadID, in: conversation, usesInspector: true)
+            // A newer inbox push can invalidate the row before the tap.
+            await list.load(query, in: session)
         }
     }
 }
