@@ -325,24 +325,23 @@ self.addEventListener("notificationclick", (event) => {
   // would otherwise let `clients.openWindow` navigate to an
   // arbitrary origin.
   const safeUrl = sameOriginUrl(event.notification.data?.url) ?? "/";
-  event.waitUntil(
-    withAccountPrefix(event.notification.data?.context?.to, safeUrl).then((url) => openConversation(url)),
-  );
+  event.waitUntil(openConversation(event.notification.data?.context?.to, safeUrl));
 });
 
 /// Only a page that accepts in-app routing is safe to reuse. A declined
 /// or unanswered request may be a tab in a call. The click grants one
 /// focus or open, so wait for the answer before spending it.
-async function openConversation(url) {
-  const [windowClients, controlled] = await Promise.all([
-    clients.matchAll({ type: "window", includeUncontrolled: true }),
+async function openConversation(to, path) {
+  // Firefox desktop allows one second from the click to focus or open a
+  // window. Charge account and tab lookup against the same reply deadline.
+  const deadline = performance.now() + NAVIGATE_ACK_TIMEOUT_MS;
+  const [url, controlled] = await Promise.all([
+    withAccountPrefix(to, path),
     clients.matchAll({ type: "window" }),
   ]);
-  const client = chooseWindowClient(
-    windowClients.filter((candidate) => controlled.some((own) => own.id === candidate.id)),
-    url,
-  );
-  if (client && await requestInAppNavigation(client, url)) return client.focus();
+  const client = chooseWindowClient(controlled, url);
+  const remaining = deadline - performance.now();
+  if (client && remaining > 0 && await requestInAppNavigation(client, url, remaining)) return client.focus();
   return clients.openWindow(url);
 }
 
@@ -350,9 +349,9 @@ async function openConversation(url) {
 /// the message port (`chat/src/shell/notifications.ts`); no answer within
 /// the timeout (an older page, or one still loading) means "not handled".
 const NAVIGATE_MESSAGE_TYPE = "waddle:navigate";
-const NAVIGATE_ACK_TIMEOUT_MS = 1000;
+const NAVIGATE_ACK_TIMEOUT_MS = 400;
 
-function requestInAppNavigation(client, url) {
+function requestInAppNavigation(client, url, timeoutMs) {
   if (typeof client.postMessage !== "function" || typeof MessageChannel === "undefined") {
     return Promise.resolve(false);
   }
@@ -363,7 +362,7 @@ function requestInAppNavigation(client, url) {
       channel.port1.close();
       resolve(handled);
     };
-    const timer = setTimeout(() => finish(false), NAVIGATE_ACK_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(false), timeoutMs);
     channel.port1.onmessage = (event) => finish(event.data?.ok === true);
     try {
       client.postMessage({ type: NAVIGATE_MESSAGE_TYPE, url }, [channel.port2]);

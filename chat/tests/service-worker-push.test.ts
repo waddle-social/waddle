@@ -35,7 +35,13 @@ function loadServiceWorker(
   windowClients: Array<Record<string, unknown>> = [],
   indexedDB?: unknown,
   /// Clients the worker controls (default: all), and the banners it has up.
-  extra: { controlled?: Array<Record<string, unknown>>; shown?: Array<Record<string, unknown>>; endpoint?: string } = {},
+  extra: {
+    controlled?: Array<Record<string, unknown>>;
+    shown?: Array<Record<string, unknown>>;
+    endpoint?: string;
+    setTimeout?: (callback: () => void, delay: number) => void;
+    now?: () => number;
+  } = {},
 ) {
   const listeners = new Map<string, Listener[]>();
   const setAppBadge = mock(async (_count?: number) => {});
@@ -72,13 +78,15 @@ function loadServiceWorker(
     "utf8",
   ).replaceAll("__WADDLE_BUILD_SHA__", "test-sha");
 
-  new Function("self", "caches", "fetch", "clients", "navigator", "URL", code)(
+  new Function("self", "caches", "fetch", "clients", "navigator", "URL", "setTimeout", "performance", code)(
     self,
     caches,
     mock(async (_request: unknown) => ({ ok: false })),
     clients,
     { setAppBadge, clearAppBadge },
     URL,
+    extra.setTimeout ?? setTimeout,
+    extra.now ? { now: extra.now } : performance,
   );
 
   function dispatch(type: string, event: Record<string, unknown>) {
@@ -858,6 +866,28 @@ describe("service worker push handling", () => {
       });
       expect(client.navigate).not.toHaveBeenCalled();
       expect(worker.clients.openWindow).not.toHaveBeenCalled();
+    });
+
+    test("an unanswered request leaves time to open a window within Firefox’s click allowance", async () => {
+      const client = { ...page(false), postMessage: mock(() => {}) };
+      let elapsed = 0;
+      const worker = loadServiceWorker([client], undefined, {
+        now: () => elapsed,
+        setTimeout: (callback, delay) => {
+          elapsed += delay;
+          queueMicrotask(callback);
+        },
+      });
+      const event = click();
+      worker.dispatch("notificationclick", event);
+      elapsed = 250; // Account lookup and matching the open tabs also take time.
+      await event.done();
+
+      expect(elapsed).toBeLessThanOrEqual(500);
+      expect(client.postMessage).toHaveBeenCalledTimes(1);
+      expect(client.focus).not.toHaveBeenCalled();
+      expect(client.navigate).not.toHaveBeenCalled();
+      expect(worker.clients.openWindow).toHaveBeenCalledTimes(1);
     });
 
     test("opens a new window when the page declines, preserving any call", async () => {
