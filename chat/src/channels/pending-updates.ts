@@ -17,12 +17,12 @@ const MAX_PENDING = 100;
 
 /** Shared by live delivery and archive paging for the current room/session. */
 export class ChannelPendingUpdates {
-  private reactions: ReactionEvent[] = [];
+  private reactions = new Map<string, ReactionEvent>();
   private corrections: QueuedCorrection[] = [];
   private scores: { fastening: SafetyScoresFastening; at?: string }[] = [];
 
   clear(): void {
-    this.reactions = [];
+    this.reactions.clear();
     this.corrections = [];
     this.scores = [];
   }
@@ -40,8 +40,14 @@ export class ChannelPendingUpdates {
   }
 
   addReaction(update: ReactionEvent): void {
-    if (this.reactions.length === MAX_PENDING) this.reactions.shift();
-    this.reactions.push(update);
+    // XEP-0444 replaces a sender's entire set, including an empty set.
+    // Bound distinct pending sets so toggling one reply cannot crowd out others.
+    const key = JSON.stringify([update.targetId, update.senderId]);
+    const prior = this.reactions.get(key);
+    if (prior?.occurredAt && update.occurredAt && Date.parse(prior.occurredAt) > Date.parse(update.occurredAt)) return;
+    this.reactions.delete(key);
+    this.reactions.set(key, update);
+    if (this.reactions.size > MAX_PENDING) this.reactions.delete(this.reactions.keys().next().value!);
   }
 
   applyReactions(
@@ -51,16 +57,15 @@ export class ChannelPendingUpdates {
   ): TimelineMessage[] {
     // MAM pages arrive newest first, but each page is chronological. Replay
     // older pages first so same-second toggles preserve the last sender set.
-    const updates = [...archived, ...this.reactions];
-    this.reactions = [];
+    const updates = [...archived, ...this.reactions.values()];
+    this.reactions.clear();
     for (const update of updates) {
       const index = policy.findTargetIndex(timeline, update.targetId);
-      if (index < 0) this.reactions.push(update);
+      if (index < 0) this.addReaction(update);
       else if (!timeline[index]!.isRetracted) {
         timeline = applyReactionUpdate(timeline, update, policy) ?? timeline;
       }
     }
-    if (this.reactions.length > MAX_PENDING) this.reactions = this.reactions.slice(-MAX_PENDING);
     return timeline;
   }
 

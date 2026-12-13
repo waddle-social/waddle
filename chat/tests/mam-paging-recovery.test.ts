@@ -356,6 +356,22 @@ describe("room thread archive pages with unthreaded updates", () => {
     _reactionTarget: "reply", _reactionEmojis: ["👍"], nick: "carol",
   };
 
+  test("repeated toggles on one unloaded reply do not evict another reply's reaction", async () => {
+    const other = { ...reply, id: "other", stanzaId: "other", reactionTargetId: "other", wireIds: [] };
+    const toggles = Array.from({ length: 100 }, (_, index) => ({
+      ...reaction, id: `toggle-${index}`, stanzaId: `toggle-${index}`, _reactionTarget: "other",
+      _reactionEmojis: index % 2 ? ["❤️"] : [],
+    }));
+    const { paging, messages } = harness(async (_space, _channel, _thread, _limit, page) => {
+      if (page?.type !== "before") return { messages: toggles, firstArchiveId: "newest", complete: false };
+      if (page.before === "newest") return { messages: [reaction], firstArchiveId: "middle", complete: false };
+      return { messages: [reply, other], complete: true };
+    });
+    await paging.backfillThread("root");
+    expect(messages.value.find((row) => row.id === "reply")?.reactions).toEqual({ "👍": ["carol"] });
+    expect(messages.value.find((row) => row.id === "other")?.reactions).toEqual({ "❤️": ["carol"] });
+  });
+
   test("replays a newer reaction when its older target arrives after a mixed page", async () => {
     const newer = { ...reply, id: "newer", stanzaId: "newer", reactionTargetId: "newer", wireIds: [] };
     const { paging, messages } = harness(async (_space, _channel, _thread, _limit, page) => {
