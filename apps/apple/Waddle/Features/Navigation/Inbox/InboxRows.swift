@@ -5,6 +5,8 @@ import WaddleKit
 /// the threads with unread replies.
 struct InboxRoomCard: View {
     @Environment(SessionCoordinator.self) private var session
+    @State private var markingRead = false
+    @State private var readFailed = false
     let group: UnreadOverviewGroup
     let onOpenRoom: () -> Void
     let onOpenThread: (ThreadKey) -> Void
@@ -74,6 +76,26 @@ struct InboxRoomCard: View {
                 .lineLimit(1)
             UnreadBadge(count: group.unread, isMention: group.mentionsMe)
             Spacer(minLength: Theme.Spacing.s)
+            Button("Mark read") {
+                markingRead = true
+                Task { [session] in
+                    defer { markingRead = false }
+                    do {
+                        try await session.markRoomAndDiscussionsRead(group.room)
+                    } catch {
+                        readFailed = true
+                    }
+                }
+            }
+            .buttonStyle(.huddle(size: .small))
+            .accessibilityLabel(Text("Mark \(group.title) and its discussions as read"))
+            .help("Mark this room and its discussions as read")
+            .disabled(markingRead || session.connection != .online)
+            .alert("Couldn't mark this room as read", isPresented: $readFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Refresh your Inbox and try again.")
+            }
             Button("Open", action: onOpenRoom)
                 .buttonStyle(.huddle(size: .small))
                 .accessibilityLabel(Text("Open \(group.title)"))

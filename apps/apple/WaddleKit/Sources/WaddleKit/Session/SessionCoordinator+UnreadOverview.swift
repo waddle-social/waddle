@@ -133,6 +133,13 @@ extension SessionCoordinator {
         )
     }
 
+    /// Includes read revisions as well as counts and stanza IDs so a read
+    /// followed by another arrival cannot be mistaken for unchanged state.
+    func unreadSections(in room: BareJID) -> Set<UnreadOverviewSection> {
+        guard let candidate = overviewCandidates().first(where: { $0.room == room }) else { return [] }
+        return Set(sections(of: candidate))
+    }
+
     private func sections(of candidate: UnreadOverviewCandidate) -> [UnreadOverviewSection] {
         var sections: [UnreadOverviewSection] = []
         if candidate.unread > 0 {

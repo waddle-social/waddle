@@ -6,12 +6,33 @@ import WaddleKit
 /// client's Inbox.
 struct InboxView: View {
     @Environment(SessionCoordinator.self) private var session
+    private enum Tab { case unread, discussions }
+    @State private var tab: Tab = .unread
     @State private var visibilityID = UUID()
     /// How this Inbox opens a room: pushed on the phone tab's stack, or
     /// selected in the split view.
     let style: ConversationLinkStyle
 
     var body: some View {
+        VStack(spacing: 0) {
+            HuddleSegmentedControl(selection: $tab, segments: [
+                .init(value: .unread, title: "Unread", systemImage: "tray"),
+                .init(value: .discussions, title: "Discussions", systemImage: "bubble.left.and.bubble.right"),
+            ])
+            .accessibilityLabel(Text("Inbox view"))
+            .padding(.top, Theme.Spacing.m)
+            if tab == .discussions {
+                DiscussionsView(style: style)
+                    .id(ObjectIdentifier(session))
+            } else {
+                unread
+            }
+        }
+        .background(Theme.Colors.bg)
+        .navigationTitle("Inbox")
+    }
+
+    private var unread: some View {
         InboxScreen(style: style)
             .onAppear { session.unreadOverview.setInboxVisible(true, id: visibilityID) }
             .onDisappear { session.unreadOverview.setInboxVisible(false, id: visibilityID) }

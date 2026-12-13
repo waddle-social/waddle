@@ -86,6 +86,45 @@ extension FFIXmppPort {
         return result.conversations.compactMap(FFIInbound.inboxEntry)
     }
 
+    func fetchDiscussions(_ query: DiscussionQuery, after cursor: String?) async throws -> DiscussionPage {
+        let status: WaddleThreadStatusFilter = switch query.status {
+        case .all: .all
+        case .unread: .unread
+        case .following: .following
+        }
+        let sort: WaddleThreadSort = switch query.sort {
+        case .recent: .recent
+        case .unread: .unread
+        case .replies: .replies
+        }
+        let search = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let page = try await mappingPortErrors {
+            try await client.fetchThreads(
+                status: status, sort: sort, search: search.isEmpty ? nil : search,
+                channel: query.room?.description, pageSize: 50, afterCursor: cursor
+            )
+        }
+        let entries = try page.entries.map { entry -> Discussion in
+            guard let partner = BareJID(parsing: entry.channel), !entry.threadId.isEmpty else {
+                throw PortError.failed
+            }
+            let title = [entry.threadTitle, entry.preview]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? "Thread"
+            let call = entry.callThread.map { anchor in
+                Discussion.Call(kind: anchor.kind == "muc" ? .room : .direct,
+                                hasVideo: anchor.media.contains("video"), ended: entry.callThreadEnded != nil)
+            }
+            return Discussion(
+                partner: partner, threadID: entry.threadId, title: title, author: entry.rootAuthor,
+                lastActivity: FFIRFC3339.date(from: entry.lastActivity), unread: Int(entry.unread),
+                replyCount: Int(entry.replyCount), call: call
+            )
+        }
+        return DiscussionPage(entries: entries, total: Int(clamping: page.total),
+                              unreadThreads: Int(clamping: page.unreadThreads), nextCursor: page.nextCursor)
+    }
+
     func markInboxRead(partner: BareJID, threadID: String?) async throws {
         try await mappingPortErrors { try await client.markInboxRead(partnerJid: partner.description, threadId: threadID) }
     }

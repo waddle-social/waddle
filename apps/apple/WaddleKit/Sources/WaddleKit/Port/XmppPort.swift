@@ -145,6 +145,7 @@ public protocol ReadStatePort: AnyObject, Sendable {
     func fetchDisplayedCursors() async throws -> [DisplayedCursor]
     func subscribeDisplayedCursors() async -> Bool
     func fetchInbox() async throws -> [InboxEntry]
+    func fetchDiscussions(_ query: DiscussionQuery, after cursor: String?) async throws -> DiscussionPage
     func markInboxRead(partner: BareJID, threadID: String?) async throws
 }
 

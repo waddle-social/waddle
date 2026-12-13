@@ -143,19 +143,21 @@ extension SessionCoordinator {
     /// later only if nothing newer arrived. A rejected read drops the
     /// barrier and re-fetches the inbox, so the badge shows the server's
     /// count instead of a local zero the server never took.
-    func sendInboxRead(_ key: InboxReadKey, covering covered: String?) async {
+    @discardableResult
+    func sendInboxRead(_ key: InboxReadKey, covering covered: String?) async -> Bool {
         guard connection == .online else {
             pendingInboxReads[key] = PendingInboxRead(covered: covered)
-            return
+            return false
         }
         let epoch = connectionEpoch
         do {
             try await port.markInboxRead(partner: key.partner, threadID: key.threadID)
-            guard epoch == connectionEpoch else { return }
+            guard epoch == connectionEpoch else { return false }
             inbox.serverTookRead(key.partner, threadID: key.threadID)
             refusedInboxReads[key] = nil
+            return true
         } catch {
-            guard epoch == connectionEpoch else { return }
+            guard epoch == connectionEpoch else { return false }
             inbox.forgetBarrier(key.partner, threadID: key.threadID)
             // The re-fetch brings the count back. The row on screen must not
             // read that same state again automatically, or a server that
@@ -163,6 +165,7 @@ extension SessionCoordinator {
             // a newer message, an open or a reconnect retries.
             refusedInboxReads[key] = PendingInboxRead(covered: covered)
             scheduleInboxHydrate()
+            return false
         }
     }
 

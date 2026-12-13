@@ -209,6 +209,22 @@ final class InboxSnapshotTests: XCTestCase {
         await fulfillment(of: [loaded], timeout: 30)
     }
 
+    func testDiscussions() async throws {
+        let sample = emptyInbox()
+        let rows = [
+            Discussion(partner: SampleSession.general, threadID: "release", title: "Release checklist",
+                       author: "Jo", lastActivity: nil, unread: 3, replyCount: 8, call: nil),
+            Discussion(partner: SampleSession.design, threadID: "art", title: "New identity drafts",
+                       author: "Sam", lastActivity: nil, unread: 0, replyCount: 1, call: nil),
+        ]
+        let page = DiscussionPage(entries: rows, total: 8, unreadThreads: 1, nextCursor: "more")
+        sample.port.discussionPages = [.success(page), .success(page)]
+        try await assertScreenSnapshot(
+            of: sample.host(NavigationStack { DiscussionsView(style: .sidebar).scrollIndicators(.hidden) }),
+            size: CGSize(width: 640, height: 480), clearsKeyboardFocus: true
+        )
+    }
+
     func testLoadingUnread() async throws {
         let sample = emptyInbox()
         sample.port.inboxFetches.isHolding = true
