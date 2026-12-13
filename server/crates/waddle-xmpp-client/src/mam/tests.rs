@@ -745,12 +745,15 @@ mod query {
     use tokio::sync::{broadcast, mpsc, oneshot, watch};
     use tokio::time::timeout;
 
-    use super::super::{ArchivedMessage, ArchivedPayload, MamExt, CLIENT_NS};
+    use super::super::{
+        ArchivedMessage, ArchivedPayload, MamExt, MamPage, CLIENT_NS, DATA_FORMS_NS,
+    };
     use crate::client::ClientHandle;
     use crate::command::XmppCommand;
     use crate::event::ClientEvent;
     use crate::state::{SessionBinding, SessionPhase, SessionSnapshot};
     use waddle_xmpp_core::mam::{FULLTEXT_MAM_FIELD, MAM_NS, RSM_NS, WADDLE_MAM_THREAD_FIELD};
+    use xmpp_parsers::iq::Iq;
 
     fn make_handle() -> (
         ClientHandle,
@@ -1220,10 +1223,9 @@ mod query {
         );
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn xep0313_thread_query_keeps_scrubbed_tombstones_in_the_requested_thread() {
+    async fn thread_page_with_tombstone(form_reply: fn(Iq) -> Option<Iq>) -> MamPage {
         let (handle, mut commands, events) = make_handle();
-        tokio::spawn(async move {
+        let driver = tokio::spawn(async move {
             let Some(XmppCommand::SendIq { stanza, responder }) = commands.recv().await else {
                 panic!("expected an archive query");
             };
@@ -1258,6 +1260,21 @@ mod query {
                     2,
                 )))
                 .expect("waiting");
+            let Some(XmppCommand::SendIq { stanza, responder }) = commands.recv().await else {
+                return;
+            };
+            let request = Iq::try_from(stanza).expect("form request");
+            assert!(waddle_xmpp_core::mam::is_mam_query_form_request(&request));
+            assert_eq!(
+                request.to().expect("archive").as_str(),
+                "room@muc.example.com"
+            );
+            if let Some(response) = form_reply(waddle_xmpp_core::mam::build_query_form_iq(&request))
+            {
+                responder
+                    .send(Ok(response.into()))
+                    .expect("waiting for form");
+            }
         });
         let room = "room@muc.example.com".parse().expect("room");
         let thread = super::ThreadId::try_new("discussion").expect("thread");
@@ -1265,6 +1282,56 @@ mod query {
             .fetch_room_history_by_thread(&room, &thread, 10, None)
             .await
             .expect("page");
+        drop(handle);
+        driver.await.expect("archive driver");
+        page
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xep0313_thread_query_ignores_unconfirmed_tombstone_context() {
+        let unsupported = thread_page_with_tombstone(|mut reply| {
+            let Iq::Result {
+                payload: Some(query),
+                ..
+            } = &mut reply
+            else {
+                panic!("expected form result");
+            };
+            let field = query
+                .get_child_mut("x", DATA_FORMS_NS)
+                .expect("form")
+                .children_mut()
+                .find(|f| f.attr("var") == Some(WADDLE_MAM_THREAD_FIELD))
+                .expect("thread field");
+            field.set_attr(
+                minidom::rxml::Namespace::NONE,
+                minidom::rxml::xml_ncname!("var").to_owned(),
+                "other",
+            );
+            Some(reply)
+        })
+        .await;
+        assert!(unsupported.messages[1].thread.is_none());
+        let forged = thread_page_with_tombstone(|reply| {
+            Some(reply.with_from("room@muc.example.com/alice".parse().expect("occupant")))
+        })
+        .await;
+        assert!(forged.messages[1].thread.is_none());
+        let unattributed = thread_page_with_tombstone(|mut reply| {
+            *reply.from_mut() = None;
+            Some(reply)
+        })
+        .await;
+        assert!(unattributed.messages[1].thread.is_none());
+        let stale = thread_page_with_tombstone(|reply| Some(reply.with_id("old".into()))).await;
+        assert!(stale.messages[1].thread.is_none());
+        let failed = thread_page_with_tombstone(|_| None).await;
+        assert!(failed.messages[1].thread.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xep0313_thread_query_keeps_scrubbed_tombstones_in_the_requested_thread() {
+        let page = thread_page_with_tombstone(Some).await;
         assert!(
             page.messages[0].thread.is_none(),
             "the root is not its own reply"
@@ -1273,6 +1340,23 @@ mod query {
         assert_eq!(removed.thread.as_deref(), Some("discussion"));
         assert!(removed.inner.get_child("thread", CLIENT_NS).is_none());
         assert!(removed.parent_thread_id.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xep0313_thread_query_skips_discovery_when_only_the_root_lacks_a_thread() {
+        let page = thread_page_with_tombstone(Some).await;
+        let room = "room@muc.example.com".parse().expect("room");
+        let thread = super::ThreadId::try_new("discussion").expect("thread");
+        let page = page
+            .with_room_thread_context(
+                &room,
+                &thread,
+                |_| -> std::future::Ready<Result<Element, ()>> {
+                    panic!("no contextless reply remains")
+                },
+            )
+            .await;
+        assert!(page.messages[0].thread.is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]

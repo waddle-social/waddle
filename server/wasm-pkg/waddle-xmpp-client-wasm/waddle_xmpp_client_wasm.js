@@ -1,7 +1,7 @@
 /* @ts-self-types="./waddle_xmpp_client_wasm.d.ts" */
-import wasmUrl from "./waddle_xmpp_client_wasm_bg.wasm?url&b=bc713795b57b";
-import * as bgModule from "./waddle_xmpp_client_wasm_bg.js?b=bc713795b57b";
-import { __wbg_set_wasm } from "./waddle_xmpp_client_wasm_bg.js?b=bc713795b57b";
+import wasmUrl from "./waddle_xmpp_client_wasm_bg.wasm?url&b=43ed2a083c51";
+import * as bgModule from "./waddle_xmpp_client_wasm_bg.js?b=43ed2a083c51";
+import { __wbg_set_wasm } from "./waddle_xmpp_client_wasm_bg.js?b=43ed2a083c51";
 
 let initPromise;
 
@@ -29,4 +29,4 @@ export default async function init() {
 // Re-export every public binding wasm-pack emitted — classes (WaddleClient,
 // WaddleConfig, …) AND Rust free functions (xep0392_consistent_color, …). A hand-curated list silently drops new
 // #[wasm_bindgen] free functions until somebody notices the chat crashing.
-export * from "./waddle_xmpp_client_wasm_bg.js?b=bc713795b57b";
+export * from "./waddle_xmpp_client_wasm_bg.js?b=43ed2a083c51";
