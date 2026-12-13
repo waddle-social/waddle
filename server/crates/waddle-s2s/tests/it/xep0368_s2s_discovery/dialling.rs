@@ -290,9 +290,6 @@ async fn the_global_dial_rate_refuses_attempts_beyond_its_burst() {
     spec.allow = vec![HOME_B, "dead-1.test", "dead-2.test"];
     spec.endpoints = vec![("dead-1.test", dead_one), ("dead-2.test", dead_two)];
     spec.limits = vec![
-        // A bound, non-listening port can time out instead of refusing TCP.
-        // Finish the first attempt well before the one-second token refill.
-        "connect_timeout_ms = 100".to_owned(),
         "dial_per_second = 1".to_owned(),
         "dial_burst = 1".to_owned(),
     ];
