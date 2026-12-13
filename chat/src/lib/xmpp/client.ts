@@ -28,6 +28,13 @@ import {
   clearAllRaisedHands,
 } from "@/lib/calls/call-raised-hand";
 import { applyMutePresence, clearAllMuted } from "@/lib/calls/call-mute";
+import { resetMuteAllState } from "@/lib/calls/call-mute-all";
+import {
+  MUTED_BY_MODERATOR_CODE,
+  handleMutedByModeratorNotice,
+} from "@/lib/calls/call-notice";
+import { clearOwnRoomRoles, setOwnRoomRole } from "@/stores/own-room-role";
+import type { XmppSendIq } from "./extension-commands/types";
 import { clearAllLiveCallParticipants } from "@/lib/calls/muc-call-live-participants";
 import { useCallEngine } from "@/lib/calls/use-call-engine";
 import { createCallTransportRecovery } from "@/lib/calls/call-transport-recovery";
@@ -573,6 +580,10 @@ export class BrowserXmppClient {
     if (!this.connected) return null;
     return (this.xmpp as unknown as CallWireSender | null) ?? null;
   }
+  callCommandTransport(): XmppSendIq | null {
+    if (!this.connected) return null;
+    return (this.xmpp as unknown as XmppSendIq | null) ?? null;
+  }
   /** Terminal lifecycle latch. A disposed client is never reconnectable. */
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
@@ -922,6 +933,9 @@ export class BrowserXmppClient {
       const key = this.roomJoinKey(roomJid);
       if (nick) this.ownOccupantNicks.set(key, nick);
       else this.ownOccupantNicks.delete(key);
+    });
+    this.events.on("ownRoomRole", (roomJid, role) => {
+      setOwnRoomRole(roomJid, role);
     });
     // A retained room is rejoined at session-ready only when its address is
     // on the account domain; the others wait for discovery to place them.
@@ -1765,6 +1779,8 @@ export class BrowserXmppClient {
     clearMucCallParticipants();
     clearAllRaisedHands();
     clearAllMuted();
+    resetMuteAllState();
+    clearOwnRoomRoles();
     clearAllLiveCallParticipants();
     // Best-effort hangup: if we're in a call when the user logs out
     // we want the peer to see session-terminate before the stream
@@ -4157,6 +4173,8 @@ export class BrowserXmppClient {
     clearMucCallParticipants();
     clearAllRaisedHands();
     clearAllMuted();
+    resetMuteAllState();
+    clearOwnRoomRoles();
     clearAllLiveCallParticipants();
     await engineDisconnected;
   }
@@ -4200,6 +4218,8 @@ export class BrowserXmppClient {
       clearMucCallParticipants();
       clearAllRaisedHands();
       clearAllMuted();
+      resetMuteAllState();
+      clearOwnRoomRoles();
       clearAllLiveCallParticipants();
       await engineDisconnected;
     };
@@ -4439,6 +4459,21 @@ export class BrowserXmppClient {
       });
       return;
     }
+    if (
+      message.call_notice?.code === MUTED_BY_MODERATOR_CODE
+      && this.isBareRoomJid(message.from)
+    ) {
+      if (!message.carbon) {
+        handleMutedByModeratorNotice({
+          notice: message.call_notice,
+          from: message.from!,
+          to: message.to,
+          callState: $callState.get(),
+          selfFullJid: this.fullJid,
+        });
+      }
+      return;
+    }
     if (message.pin_event) {
       const roomJid = message.is_muc
         ? barePeerJid(message.from ?? message.to ?? "")
@@ -4591,6 +4626,19 @@ export class BrowserXmppClient {
 
   private isMucServicePeer(peerJid: string): boolean {
     return jidDomain(peerJid).toLowerCase() === this.mucServiceJid.trim().toLowerCase();
+  }
+
+  private isBareRoomJid(jid: string | undefined): boolean {
+    if (!jid || jid.includes("/")) return false;
+    const bare = barePeerJid(jid);
+    if (!bare) return false;
+    if (this.isKnownMucRoomBare(bare) || this.isMucServicePeer(bare)) return true;
+    const activeCall = $callState.get();
+    return (
+      activeCall.phase === "active"
+      && activeCall.kind === "muc"
+      && bareJidKey(activeCall.peer) === bareJidKey(bare)
+    );
   }
 
   /**

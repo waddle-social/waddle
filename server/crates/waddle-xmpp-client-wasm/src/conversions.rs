@@ -285,6 +285,7 @@ pub(crate) fn inbound_to_js(message: InboundMessage) -> WaddleMessage {
         is_sticker: message.is_sticker,
         call_thread: message.call_thread.map(call_thread_to_js),
         call_thread_ended: message.call_thread_ended.map(call_thread_ended_to_js),
+        call_notice: message.call_notice,
         safety_scores: message.safety_scores.map(WaddleSafetyScoresFastening),
         shared_files: message
             .shared_files
@@ -426,6 +427,7 @@ pub(crate) fn inbox_push_to_js(
         is_sticker: false,
         call_thread: None,
         call_thread_ended: None,
+        call_notice: None,
         safety_scores: None,
         shared_files: Vec::new(),
         link_previews: Vec::new(),
@@ -1361,6 +1363,35 @@ mod inbound_to_js_tests {
 
         let js = archived_to_js(archived).expect("safety-scores MAM row should convert");
         assert!(js.safety_scores.is_none());
+    }
+
+    #[test]
+    fn personal_call_notice_reaches_js_with_addressing_and_readable_body() {
+        let inbound = parse_message_element(
+            "<message xmlns='jabber:client' type='normal' id='muted' \
+                      from='general@muc.waddle.test' to='alice@waddle.test/web'>\
+               <body xml:lang='en'>Ana &amp; Bea muted your audio.</body>\
+               <notice xmlns='urn:waddle:call-notice:0' code='muted-by-moderator'>\
+                 <value name='actor'>Ana &amp; Bea</value>\
+               </notice>\
+               <no-store xmlns='urn:xmpp:hints'/>\
+               <no-copy xmlns='urn:xmpp:hints'/>\
+             </message>",
+        );
+
+        let value = serde_json::to_value(inbound_to_js(inbound)).expect("serializes");
+
+        assert_eq!(
+            value["call_notice"],
+            serde_json::json!({
+                "code": "muted-by-moderator",
+                "values": [{"name": "actor", "value": "Ana & Bea"}],
+            }),
+        );
+        assert_eq!(value["from"], "general@muc.waddle.test");
+        assert_eq!(value["to"], "alice@waddle.test/web");
+        assert_eq!(value["message_type"], "normal");
+        assert_eq!(value["body"], "Ana & Bea muted your audio.");
     }
 
     #[test]

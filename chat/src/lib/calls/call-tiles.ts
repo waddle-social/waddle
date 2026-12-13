@@ -93,11 +93,23 @@ export function buildCallTiles(input: BuildCallTilesInput): CallTileModel[] {
   const byKey = new Map<string, CallTileModel>();
   const activeRemoteBareIdentities = new Set<string>();
   const mutedKeys = input.mutedKeys ?? new Set<string>();
-  // A remote tile's mic hint comes from authoritative XMPP presence mute
-  // (#1030), never a hard-coded `true`; LiveKit keeps a muted mic track
-  // published, so its track signalling can't tell us a remote is muted.
-  const remoteMicHint = (identity: string): boolean =>
-    !mutedKeys.has(fullJidIdentityKey(identity));
+  const remoteMutedMicKeys = new Set<string>();
+  const remoteUnmutedMicKeys = new Set<string>();
+  for (const remote of input.remoteTracks) {
+    if (remote.kind !== "audio" || remote.source !== "microphone") continue;
+    const key = fullJidIdentityKey(remote.participantIdentity);
+    if (!key) continue;
+    if (remote.muted === true) remoteMutedMicKeys.add(key);
+    else remoteUnmutedMicKeys.add(key);
+  }
+  // A remote tile's mic hint combines LiveKit's SFU mute state (e.g.
+  // server-side mute-all) with XMPP presence mute (#1030) as fallback.
+  const remoteMicHint = (identity: string): boolean => {
+    const key = fullJidIdentityKey(identity);
+    if (mutedKeys.has(key)) return false;
+    if (remoteMutedMicKeys.has(key) && !remoteUnmutedMicKeys.has(key)) return false;
+    return true;
+  };
   const selfId = input.localTracks[0]?.participantIdentity ?? input.localIdentity ?? "you";
   byKey.set(callTileKey("self", selfId, "camera"), newTile("self", selfId, "camera", input.micEnabled));
 

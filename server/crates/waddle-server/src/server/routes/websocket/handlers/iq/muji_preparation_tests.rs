@@ -74,6 +74,31 @@ impl LiveKitAdmin for EmptyProviderAdmin {
     ) -> Pin<Box<dyn Future<Output = Result<(), SfuError>> + Send + 'a>> {
         Box::pin(async { Ok(()) })
     }
+    fn room_publications<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Vec<waddle_sfu::ParticipantPublications>, SfuError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        panic!("unexpected call publication listing")
+    }
+
+    fn mute_published_track<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+        _: &'a waddle_sfu::TrackSid,
+    ) -> Pin<Box<dyn Future<Output = Result<waddle_sfu::TrackMuteOutcome, SfuError>> + Send + 'a>>
+    {
+        panic!("unexpected track mute")
+    }
+
     fn room_occupancy<'a>(
         &'a self,
         _site: AdminCallSite,

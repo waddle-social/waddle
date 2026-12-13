@@ -27,6 +27,7 @@ use super::{
     NS_REFERENCES, NS_SFS, NS_STANZA_ID, NS_STICKERS, NS_WADDLE_EXTENSION,
 };
 use crate::stickers::parse_sticker_marker_pack;
+use waddle_xmpp_core::waddle_call_notice::NoticePayload;
 
 /// Parse an XMPP element into a [`MessagingEvent`], or return `None` if the
 /// element is not a `<message>` or `<presence>`.
@@ -309,6 +310,7 @@ pub(in crate::messaging::parsing) fn parse_message(el: &Element) -> Option<Inbou
         parent_thread_id,
         call_thread,
         call_thread_ended,
+        call_notice: NoticePayload::from_message(el),
         safety_scores,
         is_sticker,
         sticker_pack,

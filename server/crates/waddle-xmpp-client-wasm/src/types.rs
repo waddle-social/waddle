@@ -3,6 +3,7 @@
 use super::{Deserialize, Serialize};
 use serde::ser::SerializeStruct;
 use waddle_xmpp_client::xep::safety_scores::{SafetyScore, SafetyScoresFastening};
+use waddle_xmpp_core::waddle_call_notice::NoticePayload;
 
 /// Formatting or link span over a message body, using Unicode character offsets.
 #[derive(Debug, Serialize)]
@@ -221,6 +222,9 @@ pub struct WaddleMessage {
     /// End marker for the call anchored by a thread message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_thread_ended: Option<WaddleCallThreadEnded>,
+    /// Structured call notice with its stable code and named text values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_notice: Option<NoticePayload>,
     /// Revision-specific safety classification attached to a message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_scores: Option<WaddleSafetyScoresFastening>,

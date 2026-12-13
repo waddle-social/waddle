@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use jid::{BareJid, FullJid, Jid};
 use std::fmt;
 use url::Url;
+use waddle_xmpp_core::waddle_call_notice::NoticePayload;
 use waddle_xmpp_core::xep0359::StanzaId as StableStanzaId;
 use waddle_xmpp_core::{CoreError, DirectVideoMediaType, PreviewImageMediaType};
 
@@ -415,6 +416,8 @@ pub struct InboundMessage {
     pub call_thread: Option<CallThreadAnchor>,
     /// urn:waddle:call-thread:0 ended fastening targeting a call-thread anchor.
     pub call_thread_ended: Option<CallThreadEnded>,
+    /// Structured call notice. Consumers verify the expected sender and recipient.
+    pub call_notice: Option<NoticePayload>,
     /// XEP-0422 fastening carrying `urn:waddle:safety-scores:1` scores for
     /// the message named by its `<apply-to id='…'/>`. Already filtered to
     /// the one trusted sender (the room itself, bare room JID,

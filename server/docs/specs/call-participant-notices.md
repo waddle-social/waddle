@@ -62,6 +62,14 @@ logs a warning and increments `waddle.call.owner_end.room_notice.failed`.
 The sweep can finish after this error, so a failed broadcast cannot delay
 the next call.
 
+## Muted by a moderator
+
+The personal notice code is `muted-by-moderator`. Its `actor` value is the
+moderator's room nickname. The English body is “{actor} muted your audio.”
+Send it once to each call device whose audio publication the SFU accepted
+for mute. This includes devices of co-hosted visitors. A device receives
+the notice only after at least one of its publications is muted.
+
 ## Language
 
 The feature supplies English text and the translations it supports.
