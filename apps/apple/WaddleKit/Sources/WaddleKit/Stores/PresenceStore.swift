@@ -74,6 +74,7 @@ public final class PresenceStore {
     /// room's roster is made when first read or written and then kept,
     /// emptied when we leave: whoever read it while it was empty is still
     /// reading that one when the room fills again.
+    private typealias Roster = ObservedDictionary<String, Occupant>
     @ObservationIgnored private var rosters: [BareJID: Roster] = [:]
     @ObservationIgnored private var resources: [BareJID: [String: ContactPresence]] = [:]
     @ObservationIgnored private var roomJoinWaiters: [BareJID: GroupCallWaiter<Bool>] = [:]
@@ -128,11 +129,11 @@ public final class PresenceStore {
 
     /// The occupants of `room` by nick; empty for a room we are not in.
     public func occupants(in room: BareJID) -> [String: Occupant] {
-        roster(of: room).occupants
+        roster(of: room).all
     }
 
     public func occupant(named nick: String, in room: BareJID) -> Occupant? {
-        roster(of: room).occupants[nick]
+        roster(of: room)[nick]
     }
 
     public func availability(of jid: BareJID) -> Availability {
@@ -176,7 +177,7 @@ public final class PresenceStore {
     public func markLeft(_ room: BareJID) {
         roomJoinWaiters.removeValue(forKey: room)?.cancel()
         joinedRooms.remove(room)
-        rosters[room]?.empty()
+        rosters[room]?.removeAll()
         selfNicks[room] = nil
     }
 
@@ -184,7 +185,7 @@ public final class PresenceStore {
         roomJoinWaiters.values.forEach { $0.cancel() }
         roomJoinWaiters.removeAll()
         contacts.removeAll()
-        rosters.values.forEach { $0.empty() }
+        rosters.values.forEach { $0.removeAll() }
         joinedRooms.removeAll()
         selfNicks.removeAll()
         resources.removeAll()
@@ -230,10 +231,7 @@ public final class PresenceStore {
                 hats: presence.hats,
                 displayName: presence.displayName
             )
-            let roster = roster(of: room)
-            if roster.occupants[nick] != occupant {
-                roster.occupants[nick] = occupant
-            }
+            roster(of: room)[nick] = occupant
             if isSelf, selfNicks[room] != nick {
                 selfNicks[room] = nick
             }
@@ -244,9 +242,7 @@ public final class PresenceStore {
             }
             return .occupant(room: room)
         case .unavailable:
-            if let roster = rosters[room], roster.occupants[nick] != nil {
-                roster.occupants[nick] = nil
-            }
+            rosters[room]?[nick] = nil
             // A destruction is sent only to the occupant it removes, so it
             // is our own departure even without status 110. Only a room we
             // know or are in can say it is gone.
@@ -292,16 +288,5 @@ public final class PresenceStore {
             activityChanged(activities[bare].flatMap { $0.showsACall ? nil : $0 }, of: bare)
         }
         return .contact
-    }
-}
-
-/// One room's occupants by nick.
-@MainActor
-@Observable
-private final class Roster {
-    var occupants: [String: Occupant] = [:]
-
-    func empty() {
-        if !occupants.isEmpty { occupants = [:] }
     }
 }

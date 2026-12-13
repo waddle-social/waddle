@@ -23,6 +23,18 @@ final class ComposerSnapshotTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testComposerHeightStopsAtEightLinesAndFollowsEditsAndResizing() {
+        let measure = ComposerTextMeasure()
+        let font = ComposerTextView.font
+        let line = ceil(measure.lineHeight(of: font))
+        let draft = String(repeating: "hello ", count: 6)
+        XCTAssertEqual(measure.height(of: String(repeating: "hello\n", count: 100), font: font, width: 420), line * 8)
+        XCTAssertEqual(measure.height(of: "", font: font, width: 420), line)
+        XCTAssertGreaterThan(measure.height(of: "hello\n", font: font, width: 420), line)
+        XCTAssertGreaterThan(measure.height(of: draft, font: font, width: 80), line)
+        XCTAssertEqual(measure.height(of: draft, font: font, width: 420), line)
+    }
+
     func testSelectionFormattingBubble() throws {
         let formatting = try XCTUnwrap(ComposerSelectionFormatting.inDraft("**hello**", selection: 2..<7))
         assertHuddleSnapshot(

@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 import WaddleKit
 
@@ -135,16 +134,17 @@ private typealias PlatformImage = UIImage
 
 @MainActor
 private enum DecodedImageCache {
-    static let cache: NSCache<NSString, PlatformImage> = {
-        let cache = NSCache<NSString, PlatformImage>()
+    static let cache: NSCache<NSData, PlatformImage> = {
+        let cache = NSCache<NSData, PlatformImage>()
         cache.countLimit = 128
         cache.totalCostLimit = 16 * 1024 * 1024
         return cache
     }()
 
     static func image(for data: Data) -> PlatformImage? {
-        let digest = SHA256.hash(data: data)
-        let key = digest.compactMap { String(format: "%02x", $0) }.joined() as NSString
+        // NSData compares by content. Reuse the encoded bytes instead of
+        // hashing and formatting them on every SwiftUI body evaluation.
+        let key = data as NSData
         if let cached = cache.object(forKey: key) {
             return cached
         }

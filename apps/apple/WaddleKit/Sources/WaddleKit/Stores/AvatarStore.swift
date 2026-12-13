@@ -19,7 +19,8 @@ public final class AvatarStore {
     public static let revalidateAfter: TimeInterval = 45 * 60
     public static let retryAfter: TimeInterval = 10 * 60
 
-    public private(set) var images: [BareJID: AvatarImage] = [:]
+    private let cached = ObservedDictionary<BareJID, AvatarImage>()
+    public var images: [BareJID: AvatarImage] { cached.all }
     /// Changes when every avatar became stale, so rows on screen ask again.
     public private(set) var generation = 0
 
@@ -59,14 +60,14 @@ public final class AvatarStore {
     }
 
     public func image(for jid: BareJID) -> AvatarImage? {
-        guard let image = images[jid] else { return nil }
+        guard let image = cached[jid] else { return nil }
         markUsed(jid)
         return image
     }
 
     /// A row showing `jid` rendered: look it up if nothing current is held.
     public func request(_ jid: BareJID) {
-        if images[jid] != nil { markUsed(jid) }
+        if cached[jid] != nil { markUsed(jid) }
         guard isDue(jid) else { return }
         enqueue(jid)
         drain()
@@ -80,12 +81,12 @@ public final class AvatarStore {
         guard let id else {
             changes[jid, default: 0] += 1
             removeFromQueue(jid)
-            images[jid] = nil
+            cached[jid] = nil
             useOrder.removeAll { $0 == jid }
             entries[jid] = Entry(id: nil, dueAt: now().addingTimeInterval(Self.retryAfter))
             return
         }
-        if inFlight[jid] == nil, images[jid] != nil, entries[jid]?.id == id, entries[jid]?.isStale == false {
+        if inFlight[jid] == nil, cached[jid] != nil, entries[jid]?.id == id, entries[jid]?.isStale == false {
             return
         }
         changes[jid, default: 0] += 1
@@ -106,7 +107,7 @@ public final class AvatarStore {
     public func clear() {
         session += 1
         generation += 1
-        images.removeAll()
+        cached.removeAll()
         entries.removeAll()
         useOrder.removeAll()
         queue.removeAll()
@@ -160,7 +161,7 @@ public final class AvatarStore {
         while inFlight.count < Self.maxConcurrentLookups, let jid = dequeueNext() {
             let ticket = Ticket(session: session, generation: generation, change: changes[jid, default: 0])
             inFlight[jid] = ticket
-            let knownID = images[jid] == nil ? nil : entries[jid]?.id
+            let knownID = cached[jid] == nil ? nil : entries[jid]?.id
             Task { [weak self] in
                 let result = await fetch(jid, knownID)
                 self?.finish(jid, result, ticket: ticket)
@@ -181,14 +182,14 @@ public final class AvatarStore {
         switch result {
         case let .published(id, image):
             remember(image, id: id, for: jid)
-        case .unchanged where images[jid] != nil:
+        case .unchanged where cached[jid] != nil:
             entries[jid] = Entry(id: current?.id, dueAt: now().addingTimeInterval(Self.revalidateAfter))
         case .unchanged:
             // Its bytes were evicted during the known-id lookup. An id-only
             // answer cannot restore them, so the next render fetches data.
             entries[jid] = nil
         case .absent:
-            images[jid] = nil
+            cached[jid] = nil
             useOrder.removeAll { $0 == jid }
             entries[jid] = Entry(id: nil, dueAt: now().addingTimeInterval(Self.retryAfter))
         case .failed:
@@ -212,21 +213,22 @@ public final class AvatarStore {
     /// Keep only encoded bytes within the session budget. Evicted JIDs lose
     /// their known id too; an id-only revalidation cannot redraw the image.
     private func remember(_ image: AvatarImage, id: String?, for jid: BareJID) {
-        images[jid] = nil
         useOrder.removeAll { $0 == jid }
         guard image.data.count <= cacheBudget else {
+            cached[jid] = nil
             entries[jid] = Entry(id: nil, dueAt: now().addingTimeInterval(Self.retryAfter))
             return
         }
-        var heldBytes = images.values.reduce(0) { $0 + $1.data.count }
+        var heldBytes = images.values.reduce(0) { $0 + $1.data.count } - (cached[jid]?.data.count ?? 0)
         while heldBytes + image.data.count > cacheBudget, !useOrder.isEmpty {
             let evicted = useOrder.removeFirst()
-            if let old = images.removeValue(forKey: evicted) {
+            if let old = cached[evicted] {
+                cached[evicted] = nil
                 heldBytes -= old.data.count
             }
             entries[evicted] = nil
         }
-        images[jid] = image
+        cached[jid] = image
         entries[jid] = Entry(id: id, dueAt: now().addingTimeInterval(Self.revalidateAfter))
         markUsed(jid)
     }

@@ -4,6 +4,11 @@ import Testing
 @testable import WaddleKit
 @testable import WaddleKitTestSupport
 
+/// Observation callbacks here run synchronously on the main actor.
+final class ObservationFlag: @unchecked Sendable {
+    var isSet = false
+}
+
 /// What a reader of one room's occupants is told about. A message row
 /// reads its author's occupant, and there is a row for every loaded
 /// message, so a change in another room must not reach it (#3084).
@@ -12,17 +17,13 @@ import Testing
 struct PresenceObservationTests {
     private let lounge = bare("lounge@muc.waddle.test")
 
-    final class Flag: @unchecked Sendable {
-        var isSet = false
-    }
-
     private func enter(_ presence: PresenceStore, _ room: BareJID, nick: String, kind: WirePresence.Kind = .available) {
         presence.apply(WirePresence(from: room.with(resource: nick)!, kind: kind), knownRoom: true)
     }
 
     /// Whether `change` notifies someone who did `read`.
     private func notifies(_ read: () -> Void, when change: () -> Void) -> Bool {
-        let changed = Flag()
+        let changed = ObservationFlag()
         withObservationTracking(read) { changed.isSet = true }
         change()
         return changed.isSet
@@ -44,6 +45,17 @@ struct PresenceObservationTests {
         #expect(notifies({ _ = presence.occupant(named: "bob", in: room) }, when: { enter(presence, room, nick: "bob") }))
         #expect(notifies({ _ = presence.occupants(in: room) }, when: { enter(presence, room, nick: "bob", kind: .unavailable) }))
         #expect(presence.occupants(in: room).keys.sorted() == ["alice"])
+    }
+
+    @Test func aMessageAuthorOnlyChangesWhenTheirOwnPresenceChanges() {
+        let presence = PresenceStore(isRoom: { _ in true })
+        let readAlice = { _ = presence.occupant(named: "alice", in: room) }
+
+        #expect(!notifies(readAlice, when: { enter(presence, room, nick: "bob") }))
+        #expect(notifies(readAlice, when: { enter(presence, room, nick: "alice") }))
+        #expect(!notifies(readAlice, when: { enter(presence, room, nick: "bob", kind: .unavailable) }))
+        #expect(notifies(readAlice, when: { enter(presence, room, nick: "alice", kind: .unavailable) }))
+        #expect(presence.occupant(named: "alice", in: room) == nil)
     }
 
     /// Leaving and signing out empty a room for whoever was reading it.
