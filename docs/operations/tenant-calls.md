@@ -54,9 +54,16 @@ served here. The target domain selects the inventory, quotas and audit trail.
 | `urn:waddle:admin:calls:end:0` | Select one binding and request its termination. |
 | `urn:waddle:admin:calls:end-all:0` | Confirm termination of the tenant's live calls. |
 
-To grant operator access, set `WADDLE_DEPLOYMENT_OPERATORS_FILE` to the path of
-a deployment-managed JSON file on each replica. Keep the file outside
-tenant-controlled directories. Leave the variable unset to disable operators.
+**Only enable operators if the deployment controls the default tenant's
+accounts, manifest and every sign-in provider.** A provider that can sign
+someone in to a listed account can give them power over calls on every
+tenant. In multi-tenant mode even the default tenant takes its providers from
+its manifest. Leave `WADDLE_DEPLOYMENT_OPERATORS_FILE` unset if that trust
+cannot be guaranteed.
+
+Provision and verify each account before listing it. Set the variable to a
+deployment-managed JSON file outside tenant-controlled directories on each
+replica. This example assumes `WADDLE_XMPP_DOMAIN=a.example`.
 
 ```json
 [
@@ -64,13 +71,21 @@ tenant-controlled directories. Leave the variable unset to disable operators.
 ]
 ```
 
-Use a canonical bare account JID from a hosted tenant and a unique, stable,
-nonzero UUID. Keep the UUID when the operator changes account and never reuse
-it for another person. The server validates the whole file at startup and
-reads it again at discovery and on each command step. Replace it atomically
-on every replica to grant or revoke access. Use `[]` to revoke all operators.
-An unreadable or invalid file, including duplicate accounts or IDs, grants
-no operator access. Independent tenant owner rights still apply.
+Use a canonical bare account JID on the default XMPP domain and a unique,
+stable, nonzero UUID. The server checks that the domain still belongs to
+the deployment's default tenant. The UUID identifies the operator in the
+audit trail. It does not authenticate them. Remove the grant before changing
+account ownership, changing providers or [retiring the account](account-retirement.md).
+Keep the same UUID if the same operator changes accounts. Never reassign it
+to another person.
+
+An unreadable file, duplicate account or ID, or even one account outside the
+default domain invalidates the entire list. Invalid configuration prevents
+startup. At runtime the server checks the file on discovery and each command
+step for eligible callers. It denies operator access while the file is invalid
+and warns once until the next successful read. Independent tenant owner
+rights still apply. Replace the file atomically on every replica to grant
+or revoke access. Use `[]` to revoke all operators.
 
 This role grants no server affiliation, room permissions, media tokens or
 other administration commands. When a caller holds both roles, the call
@@ -305,6 +320,54 @@ restart with new variables, applies to the existing records at the next pass.
 A tenant that a reload removed keeps its whole trail until it is purged.
 Only tenants with their own database are swept. Every replica must run with
 the same values.
+
+## Tenant schema v15 rollout
+
+**The waddle-next release operator owns the pre-merge backup and recovery
+check.** The [server image pipeline and Flux](../../infrastructure/waddle.cloud/gitops/README.md#image-rollouts)
+can roll out a successful build from `main` automatically. Opening a tenant
+database upgrades it even when operator access is disabled.
+
+### Before merging
+
+1. Assign a release operator and maintenance window. Confirm the live image
+   digest, deployment UUID, tenant inventory and volume against the
+   [WaddleServer manifest](../../infrastructure/waddle.cloud/gitops/waddle-next/waddleserver.yaml).
+   The repository configures the `waddle-next/waddle` server with one Turso
+   writer, PVC `waddle-next/waddle-data` and directory `/var/lib/waddle/tenants`.
+   Check free space for staging the binding, admission, participant, notice
+   and revoked-token tables and rebuilding their indexes.
+2. Suspend automatic rollout through `flux-system/infra-waddle-next` and
+   verify it stays suspended. Drain traffic and calls, set the managed
+   WaddleServer to zero replicas, and verify that every writer and maintenance
+   job has stopped. Keep writes stopped through the backup and cutover.
+3. Take an offline backup of the entire volume, including all tenant files,
+   WAL/SHM files, provisioning template and lineage metadata. Preserve matching
+   configuration and secret versions in the protected recovery store. Use
+   the deployment's verified storage backup mechanism. Snapshot CRDs alone
+   do not establish that a usable snapshot class or backup exists.
+4. Restore the backup to an isolated volume without production connectivity.
+   With the previous image and matching configuration, verify that every
+   expected tenant opens at its prior schema and passes lineage checks.
+   Record the backup reference, UTC time, image digest, disk headroom,
+   operator and verification result in the release log. Link that evidence
+   from the PR without disclosing secrets. **Do not merge without it.**
+
+### Cutover and recovery
+
+After merge, verify the published digest corresponds to the intended revision.
+Resume reconciliation with the new image and a single writer. Keep traffic
+closed until all tenants have opened, migrated and passed readiness and
+lineage checks. Check live-call listing, an administrative end and participant
+delivery before reopening traffic.
+
+The migration commits per tenant. If any file has advanced, keep old writers
+off the volume and prefer a forward fix. A v14 rollback requires stopping all
+writers, preserving the upgraded files, explicitly authorizing the loss of
+any writes since the backup and restoring the complete verified backup with
+the prior image, configuration and deployment UUID. Verify every tenant
+before reopening. Never edit `schema_version`, mix restored and upgraded
+files or bypass a lineage failure.
 
 ## Upgrade to durable call bindings (tenant schema v6)
 
