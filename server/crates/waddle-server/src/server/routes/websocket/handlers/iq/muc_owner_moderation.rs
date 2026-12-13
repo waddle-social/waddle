@@ -1986,7 +1986,7 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         ) {
             let archived = ArchivedMessage {
                 ordinal: None,
-                id: archive_id.clone(),
+                id: archive_id,
                 timestamp: chrono::Utc::now(),
                 from: jid::Jid::from(room_jid.clone()),
                 to: jid::Jid::from(room_jid.clone()),
@@ -2044,16 +2044,13 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     .await;
             match original_lookup {
                 Ok(Some(original)) if original.to.to_string() == room_jid.to_string() => {
-                    // Use the moderation message's server-assigned
-                    // archive id (XEP-0359 stanza-id stamped via
-                    // `add_stanza_id_xep0359` above). That's the id
-                    // clients see on the live moderation broadcast
-                    // and need to correlate against the tombstone —
-                    // `moderation.id` is the client message-id
-                    // attribute, which would not match the archive
-                    // entry clients can resolve.
+                    // XEP-0424 §Tombstones links the tombstone to the
+                    // moderation message's wire id, distinct from its MAM id.
                     let tombstone = waddle_xmpp::mam::ArchivedTombstone {
-                        retraction_id: waddle_xmpp::mam::RichMessageId::try_new(archive_id.clone()),
+                        retraction_id: moderation
+                            .id
+                            .as_ref()
+                            .and_then(|id| RichMessageId::try_new(id.0.clone())),
                         stamp: stamp_time,
                         moderation: Some(ArchivedModeration {
                             target_id: waddle_xmpp::mam::RichMessageId::try_new(

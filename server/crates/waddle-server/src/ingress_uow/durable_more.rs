@@ -149,7 +149,12 @@ impl InboxRepository {
 /// tombstone. Lock before decoding so a concurrent moderator cannot change the
 /// payload between this check and the update.
 const TOMBSTONE_TARGET_SQL: &str = "SELECT rich_payload, from_jid, message_type, stanza_id, origin_id FROM mam_messages WHERE room_jid = ? AND id = ?";
-const TOMBSTONE_UPDATE_SQL: &str = "UPDATE mam_messages SET body = NULL, stanza_xml = NULL, thread_id = NULL, parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ? WHERE room_jid = ? AND id = ?";
+// As in MAM storage's tombstone_update, thread_id is a private room lookup key.
+// The MAM decoder suppresses it on all tombstone reads.
+const TOMBSTONE_UPDATE_SQL: &str = "UPDATE mam_messages SET body = NULL, stanza_xml = NULL,
+    thread_id = CASE WHEN message_type = 'groupchat' THEN COALESCE(thread_id, reply_to_id) END,
+    parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ?
+    WHERE room_jid = ? AND id = ?";
 const CORRECTION_CANDIDATES_SQL: &str = "SELECT id, from_jid, rich_payload FROM mam_messages WHERE room_jid = ? AND id <> ? AND rich_payload LIKE ? ESCAPE '\\' ORDER BY archive_seq ASC";
 
 /// The archived original a tombstone replaces.

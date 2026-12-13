@@ -1340,6 +1340,32 @@ async fn metadata_query(client: &mut WsXmppClient, to: Option<&str>) -> String {
         .expect("metadata reply")
 }
 
+/// XEP-0059 §2.7 and XEP-0313 §4.3.2: a count-only query has returned
+/// the whole result set only when there are no matching messages.
+#[tokio::test]
+async fn xep_0313_count_only_is_complete_only_for_an_empty_archive() {
+    let _guard = TEST_SERIAL.lock().await;
+    let (_server, mut client) = setup().await;
+    for (count, complete) in [(0, "true"), (1, "false")] {
+        let room = room_with_messages(&mut client, count).await;
+        let frames = query_mam(&mut client, &mam_query_xml("count-only", &room, Some(0)))
+            .await
+            .expect("count-only query");
+        assert!(page_ids(&frames).is_empty());
+        let iq = parse_frame(frames.last().expect("fin frame"));
+        let fin = iq.get_child("fin", NS_MAM).expect("MAM fin");
+        assert_eq!(fin.attr("complete"), Some(complete));
+        let rsm = fin_rsm(&frames);
+        assert_eq!(
+            rsm.get_child("count", NS_RSM).expect("count").text(),
+            count.to_string()
+        );
+        assert!(rsm.get_child("first", NS_RSM).is_none());
+        assert!(rsm.get_child("last", NS_RSM).is_none());
+    }
+    let _ = client.close().await;
+}
+
 /// XEP-0059 §2.6: "<index/> ... the index of the first item to be
 /// returned"; "The 'index' attribute of the <first/> element MUST be the
 /// same as the index specified in the request. If the index specified by

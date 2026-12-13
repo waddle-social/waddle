@@ -60,6 +60,7 @@ pub(super) async fn query_sqlite_connection(
     push_sqlite_mam_filters(
         &mut count,
         &archive_jid,
+        archive_kind,
         query,
         with_filter.as_ref(),
         filter_before,
@@ -73,6 +74,7 @@ pub(super) async fn query_sqlite_connection(
     push_sqlite_mam_filters(
         &mut page,
         &archive_jid,
+        archive_kind,
         query,
         with_filter.as_ref(),
         filter_before,
@@ -123,6 +125,7 @@ pub(super) async fn query_sqlite_connection(
                 push_sqlite_mam_filters(
                     &mut before,
                     &archive_jid,
+                    archive_kind,
                     query,
                     with_filter.as_ref(),
                     filter_before,

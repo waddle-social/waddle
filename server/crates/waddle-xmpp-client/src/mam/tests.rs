@@ -835,6 +835,64 @@ mod query {
             .build()
     }
 
+    async fn assert_lag_invalidates_page(fin_ready: bool) {
+        let (handle, mut cmd_rx, evt_tx) = make_handle();
+        tokio::spawn(async move {
+            let XmppCommand::SendIq {
+                stanza,
+                mut responder,
+            } = cmd_rx.recv().await.expect("driver received cmd")
+            else {
+                panic!("expected SendIq");
+            };
+            let query_id = stanza
+                .get_child("query", MAM_NS)
+                .and_then(|query| query.attr("queryid"))
+                .expect("query id");
+            // Fill the 64-slot ring without yielding to the consumer.
+            for index in 0..65 {
+                evt_tx
+                    .send(ClientEvent::MamResult(Box::new(build_archived(
+                        &index.to_string(),
+                        query_id,
+                        "reply",
+                    ))))
+                    .expect("broadcast MAM result");
+            }
+            if fin_ready {
+                responder
+                    .send(Ok(build_fin_iq(
+                        stanza.attr("id").expect("iq id"),
+                        "0",
+                        "64",
+                        65,
+                    )))
+                    .expect("receiver is still waiting");
+            } else {
+                // Keep the final IQ pending until the collector returns.
+                responder.closed().await;
+            }
+        });
+
+        let result = timeout(
+            Duration::from_secs(2),
+            handle.fetch_room_history("room@muc.example.com", 65, None),
+        )
+        .await
+        .expect("should fail without waiting for a timeout");
+        assert!(matches!(result, Err(crate::ClientError::MamResultsLost)));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xep0313_receiver_lag_fails_the_page_before_fin() {
+        assert_lag_invalidates_page(false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xep0313_receiver_lag_fails_the_drain_even_when_fin_is_complete() {
+        assert_lag_invalidates_page(true).await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn fetch_room_history_collects_results_then_resolves_on_fin() {
         let (handle, mut cmd_rx, evt_tx) = make_handle();
@@ -1160,6 +1218,61 @@ mod query {
             Some(""),
             "search must request the newest page via an empty <before/>"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xep0313_thread_query_keeps_scrubbed_tombstones_in_the_requested_thread() {
+        let (handle, mut commands, events) = make_handle();
+        tokio::spawn(async move {
+            let Some(XmppCommand::SendIq { stanza, responder }) = commands.recv().await else {
+                panic!("expected an archive query");
+            };
+            let query_id = stanza
+                .get_child("query", MAM_NS)
+                .and_then(|q| q.attr("queryid"))
+                .expect("query id");
+            let result: Element = "<message xmlns='jabber:client' from='room@muc.example.com'>
+                <result xmlns='urn:xmpp:mam:2' id='removed'>
+                    <forwarded xmlns='urn:xmpp:forward:0'>
+                        <message xmlns='jabber:client' from='room@muc.example.com/alice' type='groupchat'>
+                            <retracted xmlns='urn:xmpp:message-retract:1' id='delete' stamp='2026-01-01T00:00:00Z'/>
+                        </message>
+                    </forwarded>
+                </result>
+            </message>".parse().expect("tombstone fixture");
+            let mut removed = super::parse_mam_result(&result).expect("archive result");
+            removed.query_id = Some(query_id.to_owned());
+            let mut root = removed.clone();
+            root.mam_id = "discussion".into();
+            events
+                .send(ClientEvent::MamResult(Box::new(root)))
+                .expect("subscribed");
+            events
+                .send(ClientEvent::MamResult(Box::new(removed)))
+                .expect("subscribed");
+            responder
+                .send(Ok(build_fin_iq(
+                    stanza.attr("id").expect("id"),
+                    "discussion",
+                    "removed",
+                    2,
+                )))
+                .expect("waiting");
+        });
+        let room = "room@muc.example.com".parse().expect("room");
+        let thread = super::ThreadId::try_new("discussion").expect("thread");
+        let page = handle
+            .fetch_room_history_by_thread(&room, &thread, 10, None)
+            .await
+            .expect("page");
+        assert!(
+            page.messages[0].thread.is_none(),
+            "the root is not its own reply"
+        );
+        let removed = &page.messages[1];
+        assert_eq!(removed.thread.as_deref(), Some("discussion"));
+        assert!(removed.inner.get_child("thread", CLIENT_NS).is_none());
+        assert!(removed.parent_thread_id.is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]

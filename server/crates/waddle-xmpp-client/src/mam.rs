@@ -54,6 +54,31 @@ pub struct MamPage {
     pub is_complete: bool,
 }
 
+impl MamPage {
+    /// A room's filtered archive knows which thread a scrubbed XEP-0424
+    /// tombstone belongs to. Keep that context for timeline reduction without
+    /// changing the forwarded stanza or inventing a parent or mutation target.
+    #[must_use]
+    pub fn with_room_thread_context(mut self, thread: &ThreadId) -> Self {
+        for message in &mut self.messages {
+            // The filter also returns the root by archive ID or wire ID.
+            // Neither it nor a removed correction is a separate reply.
+            if message.thread.is_none()
+                && message.mam_id != thread.as_str()
+                && message.id.as_ref().map(ArchivedMessageId::as_str) != Some(thread.as_str())
+                && message
+                    .payload
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| m.is_retracted && m.replaces_id.is_none())
+            {
+                message.thread = Some(thread.as_str().to_owned());
+            }
+        }
+        self
+    }
+}
+
 /// One archived message unwrapped from a MAM result stanza.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArchivedMessage {
@@ -268,7 +293,8 @@ impl MamExt for ClientHandle {
         let iq_id = Uuid::new_v4().to_string();
 
         let iq = build_room_thread_history_iq(&iq_id, &query_id, max, room, thread, before);
-        run_mam_query(self, iq, &query_id).await
+        let page = run_mam_query(self, iq, &query_id).await?;
+        Ok(page.with_room_thread_context(thread))
     }
 
     async fn search_room_history(
@@ -679,7 +705,8 @@ impl MamResultCollector {
 /// the `select!` exits the main loop and we drain any residual results still
 /// buffered in the receiver — the driver dispatches transport events in order,
 /// so by the time `<fin/>` reaches us every prior MAM result is already in our
-/// receiver's ring.
+/// receiver's ring. A ring overflow in either phase invalidates the whole
+/// page: the server's `complete` flag cannot attest to local delivery.
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 async fn run_mam_query(
     handle: &ClientHandle,
@@ -701,6 +728,9 @@ async fn run_mam_query(
 
         let fin_el = loop {
             tokio::select! {
+                // Move to the drain as soon as the final IQ is available,
+                // even under sustained unrelated event traffic.
+                biased;
                 result = &mut send_iq_fut => break result?,
                 event = rx.recv() => match event {
                     Ok(ClientEvent::MamResult(archived)) => collector.collect(*archived),
@@ -708,7 +738,7 @@ async fn run_mam_query(
                     Err(broadcast::error::RecvError::Closed) => {
                         return Err(ClientError::Disconnected);
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => return Err(ClientError::MamResultsLost),
                 }
             }
         };
@@ -723,7 +753,9 @@ async fn run_mam_query(
                 Ok(_) => continue,
                 Err(broadcast::error::TryRecvError::Empty)
                 | Err(broadcast::error::TryRecvError::Closed) => break,
-                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    return Err(ClientError::MamResultsLost)
+                }
             }
         }
 
