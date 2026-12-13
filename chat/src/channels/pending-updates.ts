@@ -1,6 +1,7 @@
 import type { TimelineMessage } from "@/lib/chat-ui";
 import { findMessageIndexById } from "@/lib/message-ids";
 import { assignCorrectionFields, type CorrectionPayload } from "@/lib/messaging/correction";
+import { applyReactionUpdate, type ReactionEvent, type ReactionPolicy } from "@/lib/messaging/reactions";
 import { applySafetyScoresFastening } from "@/lib/safety-scores/apply";
 import type { SafetyScoresFastening } from "@/lib/safety-scores/types";
 
@@ -16,10 +17,12 @@ const MAX_PENDING = 100;
 
 /** Shared by live delivery and archive paging for the current room/session. */
 export class ChannelPendingUpdates {
+  private reactions: ReactionEvent[] = [];
   private corrections: QueuedCorrection[] = [];
   private scores: { fastening: SafetyScoresFastening; at?: string }[] = [];
 
   clear(): void {
+    this.reactions = [];
     this.corrections = [];
     this.scores = [];
   }
@@ -34,6 +37,31 @@ export class ChannelPendingUpdates {
     // Retain newest-first order even when archive timestamps are identical.
     this.corrections.push(...corrections.toReversed().map((correction) => ({ ...correction, archived: true })));
     this.corrections.length = Math.min(this.corrections.length, MAX_PENDING);
+  }
+
+  addReaction(update: ReactionEvent): void {
+    if (this.reactions.length === MAX_PENDING) this.reactions.shift();
+    this.reactions.push(update);
+  }
+
+  applyReactions(
+    timeline: TimelineMessage[],
+    policy: ReactionPolicy,
+    archived: ReactionEvent[] = [],
+  ): TimelineMessage[] {
+    // MAM pages arrive newest first, but each page is chronological. Replay
+    // older pages first so same-second toggles preserve the last sender set.
+    const updates = [...archived, ...this.reactions];
+    this.reactions = [];
+    for (const update of updates) {
+      const index = policy.findTargetIndex(timeline, update.targetId);
+      if (index < 0) this.reactions.push(update);
+      else if (!timeline[index]!.isRetracted) {
+        timeline = applyReactionUpdate(timeline, update, policy) ?? timeline;
+      }
+    }
+    if (this.reactions.length > MAX_PENDING) this.reactions = this.reactions.slice(-MAX_PENDING);
+    return timeline;
   }
 
   addScores(fastening: SafetyScoresFastening, at?: string): void {

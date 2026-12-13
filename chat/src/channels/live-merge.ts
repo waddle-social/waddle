@@ -6,7 +6,7 @@ import { findMessageById } from "@/lib/message-ids";
 import { stampLiveRoomAuthor } from "@/lib/avatars/author-jid";
 import { applyForumContext, isFeedTimelineMessage, mapLiveRoomMessageToTimeline } from "@/channels/timeline";
 import {
-  channelReactedRow,
+  channelReactionPolicy,
   isMucServiceModeration,
   isSameMucCorrectionSender,
   isSameMucRetractionSender,
@@ -16,7 +16,6 @@ import {
 } from "@/channels/message-timeline-state";
 import { ChannelPendingUpdates } from "@/channels/pending-updates";
 import { applyDisplayedMarker } from "@/lib/messaging/displayed";
-import { applyReactionUpdate, type ReactionPolicy } from "@/lib/messaging/reactions";
 import { applyRetraction as applyRetractionUpdate, retractTimelineMessage } from "@/lib/messaging/retraction";
 import { insertLiveMessage } from "@/lib/messaging/timeline-insert";
 import { classifyRoomMessage } from "@/lib/xmpp/classify-room-message";
@@ -49,13 +48,6 @@ type UseChannelLiveMergeDeps = {
 
 const isFeedVisible = isFeedTimelineMessage;
 
-// Divergences 4 + 5: strict `reactionTargetId` resolution and
-// occupant-keyed sender bookkeeping (see `@/lib/messaging/reactions`).
-const channelReactionPolicy: ReactionPolicy = {
-  findTargetIndex: (msgs, targetId) => msgs.findIndex((m) => m.reactionTargetId === targetId),
-  reactedRow: channelReactedRow,
-};
-
 export function useChannelLiveMerge(deps: UseChannelLiveMergeDeps) {
   const {
     pendingUpdates = new ChannelPendingUpdates(),
@@ -68,9 +60,8 @@ export function useChannelLiveMerge(deps: UseChannelLiveMergeDeps) {
     persistLastSeen,
   } = deps;
   function drainPendingUpdates() {
-    messages.value = pendingUpdates.applyScores(
-      pendingUpdates.applyCorrections(messages.value, isSameMucCorrectionSender),
-    );
+    const corrected = pendingUpdates.applyCorrections(messages.value, isSameMucCorrectionSender);
+    messages.value = pendingUpdates.applyScores(pendingUpdates.applyReactions(corrected, channelReactionPolicy));
   }
 
   /** XEP-0333 displayed marker — shared merge, no channel divergences. */
@@ -96,12 +87,8 @@ export function useChannelLiveMerge(deps: UseChannelLiveMergeDeps) {
    * (`reactionTargetId`) and keeps occupant-keyed sender bookkeeping.
    */
   function applyReaction(messageId: string, nick: string, emojis: string[], senderId: string = nick, occurredAt?: string) {
-    const next = applyReactionUpdate(
-      messages.value,
-      { targetId: messageId, nick, emojis, senderId, ...(occurredAt ? { occurredAt } : {}) },
-      channelReactionPolicy,
-    );
-    if (next) messages.value = next;
+    pendingUpdates.addReaction({ targetId: messageId, nick, emojis, senderId, ...(occurredAt ? { occurredAt } : {}) });
+    messages.value = pendingUpdates.applyReactions(messages.value, channelReactionPolicy);
   }
 
   /**
