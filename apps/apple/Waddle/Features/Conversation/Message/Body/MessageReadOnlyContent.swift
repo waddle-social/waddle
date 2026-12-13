@@ -58,24 +58,46 @@ struct MessageReadOnlyContent: View {
     }
 }
 
+enum MessageMediaLoading {
+    case immediate, whenVisible, liveTimeline
+}
+
 extension EnvironmentValues {
-    @Entry var loadsOnlyVisibleMessageMedia = false
+    @Entry var messageMediaLoading = MessageMediaLoading.immediate
 }
 
 /// A lazy stack can prefetch rows, and a visible row can extend below its
 /// viewport. Start each automatic media load when its own slot comes into view.
 struct MessageMediaLoadGate<Content: View>: View {
-    @Environment(\.loadsOnlyVisibleMessageMedia) private var waitsForVisibility
+    @Environment(\.messageMediaLoading) private var loading
     @State private var canLoad = false
+    private let openRequested: Bool
+    private let fixedSize: Bool
     private let content: (Bool) -> Content
 
-    init(@ViewBuilder content: @escaping (Bool) -> Content) {
+    init(openRequested: Bool = false, fixedSize: Bool = false, @ViewBuilder content: @escaping (Bool) -> Content) {
+        self.openRequested = openRequested
+        self.fixedSize = fixedSize
         self.content = content
     }
 
     var body: some View {
-        if waitsForVisibility, !canLoad {
+        if loading == .liveTimeline, fixedSize {
+            // A declared size preserves the scroll anchor when we drop the
+            // image. Keep a screen on either side warm for reverse scrolling.
+            content(canLoad)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    guard let viewport = geometry.bounds(of: .scrollView), !viewport.isEmpty else { return true }
+                    return viewport.insetBy(dx: 0, dy: -viewport.height).intersects(CGRect(origin: .zero, size: geometry.size))
+                } action: { nearby in
+                    canLoad = nearby
+                }
+        } else if loading != .immediate, !canLoad {
             content(false)
+                .onChange(of: openRequested, initial: true) {
+                    // The message menu can open a file below the viewport.
+                    if openRequested { canLoad = true }
+                }
                 .onGeometryChange(for: Bool.self) { geometry in
                     let space = NamedCoordinateSpace.scrollView(axis: .vertical)
                     return MessageMediaVisibility.allowsLoad(

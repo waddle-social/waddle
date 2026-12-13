@@ -50,7 +50,7 @@ final class ConversationPerformanceTests: XCTestCase {
             let timeline = rooms.sample.coordinator.timelines.timeline(for: first)
             let newest = try XCTUnwrap(timeline.feedIndex.ids.last)
             let count = timeline.feedIndex.count
-            let range = (count - TimelineWindow.Sizes.standard.size)..<count
+            let range = (count - TimelineListMode.liveWindow.size)..<count
 
             measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
                 // Reset the other room before each sample, rather than timing a previous fill.
@@ -221,9 +221,8 @@ final class ConversationPerformanceTests: XCTestCase {
         _ direction: TimelineScrollSweep.Direction, after preparation: [TimelineScrollSweep.Direction] = [],
         liveRows: Bool = false
     ) throws {
-        // The newest 150 rows are about 8,690 pt even before text wraps: 150 single lines
-        // with padding, 44 three-paragraph bodies, 18 images and 50 author headers.
-        // The sweep needs at most 11 × 720 pt, including the screen visible at the live edge.
+        // Use the same ten screens in either mode. The sweep checks that
+        // it never clamps at the older end or leaves the measured mode.
         let stepCount = 30
         try withLoadedRooms(observeTimeline: true, liveRows: liveRows) { rooms in
             let preferences = rooms.sample.app.preferences
@@ -240,7 +239,8 @@ final class ConversationPerformanceTests: XCTestCase {
             let other = ConversationID.room(SampleSession.performanceRooms[1])
             let timeline = rooms.sample.coordinator.timelines.timeline(for: conversation)
             let count = timeline.feedIndex.count
-            let range = (count - TimelineWindow.Sizes.standard.size)..<count
+            let sizes: TimelineWindow.Sizes = liveRows ? TimelineListMode.liveWindow : .standard
+            let range = (count - sizes.size)..<count
 
             measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
                 // Switching away destroys the list so each iteration starts with fresh rows.
@@ -310,7 +310,8 @@ final class ConversationPerformanceTests: XCTestCase {
             let timeline = timelines.timeline(for: .room(room))
             let initialCount = timeline.feedIndex.count
             XCTAssertEqual(initialCount, 2_000)
-            let initialStart = initialCount - TimelineWindow.Sizes.standard.size
+            let sizes: TimelineWindow.Sizes = liveRows ? TimelineListMode.liveWindow : .standard
+            let initialStart = initialCount - sizes.size
             guard rooms.settleTimeline(
                 timeline, range: initialStart..<initialCount, count: initialCount, requiresLiveEdge: true
             ) else {
@@ -620,7 +621,7 @@ final class PerformanceImageProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, url == Self.file.url else {
+        guard let url = request.url, url.deletingLastPathComponent() == Self.file.url.deletingLastPathComponent() else {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }

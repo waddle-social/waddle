@@ -8,5 +8,9 @@ extension EnvironmentValues {
 }
 
 private enum TimelineLiveRowsKey: EnvironmentKey {
+    #if os(macOS)
+    static let defaultValue = UserDefaults.standard.object(forKey: "TimelineLiveRows") as? Bool ?? true
+    #else
     static let defaultValue = UserDefaults.standard.bool(forKey: "TimelineLiveRows")
+    #endif
 }

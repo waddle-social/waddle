@@ -69,8 +69,10 @@ struct MessageImageAttachment: View {
     }
 
     private func picture(fill: Bool) -> some View {
-        MessageMediaLoadGate { canLoad in
-            if !canLoad {
+        MessageMediaLoadGate(fixedSize: fill) { canLoad in
+            if !canLoad && fill {
+                Color.clear
+            } else if !canLoad {
                 placeholder(symbol: nil, usesDeclaredSize: fill)
             } else {
                 RemoteImageDataView(url: file.url) { phase in

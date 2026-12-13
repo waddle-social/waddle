@@ -58,7 +58,7 @@ struct InboxScreen: View {
             .frame(maxWidth: Self.readableWidth)
             .frame(maxWidth: .infinity)
         }
-        .environment(\.loadsOnlyVisibleMessageMedia, true)
+        .environment(\.messageMediaLoading, .whenVisible)
         .background(Theme.Colors.bg)
         .navigationTitle("Inbox")
         .overlay { placeholder(overview).allowsHitTesting(false) }

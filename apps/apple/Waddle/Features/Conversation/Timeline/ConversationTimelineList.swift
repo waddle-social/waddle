@@ -8,6 +8,7 @@ import WaddleKit
 /// sits there.
 struct ConversationTimelineList: View {
     @Environment(MessageActionModel.self) private var actions
+    @Environment(\.timelineKeepsNewestRowsLive) private var keepsNewestRowsLive
 
     let conversation: ConversationID
     let header: ConversationHeaderText
@@ -20,7 +21,8 @@ struct ConversationTimelineList: View {
             conversation: conversation,
             header: header,
             unreadAnchorID: unreadAnchorID,
-            newestFirst: newestFirst
+            newestFirst: newestFirst,
+            keepsNewestRowsLive: keepsNewestRowsLive
         )
         .id(newestFirst)
         #if os(macOS)
