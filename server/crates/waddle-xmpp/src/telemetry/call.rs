@@ -92,11 +92,29 @@ pub fn increment_sfu_token_minted() {
 
 /// Count a failed best-effort broadcast after an owner ends a room call.
 pub fn increment_owner_end_room_notice_failed() {
+    add_owner_end_room_notice_failed(1);
+}
+
+fn add_owner_end_room_notice_failed(count: u64) {
     crate::counter_add!(
         "waddle.call.owner_end.room_notice.failed",
         "1",
         "Room broadcasts that failed after a tenant owner ended the call.",
-        1,
+        count,
+    );
+}
+
+/// Count a failed best-effort broadcast after an operator ends a room call.
+pub fn increment_operator_end_room_notice_failed() {
+    add_operator_end_room_notice_failed(1);
+}
+
+fn add_operator_end_room_notice_failed(count: u64) {
+    crate::counter_add!(
+        "waddle.call.operator_end.room_notice.failed",
+        "1",
+        "Room broadcasts that failed after a deployment operator ended the call.",
+        count,
     );
 }
 
@@ -129,6 +147,8 @@ pub fn increment_admin_call_failed(op: AdminOp) {
 /// `add(0)` the admin-failure family so fresh pods export every
 /// alertable operation series before the first real failure.
 pub(super) fn register_admin_call_failed_counter() {
+    add_owner_end_room_notice_failed(0);
+    add_operator_end_room_notice_failed(0);
     for op in AdminOp::ALL {
         add_admin_call_failed(0, op);
     }

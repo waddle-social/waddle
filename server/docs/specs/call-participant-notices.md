@@ -60,11 +60,15 @@ the owning tenant's audit trail.
 
 The room notice element is
 `<notice xmlns="urn:waddle:call-notice:0" code="call-ended-by-owner"/>`.
-Direct calls also receive a Jingle session termination with reason `success`
-and the explanation in the reason text when both signaling devices are known.
+When both signaling devices are known, direct administrative ends use
+XEP-0166 `session-terminate` with `success` and the readable explanation.
+This changes the earlier tenant-owner reason from `expired`. XEP-0166
+reserves `expired` for exceeding a predefined time limit. SFU drain
+signaling is unchanged.
 Both paths select the readable body using the owning tenant's call language.
 Delivery is best effort after terminal state commits. A room broadcast error
-logs a warning. For owner commands it also increments `waddle.call.owner_end.room_notice.failed`.
+logs a warning and increments `waddle.call.owner_end.room_notice.failed`
+for an owner or `waddle.call.operator_end.room_notice.failed` for an operator.
 The sweep can finish after this error, so a failed broadcast cannot delay
 the next call.
 

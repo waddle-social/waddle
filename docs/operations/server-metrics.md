@@ -347,6 +347,8 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.call.active.snapshot_time` | gauge | `s` | — | `waddle_call_active_snapshot_time_seconds` | Unix time of the last complete active-call registry snapshot. |
 | `waddle.call.companion.snapshot_time` | gauge | `s` | `tenant`, `sfu` | `waddle_call_companion_snapshot_time_seconds` | Unix time of the last complete companion sweep for each observed tenant and SFU pair. A retired pair's timestamp stops advancing. |
 | `waddle.call.control.rate_limited` | counter | `1` | `surface` | `waddle_call_control_rate_limited_total` | Call-control requests rejected by local rate limits. |
+| `waddle.call.operator_end.room_notice.failed` | counter | `1` | — | `waddle_call_operator_end_room_notice_failed_total` | Room broadcasts that failed after a deployment operator ended the call. |
+| `waddle.call.owner_end.room_notice.failed` | counter | `1` | — | `waddle_call_owner_end_room_notice_failed_total` | Room broadcasts that failed after a tenant owner ended the call. |
 | `waddle.call.reconcile.foreign_rooms_dropped` | counter | `1` | — | `waddle_call_reconcile_foreign_rooms_dropped_total` | Room entries outside the dedicated SFU tenant in the initial reconciliation inventory; SID revalidation does not recount them. |
 | `waddle.call.reconcile.occupancy_failures` | counter | `1` | — | `waddle_call_reconcile_occupancy_failures_total` | LiveKit room occupancy probes failed during call reconciliation. |
 | `waddle.call.reconcile.pass_duration` | histogram | `s` | — | `waddle_call_reconcile_pass_duration_seconds_bucket / _sum / _count` | Wall-clock duration of one LiveKit call reconciliation pass. |
@@ -476,7 +478,8 @@ Declarations for the table above are in
 - `waddle-xmpp/src/telemetry/actor.rs`: `waddle.actor.message.handle.duration`,
   `waddle.actor.message.queue_wait`, `waddle.actor.started`, `waddle.actor.stopped`.
 - `waddle-xmpp/src/telemetry/call.rs`: `waddle.call.admin.call_failed`,
-  `waddle.call.control.rate_limited`, `waddle.call.reconcile.foreign_rooms_dropped`,
+  `waddle.call.control.rate_limited`, `waddle.call.operator_end.room_notice.failed`,
+  `waddle.call.owner_end.room_notice.failed`, `waddle.call.reconcile.foreign_rooms_dropped`,
   `waddle.call.reconcile.occupancy_failures`,
   `waddle.call.reconcile.pass_duration`, `waddle.call.reconcile.rooms_adopted`,
   `waddle.call.reconcile.rooms_examined`, `waddle.call.reconcile.rooms_swept`,

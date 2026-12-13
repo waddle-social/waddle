@@ -214,8 +214,13 @@ pub(crate) async fn clear_terminal_muji_room(
         .await
     {
         warn!(%room_jid, %binding_id, ?notice, %error, "could not broadcast admin-ended call notice");
-        if matches!(notice, AdminEnd::TenantOwner) {
-            waddle_xmpp::telemetry::call::increment_owner_end_room_notice_failed();
+        match notice {
+            AdminEnd::TenantOwner => {
+                waddle_xmpp::telemetry::call::increment_owner_end_room_notice_failed()
+            }
+            AdminEnd::DeploymentOperator => {
+                waddle_xmpp::telemetry::call::increment_operator_end_room_notice_failed()
+            }
         }
     }
     outcome
