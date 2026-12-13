@@ -279,6 +279,28 @@ final class TimelineLiveWindowHostedTests: XCTestCase {
         }
     }
 
+    func testMeasuredChunkAcceptsWiderProposalWhenCallPaneCloses() throws {
+        let sample = SampleSession()
+        sample.seedGeneral()
+        let conversation = ConversationID.room(SampleSession.general)
+        let actions = MessageActionModel(conversation: conversation, composer: ComposerModel(), thread: nil)
+        let entries = TimelineFeedLayout.entries(
+            for: sample.coordinator.timelines.timeline(for: conversation).feedItems,
+            unreadAnchorID: nil, groupingWindow: Theme.groupingWindow
+        )
+        XCTAssertEqual(entries.count, TimelineChunks.size)
+        let split = CGSize(width: 560, height: 720)
+        let chunk = TimelineLiveChunk(entries: entries, width: split.width, typeSize: .large)
+        let host = NSHostingController(rootView: sample.host(chunk).environment(actions))
+        host.view.setFrameSize(split)
+        XCTAssertTrue(HostedSplitShell.settleLayout(of: host.view) { true })
+
+        // During dismissal the parent proposes a wider size before the scroll
+        // view reports its new width. Exercise that pass without timing a spring.
+        let expanded = CGSize(width: 960, height: split.height)
+        XCTAssertEqual(host.sizeThatFits(in: expanded).width, expanded.width, accuracy: 0.5)
+    }
+
     func testPinnedChunkReflowsWhenOneRowGrowsWithoutPublication() throws {
         try withTimelineHostedRoom(keepsRowsLive: true, growingRowPosition: 1_964) { room in
             try room.reveal(position: 1_964)
