@@ -3,7 +3,9 @@ import { BrowserXmppClient, type LiveDmMessage } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { WasmMessage } from "../src/lib/xmpp/wasm-types";
 import { nullResumePersistence } from "../src/lib/xmpp/resume-persistence";
-import { $callState, clearCallState } from "../src/lib/calls/call-store";
+import { $callState, $lastCallError, clearCallState } from "../src/lib/calls/call-store";
+import { useCallEngine } from "../src/lib/calls/use-call-engine";
+import { DisconnectReason } from "./helpers/connected-livekit";
 import { MUTED_BY_MODERATOR_CODE } from "../src/lib/calls/call-notice";
 import type { CallState, LiveKitJoin } from "../src/lib/calls/types";
 import { toaster } from "../src/ui/toaster";
@@ -165,6 +167,36 @@ describe("administrative call endings", () => {
 			};
 		});
 		expect(toasts.map((item) => item.title)).toEqual(["A deployment operator ended this call."]);
+	});
+
+	test.each(["notice first", "disconnect first"] as const)("room closure has one explanation (%s)", async (order) => {
+		const client = new BrowserXmppClient(session, nullResumePersistence);
+		const engine = useCallEngine().engine as unknown as {
+			emit: (event: string, detail: unknown) => void;
+		};
+		const notice = makeMuteNoticeMessage({
+			to: client.fullJid,
+			message_type: "groupchat",
+			is_muc: true,
+			call_notice: { code: "call-ended-by-owner", values: [] },
+		});
+		const now = Date.now;
+		try {
+			$callState.set({ ...activeRoomCall, join: { ...join, identity: client.fullJid } });
+			if (order === "notice first") deliverInboundMessage(client, notice);
+			engine.emit("disconnected", { origin: "transport", reason: DisconnectReason.ROOM_DELETED });
+			if (order === "disconnect first") {
+				expect($lastCallError.get()).toBe("The call room was closed.");
+				// A terminal room sweep can run well after the SFU disconnect.
+				Date.now = () => now() + 30_000;
+				deliverInboundMessage(client, notice);
+			}
+			expect($lastCallError.get()).toBeNull();
+			expect(toaster.getVisibleToasts().map((item) => item.title)).toEqual(["The tenant owner ended this call."]);
+		} finally {
+			Date.now = now;
+			await client.disconnect();
+		}
 	});
 
 	test("a Jingle termination can precede the direct explanation", async () => {

@@ -1,7 +1,7 @@
 import { toast } from "@/ui/toaster";
 import { bareJidKey, fullJidIdentityKey, jidDomainOrEmpty, resourceOf } from "@/lib/xmpp/jid";
 import type { WasmCallNotice, WasmMessage } from "@/lib/xmpp/wasm-types";
-import { $callState } from "./call-store";
+import { $callState, $lastCallError, clearLastCallError } from "./call-store";
 import { normalizeMucCallRoomJid } from "./muc-call-presence";
 import type { CallState } from "./types";
 
@@ -21,17 +21,27 @@ function noticeTarget(call: Extract<CallState, { phase: "active" }>) {
 
 // LiveKit can disconnect before the XMPP notice arrives. Remember only the
 // last call's addressing data, never its join token, until the next call.
-let recentEnd: (ReturnType<typeof noticeTarget> & { expiresAt: number }) | undefined;
+let recentEnd: ReturnType<typeof noticeTarget> | undefined;
+let explained = false;
+const ROOM_CLOSED = "The call room was closed.";
 
 export function clearRecentCallEnd(): void {
   recentEnd = undefined;
+  explained = false;
+}
+
+/** A trusted administrative notice takes precedence in either arrival order. */
+export function roomClosedMessage(): string | null {
+  return explained ? null : ROOM_CLOSED;
 }
 
 $callState.listen((next, previous) => {
   if (next.phase !== "idle" && next.phase !== "ended") {
-    clearRecentCallEnd();
-  } else if (previous?.phase === "active") {
-    recentEnd = { ...noticeTarget(previous), expiresAt: Date.now() + 10_000 };
+    if (next.phase !== "active" || previous?.phase !== "active" || next.sid !== previous.sid) {
+      clearRecentCallEnd();
+    }
+  } else if (previous?.phase === "active" && !explained) {
+    recentEnd = noticeTarget(previous);
   }
 });
 
@@ -47,8 +57,7 @@ export function consumeCallEndNotice(message: WasmMessage, selfFullJid: string):
   const self = fullJidIdentityKey(selfFullJid);
   if (message.carbon || !resourceOf(selfFullJid) || fullJidIdentityKey(to) !== self) return true;
   const state = $callState.get();
-  const call = state.phase === "active" ? noticeTarget(state)
-    : recentEnd && recentEnd.expiresAt > Date.now() ? recentEnd : undefined;
+  const call = state.phase === "active" ? noticeTarget(state) : recentEnd;
   if (!call || fullJidIdentityKey(call.recipient) !== self) return true;
   if (roomNotice) {
     if (call.kind !== "muc" || bareJidKey(call.room) !== bareJidKey(from)) return true;
@@ -60,6 +69,10 @@ export function consumeCallEndNotice(message: WasmMessage, selfFullJid: string):
       || jidDomainOrEmpty(initiator) !== from || sid !== call.sid
       || call.room !== `${initiator}::${sid}`) return true;
   }
+  if (explained) return true;
+  explained = true;
+  recentEnd = undefined;
+  if ($lastCallError.get() === ROOM_CLOSED) clearLastCallError();
   const title = notice.code === "call-ended-by-owner"
     ? "The tenant owner ended this call."
     : "A deployment operator ended this call.";
