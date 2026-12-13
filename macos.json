@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29953084,
+    "build": 29953396,
     "version": "0.1.0",
-    "length": 56781813,
-    "edSignature": "JPLTUmnME28LSNjOqzfwpUTccidZvCiyJS3Amvv9ZdnFGaquddkFAQwlkrBJg7S72fBV0vkh3lbZs1BIStQwBA==",
+    "length": 56782371,
+    "edSignature": "9tHCIDhnRfRytbhQgi59LHJQVs24DsNGANgYZfT+dwfEUuNrr4sHDIkd8Yayd7Nz9c9Y8cOjYLf+XE3Fw8FeDg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29953084-4ed50ec/waddle-macos.dmg",
-    "notes": "fix(apple): let the live timeline expand when a Mac call ends (#3675)",
-    "publishedAt": "2026-12-13T18:15:24.035Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29953396-248e839/waddle-macos.dmg",
+    "notes": "feat(server): let deployment operators manage calls and tell participants who ended them (#3677)",
+    "publishedAt": "2026-12-13T23:26:13.679Z"
   }
 }

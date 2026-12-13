@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Sun, 13 Dec 2026 18:15:24 GMT</pubDate>
-      <sparkle:version>29953084</sparkle:version>
+      <pubDate>Sun, 13 Dec 2026 23:26:13 GMT</pubDate>
+      <sparkle:version>29953396</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[fix(apple): let the live timeline expand when a Mac call ends (#3675)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29953084-4ed50ec/waddle-macos.dmg" length="56781813" type="application/octet-stream" sparkle:edSignature="JPLTUmnME28LSNjOqzfwpUTccidZvCiyJS3Amvv9ZdnFGaquddkFAQwlkrBJg7S72fBV0vkh3lbZs1BIStQwBA=="/>
+      <description><![CDATA[feat(server): let deployment operators manage calls and tell participants who ended them (#3677)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29953396-248e839/waddle-macos.dmg" length="56782371" type="application/octet-stream" sparkle:edSignature="9tHCIDhnRfRytbhQgi59LHJQVs24DsNGANgYZfT+dwfEUuNrr4sHDIkd8Yayd7Nz9c9Y8cOjYLf+XE3Fw8FeDg=="/>
     </item>
   </channel>
 </rss>
