@@ -68,10 +68,13 @@ function browser() {
 test("an old tab can use its cached hashed chunk for one more release", async () => {
   const { worker, network } = browser();
   const chunk = "/_astro/waddle_xmpp_client_wasm.BRiILBhk.js";
+  const unused = "/_astro/emoji.C0xDz9vd.js";
   const a = worker("a");
   await a("install");
   await a("activate");
   network.set(chunk, "first");
+  network.set(unused, "old");
+  expect(await a("fetch", unused)).toBe("old");
   expect(await a("fetch", chunk)).toBe("first");
   network.clear();
 
@@ -85,7 +88,8 @@ test("an old tab can use its cached hashed chunk for one more release", async ()
   const c = worker("c");
   await c("install");
   await c("activate");
-  expect(await c("fetch", chunk)).toBe("gone");
+  expect(await c("fetch", unused)).toBe("gone");
+  expect(await c("fetch", chunk)).toBe("first");
 });
 
 test("unversioned files come from the active release, even while an update waits", async () => {

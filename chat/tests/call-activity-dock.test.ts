@@ -35,6 +35,8 @@ import {
 import { clearDmCallActivities, $dmCallActivities } from "../src/lib/calls/dm-call-activity";
 import type { DmCallActivity } from "../src/lib/calls/dm-call-activity";
 import type { CallState, LiveKitJoin } from "../src/lib/calls/types";
+import { loadAppChunk } from "../src/lib/app-chunk";
+import { useServiceWorkerUpdate } from "../src/shell/service-worker-update";
 import { connectionStore } from "../src/lib/connection-store";
 
 afterEach(() => {
@@ -2469,11 +2471,19 @@ describe("CallActivityDock rendering", () => {
       }),
     );
 
-    setupBindingFunction(bindings, "joinGroupDmCallFromActivity")(
-      "group-dm-launch@conference.example.com",
-      { audio: true, video: true },
-    );
-    await Promise.resolve();
+    await loadAppChunk("emoji", async () => { throw new Error("stale import"); }).catch(() => {});
+    try {
+      expect(useServiceWorkerUpdate().canApplyUpdate.value).toBe(true);
+      setupBindingFunction(bindings, "joinGroupDmCallFromActivity")(
+        "group-dm-launch@conference.example.com",
+        { audio: true, video: true },
+      );
+      expect(useServiceWorkerUpdate().canApplyUpdate.value).toBe(false);
+      await Promise.resolve();
+      expect(useServiceWorkerUpdate().canApplyUpdate.value).toBe(true);
+    } finally {
+      await loadAppChunk("emoji", async () => "restored");
+    }
 
     expect(ui.activeCommunitySurface.value).toBe(null);
     expect(selected).toEqual([["group-dm-launch@conference.example.com"]]);

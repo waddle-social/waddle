@@ -327,9 +327,22 @@ export function useComposerAutocomplete(input: {
     return true;
   }
 
+  // Enter can arrive before the first dictionary download. Complete only
+  // the original trigger. Editing, moving the caret or dismissing replaces it.
+  let pendingEmoji: typeof triggerRange.value = null;
+  watch(emojiSearchLoading, (loading) => {
+    if (loading) return;
+    const range = pendingEmoji;
+    pendingEmoji = null;
+    const first = emojiResults.value[0];
+    if (range && triggerRange.value === range && first) insertEmoji(first.emoji);
+  });
+
   function selectAutocompleteResult(action = autocompleteAction.value): boolean {
-    // A cold lookup has no candidates yet. Don't send the unfinished shortcode.
-    if (showEmoji.value && emojiSearchLoading.value) return true;
+    if (showEmoji.value && emojiSearchLoading.value) {
+      pendingEmoji = triggerRange.value;
+      return true;
+    }
 
     if (action === "select-room") {
       const room = roomResults.value[selectedIndex.value];

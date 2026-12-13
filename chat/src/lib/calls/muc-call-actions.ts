@@ -36,6 +36,7 @@ type MucCallStartActionOptions = {
   getSender: () => RawIqSender | null;
   getSelfNick: () => string | undefined;
   getSelfFullJid?: () => string | null | undefined;
+  selectRoom?: () => Promise<boolean>;
   ensureJoined?: () => Promise<void>;
   /**
    * When true, attempt a direct LiveKit reconnect via
@@ -66,19 +67,21 @@ export async function startMucCallAction({
   getSender,
   getSelfNick,
   getSelfFullJid,
+  selectRoom,
   ensureJoined,
   tryResumeFirst = false,
 }: MucCallStartActionOptions): Promise<boolean> {
   if (isBusy()) return false;
   const lifecycleAttemptId = crypto.randomUUID();
-  const sender = getSender();
-  if (!sender) {
-    reportFailedCallAttempt(lifecycleAttemptId, "muc");
-    return false;
-  }
   setStarting(true);
   $startingRoomCalls.set($startingRoomCalls.get() + 1);
   try {
+    if (selectRoom && !(await selectRoom())) return false;
+    const sender = getSender();
+    if (!sender) {
+      reportFailedCallAttempt(lifecycleAttemptId, "muc");
+      return false;
+    }
     await ensureJoined?.();
     if (tryResumeFirst) {
       const resumed = await resumeMucCallActivity({

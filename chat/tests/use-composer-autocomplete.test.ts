@@ -225,11 +225,19 @@ describe("useComposerAutocomplete emoji trigger", () => {
     expect(api.selectAutocompleteResult()).toBe(true);
     expect(long.chains).toHaveLength(0);
 
+    const unchanged = makeEditor(["ok :pizza"], { para: 0, offset: 9 });
+    const waiting = makeHarness({ editor: unchanged.editor });
+    waiting.api.checkAutocompleteFromEditor();
+    expect(waiting.api.selectAutocompleteResult()).toBe(true);
+
     text[0] = "ok :pizza";
     api.checkAutocompleteFromEditor();
     await new Promise<void>((resolve) => {
       watch(api.emojiResults, () => resolve(), { once: true });
     });
+    expect(unchanged.chains[0]?.insertContentAt?.content).toBe("🍕 ");
+    waiting.stop();
+    expect(long.chains).toHaveLength(0);
     expect(api.emojiResults.value[0]?.emoji).toBe("🍕");
     expect(api.selectAutocompleteResult()).toBe(true);
     expect(long.chains[0]?.insertContentAt?.content).toBe("🍕 ");

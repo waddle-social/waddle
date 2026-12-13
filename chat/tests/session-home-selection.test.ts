@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
 import { createStorageMock } from "./helpers/mock-browser-storage";
+import { $callState } from "../src/lib/calls/call-store";
 import { useSessionAuth } from "../src/auth/session";
 import { normalizeHomeServer } from "../src/auth/home-server";
 import { consumeRedirectSession } from "../src/auth/redirect-session";
@@ -78,6 +79,20 @@ describe("home selection", () => {
     expect(auth.providers.value.map((provider) => provider.id)).toEqual(["b"]);
     auth.invalidateProviders();
     expect(auth.providers.value).toEqual([]);
+  });
+
+  test("another sign-in cannot redirect a tab away from a call", async () => {
+    globalThis.fetch = (async () => Response.json([{ id: "oidc" }])) as typeof fetch;
+    const auth = useSessionAuth("https://home.example", typedOrigin);
+    await auth.fetchProviders("https://home.example");
+    $callState.set({ phase: "outgoing", sid: "a", to: "bob@example.com", media: { audio: true, video: false } });
+    try {
+      await auth.login("https://home.example", "oidc");
+      expect(currentUrl.origin).toBe("https://chat.example");
+      expect(auth.appError.value).toContain("call");
+    } finally {
+      $callState.set({ phase: "idle" });
+    }
   });
 
   test("login targets the selected home and binds its redirect to a nonce", async () => {

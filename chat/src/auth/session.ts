@@ -8,6 +8,7 @@ import { createAccount, type Account } from "@/accounts/account";
 import { locationAccountKey, replaceLocationAccount, withAccountPath } from "@/accounts/account-route";
 import { purgeAccountStorage } from "@/accounts/purge";
 import { readCredential, readRegistry, updateRegistry, type RegistrySnapshot } from "@/accounts/registry-store";
+import { $callInProgress } from "@/lib/calls/call-in-progress";
 import { setGifProxyOrigin } from "@/lib/gif-proxy";
 
 /** What the signed-out screen says about an account whose session the server refused. */
@@ -204,6 +205,10 @@ export function useSessionAuth(
       return;
     }
     const generation = providerGeneration;
+    if ($callInProgress.get()) {
+      appError.value = "Finish your call before signing in to another account.";
+      return;
+    }
     const add = addingAccount.value;
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete("waddle_server");

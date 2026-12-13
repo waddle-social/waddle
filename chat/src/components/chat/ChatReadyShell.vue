@@ -538,9 +538,19 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
   } else {
     void selectChannelByRoomJid(roomJid);
   }
+  joinRoomCallFromActivity(roomJid, media);
+}
+
+function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
+  ui.activeCommunitySurface.value = null;
+  joinRoomCallFromActivity(roomJid, media, () => selectGroupDm(roomJid));
+}
+
+function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?: () => Promise<boolean>): void {
   void startMucCallAction({
     roomJid,
     media,
+    selectRoom,
     isBusy: isGroupCallBusy,
     setStarting: (next) => {
       activityGroupCallStarting.value = next;
@@ -556,29 +566,6 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
     // LK identity-uniqueness displaces any orphan session cleanly.
     tryResumeFirst: true,
   });
-}
-
-function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
-  ui.activeCommunitySurface.value = null;
-  void (async () => {
-    const selected = await selectGroupDm(roomJid);
-    if (selected === false) return;
-    await startMucCallAction({
-      roomJid,
-      media,
-      isBusy: isGroupCallBusy,
-      setStarting: (next) => {
-        activityGroupCallStarting.value = next;
-      },
-      getSender: getMucCallSender,
-      getSelfNick: () => selfNickIn(roomJid),
-      getSelfFullJid,
-      ensureJoined: async () => {
-        await getClientJoiner()?.(roomJid);
-      },
-      tryResumeFirst: true,
-    });
-  })();
 }
 
 function leaveRetainedChannelCall(roomJid: string): void {

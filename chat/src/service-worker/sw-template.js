@@ -63,9 +63,12 @@ self.addEventListener("fetch", (event) => {
     // Only content-addressed files are interchangeable between releases.
     const hashed = /^\/_astro\/.+\.[\w-]{8}\.\w+$/.test(url.pathname);
     event.respondWith(
-      caches.match(request, hashed ? {} : { cacheName: CACHE_NAME }).then(async (cached) => {
+      caches.match(request, { cacheName: CACHE_NAME }).then(async (cached) => {
         if (cached) return cached;
-        const response = await fetch(request);
+        // Promote a shared hash when this release uses it, so retiring
+        // its original cache cannot evict it from under an open tab.
+        const retained = hashed && await caches.match(request);
+        const response = retained || await fetch(request);
         if (response.ok) {
           const clone = response.clone();
           // A full cache must not turn a successful download into a failure.
@@ -327,12 +330,9 @@ self.addEventListener("notificationclick", (event) => {
   );
 });
 
-/// Opens `url` in a chat tab this worker controls, asking the page to
-/// route in-app first: `WindowClient.navigate` reloads the page, which
-/// drops the XMPP session, a running call and any unsent draft. A tab
-/// the worker does not control can be neither messaged reliably nor
-/// navigated (`navigate` rejects), so the conversation opens in a new
-/// window instead; the click allows only one focus or open.
+/// Only a page that accepts in-app routing is safe to reuse. A declined
+/// or unanswered request may be a tab in a call. The click grants one
+/// focus or open, so wait for the answer before spending it.
 async function openConversation(url) {
   const [windowClients, controlled] = await Promise.all([
     clients.matchAll({ type: "window", includeUncontrolled: true }),
@@ -342,14 +342,8 @@ async function openConversation(url) {
     windowClients.filter((candidate) => controlled.some((own) => own.id === candidate.id)),
     url,
   );
-  if (!client) return clients.openWindow(url);
-  await client.focus();
-  if (await requestInAppNavigation(client, url)) return;
-  try {
-    await client.navigate(url);
-  } catch {
-    // The tab stays focused on what it showed.
-  }
+  if (client && await requestInAppNavigation(client, url)) return client.focus();
+  return clients.openWindow(url);
 }
 
 /// Asks the page to route to `url` without a reload. The page answers on

@@ -63,7 +63,7 @@ export function useNotificationOrchestration(deps: NotificationOrchestrationDeps
   } = deps;
 
   // A clicked push banner routes here instead of reloading the page. A URL
-  // naming another account is declined: the worker then navigates the tab.
+  // naming another account is declined: the worker opens a new window.
   onScopeDispose(listenForNotificationNavigation((url) => {
     const target = splitAccountPath(url.pathname).accountKey;
     if (target && (!session.value || target !== sessionAccountKey(session.value))) return false;

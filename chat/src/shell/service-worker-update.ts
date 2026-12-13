@@ -1,10 +1,7 @@
 import { computed, ref } from "vue";
-import { computed as derived } from "nanostores";
 import { useStore } from "@nanostores/vue";
 import { failedChunks } from "@/lib/app-chunk";
-import { isBusy } from "@/lib/calls/call-activity-dock";
-import { $callState } from "@/lib/calls/call-store";
-import { $startingRoomCalls } from "@/lib/calls/muc-call-actions";
+import { $callInProgress } from "@/lib/calls/call-in-progress";
 import {
 	getOrRegisterServiceWorker,
 	getServiceWorkerRegistration,
@@ -24,10 +21,6 @@ const lastCheckedAt = ref<number | null>(null);
 
 const refreshDeferred = ref(false);
 const updateAvailable = computed(() => hasWaitingWorker.value || refreshDeferred.value || failedChunks.value.size > 0);
-const $callInProgress = derived(
-	[$callState, $startingRoomCalls],
-	(call, starting) => starting > 0 || isBusy(call),
-);
 
 let started = false;
 let updateCheckTimer: number | null = null;
