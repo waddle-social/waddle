@@ -416,6 +416,105 @@ async fn avatar_url_jpeg_is_transcoded_to_png_per_xep_0084_3_2() {
     let _ = admin.close().await;
 }
 
+#[cfg(feature = "test-support")]
+// Deterministic high-entropy RGB produces a valid ~450 KiB PNG.
+fn large_png() -> Vec<u8> {
+    let mut seed = 1u32;
+    let img = image::RgbImage::from_fn(480, 320, |_, _| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let [r, g, b, _] = seed.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode fixture");
+    out.into_inner()
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn large_avatar_is_addressed_by_its_resized_hash_and_fits_federation() {
+    use super::co_hosted_tenant_federation::{Server, ARRIVES};
+    use waddle_s2s::s2s::config::STREAM_CODEC_LIMITS;
+    use waddle_server::profile::{
+        ensure_pep_profile_published, FetchPolicy, NameIntent, PhotoIntent, ProfilePublishDeps,
+        ProfileSource,
+    };
+    use waddle_xmpp_client::avatar::{request_avatar_with_iq, AvatarId, AvatarRequestFailure};
+
+    let server = Server::hosting().await;
+    let _owner = server
+        .client("example.com", "example.com", "alex", "web")
+        .await;
+    let owner = "alex@example.com".parse().expect("owner JID");
+    let reader = Mutex::new(
+        server
+            .client("waddle.rawkode.chat", "rawkode.chat", "gus", "phone")
+            .await,
+    );
+    let png = large_png();
+    let limit = STREAM_CODEC_LIMITS.max_stanza_bytes;
+    assert!(png.len() <= 512 * 1024);
+    assert!(png.len().div_ceil(3) * 4 > limit);
+
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(png),
+        )
+        .mount(&mock)
+        .await;
+    let deps = ProfilePublishDeps {
+        state: server.state.clone(),
+        fetch_policy: FetchPolicy {
+            block_non_global_ips: false,
+            allow_http_for_tests: true,
+            ..FetchPolicy::default()
+        },
+    };
+    let published = ensure_pep_profile_published(
+        &deps,
+        &owner,
+        ProfileSource::Oidc {
+            photo: PhotoIntent::SetFromUrl(mock.uri().parse().expect("mock URL")),
+            name: NameIntent::Skip,
+        },
+    )
+    .await
+    .expect("publish avatar");
+
+    // Drive the same metadata and data exchange as Flutter across two tenants.
+    let avatar = request_avatar_with_iq(&owner, |iq| {
+        let reader = &reader;
+        async move {
+            let mut client = reader.lock().await;
+            let id = iq.attr("id").expect("IQ id").to_owned();
+            client.send(iq).await;
+            let reply = client
+                .receives(ARRIVES, |stanza| stanza.attr("id") == Some(id.as_str()))
+                .await
+                .expect("avatar reply");
+            assert_eq!(reply.attr("type"), Some("result"));
+            assert!(String::from(&reply).len() < limit);
+            Ok::<_, AvatarRequestFailure<()>>(reply)
+        }
+    })
+    .await
+    .expect("avatar request")
+    .expect("remote photo");
+    let AvatarId::Item(id) = avatar.id else {
+        panic!("expected a PEP avatar")
+    };
+    assert_eq!(published.photo_sha1_hex.as_deref(), Some(id.as_str()));
+    assert_eq!(published.photo_bytes_len, Some(avatar.data.len()));
+    let photo = image::load_from_memory(&avatar.data).expect("decodable image");
+    assert_eq!((photo.width(), photo.height()), (256, 171));
+}
+
 /// Extract the base64 payload between `<data ...>` and `</data>`
 /// from a pubsub items response. Returns `None` if the element is
 /// absent. Whitespace is stripped because XEP-0084 §3.2 SHOULDs not
