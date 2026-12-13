@@ -4,7 +4,9 @@
 use super::display_names::PushDisplayNameLookupBudget;
 #[cfg(test)]
 use super::publisher_persistence::retire_registration_outbox_in_write;
-use super::publisher_persistence::{current_unread_count_for_job, PublisherTransition};
+use super::publisher_persistence::{
+    current_unread_count_for_job, ApprovedPublication, PublicationDecision, PublisherTransition,
+};
 use super::{
     xep0191_blocks_notification_job, BlockingStorage, DrainBatch, DrainScope, Element, Error,
     InboxStorage, NotificationOutboxError, NotificationOutboxJob, NotificationOutboxPublishOutcome,
@@ -516,20 +518,6 @@ impl NotificationOutboxStore {
             });
         }
 
-        // XEP-0424 / XEP-0425: every message this job would announce was
-        // retracted or moderated while it waited. Nothing reached the push
-        // service yet, so the job is dropped like a read conversation's.
-        if !job.queue_acceptance_may_exist && self.job_retracted_messages(job).await?.1 {
-            if self.suppress_claimed_job(job).await? {
-                return Ok(NotificationOutboxPublishOutcome::Suppressed {
-                    job_id: job.job_id.clone(),
-                    message_retracted: true,
-                });
-            }
-            return self
-                .retry_or_fail_outcome_for_claimed_job(job, PublishFailureClass::ClaimLost)
-                .await;
-        }
         let unread =
             if job.queue_acceptance_may_exist || job.class == super::NotificationClass::Call {
                 None
@@ -567,28 +555,31 @@ impl NotificationOutboxStore {
         let names = self
             .resolve_push_display_names(job, name_lookup_budget)
             .await;
-        // The job was loaded before the lookups above: a message retracted
-        // since then must not lend its text to the item built here.
-        let scrubbed;
-        let job = if self.job_retracted_messages(job).await?.0 {
-            scrubbed = job.without_retracted_text();
-            &scrubbed
-        } else {
-            job
-        };
-        let item = job.to_xep0357_pubsub_item_with_count(message_count, names.as_ref());
-        let Some((item, publish_options)) = self
-            .freeze_approved_item(job, &item, registration.publish_options.as_ref())
+        let ApprovedPublication {
+            item,
+            publish_options,
+            prior_acceptance_may_exist,
+        } = match self
+            .persist_queue_acceptance(job, message_count, names, registration.publish_options)
             .await?
-        else {
-            return Ok(NotificationOutboxPublishOutcome::RetryScheduled {
-                job_id: job.job_id.clone(),
-            });
-        };
-        let Some(prior_acceptance_may_exist) = self.begin_queue_acceptance(job).await? else {
-            return Ok(NotificationOutboxPublishOutcome::RetryScheduled {
-                job_id: job.job_id.clone(),
-            });
+        {
+            PublicationDecision::Publish(approved) => *approved,
+            PublicationDecision::ClaimLost => {
+                return Ok(NotificationOutboxPublishOutcome::RetryScheduled {
+                    job_id: job.job_id.clone(),
+                });
+            }
+            PublicationDecision::Retracted => {
+                if self.suppress_claimed_job(job).await? {
+                    return Ok(NotificationOutboxPublishOutcome::Suppressed {
+                        job_id: job.job_id.clone(),
+                        message_retracted: true,
+                    });
+                }
+                return self
+                    .retry_or_fail_outcome_for_claimed_job(job, PublishFailureClass::ClaimLost)
+                    .await;
+            }
         };
         if remote_target {
             let Some(publisher) = remote_publisher else {
@@ -864,15 +855,6 @@ impl NotificationOutboxStore {
         }
     }
 
-    /// Persist uncertainty before the queue call, including cancellation between
-    /// this commit and invocation. A stale claim cannot enter that boundary.
-    async fn begin_queue_acceptance(
-        &self,
-        job: &NotificationOutboxJob,
-    ) -> Result<Option<bool>, NotificationOutboxError> {
-        self.persist_queue_acceptance(job).await
-    }
-
     /// A definite refusal clears only the uncertainty created by this invocation.
     /// Prior unknown/accepted work, or a successor claim, retains custody.
     async fn record_known_queue_refusal(
@@ -912,17 +894,6 @@ impl NotificationOutboxStore {
         Ok(NotificationOutboxPublishOutcome::Failed {
             job_id: job.job_id.clone(),
         })
-    }
-
-    /// Freeze the approved notification before crossing the durable acceptance
-    /// boundary. A lost reply must replay the same key and payload/options.
-    async fn freeze_approved_item(
-        &self,
-        job: &NotificationOutboxJob,
-        item: &PubSubItem,
-        publish_options: Option<&Element>,
-    ) -> Result<Option<(PubSubItem, Option<Element>)>, NotificationOutboxError> {
-        self.persist_approved_item(job, item, publish_options).await
     }
 
     async fn claimed_job_is_current(

@@ -16,6 +16,19 @@ use super::{
 use crate::db::WriteTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::push_service::CanonicalNotificationTerminalProof;
+use waddle_xmpp::push::names::PushNames;
+
+pub(super) enum PublicationDecision {
+    ClaimLost,
+    Retracted,
+    Publish(Box<ApprovedPublication>),
+}
+
+pub(super) struct ApprovedPublication {
+    pub(super) item: PubSubItem,
+    pub(super) publish_options: Option<Element>,
+    pub(super) prior_acceptance_may_exist: bool,
+}
 
 pub(super) struct PublisherTransition {
     pub(super) changed: u64,
@@ -113,35 +126,77 @@ impl NotificationOutboxStore {
             .await
     }
 
+    /// Check retractions, freeze the item and enter queue custody in one
+    /// writer transaction. Whichever commits first (this or cancellation)
+    /// determines whether the item may still change. No network I/O here.
     pub(super) async fn persist_queue_acceptance(
         &self,
         job: &NotificationOutboxJob,
-    ) -> Result<Option<bool>, NotificationOutboxError> {
-        let job_id = job.job_id.clone();
-        let claim_token = job.claim_token.clone();
-        let already_uncertain = job.queue_acceptance_may_exist;
+        message_count: u32,
+        names: Option<PushNames>,
+        publish_options: Option<Element>,
+    ) -> Result<PublicationDecision, NotificationOutboxError> {
+        let mut job = job.clone();
         self.db
             .write(move |tx| {
-                // A no-op UPDATE returns the previous marker while locking this row on
-                // both engines. Read the durable value, not a potentially reused snapshot.
                 let Some(row) = tx.query_one(
-                    "UPDATE notification_outbox SET queue_acceptance_may_exist = queue_acceptance_may_exist WHERE job_id = ? AND status = ? AND claim_token = ? RETURNING queue_acceptance_may_exist",
-                    crate::db_params![job_id.as_str(), STATUS_IN_PROGRESS, claim_token.as_deref()],
-                )?
-                else {
-                    return Ok(None);
+                    "SELECT queue_acceptance_may_exist, approved_payload_xml, approved_publish_options_xml \
+                     FROM notification_outbox WHERE job_id = ? AND status = ? AND claim_token = ?",
+                    crate::db_params![job.job_id.as_str(), STATUS_IN_PROGRESS, job.claim_token.as_deref()],
+                )? else {
+                    return Ok(PublicationDecision::ClaimLost);
                 };
                 let prior_acceptance_may_exist = row.get::<i64>(0)? != 0;
-                if prior_acceptance_may_exist && !already_uncertain {
-                    // Another invocation of this same first-attempt claim already began.
-                    // Only that invocation may clear its newly created uncertainty.
-                    return Ok(None);
+                if prior_acceptance_may_exist && !job.queue_acceptance_may_exist {
+                    // Only the first invocation may clear its own uncertainty.
+                    return Ok(PublicationDecision::ClaimLost);
                 }
-                tx.execute(
-                    "UPDATE notification_outbox SET queue_acceptance_may_exist = 1 WHERE job_id = ? AND status = ? AND claim_token = ?",
-                    crate::db_params![job_id.as_str(), STATUS_IN_PROGRESS, claim_token.as_deref()],
+                let (any_retracted, all_retracted) =
+                    super::retraction::job_retracted_messages_in_write(tx, &job.job_id)?;
+                if !prior_acceptance_may_exist && all_retracted {
+                    return Ok(PublicationDecision::Retracted);
+                }
+                // A cancellation racing a definite queue refusal could not
+                // erase an approval while custody was uncertain. Discard it
+                // now, but always replay an uncertain delivery byte-for-byte.
+                let scrub = any_retracted && !prior_acceptance_may_exist;
+                let frozen = row.get::<Option<String>>(1)?.filter(|_| !scrub);
+                let (payload, options) = if let Some(frozen) = frozen {
+                    (frozen, row.get::<Option<String>>(2)?)
+                } else {
+                    job.approved_payload = None;
+                    if any_retracted {
+                        job.rich_summary.body = None;
+                    }
+                    let item = job.to_xep0357_pubsub_item_with_count(message_count, names.as_ref());
+                    let payload = item.payload.as_ref().ok_or(NotificationOutboxError::InvalidApprovedPayload)?;
+                    (String::from(payload), publish_options.as_ref().map(String::from))
+                };
+                let changed = tx.execute(
+                    "UPDATE notification_outbox SET queue_acceptance_may_exist = 1, \
+                         approved_payload_xml = ?, approved_publish_options_xml = ?, \
+                         summary_body = CASE WHEN ? = 1 THEN NULL ELSE summary_body END \
+                     WHERE job_id = ? AND status = ? AND claim_token = ? AND queue_acceptance_may_exist = ?",
+                    crate::db_params![
+                        payload.as_str(), options.as_deref(), i64::from(scrub),
+                        job.job_id.as_str(), STATUS_IN_PROGRESS, job.claim_token.as_deref(),
+                        i64::from(prior_acceptance_may_exist),
+                    ],
                 )?;
-                Ok(Some(prior_acceptance_may_exist))
+                if changed == 0 {
+                    return Ok(PublicationDecision::ClaimLost);
+                }
+                let payload = payload.parse::<Element>()
+                    .map_err(|_| NotificationOutboxError::InvalidApprovedPayload)?;
+                let publish_options = options
+                    .map(|raw| raw.parse::<Element>())
+                    .transpose()
+                    .map_err(|_| NotificationOutboxError::InvalidApprovedPayload)?;
+                Ok(PublicationDecision::Publish(Box::new(ApprovedPublication {
+                    item: PubSubItem::new(Some(job.job_id.as_str().to_string()), Some(payload)),
+                    publish_options,
+                    prior_acceptance_may_exist,
+                })))
             })
             .await
     }
@@ -158,47 +213,6 @@ impl NotificationOutboxStore {
             ).await?;
         }
         Ok(())
-    }
-
-    pub(super) async fn persist_approved_item(
-        &self,
-        job: &NotificationOutboxJob,
-        item: &PubSubItem,
-        publish_options: Option<&Element>,
-    ) -> Result<Option<(PubSubItem, Option<Element>)>, NotificationOutboxError> {
-        let job_id = job.job_id.clone();
-        let claim_token = job.claim_token.clone();
-        let payload = item.payload.as_ref().map(String::from);
-        let options = publish_options.map(String::from);
-        self.db
-            .write(move |tx| {
-                let changed = tx.execute(
-                    "UPDATE notification_outbox SET approved_payload_xml = COALESCE(approved_payload_xml, ?), approved_publish_options_xml = CASE WHEN approved_payload_xml IS NULL THEN ? ELSE approved_publish_options_xml END WHERE job_id = ? AND status = ? AND claim_token = ?",
-                    crate::db_params![payload, options, job_id.as_str(), STATUS_IN_PROGRESS, claim_token.as_deref()],
-                )?;
-                if changed == 0 {
-                    return Ok(None);
-                }
-                let Some(row) = tx.query_one("SELECT approved_payload_xml, approved_publish_options_xml FROM notification_outbox WHERE job_id = ?",
-                    crate::db_params![job_id.as_str()])?
-                else {
-                    return Ok(None);
-                };
-                let payload = row
-                    .get::<String>(0)?
-                    .parse::<Element>()
-                    .map_err(|_| NotificationOutboxError::InvalidApprovedPayload)?;
-                let options = row
-                    .get::<Option<String>>(1)?
-                    .map(|raw| raw.parse::<Element>())
-                    .transpose()
-                    .map_err(|_| NotificationOutboxError::InvalidApprovedPayload)?;
-                Ok(Some((
-                    PubSubItem::new(Some(job_id.as_str().to_string()), Some(payload)),
-                    options,
-                )))
-            })
-            .await
     }
 
     pub(super) async fn persist_claim_currency_check(

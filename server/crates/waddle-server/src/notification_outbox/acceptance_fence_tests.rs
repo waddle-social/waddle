@@ -1,8 +1,24 @@
 use super::{
     DrainScope, NotificationOutboxJob, NotificationOutboxPublishOutcome, NotificationOutboxStore,
+    PublicationDecision,
 };
 use crate::ingress::test_support::IngressFixture;
 use crate::notification_outbox::test_support::{candidate, enqueue_jobs_for_test, target};
+
+async fn begin_queue_acceptance(
+    store: &NotificationOutboxStore,
+    job: &NotificationOutboxJob,
+) -> Option<bool> {
+    match store
+        .persist_queue_acceptance(job, job.message_count(), None, None)
+        .await
+        .expect("queue boundary")
+    {
+        PublicationDecision::Publish(approved) => Some(approved.prior_acceptance_may_exist),
+        PublicationDecision::ClaimLost => None,
+        PublicationDecision::Retracted => panic!("unexpected retraction"),
+    }
+}
 
 async fn claimed(fixture: &IngressFixture) -> (NotificationOutboxStore, NotificationOutboxJob) {
     let store = NotificationOutboxStore::try_new(fixture.db.clone())
@@ -51,27 +67,9 @@ async fn reclaim(
 async fn stale_claim_neither_enters_nor_clears_boundary(fixture: IngressFixture) {
     let (store, stale) = claimed(&fixture).await;
     let fresh = reclaim(&store, &stale).await;
-    assert_eq!(
-        store
-            .begin_queue_acceptance(&stale)
-            .await
-            .expect("stale boundary"),
-        None
-    );
-    assert_eq!(
-        store
-            .begin_queue_acceptance(&fresh)
-            .await
-            .expect("fresh boundary"),
-        Some(false)
-    );
-    assert_eq!(
-        store
-            .begin_queue_acceptance(&fresh)
-            .await
-            .expect("same-claim duplicate"),
-        None
-    );
+    assert_eq!(begin_queue_acceptance(&store, &stale).await, None);
+    assert_eq!(begin_queue_acceptance(&store, &fresh).await, Some(false));
+    assert_eq!(begin_queue_acceptance(&store, &fresh).await, None);
     store
         .record_known_queue_refusal(&stale, false)
         .await
@@ -131,24 +129,12 @@ async fn stale_claim_neither_enters_nor_clears_boundary(fixture: IngressFixture)
 
 async fn cancelled_boundary_retains_uncertainty_without_a_local_queue(fixture: IngressFixture) {
     let (store, first) = claimed(&fixture).await;
-    assert_eq!(
-        store
-            .begin_queue_acceptance(&first)
-            .await
-            .expect("boundary"),
-        Some(false)
-    );
+    assert_eq!(begin_queue_acceptance(&store, &first).await, Some(false));
     // Crash/cancel after the boundary commit, before any downstream call. A
     // restarted owner cannot distinguish this from a lost queue commit reply.
     let fresh = reclaim(&store, &first).await;
     assert!(fresh.queue_acceptance_may_exist);
-    assert_eq!(
-        store
-            .begin_queue_acceptance(&fresh)
-            .await
-            .expect("new boundary"),
-        Some(true)
-    );
+    assert_eq!(begin_queue_acceptance(&store, &fresh).await, Some(true));
     store
         .record_known_queue_refusal(&fresh, true)
         .await
