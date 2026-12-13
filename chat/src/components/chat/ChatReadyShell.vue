@@ -56,7 +56,6 @@ import { toast } from "@/ui/toaster";
 import RoomsPage from "@/components/community/pages/RoomsPage.vue";
 import MembersPage from "@/components/community/pages/MembersPage.vue";
 import MemberProfileCard from "@/components/community/pages/MemberProfileCard.vue";
-import { RefreshCw } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { btn, empty } from "styled-system/recipes";
 import spotEmpty from "@waddle/design/assets/spot-empty.svg?url";
@@ -155,7 +154,6 @@ const {
   computedChannelUnreadMap,
   groupDmConversations,
   notifications,
-  appUpdate,
   version,
   authorHatsByNick,
   authorAuthorityByNick,
@@ -166,7 +164,6 @@ const {
   contentAreaRef,
   setContentAreaRef,
   getThreadLabel,
-  refreshAppUpdate,
   handleRequestNotifications,
   handleToggleNotifications,
   handleToggleMessageSounds,
@@ -541,9 +538,19 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
   } else {
     void selectChannelByRoomJid(roomJid);
   }
+  joinRoomCallFromActivity(roomJid, media);
+}
+
+function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
+  ui.activeCommunitySurface.value = null;
+  joinRoomCallFromActivity(roomJid, media, () => selectGroupDm(roomJid));
+}
+
+function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?: () => Promise<boolean>): void {
   void startMucCallAction({
     roomJid,
     media,
+    selectRoom,
     isBusy: isGroupCallBusy,
     setStarting: (next) => {
       activityGroupCallStarting.value = next;
@@ -559,29 +566,6 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
     // LK identity-uniqueness displaces any orphan session cleanly.
     tryResumeFirst: true,
   });
-}
-
-function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
-  ui.activeCommunitySurface.value = null;
-  void (async () => {
-    const selected = await selectGroupDm(roomJid);
-    if (selected === false) return;
-    await startMucCallAction({
-      roomJid,
-      media,
-      isBusy: isGroupCallBusy,
-      setStarting: (next) => {
-        activityGroupCallStarting.value = next;
-      },
-      getSender: getMucCallSender,
-      getSelfNick: () => selfNickIn(roomJid),
-      getSelfFullJid,
-      ensureJoined: async () => {
-        await getClientJoiner()?.(roomJid);
-      },
-      tryResumeFirst: true,
-    });
-  })();
 }
 
 function leaveRetainedChannelCall(roomJid: string): void {
@@ -706,23 +690,6 @@ onUnmounted(() => {
 const adminViewClass = css({ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 });
 const phoneHomeClass = css({ display: "flex", flex: 1, minHeight: 0, md: { display: "none" } });
 const desktopHomeClass = css({ display: "none", md: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
-// "Update ready": a full-width row above the page, on every page.
-const updateNoticeClass = css({
-  flex: "none",
-  display: "flex",
-  flexDirection: "column",
-  gap: "2",
-  px: "gutter",
-  py: "3",
-  borderBottom: "1px solid {colors.border.soft}",
-  bg: "action.subtle",
-  color: "fg",
-  textStyle: "caption",
-  sm: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  "& p": { margin: 0, color: "fg.muted" },
-  "& p:first-child": { fontWeight: 700, color: "fg", fontSize: "sm", lineHeight: "sm" },
-});
-const updateButtonClass = cx(btn({ variant: "primary", size: "sm" }), css({ flex: "none" }));
 // Collapsed right-hand panels: a slim vertical strip per inactive panel (lg and up).
 const accordionBarClass = css({
   display: "none",
@@ -810,20 +777,7 @@ async function joinActiveRoomWithPassword(password: string) {
 
     <!-- Community shell: sidebar + page + right-hand panel -->
     <CommunityShell :controller="controller">
-      <!-- Connection state (offline, reconnecting, resumed in another tab) and
-           a ready update, above whichever page is open. The connection
-           notice floats over the page top instead of pushing it down. -->
       <ConnectionNotice v-if="connectionNotice" :notice="connectionNotice" @action="onConnectionNoticeAction" />
-      <div v-if="appUpdate.updateAvailable.value" role="status" aria-live="polite" aria-atomic="true" :class="updateNoticeClass">
-        <div>
-          <p>Update ready</p>
-          <p>{{ appUpdate.isApplyingUpdate.value ? "Refreshing to load the latest version." : "A newer version is ready. Refresh to load it." }}</p>
-        </div>
-        <button type="button" :class="updateButtonClass" :disabled="appUpdate.isApplyingUpdate.value" @click="refreshAppUpdate">
-          <RefreshCw aria-hidden="true" />
-          <span>{{ appUpdate.isApplyingUpdate.value ? "Refreshing…" : "Refresh" }}</span>
-        </button>
-      </div>
       <!-- Main content -->
       <!-- Admin sits in the same sidebar shell (App-Admin board). -->
       <AdminView

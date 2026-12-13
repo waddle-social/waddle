@@ -158,6 +158,25 @@ export default defineConfig({
       },
     },
     plugins: [
+      {
+        name: "waddle-check-startup-chunks",
+        apply: "build",
+        generateBundle(options, bundle) {
+          if (!isClientOutput(options)) return;
+          // Follow static imports only. A separate file can still load eagerly.
+          const pending = Object.values(bundle).filter((chunk) => chunk.type === "chunk" && chunk.isEntry);
+          const seen = new Set();
+          for (const chunk of pending) {
+            if (seen.has(chunk.fileName)) continue;
+            seen.add(chunk.fileName);
+            const eager = chunk.moduleIds.find((id) => /\/node_modules\/(livekit-client|emojilib)\//.test(id));
+            if (eager) this.error(`Startup chunk ${chunk.fileName} loads ${eager} before first use`);
+            for (const file of chunk.imports) {
+              if (bundle[file]?.type === "chunk") pending.push(bundle[file]);
+            }
+          }
+        },
+      },
       // Appends the generated CSS to global.css (the file declaring the pd_* layers).
       pandacss(),
       // Serve the DTLN (@workadventure/noise-suppression) AudioWorklet module

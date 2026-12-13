@@ -35,7 +35,13 @@ function loadServiceWorker(
   windowClients: Array<Record<string, unknown>> = [],
   indexedDB?: unknown,
   /// Clients the worker controls (default: all), and the banners it has up.
-  extra: { controlled?: Array<Record<string, unknown>>; shown?: Array<Record<string, unknown>>; endpoint?: string } = {},
+  extra: {
+    controlled?: Array<Record<string, unknown>>;
+    shown?: Array<Record<string, unknown>>;
+    endpoint?: string;
+    setTimeout?: (callback: () => void, delay: number) => void;
+    now?: () => number;
+  } = {},
 ) {
   const listeners = new Map<string, Listener[]>();
   const setAppBadge = mock(async (_count?: number) => {});
@@ -72,13 +78,15 @@ function loadServiceWorker(
     "utf8",
   ).replaceAll("__WADDLE_BUILD_SHA__", "test-sha");
 
-  new Function("self", "caches", "fetch", "clients", "navigator", "URL", code)(
+  new Function("self", "caches", "fetch", "clients", "navigator", "URL", "setTimeout", "performance", code)(
     self,
     caches,
     mock(async (_request: unknown) => ({ ok: false })),
     clients,
     { setAppBadge, clearAppBadge },
     URL,
+    extra.setTimeout ?? setTimeout,
+    extra.now ? { now: extra.now } : performance,
   );
 
   function dispatch(type: string, event: Record<string, unknown>) {
@@ -409,7 +417,7 @@ describe("service worker push handling", () => {
     await clickEvent.done();
 
     // Falls back to safe origin root, not the cross-origin URL.
-    expect(focusedClient.navigate).toHaveBeenCalledWith("/");
+    expect(worker.clients.openWindow).toHaveBeenCalledWith("/");
   });
 
   test("notification click opens the conversation in the account the push was sent to", async () => {
@@ -432,7 +440,7 @@ describe("service worker push handling", () => {
     worker.dispatch("notificationclick", clickEvent);
     await clickEvent.done();
 
-    expect(focusedClient.navigate).toHaveBeenCalledWith("/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social");
+    expect(worker.clients.openWindow).toHaveBeenCalledWith("/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social");
   });
 
   test("notification click prefers the tab already showing the push's account", async () => {
@@ -443,6 +451,7 @@ describe("service worker push handling", () => {
     };
     const sameAccountTab = {
       url: "https://chat.example.test/a/aaaaaaaaaaaaaaaa/feed",
+      postMessage: mock((_message: unknown, ports: MessagePort[]) => ports[0]?.postMessage({ ok: true })),
       focus: mock(async () => {}),
       navigate: mock(async (_url: string) => null),
     };
@@ -458,7 +467,10 @@ describe("service worker push handling", () => {
     await clickEvent.done();
 
     expect(otherAccountTab.navigate).not.toHaveBeenCalled();
-    expect(sameAccountTab.navigate).toHaveBeenCalledWith("/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social");
+    expect(sameAccountTab.focus).toHaveBeenCalled();
+    expect(sameAccountTab.postMessage.mock.calls[0]?.[0]).toEqual({
+      type: "waddle:navigate", url: "/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social",
+    });
   });
 
   test("two accounts in the same conversation keep separate banners", async () => {
@@ -490,11 +502,11 @@ describe("service worker push handling", () => {
       });
       worker.dispatch("notificationclick", clickEvent);
       await clickEvent.done();
-      expect(focusedClient.navigate).toHaveBeenCalledWith("/dm/carol%40waddle.social");
+      expect(worker.clients.openWindow).toHaveBeenCalledWith("/dm/carol%40waddle.social");
     }
   });
 
-  test("notification click navigates focused window to the routed url", async () => {
+  test("notification click leaves an unresponsive page intact", async () => {
     const focusedClient = {
       url: "https://chat.example.test/some/other/page",
       focus: mock(async () => {}),
@@ -511,8 +523,9 @@ describe("service worker push handling", () => {
     worker.dispatch("notificationclick", clickEvent);
     await clickEvent.done();
 
-    expect(focusedClient.focus).toHaveBeenCalled();
-    expect(focusedClient.navigate).toHaveBeenCalledWith(
+    expect(focusedClient.focus).not.toHaveBeenCalled();
+    expect(focusedClient.navigate).not.toHaveBeenCalled();
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(
       "/myspace/general/threads/thread-42",
     );
   });
@@ -855,16 +868,38 @@ describe("service worker push handling", () => {
       expect(worker.clients.openWindow).not.toHaveBeenCalled();
     });
 
-    test("falls back to a navigation when the page declines, and survives its rejection", async () => {
+    test("an unanswered request leaves time to open a window within Firefox’s click allowance", async () => {
+      const client = { ...page(false), postMessage: mock(() => {}) };
+      let elapsed = 0;
+      const worker = loadServiceWorker([client], undefined, {
+        now: () => elapsed,
+        setTimeout: (callback, delay) => {
+          elapsed += delay;
+          queueMicrotask(callback);
+        },
+      });
+      const event = click();
+      worker.dispatch("notificationclick", event);
+      elapsed = 250; // Account lookup and matching the open tabs also take time.
+      await event.done();
+
+      expect(elapsed).toBeLessThanOrEqual(500);
+      expect(client.postMessage).toHaveBeenCalledTimes(1);
+      expect(client.focus).not.toHaveBeenCalled();
+      expect(client.navigate).not.toHaveBeenCalled();
+      expect(worker.clients.openWindow).toHaveBeenCalledTimes(1);
+    });
+
+    test("opens a new window when the page declines, preserving any call", async () => {
       const client = page(false);
-      client.navigate = mock(async (_url: string) => { throw new TypeError("not controlled"); });
       const worker = loadServiceWorker([client]);
       const event = click();
       worker.dispatch("notificationclick", event);
       await event.done();
 
-      expect(client.navigate).toHaveBeenCalledWith("/r/general%40muc.example.com?thread=t1");
-      expect(worker.clients.openWindow).not.toHaveBeenCalled();
+      expect(client.focus).not.toHaveBeenCalled();
+      expect(client.navigate).not.toHaveBeenCalled();
+      expect(worker.clients.openWindow).toHaveBeenCalledWith("/r/general%40muc.example.com?thread=t1");
     });
 
     test("a tab the worker does not control is left alone: the conversation opens in a new window", async () => {

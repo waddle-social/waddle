@@ -13,6 +13,7 @@ export default async function init() {
       // In production the URL is content-hashed, so "default" is fine.
       const cache = import.meta.env.DEV ? "no-store" : "default";
       const response = await fetch(wasmUrl, { cache });
+      if (!response.ok) throw new Error("Could not load the chat WASM binary");
       const bytes = await response.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
         // The import-object key must match the literal string the WASM binary
@@ -21,7 +22,10 @@ export default async function init() {
         "./waddle_xmpp_client_wasm_bg.js": bgModule,
       });
       __wbg_set_wasm(instance.exports);
-    })();
+    })().catch((error) => {
+      initPromise = undefined;
+      throw error;
+    });
   }
   return initPromise;
 }

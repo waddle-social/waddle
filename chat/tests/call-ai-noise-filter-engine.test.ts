@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { Track } from "livekit-client";
+import { Track } from "./helpers/connected-livekit";
 import { CallEngine } from "../src/lib/calls/engine";
 import { processorName, type NoiseModelId } from "../src/lib/calls/ai-noise-filter/model-id";
 import type { AiNoiseFilterState } from "../src/lib/calls/ai-noise-filter/mic-ai-noise-filter";

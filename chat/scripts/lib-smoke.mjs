@@ -25,8 +25,8 @@ const CSP = [
 const page = `<!doctype html><html><head><meta charset="utf-8"><title>embed smoke</title>
 <link rel="stylesheet" href="/style.css"></head><body><div id="app" style="height:100vh"></div>
 <script type="module" src="/__smoke.js"></script></body></html>`;
-const smokeScript = `import { mount } from "/index.js";
-window.__mounted = mount(document.getElementById("app"), { serverUrl: "https://chat.invalid", assetBase: "/static/", brand: { name: "Smoke Chat" }, lockHomeserver: true })
+const smokeScript = (serverUrl, lockHomeserver) => `import { mount } from "/index.js";
+window.__mounted = mount(document.getElementById("app"), { serverUrl: ${JSON.stringify(serverUrl)}, assetBase: "/static/", brand: { name: "Smoke Chat" }, lockHomeserver: ${lockHomeserver} })
   .then(() => "ok", (e) => "error: " + e);`;
 
 const server = createServer(async (req, res) => {
@@ -38,7 +38,7 @@ const server = createServer(async (req, res) => {
   }
   if (path === "/__smoke.js") {
     res.setHeader("Content-Type", "text/javascript");
-    return res.end(smokeScript);
+    return res.end(smokeScript("https://chat.invalid", true));
   }
   try {
     const file = join(root, path);
@@ -82,6 +82,10 @@ try {
 
   if ((await tab.title()) !== "Smoke Chat") failures.push(`document title is ${JSON.stringify(await tab.title())}, expected the brand name`);
 
+  if (requests.some(({ url }) => /\/(livekit-client\.esm|emoji)-.*\.js$/.test(url))) {
+    failures.push("call or emoji code downloaded before first use");
+  }
+
   // The client is loaded lazily on first connect, so exercise the built glue
   // chunk directly: instantiate the real WASM and call into it.
   const glue = (await readdir(root)).find((name) => /^waddle_xmpp_client_wasm-.*\.js$/.test(name));
@@ -101,6 +105,35 @@ try {
 
   if (!requests.some((r) => /waddle_xmpp_client_wasm_bg-.*\.wasm$/.test(r.url))) failures.push("the WASM client binary was never requested");
   for (const r of requests.filter((r) => r.status >= 400)) failures.push(`${r.status} ${r.url}`);
+
+  // An old tab can lose its first WASM import across a deploy. Exercise
+  // the real sign-in form and require an explicit refresh before retrying.
+  if (glue) {
+    const stale = await context.newPage();
+    stale.setDefaultTimeout(10_000);
+    stale.on("pageerror", (error) => failures.push(`recovery page error: ${error.message}`));
+    await stale.route("**/__smoke.js", (route) => route.fulfill({
+      contentType: "text/javascript", body: smokeScript(origin, false),
+    }));
+    await stale.route(`${origin}/${glue}`, (route) => route.fulfill({ status: 404 }), { times: 1 });
+    const lookup = async () => {
+      await stale.getByRole("button", { name: "Edit" }).click();
+      await stale.getByText("Other server").click();
+      await stale.getByRole("textbox", { name: "Server domain or your address" }).fill("chat.invalid.test");
+    };
+    await stale.goto(origin);
+    await lookup();
+    await stale.getByText("Part of the app couldn’t load").waitFor();
+    await Promise.all([
+      stale.waitForEvent("framenavigated", (frame) => frame === stale.mainFrame()),
+      stale.getByRole("button", { name: "Refresh" }).click(),
+    ]);
+    await Promise.all([
+      stale.waitForResponse((response) => response.url() === `${origin}/${glue}` && response.ok()),
+      lookup(),
+    ]);
+    await stale.close();
+  }
 
   // Files the runtime reaches only during a call: every one must exist.
   const noise = await readdir(join(root, "_waddle/noise-suppression"));

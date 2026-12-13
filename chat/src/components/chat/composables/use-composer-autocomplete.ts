@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
-import { searchEmoji } from "@/lib/emoji";
+import { emojiSearch, emojiSearchLoading, loadEmojiSearch } from "@/lib/emoji-search";
 import { getComposerAutocompleteAction } from "@/lib/reply-ux";
 import { searchRoomLinks, type RoomLinkCandidate } from "@/lib/room-links";
 import { mentionCandidateMatches, mentionInsertionLabel, type MentionCandidate } from "@/lib/mentions";
@@ -76,7 +76,7 @@ export function useComposerAutocomplete(input: {
     ? []
     : searchRoomLinks(input.roomCandidates?.() ?? [], roomQuery.value));
 
-  const emojiResults = computed(() => searchEmoji(emojiQuery.value));
+  const emojiResults = computed(() => showEmoji.value ? emojiSearch.value?.(emojiQuery.value) ?? [] : []);
 
   watch(
     () => (showMentions.value ? mentionQuery.value : ""),
@@ -139,6 +139,21 @@ export function useComposerAutocomplete(input: {
     return firstChild.textContent ?? "";
   }
 
+  function updateEmojiTrigger(textBefore: string, pos: number): boolean {
+    const match = /(?:^|\s):([a-z0-9_+-]*)$/i.exec(textBefore);
+    if (match && !showEmoji.value) void loadEmojiSearch();
+    if (!match || match[1].length < 2) {
+      showEmoji.value = false;
+      return false;
+    }
+    emojiQuery.value = match[1];
+    selectedIndex.value = 0;
+    showEmoji.value = true;
+    showSlash.value = false;
+    triggerRange.value = { from: pos - match[0].trimStart().length, to: pos };
+    return true;
+  }
+
   function checkAutocompleteFromEditor() {
     // Access the underlying TipTap editor to get ProseMirror state
     const tiptapEditor = input.getTiptapEditor();
@@ -183,19 +198,7 @@ export function useComposerAutocomplete(input: {
     }
     showMentions.value = false;
 
-    const emojiMatch = textBefore.match(/(?:^|\s):([a-z0-9_+-]*)$/i);
-    if (emojiMatch && emojiMatch[1].length >= 2) {
-      emojiQuery.value = emojiMatch[1];
-      selectedIndex.value = 0;
-      showEmoji.value = true;
-      showSlash.value = false;
-      triggerRange.value = {
-        from: pos - emojiMatch[0].trimStart().length,
-        to: pos,
-      };
-      return;
-    }
-    showEmoji.value = false;
+    if (updateEmojiTrigger(textBefore, pos)) return;
 
     // Slash autocomplete is anchored to paragraph 0; if the cursor is in a
     // later paragraph, an earlier `/word` must not arm the slash submit path.
@@ -326,7 +329,23 @@ export function useComposerAutocomplete(input: {
     return true;
   }
 
+  // Enter can arrive before the first dictionary download. Complete only
+  // the original trigger. Editing, moving the caret or dismissing replaces it.
+  let pendingEmoji: typeof triggerRange.value = null;
+  watch(emojiSearchLoading, (loading) => {
+    if (loading) return;
+    const range = pendingEmoji;
+    pendingEmoji = null;
+    const first = emojiResults.value[0];
+    if (range && triggerRange.value === range && first) insertEmoji(first.emoji);
+  });
+
   function selectAutocompleteResult(action = autocompleteAction.value): boolean {
+    if (showEmoji.value && emojiSearchLoading.value) {
+      pendingEmoji = triggerRange.value;
+      return true;
+    }
+
     if (action === "select-room") {
       const room = roomResults.value[selectedIndex.value];
       if (room) insertRoomLink(room);

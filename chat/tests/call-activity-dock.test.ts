@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createSSRApp, h, nextTick, shallowReactive } from "vue";
+import { createSSRApp, getCurrentScope, h, nextTick, shallowReactive, type EffectScope } from "vue";
 import { parse, compileScript } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
 import ts from "typescript";
@@ -35,9 +35,13 @@ import {
 import { clearDmCallActivities, $dmCallActivities } from "../src/lib/calls/dm-call-activity";
 import type { DmCallActivity } from "../src/lib/calls/dm-call-activity";
 import type { CallState, LiveKitJoin } from "../src/lib/calls/types";
+import { loadAppChunk } from "../src/lib/app-chunk";
+import { useServiceWorkerUpdate } from "../src/shell/service-worker-update";
 import { connectionStore } from "../src/lib/connection-store";
 
+const setupScopes: EffectScope[] = [];
 afterEach(() => {
+  for (const scope of setupScopes.splice(0)) scope.stop();
   clearCallState();
   clearMucCallParticipants();
   clearAllMucCallSessionCacheForTests();
@@ -2469,11 +2473,19 @@ describe("CallActivityDock rendering", () => {
       }),
     );
 
-    setupBindingFunction(bindings, "joinGroupDmCallFromActivity")(
-      "group-dm-launch@conference.example.com",
-      { audio: true, video: true },
-    );
-    await Promise.resolve();
+    await loadAppChunk("emoji", async () => { throw new Error("stale import"); }).catch(() => {});
+    try {
+      expect(useServiceWorkerUpdate().canApplyUpdate.value).toBe(true);
+      setupBindingFunction(bindings, "joinGroupDmCallFromActivity")(
+        "group-dm-launch@conference.example.com",
+        { audio: true, video: true },
+      );
+      expect(useServiceWorkerUpdate().canApplyUpdate.value).toBe(false);
+      await Promise.resolve();
+      expect(useServiceWorkerUpdate().canApplyUpdate.value).toBe(true);
+    } finally {
+      await loadAppChunk("emoji", async () => "restored");
+    }
 
     expect(ui.activeCommunitySurface.value).toBe(null);
     expect(selected).toEqual([["group-dm-launch@conference.example.com"]]);
@@ -3099,13 +3111,19 @@ async function setupVueComponent(
       },
     ) => Record<string, unknown>;
   };
-  if (!component.setup) throw new Error(`${path} has no setup function`);
-  return component.setup(props, {
-    emit,
-    expose: () => undefined,
-    attrs: {},
-    slots: {},
-  });
+  const setup = component.setup;
+  if (!setup) throw new Error(`${path} has no setup function`);
+  // Run providers and disposal hooks in an actual component scope while
+  // exposing its bindings to the test without rendering the full shell.
+  let bindings!: Record<string, unknown>;
+  await renderToString(createSSRApp({
+    setup() {
+      setupScopes.push(getCurrentScope()!);
+      bindings = setup(props, { emit, expose: () => undefined, attrs: {}, slots: {} });
+      return () => null;
+    },
+  }));
+  return bindings;
 }
 
 function setupBindingFunction(

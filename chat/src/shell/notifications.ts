@@ -209,7 +209,7 @@ export async function closeNotificationsForReadConversations(
 /// Service worker → page: a clicked push banner asks the page to route
 /// in-app instead of reloading it (`openConversation` in `sw-template.js`).
 /// `open` returns false to decline (another account's URL); the worker
-/// then falls back to a full navigation.
+/// then opens a new window to preserve calls in this one.
 const SW_NAVIGATE_MESSAGE_TYPE = "waddle:navigate";
 export function listenForNotificationNavigation(open: (url: URL) => boolean): () => void {
   const serviceWorker = typeof navigator === "undefined" ? undefined : navigator.serviceWorker;

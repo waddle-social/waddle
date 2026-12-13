@@ -2,7 +2,8 @@ import { ref, type Ref } from "vue";
 import { $callState, clearCallState, reportCallError, tearDownActiveCall } from "./call-store";
 import type { CallWireSender } from "./outbound";
 import { connectionStore } from "@/lib/connection-store";
-import { DisconnectReason } from "livekit-client";
+import type { DisconnectReason } from "livekit-client";
+import { liveKit } from "./livekit";
 import { CallEngine, type LocalMediaTrack, type RemoteMediaTrack } from "./engine";
 import {
   advanceActiveSpeakers,
@@ -96,6 +97,7 @@ import {
  * device's call.
  */
 function peerUnawareOfTransportLoss(reason?: DisconnectReason): boolean {
+  const { DisconnectReason } = liveKit();
   switch (reason) {
     case DisconnectReason.CONNECTION_TIMEOUT:
     case DisconnectReason.MEDIA_FAILURE:
@@ -114,6 +116,7 @@ function currentCallWireSender(): CallWireSender | null {
 }
 
 function transportDisconnectMessage(reason?: DisconnectReason): string {
+  const { DisconnectReason } = liveKit();
   switch (reason) {
     case DisconnectReason.DUPLICATE_IDENTITY:
       return "This call ended because the same account joined from another device.";
@@ -781,7 +784,7 @@ export function useCallEngine(): {
           void tearDownActiveCall(currentCallWireSender(), "gone").catch(reportCallError);
         } else {
           clearCallState({ endReason: terminal?.endReason ?? "error" });
-          if (disconnectedCall.kind === "dm" && reason !== DisconnectReason.DUPLICATE_IDENTITY) {
+          if (disconnectedCall.kind === "dm" && reason !== liveKit().DisconnectReason.DUPLICATE_IDENTITY) {
             // The call is authoritatively over (room deleted/closed, we
             // were removed, server shut down): the accepted activity and
             // cached join must stop offering a reconnect into it.

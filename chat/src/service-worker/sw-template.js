@@ -15,22 +15,32 @@ const PRECACHE_URLS = [
   "/android-chrome-512x512.png",
 ];
 
+// Record the two most recently activated releases. A long-lived tab can
+// outlast many waiting workers, none of which should displace either build.
+const RELEASES = "waddle-releases";
+async function pruneReleases(activating) {
+  const releases = await caches.open(RELEASES);
+  const active = await releases.match("/sw.js");
+  const keys = (await caches.keys()).filter((key) =>
+    key.startsWith("waddle-") && key !== RELEASES && key !== CACHE_NAME,
+  );
+  // On first upgrade the previous worker has no activation record.
+  let keep = active ? await active.json() : keys.slice(0, 1);
+  if (activating && keep[0] !== CACHE_NAME) {
+    keep = [CACHE_NAME, ...keep.slice(0, 1)];
+    await releases.put("/sw.js", Response.json(keep));
+  }
+  await Promise.all(keys.filter((key) => !keep.includes(key)).map((key) => caches.delete(key)));
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)),
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).then(() => pruneReleases(false)),
   );
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key.startsWith("waddle-") && key !== CACHE_NAME)
-          .map((key) => caches.delete(key)),
-      ),
-    ).then(() => self.clients.claim()),
-  );
+  event.waitUntil(pruneReleases(true).then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -43,41 +53,37 @@ self.addEventListener("fetch", (event) => {
   // Navigation requests: network-first, offline fallback
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(() => caches.match("/offline.html")),
+      fetch(request).catch(() => caches.match("/offline.html", { cacheName: CACHE_NAME })),
     );
     return;
   }
 
-  // Static assets (Astro bundles, icons, manifest): cache-first
-  if (
-    url.pathname.startsWith("/_astro/") ||
-    url.pathname === "/manifest.webmanifest" ||
-    url.pathname === "/waddle-logo.svg" ||
-    url.pathname === "/favicon.ico" ||
-    url.pathname === "/favicon-16x16.png" ||
-    url.pathname === "/favicon-32x32.png" ||
-    url.pathname === "/apple-touch-icon.png" ||
-    url.pathname === NOTIFICATION_ICON_URL ||
-    url.pathname === "/android-chrome-512x512.png"
-  ) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
-            if (response.ok) {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-            }
-            return response;
-          }),
-      ),
-    );
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/_astro/") || PRECACHE_URLS.includes(url.pathname)) {
+    event.respondWith(serveAsset(event, url.pathname));
     return;
   }
 
   // Everything else: network-only
 });
+
+async function serveAsset(event, path) {
+  const { request } = event;
+  const cached = await caches.match(request, { cacheName: CACHE_NAME });
+  if (cached) return cached;
+
+  // Any tab, including one running an older build, can request a retained
+  // hash. Copy hits into the active cache so they survive the next eviction.
+  const hashed = /^\/_astro\/.+\.[\w-]{8}\.\w+$/.test(path);
+  const retained = hashed && await caches.match(request);
+  const response = retained || await fetch(request);
+  if (response.ok) {
+    const clone = response.clone();
+    // A full cache must not turn a successful download into a failure.
+    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {}));
+  }
+  return response;
+}
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") {
@@ -321,43 +327,33 @@ self.addEventListener("notificationclick", (event) => {
   // would otherwise let `clients.openWindow` navigate to an
   // arbitrary origin.
   const safeUrl = sameOriginUrl(event.notification.data?.url) ?? "/";
-  event.waitUntil(
-    withAccountPrefix(event.notification.data?.context?.to, safeUrl).then((url) => openConversation(url)),
-  );
+  event.waitUntil(openConversation(event.notification.data?.context?.to, safeUrl));
 });
 
-/// Opens `url` in a chat tab this worker controls, asking the page to
-/// route in-app first: `WindowClient.navigate` reloads the page, which
-/// drops the XMPP session, a running call and any unsent draft. A tab
-/// the worker does not control can be neither messaged reliably nor
-/// navigated (`navigate` rejects), so the conversation opens in a new
-/// window instead; the click allows only one focus or open.
-async function openConversation(url) {
-  const [windowClients, controlled] = await Promise.all([
-    clients.matchAll({ type: "window", includeUncontrolled: true }),
+/// Only a page that accepts in-app routing is safe to reuse. A declined
+/// or unanswered request may be a tab in a call. The click grants one
+/// focus or open, so wait for the answer before spending it.
+async function openConversation(to, path) {
+  // Firefox desktop allows one second from the click to focus or open a
+  // window. Charge account and tab lookup against the same reply deadline.
+  const deadline = performance.now() + NAVIGATE_ACK_TIMEOUT_MS;
+  const [url, controlled] = await Promise.all([
+    withAccountPrefix(to, path),
     clients.matchAll({ type: "window" }),
   ]);
-  const client = chooseWindowClient(
-    windowClients.filter((candidate) => controlled.some((own) => own.id === candidate.id)),
-    url,
-  );
-  if (!client) return clients.openWindow(url);
-  await client.focus();
-  if (await requestInAppNavigation(client, url)) return;
-  try {
-    await client.navigate(url);
-  } catch {
-    // The tab stays focused on what it showed.
-  }
+  const client = chooseWindowClient(controlled, url);
+  const remaining = deadline - performance.now();
+  if (client && remaining > 0 && await requestInAppNavigation(client, url, remaining)) return client.focus();
+  return clients.openWindow(url);
 }
 
 /// Asks the page to route to `url` without a reload. The page answers on
 /// the message port (`chat/src/shell/notifications.ts`); no answer within
 /// the timeout (an older page, or one still loading) means "not handled".
 const NAVIGATE_MESSAGE_TYPE = "waddle:navigate";
-const NAVIGATE_ACK_TIMEOUT_MS = 1000;
+const NAVIGATE_ACK_TIMEOUT_MS = 400;
 
-function requestInAppNavigation(client, url) {
+function requestInAppNavigation(client, url, timeoutMs) {
   if (typeof client.postMessage !== "function" || typeof MessageChannel === "undefined") {
     return Promise.resolve(false);
   }
@@ -368,7 +364,7 @@ function requestInAppNavigation(client, url) {
       channel.port1.close();
       resolve(handled);
     };
-    const timer = setTimeout(() => finish(false), NAVIGATE_ACK_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(false), timeoutMs);
     channel.port1.onmessage = (event) => finish(event.data?.ok === true);
     try {
       client.postMessage({ type: NAVIGATE_MESSAGE_TYPE, url }, [channel.port2]);

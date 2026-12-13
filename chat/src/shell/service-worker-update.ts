@@ -1,4 +1,7 @@
 import { computed, ref } from "vue";
+import { useStore } from "@nanostores/vue";
+import { failedChunks } from "@/lib/app-chunk";
+import { $callInProgress } from "@/lib/calls/call-in-progress";
 import {
 	getOrRegisterServiceWorker,
 	getServiceWorkerRegistration,
@@ -16,10 +19,8 @@ const isApplyingUpdate = ref(false);
 const controllerChanged = ref(false);
 const lastCheckedAt = ref<number | null>(null);
 
-const updateAvailable = computed(() => hasWaitingWorker.value);
-const canApplyUpdate = computed(
-	() => hasWaitingWorker.value && !isApplyingUpdate.value,
-);
+const refreshDeferred = ref(false);
+const updateAvailable = computed(() => hasWaitingWorker.value || refreshDeferred.value || failedChunks.value.size > 0);
 
 let started = false;
 let updateCheckTimer: number | null = null;
@@ -46,8 +47,13 @@ const handleControllerChange = () => {
 	installingState.value = null;
 
 	if (isApplyingUpdate.value && !didReloadForControllerChange) {
-		didReloadForControllerChange = true;
 		isApplyingUpdate.value = false;
+		// A call may have started since the user approved activation.
+		if ($callInProgress.get()) {
+			refreshDeferred.value = true;
+			return;
+		}
+		didReloadForControllerChange = true;
 		window.location.reload();
 		return;
 	}
@@ -237,14 +243,23 @@ async function checkForUpdate(
 }
 
 async function applyUpdate() {
-	if (!supportsServiceWorker()) return false;
+	if ($callInProgress.get()) return false;
 	if (isApplyingUpdate.value) return true;
+	// Before sign-in the home-server lookup may have failed to import WASM.
+	// There may be no registration (including embedded clients).
+	if (!hasWaitingWorker.value && (refreshDeferred.value || failedChunks.value.size > 0)) {
+		refreshDeferred.value = false;
+		window.location.reload();
+		return true;
+	}
+	if (!supportsServiceWorker()) return false;
 
 	ensureStarted();
 
 	const currentRegistration = registration.value?.waiting
 		? registration.value
 		: await checkForUpdate(true);
+	if ($callInProgress.get()) return false;
 	const waitingWorker = currentRegistration?.waiting ?? null;
 	if (!waitingWorker) {
 		await refreshObservedRegistration();
@@ -310,6 +325,10 @@ function stop() {
 }
 
 export function useServiceWorkerUpdate() {
+	const callInProgress = useStore($callInProgress);
+	const canApplyUpdate = computed(
+		() => updateAvailable.value && !isApplyingUpdate.value && !callInProgress.value,
+	);
 	return {
 		registration,
 		installingState,

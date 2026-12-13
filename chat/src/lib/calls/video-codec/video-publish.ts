@@ -5,7 +5,7 @@
  * applier. Source-aware so the camera slice reuses the same rails.
  */
 
-import { BackupCodecPolicy } from "livekit-client";
+import { liveKit } from "../livekit";
 import type {
   ScalabilityMode,
   ScreenShareCaptureOptions,
@@ -92,7 +92,7 @@ function screenShareCodec(capability: VideoCodecSupport): TrackPublishOptions {
       videoCodec: "vp9",
       scalabilityMode: SCREEN_SHARE_SVC_MODE,
       ...(capability.vp8.available
-        ? { backupCodec: { codec: "vp8" }, backupCodecPolicy: BackupCodecPolicy.SIMULCAST }
+        ? { backupCodec: { codec: "vp8" }, backupCodecPolicy: liveKit().BackupCodecPolicy.SIMULCAST }
         // `false`, not omitted: an omitted `backupCodec` inherits LiveKit's
         // `publishDefaults.backupCodec = true`, which re-enables a VP8 backup
         // the probe said this device can't do. `false` honors the gating.
@@ -176,7 +176,7 @@ function cameraCodec(capability: VideoCodecSupport): TrackPublishOptions {
       ...(capability.vp8.available
         ? {
             backupCodec: { codec: "vp8", encoding: { ...CAMERA_ENCODING } },
-            backupCodecPolicy: BackupCodecPolicy.SIMULCAST,
+            backupCodecPolicy: liveKit().BackupCodecPolicy.SIMULCAST,
           }
         // `false`, not omitted: an omitted `backupCodec` inherits LiveKit's
         // `publishDefaults.backupCodec = true`, which re-enables a VP8 backup

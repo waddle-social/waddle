@@ -613,10 +613,6 @@ export function useChatAppController() {
   });
   lifecycleHandle = lifecycle;
 
-  async function refreshAppUpdate() {
-    await appUpdate.applyUpdate();
-  }
-
   return {
     connectionStore,
     accountKey: ownAccountKey,
@@ -671,7 +667,6 @@ export function useChatAppController() {
     groupDmConversations,
     inboxUnreadCount,
     notifications,
-    appUpdate,
     version,
     displayedMembers: memberDirectory.displayedMembers,
     roomBots: waddles.roomBots,
@@ -685,7 +680,6 @@ export function useChatAppController() {
     contentAreaRef: conversation.contentAreaRef,
     setContentAreaRef: conversation.setContentAreaRef,
     getThreadLabel: panels.getThreadLabel,
-    refreshAppUpdate,
     handleRequestNotifications: notificationOrchestration.handleRequestNotifications,
     handleToggleNotifications: notificationOrchestration.handleToggleNotifications,
     handleToggleMessageSounds: notificationOrchestration.handleToggleMessageSounds,

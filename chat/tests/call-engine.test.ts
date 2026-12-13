@@ -12,7 +12,7 @@ import {
   type LocalMediaTrack,
   type RemoteMediaTrack,
 } from "../src/lib/calls/engine";
-import { ConnectionQuality, ConnectionState, Track } from "livekit-client";
+import { ConnectionQuality, ConnectionState, Track } from "./helpers/connected-livekit";
 import { videoCodecSupport } from "../src/lib/calls/video-codec/support";
 import type { MicAudioProcessing } from "../src/lib/calls/mic-audio-processing";
 import type { AudioProcessingPrefs } from "../src/lib/calls/device-prefs";
