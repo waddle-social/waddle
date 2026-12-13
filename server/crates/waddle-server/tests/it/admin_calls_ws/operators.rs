@@ -63,6 +63,13 @@ async fn setup(admin: Arc<RecordingAdmin>) -> (NamedTempFile, Fixture, Database)
 #[tokio::test]
 async fn operator_discovers_only_call_commands_and_lists_in_the_target_trail() {
     let (file, fixture, target) = setup(Arc::new(RecordingAdmin::default())).await;
+    // The lightweight call fixture omits non-call admin commands. Include
+    // a real owner-only node so discovery and refusal both exercise its ACL.
+    waddle_server::admin::users_list::register(
+        &fixture.state.deps.protocol.command_registry,
+        Arc::clone(&fixture.state.deps.app_state),
+    )
+    .await;
     let mut alice = fixture.connect(DOMAIN, "alice").await;
     assert_error(
         &execute(&mut alice, TARGET, NS_ADMIN_CALLS_LIST).await,
