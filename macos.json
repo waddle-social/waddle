@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29952566,
+    "build": 29952718,
     "version": "0.1.0",
-    "length": 56630838,
-    "edSignature": "FTj5iSAD2q8Qx4rNhRKq/sy8iLlaJsY7jpgMrzuOqwlY+emToT8P1Zqx2OdgptBy2vbARmhKbh3wP5v2l0+SCQ==",
+    "length": 56781272,
+    "edSignature": "1vfscWtjmqvtLvZLXGyJ/8OMzErMBIz9IdIG8MRWziw6bA+UybVoEuA4NpzBaBR+6Si400RdvTTj/eMMJyiaDw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952566-223bce1/waddle-macos.dmg",
-    "notes": "perf(apple): smooth Mac conversation scrolling and GIF playback (#3672)",
-    "publishedAt": "2026-12-13T09:36:19.819Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29952718-078958d/waddle-macos.dmg",
+    "notes": "fix(clients): keep thread history, inbox reads and notifications consistent after retractions (#3673)",
+    "publishedAt": "2026-12-13T12:08:30.758Z"
   }
 }
