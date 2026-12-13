@@ -481,103 +481,69 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     return !!findMessageById(messages.value, messageId);
   }
 
-  // Backfill a thread via XEP-0313 MAM filtered by thread id. Returns every
-  // archived reply whose `<thread>` element matches `threadId`. The thread
-  // root does not carry `<thread>` (threads start when someone replies into
-  // one), so MAM-by-thread never includes it — the panel resolves the root
-  // separately from the loaded channel window.
-  async function backfillThread(threadId: string): Promise<void> {
-    const client = xmppClient.value;
-    const spaceId = activeSpaceId.value;
-    const channelId = activeChannelId.value;
-    if (!client || !channelId || !threadId || !session.value) return;
-    const requestId = messageRequestId;
-    let page: { messages: LiveRoomMessage[]; firstArchiveId?: string; complete?: boolean } | null = null;
-    let results: LiveRoomMessage[] = [];
-    try {
-      page = "queryMamThreadPage" in client
-        ? await client.queryMamThreadPage(spaceId ?? "", channelId, threadId, PAGE_SIZE, { type: "latest" })
-        : null;
-      results = page ? page.messages : await client.queryMamByThread(spaceId ?? "", channelId, threadId, PAGE_SIZE);
-    } catch (e) {
-      if (
-        xmppClient.value === client &&
-        (activeSpaceId.value ?? "") === (spaceId ?? "") &&
-        activeChannelId.value === channelId &&
-        requestId === messageRequestId
-      ) {
-        threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
-        actionError.value = normalizeError(e);
-      }
-      return;
-    }
-    if (
-      xmppClient.value !== client ||
-      (activeSpaceId.value ?? "") !== (spaceId ?? "") ||
-      activeChannelId.value !== channelId ||
-      requestId !== messageRequestId
-    ) {
-      return;
-    }
-    const cursor = threadCursorFromLatestPage({
-      page,
-      pageSize: PAGE_SIZE,
-      fallbackMessages: page ? undefined : results,
-    });
-    if (cursor.oldestId !== undefined) oldestThreadArchiveIds.set(threadId, cursor.oldestId);
-    threadHasOlder.value = { ...threadHasOlder.value, [threadId]: cursor.hasOlder };
-    const next = buildTimelineFromMamResults(results, messages.value);
-    if (
-      next.length === messages.value.length &&
-      next.every((message, index) => message === messages.value[index])
-    ) {
-      return;
-    }
-    messages.value = next;
+  function backfillThread(threadId: string): Promise<void> {
+    return fetchThreadPage(threadId);
   }
 
   async function loadOlderThreadMessages(threadId: string): Promise<void> {
-    const client = xmppClient.value;
-    const spaceId = activeSpaceId.value;
-    const channelId = activeChannelId.value;
     const before = oldestThreadArchiveIds.get(threadId);
-    if (!client || !channelId || !threadId || !before || loadingOlderThreadIds.value.has(threadId)) return;
-    if (!("queryMamThreadPage" in client)) return;
+    if (!before) return;
+    await fetchThreadPage(threadId, before);
+  }
+
+  // The archive counts mutations toward the page size. A page of only
+  // updates gives the panel no new row on which to mount its paging sentinel.
+  async function fetchThreadPage(threadId: string, start?: string): Promise<void> {
+    const client = xmppClient.value;
+    const spaceId = activeSpaceId.value ?? "";
+    const channelId = activeChannelId.value;
+    if (!client || !channelId || !threadId || !session.value || loadingOlderThreadIds.value.has(threadId)) return;
     const requestId = messageRequestId;
     const isCurrentRequest = () =>
       requestId === messageRequestId &&
       xmppClient.value === client &&
-      (activeSpaceId.value ?? "") === (spaceId ?? "") &&
+      (activeSpaceId.value ?? "") === spaceId &&
       activeChannelId.value === channelId;
     loadingOlderThreadIds.value = new Set([...loadingOlderThreadIds.value, threadId]);
+    const visited = new Set<string>();
+    let before = start;
     try {
-      const page = await client.queryMamThreadPage(spaceId ?? "", channelId, threadId, PAGE_SIZE, { type: "before", before });
-      if (!isCurrentRequest()) return;
-      const advanced = advanceThreadCursor({
-        prior: { oldestId: before },
-        page,
-      });
-      if (advanced.oldestId !== undefined) oldestThreadArchiveIds.set(threadId, advanced.oldestId);
-      threadHasOlder.value = { ...threadHasOlder.value, [threadId]: advanced.hasOlder };
-      messages.value = buildTimelineFromMamResults(page.messages, messages.value);
-    } catch (e) {
-      const classified = classifyMamError(e);
-      if (isMamCursorNotFound(classified)) {
-        // §4.3.4 — drop stale thread cursor and let the next backfill restart
-        // from the latest page. Guarded by isCurrentRequest() so a late
-        // completion after channel switch can't corrupt the new channel's
-        // thread state (which a fresh reset() has already cleared).
-        if (isCurrentRequest()) {
-          oldestThreadArchiveIds.delete(threadId);
-          threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
+      for (;;) {
+        if (before) visited.add(before);
+        const page = "queryMamThreadPage" in client
+          ? await client.queryMamThreadPage(spaceId, channelId, threadId, PAGE_SIZE,
+              before ? { type: "before", before } : { type: "latest" })
+          : null;
+        const results = page ? page.messages : await client.queryMamByThread(spaceId, channelId, threadId, PAGE_SIZE);
+        if (!isCurrentRequest()) return;
+        const cursor = before && page
+          ? advanceThreadCursor({ prior: { oldestId: before }, page })
+          : threadCursorFromLatestPage({ page, pageSize: PAGE_SIZE, fallbackMessages: results });
+        const hasOlder = !!page && cursor.hasOlder && !!cursor.oldestId && !visited.has(cursor.oldestId);
+        if (hasOlder && cursor.oldestId) oldestThreadArchiveIds.set(threadId, cursor.oldestId);
+        else oldestThreadArchiveIds.delete(threadId);
+        threadHasOlder.value = { ...threadHasOlder.value, [threadId]: hasOlder };
+        const previous = messages.value;
+        const next = buildTimelineFromMamResults(results, previous, { olderThreadPage: !!before });
+        if (next.length !== previous.length || next.some((message, index) => message !== previous[index])) {
+          messages.value = next;
         }
-      } else if (isCurrentRequest()) {
-        actionError.value = normalizeError(e);
+        // An overlapping reply is already visible. Only skip pages made
+        // entirely of mutations, never a legacy unpaged result.
+        const onlyUpdates = results.length > 0 &&
+          results.every((row) => row.replacesId || row.retractsId || row._reactionTarget);
+        if (!hasOlder || !cursor.oldestId || !onlyUpdates) return;
+        before = cursor.oldestId;
       }
+    } catch (e) {
+      if (!isCurrentRequest()) return;
+      const expired = before && isMamCursorNotFound(classifyMamError(e));
+      if (!start || expired) {
+        oldestThreadArchiveIds.delete(threadId);
+        threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
+      }
+      if (!expired) actionError.value = normalizeError(e);
     } finally {
-      // Guard the cleanup too — a stale completion must not delete a
-      // threadId entry from the new channel's loading set, which would
-      // unstick a spinner that belongs to a different in-flight request.
       if (isCurrentRequest()) {
         const next = new Set(loadingOlderThreadIds.value);
         next.delete(threadId);

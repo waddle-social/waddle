@@ -1165,6 +1165,8 @@ export class BrowserXmppClient {
 
   private handleMucPresenceError(presence: WasmPresence): boolean {
     if (presence.presence_type !== "error") return false;
+    // A delayed update refusal must not settle a later join for this nick.
+    if (presence.muc_error_kind === "update") return true;
     const rawRoom = barePeerJid(presence.from ?? "");
     const errorNick = resourceOf(presence.from ?? "");
     const room = rawRoom.trim();

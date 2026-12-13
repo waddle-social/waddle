@@ -1273,18 +1273,22 @@ async fn test_inmemory_rsm_max_zero_returns_count_only() {
 
 async fn assert_rsm_max_zero_returns_count_only(storage: &dyn MamStorage) {
     let archive = bare("room@conference.example.com");
+    let probe = MamQuery {
+        max: Some(0),
+        ..Default::default()
+    };
+    let empty = storage
+        .query_messages(&archive, MamArchiveKind::Room, &probe)
+        .await
+        .unwrap();
+    assert_eq!(empty.count, Some(0));
+    assert!(empty.complete);
+
     let base = Utc::now();
     store_nonlexical_archive_order_messages(storage, &archive, base).await;
 
     let result = storage
-        .query_messages(
-            &archive,
-            MamArchiveKind::Room,
-            &MamQuery {
-                max: Some(0),
-                ..Default::default()
-            },
-        )
+        .query_messages(&archive, MamArchiveKind::Room, &probe)
         .await
         .unwrap();
 
@@ -1292,7 +1296,22 @@ async fn assert_rsm_max_zero_returns_count_only(storage: &dyn MamStorage) {
     assert_eq!(result.first_id, None);
     assert_eq!(result.last_id, None);
     assert_eq!(result.count, Some(5));
-    assert!(result.complete);
+    assert!(!result.complete);
+
+    // A count-only probe describes the full filtered set even at its end.
+    let after_last = storage
+        .query_messages(
+            &archive,
+            MamArchiveKind::Room,
+            &MamQuery {
+                after_id: Some("x-fifth".to_string()),
+                ..probe
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_last.count, Some(5));
+    assert!(!after_last.complete);
 }
 
 #[tokio::test]
@@ -1419,6 +1438,193 @@ async fn test_thread_query_filters_before_pagination_and_count() {
     assert_eq!(ids, vec!["a-thread-root", "b-thread-reply"]);
     assert_eq!(result.count, Some(3));
     assert!(!result.complete);
+}
+
+#[tokio::test]
+async fn xep_0313_thread_pages_include_unthreaded_mutations_of_prior_room_replies() {
+    assert_room_thread_mutations(&create_test_storage().await).await;
+    assert_room_thread_mutations(&InMemoryMamStorage::new()).await;
+}
+
+async fn assert_room_thread_mutations(storage: &dyn MamStorage) {
+    use waddle_xmpp_core::mam::{
+        ArchivedReactionSet, ArchivedRichMessage, ArchivedRichPayload, RichMessageId, ThreadId,
+    };
+    use waddle_xmpp_core::xep0201::ThreadInfo;
+    use waddle_xmpp_core::xep0359::StanzaId;
+
+    let room = bare("room@conference.example.com");
+    let bob = jid("room@conference.example.com/bob");
+    let thread = ThreadId::try_new("discussion").unwrap();
+    let correction = || ArchivedRichPayload::Correction {
+        replaces_id: RichMessageId::try_new("wire").unwrap(),
+    };
+    let reaction = |target: &str| {
+        ArchivedRichPayload::Reactions(ArchivedReactionSet {
+            target_id: RichMessageId::try_new(target).unwrap(),
+            emojis: vec![],
+        })
+    };
+    let mutation = |id: &str, from: Jid, payload| ArchivedMessage {
+        id: id.into(),
+        from,
+        rich: Some(ArchivedRichMessage {
+            payload: Some(payload),
+            ..Default::default()
+        }),
+        ..archived_groupchat(&room)
+    };
+    for msg in [
+        mutation("before", bob.clone(), reaction("reply")),
+        ArchivedMessage {
+            id: "reply".into(),
+            stanza_id: Some(StanzaId::new("wire", room.clone().into())),
+            thread: Some(ThreadInfo::root(thread.clone())),
+            ..archived_groupchat(&room)
+        },
+        mutation("edit", archive_alice(&room), correction()),
+        mutation("forged", bob.clone(), correction()),
+        mutation("wrong-id", bob.clone(), reaction("wire")),
+        mutation("reaction", bob.clone(), reaction("reply")),
+        ArchivedMessage {
+            nickname_generation: Some(2),
+            ..mutation("new-occupant", archive_alice(&room), correction())
+        },
+        // The room validator resolves a wire id to its newest preceding
+        // row first and only then checks ownership. A collision cannot
+        // move an old edit or attach the new occupant's edit to this thread.
+        ArchivedMessage {
+            id: "collision".into(),
+            stanza_id: Some(StanzaId::new("wire", room.clone().into())),
+            from: bob.clone(),
+            ..archived_groupchat(&room)
+        },
+        mutation("other-edit", bob, correction()),
+        mutation("stale-edit", archive_alice(&room), correction()),
+    ] {
+        storage.store_message(&room, &msg).await.unwrap();
+    }
+
+    let mut query = MamQuery {
+        thread_id: Some(thread),
+        before_id: Some(String::new()),
+        max: Some(2),
+        ..Default::default()
+    };
+    let page = storage
+        .query_messages(&room, MamArchiveKind::Room, &query)
+        .await
+        .unwrap();
+    let ids = |page: &MamResult| {
+        page.messages
+            .iter()
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&page), ["edit", "reaction"]);
+    assert_eq!(page.count, Some(3));
+    assert_eq!(page.first_index, Some(1));
+    assert!(!page.complete);
+    assert!(page.messages.iter().all(|m| m.thread.is_none()));
+    query.before_id = page.first_id;
+    let older = storage
+        .query_messages(&room, MamArchiveKind::Room, &query)
+        .await
+        .unwrap();
+    assert_eq!(ids(&older), ["reply"]);
+    assert!(older.complete);
+}
+
+#[tokio::test]
+async fn xep_0313_thread_pages_retain_retractions_without_exposing_tombstone_metadata() {
+    assert_thread_retractions(&create_test_storage().await).await;
+    assert_thread_retractions(&InMemoryMamStorage::new()).await;
+}
+
+async fn assert_thread_retractions(storage: &dyn MamStorage) {
+    use waddle_xmpp_core::mam::{
+        ArchivedModeration, ArchivedRetraction, ArchivedRichMessage, ArchivedRichPayload,
+        ArchivedTombstone, RichMessageId, ThreadId,
+    };
+    use waddle_xmpp_core::xep0201::ThreadInfo;
+
+    let room = bare("room@conference.example.com");
+    let thread = ThreadId::try_new("discussion").unwrap();
+    for (reply, removal, moderated) in [("mine", "remove", false), ("theirs", "moderate", true)] {
+        let original = ArchivedMessage {
+            id: reply.into(),
+            thread: Some(ThreadInfo::root(thread.clone())),
+            body: Some("removed body".into()),
+            ..archived_groupchat(&room)
+        };
+        storage.store_message(&room, &original).await.unwrap();
+
+        let stamp = Utc::now();
+        let target_id = RichMessageId::try_new(reply).unwrap();
+        let retraction_id = RichMessageId::try_new(removal);
+        let moderation = moderated.then(|| ArchivedModeration {
+            target_id: target_id.clone(),
+            moderated_by: archive_alice(&room),
+            reason: None,
+            stamp: Some(stamp),
+        });
+        let payload = match moderation.clone() {
+            Some(data) => ArchivedRichPayload::Moderation(data),
+            None => ArchivedRichPayload::Retraction(ArchivedRetraction {
+                target_id,
+                retraction_id: retraction_id.clone(),
+                stamp: Some(stamp),
+            }),
+        };
+        let action = ArchivedMessage {
+            id: removal.into(),
+            from: if moderated {
+                room.clone().into()
+            } else {
+                archive_alice(&room)
+            },
+            rich: Some(ArchivedRichMessage {
+                payload: Some(payload),
+                ..Default::default()
+            }),
+            ..archived_groupchat(&room)
+        };
+        storage.store_message(&room, &action).await.unwrap();
+        storage
+            .replace_with_terminal_tombstone(
+                reply,
+                ArchivedTombstone {
+                    retraction_id,
+                    stamp,
+                    moderation,
+                    reason: None,
+                    replaces_id: None,
+                    sender_scope: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let mut query = MamQuery {
+        thread_id: Some(thread),
+        ..Default::default()
+    };
+    let page = storage
+        .query_messages(&room, MamArchiveKind::Room, &query)
+        .await
+        .unwrap();
+    let ids: Vec<_> = page.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["mine", "remove", "theirs", "moderate"]);
+    assert!(page
+        .messages
+        .iter()
+        .all(|m| m.thread.is_none() && m.reply.is_none() && m.body.is_none()));
+    query.thread_id = ThreadId::try_new("elsewhere");
+    let other = storage
+        .query_messages(&room, MamArchiveKind::Room, &query)
+        .await
+        .unwrap();
+    assert!(other.messages.is_empty());
 }
 
 #[tokio::test]

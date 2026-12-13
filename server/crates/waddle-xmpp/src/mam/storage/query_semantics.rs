@@ -46,11 +46,13 @@ pub(super) fn finalize_result(
     count: Option<u32>,
 ) -> MamResult {
     let actual_limit = query.max.unwrap_or(100).min(500) as usize;
-    let complete = actual_limit == 0 || messages.len() <= actual_limit;
-
-    if messages.len() > actual_limit {
-        messages.pop();
-    }
+    let complete = if actual_limit == 0 {
+        // XEP-0059 count probes describe the full filtered set, before paging.
+        count == Some(0)
+    } else {
+        messages.len() <= actual_limit
+    };
+    messages.truncate(actual_limit);
 
     if uses_backward_pagination(query) {
         messages.reverse();

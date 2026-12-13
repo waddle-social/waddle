@@ -7,6 +7,37 @@ final class NavigationModelTests: XCTestCase {
     private let lobby = ConversationID.room(BareJID(parsing: "lobby@muc.waddle.test")!)
     private let design = ConversationID.room(BareJID(parsing: "design@muc.waddle.test")!)
 
+    func testUnloadedDirectDiscussionOpensTheConversationThenUsesItsLoadedThread() throws {
+        let sample = SampleSession()
+        let peer = SampleSession.jo
+        let discussion = Discussion(partner: peer, threadID: "call", title: "Call", author: "Jo",
+                                    lastActivity: nil, unread: 1, replyCount: 1,
+                                    call: .init(kind: .direct, hasVideo: false, ended: true))
+        let navigation = sample.navigation
+        navigation.show(.inbox)
+        navigation.openDiscussion(discussion, style: .phone, session: sample.coordinator)
+        XCTAssertEqual(navigation.inboxPath, [.conversation(.direct(peer))])
+        navigation.openDiscussion(discussion, style: .sidebar, session: sample.coordinator)
+        XCTAssertEqual(navigation.selection, .direct(peer))
+        XCTAssertNil(navigation.inspector)
+
+        var reply = directMessage("Reply", from: try XCTUnwrap(peer.with(resource: "phone")),
+                                  to: try XCTUnwrap(SampleSession.ana.jid.with(resource: "mac")), id: "message")
+        reply.thread = discussion.threadID
+        sample.coordinator.timelines.ingest(reply)
+        navigation.show(.inbox)
+        navigation.openDiscussion(discussion, style: .phone, session: sample.coordinator)
+        XCTAssertEqual(navigation.inboxPath, [.thread(.direct(peer), rootID: "call")])
+    }
+
+    func testRoomDiscussionOpensItsOwnArchiveEvenWithoutLoadedMessages() {
+        let sample = SampleSession()
+        let discussion = Discussion(partner: SampleSession.general, threadID: "root", title: "Question",
+                                    author: "Jo", lastActivity: nil, unread: 1, replyCount: 1, call: nil)
+        sample.navigation.openDiscussion(discussion, style: .phone, session: sample.coordinator)
+        XCTAssertEqual(sample.navigation.inboxPath, [.thread(.room(SampleSession.general), rootID: "root")])
+    }
+
     func testRoomLinkUsesTheExactAddressAndOpensOnlyKnownRooms() throws {
         let navigation = NavigationModel()
         let address = try XCTUnwrap(BareJID(parsing: "café+build@[::1]"))

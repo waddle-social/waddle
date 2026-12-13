@@ -411,6 +411,25 @@ struct ThreadArchivePagingTests {
         #expect(session.threadRoot(of: child.threadID, in: roomConversation)?.id == child.threadID)
     }
 
+    @Test func anArchivePageOfUnthreadedUpdatesAppliesWhenTheOlderReplyLoads() async throws {
+        let (session, port) = online()
+        var edit = correction(2, target: 1, body: "Edited offline")
+        edit.thread = nil
+        var emoji = reaction(["👍"], to: "reply-1", from: "carol", at: date(3))
+        emoji.source = .archive(mamID: "archive-3")
+        let updates = page([edit, emoji])
+        let older = page([reply(1)], complete: true)
+        port.threadHistoryResponse = { _, cursor in cursor == nil ? updates : older }
+
+        await session.openThread(thread)
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        await session.loadOlderThreadHistory(thread)
+
+        let replies = try #require(session.threadHistory.history(for: thread)?.replies)
+        #expect(replies.map(\.body) == ["Edited offline"])
+        #expect(replies.first?.reactions.map(\.emoji) == ["👍"])
+    }
+
     @Test func anUnthreadedLiveReactionReachesTheOlderReplyWhenItLoads() async {
         let (session, port) = online()
         port.threadHistoryResponse = { _, cursor in

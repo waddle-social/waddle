@@ -179,24 +179,65 @@ macro_rules! push_common_mam_filters {
             $builder.push_bind_list($query.stanza_ids.iter().map(|id| id.as_str()));
             $builder.push("))");
         }
-        if let Some(thread_id) = $query.thread_id.as_ref() {
-            $builder
-                .push(" AND (id = ")
-                .push_bind(thread_id.as_str())
-                .push(" OR stanza_id = ")
-                .push_bind(thread_id.as_str())
-                .push(" OR thread_id = ")
-                .push_bind(thread_id.as_str())
-                .push(" OR (thread_id IS NULL AND reply_to_id = ")
-                .push_bind(thread_id.as_str())
-                .push("))");
-        }
     }};
+}
+
+/// Keep the thread predicate identical for base rows and their mutation
+/// targets, including the legacy reply-only form of a thread.
+fn push_thread_member(builder: &mut MamSql, alias: &str, thread: &str) {
+    builder
+        .push(&format!("({alias}.id = "))
+        .push_bind(thread)
+        .push(&format!(" OR {alias}.stanza_id = "))
+        .push_bind(thread)
+        .push(&format!(" OR {alias}.thread_id = "))
+        .push_bind(thread)
+        .push(&format!(
+            " OR ({alias}.thread_id IS NULL AND {alias}.reply_to_id = "
+        ))
+        .push_bind(thread)
+        .push("))");
+}
+
+/// The room checks XEP-0308 against the latest preceding wire id, scoped
+/// to the same occupant. XEP-0444, XEP-0424 and XEP-0425 name a room-assigned XEP-0359
+/// stanza-id (the archive primary key). Never substitute one for the other.
+/// Apply this before RSM so every result counts and every page stays bounded.
+fn push_room_thread_mutations(builder: &mut MamSql, thread: &str) {
+    builder.push(
+        " OR (thread_id IS NULL AND message_type = 'groupchat' AND rich_payload IS NOT NULL AND (
+            (json_extract(rich_payload, '$.payload.Correction.replaces_id') IS NOT NULL AND
+             (SELECT target.from_jid = mam_messages.from_jid
+                AND target.nickname_generation IS mam_messages.nickname_generation
+                AND ",
+    );
+    push_thread_member(builder, "target", thread);
+    builder.push(
+        " FROM main.mam_messages target
+          WHERE target.room_jid = mam_messages.room_jid
+            AND target.stanza_id = json_extract(mam_messages.rich_payload, '$.payload.Correction.replaces_id')
+            AND target.archive_seq < mam_messages.archive_seq
+          ORDER BY target.archive_seq DESC LIMIT 1))
+         OR EXISTS (SELECT 1 FROM main.mam_messages target
+             WHERE target.room_jid = mam_messages.room_jid
+               AND target.id = COALESCE(
+                   json_extract(mam_messages.rich_payload, '$.payload.Reactions.target_id'),
+                   json_extract(mam_messages.rich_payload, '$.payload.Retraction.target_id'),
+                   CASE WHEN mam_messages.from_jid = mam_messages.room_jid
+                       THEN json_extract(mam_messages.rich_payload, '$.payload.Moderation.target_id') END)
+               AND (json_extract(mam_messages.rich_payload, '$.payload.Retraction.target_id') IS NULL
+                    OR mam_messages.from_jid = target.from_jid)
+               AND target.archive_seq < mam_messages.archive_seq
+               AND ",
+    );
+    push_thread_member(builder, "target", thread);
+    builder.push(")))");
 }
 
 pub(super) fn push_sqlite_mam_filters(
     builder: &mut MamSql,
     archive_jid: &str,
+    archive_kind: MamArchiveKind,
     query: &MamQuery,
     with_filter: Option<&WithFilter>,
     filter_before: Option<ArchiveOrdinal>,
@@ -224,5 +265,13 @@ pub(super) fn push_sqlite_mam_filters(
             .push_bind(cursor.to_storage());
     }
     push_common_mam_filters!(builder, query, with_filter);
+    if let Some(thread) = query.thread_id.as_ref() {
+        builder.push(" AND (");
+        push_thread_member(builder, "mam_messages", thread.as_str());
+        if archive_kind == MamArchiveKind::Room {
+            push_room_thread_mutations(builder, thread.as_str());
+        }
+        builder.push(")");
+    }
     push_sqlite_fulltext_filter(builder, query);
 }

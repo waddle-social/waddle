@@ -70,6 +70,7 @@ export function useChannelMessageActions(deps: UseChannelMessageActionsDeps) {
     if (!xmppClient.value || !activeChannelId.value || !session.value) return;
 
     const msg = findMessageById(messages.value, messageId);
+    if (msg?.isRetracted) return;
     const targetId = msg?.reactionTargetId;
     if (!targetId) return;
     // The room reflects our reaction under the nick it seated us with.

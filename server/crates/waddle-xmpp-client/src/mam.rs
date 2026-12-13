@@ -23,8 +23,9 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 use tokio::time::timeout;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 use uuid::Uuid;
+use xmpp_parsers::data_forms::{DataForm, DataFormType, FieldType};
+use xmpp_parsers::iq::Iq;
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 use crate::client::ClientHandle;
@@ -52,6 +53,82 @@ pub struct MamPage {
     pub query_id: String,
     /// True when the server sent `<fin complete='true'/>`.
     pub is_complete: bool,
+}
+
+impl MamPage {
+    /// Some archives silently ignore unknown filters. Only infer the thread
+    /// of a scrubbed XEP-0424 tombstone after the queried room confirms the
+    /// Waddle thread field in its XEP-0313 query form. Keep the original page
+    /// on discovery failure, without changing the forwarded stanza.
+    pub async fn with_room_thread_context<F, E>(
+        mut self,
+        room: &BareJid,
+        thread: &ThreadId,
+        send_iq: impl FnOnce(Element) -> F,
+    ) -> Self
+    where
+        F: std::future::Future<Output = Result<Element, E>>,
+    {
+        let needs_context = |message: &ArchivedMessage| {
+            // Neither a root (matched by archive ID or wire ID) nor a
+            // removed correction is a separate reply.
+            message.thread.is_none()
+                && message.mam_id != thread.as_str()
+                && message.id.as_ref().map(ArchivedMessageId::as_str) != Some(thread.as_str())
+                && message
+                    .payload
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| m.is_retracted && m.replaces_id.is_none())
+        };
+        if !self.messages.iter().any(needs_context) {
+            return self;
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let request = Iq::Get {
+            from: None,
+            to: Some(room.clone().into()),
+            id: id.clone(),
+            payload: Element::builder("query", MAM_NS).build(),
+        };
+        let Ok(response) = send_iq(request.into()).await else {
+            return self;
+        };
+        if supports_room_thread_filter(response, room, &id) {
+            for message in self.messages.iter_mut().filter(|m| needs_context(m)) {
+                message.thread = Some(thread.as_str().to_owned());
+            }
+        }
+        self
+    }
+}
+
+fn supports_room_thread_filter(response: Element, room: &BareJid, request_id: &str) -> bool {
+    let Ok(Iq::Result {
+        from: Some(from),
+        id,
+        payload: Some(mut query),
+        ..
+    }) = Iq::try_from(response)
+    else {
+        return false;
+    };
+    if id != request_id || from != *room || !query.is("query", MAM_NS) {
+        return false;
+    }
+    let Some(form) = query
+        .remove_child("x", DATA_FORMS_NS)
+        .and_then(|x| DataForm::try_from(x).ok())
+    else {
+        return false;
+    };
+    form.type_ == DataFormType::Form
+        && form.form_type() == Some(MAM_NS)
+        && form.fields.iter().any(|field| {
+            field.var.as_deref() == Some(WADDLE_MAM_THREAD_FIELD)
+                && field.type_ == FieldType::TextSingle
+        })
 }
 
 /// One archived message unwrapped from a MAM result stanza.
@@ -268,7 +345,10 @@ impl MamExt for ClientHandle {
         let iq_id = Uuid::new_v4().to_string();
 
         let iq = build_room_thread_history_iq(&iq_id, &query_id, max, room, thread, before);
-        run_mam_query(self, iq, &query_id).await
+        let page = run_mam_query(self, iq, &query_id).await?;
+        Ok(page
+            .with_room_thread_context(room, thread, |iq| self.send_iq(iq))
+            .await)
     }
 
     async fn search_room_history(
@@ -679,7 +759,8 @@ impl MamResultCollector {
 /// the `select!` exits the main loop and we drain any residual results still
 /// buffered in the receiver — the driver dispatches transport events in order,
 /// so by the time `<fin/>` reaches us every prior MAM result is already in our
-/// receiver's ring.
+/// receiver's ring. A ring overflow in either phase invalidates the whole
+/// page: the server's `complete` flag cannot attest to local delivery.
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 async fn run_mam_query(
     handle: &ClientHandle,
@@ -701,6 +782,9 @@ async fn run_mam_query(
 
         let fin_el = loop {
             tokio::select! {
+                // Move to the drain as soon as the final IQ is available,
+                // even under sustained unrelated event traffic.
+                biased;
                 result = &mut send_iq_fut => break result?,
                 event = rx.recv() => match event {
                     Ok(ClientEvent::MamResult(archived)) => collector.collect(*archived),
@@ -708,7 +792,7 @@ async fn run_mam_query(
                     Err(broadcast::error::RecvError::Closed) => {
                         return Err(ClientError::Disconnected);
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => return Err(ClientError::MamResultsLost),
                 }
             }
         };
@@ -723,7 +807,9 @@ async fn run_mam_query(
                 Ok(_) => continue,
                 Err(broadcast::error::TryRecvError::Empty)
                 | Err(broadcast::error::TryRecvError::Closed) => break,
-                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    return Err(ClientError::MamResultsLost)
+                }
             }
         }
 

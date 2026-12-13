@@ -1,6 +1,7 @@
 import type { TimelineMessage } from "@/lib/chat-ui";
 import { findMessageIndexById } from "@/lib/message-ids";
 import { assignCorrectionFields, type CorrectionPayload } from "@/lib/messaging/correction";
+import { applyReactionUpdate, type ReactionEvent, type ReactionPolicy } from "@/lib/messaging/reactions";
 import { applySafetyScoresFastening } from "@/lib/safety-scores/apply";
 import type { SafetyScoresFastening } from "@/lib/safety-scores/types";
 
@@ -16,10 +17,12 @@ const MAX_PENDING = 100;
 
 /** Shared by live delivery and archive paging for the current room/session. */
 export class ChannelPendingUpdates {
+  private reactions = new Map<string, ReactionEvent>();
   private corrections: QueuedCorrection[] = [];
   private scores: { fastening: SafetyScoresFastening; at?: string }[] = [];
 
   clear(): void {
+    this.reactions.clear();
     this.corrections = [];
     this.scores = [];
   }
@@ -34,6 +37,36 @@ export class ChannelPendingUpdates {
     // Retain newest-first order even when archive timestamps are identical.
     this.corrections.push(...corrections.toReversed().map((correction) => ({ ...correction, archived: true })));
     this.corrections.length = Math.min(this.corrections.length, MAX_PENDING);
+  }
+
+  addReaction(update: ReactionEvent): void {
+    // XEP-0444 replaces a sender's entire set, including an empty set.
+    // Bound distinct pending sets so toggling one reply cannot crowd out others.
+    const key = JSON.stringify([update.targetId, update.senderId]);
+    const prior = this.reactions.get(key);
+    if (prior?.occurredAt && update.occurredAt && Date.parse(prior.occurredAt) > Date.parse(update.occurredAt)) return;
+    this.reactions.delete(key);
+    this.reactions.set(key, update);
+    if (this.reactions.size > MAX_PENDING) this.reactions.delete(this.reactions.keys().next().value!);
+  }
+
+  applyReactions(
+    timeline: TimelineMessage[],
+    policy: ReactionPolicy,
+    archived: ReactionEvent[] = [],
+  ): TimelineMessage[] {
+    // MAM pages arrive newest first, but each page is chronological. Replay
+    // older pages first so same-second toggles preserve the last sender set.
+    const updates = [...archived, ...this.reactions.values()];
+    this.reactions.clear();
+    for (const update of updates) {
+      const index = policy.findTargetIndex(timeline, update.targetId);
+      if (index < 0) this.addReaction(update);
+      else if (!timeline[index]!.isRetracted) {
+        timeline = applyReactionUpdate(timeline, update, policy) ?? timeline;
+      }
+    }
+    return timeline;
   }
 
   addScores(fastening: SafetyScoresFastening, at?: string): void {

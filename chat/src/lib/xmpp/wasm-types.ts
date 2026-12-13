@@ -339,6 +339,8 @@ export interface WasmPresence {
    * XEP-0045 room join). Absent for non-error presences.
    */
   error_condition?: string;
+  /** Absent when the room did not identify the rejected operation. */
+  muc_error_kind?: "join" | "update";
   /** RFC 6120 §8.3.2 `type` attribute of the `<error/>` element. */
   error_type?: string;
   /** Server-provided `<text/>` of the error, absent when none. */

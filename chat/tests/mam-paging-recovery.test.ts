@@ -6,6 +6,8 @@
 
 import { describe, expect, mock, test } from "bun:test";
 import { ref } from "vue";
+import { useChannelLiveMerge } from "../src/channels/live-merge";
+import { ChannelPendingUpdates } from "../src/channels/pending-updates";
 import { useChannelMamPaging } from "../src/channels/mam-paging";
 import { useDmMamPaging } from "../src/dms/mam-paging";
 import type { BrowserXmppClient, LiveDmMessage, LiveRoomMessage } from "../src/lib/xmpp-client";
@@ -300,5 +302,157 @@ describe("useDmMamPaging — XEP-0313 §4.3.4 recovery", () => {
     const found = await paging.ensureMessageLoaded("missing-id");
     expect(found).toBe(false);
     expect(paging.hasOlderMessages.value).toBe(false);
+  });
+});
+
+describe("room thread archive pages with unthreaded updates", () => {
+  const room = "space_room@muc.example.com";
+  const reply: LiveRoomMessage = {
+    type: "message", roomJid: room, fromJid: `${room}/bob`, nick: "bob",
+    createdAt: "2026-09-25T10:00:00Z", createdAtSource: "archive", body: "original",
+    id: "reply", stanzaId: "reply", stanzaIdBy: room, reactionTargetId: "reply",
+    wireIds: ["client-id"], threadId: "root",
+  };
+  const edit: LiveRoomMessage = {
+    ...reply, id: "edit", stanzaId: "edit", threadId: undefined,
+    replacesId: "client-id", body: "edited offline",
+  };
+
+  function harness(queryMamThreadPage: BrowserXmppClient["queryMamThreadPage"]) {
+    const messages = ref<TimelineMessage[]>([]);
+    const activeChannelId = ref("space_room");
+    const pendingUpdates = new ChannelPendingUpdates();
+    const live = useChannelLiveMerge({
+      pendingUpdates, session: ref(session), messages, activeChannelId,
+      pendingEchoClientIds: new Set(), scrollToPinnedEdgeAndPin: async () => true,
+      isPinnedAtEdge: ref(false), persistLastSeen: () => {},
+    });
+    const paging = useChannelMamPaging({
+      pendingUpdates, session: ref(session), messages,
+      xmppClient: ref({ queryMamThreadPage } as BrowserXmppClient),
+      activeSpaceId: ref("space"), activeChannelId,
+      currentChannel: ref(channel), firstUnseenId: ref(null), timelineEl: ref(null),
+      scrollDirection: ref("bottom"), pinnedEdgeScroller: { cancelSettleLock: () => {} },
+      actionError: ref(""), clearActionError: () => {}, normalizeError: String,
+      pendingEchoClientIds: new Set(), appendQueuedMessages: (timeline) => timeline,
+      roomJidForChannel: () => room, isRoomAccessRequired: () => false,
+      scrollToPinnedEdgeAndPin: async () => true, persistLastSeen: () => {},
+    });
+    return { messages, paging, live };
+  }
+
+  test("backfill reaches the first visible reply even when the newest page holds only edits", async () => {
+    const { paging, messages } = harness(async (_space, _channel, _thread, _limit, page) =>
+      page?.type === "before" && page.before === "archive-edit"
+        ? { messages: [reply], complete: true }
+        : { messages: [edit], firstArchiveId: "archive-edit", complete: false });
+    await paging.backfillThread("root");
+    expect(messages.value.map((row) => row.body)).toEqual(["edited offline"]);
+    expect(paging.threadHasOlder.value.root).toBe(false);
+  });
+
+  const reaction: LiveRoomMessage = {
+    ...reply, id: "reaction", stanzaId: "reaction", threadId: undefined, body: "",
+    _reactionTarget: "reply", _reactionEmojis: ["👍"], nick: "carol",
+  };
+
+  test("repeated toggles on one unloaded reply do not evict another reply's reaction", async () => {
+    const other = { ...reply, id: "other", stanzaId: "other", reactionTargetId: "other", wireIds: [] };
+    const toggles = Array.from({ length: 100 }, (_, index) => ({
+      ...reaction, id: `toggle-${index}`, stanzaId: `toggle-${index}`, _reactionTarget: "other",
+      _reactionEmojis: index % 2 ? ["❤️"] : [],
+    }));
+    const { paging, messages } = harness(async (_space, _channel, _thread, _limit, page) => {
+      if (page?.type !== "before") return { messages: toggles, firstArchiveId: "newest", complete: false };
+      if (page.before === "newest") return { messages: [reaction], firstArchiveId: "middle", complete: false };
+      return { messages: [reply, other], complete: true };
+    });
+    await paging.backfillThread("root");
+    expect(messages.value.find((row) => row.id === "reply")?.reactions).toEqual({ "👍": ["carol"] });
+    expect(messages.value.find((row) => row.id === "other")?.reactions).toEqual({ "❤️": ["carol"] });
+  });
+
+  test("replays a newer reaction when its older target arrives after a mixed page", async () => {
+    const newer = { ...reply, id: "newer", stanzaId: "newer", reactionTargetId: "newer", wireIds: [] };
+    const { paging, messages } = harness(async (_space, _channel, _thread, _limit, page) => {
+      if (page?.type !== "before") return { messages: [newer, reaction], firstArchiveId: "mixed", complete: false };
+      if (page.before === "mixed") {
+        return { messages: [{ ...reaction, _reactionEmojis: ["🤔"] }], firstArchiveId: "older", complete: false };
+      }
+      return { messages: [reply], complete: true };
+    });
+
+    await paging.backfillThread("root");
+    expect(messages.value.map((row) => row.id)).toEqual(["newer"]);
+    await paging.loadOlderThreadMessages("root");
+    expect(messages.value.find((row) => row.id === "reply")?.reactions).toEqual({ "👍": ["carol"] });
+    expect(paging.threadHasOlder.value.root).toBe(false);
+  });
+
+  test("a live replacement during paging wins over the pending archived reaction", async () => {
+    const { paging, messages, live } = harness(async (_space, _channel, _thread, _limit, page) => {
+      if (page?.type !== "before") return { messages: [reaction], firstArchiveId: "archive-reaction", complete: false };
+      live.applyReaction("reply", "carol", ["🎉"], `${room}/carol`);
+      return { messages: [reply], complete: true };
+    });
+    await paging.backfillThread("root");
+    expect(messages.value[0]?.reactions).toEqual({ "🎉": ["carol"] });
+  });
+
+  test("a cyclic archive cursor stops automatic loading", async () => {
+    const cursors: string[] = [];
+    const { paging } = harness(async (_space, _channel, _thread, _limit, page) => {
+      cursors.push(page?.type === "before" ? page.before : "latest");
+      if (cursors.length > 3) throw new Error("cursor cycle");
+      return { messages: [edit], firstArchiveId: cursors.length === 2 ? "b" : "a", complete: false };
+    });
+    await paging.backfillThread("root");
+    expect(cursors).toEqual(["latest", "a", "b"]);
+    expect(paging.threadHasOlder.value.root).toBe(false);
+  });
+
+  test("a reset between pages drops pending updates and stale results", async () => {
+    const { paging, messages, live } = harness(async (_space, _channel, _thread, _limit, page) => {
+      if (page?.type !== "before") return { messages: [reaction], firstArchiveId: "a", complete: false };
+      paging.reset();
+      return { messages: [reply], complete: true };
+    });
+    await paging.backfillThread("root");
+    expect(messages.value).toHaveLength(0);
+    expect(paging.threadHasOlder.value).toEqual({});
+    live.handleRoomMessage(reply);
+    expect(messages.value[0]?.reactions).toBeUndefined();
+  });
+
+  test("an already loaded reply counts as a visible page and stops backfill", async () => {
+    const query = mock(async () => ({ messages: [reply], firstArchiveId: "older", complete: false }));
+    const { paging, live } = harness(query);
+    live.handleRoomMessage(reply);
+    await paging.backfillThread("root");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(paging.threadHasOlder.value.root).toBe(true);
+  });
+
+  test("the older sentinel cannot race an automatic follow-up", async () => {
+    let requests = 0;
+    const { paging, messages } = harness(async (_space, _channel, _thread, _limit, page) => {
+      requests++;
+      if (page?.type !== "before") return { messages: [edit], firstArchiveId: "a", complete: false };
+      if (requests === 2) await paging.loadOlderThreadMessages("root");
+      return { messages: [reply], complete: true };
+    });
+    await paging.backfillThread("root");
+    expect(requests).toBe(2);
+    expect(messages.value[0]?.body).toBe("edited offline");
+  });
+
+  test("an older same-second toggle cannot replace a reaction on a resident reply", async () => {
+    const { paging, messages, live } = harness(async (_space, _channel, _thread, _limit, page) =>
+      page?.type === "before"
+        ? { messages: [{ ...reaction, _reactionEmojis: ["🤔"] }], complete: true }
+        : { messages: [reaction], firstArchiveId: "a", complete: false });
+    live.handleRoomMessage(reply);
+    await paging.backfillThread("root");
+    expect(messages.value[0]?.reactions).toEqual({ "👍": ["carol"] });
   });
 });

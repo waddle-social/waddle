@@ -9,6 +9,21 @@ struct ThreadCallAnchorTests {
     private let first = ThreadKey(room: room, threadID: "first-call")
     private let account = AccountIdentity(jid: me.jid, nick: me.nick, resource: "phone")
 
+    @Test func discussionJoinUsesOnlyTheVerifiedLiveRoomThread() async throws {
+        let (session, port) = fixture()
+        port.callResults["groupPresence"] = false
+        announce(first, in: session)
+        func discussion(_ id: String, ended: Bool = false) -> Discussion {
+            Discussion(partner: room, threadID: id, title: "Call", author: nil, lastActivity: nil,
+                       unread: 0, replyCount: 0, call: .init(kind: .room, hasVideo: true, ended: ended))
+        }
+        #expect(session.joinableAnnouncement(for: discussion("other")) == nil)
+        #expect(session.joinableAnnouncement(for: discussion(first.threadID, ended: true)) == nil)
+        let live = try #require(session.joinableAnnouncement(for: discussion(first.threadID)))
+        await session.joinCall(at: live)
+        #expect(port.callSends.first == .groupPresence(room, me.nick, .init(state: .preparing)))
+    }
+
     @Test func aHistoricalFetchedAnchorCannotJoinTheUnannouncedCurrentCall() async throws {
         let (session, port) = fixture()
         await load(first, in: session, port: port)

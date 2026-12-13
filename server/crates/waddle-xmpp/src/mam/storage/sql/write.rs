@@ -250,11 +250,14 @@ fn rich_payload_query(archive_id: &str) -> MamSql {
     query
 }
 
-/// The statement that replaces a row's content with the encoded tombstone;
-/// the caller appends the `WHERE` condition.
+/// Keep a private room lookup key for the thread filter. The decoder
+/// suppresses this key and the update erases parent and reply metadata.
+/// Keep the ingress transaction's TOMBSTONE_UPDATE_SQL in sync.
 fn tombstone_update(encoded: &str, archive_id: &str) -> MamSql {
     let mut update = MamSql::new(
-        "UPDATE main.mam_messages SET body = NULL, stanza_xml = NULL, thread_id = NULL, parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ",
+        "UPDATE main.mam_messages SET body = NULL, stanza_xml = NULL,
+         thread_id = CASE WHEN message_type = 'groupchat' THEN COALESCE(thread_id, reply_to_id) END,
+         parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ",
     );
     update
         .push_bind(encoded)
@@ -323,14 +326,6 @@ pub(super) fn replace_with_terminal_tombstone_sqlite_sync(
         }
     }
 }
-
-/// XEP-0424 §Tombstones: a retraction applies to a message together with all
-/// of its XEP-0308 corrections, and the archive replaces each correction with
-/// a tombstone that keeps its `<replace/>`. Corrections reference the original
-/// by the `<replace id/>` value: its wire id or, for 1:1 clients, its
-/// origin-id. Only corrections by the original's author are affected; live
-/// corrections only (an existing tombstone stays terminal).
-const CORRECTION_TOMBSTONE_SET: &str = "SET body = NULL, stanza_xml = NULL, thread_id = NULL, parent_thread_id = NULL, reply_to_id = NULL, reply_to_jid = NULL, rich_payload = ";
 
 /// `(room_jid, from_jid, message_type, stanza_id, origin_id)` of the retracted row.
 type CorrectionOriginRow = (String, String, String, Option<String>, Option<String>);
@@ -403,6 +398,12 @@ fn correction_updates(
         .collect()
 }
 
+/// XEP-0424 §Tombstones: a retraction applies to a message together with all
+/// of its XEP-0308 corrections, and the archive replaces each correction with
+/// a tombstone that keeps its `<replace/>`. Corrections reference the original
+/// by the `<replace id/>` value: its wire id or, for 1:1 clients, its
+/// origin-id. Only corrections by the original's author are affected; live
+/// corrections only (an existing tombstone stays terminal).
 fn tombstone_corrections_sqlite_sync(
     conn: &mut dyn MamSqlSyncExecutor,
     original_archive_id: &str,
@@ -436,14 +437,7 @@ fn tombstone_corrections_sqlite_sync(
         .map(|row| Ok::<_, MamSqlError>((row.get_text(0)?, row.get_text(1)?, row.get_opt_text(2)?)))
         .collect::<Result<Vec<_>, _>>()?;
     for (id, encoded) in correction_updates(&scope, rows, tombstone)? {
-        let mut update = MamSql::new(format!(
-            "UPDATE main.mam_messages {CORRECTION_TOMBSTONE_SET}"
-        ));
-        update
-            .push_bind(encoded)
-            .push(" WHERE id = ")
-            .push_bind(id.as_str());
-        update.execute_sync(&mut *conn)?;
+        tombstone_update(&encoded, &id).execute_sync(&mut *conn)?;
         debug!(archive_id = %id, "Replaced archived correction with tombstone");
     }
     Ok(())

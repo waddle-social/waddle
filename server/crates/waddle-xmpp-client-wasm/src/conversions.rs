@@ -821,6 +821,7 @@ pub(crate) fn call_event_to_js(event: InboundCallEvent) -> WaddleCallEvent {
 
 pub(crate) fn presence_to_js(presence: InboundPresence) -> WaddlePresence {
     WaddlePresence {
+        muc_error_kind: presence.muc_error_kind(),
         display_name: presence.display_name,
         from: presence.from,
         to: presence.to,
@@ -1120,6 +1121,28 @@ mod inbound_to_js_tests {
 
         assert_eq!(propose.kind, "propose");
         assert_eq!(propose.to.as_deref(), Some("bob@waddle.test/phone"));
+    }
+
+    #[test]
+    fn xep0045_presence_rejections_distinguish_updates_on_web() {
+        let stanza: Element =
+            "<presence xmlns='jabber:client' from='room@muc.test/alice' type='error'>
+            <x xmlns='http://jabber.org/protocol/muc'/>
+            <error type='wait'>
+                <service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+                <update-rejected xmlns='urn:waddle:muc:0'/>
+            </error>
+        </presence>"
+                .parse()
+                .expect("presence fixture");
+        let Some(waddle_xmpp_client::MessagingEvent::Presence(presence)) =
+            messaging::parse(&stanza)
+        else {
+            panic!("expected presence");
+        };
+        let json = serde_json::to_value(presence_to_js(*presence)).expect("serializes");
+        assert_eq!(json["muc_error_kind"], "update");
+        assert_eq!(json["error_condition"], "service-unavailable");
     }
 
     #[test]

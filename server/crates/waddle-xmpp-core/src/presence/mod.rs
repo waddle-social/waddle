@@ -1,6 +1,9 @@
 //! Presence management helpers shared by server and client crates.
 
+mod muc_error;
 pub mod subscription;
+
+pub use muc_error::MucPresenceErrorKind;
 
 pub use subscription::{
     build_available_presence, build_subscription_presence, build_unavailable_presence,

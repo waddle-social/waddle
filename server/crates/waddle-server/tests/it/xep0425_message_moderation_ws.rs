@@ -67,7 +67,7 @@ fn find_moderation_message(element: &Element) -> Option<&Element> {
     None
 }
 
-fn assert_moderation_shape(frame: &str, target: &str) {
+fn assert_moderation_shape(frame: &str, target: &str) -> String {
     let element = frame.parse::<Element>().expect("valid XML frame");
     let message = find_moderation_message(&element)
         .unwrap_or_else(|| panic!("missing message carrying moderation payload: {frame}"));
@@ -98,6 +98,10 @@ fn assert_moderation_shape(frame: &str, target: &str) {
         .get_child("reason", "urn:xmpp:message-retract:1")
         .unwrap_or_else(|| panic!("missing retract reason: {frame}"));
     assert_eq!(reason.text(), "cleanup");
+    message
+        .attr("id")
+        .expect("moderation message id")
+        .to_owned()
 }
 
 #[tokio::test]
@@ -139,7 +143,7 @@ async fn moderation_broadcasts_and_replays_from_mam() {
         .iter()
         .find(|frame| frame.contains("urn:xmpp:message-moderate:1"))
         .unwrap_or_else(|| panic!("missing moderation broadcast: {frames:?}"));
-    assert_moderation_shape(broadcast, &target);
+    let retraction_id = assert_moderation_shape(broadcast, &target);
 
     client
         .send(&format!(
@@ -166,7 +170,7 @@ async fn moderation_broadcasts_and_replays_from_mam() {
                 && frame.contains("urn:xmpp:message-moderate:1")
         })
         .unwrap_or_else(|| panic!("MAM did not replay live moderation event: {frames:?}"));
-    assert_moderation_shape(live, &target);
+    assert_eq!(assert_moderation_shape(live, &target), retraction_id);
 
     let tombstone = frames
         .iter()
@@ -181,6 +185,11 @@ async fn moderation_broadcasts_and_replays_from_mam() {
         "urn:xmpp:message-retract:1",
     )
     .expect("retracted element");
+    assert_eq!(
+        retracted.attr("id"),
+        Some(retraction_id.as_str()),
+        "the tombstone must name the live retraction message"
+    );
     let moderated = retracted
         .get_child("moderated", "urn:xmpp:message-moderate:1")
         .expect("moderated child on tombstone");

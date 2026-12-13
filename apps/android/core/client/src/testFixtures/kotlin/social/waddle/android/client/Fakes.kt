@@ -97,6 +97,9 @@ import social.waddle.client.ffi.WaddleStory
 import social.waddle.client.ffi.WaddleStoryPost
 import social.waddle.client.ffi.WaddleStoryReactions
 import social.waddle.client.ffi.WaddleStoryRead
+import social.waddle.client.ffi.WaddleThreadSort
+import social.waddle.client.ffi.WaddleThreadStatusFilter
+import social.waddle.client.ffi.WaddleThreadsPage
 import social.waddle.client.ffi.WaddleTopology
 import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleUploadSlot
@@ -1339,6 +1342,15 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         maxMessages: UInt,
         beforeId: String?,
     ): WaddleMamPage = mamPage
+
+    override suspend fun fetchThreads(
+        status: WaddleThreadStatusFilter,
+        sort: WaddleThreadSort,
+        search: String?,
+        channel: String?,
+        pageSize: UInt,
+        afterCursor: String?,
+    ): WaddleThreadsPage = WaddleThreadsPage(0uL, 0uL, null, emptyList())
 
     /** Recorded full-text search queries, room and DM alike. */
     val searchCalls = CopyOnWriteArrayList<SearchCall>()

@@ -117,6 +117,9 @@ final class FakePort: XmppPort {
     var inboxReadRequests: [(partner: BareJID, threadID: String?)] = []
     var failingInboxReads = 0
     let inboxReadResponses = HeldCalls()
+    var discussionRequests: [(query: DiscussionQuery, after: String?)] = []
+    var discussionPages: [Result<DiscussionPage, PortError>] = []
+    let discussionFetches = HeldCalls()
     var failsInboxFetch = false
     let inboxFetches = HeldCalls()
     var roomSettingsUpdates: [(room: BareJID, patch: RoomSettingsPatch)] = []
@@ -321,6 +324,14 @@ final class FakePort: XmppPort {
     func supportsDisplayedCursorPublish() async -> Bool { true }
     func fetchDisplayedCursors() async throws -> [DisplayedCursor] { cursors }
     func subscribeDisplayedCursors() async -> Bool { true }
+    func fetchDiscussions(_ query: DiscussionQuery, after cursor: String?) async throws -> DiscussionPage {
+        discussionRequests.append((query, cursor))
+        guard !discussionPages.isEmpty else { throw PortError.failed }
+        let page = discussionPages.removeFirst()
+        await discussionFetches.wait()
+        return try page.get()
+    }
+
     func fetchInbox() async throws -> [InboxEntry] {
         let result: Result<[InboxEntry], PortError> = failsInboxFetch ? .failure(.failed) : .success(inbox)
         await inboxFetches.wait()

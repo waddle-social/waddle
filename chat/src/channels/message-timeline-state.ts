@@ -16,7 +16,7 @@ import {
 } from "@/channels/timeline";
 import { compareTimelineMessages } from "@/lib/timeline-timestamps";
 import { ChannelPendingUpdates, type PendingChannelCorrection } from "@/channels/pending-updates";
-import { isStaleReactionUpdate } from "@/lib/messaging/reactions";
+import type { ReactionEvent, ReactionPolicy } from "@/lib/messaging/reactions";
 import { retractTimelineMessage } from "@/lib/messaging/retraction";
 import { mergeRetractionTombstone } from "@/lib/messaging/timeline-insert";
 import { adoptArchiveIdentity, findSynthesizedIdMergeTarget } from "@/lib/messaging/synthesized-id-merge";
@@ -127,6 +127,7 @@ function mergeMissingThreadMetadata(
 
 export interface TimelineBuildOptions {
   seedExistingOnly?: boolean;
+  olderThreadPage?: boolean;
 }
 
 export function queuedRoomMessageToTimeline(
@@ -251,8 +252,13 @@ function channelReactionState(
   return { reactionSenders, reactions: reactionsFromSenders(reactionSenders) };
 }
 
-/** Immutable variant of the channel reaction bookkeeping (live merge path). */
-export function channelReactedRow(
+// Only a room-assigned stanza ID can be a reaction target.
+export const channelReactionPolicy: ReactionPolicy = {
+  findTargetIndex: (messages, id) => messages.findIndex((message) => message.reactionTargetId === id),
+  reactedRow: channelReactedRow,
+};
+
+function channelReactedRow(
   target: TimelineMessage,
   event: { nick: string; senderId: string; emojis: string[] },
 ): TimelineMessage {
@@ -320,7 +326,7 @@ export function buildChannelTimelineFromMamResults(params: {
 }): TimelineMessage[] {
   const { session, channelIsForum, mamResults, existing = [], options = {}, pendingUpdates = new ChannelPendingUpdates() } = params;
   const regularMessages: LiveRoomMessage[] = [];
-  const reactionUpdates: { targetId: string; nick: string; senderId: string; emojis: string[]; occurredAt?: string }[] = [];
+  const reactionUpdates: ReactionEvent[] = [];
   const retractionUpdates: {
     targetId: string;
     retractionSender: { authorJid: string; authorRealJid?: string };
@@ -332,10 +338,18 @@ export function buildChannelTimelineFromMamResults(params: {
 
   for (const msg of mamResults) {
     if (msg._reactionTarget && msg._reactionEmojis) {
+      const senderId = msg._reactionSenderId ?? `${msg.roomJid}/${msg.nick}`;
+      if (options.olderThreadPage) {
+        // The cursor establishes order even when two pages share a timestamp.
+        // Compare against the previous page, never earlier rows in this page.
+        const target = existing.find((row) => row.reactionTargetId === msg._reactionTarget);
+        const stamp = target?.reactionTimes?.[senderId];
+        if (stamp !== undefined && (typeof stamp !== "string" || Date.parse(stamp) >= Date.parse(msg.createdAt))) continue;
+      }
       reactionUpdates.push({
         targetId: msg._reactionTarget,
         nick: msg.nick,
-        senderId: msg._reactionSenderId ?? `${msg.roomJid}/${msg.nick}`,
+        senderId,
         emojis: msg._reactionEmojis,
         ...(msg.createdAt ? { occurredAt: msg.createdAt } : {}),
       });
@@ -468,30 +482,7 @@ export function buildChannelTimelineFromMamResults(params: {
     byId.add(retracted);
   }
 
-  for (const update of reactionUpdates) {
-    const target = timeline.find((message) => message.reactionTargetId === update.targetId);
-    if (!target) continue;
-    // C5: XEP-0444 recency — an archived reaction older than one
-    // already applied for the same sender must not clobber it. Keyed by
-    // senderId (the replacement key), NOT nick — nicks are not stable.
-    if (isStaleReactionUpdate(target, {
-      senderKey: update.senderId,
-      nick: update.nick,
-      emojis: update.emojis,
-      ...(update.occurredAt ? { occurredAt: update.occurredAt } : {}),
-    })) continue;
-    const state = channelReactionState(target, update);
-    if (state) {
-      target.reactionSenders = state.reactionSenders;
-      target.reactions = state.reactions;
-    } else {
-      delete target.reactionSenders;
-      delete target.reactions;
-    }
-    if (update.occurredAt) {
-      target.reactionTimes = { ...(target.reactionTimes ?? {}), [update.senderId]: update.occurredAt };
-    }
-  }
+  timeline = pendingUpdates.applyReactions(timeline, channelReactionPolicy, reactionUpdates);
 
   for (const { fastening, at } of safetyScoresUpdates) pendingUpdates.addScores(fastening, at);
   timeline = pendingUpdates.applyScores(timeline);

@@ -276,6 +276,22 @@ final class NavigationModel {
         focusRequest = FocusRequest(conversation: conversation, messageID: messageID)
     }
 
+    /// Room threads load their own archive. Direct threads only render the
+    /// loaded timeline, so enter the DM itself when it still needs history.
+    func openDiscussion(_ entry: Discussion, style: ConversationLinkStyle, session: SessionCoordinator) {
+        guard let conversation = session.conversation(for: entry) else { return }
+        let showThread = conversation.isRoom
+            || session.threadRoot(of: entry.threadID, in: conversation) != nil
+            || !session.timelines.timeline(for: conversation).threadReplies(threadID: entry.threadID).isEmpty
+        switch style {
+        case .phone:
+            inboxPath.append(showThread ? .thread(conversation, rootID: entry.threadID) : .conversation(conversation))
+        case .sidebar:
+            open(conversation)
+            if showThread { openThread(entry.threadID, in: conversation, usesInspector: true) }
+        }
+    }
+
     func openThread(_ rootID: String, in conversation: ConversationID, usesInspector: Bool, from parentThreadID: String? = nil) {
         if usesInspector {
             if let parentThreadID {

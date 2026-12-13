@@ -12,8 +12,8 @@
 //!   one without the text;
 //! - at publish, a job all of whose messages are marked is dropped instead of
 //!   published. A job that also summarises live messages still goes out,
-//!   without `last-message-body`; this is read again right before the item
-//!   is built, for a job claimed before the retraction.
+//!   without `last-message-body`. The publisher reads these marks in the
+//!   same transaction that freezes the item and enters queue custody.
 //!
 //! A job the push service may already hold (`queue_acceptance_may_exist`)
 //! keeps its frozen payload: the retry must repeat the accepted item.
@@ -21,13 +21,17 @@
 //! Call candidates are left alone: a retracted call invite is what creates
 //! the missed-call notification.
 
+use crate::db::{DatabaseError, WriteTransaction};
 use jid::BareJid;
 use waddle_xmpp_core::xep0359::StanzaId;
 
-use super::candidate_persistence::CANDIDATE_COLUMNS_SQL;
+use super::candidate_persistence::{
+    lock_candidate_ancestry_in_write, mark_candidate_outboxed_in_write,
+    settle_candidate_ancestry_in_write, CANDIDATE_COLUMNS_SQL,
+};
 use super::types::{STATUS_IN_PROGRESS, STATUS_QUEUED};
 use super::{
-    decode_candidate, NotificationOutboxError, NotificationOutboxJob, NotificationOutboxStore,
+    decode_candidate, NotificationOutboxError, NotificationOutboxJobId, NotificationOutboxStore,
     SuppressedReason,
 };
 
@@ -44,46 +48,42 @@ impl NotificationOutboxStore {
         archive_stanza_id: &StanzaId,
     ) -> Result<u64, NotificationOutboxError> {
         let reason = SuppressedReason::MessageRetracted;
-        let params = || {
-            crate::db_params![
-                conversation.to_string(),
-                archive_stanza_id.by.to_string(),
-                archive_stanza_id.id.clone()
-            ]
-        };
-        let mut changed = 0;
-        let mut rows = self
-            .query(
-                &format!(
-                    "SELECT {CANDIDATE_COLUMNS_SQL} FROM notification_candidates \
+        let identity = crate::db_params![
+            conversation.to_string(),
+            archive_stanza_id.by.to_string(),
+            archive_stanza_id.id.clone()
+        ];
+        // Close pending work and mark every drained candidate in one write.
+        // The publisher sees either the original approval or all the marks.
+        let (changed, suppressed) = self
+            .db
+            .write(move |tx| {
+                let now = crate::time::now_ms();
+                let mut pending = tx.query(
+                    &format!(
+                        "SELECT {CANDIDATE_COLUMNS_SQL} FROM notification_candidates \
                      WHERE {MESSAGE_SQL} AND outboxed_at_ms IS NULL \
                        AND quarantined_at_ms IS NULL"
-                ),
-                params(),
-            )
-            .await?;
-        let mut pending = Vec::new();
-        while let Some(row) = rows.next().await? {
-            // A malformed row is the drain's to quarantine.
-            pending.extend(decode_candidate(&row).ok());
-        }
-        for candidate in &pending {
-            if self
-                .persist_suppressed_candidate(candidate, reason, crate::time::now_ms())
-                .await?
-            {
-                changed += 1;
-                waddle_xmpp::telemetry::reliability::increment_push_suppressed(
-                    reason.telemetry_reason(),
-                );
-            }
-        }
-        // A claimed job is scrubbed too: its worker reads the marks again
-        // before it builds the item.
-        changed += self
-            .execute(
-                &format!(
-                    "UPDATE notification_outbox SET summary_body = NULL, \
+                    ),
+                    identity.clone(),
+                )?;
+                let mut suppressed = 0;
+                while let Some(row) = pending.next_row() {
+                    // A malformed row is the drain's to quarantine.
+                    let Ok(candidate) = decode_candidate(&row) else {
+                        continue;
+                    };
+                    lock_candidate_ancestry_in_write(tx, &candidate)?;
+                    if mark_candidate_outboxed_in_write(tx, &candidate, now)? > 0 {
+                        settle_candidate_ancestry_in_write(tx, &candidate)?;
+                        suppressed += 1;
+                    }
+                }
+                let mut mark = crate::db_params![now];
+                mark.extend(identity.clone());
+                let mut changed = tx.execute(
+                    &format!(
+                        "UPDATE notification_outbox SET summary_body = NULL, \
                          approved_payload_xml = NULL, approved_publish_options_xml = NULL \
                      WHERE status IN ('{STATUS_QUEUED}', '{STATUS_IN_PROGRESS}') \
                        AND queue_acceptance_may_exist = 0 \
@@ -92,64 +92,70 @@ impl NotificationOutboxStore {
                            JOIN notification_candidates c \
                              ON c.delivery_id = l.candidate_delivery_id \
                            WHERE {MESSAGE_SQL})"
-                ),
-                params(),
-            )
-            .await?;
-        let mut mark = crate::db_params![crate::time::now_ms()];
-        mark.extend(params());
-        changed += self
-            .execute(
-                &format!(
-                    "UPDATE notification_candidates \
+                    ),
+                    identity,
+                )?;
+                changed += tx.execute(
+                    &format!(
+                        "UPDATE notification_candidates \
                      SET suppressed_reason = COALESCE(suppressed_reason, '{}'), \
                          retracted_at_ms = COALESCE(retracted_at_ms, ?), \
                          last_message_body = NULL \
                      WHERE {MESSAGE_SQL} AND quarantined_at_ms IS NULL \
                        AND (retracted_at_ms IS NULL OR last_message_body IS NOT NULL)",
-                    reason.as_db_value()
-                ),
-                mark,
-            )
+                        reason.as_db_value()
+                    ),
+                    mark,
+                )?;
+                Ok::<_, NotificationOutboxError>((changed, suppressed))
+            })
             .await?;
+        for _ in 0..suppressed {
+            waddle_xmpp::telemetry::reliability::increment_push_suppressed(
+                reason.telemetry_reason(),
+            );
+        }
         Ok(changed)
-    }
-
-    /// Whether any, and whether every, message `job` summarises was
-    /// retracted. A job whose candidates are no longer known has none: it
-    /// publishes as before.
-    pub(super) async fn job_retracted_messages(
-        &self,
-        job: &NotificationOutboxJob,
-    ) -> Result<(bool, bool), NotificationOutboxError> {
-        let mut rows = self
-            .query(
-                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN c.retracted_at_ms IS NOT NULL \
-                     THEN 1 ELSE 0 END), 0) \
-                 FROM notification_outbox_lineage l \
-                 LEFT JOIN notification_candidates c \
-                   ON c.delivery_id = l.candidate_delivery_id \
-                 WHERE l.job_id = ?",
-                crate::db_params![job.job_id.as_str()],
-            )
-            .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok((false, false));
-        };
-        let (total, retracted) = (row.get::<i64>(0)?, row.get::<i64>(1)?);
-        Ok((retracted > 0, total > 0 && total == retracted))
     }
 }
 
-impl NotificationOutboxJob {
-    /// This job without the text it was claimed with: no summary body, and
-    /// no frozen payload unless the push service may already hold it.
-    pub(super) fn without_retracted_text(&self) -> Self {
-        let mut job = self.clone();
-        job.rich_summary.body = None;
-        if !job.queue_acceptance_may_exist {
-            job.approved_payload = None;
-        }
-        job
-    }
+/// Whether any, and whether every, message in the job was retracted.
+/// A job whose candidates are no longer known publishes as before.
+pub(crate) fn job_retracted_messages_in_write(
+    tx: &mut WriteTransaction<'_, '_>,
+    job_id: &NotificationOutboxJobId,
+) -> Result<(bool, bool), DatabaseError> {
+    // The MAM write can commit before the cancellation effect, including
+    // when the latter needs a retry. Check the candidate's archive authority
+    // and ID together. A standalone push store may have no local MAM table.
+    let has_archive = tx
+        .query_one(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mam_messages'",
+            (),
+        )?
+        .is_some();
+    let archive_check = if has_archive {
+        " OR (c.class NOT IN ('call', 'missed_call') AND EXISTS (
+            SELECT 1 FROM mam_messages m
+            WHERE m.room_jid = c.stanza_id_by AND m.id = c.stanza_id
+              AND json_extract(m.rich_payload, '$.payload.Tombstone') IS NOT NULL
+        ))"
+    } else {
+        ""
+    };
+    let Some(row) = tx.query_one(
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN c.retracted_at_ms IS NOT NULL {archive_check}
+                 THEN 1 ELSE 0 END), 0)
+             FROM notification_outbox_lineage l
+             LEFT JOIN notification_candidates c ON c.delivery_id = l.candidate_delivery_id
+             WHERE l.job_id = ?"
+        ),
+        crate::db_params![job_id.as_str()],
+    )?
+    else {
+        return Ok((false, false));
+    };
+    let (total, retracted) = (row.get::<i64>(0)?, row.get::<i64>(1)?);
+    Ok((retracted > 0, total > 0 && total == retracted))
 }

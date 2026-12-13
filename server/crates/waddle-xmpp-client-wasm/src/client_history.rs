@@ -1,5 +1,8 @@
 //! JavaScript client methods for archived messages and history search.
 
+use jid::BareJid;
+use waddle_xmpp_core::mam::ThreadId;
+
 use super::{
     bare_jid, build_dm_search_history_iq, build_mam_iq, build_room_search_history_iq,
     build_user_search_iq, future_to_promise, jid_domain, js_error, mam_page_to_js,
@@ -27,12 +30,20 @@ impl WaddleClient {
             // — including empty — as backward pagination. Omitting it would
             // page forward and return the *oldest* page instead, so default
             // the latest fetch to an empty cursor like the non-thread bindings.
+            let room = room_jid
+                .parse::<BareJid>()
+                .map_err(|_| js_error("invalid room JID"))?;
+            let thread =
+                ThreadId::try_new(thread_id).ok_or_else(|| js_error("missing thread id"))?;
             let iq = MamIqBuilder::new(&iq_id, &query_id, max)
-                .to_jid(&room_jid)
-                .thread_id(&thread_id)
+                .to_jid(room.as_str())
+                .thread_id(thread.as_str())
                 .before(before_id.as_deref().unwrap_or(""))
                 .build();
-            let page = send_mam_query_command(inner, iq, query_id).await?;
+            let page = send_mam_query_command(inner.clone(), iq, query_id).await?;
+            let page = page
+                .with_room_thread_context(&room, &thread, |iq| send_iq_command(inner, iq))
+                .await;
             to_js_value(&mam_page_to_js(page))
         })
     }

@@ -90,8 +90,8 @@ struct ThreadArchive {
             cursors.removeAll()
         }
 
-        // The native collector can lose results even when the server says
-        // the query is complete. A refresh only updates this fetched window.
+        // A page can omit unsupported or malformed records at the bridge.
+        // Only explicit tombstones establish removal of a resident reply.
         let reconciled = Array(messages.prefix(prefixCount)) + fresh
         let changed = messages != reconciled
         messages = reconciled

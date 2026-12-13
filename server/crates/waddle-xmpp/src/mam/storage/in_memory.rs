@@ -5,14 +5,16 @@ use async_trait::async_trait;
 use jid::BareJid;
 use tokio::sync::RwLock;
 use uuid::Uuid;
-use waddle_xmpp_core::mam::{ArchiveOrdinal, ArchivedMessage, MamQuery, MamResult};
+use waddle_xmpp_core::mam::{
+    ArchiveOrdinal, ArchivedMessage, ArchivedRichPayload, MamQuery, MamResult, ThreadId,
+};
 use waddle_xmpp_core::xep0359::OriginId;
 
 use crate::xep::matches_fulltext;
 
 use super::query_semantics::{
-    archive_order_after, archive_order_before, matches_thread_filter, message_matches_with_filter,
-    missing_requested_id, uses_backward_pagination,
+    archive_order_after, archive_order_before, finalize_result, matches_thread_filter,
+    message_matches_with_filter, missing_requested_id, uses_backward_pagination,
 };
 use super::tombstone::apply_tombstone;
 use super::tombstone::origin_id_tombstone_match;
@@ -22,7 +24,15 @@ use super::{MamStorage, MamStorageError, StoreOutcome, TerminalTombstoneOutcome}
 #[derive(Clone, Default)]
 pub struct InMemoryMamStorage {
     entries: Arc<RwLock<Vec<(BareJid, ArchivedMessage)>>>,
-    counters: Arc<RwLock<HashMap<BareJid, ArchiveOrdinal>>>,
+    indexes: Arc<RwLock<HashMap<BareJid, ArchiveIndex>>>,
+}
+
+#[derive(Default)]
+struct ArchiveIndex {
+    last: Option<ArchiveOrdinal>,
+    // As in the SQL archive, the thread index survives tombstoning but
+    // the corresponding reference is never reintroduced on the message.
+    room_threads: HashMap<String, ThreadId>,
 }
 
 impl InMemoryMamStorage {
@@ -32,6 +42,46 @@ impl InMemoryMamStorage {
 
     fn generate_archive_id() -> String {
         Uuid::now_v7().to_string()
+    }
+}
+
+/// Resolve against the archive before applying any other query filters.
+/// A later reuse of a wire id cannot change a previous correction's target.
+fn mutation_target<'a>(
+    entries: &'a [(BareJid, ArchivedMessage)],
+    room: &BareJid,
+    message: &ArchivedMessage,
+) -> Option<&'a ArchivedMessage> {
+    if message.thread.is_some()
+        || message.message_type != xmpp_parsers::message::MessageType::Groupchat
+    {
+        return None;
+    }
+    let mut prior = entries
+        .iter()
+        .rev()
+        .filter(|(jid, row)| jid == room && row.ordinal < message.ordinal)
+        .map(|(_, row)| row);
+    match message.rich.as_ref()?.payload.as_ref()? {
+        ArchivedRichPayload::Correction { replaces_id } => prior
+            .find(|row| {
+                row.stanza_id
+                    .as_ref()
+                    .is_some_and(|wire| wire.id == replaces_id.as_str())
+            })
+            .filter(|row| {
+                row.from == message.from && row.nickname_generation == message.nickname_generation
+            }),
+        ArchivedRichPayload::Reactions(reactions) => {
+            prior.find(|row| row.id == reactions.target_id.as_str())
+        }
+        ArchivedRichPayload::Retraction(action) => {
+            prior.find(|row| row.id == action.target_id.as_str() && row.from == message.from)
+        }
+        ArchivedRichPayload::Moderation(action) if message.from == *room => {
+            prior.find(|row| row.id == action.target_id.as_str())
+        }
+        _ => None,
     }
 }
 
@@ -71,13 +121,24 @@ impl MamStorage for InMemoryMamStorage {
         let mut stored = message.clone();
         stored.id = archive_id.clone();
 
-        let mut counters = self.counters.write().await;
-        let ordinal = match counters.get(archive_jid) {
+        let mut indexes = self.indexes.write().await;
+        let index = indexes.entry(archive_jid.clone()).or_default();
+        let ordinal = match index.last {
             Some(previous) => previous.next().ok_or(MamStorageError::OrdinalExhausted)?,
             None => ArchiveOrdinal::FIRST,
         };
-        counters.insert(archive_jid.clone(), ordinal);
+        index.last = Some(ordinal);
         stored.ordinal = Some(ordinal);
+        if stored.message_type == xmpp_parsers::message::MessageType::Groupchat {
+            if let Some(thread) = stored.thread.as_ref().map(|t| t.id.clone()).or_else(|| {
+                stored
+                    .reply
+                    .as_ref()
+                    .and_then(|r| ThreadId::try_new(r.id.as_str()))
+            }) {
+                index.room_threads.insert(archive_id.clone(), thread);
+            }
+        }
         entries.push((archive_jid.clone(), stored));
         Ok(StoreOutcome::Stored {
             stanza_id: archive_id,
@@ -163,7 +224,18 @@ impl MamStorage for InMemoryMamStorage {
             messages.retain(|message| requested_ids.contains(message.id.as_str()));
         }
         if let Some(thread_id) = query.thread_id.as_ref() {
-            messages.retain(|message| matches_thread_filter(message, thread_id.as_str()));
+            let indexes = self.indexes.read().await;
+            let index = indexes.get(archive_jid);
+            let matches = |row: &ArchivedMessage| {
+                matches_thread_filter(row, thread_id.as_str())
+                    || (archive_kind == super::MamArchiveKind::Room
+                        && index.and_then(|i| i.room_threads.get(&row.id)) == Some(thread_id))
+            };
+            messages.retain(|message| {
+                matches(message)
+                    || (archive_kind == super::MamArchiveKind::Room
+                        && mutation_target(&entries, archive_jid, message).is_some_and(matches))
+            });
         }
         if let Some(fulltext) = query.fulltext.as_ref() {
             // None body matches no fulltext query — there's no text to
@@ -220,31 +292,12 @@ impl MamStorage for InMemoryMamStorage {
             messages.drain(..skipped);
         }
 
-        let actual_limit = query.max.unwrap_or(100).min(500) as usize;
-        let mut complete = true;
-        if messages.len() > actual_limit {
-            messages.truncate(actual_limit);
-            complete = actual_limit == 0;
-        }
-
-        if uses_backward_pagination(query) {
-            messages.reverse();
-        }
-
-        let first_id = messages.first().map(|message| message.id.clone());
-        let last_id = messages.last().map(|message| message.id.clone());
-        let first_index = messages.first().map(|first| {
+        let mut result = finalize_result(messages, query, count);
+        result.first_index = result.messages.first().map(|first| {
             let before = filtered_ordinals.partition_point(|ordinal| *ordinal < first.ordinal);
             u32::try_from(before).unwrap_or(u32::MAX)
         });
-        Ok(MamResult {
-            messages,
-            complete,
-            first_id,
-            last_id,
-            count,
-            first_index,
-        })
+        Ok(result)
     }
 
     async fn get_message(

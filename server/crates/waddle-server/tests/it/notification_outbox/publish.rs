@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::notification_outbox::support::{
     bare, candidate, drain_deps_with_noop_activity, enqueue_jobs_for_test,
     failed_outbox_jobs_count, groupchat_candidate_for, inbox_with_unread, noop_activity_reader,
-    settings_projection, store, target, target_named, FailingBlockingStorage, StubRoomPolicy,
-    TestStore,
+    register_push_target, settings_projection, store, target, target_named, FailingBlockingStorage,
+    StubRoomPolicy, TestStore,
 };
 use crate::notification_outbox::suppression::opt_in_rich_payload;
 use jid::Jid;
@@ -23,7 +23,8 @@ use waddle_server::notification_outbox::{
     DrainBatch, DrainScope, NoopDndReader, NotificationCandidate, NotificationClass,
     NotificationOutboxJob, NotificationOutboxPublishOutcome, NotificationOutboxStatus,
     NotificationOutboxStore, NotificationOutboxTarget, PushDisplayNameRequest,
-    PushDisplayNameResolver, PushServiceNodeName, WADDLE_PUSH_CONTEXT_NS,
+    PushDisplayNameResolver, PushServiceNodeName, RemotePushPublication, RemotePushPublishOutcome,
+    RemotePushPublisher, WADDLE_PUSH_CONTEXT_NS,
 };
 use waddle_xmpp::push::names::{DisplayName, PushNames, NS_PUSH_NAMES};
 use waddle_xmpp::push::PushSubscriptionStore;
@@ -1152,6 +1153,184 @@ async fn inbox_with_read_entry(
     inbox
 }
 
+async fn enqueue_rich_message(
+    store: &NotificationOutboxStore,
+    push_store: &dyn PushSubscriptionStore,
+    message: &NotificationCandidate,
+) {
+    let projection = settings_projection().await;
+    opt_in_rich_payload(
+        &projection,
+        message.recipient_bare_jid(),
+        message.conversation_jid(),
+    )
+    .await;
+    store.insert_candidate(message).await.expect("candidate");
+    store
+        .drain_pending_candidates_into_outbox(
+            push_store,
+            &waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new(),
+            &projection,
+            drain_deps_with_noop_activity(
+                &StubRoomPolicy::new(),
+                &NoopDndReader,
+                noop_activity_reader(),
+            ),
+            &bare("push.example.com"),
+            DrainBatch {
+                scope: DrainScope::All,
+                batch_size: 1,
+            },
+        )
+        .await
+        .expect("drain opted-in candidate");
+}
+
+// The first route refuses the publication after cancellation has run,
+// so the next attempt can and must discard the old frozen preview.
+struct RetractBeforeRefusal(NotificationOutboxStore);
+
+#[async_trait::async_trait]
+impl RemotePushPublisher for RetractBeforeRefusal {
+    async fn publish(&self, publication: RemotePushPublication) -> RemotePushPublishOutcome {
+        let payload = String::from(&publication.item.payload.expect("push payload"));
+        if publication.attempt == 0 {
+            assert!(payload.contains("withdrawn preview"));
+            let original = candidate("withdrawn");
+            self.0
+                .cancel_retracted_message(original.conversation_jid(), original.archive_stanza_id())
+                .await
+                .expect("retract before refusal");
+            RemotePushPublishOutcome::Refused
+        } else {
+            assert!(
+                !payload.contains("last-message-body"),
+                "stale preview on retry: {payload}"
+            );
+            RemotePushPublishOutcome::Accepted
+        }
+    }
+}
+
+#[tokio::test]
+async fn dm_retraction_during_refused_publish_scrubs_mixed_retry() {
+    let store = store().await;
+    let recipient = bare("alice@example.com");
+    let conversation = bare("bob@example.com");
+    let (push_service, _, _) = first_party_push_setup(&recipient).await;
+    let push_store = waddle_xmpp::push::InMemoryPushStore::new();
+    register_push_target(&push_store, &recipient, &foreign_target()).await;
+    let canceller = NotificationOutboxStore::try_new(store.db.clone())
+        .await
+        .expect("canceller");
+    assert!(store.attach_remote_publisher(Arc::new(RetractBeforeRefusal(canceller))));
+    let blocking = waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new();
+    let inbox = inbox_with_unread(&recipient, &conversation, 2).await;
+    let batch = DrainBatch {
+        scope: DrainScope::All,
+        batch_size: 2,
+    };
+    let service = bare("push.example.com");
+    for (id, body) in [("live", "still here"), ("withdrawn", "withdrawn preview")] {
+        let message = candidate(id).with_last_message_body(Some(body.to_owned()));
+        enqueue_rich_message(&store, &push_store, &message).await;
+    }
+    let publish = || {
+        store.drain_due_outbox_jobs(
+            &push_service,
+            &push_store,
+            &inbox,
+            &blocking,
+            &service,
+            batch,
+        )
+    };
+    assert!(matches!(
+        publish().await.expect("refusal").as_slice(),
+        [NotificationOutboxPublishOutcome::RetryScheduled { .. }]
+    ));
+    store
+        .execute("UPDATE notification_outbox SET next_attempt_at_ms = 1", ())
+        .await
+        .expect("advance retry deadline");
+    assert!(matches!(
+        publish().await.expect("retry").as_slice(),
+        [NotificationOutboxPublishOutcome::Published { .. }]
+    ));
+}
+
+// The resolver runs during publication, after the worker has looked up
+// eligibility but before it commits its first queue invocation.
+struct RetractDuringPublish(NotificationOutboxStore);
+
+#[async_trait::async_trait]
+impl PushDisplayNameResolver for RetractDuringPublish {
+    async fn resolve(&self, request: PushDisplayNameRequest<'_>) -> PushNames {
+        self.0
+            .cancel_retracted_message(
+                request.conversation,
+                &request.archive_stanza_id.expect("room-assigned archive ID"),
+            )
+            .await
+            .expect("moderate the room message during publication");
+        PushNames::default()
+    }
+}
+
+#[tokio::test]
+async fn room_retraction_during_publication_suppresses_the_only_message() {
+    let store = store().await;
+    let recipient = bare("alice@example.com");
+    let room = bare("room@conference.example.com");
+    let (push_service, push_store, _) = first_party_push_setup(&recipient).await;
+    let blocking = waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new();
+    let moderator = NotificationOutboxStore::try_new(store.db.clone())
+        .await
+        .expect("moderator");
+    assert!(store.attach_push_display_names(Arc::new(RetractDuringPublish(moderator))));
+    let message = groupchat_candidate_for(
+        &recipient,
+        &room,
+        "room@conference.example.com/bob".parse().expect("occupant"),
+        "room-archive-id",
+        NotificationClass::PersonalMention,
+    )
+    .with_last_message_body(Some("withdrawn preview".to_owned()));
+    enqueue_rich_message(&store, &push_store, &message).await;
+    let batch = DrainBatch {
+        scope: DrainScope::All,
+        batch_size: 1,
+    };
+    let service = bare("push.example.com");
+    let inbox = waddle_xmpp::inbox::storage::InMemoryInboxStorage::new();
+    let outcomes = store
+        .drain_due_outbox_jobs(
+            &push_service,
+            &push_store,
+            &inbox,
+            &blocking,
+            &service,
+            batch,
+        )
+        .await
+        .expect("publish");
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [NotificationOutboxPublishOutcome::Suppressed {
+                message_retracted: true,
+                ..
+            }]
+        ),
+        "the sole message was moderated during publication: {outcomes:?}"
+    );
+    assert!(push_service
+        .queued_publish_jobs()
+        .await
+        .expect("queue")
+        .is_empty());
+}
+
 // XEP-0424 / XEP-0425: a job whose only message was retracted before the
 // push service accepted it is dropped, even while the row is still unread;
 // a job that also announces a live message still publishes.
@@ -1159,7 +1338,7 @@ async fn inbox_with_read_entry(
 async fn job_of_only_retracted_messages_is_suppressed_not_published() {
     let recipient = bare("alice@example.com");
     let blocking = waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new();
-    for (live_sibling, suppressed) in [(false, true), (true, false)] {
+    for (live_sibling, cancellation_pending) in [(false, false), (true, false), (false, true)] {
         let store = store().await;
         let (push_service, push_store, target) = first_party_push_setup(&recipient).await;
         enqueue_jobs_for_test(
@@ -1171,16 +1350,27 @@ async fn job_of_only_retracted_messages_is_suppressed_not_published() {
         if live_sibling {
             enqueue_jobs_for_test(&store, &candidate("archive-2"), &[target]).await;
         }
-        store
-            .cancel_retracted_message(
-                &bare("bob@example.com"),
-                &waddle_xmpp_core::xep0359::StanzaId::new(
-                    "archive-1",
-                    Jid::from(recipient.clone()),
-                ),
-            )
-            .await
-            .expect("cancel");
+        if cancellation_pending {
+            // MAM committed the tombstone. Its notification effect has not run yet.
+            store.execute(
+                r#"INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, archive_seq, rich_payload)
+                   VALUES ('archive-1', 'alice@example.com', '2026-01-01T00:00:00Z',
+                           'bob@example.com/phone', 'alice@example.com', 1,
+                           '{"payload":{"Tombstone":{"stamp":"2026-01-01T00:00:01Z","retraction_id":"withdrawn"}}}')"#,
+                (),
+            ).await.expect("committed retraction");
+        } else {
+            store
+                .cancel_retracted_message(
+                    &bare("bob@example.com"),
+                    &waddle_xmpp_core::xep0359::StanzaId::new(
+                        "archive-1",
+                        Jid::from(recipient.clone()),
+                    ),
+                )
+                .await
+                .expect("cancel");
+        }
         let claimed = store
             .claim_due_outbox_jobs(DrainScope::All, 16)
             .await
@@ -1213,8 +1403,8 @@ async fn job_of_only_retracted_messages_is_suppressed_not_published() {
                     ..
                 }
             ),
-            suppressed,
-            "live sibling {live_sibling}: got {outcome:?}"
+            !live_sibling,
+            "live sibling {live_sibling}, pending cancellation {cancellation_pending}: got {outcome:?}"
         );
     }
 }

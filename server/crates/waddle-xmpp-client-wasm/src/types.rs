@@ -824,6 +824,9 @@ pub struct WaddlePresence {
     /// contact's `<idle/>`, or `None` when the presence carries none. The chat
     /// side turns it into the rendered idle age on an away presence.
     pub idle_since: Option<String>,
+    /// The rejected room operation when identified by the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muc_error_kind: Option<waddle_xmpp_core::presence::MucPresenceErrorKind>,
     /// RFC 6120 §8.3 defined condition of an error presence (e.g. a
     /// rejected XEP-0045 room join), omitted for non-error presences.
     #[serde(skip_serializing_if = "Option::is_none")]

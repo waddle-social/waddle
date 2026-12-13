@@ -12,6 +12,18 @@ final class InboundBridgeTests: XCTestCase {
             errorCondition: nil, errorType: nil, errorText: nil, handRaised: false, muted: false, muji: nil)
     }
 
+    func testARejectedPresenceUpdateDoesNotEnterTheRoomJoinStream() throws {
+        var raw = roomPresence(statusCodes: [], destroyed: false)
+        raw.presenceType = "error"
+        raw.errorCondition = "not-acceptable"
+        raw.mucErrorKind = .update
+        XCTAssertNil(FFIInbound.wirePresence(raw))
+        raw.mucErrorKind = .join
+        XCTAssertEqual(FFIInbound.wirePresence(raw)?.kind, .error(condition: "not-acceptable"))
+        raw.mucErrorKind = nil
+        XCTAssertEqual(FFIInbound.wirePresence(raw)?.kind, .error(condition: "not-acceptable"))
+    }
+
     /// XEP-0045 §10.9 Example 205: a destruction may carry no status code,
     /// and is still a room presence that says the room is gone.
     func testARoomsDestructionCrossesTheBridge() throws {

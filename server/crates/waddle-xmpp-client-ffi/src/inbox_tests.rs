@@ -219,3 +219,59 @@ async fn mark_inbox_read_rejects_invalid_partner_jid() {
         .expect_err("invalid JID must fail before any stanza is built");
     assert_eq!(err, WaddleError::InvalidJid);
 }
+
+#[tokio::test]
+async fn discussions_reject_bad_channels_and_report_offline_instead_of_an_empty_page() {
+    use crate::{WaddleThreadSort, WaddleThreadStatusFilter};
+
+    let client = test_client();
+    for (channel, error) in [
+        (Some("not@@a-jid"), WaddleError::InvalidJid),
+        (Some("room@muc.waddle.test"), WaddleError::NotConnected),
+        (None, WaddleError::NotConnected),
+    ] {
+        let result = client
+            .fetch_threads(
+                WaddleThreadStatusFilter::Unread,
+                WaddleThreadSort::Recent,
+                None,
+                channel.map(str::to_owned),
+                20,
+                None,
+            )
+            .await;
+        assert_eq!(result.expect_err("query must fail"), error);
+    }
+}
+
+#[test]
+fn discussion_rows_preserve_room_and_call_identity_for_native_clients() {
+    let response: Element = "<iq xmlns='jabber:client' type='result' id='q'>
+        <threads xmlns='urn:waddle:threads:0' total='2' unread-threads='1'>
+            <thread channel='room@muc.waddle.test' thread-id='call' last-stanza-id='latest'
+                last-activity='2026-05-06T12:00:00Z' unread='4' reply-count='12' has-unread='true'>
+                <thread-title>Planning</thread-title>
+                <call kind='muc' media='audio video'/>
+                <call-ended ended='2026-05-06T11:30:00Z' duration='PT5M'/>
+            </thread>
+            <set xmlns='http://jabber.org/protocol/rsm'><last>opaque</last></set>
+        </threads>
+    </iq>"
+        .parse()
+        .expect("threads response");
+    let page = crate::WaddleThreadsPage::try_from(&response).expect("valid discussion page");
+    assert_eq!((page.total, page.unread_threads), (2, 1));
+    assert_eq!(page.next_cursor.as_deref(), Some("opaque"));
+    let row = &page.entries[0];
+    assert_eq!(row.channel, "room@muc.waddle.test");
+    assert_eq!(row.thread_id, "call");
+    assert_eq!(row.thread_title.as_deref(), Some("Planning"));
+    assert_eq!((row.unread, row.reply_count), (4, 12));
+    let call = row.call_thread.as_ref().expect("call");
+    assert_eq!(call.kind, "muc");
+    assert_eq!(call.media, ["audio", "video"]);
+    assert_eq!(
+        row.call_thread_ended.as_ref().expect("ended").duration,
+        "PT5M"
+    );
+}

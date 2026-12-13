@@ -36,6 +36,7 @@ type Presence = {
   muc_destroyed?: boolean;
   error_type?: string;
   error_condition?: string;
+  muc_error_kind?: "join" | "update";
 };
 
 type PrivateState = {
@@ -121,6 +122,22 @@ describe("rooms on other servers", () => {
   test("no room is remote before the home MUC service is discovered", () => {
     const { client } = connectedClient({ homeMucService: null });
     expect(client.isRemoteRoom(REMOTE_ROOM)).toBe(false);
+  });
+
+  test("a rejected presence update does not reject a pending join for the same nick", async () => {
+    const { client, deliver, state } = connectedClient();
+    const join = client.ensureJoined(REMOTE_ROOM);
+    await Promise.resolve();
+    deliver({
+      from: `${REMOTE_ROOM}/alice`,
+      presence_type: "error",
+      muc_error_kind: "update",
+      error_type: "cancel",
+      error_condition: "not-acceptable",
+    });
+    deliver({ from: `${REMOTE_ROOM}/alice`, presence_type: "available", muc_status_codes: [110] });
+    await join;
+    expect(state.retainedJoinedRoomJids.has(REMOTE_ROOM)).toBe(true);
   });
 
   test("a join the router answers with an outage rejects with that condition", async () => {

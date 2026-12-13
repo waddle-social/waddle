@@ -304,6 +304,26 @@ async fn xep_0045_second_nick_join_is_refused_with_not_acceptable() {
         .expect("alice receives second-nick refusal");
     assert_not_acceptable_presence_error(&refusal, &format!("{room}/{second_nick}"), &alice_full);
 
+    // A plain directed update to the same forbidden nick receives the
+    // same standard error, but is explicitly identified as an update.
+    let update = Element::builder("presence", "jabber:client")
+        .attr(
+            xmpp_parsers::minidom::rxml::xml_ncname!("to").to_owned(),
+            format!("{room}/{second_nick}"),
+        )
+        .build();
+    alice
+        .send(&element_to_xml(update))
+        .await
+        .expect("send update");
+    let rejected = alice
+        .recv_matching(|frame| frame.contains("<presence") && frame.contains("type='error'"))
+        .await
+        .expect("alice receives update refusal");
+    assert_not_acceptable_presence_error(&rejected, &format!("{room}/{second_nick}"), &alice_full);
+    let stanza = rejected.parse::<Element>().expect("presence stanza");
+    assert!(find_descendant(&stanza, "update-rejected", "urn:waddle:muc:0").is_some());
+
     // No occupant may observe a join under the second nick.
     assert_no_frame_matching(
         &mut bob,

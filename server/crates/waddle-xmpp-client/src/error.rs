@@ -204,6 +204,10 @@ pub enum ClientError {
     #[error("request was cancelled")]
     /// Request was cancelled.
     RequestCancelled,
+    /// The event receiver skipped stanzas during collection. Retry the
+    /// same archive page without advancing its cursor.
+    #[error("archive results were lost; retry this page")]
+    MamResultsLost,
     #[error("the XMPP session is disconnected")]
     /// The XMPP session is disconnected.
     Disconnected,
