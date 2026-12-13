@@ -77,7 +77,7 @@ use crate::db::s2s_accounts::{
     OfflineAdmission, RemoteOfflineAdmissions, RemotePubSubSubscriptions, SubscriptionOutcome,
 };
 use crate::db::Database;
-use crate::permissions::host_grant::PrincipalEvidence;
+use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness};
 use crate::pubsub_authz::{denied_read_error, pep_read_decision, ContactDirectory, ReadDecision};
 use crate::s2s::remote_content::{sanitize_message, RemoteSource};
 use crate::s2s::route::{AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal};
@@ -319,17 +319,23 @@ pub(crate) fn admits_at(
     account: &BareJid,
     principal: &RemotePrincipal,
 ) -> bool {
+    let evidence = PrincipalEvidence::of(principal);
     let Some(witness) = super::handlers::presence::principal_witness(
         state,
         account,
         principal.account().as_bare_jid(),
-        &PrincipalEvidence::of(principal),
+        &evidence,
     ) else {
         return false;
     };
-    witness
-        .remote()
-        .is_some_and(|remote| remote.admission().is_ok())
+    match witness {
+        // The tenant treats a co-hosted administrator as served. Admit
+        // that request only on loopback, subject to the usual account checks.
+        PrincipalWitness::Served => {
+            matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
+        }
+        PrincipalWitness::Remote(remote) => remote.admission().is_ok(),
+    }
 }
 
 /// Whether `account` is an account of the tenant it is at that has not been

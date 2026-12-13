@@ -1560,6 +1560,14 @@ fn a_co_hosted_home_is_admitted_without_privilege_and_never_on_a_stream() {
         claimed.remote().map(|remote| remote.admission()),
         Some(Err(RemoteRefusal::CoHostedDomainOnStream))
     );
+    // Configuring the same account as an administrator cannot authenticate
+    // a peer stream claiming its identity.
+    let admin_policy = policy.clone().with_admins([guest.clone()]);
+    let claimed = admin_policy.witness(&guest, &PrincipalEvidence::Stream(stream));
+    assert_eq!(
+        claimed.remote().map(|remote| remote.admission()),
+        Some(Err(RemoteRefusal::CoHostedDomainOnStream))
+    );
     // A home the policy is not told of is not admitted while S2S is off.
     let stranger: jid::BareJid = "eve@stranger.test".parse().expect("bare JID");
     assert!(!policy
@@ -2115,9 +2123,23 @@ async fn an_account_reads_the_profile_photo_of_an_account_of_another_tenant() {
 
 #[tokio::test]
 async fn an_account_that_blocks_a_reader_of_another_tenant_shows_it_no_photo() {
-    let server = Server::hosting().await;
+    assert_blocked_profile(&Server::hosting().await).await;
+}
+
+async fn with_co_hosted_admin() -> Server {
+    let mut host = tenant(RAWKODE.domain, RAWKODE.host);
+    host.admins.push("gus@example.com".to_owned());
+    Server::start(&[tenant(DEFAULT.domain, DEFAULT.host), host]).await
+}
+
+#[tokio::test]
+async fn a_co_hosted_admin_cannot_bypass_a_profile_block() {
+    assert_blocked_profile(&with_co_hosted_admin().await).await;
+}
+
+async fn assert_blocked_profile(server: &Server) {
     let mut stefan = server.account_of(&RAWKODE, "stefan").await;
-    store_card(&server, "stefan@rawkode.chat").await;
+    store_card(server, "stefan@rawkode.chat").await;
     let mut gus = server.account_of(&DEFAULT, "gus").await;
     stefan
         .send(
@@ -2158,77 +2180,86 @@ async fn an_account_that_blocks_a_reader_of_another_tenant_shows_it_no_photo() {
 async fn an_account_reads_the_avatar_nodes_of_an_account_of_another_tenant() {
     for (host, reader_home) in directions() {
         let server = Server::hosting().await;
-        let _stefan = server.account_of(&host, "stefan").await;
-        let stefan_jid = ["stefan@", host.domain].concat();
-        let account: jid::BareJid = stefan_jid.parse().expect("an account JID");
-        let mut gus = server.account_of(&reader_home, "gus").await;
-        let storage = &server.state.deps.protocol.pubsub_storage;
-        for (node, payload) in [
-            (
-                "urn:xmpp:avatar:data",
-                Element::builder("data", "urn:xmpp:avatar:data")
-                    .append("iVBORw0KGgo=")
-                    .build(),
-            ),
-            (
-                "urn:xmpp:avatar:metadata",
-                Element::builder("metadata", "urn:xmpp:avatar:metadata")
-                    .append(
-                        Element::builder("info", "urn:xmpp:avatar:metadata")
-                            .attr(attr!("id"), "abc")
-                            .attr(attr!("bytes"), "8")
-                            .attr(attr!("type"), "image/png")
-                            .attr(attr!("width"), "1")
-                            .attr(attr!("height"), "1")
-                            .build(),
-                    )
-                    .build(),
-            ),
-        ] {
-            let item = waddle_xmpp::pubsub::PubSubItem::new(Some("abc".to_owned()), Some(payload));
-            storage
-                .publish_item(&account, node, &item, Some(&account), true)
-                .await
-                .expect("a published item");
-            // The requests a client makes: the newest metadata item, and the
-            // data item the metadata named.
-            let mut items = Element::builder("items", "http://jabber.org/protocol/pubsub")
-                .attr(attr!("node"), node);
-            items = if node == "urn:xmpp:avatar:data" {
-                items.append(
-                    Element::builder("item", "http://jabber.org/protocol/pubsub")
+        assert_avatar_nodes(&server, &host, &reader_home).await;
+    }
+}
+
+#[tokio::test]
+async fn a_co_hosted_admin_reads_the_avatar_nodes_of_an_account_of_the_administered_tenant() {
+    assert_avatar_nodes(&with_co_hosted_admin().await, &RAWKODE, &DEFAULT).await;
+}
+
+async fn assert_avatar_nodes(server: &Server, host: &Tenant, reader_home: &Tenant) {
+    let _stefan = server.account_of(host, "stefan").await;
+    let stefan_jid = ["stefan@", host.domain].concat();
+    let account: jid::BareJid = stefan_jid.parse().expect("an account JID");
+    let mut gus = server.account_of(reader_home, "gus").await;
+    let storage = &server.state.deps.protocol.pubsub_storage;
+    for (node, payload) in [
+        (
+            "urn:xmpp:avatar:data",
+            Element::builder("data", "urn:xmpp:avatar:data")
+                .append("iVBORw0KGgo=")
+                .build(),
+        ),
+        (
+            "urn:xmpp:avatar:metadata",
+            Element::builder("metadata", "urn:xmpp:avatar:metadata")
+                .append(
+                    Element::builder("info", "urn:xmpp:avatar:metadata")
                         .attr(attr!("id"), "abc")
+                        .attr(attr!("bytes"), "8")
+                        .attr(attr!("type"), "image/png")
+                        .attr(attr!("width"), "1")
+                        .attr(attr!("height"), "1")
                         .build(),
                 )
-            } else {
-                items.attr(attr!("max_items"), "1")
-            };
-            let pubsub = Element::builder("pubsub", "http://jabber.org/protocol/pubsub")
-                .append(items.build())
-                .build();
-            let answer = gus.get(&stefan_jid, "avatar", pubsub).await;
-            let from = (host.domain, reader_home.domain, node);
-            assert_eq!(answer.attr("type"), Some("result"), "{from:?}: {answer:?}");
-            let ns = "http://jabber.org/protocol/pubsub";
-            let delivered = answer
-                .get_child("pubsub", ns)
-                .and_then(|pubsub| pubsub.get_child("items", ns))
-                .and_then(|items| items.get_child("item", ns))
-                .unwrap_or_else(|| panic!("{from:?}: no item in {answer:?}"));
-            assert_eq!(delivered.attr("id"), Some("abc"), "{from:?}: {answer:?}");
-            let payload = delivered
-                .children()
-                .next()
-                .unwrap_or_else(|| panic!("{from:?}: an empty item in {answer:?}"));
-            if node == "urn:xmpp:avatar:data" {
-                assert_eq!(payload.text(), "iVBORw0KGgo=", "{from:?}: {answer:?}");
-            } else {
-                let info = payload
-                    .get_child("info", "urn:xmpp:avatar:metadata")
-                    .unwrap_or_else(|| panic!("{from:?}: no info in {answer:?}"));
-                assert_eq!(info.attr("id"), Some("abc"), "{from:?}: {answer:?}");
-                assert_eq!(info.attr("type"), Some("image/png"), "{from:?}: {answer:?}");
-            }
+                .build(),
+        ),
+    ] {
+        let item = waddle_xmpp::pubsub::PubSubItem::new(Some("abc".to_owned()), Some(payload));
+        storage
+            .publish_item(&account, node, &item, Some(&account), true)
+            .await
+            .expect("a published item");
+        // The requests a client makes: the newest metadata item, and the
+        // data item the metadata named.
+        let mut items = Element::builder("items", "http://jabber.org/protocol/pubsub")
+            .attr(attr!("node"), node);
+        items = if node == "urn:xmpp:avatar:data" {
+            items.append(
+                Element::builder("item", "http://jabber.org/protocol/pubsub")
+                    .attr(attr!("id"), "abc")
+                    .build(),
+            )
+        } else {
+            items.attr(attr!("max_items"), "1")
+        };
+        let pubsub = Element::builder("pubsub", "http://jabber.org/protocol/pubsub")
+            .append(items.build())
+            .build();
+        let answer = gus.get(&stefan_jid, "avatar", pubsub).await;
+        let from = (host.domain, reader_home.domain, node);
+        assert_eq!(answer.attr("type"), Some("result"), "{from:?}: {answer:?}");
+        let ns = "http://jabber.org/protocol/pubsub";
+        let delivered = answer
+            .get_child("pubsub", ns)
+            .and_then(|pubsub| pubsub.get_child("items", ns))
+            .and_then(|items| items.get_child("item", ns))
+            .unwrap_or_else(|| panic!("{from:?}: no item in {answer:?}"));
+        assert_eq!(delivered.attr("id"), Some("abc"), "{from:?}: {answer:?}");
+        let payload = delivered
+            .children()
+            .next()
+            .unwrap_or_else(|| panic!("{from:?}: an empty item in {answer:?}"));
+        if node == "urn:xmpp:avatar:data" {
+            assert_eq!(payload.text(), "iVBORw0KGgo=", "{from:?}: {answer:?}");
+        } else {
+            let info = payload
+                .get_child("info", "urn:xmpp:avatar:metadata")
+                .unwrap_or_else(|| panic!("{from:?}: no info in {answer:?}"));
+            assert_eq!(info.attr("id"), Some("abc"), "{from:?}: {answer:?}");
+            assert_eq!(info.attr("type"), Some("image/png"), "{from:?}: {answer:?}");
         }
     }
 }
