@@ -1076,6 +1076,15 @@ pub struct InboundPresence {
     pub error: Option<StanzaError>,
 }
 
+impl InboundPresence {
+    /// The rejected room operation, only when the server identifies it.
+    #[must_use]
+    pub fn muc_error_kind(&self) -> Option<super::MucPresenceErrorKind> {
+        let condition = self.error.as_ref()?.application_condition.as_ref()?;
+        super::MucPresenceErrorKind::from_condition(&condition.namespace, &condition.name)
+    }
+}
+
 /// Parsed `<muji xmlns='urn:xmpp:jingle:muji:0'>` extension on a MUC
 /// presence. Wire-typed because chat-side consumers want the
 /// preparing-vs-active distinction without re-parsing the element

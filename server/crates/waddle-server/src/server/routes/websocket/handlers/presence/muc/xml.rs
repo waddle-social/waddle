@@ -1,3 +1,5 @@
+use waddle_xmpp_core::presence::MucPresenceErrorKind;
+
 use super::{
     element_to_xml, stanza_to_xml, Affiliation, BareJid, DefinedCondition, Element, ErrorType,
     FullJid, Role, Stanza, StanzaError, WebSocketState,
@@ -113,6 +115,7 @@ pub(super) fn build_muc_conflict_presence_xml(
     to_jid: &FullJid,
 ) -> String {
     build_muc_presence_error_xml(
+        MucPresenceErrorKind::Join,
         room_jid,
         nick,
         to_jid,
@@ -125,15 +128,11 @@ pub(super) fn build_muc_conflict_presence_xml(
     )
 }
 
-/// Build a `<presence type='error'>` MUC join failure response.
-///
-/// Per the typed-payloads hard rule (CLAUDE.md), the error type and
-/// condition flow as a typed
-/// [`xmpp_parsers::stanza_error::StanzaError`] — never as `&str`. The
-/// `<error/>` element is serialised via the upstream
-/// `From<StanzaError> for Element` impl so the wire shape is identical
-/// to the legacy `Element::builder("error", …)` literal.
+/// XEP-0045 §7.2 and §7.6 use the same error shape for rejected joins
+/// and nickname updates. Identify the operation with an RFC 6120 §8.3.4
+/// application condition alongside the standard condition and MUC payload.
 pub(in crate::server::routes::websocket::handlers::presence) fn build_muc_presence_error_xml(
+    operation: MucPresenceErrorKind,
     room_jid: &BareJid,
     nick: &str,
     to_jid: &FullJid,
@@ -147,6 +146,7 @@ pub(in crate::server::routes::websocket::handlers::presence) fn build_muc_presen
     // erroring entity (`<error by='room@service'>`); preserve an
     // explicitly-set `by` should a caller ever provide one.
     error.by.get_or_insert_with(|| room_jid.clone().into());
+    error.other = Some(operation.into());
 
     element_to_xml(
         Element::builder("presence", waddle_xmpp::ns::JABBER_CLIENT)

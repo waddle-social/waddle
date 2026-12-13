@@ -46,6 +46,7 @@ mod stanza;
 mod status_preference;
 mod sticker_verbs;
 mod stories;
+mod threads;
 mod types;
 
 #[cfg(test)]
@@ -163,6 +164,10 @@ pub use space_images::{WaddleSpaceImage, WaddleSpaceImageKind};
 pub use status_preference::{WaddleManualStatus, WaddleStatusPreference};
 pub use stories::{
     WaddleStory, WaddleStoryPost, WaddleStoryReaction, WaddleStoryReactions, WaddleStoryRead,
+};
+pub use threads::{
+    WaddleThreadCallAnchor, WaddleThreadCallEnded, WaddleThreadEntry, WaddleThreadSort,
+    WaddleThreadStatusFilter, WaddleThreadsPage,
 };
 pub use types::*;
 

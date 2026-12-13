@@ -27,6 +27,7 @@ use super::{
 };
 use super::{get_managed_channel_for_room, parse_room_jid_context};
 use super::{resolve_managed_channel_admission, server_permission_allowed};
+use waddle_xmpp_core::presence::MucPresenceErrorKind;
 
 #[cfg(test)]
 pub async fn handle_muc_join(
@@ -880,7 +881,9 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) fn bounce_muc_
         condition = condition.as_str(),
         "MUC leave bounced: room ownership unreachable"
     );
+    // Refusing an unavailable presence cannot be a join failure.
     vec![build_muc_presence_error_xml(
+        MucPresenceErrorKind::Update,
         room_jid,
         nick,
         sender_jid,
@@ -918,6 +921,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) fn deny_join_a
         &denial,
     );
     vec![build_muc_presence_error_xml(
+        MucPresenceErrorKind::Join,
         room_jid,
         nick,
         sender_jid,

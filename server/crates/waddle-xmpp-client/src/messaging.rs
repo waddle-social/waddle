@@ -72,6 +72,7 @@ pub use types::{
     MucStatus, MujiPresence, PresenceHat, ReactionPayload, ReferenceData, RetractionPayload,
     SendMessageOptions, SharedFile, SharedFileDisposition,
 };
+pub use waddle_xmpp_core::presence::MucPresenceErrorKind;
 /// Re-export the xmpp-parsers Jingle types Waddle's call surface
 /// owns so downstream crates (notably the wasm bindings, which
 /// don't depend on xmpp-parsers directly) can use the typed

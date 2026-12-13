@@ -681,6 +681,12 @@ pub enum WaddleMucRole {
     None,
 }
 
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaddleMucPresenceErrorKind {
+    Join,
+    Update,
+}
+
 #[derive(uniffi::Record, Clone)]
 pub struct WaddlePresence {
     pub from: Option<String>,
@@ -727,6 +733,9 @@ pub struct WaddlePresence {
     /// that absence IS the leave marker. Drives the chat-side
     /// "N in call" indicator and the per-tile call badge.
     pub muji: Option<WaddleMujiPresence>,
+    /// Rejected room operation, absent for unclassified errors.
+    #[uniffi(default = None)]
+    pub muc_error_kind: Option<WaddleMucPresenceErrorKind>,
     /// XEP-0172 display name the room stamps on an occupant's presence
     /// (for Waddle accounts, the identity provider's name). Display only:
     /// identify the occupant by `muc_jid`. `None`: show the localpart.

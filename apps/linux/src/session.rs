@@ -30,9 +30,9 @@ use waddle_xmpp_client_ffi::{
     WaddleExtensionCommand, WaddleExtensionCommandResult, WaddleExtensionFormField,
     WaddleFallbackRange, WaddleInboxEntry, WaddleInboxMessageContent, WaddleInboxReadFilter,
     WaddleMarkupSpan, WaddleMentionDirectory, WaddleMentionTarget, WaddleMessage,
-    WaddleMessageAudience, WaddlePresence, WaddleReference, WaddleReplyTarget,
-    WaddleSendMessageOutcome, WaddleSendOptions, WaddleSharedFile, WaddleStanzaId,
-    WaddleStatusPreference, WaddleStickerHash, WaddleStickerRef, WaddleTopology,
+    WaddleMessageAudience, WaddleMucPresenceErrorKind, WaddlePresence, WaddleReference,
+    WaddleReplyTarget, WaddleSendMessageOutcome, WaddleSendOptions, WaddleSharedFile,
+    WaddleStanzaId, WaddleStatusPreference, WaddleStickerHash, WaddleStickerRef, WaddleTopology,
     WaddleUserSearchEntry,
 };
 use waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri;
@@ -236,7 +236,13 @@ impl WaddleEventListener for Forwarder {
             WaddleClientEvent::DeliveryFailed { stanza_id } => {
                 SessionEvent::DeliveryFailed(stanza_id)
             }
-            WaddleClientEvent::Presence { presence } => SessionEvent::Presence(Box::new(presence)),
+            WaddleClientEvent::Presence { presence } => {
+                // Update refusals change neither the roster nor a pending join.
+                if presence.muc_error_kind == Some(WaddleMucPresenceErrorKind::Update) {
+                    return;
+                }
+                SessionEvent::Presence(Box::new(presence))
+            }
             WaddleClientEvent::AvatarChanged { jid, avatar_id } => SessionEvent::AvatarChanged {
                 jid: jid.to_string(),
                 avatar_id,

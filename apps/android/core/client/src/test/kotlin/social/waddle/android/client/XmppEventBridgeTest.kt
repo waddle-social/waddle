@@ -4,11 +4,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import social.waddle.client.ffi.WaddleClientEvent
+import social.waddle.client.ffi.WaddleMucPresenceErrorKind
 
 class XmppEventBridgeTest {
     private val bridge = XmppEventBridge()
 
     private fun received(): XmppEvent? = bridge.events.tryReceive().getOrNull()
+
+    @Test
+    fun `a rejected update does not settle a room join`() {
+        val error = testPresence(presenceType = "error")
+        bridge.onEvent(WaddleClientEvent.Presence(error.copy(mucErrorKind = WaddleMucPresenceErrorKind.UPDATE)))
+        assertNull(received())
+
+        val join = error.copy(mucErrorKind = WaddleMucPresenceErrorKind.JOIN)
+        bridge.onEvent(WaddleClientEvent.Presence(join))
+        assertEquals(XmppEvent.Presence(join), received())
+        bridge.onEvent(WaddleClientEvent.Presence(error))
+        assertEquals(XmppEvent.Presence(error), received())
+    }
 
     @Test
     fun `maps every client event variant`() {

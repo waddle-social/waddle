@@ -487,6 +487,10 @@ pub(crate) fn mds_catchup_entry_to_ffi(entry: MdsCatchupEntry) -> WaddleMdsDispl
 /// stringified only here, at the FFI boundary.
 pub(crate) fn presence_to_ffi(pres: InboundPresence) -> WaddlePresence {
     WaddlePresence {
+        muc_error_kind: pres.muc_error_kind().map(|kind| match kind {
+            messaging::MucPresenceErrorKind::Join => crate::WaddleMucPresenceErrorKind::Join,
+            messaging::MucPresenceErrorKind::Update => crate::WaddleMucPresenceErrorKind::Update,
+        }),
         display_name: pres.display_name,
         from: pres.from,
         to: pres.to,
@@ -2420,6 +2424,48 @@ mod tests {
         assert!(ffi.error_condition.is_none());
         assert!(ffi.error_type.is_none());
         assert!(ffi.error_text.is_none());
+    }
+
+    #[test]
+    fn xep0045_presence_rejections_preserve_the_operation_independently_of_the_condition() {
+        use crate::WaddleMucPresenceErrorKind;
+        for (name, namespace, expected) in [
+            (
+                "join-rejected",
+                "urn:waddle:muc:0",
+                Some(WaddleMucPresenceErrorKind::Join),
+            ),
+            (
+                "update-rejected",
+                "urn:waddle:muc:0",
+                Some(WaddleMucPresenceErrorKind::Update),
+            ),
+            ("update-rejected", "urn:example:unknown", None),
+        ] {
+            let stanza = Element::builder("presence", "jabber:client")
+                .attr(minidom::rxml::xml_ncname!("type").to_owned(), "error")
+                .append(Element::builder("x", "http://jabber.org/protocol/muc").build())
+                .append(
+                    Element::builder("error", "jabber:client")
+                        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "cancel")
+                        .append(
+                            Element::builder(
+                                "not-acceptable",
+                                "urn:ietf:params:xml:ns:xmpp-stanzas",
+                            )
+                            .build(),
+                        )
+                        .append(Element::builder(name, namespace).build())
+                        .build(),
+                )
+                .build();
+            let Some(MessagingEvent::Presence(pres)) = messaging::parse(&stanza) else {
+                panic!("expected Presence variant");
+            };
+            let ffi = presence_to_ffi(*pres);
+            assert_eq!(ffi.muc_error_kind, expected);
+            assert_eq!(ffi.error_condition.as_deref(), Some("not-acceptable"));
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import social.waddle.client.ffi.WaddleClientEvent
 import social.waddle.client.ffi.WaddleEventListener
+import social.waddle.client.ffi.WaddleMucPresenceErrorKind
 
 /**
  * FFI listener → domain event bridge. Callbacks arrive on Rust/tokio
@@ -44,7 +45,10 @@ class XmppEventBridge : WaddleEventListener {
     /** Events carried by stanzas; `null` for those with no domain event. */
     private fun stanzaEventOf(event: WaddleClientEvent): XmppEvent? = when (event) {
         is WaddleClientEvent.Message -> XmppEvent.Message(event.message)
-        is WaddleClientEvent.Presence -> XmppEvent.Presence(event.presence)
+        // Update refusals change neither the roster nor a pending join.
+        is WaddleClientEvent.Presence -> event.presence
+            .takeUnless { it.mucErrorKind == WaddleMucPresenceErrorKind.UPDATE }
+            ?.let { XmppEvent.Presence(it) }
         is WaddleClientEvent.DeliveryAcked -> XmppEvent.DeliveryAcked(event.stanzaId)
         is WaddleClientEvent.DeliveryFailed -> XmppEvent.DeliveryFailed(event.stanzaId)
         is WaddleClientEvent.MessageRejected ->

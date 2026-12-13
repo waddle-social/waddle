@@ -273,6 +273,7 @@ mod tests {
             muc_destroyed: false,
             vcard_avatar: None,
             idle_since: None,
+            muc_error_kind: None,
             error_condition: None,
             error_type: None,
             error_text: None,

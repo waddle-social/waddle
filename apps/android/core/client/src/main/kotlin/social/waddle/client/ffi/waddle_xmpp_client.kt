@@ -1053,6 +1053,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_story_reactions(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_threads(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_domain(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_host_meta_json_url(
@@ -1429,6 +1431,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_publish_story(
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_publish_story_reads(`ptr`: Long,`reads`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_story_reactions(`ptr`: Long,`authorJid`: RustBuffer.ByValue,`storyId`: RustBuffer.ByValue,`emojis`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_threads(`ptr`: Long,`status`: RustBuffer.ByValue,`sort`: RustBuffer.ByValue,`search`: RustBuffer.ByValue,`channel`: RustBuffer.ByValue,`pageSize`: Int,`afterCursor`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_clone_waddlehomeserverlookup(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
@@ -2077,6 +2081,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_story_reactions() != 4359) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_threads() != 28307) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_domain() != 47527) {
@@ -3850,6 +3857,11 @@ public interface WaddleClientInterface {
      * author.
      */
     suspend fun `setStoryReactions`(`authorJid`: kotlin.String, `storyId`: kotlin.String, `emojis`: List<kotlin.String>)
+
+    /**
+     * Fetch one page of discussions, optionally scoped to a single room or peer.
+     */
+    suspend fun `fetchThreads`(`status`: WaddleThreadStatusFilter, `sort`: WaddleThreadSort, `search`: kotlin.String?, `channel`: kotlin.String?, `pageSize`: kotlin.UInt, `afterCursor`: kotlin.String?): WaddleThreadsPage
 
     companion object
 }
@@ -8210,6 +8222,30 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         // lift function
         { Unit },
 
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Fetch one page of discussions, optionally scoped to a single room or peer.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `fetchThreads`(`status`: WaddleThreadStatusFilter, `sort`: WaddleThreadSort, `search`: kotlin.String?, `channel`: kotlin.String?, `pageSize`: kotlin.UInt, `afterCursor`: kotlin.String?) : WaddleThreadsPage {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_threads(
+                uniffiHandle,
+                FfiConverterTypeWaddleThreadStatusFilter.lower(`status`),FfiConverterTypeWaddleThreadSort.lower(`sort`),FfiConverterOptionalString.lower(`search`),FfiConverterOptionalString.lower(`channel`),FfiConverterUInt.lower(`pageSize`),FfiConverterOptionalString.lower(`afterCursor`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleThreadsPage.lift(it) },
         // Error FFI converter
         WaddleException.ErrorHandler,
     )
@@ -14624,6 +14660,11 @@ data class WaddlePresence (
     var `muji`: WaddleMujiPresence?
     ,
     /**
+     * Rejected room operation, absent for unclassified errors.
+     */
+    var `mucErrorKind`: WaddleMucPresenceErrorKind? = null
+    ,
+    /**
      * XEP-0172 display name the room stamps on an occupant's presence
      * (for Waddle accounts, the identity provider's name). Display only:
      * identify the occupant by `muc_jid`. `None`: show the localpart.
@@ -14664,6 +14705,7 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypeWaddleMujiPresence.read(buf),
+            FfiConverterOptionalTypeWaddleMucPresenceErrorKind.read(buf),
             FfiConverterOptionalString.read(buf),
         )
     }
@@ -14688,6 +14730,7 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterBoolean.allocationSize(value.`handRaised`) +
             FfiConverterBoolean.allocationSize(value.`muted`) +
             FfiConverterOptionalTypeWaddleMujiPresence.allocationSize(value.`muji`) +
+            FfiConverterOptionalTypeWaddleMucPresenceErrorKind.allocationSize(value.`mucErrorKind`) +
             FfiConverterOptionalString.allocationSize(value.`displayName`)
     )
 
@@ -14711,6 +14754,7 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterBoolean.write(value.`handRaised`, buf)
             FfiConverterBoolean.write(value.`muted`, buf)
             FfiConverterOptionalTypeWaddleMujiPresence.write(value.`muji`, buf)
+            FfiConverterOptionalTypeWaddleMucPresenceErrorKind.write(value.`mucErrorKind`, buf)
             FfiConverterOptionalString.write(value.`displayName`, buf)
     }
 }
@@ -16587,6 +16631,170 @@ public object FfiConverterTypeWaddleStoryRead: FfiConverterRustBuffer<WaddleStor
 
 
 
+data class WaddleThreadCallAnchor (
+    var `kind`: kotlin.String
+    ,
+    var `media`: List<kotlin.String>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleThreadCallAnchor: FfiConverterRustBuffer<WaddleThreadCallAnchor> {
+    override fun read(buf: ByteBuffer): WaddleThreadCallAnchor {
+        return WaddleThreadCallAnchor(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleThreadCallAnchor) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterSequenceString.allocationSize(value.`media`)
+    )
+
+    override fun write(value: WaddleThreadCallAnchor, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterSequenceString.write(value.`media`, buf)
+    }
+}
+
+
+
+data class WaddleThreadCallEnded (
+    var `ended`: kotlin.String
+    ,
+    var `duration`: kotlin.String
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleThreadCallEnded: FfiConverterRustBuffer<WaddleThreadCallEnded> {
+    override fun read(buf: ByteBuffer): WaddleThreadCallEnded {
+        return WaddleThreadCallEnded(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleThreadCallEnded) = (
+            FfiConverterString.allocationSize(value.`ended`) +
+            FfiConverterString.allocationSize(value.`duration`)
+    )
+
+    override fun write(value: WaddleThreadCallEnded, buf: ByteBuffer) {
+            FfiConverterString.write(value.`ended`, buf)
+            FfiConverterString.write(value.`duration`, buf)
+    }
+}
+
+
+
+data class WaddleThreadEntry (
+    var `channel`: kotlin.String
+    ,
+    var `threadId`: kotlin.String
+    ,
+    var `lastStanzaId`: kotlin.String
+    ,
+    var `lastActivity`: kotlin.String
+    ,
+    var `unread`: kotlin.UInt
+    ,
+    var `replyCount`: kotlin.UInt
+    ,
+    var `hasUnread`: kotlin.Boolean
+    ,
+    var `rootAuthor`: kotlin.String?
+    ,
+    var `preview`: kotlin.String?
+    ,
+    var `threadTitle`: kotlin.String?
+    ,
+    var `callThread`: WaddleThreadCallAnchor?
+    ,
+    var `callThreadEnded`: WaddleThreadCallEnded?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleThreadEntry: FfiConverterRustBuffer<WaddleThreadEntry> {
+    override fun read(buf: ByteBuffer): WaddleThreadEntry {
+        return WaddleThreadEntry(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeWaddleThreadCallAnchor.read(buf),
+            FfiConverterOptionalTypeWaddleThreadCallEnded.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleThreadEntry) = (
+            FfiConverterString.allocationSize(value.`channel`) +
+            FfiConverterString.allocationSize(value.`threadId`) +
+            FfiConverterString.allocationSize(value.`lastStanzaId`) +
+            FfiConverterString.allocationSize(value.`lastActivity`) +
+            FfiConverterUInt.allocationSize(value.`unread`) +
+            FfiConverterUInt.allocationSize(value.`replyCount`) +
+            FfiConverterBoolean.allocationSize(value.`hasUnread`) +
+            FfiConverterOptionalString.allocationSize(value.`rootAuthor`) +
+            FfiConverterOptionalString.allocationSize(value.`preview`) +
+            FfiConverterOptionalString.allocationSize(value.`threadTitle`) +
+            FfiConverterOptionalTypeWaddleThreadCallAnchor.allocationSize(value.`callThread`) +
+            FfiConverterOptionalTypeWaddleThreadCallEnded.allocationSize(value.`callThreadEnded`)
+    )
+
+    override fun write(value: WaddleThreadEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`channel`, buf)
+            FfiConverterString.write(value.`threadId`, buf)
+            FfiConverterString.write(value.`lastStanzaId`, buf)
+            FfiConverterString.write(value.`lastActivity`, buf)
+            FfiConverterUInt.write(value.`unread`, buf)
+            FfiConverterUInt.write(value.`replyCount`, buf)
+            FfiConverterBoolean.write(value.`hasUnread`, buf)
+            FfiConverterOptionalString.write(value.`rootAuthor`, buf)
+            FfiConverterOptionalString.write(value.`preview`, buf)
+            FfiConverterOptionalString.write(value.`threadTitle`, buf)
+            FfiConverterOptionalTypeWaddleThreadCallAnchor.write(value.`callThread`, buf)
+            FfiConverterOptionalTypeWaddleThreadCallEnded.write(value.`callThreadEnded`, buf)
+    }
+}
+
+
+
 /**
  * XEP-0201 thread reference with optional parent for nested threads.
  */
@@ -16623,6 +16831,54 @@ public object FfiConverterTypeWaddleThreadTarget: FfiConverterRustBuffer<WaddleT
     override fun write(value: WaddleThreadTarget, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterOptionalString.write(value.`parent`, buf)
+    }
+}
+
+
+
+data class WaddleThreadsPage (
+    var `total`: kotlin.ULong
+    ,
+    var `unreadThreads`: kotlin.ULong
+    ,
+    var `nextCursor`: kotlin.String?
+    ,
+    var `entries`: List<WaddleThreadEntry>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleThreadsPage: FfiConverterRustBuffer<WaddleThreadsPage> {
+    override fun read(buf: ByteBuffer): WaddleThreadsPage {
+        return WaddleThreadsPage(
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeWaddleThreadEntry.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleThreadsPage) = (
+            FfiConverterULong.allocationSize(value.`total`) +
+            FfiConverterULong.allocationSize(value.`unreadThreads`) +
+            FfiConverterOptionalString.allocationSize(value.`nextCursor`) +
+            FfiConverterSequenceTypeWaddleThreadEntry.allocationSize(value.`entries`)
+    )
+
+    override fun write(value: WaddleThreadsPage, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`total`, buf)
+            FfiConverterULong.write(value.`unreadThreads`, buf)
+            FfiConverterOptionalString.write(value.`nextCursor`, buf)
+            FfiConverterSequenceTypeWaddleThreadEntry.write(value.`entries`, buf)
     }
 }
 
@@ -19657,6 +19913,40 @@ public object FfiConverterTypeWaddleMucInvitationEvent : FfiConverterRustBuffer<
 
 
 
+enum class WaddleMucPresenceErrorKind {
+
+    JOIN,
+    UPDATE;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleMucPresenceErrorKind: FfiConverterRustBuffer<WaddleMucPresenceErrorKind> {
+    override fun read(buf: ByteBuffer) = try {
+        WaddleMucPresenceErrorKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WaddleMucPresenceErrorKind) = 4UL
+
+    override fun write(value: WaddleMucPresenceErrorKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
 enum class WaddleMucRole {
 
     MODERATOR,
@@ -21408,6 +21698,76 @@ public object FfiConverterTypeWaddleStatusPreference : FfiConverterRustBuffer<Wa
 
 
 
+enum class WaddleThreadSort {
+
+    RECENT,
+    UNREAD,
+    REPLIES;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleThreadSort: FfiConverterRustBuffer<WaddleThreadSort> {
+    override fun read(buf: ByteBuffer) = try {
+        WaddleThreadSort.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WaddleThreadSort) = 4UL
+
+    override fun write(value: WaddleThreadSort, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+enum class WaddleThreadStatusFilter {
+
+    ALL,
+    UNREAD,
+    FOLLOWING;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleThreadStatusFilter: FfiConverterRustBuffer<WaddleThreadStatusFilter> {
+    override fun read(buf: ByteBuffer) = try {
+        WaddleThreadStatusFilter.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WaddleThreadStatusFilter) = 4UL
+
+    override fun write(value: WaddleThreadStatusFilter, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
 enum class WaddleWeekday {
 
     SUNDAY,
@@ -22778,6 +23138,70 @@ public object FfiConverterOptionalTypeWaddleStickerRef: FfiConverterRustBuffer<W
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeWaddleThreadCallAnchor: FfiConverterRustBuffer<WaddleThreadCallAnchor?> {
+    override fun read(buf: ByteBuffer): WaddleThreadCallAnchor? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWaddleThreadCallAnchor.read(buf)
+    }
+
+    override fun allocationSize(value: WaddleThreadCallAnchor?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWaddleThreadCallAnchor.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WaddleThreadCallAnchor?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWaddleThreadCallAnchor.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeWaddleThreadCallEnded: FfiConverterRustBuffer<WaddleThreadCallEnded?> {
+    override fun read(buf: ByteBuffer): WaddleThreadCallEnded? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWaddleThreadCallEnded.read(buf)
+    }
+
+    override fun allocationSize(value: WaddleThreadCallEnded?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWaddleThreadCallEnded.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WaddleThreadCallEnded?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWaddleThreadCallEnded.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeWaddleThreadTarget: FfiConverterRustBuffer<WaddleThreadTarget?> {
     override fun read(buf: ByteBuffer): WaddleThreadTarget? {
         if (buf.get().toInt() == 0) {
@@ -23184,6 +23608,38 @@ public object FfiConverterOptionalTypeWaddleMucAffiliation: FfiConverterRustBuff
         } else {
             buf.put(1)
             FfiConverterTypeWaddleMucAffiliation.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeWaddleMucPresenceErrorKind: FfiConverterRustBuffer<WaddleMucPresenceErrorKind?> {
+    override fun read(buf: ByteBuffer): WaddleMucPresenceErrorKind? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWaddleMucPresenceErrorKind.read(buf)
+    }
+
+    override fun allocationSize(value: WaddleMucPresenceErrorKind?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWaddleMucPresenceErrorKind.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WaddleMucPresenceErrorKind?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWaddleMucPresenceErrorKind.write(value, buf)
         }
     }
 }
@@ -24984,6 +25440,34 @@ public object FfiConverterSequenceTypeWaddleStoryRead: FfiConverterRustBuffer<Li
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeWaddleStoryRead.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWaddleThreadEntry: FfiConverterRustBuffer<List<WaddleThreadEntry>> {
+    override fun read(buf: ByteBuffer): List<WaddleThreadEntry> {
+        val len = buf.getInt()
+        return List<WaddleThreadEntry>(len) {
+            FfiConverterTypeWaddleThreadEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WaddleThreadEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWaddleThreadEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WaddleThreadEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWaddleThreadEntry.write(it, buf)
         }
     }
 }

@@ -50,6 +50,7 @@ use waddle_xmpp::xep::{
 };
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::mam::ThreadId;
+use waddle_xmpp_core::presence::MucPresenceErrorKind;
 use waddle_xmpp_core::xep0201::{build_thread_element, ThreadInfo, CLIENT_STANZA_NS};
 use waddle_xmpp_core::xep0359::{build_origin_id_element, NS_SID};
 use xmpp_parsers::jingle::SessionId;
@@ -178,6 +179,7 @@ async fn host_grant_call_refusal(
 
 fn terminal_muji_refusal(room_jid: &BareJid, nick: &str, sender_jid: &FullJid) -> Vec<String> {
     vec![super::muc::build_muc_presence_error_xml(
+        MucPresenceErrorKind::Update,
         room_jid,
         nick,
         sender_jid,
@@ -250,6 +252,7 @@ pub(crate) async fn try_handle_muc_presence_update(
             "MUC nick change denied (nicknames locked); no call state torn down"
         );
         return Some(vec![super::muc::build_muc_presence_error_xml(
+            MucPresenceErrorKind::Update,
             room_jid,
             nick,
             sender_jid,
@@ -272,7 +275,11 @@ pub(crate) async fn try_handle_muc_presence_update(
     if !clears_muji_presence {
         if let Some(error) = host_grant_call_refusal(state, room_jid).await {
             return Some(vec![super::muc::build_muc_presence_error_xml(
-                room_jid, nick, sender_jid, error,
+                MucPresenceErrorKind::Update,
+                room_jid,
+                nick,
+                sender_jid,
+                error,
             )]);
         }
     }

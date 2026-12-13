@@ -1775,6 +1775,11 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      */
     func setStoryReactions(authorJid: String, storyId: String, emojis: [String]) async throws
 
+    /**
+     * Fetch one page of discussions, optionally scoped to a single room or peer.
+     */
+    func fetchThreads(status: WaddleThreadStatusFilter, sort: WaddleThreadSort, search: String?, channel: String?, pageSize: UInt32, afterCursor: String?) async throws  -> WaddleThreadsPage
+
 }
 open class WaddleClient: WaddleClientProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -5493,6 +5498,26 @@ open func setStoryReactions(authorJid: String, storyId: String, emojis: [String]
             completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Fetch one page of discussions, optionally scoped to a single room or peer.
+     */
+open func fetchThreads(status: WaddleThreadStatusFilter, sort: WaddleThreadSort, search: String?, channel: String?, pageSize: UInt32, afterCursor: String?)async throws  -> WaddleThreadsPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_threads(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeWaddleThreadStatusFilter_lower(status),FfiConverterTypeWaddleThreadSort_lower(sort),FfiConverterOptionString.lower(search),FfiConverterOptionString.lower(channel),FfiConverterUInt32.lower(pageSize),FfiConverterOptionString.lower(afterCursor)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleThreadsPage_lift,
             errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
@@ -13525,6 +13550,10 @@ public struct WaddlePresence: Equatable, Hashable {
      */
     public var muji: WaddleMujiPresence?
     /**
+     * Rejected room operation, absent for unclassified errors.
+     */
+    public var mucErrorKind: WaddleMucPresenceErrorKind?
+    /**
      * XEP-0172 display name the room stamps on an occupant's presence
      * (for Waddle accounts, the identity provider's name). Display only:
      * identify the occupant by `muc_jid`. `None`: show the localpart.
@@ -13581,6 +13610,9 @@ public struct WaddlePresence: Equatable, Hashable {
          * "N in call" indicator and the per-tile call badge.
          */muji: WaddleMujiPresence?,
         /**
+         * Rejected room operation, absent for unclassified errors.
+         */mucErrorKind: WaddleMucPresenceErrorKind? = nil,
+        /**
          * XEP-0172 display name the room stamps on an occupant's presence
          * (for Waddle accounts, the identity provider's name). Display only:
          * identify the occupant by `muc_jid`. `None`: show the localpart.
@@ -13604,6 +13636,7 @@ public struct WaddlePresence: Equatable, Hashable {
         self.handRaised = handRaised
         self.muted = muted
         self.muji = muji
+        self.mucErrorKind = mucErrorKind
         self.displayName = displayName
     }
 
@@ -13642,6 +13675,7 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
                 handRaised: FfiConverterBool.read(from: &buf),
                 muted: FfiConverterBool.read(from: &buf),
                 muji: FfiConverterOptionTypeWaddleMujiPresence.read(from: &buf),
+                mucErrorKind: FfiConverterOptionTypeWaddleMucPresenceErrorKind.read(from: &buf),
                 displayName: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -13666,6 +13700,7 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
         FfiConverterBool.write(value.handRaised, into: &buf)
         FfiConverterBool.write(value.muted, into: &buf)
         FfiConverterOptionTypeWaddleMujiPresence.write(value.muji, into: &buf)
+        FfiConverterOptionTypeWaddleMucPresenceErrorKind.write(value.mucErrorKind, into: &buf)
         FfiConverterOptionString.write(value.displayName, into: &buf)
     }
 }
@@ -16182,6 +16217,208 @@ public func FfiConverterTypeWaddleStoryRead_lower(_ value: WaddleStoryRead) -> R
 }
 
 
+public struct WaddleThreadCallAnchor: Equatable, Hashable {
+    public var kind: String
+    public var media: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: String, media: [String]) {
+        self.kind = kind
+        self.media = media
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleThreadCallAnchor: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleThreadCallAnchor: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleThreadCallAnchor {
+        return
+            try WaddleThreadCallAnchor(
+                kind: FfiConverterString.read(from: &buf),
+                media: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleThreadCallAnchor, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.kind, into: &buf)
+        FfiConverterSequenceString.write(value.media, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadCallAnchor_lift(_ buf: RustBuffer) throws -> WaddleThreadCallAnchor {
+    return try FfiConverterTypeWaddleThreadCallAnchor.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadCallAnchor_lower(_ value: WaddleThreadCallAnchor) -> RustBuffer {
+    return FfiConverterTypeWaddleThreadCallAnchor.lower(value)
+}
+
+
+public struct WaddleThreadCallEnded: Equatable, Hashable {
+    public var ended: String
+    public var duration: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ended: String, duration: String) {
+        self.ended = ended
+        self.duration = duration
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleThreadCallEnded: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleThreadCallEnded: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleThreadCallEnded {
+        return
+            try WaddleThreadCallEnded(
+                ended: FfiConverterString.read(from: &buf),
+                duration: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleThreadCallEnded, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ended, into: &buf)
+        FfiConverterString.write(value.duration, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadCallEnded_lift(_ buf: RustBuffer) throws -> WaddleThreadCallEnded {
+    return try FfiConverterTypeWaddleThreadCallEnded.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadCallEnded_lower(_ value: WaddleThreadCallEnded) -> RustBuffer {
+    return FfiConverterTypeWaddleThreadCallEnded.lower(value)
+}
+
+
+public struct WaddleThreadEntry: Equatable, Hashable {
+    public var channel: String
+    public var threadId: String
+    public var lastStanzaId: String
+    public var lastActivity: String
+    public var unread: UInt32
+    public var replyCount: UInt32
+    public var hasUnread: Bool
+    public var rootAuthor: String?
+    public var preview: String?
+    public var threadTitle: String?
+    public var callThread: WaddleThreadCallAnchor?
+    public var callThreadEnded: WaddleThreadCallEnded?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channel: String, threadId: String, lastStanzaId: String, lastActivity: String, unread: UInt32, replyCount: UInt32, hasUnread: Bool, rootAuthor: String?, preview: String?, threadTitle: String?, callThread: WaddleThreadCallAnchor?, callThreadEnded: WaddleThreadCallEnded?) {
+        self.channel = channel
+        self.threadId = threadId
+        self.lastStanzaId = lastStanzaId
+        self.lastActivity = lastActivity
+        self.unread = unread
+        self.replyCount = replyCount
+        self.hasUnread = hasUnread
+        self.rootAuthor = rootAuthor
+        self.preview = preview
+        self.threadTitle = threadTitle
+        self.callThread = callThread
+        self.callThreadEnded = callThreadEnded
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleThreadEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleThreadEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleThreadEntry {
+        return
+            try WaddleThreadEntry(
+                channel: FfiConverterString.read(from: &buf),
+                threadId: FfiConverterString.read(from: &buf),
+                lastStanzaId: FfiConverterString.read(from: &buf),
+                lastActivity: FfiConverterString.read(from: &buf),
+                unread: FfiConverterUInt32.read(from: &buf),
+                replyCount: FfiConverterUInt32.read(from: &buf),
+                hasUnread: FfiConverterBool.read(from: &buf),
+                rootAuthor: FfiConverterOptionString.read(from: &buf),
+                preview: FfiConverterOptionString.read(from: &buf),
+                threadTitle: FfiConverterOptionString.read(from: &buf),
+                callThread: FfiConverterOptionTypeWaddleThreadCallAnchor.read(from: &buf),
+                callThreadEnded: FfiConverterOptionTypeWaddleThreadCallEnded.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleThreadEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.channel, into: &buf)
+        FfiConverterString.write(value.threadId, into: &buf)
+        FfiConverterString.write(value.lastStanzaId, into: &buf)
+        FfiConverterString.write(value.lastActivity, into: &buf)
+        FfiConverterUInt32.write(value.unread, into: &buf)
+        FfiConverterUInt32.write(value.replyCount, into: &buf)
+        FfiConverterBool.write(value.hasUnread, into: &buf)
+        FfiConverterOptionString.write(value.rootAuthor, into: &buf)
+        FfiConverterOptionString.write(value.preview, into: &buf)
+        FfiConverterOptionString.write(value.threadTitle, into: &buf)
+        FfiConverterOptionTypeWaddleThreadCallAnchor.write(value.callThread, into: &buf)
+        FfiConverterOptionTypeWaddleThreadCallEnded.write(value.callThreadEnded, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadEntry_lift(_ buf: RustBuffer) throws -> WaddleThreadEntry {
+    return try FfiConverterTypeWaddleThreadEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadEntry_lower(_ value: WaddleThreadEntry) -> RustBuffer {
+    return FfiConverterTypeWaddleThreadEntry.lower(value)
+}
+
+
 /**
  * XEP-0201 thread reference with optional parent for nested threads.
  */
@@ -16236,6 +16473,68 @@ public func FfiConverterTypeWaddleThreadTarget_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeWaddleThreadTarget_lower(_ value: WaddleThreadTarget) -> RustBuffer {
     return FfiConverterTypeWaddleThreadTarget.lower(value)
+}
+
+
+public struct WaddleThreadsPage: Equatable, Hashable {
+    public var total: UInt64
+    public var unreadThreads: UInt64
+    public var nextCursor: String?
+    public var entries: [WaddleThreadEntry]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(total: UInt64, unreadThreads: UInt64, nextCursor: String?, entries: [WaddleThreadEntry]) {
+        self.total = total
+        self.unreadThreads = unreadThreads
+        self.nextCursor = nextCursor
+        self.entries = entries
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleThreadsPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleThreadsPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleThreadsPage {
+        return
+            try WaddleThreadsPage(
+                total: FfiConverterUInt64.read(from: &buf),
+                unreadThreads: FfiConverterUInt64.read(from: &buf),
+                nextCursor: FfiConverterOptionString.read(from: &buf),
+                entries: FfiConverterSequenceTypeWaddleThreadEntry.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleThreadsPage, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.total, into: &buf)
+        FfiConverterUInt64.write(value.unreadThreads, into: &buf)
+        FfiConverterOptionString.write(value.nextCursor, into: &buf)
+        FfiConverterSequenceTypeWaddleThreadEntry.write(value.entries, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadsPage_lift(_ buf: RustBuffer) throws -> WaddleThreadsPage {
+    return try FfiConverterTypeWaddleThreadsPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadsPage_lower(_ value: WaddleThreadsPage) -> RustBuffer {
+    return FfiConverterTypeWaddleThreadsPage.lower(value)
 }
 
 
@@ -20345,6 +20644,73 @@ public func FfiConverterTypeWaddleMucInvitationEvent_lower(_ value: WaddleMucInv
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
+public enum WaddleMucPresenceErrorKind: Equatable, Hashable {
+
+    case join
+    case update
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleMucPresenceErrorKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleMucPresenceErrorKind: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleMucPresenceErrorKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleMucPresenceErrorKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .join
+
+        case 2: return .update
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleMucPresenceErrorKind, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .join:
+            writeInt(&buf, Int32(1))
+
+
+        case .update:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleMucPresenceErrorKind_lift(_ buf: RustBuffer) throws -> WaddleMucPresenceErrorKind {
+    return try FfiConverterTypeWaddleMucPresenceErrorKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleMucPresenceErrorKind_lower(_ value: WaddleMucPresenceErrorKind) -> RustBuffer {
+    return FfiConverterTypeWaddleMucPresenceErrorKind.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
 public enum WaddleMucRole: Equatable, Hashable {
 
     case moderator
@@ -22535,6 +22901,154 @@ public func FfiConverterTypeWaddleStatusPreference_lower(_ value: WaddleStatusPr
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
+public enum WaddleThreadSort: Equatable, Hashable {
+
+    case recent
+    case unread
+    case replies
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleThreadSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleThreadSort: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleThreadSort
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleThreadSort {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .recent
+
+        case 2: return .unread
+
+        case 3: return .replies
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleThreadSort, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .recent:
+            writeInt(&buf, Int32(1))
+
+
+        case .unread:
+            writeInt(&buf, Int32(2))
+
+
+        case .replies:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadSort_lift(_ buf: RustBuffer) throws -> WaddleThreadSort {
+    return try FfiConverterTypeWaddleThreadSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadSort_lower(_ value: WaddleThreadSort) -> RustBuffer {
+    return FfiConverterTypeWaddleThreadSort.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum WaddleThreadStatusFilter: Equatable, Hashable {
+
+    case all
+    case unread
+    case following
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleThreadStatusFilter: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleThreadStatusFilter: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleThreadStatusFilter
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleThreadStatusFilter {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .all
+
+        case 2: return .unread
+
+        case 3: return .following
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleThreadStatusFilter, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .all:
+            writeInt(&buf, Int32(1))
+
+
+        case .unread:
+            writeInt(&buf, Int32(2))
+
+
+        case .following:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadStatusFilter_lift(_ buf: RustBuffer) throws -> WaddleThreadStatusFilter {
+    return try FfiConverterTypeWaddleThreadStatusFilter.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleThreadStatusFilter_lower(_ value: WaddleThreadStatusFilter) -> RustBuffer {
+    return FfiConverterTypeWaddleThreadStatusFilter.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
 public enum WaddleWeekday: Equatable, Hashable {
 
     case sunday
@@ -23922,6 +24436,54 @@ fileprivate struct FfiConverterOptionTypeWaddleStickerRef: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWaddleThreadCallAnchor: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleThreadCallAnchor?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWaddleThreadCallAnchor.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWaddleThreadCallAnchor.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWaddleThreadCallEnded: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleThreadCallEnded?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWaddleThreadCallEnded.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWaddleThreadCallEnded.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeWaddleThreadTarget: FfiConverterRustBuffer {
     typealias SwiftType = WaddleThreadTarget?
 
@@ -24226,6 +24788,30 @@ fileprivate struct FfiConverterOptionTypeWaddleMucAffiliation: FfiConverterRustB
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeWaddleMucAffiliation.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWaddleMucPresenceErrorKind: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleMucPresenceErrorKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWaddleMucPresenceErrorKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWaddleMucPresenceErrorKind.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -25800,6 +26386,31 @@ fileprivate struct FfiConverterSequenceTypeWaddleStoryRead: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeWaddleThreadEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleThreadEntry]
+
+    public static func write(_ value: [WaddleThreadEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWaddleThreadEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WaddleThreadEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WaddleThreadEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWaddleThreadEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeWaddleUploadHeader: FfiConverterRustBuffer {
     typealias SwiftType = [WaddleUploadHeader]
 
@@ -26734,6 +27345,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_story_reactions() != 4359) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_threads() != 28307) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_domain() != 47527) {

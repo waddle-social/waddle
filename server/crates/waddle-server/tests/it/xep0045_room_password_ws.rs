@@ -138,6 +138,10 @@ fn assert_not_authorized(error_presence: &Element, room: &str, nick: &str) {
         .unwrap_or_else(|| panic!("presence error without <error>: {xml}"));
     assert_eq!(error.attr("type"), Some("auth"), "{xml}");
     assert!(
+        error.has_child("join-rejected", "urn:waddle:muc:0"),
+        "{xml}"
+    );
+    assert!(
         error
             .children()
             .any(|child| child.name() == "not-authorized" && child.ns() == NS_STANZAS),

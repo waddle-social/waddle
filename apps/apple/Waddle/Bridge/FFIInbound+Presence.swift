@@ -2,10 +2,10 @@ import Foundation
 import WaddleKit
 
 extension FFIInbound {
-    /// Nil when `from` is missing or unparseable: a presence without a
-    /// sender cannot be attributed.
+    /// An update refusal changes neither the roster nor a pending join.
+    /// Keep unclassified errors for the presence store's fallback.
     static func wirePresence(_ presence: WaddlePresence) -> WirePresence? {
-        guard let from = jid(presence.from) else { return nil }
+        guard presence.mucErrorKind != .update, let from = jid(presence.from) else { return nil }
         return WirePresence(
             from: from,
             kind: WirePresence.Kind(wire: presence.presenceType, errorCondition: presence.errorCondition),
