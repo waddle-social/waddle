@@ -60,28 +60,30 @@ self.addEventListener("fetch", (event) => {
 
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/_astro/") || PRECACHE_URLS.includes(url.pathname)) {
-    // Only content-addressed files are interchangeable between releases.
-    const hashed = /^\/_astro\/.+\.[\w-]{8}\.\w+$/.test(url.pathname);
-    event.respondWith(
-      caches.match(request, { cacheName: CACHE_NAME }).then(async (cached) => {
-        if (cached) return cached;
-        // Promote a shared hash when this release uses it, so retiring
-        // its original cache cannot evict it from under an open tab.
-        const retained = hashed && await caches.match(request);
-        const response = retained || await fetch(request);
-        if (response.ok) {
-          const clone = response.clone();
-          // A full cache must not turn a successful download into a failure.
-          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {}));
-        }
-        return response;
-      }),
-    );
+    event.respondWith(serveAsset(event, url.pathname));
     return;
   }
 
   // Everything else: network-only
 });
+
+async function serveAsset(event, path) {
+  const { request } = event;
+  const cached = await caches.match(request, { cacheName: CACHE_NAME });
+  if (cached) return cached;
+
+  // Any tab, including one running an older build, can request a retained
+  // hash. Copy hits into the active cache so they survive the next eviction.
+  const hashed = /^\/_astro\/.+\.[\w-]{8}\.\w+$/.test(path);
+  const retained = hashed && await caches.match(request);
+  const response = retained || await fetch(request);
+  if (response.ok) {
+    const clone = response.clone();
+    // A full cache must not turn a successful download into a failure.
+    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {}));
+  }
+  return response;
+}
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") {
