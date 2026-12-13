@@ -7,6 +7,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex;
+use waddle_xmpp::admin::NS_CALL_MUTE_ALL;
 use ws_common::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::minidom::Element;
 
@@ -1571,6 +1572,19 @@ async fn group_dm_room_advertises_rename_command() {
         items.contains(NODE_GROUP_DM_RENAME),
         "group-DM room command list should advertise rename: {items}"
     );
+
+    assert!(
+        !items.contains(NS_CALL_MUTE_ALL),
+        "group DM exposed host mute: {items}"
+    );
+    let mute_info = disco_info_node(
+        &mut alice,
+        &room_jid,
+        "group-dm-mute-command-info",
+        Some(NS_CALL_MUTE_ALL),
+    )
+    .await;
+    assert!(mute_info.contains("item-not-found"), "{mute_info}");
 
     let command_list_info = disco_info_node(
         &mut alice,

@@ -103,6 +103,9 @@ pub const NS_GROUP_DM_LEAVE: &str = "urn:waddle:group-dm:leave:0";
 /// group DM.
 pub const NS_GROUP_DM_RENAME: &str = "urn:waddle:group-dm:rename:0";
 
+/// XEP-0050 node that mutes the current audio in a room call.
+pub const NS_CALL_MUTE_ALL: &str = "urn:waddle:call:mute-all:0";
+
 /// Disco feature advertised by group-DM rooms so clients can classify them
 /// into the DM surface instead of the channel surface.
 pub const NS_GROUP_DM_FEATURE: &str = "urn:waddle:group-dm:0";

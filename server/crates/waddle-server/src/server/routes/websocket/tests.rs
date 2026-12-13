@@ -831,6 +831,24 @@ impl waddle_sfu::LiveKitAdmin for EmptyCallAdmin {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn room_publications<'a>(
+        &'a self,
+        _: waddle_sfu::AdminCallSite,
+        _: &'a waddle_sfu::CallId,
+    ) -> CallAdminFuture<'a, Vec<waddle_sfu::ParticipantPublications>> {
+        panic!("unexpected call publication listing")
+    }
+
+    fn mute_published_track<'a>(
+        &'a self,
+        _: waddle_sfu::AdminCallSite,
+        _: &'a waddle_sfu::CallId,
+        _: &'a waddle_sfu::Identity,
+        _: &'a waddle_sfu::TrackSid,
+    ) -> CallAdminFuture<'a, waddle_sfu::TrackMuteOutcome> {
+        panic!("unexpected track mute")
+    }
+
     fn room_occupancy<'a>(
         &'a self,
         _site: waddle_sfu::AdminCallSite,

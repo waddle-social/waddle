@@ -14,8 +14,8 @@ mod settings;
 pub use implementation::{
     current_trace_id, AccountSubject, AuditActor, AuditRecord, AuditResult, AuditService,
     AuditTrailError, AuditTrailStore, CallAuditEvent, CallEndReason, CallParticipant,
-    GuestInvitationId, GuestSubject, ModerationActor, ModerationAuditEvent, ModerationAuditRecord,
-    ParticipantLeaveReason, RoomOccupant, SfuId,
+    GuestInvitationId, GuestSubject, HostMuteTarget, ModerationActor, ModerationAuditEvent,
+    ModerationAuditRecord, ParticipantLeaveReason, RoomOccupant, SfuId,
 };
 pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
 pub use settings::CallSettingChangeRecord;

@@ -33,6 +33,7 @@ import type {
   DmReactionEvent,
   LiveDmMessage,
   LiveRoomMessage,
+  MucRole,
   OccupantPresence,
   PresenceUpdateEvent,
   ReactionEvent,
@@ -154,6 +155,8 @@ export type ClientEvents = {
   displayName: [bareJid: string, name: string];
   /** Our actual occupant nick in a room (from self-presence), or null after leaving. */
   ownOccupantNick: [roomJid: string, nick: string | null];
+  /** Our own live MUC role in a room (from self-presence), or null after leaving. */
+  ownRoomRole: [roomJid: string, role: MucRole | null];
   /** Our own occupancy of a room ended; `statusCodes` are the room's XEP-0045 status codes. */
   ownRoomDeparture: [roomJid: string, statusCodes: readonly number[], departure: OwnRoomDeparture];
   /** A room join was sent and waits for the room's answer; `roomJid` is the room's canonical key. */

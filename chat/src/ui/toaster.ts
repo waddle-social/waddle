@@ -16,9 +16,10 @@ export const toaster = createToaster({
 
 /**
  * `live` is ember: something happening right now (a call, a mention).
- * `neutral` is a plain notice. `danger` is a failure.
+ * `neutral` is a plain notice. `warning` is a partial/non-fatal warning.
+ * `danger` is a failure.
  */
-type ToastTone = "live" | "neutral" | "danger";
+type ToastTone = "live" | "neutral" | "warning" | "danger";
 
 export interface ToastOptions {
   title: string;
@@ -39,11 +40,13 @@ export interface ToastMeta {
 /**
  * zag's toast store only knows error/warning/loading/success/info and
  * looks the queue priority up by `type`, so a Waddle tone must never be
- * the `type`: `danger` rides on `error`, everything else on `info`, and
- * the tone itself travels in `meta`.
+ * the `type`: `danger` rides on `error`, `warning` on `warning`,
+ * everything else on `info`, and the tone itself travels in `meta`.
  */
-function zagTypeFor(tone: ToastTone): "error" | "info" {
-  return tone === "danger" ? "error" : "info";
+function zagTypeFor(tone: ToastTone): "error" | "warning" | "info" {
+  if (tone === "danger") return "error";
+  if (tone === "warning") return "warning";
+  return "info";
 }
 
 /**

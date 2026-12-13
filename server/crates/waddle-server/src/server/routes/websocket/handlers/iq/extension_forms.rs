@@ -35,7 +35,10 @@ impl CommandBoundary {
             Self::Extensions
         } else if node == REGISTER_DEVICE_NODE || node == DISABLE_DEVICE_NODE {
             Self::PushService
-        } else if node == waddle_xmpp::admin::NS_GROUP_DM_RENAME {
+        } else if matches!(
+            node,
+            waddle_xmpp::admin::NS_GROUP_DM_RENAME | waddle_xmpp::admin::NS_CALL_MUTE_ALL
+        ) {
             Self::MucRoom
         } else {
             Self::Server

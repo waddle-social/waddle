@@ -239,6 +239,7 @@ pub mod xep0045_s2s_inbound_muc_router;
 pub mod xep0045_voice_media_grants_ws;
 pub mod xep0045_voice_request_ws;
 pub mod xep0050_ad_hoc_commands_ws;
+pub mod xep0050_call_mute_all_ws;
 pub mod xep0054_0049_0191_ws;
 pub mod xep0054_s2s_account_vcard_ws;
 pub mod xep0055_user_search_ws;

@@ -260,6 +260,24 @@ impl LiveKitAdmin for ProbeAdmin {
         panic!("a caption probe must not update call participants")
     }
 
+    fn room_publications<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+    ) -> AdminResult<'a, Vec<waddle_sfu::ParticipantPublications>> {
+        panic!("unexpected call publication listing")
+    }
+
+    fn mute_published_track<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+        _: &'a waddle_sfu::TrackSid,
+    ) -> AdminResult<'a, waddle_sfu::TrackMuteOutcome> {
+        panic!("unexpected track mute")
+    }
+
     fn room_occupancy<'a>(
         &'a self,
         _: AdminCallSite,

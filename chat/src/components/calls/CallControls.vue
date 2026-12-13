@@ -73,6 +73,10 @@ const props = defineProps<{
   raisedHandAvailable?: boolean;
   /** True while this client currently has its hand raised. */
   raisedHandActive?: boolean;
+  /** True when the room advertises the moderator mute-all command (#1558). */
+  muteAllAvailable?: boolean;
+  /** True while a mute-all command is in flight. */
+  muteAllPending?: boolean;
   /** True for a room huddle, which you leave; a 1:1 call is hung up. */
   huddle?: boolean;
 }>();
@@ -91,6 +95,7 @@ const emit = defineEmits<{
   toggleChat: [];
   sendReaction: [emoji: string];
   toggleRaisedHand: [];
+  muteAll: [];
   openSettings: [];
   setViewMode: [mode: CallViewMode];
   toggleSelfView: [];
@@ -280,6 +285,11 @@ function selectReaction(emoji: string): void {
   closeReactions(true);
 }
 
+function onMuteAllClick(): void {
+  if (props.muteAllPending) return;
+  emit("muteAll");
+}
+
 function onDocumentPointerDown(event: PointerEvent): void {
   const target = event.target as Node | null;
   if (target && reactionsWrapEl.value?.contains(target)) return;
@@ -315,6 +325,7 @@ const ctlClass = cx(huddleCtl(), css({
   position: "relative",
   "& svg": { width: "20px", height: "20px", flex: "none" },
   _expanded: { bg: "action.subtle", color: "action.text" },
+  "&[aria-disabled='true']": { opacity: 0.6 },
   _focusVisible: { outline: "focus", outlineOffset: "2px" },
   _narrow: { width: "52px", height: "52px", px: 0 },
 }));
@@ -495,6 +506,18 @@ onBeforeUnmount(() => {
         @click="emit('toggleRaisedHand')"
       >
         <Hand aria-hidden="true" />
+      </button>
+    </AppTooltip>
+    <AppTooltip v-if="muteAllAvailable" label="Mute all">
+      <button
+        type="button"
+        :class="ctlClass"
+        aria-label="Mute all"
+        :aria-busy="muteAllPending ? 'true' : undefined"
+        :aria-disabled="muteAllPending ? 'true' : undefined"
+        @click="onMuteAllClick"
+      >
+        <MicOff aria-hidden="true" />
       </button>
     </AppTooltip>
     <AppTooltip :label="participantsOpen ? 'Close participants' : 'Open participants'">
