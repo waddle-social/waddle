@@ -5,48 +5,141 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import Waddle
 
+@MainActor
 final class AnimatedImageDecoderTests: XCTestCase {
-    func testLongGIFKeepsItsDurationWithinPixelAndFrameBudgets() throws {
+    func testFourSecondGIFKeepsAllOneHundredFrames() async throws {
+        let size = CGSize(width: 480, height: 360)
+        let gif = try encodedPicture(.gif, size: size, delays: Array(repeating: 0.04, count: 100))
+        let result = await AnimatedImageDecoder.decodeInBackground(gif, animated: true, maxPixelSize: 720)
+        let animation = try XCTUnwrap(result?.animation)
+        XCTAssertEqual(animation.count, 100)
+        var count = 0
+        while count < animation.count {
+            let frames = await animation.batch(startingAt: count)
+            guard !frames.isEmpty else { return XCTFail("Playback ended at frame \(count)") }
+            for frame in frames {
+                let image = try XCTUnwrap(frame.image)
+                XCTAssertEqual(image.width, 480)
+                XCTAssertEqual(image.height, 360)
+                XCTAssertEqual(frame.delay, 0.04, accuracy: 0.001)
+                count += 1
+            }
+        }
+        XCTAssertEqual(count, 100)
+    }
+
+    func testLongGIFKeepsItsDurationWithinPixelAndFrameBudgets() async throws {
         let delays = (0..<301).map { $0.isMultiple(of: 2) ? 0.04 : 0.09 }
         let naturalSize = CGSize(width: 400, height: 280)
         let gif = try encodedPicture(.gif, size: naturalSize, delays: delays)
-
-        // Small frames exercise the count limit; larger ones exercise the byte limit.
         let pixelLimits: [CGFloat] = [64, 320, .infinity]
-        for maxPixelSize in pixelLimits {
-            let decoded = try XCTUnwrap(AnimatedImageDecoder.decode(gif, animated: true, maxPixelSize: maxPixelSize))
-
-            XCTAssertGreaterThan(decoded.frames.count, 1)
-            XCTAssertLessThanOrEqual(decoded.frames.count, AnimatedImageDecoder.frameLimit)
-            XCTAssertLessThanOrEqual(
-                decoded.frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }, AnimatedImageDecoder.byteBudget
-            )
-            XCTAssertTrue(decoded.frames.allSatisfy { CGFloat(max($0.width, $0.height)) <= maxPixelSize })
-            XCTAssertEqual(decoded.frames.first?.width, Int(min(naturalSize.width, maxPixelSize)))
-            XCTAssertEqual(decoded.duration, delays.reduce(0, +), accuracy: 0.01)
+        for limit in pixelLimits {
+            let result = await AnimatedImageDecoder.decodeInBackground(gif, animated: true, maxPixelSize: limit)
+            let decoded = try XCTUnwrap(result)
+            let animation = try XCTUnwrap(decoded.animation)
             XCTAssertEqual(decoded.size, naturalSize)
+            XCTAssertEqual(decoded.poster.width, Int(min(naturalSize.width, limit)))
+            var duration = 0.0
+            var index = 0
+            var previousBytes = 0
+            let posterBytes = decoded.poster.bytesPerRow * decoded.poster.height
+            var displayedBytes = posterBytes
+            while index < animation.count {
+                let frames = await animation.batch(startingAt: index)
+                guard !frames.isEmpty else { return XCTFail("Playback stopped before the end") }
+                XCTAssertLessThanOrEqual(frames.count, 3)
+                var batchBytes = 0
+                for frame in frames {
+                    let image = try XCTUnwrap(frame.image)
+                    XCTAssertLessThanOrEqual(CGFloat(max(image.width, image.height)), limit)
+                    batchBytes += image.bytesPerRow * image.height
+                    XCTAssertEqual(frame.delay, delays[index], accuracy: 0.001)
+                    duration += frame.delay
+                    index += 1
+                }
+                XCTAssertLessThanOrEqual(posterBytes + displayedBytes + previousBytes + batchBytes, AnimatedImageDecoder.byteBudget)
+                let last = try XCTUnwrap(frames.last?.image)
+                displayedBytes = last.bytesPerRow * last.height
+                previousBytes = batchBytes
+            }
+            XCTAssertEqual(index, delays.count)
+            XCTAssertEqual(duration, delays.reduce(0, +), accuracy: 0.01)
         }
     }
 
-    func testSingleFrameGIFAndPNGKeepTheirNaturalSizeWhenDownsampled() throws {
+    func testSingleFrameGIFAndPNGKeepTheirNaturalSizeWhenDownsampled() async throws {
         let naturalSize = CGSize(width: 400, height: 280)
         for format in [UTType.gif, .png] {
             let data = try encodedPicture(format, size: naturalSize, delays: [0.1])
-            let decoded = try XCTUnwrap(AnimatedImageDecoder.decode(data, animated: true, maxPixelSize: 100))
-
-            XCTAssertEqual(decoded.frames.count, 1)
-            XCTAssertEqual(decoded.duration, 0)
+            let result = await AnimatedImageDecoder.decodeInBackground(data, animated: true, maxPixelSize: 100)
+            let decoded = try XCTUnwrap(result)
+            XCTAssertNil(decoded.animation)
             XCTAssertEqual(decoded.size, naturalSize)
-            XCTAssertEqual(decoded.frames.first?.width, 100)
-            XCTAssertEqual(decoded.frames.first?.height, 70)
+            XCTAssertEqual(decoded.poster.width, 100)
+            XCTAssertEqual(decoded.poster.height, 70)
         }
+    }
+
+    func testReducedMotionAndCancelledWorkDoNotDecodePlaybackFrames() async throws {
+        let gif = try encodedPicture(.gif, size: CGSize(width: 64, height: 48), delays: [0.04, 0.1])
+        let still = await AnimatedImageDecoder.decodeInBackground(gif, animated: false, maxPixelSize: 64)
+        XCTAssertNotNil(still?.poster)
+        XCTAssertNil(still?.animation)
+        let task = Task { await AnimatedImageDecoder.decodeInBackground(gif, animated: true, maxPixelSize: 64) }
+        task.cancel()
+        let result = await task.value
+        XCTAssertNil(result)
+
+        let image = await AnimatedImageDecoder.decodeInBackground(gif, animated: true, maxPixelSize: 64)
+        let animation = try XCTUnwrap(image?.animation)
+        let batch = Task { await animation.batch(startingAt: 0) }
+        batch.cancel()
+        let cancelled = await batch.value
+        XCTAssertTrue(cancelled.isEmpty)
     }
 }
 
 @MainActor
 final class AnimatedImagePlaybackTests: XCTestCase {
+    func testPlaybackCrossesBatchBoundariesLoopsAndStopsOnReplacement() async throws {
+        let gif = try encodedPicture(.gif, size: CGSize(width: 48, height: 32), delays: Array(repeating: 0.1, count: 7))
+        let result = await AnimatedImageDecoder.decodeInBackground(gif, animated: true, maxPixelSize: 48)
+        let image = try XCTUnwrap(result)
+        let window = try makeWindow()
+        defer { window.close() }
+        let view = PassthroughImageView(frame: try XCTUnwrap(window.contentView).bounds)
+        window.contentView?.addSubview(view)
+        try await show(window)
+        view.update(image: image, animates: true)
+        let layer = try XCTUnwrap(view.layer?.sublayers?.first)
+
+        // Observe actual layer changes. Allow more than one loop on a busy runner.
+        var last: AnyObject? = image.poster
+        var changes = 0
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            guard let picture = layer.contents as AnyObject?, picture !== last else { continue }
+            last = picture
+            if picture === image.poster {
+                if changes >= 4 { break }
+                changes = 0
+            } else {
+                changes += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(changes, 4)
+        XCTAssertTrue(last === image.poster, "Playback did not wrap to the first frame")
+
+        let replacement = await AnimatedImageDecoder.decodeInBackground(gif, animated: false, maxPixelSize: 24)
+        let still = try XCTUnwrap(replacement)
+        view.update(image: still, animates: false)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(layer.contents as AnyObject? === still.poster, "A cancelled loop overwrote its replacement")
+    }
+
     func testPlaybackFollowsAnimationSettingAndWindowMembership() async throws {
-        let image = try decodedGIF()
+        let image = try await decodedGIF()
         let window = try makeWindow()
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)
@@ -68,7 +161,7 @@ final class AnimatedImagePlaybackTests: XCTestCase {
     }
 
     func testPlaybackStopsOutsideTheScrollClipAndResumesOnReturn() async throws {
-        let image = try decodedGIF()
+        let image = try await decodedGIF()
         let window = try makeWindow()
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)
@@ -90,9 +183,10 @@ final class AnimatedImagePlaybackTests: XCTestCase {
         XCTAssertTrue(view.isPlaying)
     }
 
-    private func decodedGIF() throws -> DecodedAnimatedImage {
+    private func decodedGIF() async throws -> DecodedAnimatedImage {
         let gif = try encodedPicture(.gif, size: CGSize(width: 32, height: 32), delays: [0.1, 0.2])
-        return try XCTUnwrap(AnimatedImageDecoder.decode(gif, animated: true, maxPixelSize: 32))
+        let result = await AnimatedImageDecoder.decodeInBackground(gif, animated: true, maxPixelSize: 32)
+        return try XCTUnwrap(result)
     }
 
     private func makeWindow() throws -> NSWindow {
@@ -118,7 +212,7 @@ final class AnimatedImagePlaybackTests: XCTestCase {
     }
 }
 
-private func encodedPicture(_ format: UTType, size: CGSize, delays: [Double]) throws -> Data {
+func encodedPicture(_ format: UTType, size: CGSize, delays: [Double]) throws -> Data {
     let data = NSMutableData()
     let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, format.identifier as CFString, delays.count, nil))
     let context = try XCTUnwrap(CGContext(

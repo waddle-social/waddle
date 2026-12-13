@@ -57,7 +57,9 @@ final class TimelineWindowModel {
     @ObservationIgnored private var projection = TimelineLiveProjection()
     @ObservationIgnored private var enabled = false
     @ObservationIgnored private var hasOpened = false
-    @ObservationIgnored private var firstPaintCount = 25
+    // Start with three chunks so the newest messages can appear before
+    // the rest of the window is laid out. Geometry tunes later entries.
+    @ObservationIgnored private var firstPaintCount = 3 * TimelineChunks.size
     @ObservationIgnored private var resolving = false
     @ObservationIgnored private var awaitsLazyMarker = false
     @ObservationIgnored private var liveMarkerGeneration: Int?

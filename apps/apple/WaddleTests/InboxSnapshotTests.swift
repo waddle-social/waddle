@@ -81,6 +81,35 @@ final class InboxSnapshotTests: XCTestCase {
         let decryptedProbe = AttachmentSizeProbe()
         XCTAssertNotNil(renderHuddle(MeasureAttachment(probe: decryptedProbe) { decrypted }, theme: .daylight, width: 375))
         XCTAssertEqual(decryptedProbe.size, CGSize(width: 253, height: 126.5))
+
+        let source = try EncryptedUpload(sealing: InboxImageProtocol.landscape).source(at: file.url)
+        let pending = EncryptedAttachmentView(
+            file: file, source: source, kind: .image, isSticker: false, openRequested: .constant(false)
+        )
+        let pendingProbe = AttachmentSizeProbe()
+        let live = MeasureAttachment(probe: pendingProbe) { pending }.environment(\.messageMediaLoading, .liveTimeline)
+        XCTAssertNotNil(renderHuddle(live, theme: .daylight, width: 375))
+        XCTAssertEqual(pendingProbe.size, decryptedProbe.size)
+    }
+
+    func testLivePhotoReleasesDecryptedBytesAndOpensAgainFromTheMenu() async throws {
+        let upload = try EncryptedUpload(sealing: InboxImageProtocol.landscape)
+        let url = try XCTUnwrap(URL(string: "https://media.inbox.test/photo.enc"))
+        let file = SharedFile(url: url, mediaType: "image/png", width: 1200, height: 600, disposition: .inline)
+        let model = EncryptedAttachmentModel(file: file, source: upload.source(at: url))
+        await model.loadImage { _, _ in upload.ciphertext }
+        guard case .decrypted = model.phase else { return XCTFail("Expected the decrypted photo") }
+
+        model.releaseImage()
+        guard case .loading = model.phase else { return XCTFail("The row still holds the photo") }
+        await model.requestOpen()
+        XCTAssertTrue(model.openWhenLoaded)
+        await model.loadImage { _, _ in upload.ciphertext }
+        let preview = try XCTUnwrap(model.previewURL)
+        defer { DecryptedFileStore.remove(preview) }
+        model.releaseImage()
+        XCTAssertEqual(try Data(contentsOf: preview), InboxImageProtocol.landscape)
+        XCTAssertEqual(model.previewURL, preview)
     }
 
     func testCompactThreadLandscape() async throws {
@@ -106,6 +135,38 @@ final class InboxSnapshotTests: XCTestCase {
             size: CGSize(width: 375, height: 480)
         )
         XCTAssertTrue(InboxImageProtocol.requests.contains("landscape.png"))
+    }
+
+    func testURLOnlyGIFReleasesItsPlayerWithoutMovingTheTimeline() throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PerformanceImageProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let url = PerformanceImageProtocol.file.url.deletingLastPathComponent().appendingPathComponent("landscape.gif")
+        let content = VStack(spacing: 0) {
+            MessageImageAttachment(file: MessageContent.inlineImageFile(url), open: {})
+                .frame(width: 200)
+            Color.clear.frame(height: 2_000)
+        }
+        .environment(\.messageMediaLoading, .liveTimeline)
+        .environment(\.remoteImageStore, RemoteImageStore(session: session))
+
+        func hasPlayer(_ view: NSView) -> Bool {
+            view is PassthroughImageView || view.subviews.contains(where: hasPlayer)
+        }
+
+        try HostedSplitShell.withScrollWindow(content) { view, scroll in
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { hasPlayer(view) })
+            let height = scroll.contentView.documentRect.height
+            XCTAssertEqual(height, 2_150, accuracy: 1, "The 480 × 360 GIF fits the 200-point column")
+            HostedSplitShell.scrollTimeline(scroll, to: .bottom)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { true })
+            XCTAssertFalse(hasPlayer(view))
+            XCTAssertEqual(scroll.contentView.documentRect.height, height, accuracy: 1)
+            HostedSplitShell.scrollTimeline(scroll, to: .top)
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: view) { hasPlayer(view) })
+            XCTAssertEqual(scroll.contentView.documentRect.height, height, accuracy: 1)
+        }
     }
 
     func testVisibleInboxImageLoads() async throws {

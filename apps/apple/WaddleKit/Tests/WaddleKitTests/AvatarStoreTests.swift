@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import WaddleKit
 @testable import WaddleKitTestSupport
@@ -71,6 +72,31 @@ struct AvatarStoreTests {
         #expect(store.image(for: bob) == image(1))
         store.request(bob)
         #expect(lookups.calls.count == 1)
+    }
+
+    @Test func avatarReadersFollowOnlyTheirPeerIncludingEviction() async {
+        let (store, lookups, _) = store(maxCachedBytes: 1)
+        store.request(bob)
+        store.request(carol)
+        await lookups.waitForCalls(2)
+        let changed = ObservationFlag()
+        withObservationTracking {
+            _ = store.image(for: bob)
+        } onChange: {
+            changed.isSet = true
+        }
+        await lookups.answer(carol, with: .published(id: "c1", image: image(1)))
+        #expect(!changed.isSet)
+        let evicted = ObservationFlag()
+        withObservationTracking {
+            _ = store.image(for: carol)
+        } onChange: {
+            evicted.isSet = true
+        }
+        await lookups.answer(bob, with: .published(id: "b1", image: image(2)))
+        #expect(changed.isSet)
+        #expect(evicted.isSet)
+        #expect(store.image(for: carol) == nil)
     }
 
     @Test func atMostFourLookupsRunAtOnce() async {

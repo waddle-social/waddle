@@ -2,6 +2,7 @@
 import AppKit
 import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 import WaddleKit
 import XCTest
 @testable import Waddle
@@ -50,7 +51,7 @@ final class ConversationPerformanceTests: XCTestCase {
             let timeline = rooms.sample.coordinator.timelines.timeline(for: first)
             let newest = try XCTUnwrap(timeline.feedIndex.ids.last)
             let count = timeline.feedIndex.count
-            let range = (count - TimelineWindow.Sizes.standard.size)..<count
+            let range = (count - TimelineListMode.liveWindow.size)..<count
 
             measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
                 // Reset the other room before each sample, rather than timing a previous fill.
@@ -94,6 +95,51 @@ final class ConversationPerformanceTests: XCTestCase {
 
     func testScrollingUpWithLiveRows() throws {
         try measureTimelineScrolling(.up, liveRows: true)
+    }
+
+    /// GIFs arrive as bare links with no dimensions. The offscreen host
+    /// measures scrolling and image realization. Playback needs a visible window.
+    func testScrollingThroughInlineGIFsWithLiveRows() throws {
+        let gif = try XCTUnwrap(PerformanceImageProtocol.gifData)
+        XCTAssertTrue(AnimatedImageMedia.isAnimated(data: gif))
+        try withTimelineHostedRoom(keepsRowsLive: true, rowCount: 64) { room in
+            let directory = PerformanceImageProtocol.file.url.deletingLastPathComponent()
+            let urls = (0..<24).map { directory.appendingPathComponent("motion-\($0).gif") }
+            let messages = urls.enumerated().map { index, url in
+                SampleSession.performanceLiveMessage(in: room.timeline.conversation.jid, index: index, body: url.absoluteString)
+            }
+            room.sample.coordinator.timelines.ingest(contentsOf: messages)
+            // Position the sweep after the burst has been published. As
+            // each URL acquires dimensions, the document's end can move
+            // past the offset reached by the automatic arrival scroll.
+            let revision = room.timeline.revision
+            XCTAssertTrue(room.settle { room.state?.revision == revision })
+            let newest = try XCTUnwrap(urls.last)
+            for _ in 0..<4 {
+                room.scroll(to: .bottom)
+                room.rest()
+                if room.newestIsVisible && room.imageStore.cached(newest) == gif { break }
+            }
+            let height = room.scrollView.contentView.documentRect.height
+            XCTAssertTrue(room.newestIsVisible, "Expected the last row at offset \(room.offset) of \(height)")
+            XCTAssertEqual(room.imageStore.cached(newest), gif, "The newest GIF did not load")
+
+            let sweep = TimelineScrollSweep(scrollView: room.scrollView, hostView: room.content)
+            let result = sweep.run(.up, steps: 9)
+            recordScrollSweep(result)
+            XCTAssertTrue(result.checkNotClamped("Inline GIFs", allowingTheEnd: false))
+            XCTAssertTrue(
+                room.settle {
+                    !room.newestIsVisible
+                        && room.rowFrames.contains { frame in
+                            guard let position = room.timeline.feedIndex.position(of: frame.id),
+                                let url = MessageMedia.inlineImageURL(of: room.timeline.feedItem(at: position))
+                            else { return false }
+                            return room.imageStore.cached(url) == gif
+                        }
+                })
+            XCTAssertEqual(room.state?.mode, .live)
+        }
     }
 
     func testScrollingBackDownWithLiveRows() throws {
@@ -221,9 +267,8 @@ final class ConversationPerformanceTests: XCTestCase {
         _ direction: TimelineScrollSweep.Direction, after preparation: [TimelineScrollSweep.Direction] = [],
         liveRows: Bool = false
     ) throws {
-        // The newest 150 rows are about 8,690 pt even before text wraps: 150 single lines
-        // with padding, 44 three-paragraph bodies, 18 images and 50 author headers.
-        // The sweep needs at most 11 × 720 pt, including the screen visible at the live edge.
+        // Use the same ten screens in either mode. The sweep checks that
+        // it never clamps at the older end or leaves the measured mode.
         let stepCount = 30
         try withLoadedRooms(observeTimeline: true, liveRows: liveRows) { rooms in
             let preferences = rooms.sample.app.preferences
@@ -240,7 +285,8 @@ final class ConversationPerformanceTests: XCTestCase {
             let other = ConversationID.room(SampleSession.performanceRooms[1])
             let timeline = rooms.sample.coordinator.timelines.timeline(for: conversation)
             let count = timeline.feedIndex.count
-            let range = (count - TimelineWindow.Sizes.standard.size)..<count
+            let sizes: TimelineWindow.Sizes = liveRows ? TimelineListMode.liveWindow : .standard
+            let range = (count - sizes.size)..<count
 
             measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
                 // Switching away destroys the list so each iteration starts with fresh rows.
@@ -310,7 +356,8 @@ final class ConversationPerformanceTests: XCTestCase {
             let timeline = timelines.timeline(for: .room(room))
             let initialCount = timeline.feedIndex.count
             XCTAssertEqual(initialCount, 2_000)
-            let initialStart = initialCount - TimelineWindow.Sizes.standard.size
+            let sizes: TimelineWindow.Sizes = liveRows ? TimelineListMode.liveWindow : .standard
+            let initialStart = initialCount - sizes.size
             guard rooms.settleTimeline(
                 timeline, range: initialStart..<initialCount, count: initialCount, requiresLiveEdge: true
             ) else {
@@ -564,7 +611,7 @@ private struct TimelineScrollSweep {
         let sign: CGFloat = (direction == .up) == clip.isFlipped ? -1 : 1
         var steps: [Step] = []
         steps.reserveCapacity(count)
-        for index in 0..<count {
+        for _ in 0..<count {
             let started = ProcessInfo.processInfo.systemUptime
             // From wherever the last step's layout left the list: a lazy stack re-estimates the
             // document as it builds rows, so an offset planned at the start means nothing later.
@@ -590,12 +637,14 @@ private final class OpenCounter: @unchecked Sendable {
     var count = 0
 }
 
-/// Lets rows decode a small still image through the normal preview loader without network traffic.
+/// Lets rows decode still and animated images through the normal preview loader without network traffic.
 final class PerformanceImageProtocol: URLProtocol {
     static let file = SharedFile(
         url: URL(string: "https://media.waddle.test/performance.png")!,
         mediaType: "image/png", width: 96, height: 64, disposition: .inline
     )
+
+    static let gifData = try? encodedPicture(.gif, size: CGSize(width: 480, height: 360), delays: Array(repeating: 0.04, count: 100))
 
     private static let imageData: Data = {
         let width = 96
@@ -620,14 +669,18 @@ final class PerformanceImageProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, url == Self.file.url else {
+        guard let url = request.url, url.deletingLastPathComponent() == Self.file.url.deletingLastPathComponent() else {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }
-        let data = Self.imageData
+        let animated = url.pathExtension == "gif"
+        guard let data = animated ? Self.gifData : Self.imageData else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotDecodeContentData))
+            return
+        }
         let response = HTTPURLResponse(
             url: url, statusCode: 200, httpVersion: nil,
-            headerFields: ["Content-Type": "image/png", "Content-Length": "\(data.count)"]
+            headerFields: ["Content-Type": animated ? "image/gif" : "image/png", "Content-Length": "\(data.count)"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)

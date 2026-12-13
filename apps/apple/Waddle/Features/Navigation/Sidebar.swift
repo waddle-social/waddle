@@ -23,7 +23,7 @@ struct Sidebar: View {
     }
 
     var body: some View {
-        let sections = currentSections
+        let results = searchResults
         HStack(spacing: 0) {
             SidebarAccountRail()
             VStack(spacing: 0) {
@@ -32,14 +32,17 @@ struct Sidebar: View {
                     .padding(.horizontal, Theme.Spacing.m)
                     .padding(.bottom, Theme.Spacing.s)
                 List {
-                    if !isSearching { destinations }
-                    SidebarRoomsSection(expansion: spaceExpansion, searchResults: isSearching ? sections.channels : nil)
-                    GroupChatListSection(groups: sections.groupDMs, style: .sidebar)
-                    DirectListSection(directs: sections.directs, style: .sidebar, isSearching: isSearching)
+                    if results == nil { destinations }
+                    SidebarRoomsSection(expansion: spaceExpansion, searchResults: results?.channels)
+                    GroupChatListSection(groups: results?.groupDMs ?? session.directory.groupDMs, style: .sidebar)
+                    DirectListSection(
+                        directs: results?.directs ?? session.directory.directConversations,
+                        style: .sidebar, isSearching: results != nil
+                    )
                 }
                 .navigationListStyle(ground: Theme.Colors.bgRail)
                 .overlay {
-                    if isSearching && sections.isEmpty {
+                    if results?.isEmpty == true {
                         NoMatchesView(query: query)
                     }
                 }
@@ -124,11 +127,8 @@ struct Sidebar: View {
         navigation.selection == nil && navigation.splitSection == section
     }
 
-    private var isSearching: Bool {
-        !ConversationNameFilter.normalized(query).isEmpty
-    }
-
-    private var currentSections: NavigationSections {
+    private var searchResults: NavigationSections? {
+        guard !ConversationNameFilter.normalized(query).isEmpty else { return nil }
         let directory = session.directory
         return NavigationSections.build(
             channels: directory.channels,

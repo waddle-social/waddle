@@ -58,23 +58,39 @@ struct MessageReadOnlyContent: View {
     }
 }
 
-extension EnvironmentValues {
-    @Entry var loadsOnlyVisibleMessageMedia = false
+enum MessageMediaLoading {
+    case immediate, whenVisible, liveTimeline
 }
 
-/// A lazy stack can prefetch rows, and a visible row can extend below its
-/// viewport. Start each automatic media load when its own slot comes into view.
+extension EnvironmentValues {
+    @Entry var messageMediaLoading = MessageMediaLoading.immediate
+}
+
+/// Defer automatic loads for distant media. A slot that can change size
+/// stays loaded once seen, so removing it cannot move the reader.
 struct MessageMediaLoadGate<Content: View>: View {
-    @Environment(\.loadsOnlyVisibleMessageMedia) private var waitsForVisibility
+    @Environment(\.messageMediaLoading) private var loading
     @State private var canLoad = false
+    private let fixedSize: Bool
     private let content: (Bool) -> Content
 
-    init(@ViewBuilder content: @escaping (Bool) -> Content) {
+    init(fixedSize: Bool = false, @ViewBuilder content: @escaping (Bool) -> Content) {
+        self.fixedSize = fixedSize
         self.content = content
     }
 
     var body: some View {
-        if waitsForVisibility, !canLoad {
+        if loading == .liveTimeline, fixedSize {
+            // A declared size preserves the scroll anchor when we drop the
+            // image. Keep a screen on either side warm for reverse scrolling.
+            content(canLoad)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    guard let viewport = geometry.bounds(of: .scrollView), !viewport.isEmpty else { return true }
+                    return viewport.insetBy(dx: 0, dy: -viewport.height).intersects(CGRect(origin: .zero, size: geometry.size))
+                } action: { nearby in
+                    canLoad = nearby
+                }
+        } else if loading != .immediate, !canLoad {
             content(false)
                 .onGeometryChange(for: Bool.self) { geometry in
                     let space = NamedCoordinateSpace.scrollView(axis: .vertical)

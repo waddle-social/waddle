@@ -56,7 +56,7 @@ struct AnimatedImageRepresentable: UIViewRepresentable {
     }
 }
 #elseif os(macOS)
-/// Plays prepared frames in Core Animation while the image is visible.
+/// Display animated frames only while the image is visible.
 struct AnimatedImageRepresentable: NSViewRepresentable {
     let image: DecodedAnimatedImage
     let animates: Bool
@@ -81,12 +81,12 @@ struct AnimatedImageRepresentable: NSViewRepresentable {
 
 /// Leaves clicks to the surrounding SwiftUI view and frame changes to the compositor.
 final class PassthroughImageView: NSView {
-    private static let playbackKey = "imagePlayback"
+    private var playback: Task<Void, Never>?
     private let frameLayer = CALayer()
     private var image: DecodedAnimatedImage?
     private var animates = false
 
-    var isPlaying: Bool { frameLayer.animation(forKey: Self.playbackKey) != nil }
+    var isPlaying: Bool { playback != nil }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -110,11 +110,10 @@ final class PassthroughImageView: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .image }
 
     func update(image: DecodedAnimatedImage, animates: Bool) {
-        let first = image.frames[0]
-        if self.image?.frames.first !== first {
+        if self.image?.poster !== image.poster {
             stopPlayback()
             self.image = image
-            frameLayer.contents = first
+            frameLayer.contents = image.poster
         }
         self.animates = animates
         updatePlayback()
@@ -180,35 +179,44 @@ final class PassthroughImageView: NSView {
     private func updatePlayback() {
         // A view that does not clip its drawing reports a visible rect that
         // can lie wholly outside its own bounds.
-        guard animates, let image, image.frames.count > 1, image.delays.count == image.frames.count, image.duration > 0,
+        guard animates, let animation = image?.animation, !isHiddenOrHasHiddenAncestor,
               let window, window.isVisible, window.occlusionState.contains(.visible),
               !visibleRect.intersection(bounds).isEmpty
         else {
             stopPlayback()
             return
         }
-        guard !isPlaying else { return }
+        guard playback == nil else { return }
 
-        let duration = image.duration
-        var elapsed = 0.0
-        // Discrete timing has a boundary at the end of the last frame as well.
-        var keyTimes = image.delays.map { delay in
-            defer { elapsed += delay }
-            return NSNumber(value: elapsed / duration)
+        playback = Task { [weak self] in
+            var frames = await animation.batch(startingAt: 0)
+            var nextIndex = frames.count % animation.count
+            let clock = ContinuousClock()
+            var deadline = clock.now
+            while !Task.isCancelled, !frames.isEmpty {
+                let start = nextIndex
+                async let upcoming = animation.batch(startingAt: start)
+                // Absolute deadlines keep display work out of the frame delays.
+                // Resume from now if an entire batch was late.
+                if clock.now - deadline > .milliseconds(100) { deadline = clock.now }
+                for frame in frames {
+                    guard !Task.isCancelled, self != nil else { return }
+                    deadline += .seconds(frame.delay)
+                    guard deadline > clock.now else { continue }
+                    if let picture = frame.image { self?.frameLayer.contents = picture }
+                    do { try await clock.sleep(until: deadline) } catch { return }
+                }
+                frames = await upcoming
+                nextIndex = (start + frames.count) % animation.count
+            }
         }
-        keyTimes.append(1)
-        let animation = CAKeyframeAnimation(keyPath: "contents")
-        animation.calculationMode = .discrete
-        animation.values = image.frames
-        animation.keyTimes = keyTimes
-        animation.duration = duration
-        animation.repeatCount = .infinity
-        frameLayer.add(animation, forKey: Self.playbackKey)
     }
 
     private func stopPlayback() {
-        guard isPlaying else { return }
-        frameLayer.removeAnimation(forKey: Self.playbackKey)
+        guard let playback else { return }
+        playback.cancel()
+        self.playback = nil
+        frameLayer.contents = image?.poster
     }
 }
 #endif

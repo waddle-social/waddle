@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 import WaddleKit
 
-/// A decrypted XEP-0448 file, held in memory for the row's lifetime.
+/// A decrypted XEP-0448 file held while its row needs the image.
 struct DecryptedAttachment {
     let data: Data
     /// Set when the plaintext is a displayable image.
@@ -20,7 +20,10 @@ final class EncryptedAttachmentModel {
     enum Phase {
         /// A non-image file the user has not opened yet.
         case idle
+        /// An automatic image load, deferred while the photo is far away.
         case loading
+        /// An explicit download for Quick Look. Visibility cannot start a second request.
+        case opening
         case decrypted(DecryptedAttachment)
         case failed
     }
@@ -31,7 +34,7 @@ final class EncryptedAttachmentModel {
     let file: SharedFile
     let source: EncryptedFileSource
     private(set) var phase: Phase
-    @ObservationIgnored private var openWhenLoaded = false
+    private(set) var openWhenLoaded = false
     /// The plaintext file Quick Look is showing.
     var previewURL: URL?
 
@@ -47,14 +50,30 @@ final class EncryptedAttachmentModel {
         file.isImage && (file.size ?? 0) <= automaticDownloadLimit
     }
 
-    func loadImage() async {
-        guard Self.loadsAutomatically(file), case .loading = phase else { return }
-        defer { openWhenLoaded = false }
+    var hasFixedImageSize: Bool {
+        Self.loadsAutomatically(file) && (file.width ?? 0) > 0 && (file.height ?? 0) > 0
+    }
+
+    func releaseImage() {
+        guard hasFixedImageSize, case .decrypted(let photo) = phase, photo.image != nil else { return }
+        phase = .loading
+    }
+
+    typealias Download = @Sendable (URL, Int) async throws -> Data
+    private nonisolated static let remoteDownload: Download = { try await EncryptedFileDownloader.download(from: $0, limit: $1) }
+
+    func loadImage(download: Download = EncryptedAttachmentModel.remoteDownload) async {
+        guard case .loading = phase else { return }
+        defer { if !Task.isCancelled { openWhenLoaded = false } }
         do {
-            let data = try await Self.fetchAndDecrypt(file: file, source: source, limit: Self.automaticDownloadLimit)
+            let data = try await Self.fetchAndDecrypt(
+                file: file, source: source, limit: Self.automaticDownloadLimit, download: download
+            )
+            try Task.checkCancellation()
             phase = .decrypted(DecryptedAttachment(data: data, image: Image(data: data)))
             if openWhenLoaded { openPreview() }
         } catch EncryptedFileDownloadError.tooLarge {
+            guard !Task.isCancelled else { return }
             // Bigger than it declared: offer it as a file to open instead.
             phase = .idle
             if openWhenLoaded { await openFile() }
@@ -73,6 +92,7 @@ final class EncryptedAttachmentModel {
         case .idle, .failed: await openFile()
         case .decrypted: openPreview()
         case .loading: openWhenLoaded = true
+        case .opening: break
         }
     }
 
@@ -82,10 +102,10 @@ final class EncryptedAttachmentModel {
         switch phase {
         case .idle, .failed:
             break
-        case .loading, .decrypted:
+        case .loading, .opening, .decrypted:
             return
         }
-        phase = .loading
+        phase = .opening
         defer { openWhenLoaded = false }
         do {
             let data = try await Self.fetchAndDecrypt(file: file, source: source, limit: EncryptedFileDecryptor.maximumCiphertextSize)
@@ -112,9 +132,13 @@ final class EncryptedAttachmentModel {
     }
 
     /// Download on the network, decrypt off the main actor.
-    private nonisolated static func fetchAndDecrypt(file: SharedFile, source: EncryptedFileSource, limit: Int) async throws -> Data {
+    private nonisolated static func fetchAndDecrypt(
+        file: SharedFile, source: EncryptedFileSource, limit: Int,
+        download: Download = EncryptedAttachmentModel.remoteDownload
+    ) async throws -> Data {
         guard let url = source.downloadURL else { throw EncryptedFileDownloadError.noHTTPSSource }
-        let blob = try await EncryptedFileDownloader.download(from: url, limit: limit)
+        let blob = try await download(url, limit)
+        try Task.checkCancellation()
         return try await Task.detached(priority: .userInitiated) {
             try EncryptedFileDecryptor.decrypt(blob, source: source, file: file)
         }.value

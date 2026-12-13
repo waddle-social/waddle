@@ -32,12 +32,13 @@ func withTimelineHostedRoom(
     configuration.protocolClasses = [PerformanceImageProtocol.self]
     let imageSession = URLSession(configuration: configuration)
     defer { imageSession.invalidateAndCancel() }
+    let imageStore = RemoteImageStore(session: imageSession)
     let render = TimelineHostedRenderProbe()
     let rows = TimelineRowProbe()
     rows.growingRowID = growingRowPosition.map { timeline.feedIndex.id(at: $0) }
     rows.recordsEntries = recordsEntries
     let window = HostedSplitShell.makeWindow(
-        for: sample, imageStore: RemoteImageStore(session: imageSession),
+        for: sample, imageStore: imageStore,
         timelineKeepsNewestRowsLive: keepsRowsLive, timelineRowProbe: rows,
         timelineDidRender: { id, state, jump in
             if id == conversation {
@@ -63,7 +64,10 @@ func withTimelineHostedRoom(
                   let scrollView = HostedSplitShell.timelineScrollView(in: content) else { continue }
             let viewport = scrollView.contentView.bounds.height - scrollView.contentInsets.top - scrollView.contentInsets.bottom
             HostedSplitShell.scrollTimeline(scrollView, to: .top, inset: viewport / 3)
-            let room = TimelineHostedRoom(sample: sample, timeline: timeline, content: content, scrollView: scrollView, order: order, render: render, rows: rows)
+            let room = TimelineHostedRoom(
+                sample: sample, timeline: timeline, content: content, scrollView: scrollView,
+                order: order, render: render, rows: rows, imageStore: imageStore
+            )
             guard room.settle(until: { room.state?.isAtLiveEdge == false && room.state?.mode == .live }) else {
                 XCTFail("Could not leave the live edge during the initial fill")
                 return
@@ -86,8 +90,12 @@ func withTimelineHostedRoom(
         newest on screen \(rows.frames.contains { $0.id == timeline.feedIndex.ids.last }), \
         scroller style \(NSScroller.preferredScrollerStyle.rawValue)
         """)
-    let room = TimelineHostedRoom(sample: sample, timeline: timeline, content: content, scrollView: scrollView, order: order, render: render, rows: rows)
-    let expected = max(0, rowCount - TimelineWindow.Sizes.standard.size)..<rowCount
+    let room = TimelineHostedRoom(
+        sample: sample, timeline: timeline, content: content, scrollView: scrollView,
+        order: order, render: render, rows: rows, imageStore: imageStore
+    )
+    let sizes: TimelineWindow.Sizes = keepsRowsLive && order == .chat ? TimelineListMode.liveWindow : .standard
+    let expected = max(0, rowCount - sizes.size)..<rowCount
     let isOpen = {
         room.state?.range == expected && room.state?.renderedRange == expected
             && room.newestIsVisible && room.state?.isAtLiveEdge == true
@@ -140,6 +148,7 @@ struct TimelineHostedRoom {
     let order: Preferences.MessageOrder
     let render: TimelineHostedRenderProbe
     let rows: TimelineRowProbe
+    let imageStore: RemoteImageStore
 
     var state: TimelineRenderState? { render.state }
     var rowFrames: [TimelineRowProbe.Frame] { rows.frames }

@@ -6,7 +6,6 @@ struct TimelineScroller: View {
     @Environment(MessageActionModel.self) private var actions
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
-    @Environment(\.timelineKeepsNewestRowsLive) private var keepsNewestRowsLive
 
     @State private var model: TimelineWindowModel
     @State private var feedCache = TimelineFeedCache()
@@ -18,15 +17,21 @@ struct TimelineScroller: View {
     let header: ConversationHeaderText
     let unreadAnchorID: String?
     let newestFirst: Bool
+    let keepsNewestRowsLive: Bool
 
     private static let liveEdgeID = "timeline-live-edge"
 
-    init(conversation: ConversationID, header: ConversationHeaderText, unreadAnchorID: String?, newestFirst: Bool) {
+    init(
+        conversation: ConversationID, header: ConversationHeaderText, unreadAnchorID: String?,
+        newestFirst: Bool, keepsNewestRowsLive: Bool
+    ) {
         self.conversation = conversation
         self.header = header
         self.unreadAnchorID = unreadAnchorID
         self.newestFirst = newestFirst
-        _model = State(initialValue: TimelineWindowModel(newestFirst: newestFirst))
+        self.keepsNewestRowsLive = keepsNewestRowsLive
+        let sizes: TimelineWindow.Sizes = keepsNewestRowsLive && !newestFirst ? TimelineListMode.liveWindow : .standard
+        _model = State(initialValue: TimelineWindowModel(sizes: sizes, newestFirst: newestFirst))
     }
 
     var body: some View {
@@ -63,6 +68,8 @@ struct TimelineScroller: View {
                         Color.clear.frame(height: Theme.Spacing.s)
                         TimelineLiveMarker(model: model, id: Self.liveEdgeID, enabled: !range.isEmpty)
                     }
+                    // Live rows are mounted before the reader reaches them.
+                    .environment(\.messageMediaLoading, .liveTimeline)
                     .onGeometryChange(for: TimelineLiveLayoutSample.self) { geometry in
                         TimelineLiveLayoutSample(
                             viewport: geometry.bounds(of: .scrollView)?.height ?? 0,

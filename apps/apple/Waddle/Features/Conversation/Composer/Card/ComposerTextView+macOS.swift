@@ -133,10 +133,8 @@ struct ComposerTextView: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scrollView: NSScrollView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let draft = (scrollView.documentView as? NSTextView)?.string ?? text
-        let measure = context.coordinator.measure
-        let lineHeight = ceil(measure.lineHeight(of: Self.font))
-        let fitting = ceil(measure.height(of: draft, font: Self.font, width: width))
-        return CGSize(width: width, height: min(max(fitting, lineHeight), lineHeight * Self.maxLines))
+        let height = context.coordinator.measure.height(of: draft, font: Self.font, width: width)
+        return CGSize(width: width, height: height)
     }
 
     @MainActor
@@ -401,6 +399,7 @@ final class ComposerTextMeasure {
     private let storage = NSTextStorage()
     private let layout = NSLayoutManager()
     private let container = NSTextContainer(size: .zero)
+    private var last: (text: String, font: NSFont, width: CGFloat, height: CGFloat)?
 
     init() {
         container.lineFragmentPadding = 0
@@ -408,13 +407,21 @@ final class ComposerTextMeasure {
         storage.addLayoutManager(layout)
     }
 
-    /// Height of `text` wrapped to `width`, counting the empty line after
-    /// a trailing newline, where the caret sits.
+    /// Visible field height, including the caret line after a trailing newline.
     func height(of text: String, font: NSFont, width: CGFloat) -> CGFloat {
-        container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+        if let last, last.width == width, last.font == font, last.text.utf8.elementsEqual(text.utf8) {
+            return last.height
+        }
+        let line = ceil(lineHeight(of: font))
+        let limit = line * ComposerTextView.maxLines
+        // Lay out through the bottom edge, with room for a wrapped line
+        // crossing it. Fallback fonts can have a different line height.
+        container.size = NSSize(width: width, height: limit + line)
         storage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
         layout.ensureLayout(for: container)
-        return layout.usedRect(for: container).height
+        let height = min(max(ceil(layout.usedRect(for: container).height), line), limit)
+        last = (text, font, width, height)
+        return height
     }
 
     func lineHeight(of font: NSFont) -> CGFloat {

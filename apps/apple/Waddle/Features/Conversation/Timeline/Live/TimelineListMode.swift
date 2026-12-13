@@ -5,6 +5,10 @@ enum TimelineListMode: Equatable, Sendable {
     case lazy
     case live
 
+    // Mounted rows retain their view state. Keep fewer of them and trim
+    // more frequently at the live edge. Older history still grows by 150.
+    static let liveWindow = TimelineWindow.Sizes(size: 120, step: 30)
+
     static func eligible(
         enabled: Bool, newestFirst: Bool, range: Range<Int>, indexCount: Int, sizes: TimelineWindow.Sizes
     ) -> Bool {

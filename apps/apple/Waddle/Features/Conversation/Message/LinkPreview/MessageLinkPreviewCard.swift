@@ -38,7 +38,14 @@ struct MessageLinkPreviewCard: View {
             }
         }
         .frame(maxWidth: Theme.Size.mediaMaxWidth + Theme.Spacing.m * 2, alignment: .leading)
-        .onDisappear { state.stop(playback: preview.playback) }
+        .modifier(MessagePlaybackLifetime(hasPlayer: hasPlayer) { state.stop(playback: preview.playback) })
+    }
+
+    private var hasPlayer: Bool {
+        switch state {
+        case .video, .embed: true
+        case .link, .ready, .fallback: false
+        }
     }
 
     private var staticContent: some View {

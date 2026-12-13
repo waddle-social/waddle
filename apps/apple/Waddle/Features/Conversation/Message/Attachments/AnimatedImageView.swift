@@ -5,6 +5,7 @@ import SwiftUI
 struct AnimatedImageView: View {
     let data: Data
     let maxPixelSize: CGFloat
+    private let onSize: ((CGSize) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: Phase = .decoding
 
@@ -20,9 +21,10 @@ struct AnimatedImageView: View {
         let maxPixelSize: CGFloat
     }
 
-    init(data: Data, maxPixelSize: CGFloat = AnimatedImageDecoder.defaultMaxPixelSize) {
+    init(data: Data, maxPixelSize: CGFloat = AnimatedImageDecoder.defaultMaxPixelSize, onSize: ((CGSize) -> Void)? = nil) {
         self.data = data
         self.maxPixelSize = maxPixelSize
+        self.onSize = onSize
     }
 
     var body: some View {
@@ -35,6 +37,7 @@ struct AnimatedImageView: View {
                     maxPixelSize: request.maxPixelSize
                 )
                 guard !Task.isCancelled else { return }
+                if let decoded { onSize?(decoded.size) }
                 phase = decoded.map(Phase.decoded) ?? .failed
             }
     }

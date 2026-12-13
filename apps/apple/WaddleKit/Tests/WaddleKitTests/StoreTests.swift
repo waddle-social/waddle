@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import WaddleKit
 @testable import WaddleKitTestSupport
@@ -43,6 +44,42 @@ struct StoreTests {
         #expect(unread.count(for: roomConversation) == 0)
         #expect(unread.mentionCount(for: roomConversation) == 0)
         #expect(unread.mentions.isEmpty)
+    }
+
+    @Test func openingAnAlreadyReadRoomDoesNotInvalidateSidebarBadges() {
+        let unread = UnreadStore()
+        unread.liveMessage(in: bobConversation, isMine: false, mentionsMe: true)
+        withObservationTracking {
+            _ = unread.count(for: bobConversation)
+            _ = unread.mentionCount(for: bobConversation)
+            _ = unread.hasRoomActivity(in: roomConversation)
+        } onChange: {
+            Issue.record("Opening an already-read room invalidated sidebar badges")
+        }
+
+        unread.setActive(roomConversation)
+        unread.clear(roomConversation)
+        #expect(unread.activeConversation == roomConversation)
+        #expect(unread.count(for: bobConversation) == 1)
+        #expect(unread.mentionCount(for: bobConversation) == 1)
+    }
+
+    @Test func repeatedActivityAndInboxCountsDoNotInvalidateSidebarBadges() {
+        let unread = UnreadStore()
+        let thread = ThreadKey(room: room, threadID: "planning")
+        unread.liveMessage(in: roomConversation, isMine: false, mentionsMe: true)
+        unread.setThread(2, for: thread)
+        withObservationTracking {
+            _ = unread.count(for: roomConversation)
+            _ = unread.hasRoomActivity(in: roomConversation)
+            _ = unread.threadCount(for: thread)
+        } onChange: {
+            Issue.record("Unchanged badges invalidated the sidebar")
+        }
+
+        unread.liveMessage(in: roomConversation, isMine: false, mentionsMe: false, countUnread: false)
+        unread.set(1, for: roomConversation)
+        unread.setThread(2, for: thread)
     }
 
     @Test func unreadSkipsActiveConversationAndOwnMessages() {

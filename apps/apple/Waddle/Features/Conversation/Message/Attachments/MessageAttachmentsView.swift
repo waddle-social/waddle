@@ -51,9 +51,18 @@ struct MessageAttachmentsView: View {
 struct MessageImageAttachment: View {
     let file: SharedFile
     let open: () -> Void
+    @Environment(\.messageMediaLoading) private var loading
 
     private var isGIF: Bool {
         GifMedia.isGIF(mediaType: file.mediaType, url: file.url)
+    }
+
+    private var remembersGIFSize: Bool {
+        #if os(macOS)
+        loading == .liveTimeline && isGIF
+        #else
+        false
+        #endif
     }
 
     var body: some View {
@@ -68,25 +77,39 @@ struct MessageImageAttachment: View {
         .accessibilityHint(Text("Opens the image gallery"))
     }
 
+    @ViewBuilder
     private func picture(fill: Bool) -> some View {
-        MessageMediaLoadGate { canLoad in
-            if !canLoad {
+        if !fill, remembersGIFSize {
+            TimelineGIFFrame { onSize in
+                gatedPicture(fill: true, onSize: onSize)
+            }
+            .id(file.url)
+        } else {
+            gatedPicture(fill: fill)
+                .id(file.url)
+        }
+    }
+
+    private func gatedPicture(fill: Bool, onSize: ((CGSize) -> Void)? = nil) -> some View {
+        MessageMediaLoadGate(fixedSize: fill) { canLoad in
+            if !canLoad && fill {
+                Color.clear
+            } else if !canLoad {
                 placeholder(symbol: nil, usesDeclaredSize: fill)
             } else {
                 RemoteImageDataView(url: file.url) { phase in
-                    phaseView(phase, fill: fill)
+                    phaseView(phase, fill: fill, onSize: onSize)
                 }
             }
         }
-        .id(file.url)
     }
 
     @ViewBuilder
-    private func phaseView(_ phase: RemoteImageDataPhase, fill: Bool) -> some View {
+    private func phaseView(_ phase: RemoteImageDataPhase, fill: Bool, onSize: ((CGSize) -> Void)?) -> some View {
         switch phase {
         case let .success(data):
             if isGIF {
-                AnimatedImageView(data: data)
+                AnimatedImageView(data: data, onSize: onSize)
             } else if let image = Image(data: data) {
                 image.resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
@@ -114,25 +137,46 @@ struct MessageImageAttachment: View {
     }
 }
 
+private let maxMessageImageHeight: CGFloat = 320
+
+/// A GIF shared as a link has no declared dimensions. Keep just its
+/// aspect-fit size when the player scrolls away. Updating the frame in
+/// place lets the first decode continue playing without a second load.
+private struct TimelineGIFFrame<Picture: View>: View {
+    let picture: (@escaping (CGSize) -> Void) -> Picture
+    @State private var ideal = CGSize(width: 160, height: 120)
+
+    var body: some View {
+        MessageImageFrame(ideal: ideal) {
+            Color.clear.overlay {
+                picture { size in
+                    ideal = AnimatedImageLayout.fittedSize(
+                        size, in: ProposedViewSize(width: Theme.Size.mediaMaxWidth, height: maxMessageImageHeight)
+                    )
+                }
+            }
+        }
+    }
+}
+
 /// Sizes both downloaded and decrypted photos within the proposed column.
 struct SizedMessageImage<Picture: View>: View {
     let file: SharedFile
     let picture: (_ fill: Bool) -> Picture
 
     var body: some View {
-        let maxHeight: CGFloat = 320
         if let size = MessageContent.mediaSize(
             width: file.width,
             height: file.height,
             maxWidth: Double(Theme.Size.mediaMaxWidth),
-            maxHeight: Double(maxHeight)
+            maxHeight: Double(maxMessageImageHeight)
         ) {
             MessageImageFrame(ideal: CGSize(width: size.width, height: size.height)) {
                 Color.clear.overlay { picture(true) }
             }
         } else {
             picture(false)
-                .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: maxHeight, alignment: .leading)
+                .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: maxMessageImageHeight, alignment: .leading)
         }
     }
 }

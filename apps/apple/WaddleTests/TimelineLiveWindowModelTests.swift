@@ -12,9 +12,9 @@ final class TimelineLiveWindowModelTests: XCTestCase {
             let model = TimelineWindowModel(newestFirst: newestFirst)
             synchronize(model, with: timeline)
             XCTAssertEqual(model.mode, newestFirst ? .lazy : .live)
-            XCTAssertEqual(model.renderedRange, newestFirst ? 0..<120 : 95..<120)
+            XCTAssertEqual(model.renderedRange, newestFirst ? 0..<120 : 105..<120)
         }
-        for target in [90, 100] {
+        for target in [90, 110] {
             let id = timeline.feedIndex.id(at: target)
             for reveal in [true, false] {
                 let model = TimelineWindowModel()
@@ -68,18 +68,18 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.scroll?.destination, .keyboard(id))
     }
 
-    func testFillStartsWithTwentyFiveRowsThenAddsFivePerSettledStep() throws {
+    func testFillStartsWithFifteenRowsThenAddsFivePerSettledStep() throws {
         let (timeline, model) = makeTimeline()
         XCTAssertEqual(model.mode, .live)
         XCTAssertEqual(model.window.range, 1_850..<2_000)
-        XCTAssertEqual(model.renderedRange, 1_975..<2_000)
+        XCTAssertEqual(model.renderedRange, 1_985..<2_000)
 
         // Opening is not settled yet.
         advance(model, in: timeline)
-        XCTAssertEqual(model.renderedRange, 1_975..<2_000)
+        XCTAssertEqual(model.renderedRange, 1_985..<2_000)
         try finishScroll(model)
 
-        for start in stride(from: 1_975, to: 1_850, by: -5) {
+        for start in stride(from: 1_985, to: 1_850, by: -5) {
             XCTAssertEqual(model.renderedRange, start..<2_000)
             advance(model, in: timeline)
             let next = (start - 5)..<2_000
@@ -177,7 +177,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
     func testReturningToExactMarkerTrimsOversizedLiveWindowWithoutPublication() throws {
         let (timeline, model) = makeTimeline()
         try finishScroll(model)
-        for _ in 0..<25 {
+        for _ in 0..<27 {
             advance(model, in: timeline)
             try finishScroll(model)
         }
@@ -293,7 +293,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
             advance(model, in: timeline)
             try finishScroll(model)
         }
-        XCTAssertEqual(model.renderedRange, 1_960..<2_000)
+        XCTAssertEqual(model.renderedRange, 1_970..<2_000)
 
         timeline.publish(Array(timeline.items.suffix(10)))
         synchronize(model, with: timeline)
@@ -367,7 +367,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
 
         try finishScroll(model)
         XCTAssertEqual(model.mode, .live)
-        XCTAssertEqual(model.renderedRange, 1_976..<2_001)
+        XCTAssertEqual(model.renderedRange, 1_986..<2_001)
         XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
     }
 
@@ -390,7 +390,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.window.range, 1_910..<2_061)
         try finishScroll(model)
         XCTAssertEqual(model.mode, .live)
-        XCTAssertEqual(model.renderedRange, 2_036..<2_061)
+        XCTAssertEqual(model.renderedRange, 2_046..<2_061)
     }
 
     func testJumpToLatestReentersWhenScrollSettlesWithoutAnotherPublication() async throws {
@@ -418,7 +418,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
             }
             XCTAssertEqual(model.mode, .live)
             XCTAssertEqual(model.window.range, 1_850..<2_000)
-            XCTAssertEqual(model.renderedRange, 1_975..<2_000)
+            XCTAssertEqual(model.renderedRange, 1_985..<2_000)
             XCTAssertEqual(timeline.revision, revision)
             XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
         }
@@ -451,7 +451,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
             let opening = try XCTUnwrap(model.scroll)
             XCTAssertTrue(model.beginScrolling(opening))
             model.endScrolling(opening) // No marker report yet: still landing.
-            let id = timeline.feedIndex.id(at: 100)
+            let id = timeline.feedIndex.id(at: 110)
             switch destination {
             case "reveal":
                 model.synchronize(with: timeline, reveal: id, keepsNewestRowsLive: true)
@@ -474,7 +474,7 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         for count in [51, 500] {
             let (timeline, model) = makeTimeline()
             try finishScroll(model)
-            for _ in 0..<25 {
+            for _ in 0..<27 {
                 advance(model, in: timeline)
                 try finishScroll(model)
             }

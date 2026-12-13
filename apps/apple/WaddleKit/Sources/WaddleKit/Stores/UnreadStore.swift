@@ -79,7 +79,7 @@ public final class UnreadStore {
     /// for: it marks room activity, and adds neither an unread nor a mention.
     public func liveMessage(in conversation: ConversationID, isMine: Bool, mentionsMe: Bool, countUnread: Bool = true) {
         guard conversation != activeConversation, !isSilenced(conversation) else { return }
-        if conversation.isRoom {
+        if conversation.isRoom, !roomActivity.contains(conversation) {
             roomActivity.insert(conversation)
         }
         guard !isMine, countUnread else { return }
@@ -91,7 +91,7 @@ public final class UnreadStore {
 
     public func clear(_ conversation: ConversationID) {
         setCount(0, for: conversation)
-        roomActivity.remove(conversation)
+        if roomActivity.contains(conversation) { roomActivity.remove(conversation) }
     }
 
     /// Absolute set from an authoritative source (inbox, read sync), unless
@@ -103,11 +103,15 @@ public final class UnreadStore {
     }
 
     private func setCount(_ count: Int, for conversation: ConversationID) {
-        if conversation.isRoom, count < self.count(for: conversation) {
+        let previous = counts[conversation]
+        if conversation.isRoom, count < (previous ?? 0) {
             roomReadRevisions[conversation, default: 0] += 1
         }
-        counts[conversation] = count > 0 ? count : nil
-        if count <= 0 { mentionCounts[conversation] = nil }
+        // A subscript write invalidates every sidebar badge, even when
+        // opening an already-read room just removes a missing key.
+        let next = count > 0 ? count : nil
+        if previous != next { counts[conversation] = next }
+        if count <= 0, mentionCounts[conversation] != nil { mentionCounts[conversation] = nil }
     }
 
     func readRevision(for room: BareJID, threadID: String?) -> Int {
@@ -141,10 +145,12 @@ public final class UnreadStore {
     }
 
     private func setThreadCount(_ count: Int, for thread: ThreadKey) {
-        if count < threadCount(for: thread) {
+        let previous = threadCounts[thread]
+        if count < (previous ?? 0) {
             threadReadRevisions[thread, default: 0] += 1
         }
-        threadCounts[thread] = count > 0 ? count : nil
+        let next = count > 0 ? count : nil
+        if previous != next { threadCounts[thread] = next }
     }
 
     public func clearThread(_ thread: ThreadKey) {

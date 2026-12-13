@@ -81,9 +81,8 @@ final class MessageRowRedrawTests: XCTestCase {
             try await settle()
             return recorder.take()
         }
-        // Every row reads the room's occupants again and none is drawn; then
-        // the one row that gains and loses the focus is read and drawn twice.
-        let quiet = Work(resolved: rows.count + 2, drawn: 2)
+        // Only the row that gains and loses keyboard focus should do work.
+        let quiet = Work(resolved: 2, drawn: 2)
         // SwiftUI works out how to compare a kind of view in the background,
         // and until it has, every update of one counts as a change (#2701).
         // It is done once, so the rounds go on until one is quiet, and from
@@ -102,7 +101,7 @@ final class MessageRowRedrawTests: XCTestCase {
 
         sample.occupy(general, nick: "mika", jid: SampleSession.mika, affiliation: .owner)
         try await settle()
-        XCTAssertEqual(recorder.take(), Work(resolved: rows.count, drawn: 2), "an author's new standing draws that author's rows")
+        XCTAssertEqual(recorder.take(), Work(resolved: 2, drawn: 2), "only the author's rows follow their standing")
 
         sample.coordinator.timelines.ingest(WireMessage(
             source: .live, type: .groupchat, from: general.with(resource: "theo"),
