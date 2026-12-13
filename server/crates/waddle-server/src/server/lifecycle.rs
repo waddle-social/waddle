@@ -55,8 +55,17 @@ pub async fn start_with_config(
     lineage_config: crate::config::LineageConfig,
     mut inherited: Option<waddle_ecdysis::ListenerSet>,
 ) -> Result<crate::telemetry::MetricsFlush> {
-    if let Some(path) = &server_config.tenancy.deployment_operators_file {
-        super::deployment_operators::read(path)
+    let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
+        anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
+    })?;
+    let deployment_operators = server_config
+        .tenancy
+        .deployment_operators_file
+        .clone()
+        .map(super::deployment_operators::DeploymentOperators::from);
+    if let Some(operators) = &deployment_operators {
+        operators
+            .read(&fallback_xmpp_domain)
             .await
             .map_err(|error| {
                 anyhow::anyhow!("invalid WADDLE_DEPLOYMENT_OPERATORS_FILE: {error}")
@@ -159,9 +168,6 @@ pub async fn start_with_config(
             storage.default_tenant()
         ));
     }
-    let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
-        anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
-    })?;
     // `WADDLE_SERVER_ADMINS` names the administrators of a deployment that
     // runs without a tenant manifest; the default tenant's own manifest, when
     // present, supersedes it. An entry that is not a canonical bare JID of the
@@ -488,7 +494,7 @@ pub async fn start_with_config(
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();
     state.tenant_resolver = Arc::clone(&tenant_resolver);
-    state.deployment_operators_file = server_config.tenancy.deployment_operators_file.clone();
+    state.deployment_operators = deployment_operators;
     // Each tenant runtime is built on its own database from the start.
     if let Ok(mut own) = state.tenant_services.write() {
         own.insert(default_tenant.clone(), Arc::clone(&default_services));

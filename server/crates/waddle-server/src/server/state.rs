@@ -150,7 +150,7 @@ pub struct AppState {
     /// WebSocket handlers.
     pub tenant_resolver: Arc<crate::server::tenant_routing::TenantHostResolver>,
     /// Set only by the deployment, outside the per-tenant manifests.
-    pub(crate) deployment_operators_file: Option<std::path::PathBuf>,
+    pub(crate) deployment_operators: Option<super::deployment_operators::DeploymentOperators>,
     /// Each served tenant's storage handles and service addresses. Today every
     /// runtime shares this deployment's objects; see
     /// [`crate::server::tenant_runtime`]. Read it through
@@ -402,7 +402,7 @@ impl AppState {
             account_authority: OnceLock::new(),
             broker_permission_backend: None,
             tenant_resolver,
-            deployment_operators_file: None,
+            deployment_operators: None,
             tenant_runtimes,
             tenant_services: std::sync::RwLock::new(std::collections::HashMap::new()),
             broker_custody: OnceLock::new(),

@@ -29,12 +29,12 @@ use super::{
 const TARGET: &str = "other.example";
 const OPERATOR: &str = "a59ac544-75ba-451d-a94a-451db1a5c25b";
 
-fn grant(file: &NamedTempFile) {
+pub(super) fn grant(file: &NamedTempFile) {
     let operators = json!([{"account":"alice@example.com","id":OPERATOR}]);
     std::fs::write(file.path(), operators.to_string()).expect("grant");
 }
 
-async fn setup(admin: Arc<RecordingAdmin>) -> (NamedTempFile, Fixture, Database) {
+pub(super) async fn setup(admin: Arc<RecordingAdmin>) -> (NamedTempFile, Fixture, Database) {
     let file = NamedTempFile::new().expect("operator file");
     std::fs::write(file.path(), "[]").expect("empty operator list");
     let config = MultiTenantConfig::from_vars([(
@@ -58,6 +58,39 @@ async fn setup(admin: Arc<RecordingAdmin>) -> (NamedTempFile, Fixture, Database)
     .await;
     fixture.register(DOMAIN, "alice").await;
     (file, fixture, target)
+}
+
+#[tokio::test]
+async fn an_account_on_another_hosted_tenant_cannot_be_a_deployment_operator() {
+    let (file, fixture, target) = setup(Arc::new(RecordingAdmin::default())).await;
+    fixture.register(TARGET, "alice").await;
+    let mut other = fixture.connect(TARGET, "alice").await;
+    let operators = json!([{"account":"alice@other.example","id":OPERATOR}]);
+    std::fs::write(file.path(), operators.to_string()).expect("invalid grant");
+    for domain in [DOMAIN, TARGET] {
+        let items = discover(&mut other, domain).await;
+        assert!(
+            !items
+                .get_child("query", DISCO_ITEMS_NS)
+                .is_some_and(|query| query
+                    .children()
+                    .any(|item| item.attr("node") == Some(NS_ADMIN_CALLS_LIST))),
+            "{items:?}"
+        );
+        for node in [
+            NS_ADMIN_CALLS_LIST,
+            NS_ADMIN_CALLS_END,
+            NS_ADMIN_CALLS_END_ALL,
+        ] {
+            assert_error(
+                &execute(&mut other, domain, node).await,
+                "forbidden",
+                STANZAS,
+            );
+        }
+    }
+    assert!(owner_audits(&fixture.db).await.is_empty());
+    assert!(owner_audits(&target).await.is_empty());
 }
 
 #[tokio::test]
@@ -123,6 +156,7 @@ async fn operator_grants_are_rechecked_on_submission_and_invalid_files_grant_not
     for invalid in [
         "[]".to_owned(),
         "not json".to_owned(),
+        json!([grant_entry, {"account":"alice@other.example","id":"9ead44b2-0d5a-4cf5-9a30-20dfcbc5b7a1"}]).to_string(),
         json!([grant_entry, {"account":"bob@example.com","id":OPERATOR}]).to_string(),
         json!([grant_entry, {"account":"alice@example.com","id":"9ead44b2-0d5a-4cf5-9a30-20dfcbc5b7a1"}]).to_string(),
         json!([grant_entry, {"account":"bob@example.com/web","id":"9ead44b2-0d5a-4cf5-9a30-20dfcbc5b7a1"}]).to_string(),

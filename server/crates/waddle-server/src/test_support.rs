@@ -263,7 +263,7 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
     let manifests: Vec<_> = std::iter::once(manifest.clone())
         .chain(others.iter().map(|(manifest, _)| manifest.clone()))
         .collect();
-    app_state.deployment_operators_file = deployment.deployment_operators_file;
+    app_state.deployment_operators = deployment.deployment_operators_file.map(Into::into);
     app_state.tenant_resolver = Arc::new(
         TenantHostResolver::multi_tenant_in(
             fallback,
