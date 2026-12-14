@@ -135,7 +135,12 @@ impl RetainedSharedSfus {
         }
     }
     pub(crate) fn from_env(resolver: &TenantHostResolver) -> anyhow::Result<Self> {
-        let (root, specs) = read_retained_shared_specs(std::env::var_os(RETAINED_SHARED_FILE))?;
+        // This path also runs without a tenant manifest directory. Validate
+        // the exact file we are about to activate in both deployment modes.
+        let (root, specs) = read_retained_shared_specs(
+            std::env::var_os(RETAINED_SHARED_FILE),
+            &mut current_shared_signing_names(),
+        )?;
         let retained = Self {
             specs,
             environment: TenantSfuEnvironment::new(root),
@@ -193,27 +198,24 @@ impl RetainedSharedSfus {
 /// Shared providers are deployment configuration, never a tenant choice.
 /// Refuse duplicate signing names without including them in diagnostics.
 pub(crate) fn shared_issuer_names() -> anyhow::Result<HashSet<String>> {
+    let mut names = current_shared_signing_names();
+    read_retained_shared_specs(std::env::var_os(RETAINED_SHARED_FILE), &mut names)?;
+    Ok(names)
+}
+
+fn current_shared_signing_names() -> HashSet<String> {
     let mut names = HashSet::new();
     for var in ["LIVEKIT_API_KEY", "LIVEKIT_WEBHOOK_KEY"] {
         if let Ok(name) = std::env::var(var) {
             names.insert(name.trim().to_owned());
         }
     }
-    let (_, specs) = read_retained_shared_specs(std::env::var_os(RETAINED_SHARED_FILE))?;
-    for spec in specs {
-        let api = spec.api_key.trim();
-        let issuer = spec.webhook_api_key.as_deref().map_or(api, str::trim);
-        if !names.insert(api.to_owned()) || (issuer != api && !names.insert(issuer.to_owned())) {
-            anyhow::bail!(
-                "duplicate signing key name across shared SFUs in {RETAINED_SHARED_FILE}"
-            );
-        }
-    }
-    Ok(names)
+    names
 }
 
 fn read_retained_shared_specs(
     path: Option<OsString>,
+    names: &mut HashSet<String>,
 ) -> anyhow::Result<(Option<PathBuf>, Vec<TenantSfuSpec>)> {
     let (root, specs) = match path {
         Some(path) => {
@@ -244,6 +246,13 @@ fn read_retained_shared_specs(
             anyhow::bail!("duplicate retained shared SFU endpoint in {RETAINED_SHARED_FILE}");
         }
         endpoints.push(endpoint);
+        let api = spec.api_key.trim();
+        let issuer = spec.webhook_api_key.as_deref().map_or(api, str::trim);
+        if !names.insert(api.to_owned()) || (issuer != api && !names.insert(issuer.to_owned())) {
+            anyhow::bail!(
+                "duplicate signing key name across shared SFUs in {RETAINED_SHARED_FILE}"
+            );
+        }
     }
     Ok((root, specs))
 }
@@ -1759,15 +1768,46 @@ mod startup_config_tests {
     }
 
     #[test]
+    fn shared_config_rejects_a_retained_signer_collision_without_tenant_manifests() {
+        let directory = tempfile::tempdir().expect("retained config directory");
+        let file = directory.path().join("retained.json");
+        let mut old = retained_spec("wss://old.example.test");
+        old["webhookApiKey"] = serde_json::json!("separate-hook");
+        let write = |specs: &[serde_json::Value]| {
+            std::fs::write(&file, serde_json::to_vec(specs).expect("JSON")).expect("write");
+        };
+        write(std::slice::from_ref(&old));
+        let read = |mut names: HashSet<String>| {
+            read_retained_shared_specs(Some(file.clone().into_os_string()), &mut names)
+        };
+        for name in ["retained-api-key", "separate-hook"] {
+            let error = read(HashSet::from([name.to_owned()])).expect_err("current signer in use");
+            assert!(error.to_string().contains("duplicate signing key name"));
+            assert!(!error.to_string().contains(name));
+        }
+        let mut other = retained_spec("wss://other.example.test");
+        other["apiKey"] = serde_json::json!("separate-hook");
+        write(&[old, other]);
+        assert!(
+            read(HashSet::new()).is_err(),
+            "two retained signers collide"
+        );
+    }
+
+    #[test]
     fn retained_shared_configuration_requires_absolute_readable_file_and_distinct_tls_endpoints() {
-        let (root, specs) = read_retained_shared_specs(None).expect("no retained configuration");
+        let (root, specs) = read_retained_shared_specs(None, &mut HashSet::new())
+            .expect("no retained configuration");
         assert!(root.is_none());
         assert!(specs.is_empty());
-        assert!(read_retained_shared_specs(Some("relative.json".into())).is_err());
+        assert!(
+            read_retained_shared_specs(Some("relative.json".into()), &mut HashSet::new()).is_err()
+        );
 
         let directory = tempfile::tempdir().expect("retained config directory");
         let file = directory.path().join("retained.json");
-        let read = || read_retained_shared_specs(Some(file.clone().into_os_string()));
+        let read =
+            || read_retained_shared_specs(Some(file.clone().into_os_string()), &mut HashSet::new());
         assert!(
             read().is_err(),
             "an explicitly configured absent file is not empty configuration"
@@ -1776,9 +1816,11 @@ mod startup_config_tests {
             std::fs::write(&file, serde_json::to_vec(&value).expect("JSON"))
                 .expect("retained file");
         };
+        let mut second = retained_spec("wss://second.example.test");
+        second["apiKey"] = serde_json::json!("second-api-key");
         write(serde_json::json!([
             retained_spec("wss://old.example.test"),
-            retained_spec("wss://second.example.test")
+            second
         ]));
         let (root, specs) = read().expect("valid retained configuration");
         assert_eq!(root.as_deref(), Some(directory.path()));
