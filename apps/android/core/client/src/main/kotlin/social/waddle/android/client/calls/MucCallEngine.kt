@@ -2,6 +2,7 @@ package social.waddle.android.client.calls
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,7 +72,7 @@ class MucCallEngine internal constructor(
 
     private val _selfMuted = MutableStateFlow(false)
 
-    /** Our own optimistic self-mute marker; the local mic toggle owns it. */
+    /** Our last advertised mute state, initialized from the requested media. */
     val selfMuted: StateFlow<Boolean> = _selfMuted.asStateFlow()
 
     private class PendingMujiAccept(
@@ -278,13 +279,18 @@ class MucCallEngine internal constructor(
         }
     }
 
-    /**
-     * Broadcast our mute marker to the active MUC call, re-stamping the
-     * CURRENT raised hand so a mute toggle never drops it. The local
-     * mic toggle is the source of truth — no rollback on failure.
-     */
-    suspend fun broadcastSelfMute(muted: Boolean): Boolean {
+    /** The live microphone also changes on moderator mute and receive-only joins. */
+    suspend fun mirrorMicrophone(sid: String, enabled: Flow<Boolean>) {
+        enabled.collect { publishing ->
+            val muted = !publishing
+            if (_selfMuted.value != muted) broadcastSelfMute(muted, sid)
+        }
+    }
+
+    /** Keep the current raised hand and reject events from a superseded media session. */
+    internal suspend fun broadcastSelfMute(muted: Boolean, expectedSid: String? = null): Boolean {
         val target = mucActiveOrNull() ?: return false
+        if (expectedSid != null && target.sid != expectedSid) return false
         val nick = target.selfNick ?: return false
         _selfMuted.value = muted
         return when (restampActivePresence(target, nick)) {

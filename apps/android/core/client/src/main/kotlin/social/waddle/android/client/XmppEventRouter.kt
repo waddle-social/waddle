@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import social.waddle.android.client.calls.CallStore
+import social.waddle.android.client.calls.isDirectCallEndNotice
 import social.waddle.android.client.session.ActiveSession
 import social.waddle.android.client.session.ResumePersistence
 import social.waddle.android.client.store.InboxKind
@@ -63,11 +64,7 @@ internal class XmppEventRouter(
     fun dispatch(event: XmppEvent) {
         when (event) {
             is XmppEvent.Message -> {
-                if (event.message.callNotice != null &&
-                    (callStore.onCallNotice(event.message) || isPersonalRoomNotice(event.message))
-                ) {
-                    return
-                }
+                if (consumeNotice(event.message)) return
                 routeMessage(event.message)
             }
             is XmppEvent.MdsEntries -> {
@@ -99,6 +96,11 @@ internal class XmppEventRouter(
             else -> Unit
         }
         _events.tryEmit(event)
+    }
+
+    private fun consumeNotice(message: WaddleMessage): Boolean {
+        if (message.callNotice == null) return false
+        return callStore.onCallNotice(message) || isPersonalRoomNotice(message) || message.isDirectCallEndNotice()
     }
 
     private fun isPersonalRoomNotice(message: WaddleMessage): Boolean {

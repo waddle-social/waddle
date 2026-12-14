@@ -5,6 +5,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -545,18 +546,19 @@ class CallStoreMucTest {
     // ── In-call flag re-stamps ───────────────────────────────────────────────
 
     @Test
-    fun `hand raise re-stamps BOTH in-call flags on the active presence`() = runTest {
+    fun `a host mute re-stamps both in-call flags and ignores a different sessions mic`() = runTest {
         val f = Fixture()
         f.store.start(backgroundScope)
         assertTrue(activateMucCall(f).await())
-        assertTrue(f.store.muc.broadcastSelfMute(true))
-
+        val before = f.client.callVerbs.size
+        f.store.muc.mirrorMicrophone("previous", flowOf(false))
+        f.store.muc.mirrorMicrophone("c-fixed", flowOf(true, false, false))
+        assertEquals(before + 1, f.client.callVerbs.size)
+        assertEquals(activePresenceVerb.copy(muted = true), f.client.callVerbs.last())
         assertTrue(f.store.muc.setHandRaised(true))
-
-        assertEquals(
-            activePresenceVerb.copy(handRaised = true, muted = true),
-            f.client.callVerbs.last(),
-        )
+        assertEquals(activePresenceVerb.copy(handRaised = true, muted = true), f.client.callVerbs.last())
+        f.store.muc.mirrorMicrophone("c-fixed", flowOf(true))
+        assertEquals(activePresenceVerb.copy(handRaised = true), f.client.callVerbs.last())
     }
 
     @Test

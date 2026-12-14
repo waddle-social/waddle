@@ -95,6 +95,23 @@ class XmppSessionManagerMucUserTest {
     }
 
     @Test
+    fun `late direct call endings from the initiators service never become chat messages`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady()
+        val notice = WaddleCallNotice("call-ended-by-owner", null, "bob@other.test", "ended")
+        val message = testMessage(from = "other.test", to = "me@waddle.test/phone", messageType = "normal")
+            .copy(callNotice = notice)
+        harness.emit(WaddleClientEvent.Message(message))
+        harness.emit(WaddleClientEvent.Message(message.copy(callNotice = notice.copy(code = "call-ended-by-operator"))))
+        assertEquals(emptyList<TimelineItem>(), harness.manager.timelineStore.timeline("other.test").value)
+        assertEquals(emptyMap<String, Int>(), harness.manager.unreadStore.counts.value)
+        val peer = message.copy(from = "bob@other.test", id = "ordinary")
+        harness.emit(WaddleClientEvent.Message(peer))
+        assertEquals(1, harness.manager.timelineStore.timeline("bob@other.test").value.size)
+        harness.manager.logout()
+    }
+
+    @Test
     fun `ordinary dm and room traffic are unaffected`() = runTest {
         val harness = Harness(this)
         harness.loginReady()

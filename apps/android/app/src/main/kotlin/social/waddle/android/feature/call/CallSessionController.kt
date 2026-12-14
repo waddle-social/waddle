@@ -3,11 +3,13 @@ package social.waddle.android.feature.call
 import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -133,8 +135,14 @@ class CallSessionController(
      * LiveKit identity — remote lists never include self) into the
      * app-scoped roster store for the room this call owns.
      */
-    private suspend fun projectLiveRoster(state: CallState.Active) {
+    private suspend fun projectLiveRoster(state: CallState.Active): Unit = coroutineScope {
         liveMucCall = LiveMucCall(roomJid = state.peer, selfNick = state.selfNick, sid = state.sid)
+        launch {
+            val microphone = combine(media.connection, media.micEnabled) { connection, enabled ->
+                enabled.takeIf { connection == CallMediaConnection.Connected }
+            }.filterNotNull()
+            sessionManager.callStore.muc.mirrorMicrophone(state.sid, microphone)
+        }
         media.remoteParticipantIdentities.collect { remotes ->
             liveParticipants.setParticipants(state.peer, remotes + state.join.identity)
         }

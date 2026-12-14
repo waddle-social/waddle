@@ -133,11 +133,6 @@ class CallViewModel(
     fun toggleMic() {
         val enable = !media.micEnabled.value
         viewModelScope.launch { media.setMicEnabled(enable) }
-        // Group calls broadcast the mute marker over Muji presence so
-        // every occupant's roster shows it (web broadcastMucCallSelfMute).
-        if (isActiveMucCall(callState.value)) {
-            actionScope.launch { sessionManager.callStore.muc.broadcastSelfMute(muted = !enable) }
-        }
     }
 
     /** Raise/lower our hand in the live MUC call (no-op otherwise). */
