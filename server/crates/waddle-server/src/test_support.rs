@@ -476,11 +476,12 @@ pub async fn enqueue_call_teardown(
 /// Construct the production SFU failure sink against a call-manager fixture.
 #[cfg(feature = "test-support")]
 pub fn call_teardown_failure_sink(state: &WebSocketState) -> waddle_sfu::TeardownFailureSink {
-    crate::call_teardown_outbox::teardown_failure_sink(
+    crate::call_teardown_outbox::teardown_outbox(
         &state.deps.app_state,
         state.deps.protocol.call_teardown_persistence.clone(),
         state.deps.app_state.default_tenant_services().is_some(),
     )
+    .report
 }
 
 /// Drain bound teardown work at an explicit time so ownership deferral

@@ -1199,6 +1199,7 @@ async fn handle_sans_io_iq_with_relay_override(
             occupant_session: Some(*conn_state.occupancy_session),
         };
         let mut terminate_binding = None;
+        let mut hangup = waddle_xmpp::protocol::handlers::jingle::PendingHangup::default();
         let mut muji_completion = None;
         let mut muji_binding = None;
         let events = if durable_jingle {
@@ -1247,11 +1248,11 @@ async fn handle_sans_io_iq_with_relay_override(
                         .router()
                         .with_binding_service(&binding.call_id, binding.id, |sfu| {
                             permit.start_if_current(|| {
-                                state.deps.protocol.dispatcher.dispatch_bound_followup(
+                                state.deps.protocol.dispatcher.dispatch_with_hangup(
                                     iq,
                                     &ctx,
-                                    &binding.call_id,
-                                    sfu,
+                                    Some((&binding.call_id, sfu)),
+                                    &mut hangup,
                                 )
                             })
                         })
@@ -1291,8 +1292,33 @@ async fn handle_sans_io_iq_with_relay_override(
                 },
             }
         } else {
-            state.deps.protocol.dispatcher.dispatch_iq(iq, &ctx)
+            state
+                .deps
+                .protocol
+                .dispatcher
+                .dispatch_with_hangup(iq, &ctx, None, &mut hangup)
         };
+        // Both the exact route and connection permit guards are released.
+        // Abandoning a wait never cancels the independently tracked writer.
+        match tokio::time::timeout(std::time::Duration::from_secs(5), hangup.complete()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(waddle_sfu::TeardownResolution::Superseded)) => {
+                return Some(vec![build_iq_error_xml_typed(
+                    reply_id,
+                    reply_from,
+                    reply_to,
+                    service_unavailable_iq_error("call registration changed during hangup"),
+                )]);
+            }
+            _ => {
+                return Some(vec![build_iq_error_xml_typed(
+                    reply_id,
+                    reply_from,
+                    reply_to,
+                    service_unavailable_iq_error("call teardown persistence unavailable"),
+                )])
+            }
+        }
         if muji_terminate_room.is_none() && !events_contain_iq_error(&events) {
             if let Some(room) = super::jingle_muji_gate::relayed_muji_room(iq) {
                 if let Err(error) = super::jingle_muji_gate::finalize_muji_publication(

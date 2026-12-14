@@ -23,7 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use waddle_sfu::{
     CallId, Identity, MediaCapabilities, ObservedCallSids, ParticipantRemovalCause,
-    SessionScopedTeardown, SidObservationDisposition, TeardownDisposition,
+    SessionScopedTeardown, SidObservationDisposition, TeardownDisposition, TeardownReceipt,
+    TeardownResolution,
 };
 use waddle_xmpp_core::types::{Moderation, Voice};
 use waddle_xmpp_core::OccupancySessionGeneration;
@@ -147,14 +148,31 @@ async fn unregister_occupant(
 ) -> Option<SessionScopedTeardown> {
     let manager = state.deps.app_state.call_binding_manager();
     match resolve_sfu_for_room(manager, state.deps.protocol.sfu.as_ref(), room_jid).await {
-        Ok(Some(sfu)) => unregister_participant_via_sfu_if_occupant_matches(
-            &sfu,
-            room_jid,
-            jid,
-            occupant,
-            unbound,
-            observed_sids,
-        ),
+        Ok(Some(sfu)) => {
+            let result = unregister_participant_via_sfu_if_occupant_matches(
+                &sfu,
+                room_jid,
+                jid,
+                occupant,
+                unbound,
+                observed_sids,
+            )?;
+            match result {
+                SessionScopedTeardown::Applied(TeardownDisposition::Pending(receipt)) => {
+                    match committed_departure(receipt).await {
+                        Ok(TeardownResolution::Applied(state)) => Some(
+                            SessionScopedTeardown::Applied(TeardownDisposition::Applied(state)),
+                        ),
+                        Ok(_) => Some(SessionScopedTeardown::SessionMismatch),
+                        Err(error) => {
+                            tracing::warn!(%error, "SFU departure did not confirm persistence");
+                            None
+                        }
+                    }
+                }
+                immediate => Some(immediate),
+            }
+        }
         Ok(None) => None,
         Err(error) => {
             tracing::warn!(room = %room_jid, %error, "retaining unavailable SFU departure");
@@ -420,6 +438,19 @@ fn authorization_recheck_intent(
     }
 }
 
+// The reporter keeps custody on timeout. A durable caller must retain its
+// own source row until the commit is confirmed or supersession is proven.
+async fn committed_departure(
+    receipt: TeardownReceipt,
+) -> Result<TeardownResolution, CallTeardownOutboxError> {
+    match tokio::time::timeout(Duration::from_secs(5), receipt.wait()).await {
+        Err(_) | Ok(TeardownResolution::Abandoned) => {
+            Err(CallTeardownOutboxError::OwningTenantUnavailable)
+        }
+        Ok(result) => Ok(result),
+    }
+}
+
 /// The webhook and periodic paths already hold an exact binding from
 /// their observation. Keep immediate local unregister and its typed bound
 /// provider teardown when the route is healthy. If it is unavailable,
@@ -432,18 +463,20 @@ pub(crate) async fn evict_bound_unauthorized_participant(
     identity: &FullJid,
 ) -> Result<(), CallTeardownOutboxError> {
     let cause = ParticipantRemovalCause::AuthorizationRevoked;
-    if manager
+    if let Some(result) = manager
         .router()
         .with_binding_service(call_id, binding_id, |sfu| {
-            let _ = sfu.unregister_call_participant_for_removal(
+            sfu.unregister_call_participant_for_removal(
                 call_id,
                 &Identity::from_jid(identity.clone()),
                 None,
                 cause,
-            );
+            )
         })
-        .is_some()
     {
+        if let TeardownDisposition::Pending(receipt) = result {
+            committed_departure(receipt).await?;
+        }
         return Ok(());
     }
     let store = manager
@@ -542,6 +575,7 @@ async fn converge_moderation_deltas_inner(
     };
     let mut applied = false;
     let mut pending_removals = Vec::new();
+    let mut commits = Vec::new();
     if let Some(id) = binding_id {
         match manager.resolve_existing(&call_id).await {
             Ok(Some(binding)) if binding.id == id => {
@@ -555,13 +589,15 @@ async fn converge_moderation_deltas_inner(
                                 }
                                 RemovalConvergence::Moderation => {
                                     let identity = Identity::from_jid(removed.clone());
-                                    let _ = sfu.unregister_call_participant_for_removal(
+                                    let result = sfu.unregister_call_participant_for_removal(
                                         &call_id,
                                         &identity,
                                         None,
                                         ParticipantRemovalCause::Moderation,
                                     );
-                                    if !retain_inline {
+                                    if let TeardownDisposition::Pending(receipt) = result {
+                                        commits.push(receipt);
+                                    } else if !retain_inline {
                                         pending_removals.extend(
                                             sfu.pending_participant_removals(&call_id, &identity)
                                                 .into_iter()
@@ -587,6 +623,9 @@ async fn converge_moderation_deltas_inner(
                 tracing::warn!(room = %room_jid, %error, "bound SFU unavailable; retaining moderation authorization recheck");
             }
         }
+    }
+    for receipt in commits {
+        committed_departure(receipt).await?;
     }
     // Room-effect rows own durable removal until the exact staged report
     // has committed. The asynchronous reporter may already have persisted

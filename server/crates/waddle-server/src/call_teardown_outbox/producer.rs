@@ -7,9 +7,10 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tracing::warn;
 use waddle_sfu::{
-    RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink, TeardownFailureSink,
+    HangupPersistence, RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink, TeardownOutbox,
     TeardownPersistenceOutcome,
 };
 
@@ -37,6 +38,7 @@ enum PersistenceBatch {
 pub(crate) struct CallTeardownPersistenceSupervisor {
     store: Arc<CallTeardownOutboxStore>,
     runtime: Handle,
+    tracker: TaskTracker,
     state: Arc<Mutex<RetryState>>,
     revocations: Arc<Mutex<RetryState>>,
     stop: CancellationToken,
@@ -55,10 +57,16 @@ impl CallTeardownPersistenceSupervisor {
         Self {
             store,
             runtime,
+            tracker: TaskTracker::new(),
             state: Arc::default(),
             revocations: Arc::default(),
             stop,
         }
+    }
+
+    pub(crate) async fn drain(&self) {
+        self.tracker.close();
+        self.tracker.wait().await;
     }
 
     pub(crate) fn retry_batch(&self, intents: Vec<CallTeardownIntent>) {
@@ -108,7 +116,9 @@ impl CallTeardownPersistenceSupervisor {
         let store = Arc::clone(&self.store);
         let state = Arc::clone(queue);
         let stop = self.stop.clone();
+        let token = self.tracker.token();
         self.runtime.spawn(async move {
+            let _token = token;
             loop {
                 let batch = {
                     let mut state = state
@@ -213,68 +223,109 @@ async fn persist_with_retry(
 /// The production SFU failure sink waits for an authoritative durable insert,
 /// not merely an in-memory retry handoff. In durable mode it resolves the
 /// call's owning tenant; the deployment store is only the legacy fallback.
-pub(crate) fn teardown_failure_sink(
+pub(crate) fn teardown_outbox(
     state: &Arc<AppState>,
     sink_persistence: CallTeardownPersistenceSupervisor,
     durable_calls: bool,
-) -> TeardownFailureSink {
+) -> TeardownOutbox {
     let weak_state = Arc::downgrade(state);
-    Arc::new(move |lite| {
-        let intent = CallTeardownIntent::from(lite);
-        let sink_persistence = sink_persistence.clone();
-        let weak_state = weak_state.clone();
-        Box::pin(async move {
-            if !durable_calls {
-                return if sink_persistence.persist_batch(vec![intent]).await {
-                    TeardownPersistenceOutcome::Persisted
-                } else {
-                    TeardownPersistenceOutcome::Abandoned
-                };
-            }
-            if intent.binding_id.is_none() {
-                warn!("refusing an unbound provider teardown in durable call mode");
-                return TeardownPersistenceOutcome::Abandoned;
-            }
-            let mut retry_delay = Duration::from_secs(5);
-            loop {
-                // Do not keep the app alive while a tenant's storage is
-                // unavailable. Resolve the current owner again when a
-                // supervisor is detached or its persistence is cancelled.
-                let supervisor = {
-                    let Some(state) = weak_state.upgrade() else {
-                        return TeardownPersistenceOutcome::Abandoned;
+    let tracker = sink_persistence.tracker.clone();
+    let persist =
+        Arc::new(
+            move |batch: Vec<waddle_sfu::CallTeardownIntentLite>,
+                  inline: bool|
+                  -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = HangupPersistence> + Send>,
+            > {
+                let intents: Vec<_> = batch.into_iter().map(CallTeardownIntent::from).collect();
+                let sink_persistence = sink_persistence.clone();
+                let weak_state = weak_state.clone();
+                Box::pin(async move {
+                    let Some(intent) = intents.first() else {
+                        return HangupPersistence::Abandoned;
                     };
-                    state
-                        .call_binding_manager()
-                        .map(|manager| manager.binding_persistence(&intent.call_id))
-                };
-                match supervisor {
-                    Some(Ok(supervisor)) => {
-                        // The reporter polls independent sink futures. A
-                        // batch handoff alone does not acknowledge its receipt;
-                        // wait for the supervisor's actual SQL commit.
-                        if supervisor.persist_batch(vec![intent.clone()]).await {
-                            return TeardownPersistenceOutcome::Persisted;
+                    if intents.iter().any(|other| {
+                        other.call_id != intent.call_id || other.binding_id != intent.binding_id
+                    }) {
+                        return HangupPersistence::Abandoned;
+                    }
+                    if !durable_calls {
+                        if inline && intent.binding_id.is_none() {
+                            if let Ok(ids) = sink_persistence.store.enqueue_batch(&intents).await {
+                                return sink_persistence.store.claim_inline(&ids).await.unwrap_or_else(|error| {
+                            warn!(%error, "inline claim failed; durable drain retains custody");
+                            HangupPersistence::Queued
+                        });
+                            }
                         }
+                        return if sink_persistence.persist_batch(intents).await {
+                            HangupPersistence::Queued
+                        } else {
+                            HangupPersistence::Abandoned
+                        };
                     }
-                    Some(Err(
-                        CallBindingManagerError::UnknownOwner | CallBindingManagerError::Stopped,
-                    )) => {
-                        warn!("abandoning a reported teardown whose owning tenant is no longer served");
-                        return TeardownPersistenceOutcome::Abandoned;
+                    if intent.binding_id.is_none() {
+                        warn!("refusing an unbound provider teardown in durable call mode");
+                        return HangupPersistence::Abandoned;
                     }
-                    Some(Err(error)) => {
-                        warn!(%error, "call teardown owning storage temporarily unavailable; retaining receipt");
+                    let mut retry_delay = Duration::from_secs(5);
+                    loop {
+                        // Do not keep the app alive while a tenant's storage is
+                        // unavailable. Resolve the current owner again when a
+                        // supervisor is detached or its persistence is cancelled.
+                        let supervisor = {
+                            let Some(state) = weak_state.upgrade() else {
+                                return HangupPersistence::Abandoned;
+                            };
+                            state
+                                .call_binding_manager()
+                                .map(|manager| manager.binding_persistence(&intent.call_id))
+                        };
+                        match supervisor {
+                            Some(Ok(supervisor)) => {
+                                // The reporter polls independent sink futures. A
+                                // batch handoff alone does not acknowledge its receipt;
+                                // wait for the supervisor's actual SQL commit.
+                                if supervisor.persist_batch(intents.clone()).await {
+                                    return HangupPersistence::Queued;
+                                }
+                            }
+                            Some(Err(
+                                CallBindingManagerError::UnknownOwner
+                                | CallBindingManagerError::Stopped,
+                            )) => {
+                                warn!("abandoning a reported teardown whose owning tenant is no longer served");
+                                return HangupPersistence::Abandoned;
+                            }
+                            Some(Err(error)) => {
+                                warn!(%error, "call teardown owning storage temporarily unavailable; retaining receipt");
+                            }
+                            None => {
+                                warn!(
+                                    "call teardown binding manager unavailable; retaining receipt"
+                                );
+                            }
+                        }
+                        tokio::time::sleep(retry_delay).await;
+                        retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(60));
                     }
-                    None => {
-                        warn!("call teardown binding manager unavailable; retaining receipt");
-                    }
+                })
+            },
+        );
+    let single = Arc::clone(&persist);
+    TeardownOutbox {
+        report: Arc::new(move |intent| {
+            let commit = single(vec![intent], false);
+            Box::pin(async move {
+                match commit.await {
+                    HangupPersistence::Queued => TeardownPersistenceOutcome::Persisted,
+                    _ => TeardownPersistenceOutcome::Abandoned,
                 }
-                tokio::time::sleep(retry_delay).await;
-                retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(60));
-            }
-        })
-    })
+            })
+        }),
+        track: Arc::new(move || Box::new(tracker.token())),
+        persist,
+    }
 }
 
 /// Select the call owner's durable store before persisting any teardown work.

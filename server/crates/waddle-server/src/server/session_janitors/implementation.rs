@@ -3003,6 +3003,16 @@ pub(crate) async fn run_graceful_shutdown_drain(
     if websocket_state.deps.shutdown.active_connections() == 0 {
         connections_drained.store(true, std::sync::atomic::Ordering::Release);
     }
+    // An unbound 1:1 teardown needs the current node identity to write its
+    // outbox row. Wait after ingress and before relinquishing that identity.
+    let reports = &websocket_state.deps.protocol.call_teardown_persistence;
+    if tokio::time::timeout_at(drain_deadline.into(), reports.drain())
+        .await
+        .is_err()
+    {
+        warn!("Graceful shutdown: SFU teardown persistence exceeded the shutdown budget");
+    }
+
     // Node-lease shutdown may now disable this identity. All Q6 fenced
     // writes and ingress authority work are finished; the remaining profile
     // and webhook tracker waits do not belong to the SM ownership drain.

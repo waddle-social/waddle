@@ -723,6 +723,7 @@ impl waddle_sfu::SfuService for RecordingSfu {
         self.note_disposition
             .lock()
             .expect("recording lock")
+            .clone()
             .unwrap_or(waddle_sfu::TeardownDisposition::Applied(
                 waddle_sfu::CallState::Ended,
             ))
