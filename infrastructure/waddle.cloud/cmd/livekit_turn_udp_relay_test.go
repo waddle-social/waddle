@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"maps"
 	"os/exec"
 	"strings"
 	"testing"
@@ -38,18 +39,31 @@ type livekitHelmRelease struct {
 	} `yaml:"spec"`
 }
 
-// ciliumNetworkPolicy captures the ingress rules of the SFU policy.
+type livekitPolicyRule struct {
+	FromEntities []string `yaml:"fromEntities"`
+	ToEntities   []string `yaml:"toEntities"`
+	ToEndpoints  []struct {
+		MatchLabels map[string]string `yaml:"matchLabels"`
+	} `yaml:"toEndpoints"`
+	ToFQDNs []struct {
+		MatchName string `yaml:"matchName"`
+	} `yaml:"toFQDNs"`
+	ToPorts []struct {
+		Ports []struct {
+			Port     string `yaml:"port"`
+			EndPort  int    `yaml:"endPort"`
+			Protocol string `yaml:"protocol"`
+		} `yaml:"ports"`
+	} `yaml:"toPorts"`
+}
+
 type ciliumNetworkPolicy struct {
 	Spec struct {
-		Ingress []struct {
-			FromEntities []string `yaml:"fromEntities"`
-			ToPorts      []struct {
-				Ports []struct {
-					Port     string `yaml:"port"`
-					Protocol string `yaml:"protocol"`
-				} `yaml:"ports"`
-			} `yaml:"toPorts"`
-		} `yaml:"ingress"`
+		EndpointSelector struct {
+			MatchLabels map[string]string `yaml:"matchLabels"`
+		} `yaml:"endpointSelector"`
+		Ingress []livekitPolicyRule `yaml:"ingress"`
+		Egress  []livekitPolicyRule `yaml:"egress"`
 	} `yaml:"spec"`
 }
 
@@ -145,7 +159,7 @@ func TestChartRejectsTurnUDPWithoutNodePort(t *testing.T) {
 // Service. The guard must exempt that configuration, like the
 // use_external_ip guard does.
 func TestChartAllowsTurnUDPWithoutNodePortOnHostNetwork(t *testing.T) {
-	out, err := renderLivekitChart(t, "nodePorts.turnUdp.enabled=false", "podHostNetwork=true")
+	out, err := renderLivekitChart(t, "nodePorts.turnUdp.enabled=false", "podHostNetwork=true", "networkPolicy.enabled=false")
 	if err != nil {
 		t.Fatalf("chart should render TURN/UDP without a NodePort under hostNetwork; got error:\n%s", out)
 	}
@@ -193,8 +207,26 @@ func TestProductionHelmReleaseWiresTurnUDPRelay(t *testing.T) {
 // internet; a NodePort without this allow would render the relay
 // unreachable.
 func TestNetworkPolicyAdmitsTurnUDPFromWorld(t *testing.T) {
-	np := readYAML[ciliumNetworkPolicy](t, gitOpsPath("livekit-sfu", "networkpolicy.yaml"))
+	out, err := renderLivekitTemplate(t, "templates/networkpolicy.yaml")
+	if err != nil {
+		t.Fatalf("render network policy: %v\n%s", err, out)
+	}
+	var policy ciliumNetworkPolicy
+	if err := yaml.Unmarshal([]byte(out), &policy); err != nil {
+		t.Fatal(err)
+	}
+	assertTurnUDPIngress(t, policy)
 
+	// Until #3645 completes the handoff, both policies must select the shared SFU.
+	legacy := readYAML[ciliumNetworkPolicy](t, gitOpsPath("livekit-sfu", "networkpolicy.yaml"))
+	assertTurnUDPIngress(t, legacy)
+	if !maps.Equal(legacy.Spec.EndpointSelector.MatchLabels, policy.Spec.EndpointSelector.MatchLabels) {
+		t.Fatal("chart and GitOps policies disagree on the shared SFU selector")
+	}
+}
+
+func assertTurnUDPIngress(t *testing.T, np ciliumNetworkPolicy) {
+	t.Helper()
 	for _, rule := range np.Spec.Ingress {
 		if !contains(rule.FromEntities, "world") {
 			continue
@@ -208,6 +240,52 @@ func TestNetworkPolicyAdmitsTurnUDPFromWorld(t *testing.T) {
 		}
 	}
 	t.Fatal("networkpolicy has no ingress allow for 30478/UDP from world; TURN/UDP relay would be unreachable")
+}
+
+// A relayed peer is the SFU's advertised RTC candidate, even for TURN/TLS.
+// Cilium can classify the node address as host or remote-node instead of world.
+func TestTurnRelayCanReachOnlyThisRTCNodePort(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		overrides []string
+		want      string
+	}{
+		{"shared", nil, "30882"},
+		{"custom RTC", []string{"livekit.rtc.udp_port=31082", "nodePorts.rtc.udp=31082"}, "31082"},
+		{"TLS only", []string{"livekit.turn.udp_port=0", "nodePorts.turnUdp.enabled=false"}, "30882"},
+		{"no TURN", []string{"livekit.turn.enabled=false", "nodePorts.turnUdp.enabled=false"}, ""},
+		{"no RTC NodePort", []string{"nodePorts.rtc.enabled=false"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := renderLivekitTemplate(t, "templates/networkpolicy.yaml", tc.overrides...)
+			if err != nil {
+				t.Fatalf("render network policy: %v\n%s", err, out)
+			}
+			var policy ciliumNetworkPolicy
+			if err := yaml.Unmarshal([]byte(out), &policy); err != nil {
+				t.Fatal(err)
+			}
+			for _, entity := range []string{"host", "remote-node"} {
+				found := false
+				for _, rule := range policy.Spec.Egress {
+					if !contains(rule.ToEntities, entity) {
+						continue
+					}
+					if len(rule.ToPorts) != 1 || len(rule.ToPorts[0].Ports) != 1 {
+						t.Fatalf("unexpected egress to %s: %+v", entity, rule)
+					}
+					port := rule.ToPorts[0].Ports[0]
+					if port.Protocol != "UDP" || port.Port != tc.want || port.EndPort != 0 {
+						t.Fatalf("unexpected egress to %s: %+v", entity, port)
+					}
+					found = true
+				}
+				if found != (tc.want != "") {
+					t.Errorf("egress to %s present=%v, expected RTC port %q", entity, found, tc.want)
+				}
+			}
+		})
+	}
 }
 
 // Rendering the production-equivalent values must yield a turn-udp
