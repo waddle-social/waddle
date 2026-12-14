@@ -941,7 +941,10 @@
           waddle-server = craneLib.buildPackage (
             baseArgs
             // {
-              cargoArtifacts = serverReleaseMemberArtifacts;
+              # No member layers: substituted layers fail to resolve the
+              # workspace crates (E0463), as in waddle-server-default-test
+              # and waddle-server-clippy.
+              inherit cargoArtifacts;
               doCheck = false;
             }
           );
