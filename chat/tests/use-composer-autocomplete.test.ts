@@ -1,6 +1,9 @@
 import { describe, expect, test, mock } from "bun:test";
 import { effectScope, nextTick, watch } from "vue";
 import { useComposerAutocomplete } from "../src/components/chat/composables/use-composer-autocomplete";
+import { tiptapToRichMessage, renderRichMessageHtml } from "../src/lib/rich-message";
+import { createChatEditorExtensions } from "../src/lib/editor/chat-editor-extensions";
+import { getSchema, type JSONContent } from "@tiptap/core";
 import type { MentionCandidate } from "../src/lib/mentions";
 import { displayNameDirectory } from "../src/lib/display-names";
 import type { DiscoveredExtensionCommand } from "../src/lib/xmpp/extension-commands";
@@ -10,7 +13,7 @@ import { slashCandidateName } from "../src/lib/slash-candidates";
 
 interface ChainRecord {
   focused: boolean;
-  insertContentAt?: { range: { from: number; to: number }; content: string };
+  insertContentAt?: { range: { from: number; to: number }; content: string | JSONContent[] };
   setTextSelection?: { from: number; to: number };
   insertContent?: string;
 }
@@ -42,6 +45,7 @@ function makeEditor(paragraphs: string[], cursor: { para: number; offset: number
     },
   };
   const editor = {
+    isActive: (_mark: string) => false,
     state: { selection: { empty: true, from: pos }, doc },
     chain() {
       const record: ChainRecord = { focused: false };
@@ -50,7 +54,7 @@ function makeEditor(paragraphs: string[], cursor: { para: number; offset: number
           record.focused = true;
           return api;
         },
-        insertContentAt(range: { from: number; to: number }, content: string) {
+        insertContentAt(range: { from: number; to: number }, content: string | JSONContent[]) {
           record.insertContentAt = { range, content };
           return api;
         },
@@ -70,6 +74,13 @@ function makeEditor(paragraphs: string[], cursor: { para: number; offset: number
     },
   };
   return { editor, chains, pos };
+}
+
+function pickedMention(username: string, label = `@${username}`) {
+  return [
+    { type: "text", text: label, marks: [{ type: "pickedMention", attrs: { jid: `${username}@example.com`, label } }] },
+    { type: "text", text: " " },
+  ];
 }
 
 function candidate(username: string): MentionCandidate {
@@ -133,8 +144,42 @@ describe("useComposerAutocomplete mention trigger", () => {
     expect(chains[0].focused).toBe(true);
     expect(chains[0].insertContentAt).toEqual({
       range: { from: pos - 3, to: pos },
-      content: "@alice ",
+      content: pickedMention("alice"),
     });
+    expect(api.showMentions.value).toBe(false);
+    stop();
+  });
+
+  test("a remote pick keeps its account when the display name is no longer available", () => {
+    const jid = "alex@other.example";
+    const { editor, chains } = makeEditor(["@al"], { para: 0, offset: 3 });
+    const { api, stop } = makeHarness({ editor, mentions: [{ username: jid, jid, kind: "member" }] });
+    displayNameDirectory.record(jid, "Alex Smith");
+    try {
+      api.checkAutocompleteFromEditor();
+      api.insertMention(api.mentionResults.value[0]);
+    } finally {
+      displayNameDirectory.clear();
+      stop();
+    }
+    const picked = chains[0]?.insertContentAt?.content;
+    if (!Array.isArray(picked)) throw new Error("The picker lost the selected account");
+    const content = [{ type: "text", text: "👋 " }, ...picked];
+    const doc = { type: "doc", content: [{ type: "paragraph", content }] };
+    const schema = getSchema(createChatEditorExtensions({ includePlaceholder: false }));
+    const message = tiptapToRichMessage(schema.nodeFromJSON(doc).toJSON());
+    expect(message.body).toBe("👋 @Alex Smith ");
+    expect(message.references).toEqual([{ type: "mention", uri: "xmpp:alex@other.example", begin: 2, end: 13 }]);
+    expect(renderRichMessageHtml(message)).toContain('data-mention-jid="alex@other.example"');
+    picked[0]!.text = "@Someone Else";
+    expect(tiptapToRichMessage(doc).references).toEqual([]);
+  });
+
+  test("does not turn a code sample into a mention", () => {
+    const { editor } = makeEditor(["@al"], { para: 0, offset: 3 });
+    editor.isActive = (mark) => mark === "code";
+    const { api, stop } = makeHarness({ editor, mentions: [candidate("alice")] });
+    api.checkAutocompleteFromEditor();
     expect(api.showMentions.value).toBe(false);
     stop();
   });
@@ -147,7 +192,7 @@ describe("useComposerAutocomplete mention trigger", () => {
     stop();
   });
 
-  test("filters by display name and inserts `@Display Name` for the send path to resolve", () => {
+  test("filters by display name and inserts `@Display Name` with the selected account", () => {
     displayNameDirectory.record("alice@example.com", "Alice Liddell");
     try {
       const { editor, chains, pos } = makeEditor(["hey @lidd"], { para: 0, offset: 9 });
@@ -157,7 +202,7 @@ describe("useComposerAutocomplete mention trigger", () => {
       api.insertMention(api.mentionResults.value[0]);
       expect(chains[0].insertContentAt).toEqual({
         range: { from: pos - 5, to: pos },
-        content: "@Alice Liddell ",
+        content: pickedMention("alice", "@Alice Liddell"),
       });
       stop();
     } finally {
@@ -203,7 +248,7 @@ describe("useComposerAutocomplete directory mentions", () => {
     expect(api.mentionResults.value.map((c) => c.username)).toEqual(["dana", "dave", "rawkode"]);
 
     api.insertMention(api.mentionResults.value[1]);
-    expect(chains[0].insertContentAt).toEqual({ range: { from: pos - 3, to: pos }, content: "@dave " });
+    expect(chains[0].insertContentAt).toEqual({ range: { from: pos - 3, to: pos }, content: pickedMention("dave") });
     stop();
   });
 });
@@ -535,7 +580,7 @@ describe("useComposerAutocomplete keyboard navigation", () => {
     api.checkAutocompleteFromEditor();
     api.onKeydown(keyEvent("ArrowDown"));
     api.onKeydown(keyEvent("Tab"));
-    expect(chains[0]?.insertContentAt?.content).toBe("@bob ");
+    expect(chains[0]?.insertContentAt?.content).toEqual(pickedMention("bob"));
     stop();
   });
 });
