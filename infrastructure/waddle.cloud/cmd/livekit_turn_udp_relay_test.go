@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"maps"
 	"os/exec"
 	"strings"
 	"testing"
@@ -38,18 +39,30 @@ type livekitHelmRelease struct {
 	} `yaml:"spec"`
 }
 
-// ciliumNetworkPolicy captures the ingress rules of the SFU policy.
+type livekitPolicyRule struct {
+	FromEntities []string `yaml:"fromEntities"`
+	ToEntities   []string `yaml:"toEntities"`
+	ToEndpoints  []struct {
+		MatchLabels map[string]string `yaml:"matchLabels"`
+	} `yaml:"toEndpoints"`
+	ToFQDNs []struct {
+		MatchName string `yaml:"matchName"`
+	} `yaml:"toFQDNs"`
+	ToPorts []struct {
+		Ports []struct {
+			Port     string `yaml:"port"`
+			Protocol string `yaml:"protocol"`
+		} `yaml:"ports"`
+	} `yaml:"toPorts"`
+}
+
 type ciliumNetworkPolicy struct {
 	Spec struct {
-		Ingress []struct {
-			FromEntities []string `yaml:"fromEntities"`
-			ToPorts      []struct {
-				Ports []struct {
-					Port     string `yaml:"port"`
-					Protocol string `yaml:"protocol"`
-				} `yaml:"ports"`
-			} `yaml:"toPorts"`
-		} `yaml:"ingress"`
+		EndpointSelector struct {
+			MatchLabels map[string]string `yaml:"matchLabels"`
+		} `yaml:"endpointSelector"`
+		Ingress []livekitPolicyRule `yaml:"ingress"`
+		Egress  []livekitPolicyRule `yaml:"egress"`
 	} `yaml:"spec"`
 }
 
@@ -145,7 +158,7 @@ func TestChartRejectsTurnUDPWithoutNodePort(t *testing.T) {
 // Service. The guard must exempt that configuration, like the
 // use_external_ip guard does.
 func TestChartAllowsTurnUDPWithoutNodePortOnHostNetwork(t *testing.T) {
-	out, err := renderLivekitChart(t, "nodePorts.turnUdp.enabled=false", "podHostNetwork=true")
+	out, err := renderLivekitChart(t, "nodePorts.turnUdp.enabled=false", "podHostNetwork=true", "networkPolicy.enabled=false")
 	if err != nil {
 		t.Fatalf("chart should render TURN/UDP without a NodePort under hostNetwork; got error:\n%s", out)
 	}
@@ -193,8 +206,26 @@ func TestProductionHelmReleaseWiresTurnUDPRelay(t *testing.T) {
 // internet; a NodePort without this allow would render the relay
 // unreachable.
 func TestNetworkPolicyAdmitsTurnUDPFromWorld(t *testing.T) {
-	np := readYAML[ciliumNetworkPolicy](t, gitOpsPath("livekit-sfu", "networkpolicy.yaml"))
+	out, err := renderLivekitTemplate(t, "templates/networkpolicy.yaml")
+	if err != nil {
+		t.Fatalf("render network policy: %v\n%s", err, out)
+	}
+	var policy ciliumNetworkPolicy
+	if err := yaml.Unmarshal([]byte(out), &policy); err != nil {
+		t.Fatal(err)
+	}
+	assertTurnUDPIngress(t, policy)
 
+	// Until #3645 completes the handoff, both policies must select the shared SFU.
+	legacy := readYAML[ciliumNetworkPolicy](t, gitOpsPath("livekit-sfu", "networkpolicy.yaml"))
+	assertTurnUDPIngress(t, legacy)
+	if !maps.Equal(legacy.Spec.EndpointSelector.MatchLabels, policy.Spec.EndpointSelector.MatchLabels) {
+		t.Fatal("chart and GitOps policies disagree on the shared SFU selector")
+	}
+}
+
+func assertTurnUDPIngress(t *testing.T, np ciliumNetworkPolicy) {
+	t.Helper()
 	for _, rule := range np.Spec.Ingress {
 		if !contains(rule.FromEntities, "world") {
 			continue
