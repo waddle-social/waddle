@@ -384,7 +384,9 @@ describe("remove from the current call", () => {
       async send_raw_iq(xml: string) {
         sent.push(xml);
         if (sent.length === 1) return `<iq type="result"><command xmlns="http://jabber.org/protocol/commands" node="urn:waddle:call:remove:0" status="executing" sessionid="stage">
-          <x xmlns="jabber:x:data" type="form"><field type="list-single" var="participant">
+          <x xmlns="jabber:x:data" type="form">
+          <field type="hidden" var="FORM_TYPE"><value>urn:waddle:call:remove:0</value></field>
+          <field type="list-single" var="participant">
             <option label="Bea"><value>a&amp;b</value></option>
           </field></x></command></iq>`;
         return '<iq type="result"><command xmlns="http://jabber.org/protocol/commands" status="completed"/></iq>';
@@ -394,11 +396,13 @@ describe("remove from the current call", () => {
     expect($removeOffered.get()).toBe(true);
     expect($muteAllOffered.get()).toBe(false);
     const form = await beginRemoval(xmpp);
+    if (form.kind !== "selection") throw new Error("Expected participant choices");
     expect(form.options).toEqual([{ label: "Bea", value: "a&b" }]);
     await expect(form.complete("Bea")).rejects.toThrow();
     await form.complete("a&b");
     expect(sent).toHaveLength(2);
     expect(sent[1]).toContain('action="complete" sessionid="stage"');
+    expect(sent[1]).toContain('<field var="FORM_TYPE"><value>urn:waddle:call:remove:0</value></field>');
     expect(sent[1]).toContain('<field var="participant"><value>a&amp;b</value>');
   });
 
@@ -421,4 +425,19 @@ test("the shared controls expose the removal dialog only with a room command off
   expect(await render()).not.toContain('aria-label="Remove from call"');
   $removeOffered.set(true);
   expect(await render()).toContain('aria-label="Remove from call"');
+});
+
+test("a completed removal prompt with no choices differs from a refused request", async () => {
+  const { $removeOffered, beginRemoval } = await import("../src/lib/calls/call-remove");
+  $callState.set(activeRoomCall);
+  $removeOffered.set(true);
+  const completed = await beginRemoval({
+    async send_raw_iq() {
+      return '<iq type="result"><command xmlns="http://jabber.org/protocol/commands" status="completed"><note type="info">Nobody to remove.</note></command></iq>';
+    },
+  });
+  expect(completed).toEqual({ kind: "empty", message: "Nobody to remove." });
+  await expect(beginRemoval({
+    async send_raw_iq() { throw new Error("forbidden"); },
+  })).rejects.toThrow("forbidden");
 });

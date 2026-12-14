@@ -15,7 +15,8 @@ import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 const props = defineProps<{ transport: XmppSendIq; buttonClass: string }>();
 const offered = useStore($removeOffered);
 const pending = ref(false);
-const form = shallowRef<Awaited<ReturnType<typeof beginRemoval>>>();
+type Selection = Extract<Awaited<ReturnType<typeof beginRemoval>>, { kind: "selection" }>;
+const form = shallowRef<Selection>();
 const selected = ref("");
 let disposed = false;
 
@@ -36,10 +37,15 @@ async function start() {
   if (pending.value) return;
   pending.value = true;
   try {
-    form.value = await beginRemoval(props.transport);
+    const result = await beginRemoval(props.transport);
+    if (result.kind === "empty") {
+      if (!disposed) toast({ title: result.message, tone: "neutral" });
+      return;
+    }
+    form.value = result;
     if (disposed) close();
   } catch {
-    if (!disposed) toast({ title: "No participants are available to remove.", tone: "warning" });
+    if (!disposed) toast({ title: "Could not load the participants. Try again.", tone: "warning" });
   } finally {
     pending.value = false;
   }

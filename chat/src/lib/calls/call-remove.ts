@@ -19,6 +19,9 @@ export async function beginRemoval(xmpp: XmppSendIq) {
   const room = barePeerJid(peer);
   const send = requireRawIq(xmpp);
   const response = parseCommandIqResponse(await send(buildCommandIqXml(room, REMOVE_COMMAND_NODE, "execute")));
+  if (response.status === "completed" && response.notes[0]?.type === "info") {
+    return { kind: "empty" as const, message: response.notes[0].value };
+  }
   const { sessionId } = response;
   if (!sessionId || response.status !== "executing") throw new Error("Missing removal form");
   const current = () => {
@@ -32,13 +35,16 @@ export async function beginRemoval(xmpp: XmppSendIq) {
     ended = true;
     await send(buildCommandIqXml(room, REMOVE_COMMAND_NODE, "cancel", undefined, sessionId));
   }
-  const options = parseExtensionCommandForm(response.form)
-    .find(f => f.name === "participant" && f.type === "list-single")?.options.filter(o => o.value);
-  if (!options?.length || !current() || !response.actions?.allowed.includes("complete")) {
+  const form = parseExtensionCommandForm(response.form);
+  const type = form.find(f => f.name === "FORM_TYPE" && f.hidden);
+  const options = form.find(f => f.name === "participant" && f.type === "list-single")?.options.filter(o => o.value);
+  if (type?.value !== REMOVE_COMMAND_NODE || !options?.length
+    || !current() || !response.actions?.allowed.includes("complete")) {
     await cancel();
     throw new Error("No eligible participants");
   }
   return {
+    kind: "selection" as const,
     options,
     cancel,
     async complete(value: string) {
@@ -46,7 +52,7 @@ export async function beginRemoval(xmpp: XmppSendIq) {
         throw new Error("Invalid participant selection");
       }
       ended = true;
-      const fields = [{ name: "participant", value }];
+      const fields = [{ name: "FORM_TYPE", value: REMOVE_COMMAND_NODE }, { name: "participant", value }];
       const result = parseCommandIqResponse(await send(buildCommandIqXml(room, REMOVE_COMMAND_NODE, "complete", fields, sessionId)));
       if (result.status !== "completed" || result.notes.some(note => note.type === "error")) {
         throw new Error("Removal refused");
