@@ -1800,6 +1800,40 @@ mod tests {
     }
 
     #[test]
+    fn native_call_notice_preserves_an_admitted_direct_call_suffix() {
+        let message = inbound_to_ffi(parse_message(
+            r#"<message xmlns="jabber:client" from="example.test" to="a@example.test/mobile" type="normal">
+               <body>Call ended</body>
+               <notice xmlns="urn:waddle:call-notice:0" code="call-ended-by-operator">
+                 <value name="initiator">b@example.test</value>
+                 <value name="sid">a@b</value>
+               </notice>
+             </message>"#,
+        ));
+        let notice = message
+            .call_notice
+            .expect("service notice must not become a chat message");
+        assert_eq!(notice.sid.expect("session id").as_str(), "a@b");
+    }
+
+    #[test]
+    fn notice_session_ids_never_trim_or_allow_non_room_punctuation() {
+        for invalid in [
+            "",
+            " ",
+            " a@b",
+            "a@b ",
+            "a@b/c",
+            "a@b+",
+            "a@b=",
+            "@<x>",
+            &"@".repeat(257),
+        ] {
+            assert!(notice_session_id(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn native_call_notice_preserves_the_exact_jingle_session_id() {
         let message = inbound_to_ffi(parse_message(
             r#"<message xmlns="jabber:client" from="example.test" to="a@example.test/mobile" type="normal">

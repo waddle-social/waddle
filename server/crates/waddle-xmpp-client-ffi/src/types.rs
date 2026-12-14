@@ -187,12 +187,24 @@ pub struct WaddleCallNotice {
     pub sid: Option<InCallSessionId>,
 }
 
-/// XEP-0166 defines sid as xs:NMTOKEN. Prefixing a legal NameStartChar
-/// lets rxml check every character as a NameChar, including a leading digit.
-/// Validate before InCallSessionId can trim whitespace and change identity.
+/// XEP-0166 recommends an XML Nmtoken. Waddle's direct-call notices
+/// also echo admitted room suffixes containing '@' (waddle_sfu::CallId).
+/// Accept that exact alphabet only in this notice adapter, before the
+/// session ID constructor can trim whitespace and change the identity.
 pub(crate) fn notice_session_id(value: &str) -> Result<InCallSessionId, WaddleError> {
-    minidom::rxml::strings::validate_name(&format!("_{value}"))
-        .map_err(|_| WaddleError::InvalidArgument)?;
+    if value.contains('@') {
+        if value.len() > 256
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.' | b'@'))
+        {
+            return Err(WaddleError::InvalidArgument);
+        }
+    } else {
+        // A leading NameStartChar lets rxml validate every Nmtoken character.
+        minidom::rxml::strings::validate_name(&format!("_{value}"))
+            .map_err(|_| WaddleError::InvalidArgument)?;
+    }
     InCallSessionId::try_new(value).map_err(|_| WaddleError::InvalidArgument)
 }
 
