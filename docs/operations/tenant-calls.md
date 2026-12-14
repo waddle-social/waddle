@@ -369,6 +369,13 @@ after a server restart. A moderator's removal still takes precedence.
 Other accounts receive a personal `call-locked` notice naming the rejected
 Jingle session and a `forbidden` IQ error before any new token is issued.
 
+**A lock does not revoke tokens already issued.** The server checks admission
+before issuing a new token and again before releasing it to the client.
+Someone holding a valid token from before the lock can still connect directly
+to LiveKit until that token expires, even for a first connection. The window
+depends on the token lifetime at issuance (up to 3,600 seconds). A shorter
+`calls.tokenTtlSeconds` reduces that window for future tokens.
+
 Unlocking clears the reconnect list. Locking again takes a fresh snapshot.
 Both commands write to the tenant's audit trail. Ending the call clears its
 admission state, so the next call in the room starts unlocked.
