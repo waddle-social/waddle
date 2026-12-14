@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import social.waddle.android.client.bareJid
 import social.waddle.client.ffi.WaddleCallEvent
@@ -59,13 +60,22 @@ class CallStore internal constructor(
 
     // A backgrounded device may have no observer until after media teardown.
     // Acknowledge only the displayed instance, even if two notices read alike.
-    class RemovalNotice internal constructor(val text: String)
+    internal class RemovalNotice(val text: String)
 
     private val _pendingRemoval = MutableStateFlow<RemovalNotice?>(null)
-    val pendingRemoval = _pendingRemoval.asStateFlow()
+    internal val pendingRemoval = _pendingRemoval.asStateFlow()
 
-    fun acknowledgeRemoval(shown: RemovalNotice) {
+    internal fun acknowledgeRemoval(shown: RemovalNotice) {
         _pendingRemoval.compareAndSet(shown, null)
+    }
+
+    /** Clearing or replacing a notice cancels even an already visible snackbar. */
+    suspend fun showRemovalNotices(show: suspend (String) -> Unit) {
+        pendingRemoval.collectLatest { shown ->
+            if (shown == null) return@collectLatest
+            show(shown.text)
+            acknowledgeRemoval(shown)
+        }
     }
 
     // A media disconnect can beat the explanation. Retain only addressing,
@@ -183,8 +193,7 @@ class CallStore internal constructor(
             effects = null
             scope = null
             recentlyAbortedSids.clear()
-            _pendingRemoval.value = null
-            closedRoom = null
+            clearCallNotices()
             _state.value = CallState.Idle
             _lastError.value = null
         }
@@ -192,8 +201,19 @@ class CallStore internal constructor(
         mucCallPresence.clear()
     }
 
-    private fun rememberEnd(before: CallState, next: CallState) {
-        closedRoom = if (next is CallState.Ended && before is CallState.Active) CallNoticeTarget(before) else null
+    private fun clearCallNotices() {
+        _pendingRemoval.value = null
+        closedRoom = null
+    }
+
+    // Preserve the explanation through teardown. A new slot claim ends
+    // its lifetime even when the next call reuses the room and sid.
+    private fun updateCallNotices(before: CallState, next: CallState) {
+        when (next) {
+            is CallState.Ended -> closedRoom = (before as? CallState.Active)?.let(::CallNoticeTarget)
+            CallState.Idle -> closedRoom = null
+            else -> clearCallNotices()
+        }
     }
 
     internal fun onCallNotice(message: WaddleMessage): Boolean = synchronized(stateLock) {
@@ -270,7 +290,7 @@ class CallStore internal constructor(
                 val current = _state.value
                 if (current !is CallState.Idle && current !is CallState.Ended) return@applyIfCurrent
                 cancelCallTimersLocked()
-                closedRoom = null
+                clearCallNotices()
                 _state.value = CallState.Outgoing(
                     to = peerBare, sid = sid, media = media, initiator = ownFullJid(),
                 ).copyWithConnection(connection = connection)
@@ -426,7 +446,7 @@ class CallStore internal constructor(
     private fun applyCallEventLocked(before: CallState, event: WaddleCallEvent, connection: CallConnection?) {
         val next = reduceCallState(before, event).withConnectionIfMissing(connection)
         if (next != before) {
-            rememberEnd(before, next)
+            updateCallNotices(before, next)
             _lastError.value = null
             if (leftTimerOwningPhase(before, next)) {
                 cancelCallTimersLocked()
@@ -605,6 +625,7 @@ class CallStore internal constructor(
                 }
                 current is CallState.Ended && current.sid == prev.sid -> {
                     cancelCallTimersLocked()
+                    clearCallNotices()
                     _state.value = CallState.Incoming(
                         from = event.from,
                         sid = event.sid,
@@ -652,6 +673,7 @@ class CallStore internal constructor(
                     current.sid == prev.sid &&
                     current.reason == CallEndReason.Expired -> {
                     cancelCallTimersLocked()
+                    clearCallNotices()
                     _state.value = CallState.Incoming(
                         from = event.from,
                         sid = event.sid,
@@ -816,6 +838,7 @@ class CallStore internal constructor(
             // under this same lock, so the check is race-free.
             if (recentlyAbortedSids.containsKey(event.sid)) return false
             cancelCallTimersLocked()
+            clearCallNotices()
             _state.value = CallState.Incoming(
                 from = event.from,
                 sid = event.sid,
@@ -892,7 +915,7 @@ class CallStore internal constructor(
             val (next, result) = block(current)
             if (next != current) {
                 cancelCallTimersLocked()
-                rememberEnd(current, next)
+                updateCallNotices(current, next)
                 _state.value = next
                 _lastError.value = null
             }

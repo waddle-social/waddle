@@ -89,15 +89,14 @@ fun CallOverlayHost(
     val autoAnswer by pendingCallAnswer.collectAsStateWithLifecycle()
     val notices = remember { SnackbarHostState() }
     val callStore = graph.sessionManager.callStore
-    val pendingRemoval by callStore.pendingRemoval.collectAsStateWithLifecycle()
     val dismiss = stringResource(R.string.call_action_dismiss)
     LaunchedEffect(callStore) {
         callStore.hostNotices.collectLatest { notices.showSnackbar(it) }
     }
-    LaunchedEffect(callStore, pendingRemoval) {
-        val shown = pendingRemoval ?: return@LaunchedEffect
-        notices.showSnackbar(shown.text, actionLabel = dismiss, duration = SnackbarDuration.Indefinite)
-        callStore.acknowledgeRemoval(shown)
+    LaunchedEffect(callStore, dismiss) {
+        callStore.showRemovalNotices { text ->
+            notices.showSnackbar(text, actionLabel = dismiss, duration = SnackbarDuration.Indefinite)
+        }
     }
 
     // A pending Answer tap whose ring is already gone (retracted,
