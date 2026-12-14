@@ -32,7 +32,7 @@ use thiserror::Error;
 
 use crate::call::ParticipantAttributes;
 use crate::config::{ApiKey, ApiSecret};
-use crate::{ParticipantSid, RoomSid};
+use crate::{CallId, ParticipantSid, ProbeRoomName, RoomSid};
 
 /// Snapshot of one configured webhook signer. An untrusted JWT issuer can
 /// select a candidate, but only a valid signature and body hash authenticate
@@ -157,7 +157,7 @@ pub fn verify_webhook_signature(
     match serde_json::from_slice(body).map_err(WebhookVerifyError::BodyJson)? {
         LiveKitWebhookEvent::Other => Ok(LiveKitWebhookEvent::Informational {
             id: address.id,
-            room,
+            room: WebhookRoom::from(room),
             service: address.event.starts_with("egress_") || address.event.starts_with("ingress_"),
         }),
         typed => Ok(typed),
@@ -254,6 +254,26 @@ struct ServiceAddress {
     room_name: Option<String>,
 }
 
+/// An authenticated delivery can name a call, a reserved companion probe,
+/// or a foreign name outside both namespaces. Discard invalid text at decode
+/// time so the receiver can still count and acknowledge it without routing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "String", untagged)]
+pub enum WebhookRoom {
+    Call(CallId),
+    Probe(ProbeRoomName),
+    Invalid,
+}
+
+impl From<String> for WebhookRoom {
+    fn from(name: String) -> Self {
+        if let Ok(id) = CallId::try_new(name.as_str()) {
+            return Self::Call(id);
+        }
+        ProbeRoomName::parse(name).map_or(Self::Invalid, Self::Probe)
+    }
+}
+
 /// Typed projection of LiveKit's documented webhook payloads.
 ///
 /// LiveKit sends an envelope with `event` discriminator plus
@@ -302,7 +322,7 @@ pub enum LiveKitWebhookEvent {
     #[serde(skip)]
     Informational {
         id: Option<String>,
-        room: String,
+        room: WebhookRoom,
         /// Only service events may arrive after a room has closed.
         service: bool,
     },
@@ -315,7 +335,7 @@ pub enum LiveKitWebhookEvent {
 
 impl LiveKitWebhookEvent {
     /// The authenticated room reference, independent of the event's wire shape.
-    pub fn room_name(&self) -> Option<&str> {
+    pub fn room(&self) -> Option<&WebhookRoom> {
         match self {
             Self::ParticipantJoined(env)
             | Self::ParticipantLeft(env)
@@ -413,14 +433,11 @@ pub struct RoomEnvelope {
     pub room: RoomInfo,
 }
 
-/// LiveKit `Room` projection. Only the fields Waddle actually needs
-/// (the human room name, which is also our [`crate::CallId`]).
+/// LiveKit room name and incarnation evidence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoomInfo {
-    /// Human room name minted by Waddle. For MUC calls this is the
-    /// scoped `<bare-jid>::<sid>` (1:1) or the MUC room JID (group),
-    /// matching [`crate::CallId`].
-    pub name: String,
+    /// The classified address from the authenticated room payload.
+    pub name: WebhookRoom,
     /// LiveKit-internal opaque room sid. Used to distinguish a stale
     /// webhook for an older room incarnation from a newer call reusing
     /// the same human room name.
@@ -477,9 +494,37 @@ mod tests {
             .expect("body");
             let token = sign_for_body(&secret, &body);
             let event = verify_webhook_signature(&secret, Some(&token), &body).expect("verified");
-            assert_eq!(event.room_name(), Some("meeting@muc.owned.test"));
+            assert!(
+                matches!(event.room(), Some(WebhookRoom::Call(id)) if id.as_str() == "meeting@muc.owned.test")
+            );
             assert_eq!(event.event_id(), Some("EV_record"));
         }
+    }
+
+    #[test]
+    fn verified_addresses_distinguish_probes_invalid_names_and_missing_rooms() {
+        let secret = fixture_secret();
+        let verify = |body: serde_json::Value| {
+            let bytes = serde_json::to_vec(&body).expect("body");
+            let jwt = sign_for_body(&secret, &bytes);
+            verify_webhook_signature(&secret, Some(&jwt), &bytes).expect("verified")
+        };
+        let probe = "waddle-probe-~f3fd8debfe7d49c6ac0f8e633e0fc89a";
+        for body in [
+            json!({"event":"egress_started","egressInfo":{"roomName":probe}}),
+            json!({"event":"room_finished","room":{"name":probe}}),
+        ] {
+            let event = verify(body);
+            assert!(
+                matches!(event.room(), Some(WebhookRoom::Probe(name)) if name.as_str() == probe)
+            );
+        }
+        for name in ["waddle-probe-~invalid", "bad room", "a/b", &"a".repeat(257)] {
+            let event = verify(json!({"event":"ingress_ended","ingressInfo":{"roomName":name}}));
+            assert_eq!(event.room(), Some(&WebhookRoom::Invalid));
+        }
+        let missing = verify(json!({"event":"egress_ended","room":{"name":"do-not-use"}}));
+        assert_eq!(missing.room(), None);
     }
 
     fn fixture_secret() -> ApiSecret {
@@ -532,7 +577,10 @@ mod tests {
         match event {
             LiveKitWebhookEvent::ParticipantLeft(env) => {
                 assert_eq!(env.id.as_deref(), Some("EV_test_1"));
-                assert_eq!(env.room.name, "general@muc.test");
+                assert_eq!(
+                    env.room.name,
+                    WebhookRoom::from("general@muc.test".to_owned())
+                );
                 assert_eq!(
                     env.room.sid,
                     Some(RoomSid::try_new("RM_xxx").expect("valid typed room sid"))
@@ -728,7 +776,10 @@ mod tests {
                 panic!("expected participant left");
             };
             assert_eq!(envelope.created_at, Some(123));
-            assert_eq!(envelope.room.name, "general@muc.test");
+            assert_eq!(
+                envelope.room.name,
+                WebhookRoom::from("general@muc.test".to_owned())
+            );
             assert_eq!(
                 envelope.room.sid,
                 Some(RoomSid::try_new("RM_live").expect("room SID"))
@@ -752,7 +803,7 @@ mod tests {
             id: Some("EV_42".into()),
             created_at: None,
             room: RoomInfo {
-                name: "r".into(),
+                name: WebhookRoom::Call(CallId::try_new("r").expect("call ID")),
                 sid: None,
             },
             participant: ParticipantInfo {

@@ -49,7 +49,9 @@ fn participant_events_decode_with_string_created_at() {
             env.id.as_deref(),
             Some(format!("EV_fixture_{name}").as_str())
         );
-        assert_eq!(env.room.name, "general@muc.test");
+        assert!(
+            matches!(env.room.name, waddle_sfu::WebhookRoom::Call(ref id) if id.as_str() == "general@muc.test")
+        );
         assert_eq!(env.participant.identity, "alice@waddle.test/desktop");
     }
 }
@@ -59,7 +61,9 @@ fn room_finished_decodes_with_string_created_at() {
     match verify_fixture("room_finished") {
         LiveKitWebhookEvent::RoomFinished(env) => {
             assert_eq!(env.created_at, Some(1782907320));
-            assert_eq!(env.room.name, "general@muc.test");
+            assert!(
+                matches!(env.room.name, waddle_sfu::WebhookRoom::Call(ref id) if id.as_str() == "general@muc.test")
+            );
         }
         other => panic!("unexpected variant {other:?}"),
     }

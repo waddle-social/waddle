@@ -77,7 +77,7 @@ pub use token::{JoinToken, Jti, Jwt, VideoGrant};
 pub use turn::{TurnCredential, TurnEndpoint, TurnHost, TurnPassword, TurnUsername};
 pub use webhook::{
     validate_webhook_authorization_header, verify_webhook_signature, webhook_issuer,
-    LiveKitWebhookEvent, ParticipantEnvelope, ParticipantInfo, RoomEnvelope, RoomInfo,
+    LiveKitWebhookEvent, ParticipantEnvelope, ParticipantInfo, RoomEnvelope, RoomInfo, WebhookRoom,
     WebhookSigner, WebhookVerifyError,
 };
 
