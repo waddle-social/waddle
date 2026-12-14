@@ -11,8 +11,8 @@ import type {
   LiveDmMessage,
   SessionLifecycleEvent,
 } from "@/lib/xmpp-client";
-import { barePeerJid, dmConversationIdentityKey, jidLocalpart } from "@/lib/xmpp-client";
-import { bareJidKey, fullJidIdentityKey, resourceOf } from "@/lib/xmpp/jid";
+import { barePeerJid, dmConversationIdentityKey } from "@/lib/xmpp-client";
+import { accountHandle, bareJidKey, fullJidIdentityKey, resourceOf } from "@/lib/xmpp/jid";
 import type { CatchupConversationFailure } from "@/lib/xmpp-client";
 import type { SafetyScoresFastening } from "@/lib/safety-scores/types";
 import type { WaddleSession } from "@/lib/server-auth";
@@ -60,7 +60,7 @@ export function useDirectMessages(
   isConversationOnScreen: Readonly<Ref<boolean>> = ref(true),
 ) {
   const { mode: scrollDirection } = useScrollDirectionPreference();
-  const peerNameFromJid = (jid: string) => jidLocalpart(jid);
+  const peerNameFromJid = (jid: string) => accountHandle(jid, session.value?.jid ?? "");
   const dmLoadErrorMessage = (peerJid: string, opts: { queuedOnly?: boolean } = {}) => {
     const username = peerNameFromJid(peerJid).trim();
     const target = username ? `@${username}` : "this chat";
