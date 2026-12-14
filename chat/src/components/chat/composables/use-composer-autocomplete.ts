@@ -3,6 +3,7 @@ import { emojiSearch, emojiSearchLoading, loadEmojiSearch } from "@/lib/emoji-se
 import { getComposerAutocompleteAction } from "@/lib/reply-ux";
 import { searchRoomLinks, type RoomLinkCandidate } from "@/lib/room-links";
 import { mentionCandidateMatches, mentionInsertionLabel, type MentionCandidate } from "@/lib/mentions";
+import { bareJidKey } from "@/lib/xmpp/jid";
 import { parseSlashTrigger } from "@/lib/slash-trigger";
 import {
   listSlashCandidates,
@@ -168,9 +169,9 @@ export function useComposerAutocomplete(input: {
     const pos = selection.from;
     const textBefore = doc.textBetween(0, pos, "\n", "\uFFFC");
 
+    const inCodeOrLink = () => tiptapEditor.isActive("code") || tiptapEditor.isActive("codeBlock") || tiptapEditor.isActive("link");
     const roomMatch = textBefore.match(/(?:^|\s)#([\p{L}\p{N}_-]*)$/u);
-    if (input.roomCandidates && roomMatch
-      && !tiptapEditor.isActive("code") && !tiptapEditor.isActive("codeBlock") && !tiptapEditor.isActive("link")) {
+    if (input.roomCandidates && roomMatch && !inCodeOrLink()) {
       roomQuery.value = roomMatch[1];
       if (roomResults.value.length > 0) {
         showMentions.value = false;
@@ -184,7 +185,7 @@ export function useComposerAutocomplete(input: {
     roomQuery.value = null;
 
     const mentionMatch = textBefore.match(/(?:^|\s)@(\S*)$/);
-    if (mentionMatch) {
+    if (mentionMatch && !inCodeOrLink()) {
       mentionQuery.value = mentionMatch[1];
       selectedIndex.value = 0;
       showMentions.value = true;
@@ -238,8 +239,11 @@ export function useComposerAutocomplete(input: {
     const tiptapEditor = input.getTiptapEditor();
     if (!tiptapEditor || !triggerRange.value) return;
 
-    // `@Display Name`: the send path resolves it to the candidate's bare JID.
-    const replacement = `@${mentionInsertionLabel(candidate, input.mentionCandidates())} `;
+    const label = `@${mentionInsertionLabel(candidate, input.mentionCandidates())}`;
+    const replacement = candidate.jid ? [
+      { type: "text", text: label, marks: [{ type: "pickedMention", attrs: { jid: bareJidKey(candidate.jid), label } }] },
+      { type: "text", text: " " },
+    ] : `${label} `;
     tiptapEditor.chain()
       .focus()
       .insertContentAt(triggerRange.value, replacement)
