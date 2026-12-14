@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Mon, 14 Dec 2026 12:44:50 GMT</pubDate>
-      <sparkle:version>29954194</sparkle:version>
+      <pubDate>Mon, 14 Dec 2026 15:02:56 GMT</pubDate>
+      <sparkle:version>29954331</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[feat(server): isolate call admission, audit and webhook routing per tenant (#3679)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29954194-eb56adb/waddle-macos.dmg" length="56781719" type="application/octet-stream" sparkle:edSignature="1hA3WACL6GAG2ve2vOIAZRd1K01I8nIDD2bDcdBwuj9lCzv7W3SrBR/CAmtKm1E7dFm9YgzWUB1pX6CNCkEmAg=="/>
+      <description><![CDATA[feat(clients): keep moderation controls and call notices scoped to the active session (#3683)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29954331-80009b2/waddle-macos.dmg" length="57131921" type="application/octet-stream" sparkle:edSignature="CEj8MTciOhhFnXpvZyAeVbpWEfAzN5bwYavK77U5R6qDMc9pRs4fQU0qMr5umr34fHJ/E4OUnvc1YU/sFjA+Bw=="/>
     </item>
   </channel>
 </rss>

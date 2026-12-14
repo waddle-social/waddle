@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29954194,
+    "build": 29954331,
     "version": "0.1.0",
-    "length": 56781719,
-    "edSignature": "1hA3WACL6GAG2ve2vOIAZRd1K01I8nIDD2bDcdBwuj9lCzv7W3SrBR/CAmtKm1E7dFm9YgzWUB1pX6CNCkEmAg==",
+    "length": 57131921,
+    "edSignature": "CEj8MTciOhhFnXpvZyAeVbpWEfAzN5bwYavK77U5R6qDMc9pRs4fQU0qMr5umr34fHJ/E4OUnvc1YU/sFjA+Bw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29954194-eb56adb/waddle-macos.dmg",
-    "notes": "feat(server): isolate call admission, audit and webhook routing per tenant (#3679)",
-    "publishedAt": "2026-12-14T12:44:50.803Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29954331-80009b2/waddle-macos.dmg",
+    "notes": "feat(clients): keep moderation controls and call notices scoped to the active session (#3683)",
+    "publishedAt": "2026-12-14T15:02:56.010Z"
   }
 }
