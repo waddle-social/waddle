@@ -5,6 +5,7 @@ use jid::BareJid;
 pub use jid::Jid;
 pub use waddle_xmpp_client::messaging::InCallSessionId;
 pub use waddle_xmpp_client::request::StanzaId;
+pub use waddle_xmpp_client::xep::xep0050::RoomCallCommand;
 use waddle_xmpp_core::waddle_call_notice::NoticeCode;
 
 // Keep validated protocol values in Rust. Only the UniFFI ABI lowers them
@@ -18,6 +19,11 @@ uniffi::custom_type!(BareJid, String, {
     remote,
     lower: |jid| jid.to_string(),
     try_lift: |value| Ok(BareJid::new(&value)?),
+});
+uniffi::custom_type!(RoomCallCommand, String, {
+    remote,
+    lower: |command| command.as_wire_str().to_owned(),
+    try_lift: |value| Ok(RoomCallCommand::parse(&value).ok_or(WaddleError::InvalidArgument)?),
 });
 uniffi::custom_type!(StanzaId, String, {
     remote,

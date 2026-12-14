@@ -16,11 +16,12 @@ use waddle_xmpp_client::ClientError;
 
 use crate::extension_commands::{
     adhoc_action_from_ffi, extension_invoke_stanza, extension_submit_stanza, map_command_reply,
+    room_call_commands_from_reply,
 };
 use crate::{
-    WaddleAdhocAction, WaddleAdhocStatus, WaddleClient, WaddleClientEvent, WaddleConfig,
-    WaddleError, WaddleEventListener, WaddleExtensionFieldType, WaddleExtensionFormField,
-    WaddleExtensionNoteType,
+    RoomCallCommand, WaddleAdhocAction, WaddleAdhocStatus, WaddleClient, WaddleClientEvent,
+    WaddleConfig, WaddleError, WaddleEventListener, WaddleExtensionFieldType,
+    WaddleExtensionFormField, WaddleExtensionNoteType,
 };
 
 struct NoopListener;
@@ -60,6 +61,39 @@ fn reply(inner: &str) -> Result<Element, ClientError> {
 }
 
 // ── Stanza factories ─────────────────────────────────────────────────
+
+#[test]
+fn room_discovery_returns_only_supported_nodes_at_the_requested_room() {
+    let iq: Element = r#"<iq xmlns="jabber:client" type="result" from="team@muc.waddle.test">
+        <query xmlns="http://jabber.org/protocol/disco#items" node="http://jabber.org/protocol/commands">
+          <item jid="team@muc.waddle.test" node="urn:waddle:call:remove:0"/>
+          <item jid="team@muc.waddle.test" node="urn:waddle:call:mute-all:1"/>
+          <item jid="other@muc.waddle.test" node="urn:waddle:call:remove:0"/>
+          <item jid="team@muc.waddle.test/nick" node="urn:waddle:call:mute-all:0"/>
+          <item jid="team@muc.waddle.test"/>
+          <item jid="team@muc.waddle.test" node="urn:waddle:call:mute-all:0"/>
+        </query>
+    </iq>"#.parse().expect("discovery response");
+    let room = bare("team@muc.waddle.test");
+    assert_eq!(
+        room_call_commands_from_reply(&room, &iq).expect("room commands"),
+        [RoomCallCommand::Remove, RoomCallCommand::MuteAll]
+    );
+    assert!(matches!(
+        room_call_commands_from_reply(&bare("other@muc.waddle.test"), &iq),
+        Err(WaddleError::MalformedResponse)
+    ));
+    let wrong_node: Element =
+        r#"<iq xmlns="jabber:client" type="result" from="team@muc.waddle.test">
+        <query xmlns="http://jabber.org/protocol/disco#items" node="something-else"/>
+    </iq>"#
+            .parse()
+            .expect("discovery response");
+    assert!(matches!(
+        room_call_commands_from_reply(&room, &wrong_node),
+        Err(WaddleError::MalformedResponse)
+    ));
+}
 
 #[test]
 fn invoke_stanza_carries_node_action_and_room_field() {

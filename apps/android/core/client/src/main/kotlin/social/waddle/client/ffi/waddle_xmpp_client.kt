@@ -1748,7 +1748,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invoke_extension_command() != 62127) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_commands() != 17353) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_commands() != 34285) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {
@@ -3024,7 +3024,7 @@ public interface WaddleClientInterface {
      * XEP-0030 commands offered by this room to the current account.
      * Never infer host privileges from local room membership.
      */
-    suspend fun `roomCallCommands`(`roomJid`: BareJid): List<kotlin.String>
+    suspend fun `roomCallCommands`(`roomJid`: BareJid): List<RoomCallCommand>
 
     /**
      * XEP-0050 §3: submit a stage of an extension command session.
@@ -5264,7 +5264,7 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `roomCallCommands`(`roomJid`: BareJid) : List<kotlin.String> {
+    override suspend fun `roomCallCommands`(`roomJid`: BareJid) : List<RoomCallCommand> {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_commands(
@@ -5276,7 +5276,7 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterSequenceString.lift(it) },
+        { FfiConverterSequenceTypeRoomCallCommand.lift(it) },
         // Error FFI converter
         WaddleException.ErrorHandler,
     )
@@ -25856,6 +25856,34 @@ public object FfiConverterSequenceTypeJid: FfiConverterRustBuffer<List<Jid>> {
 
 
 
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeRoomCallCommand: FfiConverterRustBuffer<List<RoomCallCommand>> {
+    override fun read(buf: ByteBuffer): List<RoomCallCommand> {
+        val len = buf.getInt()
+        return List<RoomCallCommand>(len) {
+            FfiConverterTypeRoomCallCommand.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RoomCallCommand>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRoomCallCommand.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RoomCallCommand>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRoomCallCommand.write(it, buf)
+        }
+    }
+}
+
+
+
 /**
  * Typealias from the type name used in the UDL file to the builtin type.  This
  * is needed because the UDL type name is used in function/method signatures.
@@ -25893,6 +25921,16 @@ public typealias FfiConverterTypeJid = FfiConverterString
  */
 public typealias NoticeCode = kotlin.String
 public typealias FfiConverterTypeNoticeCode = FfiConverterString
+
+
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ * It's also what we have an external type that references a custom type.
+ */
+public typealias RoomCallCommand = kotlin.String
+public typealias FfiConverterTypeRoomCallCommand = FfiConverterString
 
 
 

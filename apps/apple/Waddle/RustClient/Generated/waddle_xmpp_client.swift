@@ -934,7 +934,7 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * XEP-0030 commands offered by this room to the current account.
      * Never infer host privileges from local room membership.
      */
-    func roomCallCommands(roomJid: BareJid) async throws  -> [String]
+    func roomCallCommands(roomJid: BareJid) async throws  -> [RoomCallCommand]
 
     /**
      * XEP-0050 §3: submit a stage of an extension command session.
@@ -2947,7 +2947,7 @@ open func invokeExtensionCommand(serviceJid: String, node: String, roomJid: Stri
      * XEP-0030 commands offered by this room to the current account.
      * Never infer host privileges from local room membership.
      */
-open func roomCallCommands(roomJid: BareJid)async throws  -> [String]  {
+open func roomCallCommands(roomJid: BareJid)async throws  -> [RoomCallCommand]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
@@ -2959,7 +2959,7 @@ open func roomCallCommands(roomJid: BareJid)async throws  -> [String]  {
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
             completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceString.lift,
+            liftFunc: FfiConverterSequenceTypeRoomCallCommand.lift,
             errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
@@ -26755,6 +26755,31 @@ fileprivate struct FfiConverterSequenceTypeJid: FfiConverterRustBuffer {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRoomCallCommand: FfiConverterRustBuffer {
+    typealias SwiftType = [RoomCallCommand]
+
+    public static func write(_ value: [RoomCallCommand], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRoomCallCommand.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RoomCallCommand] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RoomCallCommand]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRoomCallCommand.read(from: &buf))
+        }
+        return seq
+    }
+}
+
 
 /**
  * Typealias from the type name used in the UDL file to the builtin type.  This
@@ -26928,6 +26953,50 @@ public func FfiConverterTypeNoticeCode_lift(_ value: RustBuffer) throws -> Notic
 #endif
 public func FfiConverterTypeNoticeCode_lower(_ value: NoticeCode) -> RustBuffer {
     return FfiConverterTypeNoticeCode.lower(value)
+}
+
+
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+public typealias RoomCallCommand = String
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRoomCallCommand: FfiConverter {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RoomCallCommand {
+        return try FfiConverterString.read(from: &buf)
+    }
+
+    public static func write(_ value: RoomCallCommand, into buf: inout [UInt8]) {
+        return FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func lift(_ value: RustBuffer) throws -> RoomCallCommand {
+        return try FfiConverterString.lift(value)
+    }
+
+    public static func lower(_ value: RoomCallCommand) -> RustBuffer {
+        return FfiConverterString.lower(value)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomCallCommand_lift(_ value: RustBuffer) throws -> RoomCallCommand {
+    return try FfiConverterTypeRoomCallCommand.lift(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomCallCommand_lower(_ value: RoomCallCommand) -> RustBuffer {
+    return FfiConverterTypeRoomCallCommand.lower(value)
 }
 
 
@@ -27243,7 +27312,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invoke_extension_command() != 62127) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_commands() != 17353) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_commands() != 34285) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {
