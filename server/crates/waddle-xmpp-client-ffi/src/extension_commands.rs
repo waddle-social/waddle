@@ -292,6 +292,29 @@ async fn fetch_command_metadata(
 
 #[uniffi::export(async_runtime = "tokio")]
 impl WaddleClient {
+    /// XEP-0030 commands offered by this room to the current account.
+    /// Never infer host privileges from local room membership.
+    pub async fn room_call_commands(&self, room_jid: BareJid) -> Result<Vec<String>, WaddleError> {
+        if room_jid.node().is_none() {
+            return Err(WaddleError::InvalidJid);
+        }
+        let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
+        let iq = build_disco_items_iq(
+            room_jid.as_str(),
+            Some(waddle_xmpp_client::xep::xep0050::NS_COMMANDS),
+        );
+        let reply = send_iq_with_timeout(&handle, iq)
+            .await
+            .map_err(|e| client_error_to_waddle(&e))?;
+        let items = parse_disco_items_result(&reply).ok_or(WaddleError::MalformedResponse)?;
+        Ok(items
+            .into_iter()
+            .filter(|item| item.jid.parse::<BareJid>().as_ref() == Ok(&room_jid))
+            .filter_map(|item| item.node)
+            .filter(|node| node.starts_with("urn:waddle:call:"))
+            .collect())
+    }
+
     /// Discover the extension service and its XEP-0050 command list,
     /// hydrated with per-command composer metadata (scope, slash
     /// prefix, inline field, direct-execute). Cache-free: callers

@@ -142,6 +142,35 @@ impl WaddleWindow {
         self.call_state().is_live()
     }
 
+    pub(super) fn on_call_notice(&self, message: &waddle_xmpp_client_ffi::WaddleMessage) -> bool {
+        let imp = self.imp();
+        let Some(own) = imp
+            .session
+            .borrow()
+            .as_ref()
+            .and_then(Session::own_full_jid)
+        else {
+            return false;
+        };
+        let body = {
+            let calls = imp.calls.borrow();
+            let active_room = calls.engine.as_ref().and_then(CallEngine::notice_room);
+            crate::session_calls::personal_notice(message, &own, active_room, |jid| {
+                imp.conversations
+                    .borrow()
+                    .iter()
+                    .any(|room| room.kind == Kind::Room && room.jid == jid && self.can_send(room))
+            })
+        };
+        if let Some(body) = body {
+            let toast = adw::Toast::new(body);
+            toast.set_use_markup(false);
+            imp.toast_overlay.add_toast(toast);
+            return true;
+        }
+        false
+    }
+
     fn call_state(&self) -> CallState {
         self.imp()
             .calls

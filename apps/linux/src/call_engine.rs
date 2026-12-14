@@ -157,6 +157,7 @@ pub struct CallEngine {
     /// responder of calls we answer.
     own: Jid,
     state: CallState,
+    ended_room: Option<String>,
     last_error: Option<&'static str>,
     finished: VecDeque<String>,
     aborted: VecDeque<String>,
@@ -171,6 +172,7 @@ impl CallEngine {
         Self {
             own,
             state: CallState::Idle,
+            ended_room: None,
             last_error: None,
             finished: VecDeque::new(),
             aborted: VecDeque::new(),
@@ -183,6 +185,16 @@ impl CallEngine {
 
     pub fn state(&self) -> &CallState {
         &self.state
+    }
+
+    /// The SFU can disconnect us before the owner's notice arrives.
+    /// Retain only the room address, never the join credential.
+    pub fn notice_room(&self) -> Option<&str> {
+        match &self.state {
+            CallState::Active(call) => Some(&call.join.room),
+            CallState::Ended { .. } => self.ended_room.as_deref(),
+            _ => None,
+        }
     }
 
     /// The last failure, shown until the next call or transition.
@@ -698,6 +710,12 @@ impl CallEngine {
             return;
         }
         let previous = std::mem::replace(&mut self.state, next);
+        self.ended_room = match (&previous, &self.state) {
+            (CallState::Active(call), CallState::Ended { sid, .. }) if *sid == call.sid => {
+                Some(call.join.room.clone())
+            }
+            _ => None,
+        };
         if (previous.is_outgoing() && !self.state.is_outgoing())
             || (previous.is_incoming() && !self.state.is_incoming())
         {
@@ -1420,6 +1438,16 @@ mod tests {
         // Not for another session's media, nor twice.
         let mut engine = active_engine();
         assert!(engine.media_ended("c9", JingleReason::Gone).is_empty());
+    }
+
+    #[test]
+    fn a_service_notice_can_identify_the_call_while_its_ended_banner_is_visible() {
+        let mut engine = active_engine();
+        assert_eq!(engine.notice_room(), Some("room"));
+        engine.media_ended("c1", JingleReason::Gone);
+        assert_eq!(engine.notice_room(), Some("room"));
+        engine.dismiss();
+        assert_eq!(engine.notice_room(), None);
     }
 
     #[test]

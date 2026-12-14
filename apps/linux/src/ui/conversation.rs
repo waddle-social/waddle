@@ -250,6 +250,9 @@ impl WaddleWindow {
             // (`ui/accounts.rs`); the view never sees it.
             SessionEvent::AuthenticationFailed => {}
             SessionEvent::Message(message) => {
+                if message.call_notice.is_some() && self.on_call_notice(&message) {
+                    return;
+                }
                 let Some(me) = imp
                     .session
                     .borrow()

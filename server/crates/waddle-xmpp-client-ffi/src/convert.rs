@@ -1,4 +1,4 @@
-use crate::WaddleStickerRef;
+use crate::{WaddleCallNotice, WaddleStickerRef};
 use jid::Jid;
 use waddle_xmpp_client::inbox::{InboxStreamEntry, InboxStreamEntrySource};
 use waddle_xmpp_client::mds::MdsCatchupEntry;
@@ -17,9 +17,11 @@ use waddle_xmpp_client::{
     stickers, ClientEvent, ConnectionEvent, InboundMessage, LifecycleEvent, MessageDeliveryEvent,
     MessagingEvent, SessionPhase,
 };
+use waddle_xmpp_core::waddle_call_notice::NoticeValueName;
 
 use crate::profile_verbs::activity_from_core;
 use crate::safety_scores::safety_scores_fastening_to_ffi;
+use crate::types::notice_session_id;
 use crate::{
     WaddleArchivedMessage, WaddleBroadcastKind, WaddleBroadcastSpan, WaddleCallEvent,
     WaddleCallEventKind, WaddleCallMedia, WaddleCallThreadAnchor, WaddleCallThreadEnded,
@@ -900,6 +902,27 @@ pub(crate) fn inbound_to_ffi(msg: InboundMessage) -> WaddleMessage {
         None => (None, None),
     };
     WaddleMessage {
+        call_notice: msg.call_notice.and_then(|notice| {
+            let value = |name| {
+                notice
+                    .values
+                    .iter()
+                    .find(|v| v.name == name)
+                    .map(|v| v.value.as_str())
+            };
+            Some(WaddleCallNotice {
+                code: notice.code,
+                actor: value(NoticeValueName::actor()).map(str::to_owned),
+                initiator: value(NoticeValueName::initiator())
+                    .map(str::parse)
+                    .transpose()
+                    .ok()?,
+                sid: value(NoticeValueName::sid())
+                    .map(notice_session_id)
+                    .transpose()
+                    .ok()?,
+            })
+        }),
         id: msg.id,
         sender_display_name: msg.sender_display_name,
         from: msg.from,
@@ -1759,6 +1782,52 @@ mod tests {
             Some("room@conf.waddle.test/mod")
         );
         assert_eq!(ffi.moderation_reason.as_deref(), Some("spam"));
+    }
+
+    #[test]
+    fn native_call_notice_rejects_malformed_session_ids_without_losing_the_body() {
+        let message = inbound_to_ffi(parse_message(
+            r#"<message xmlns="jabber:client" from="example.test" to="a@example.test/mobile" type="normal">
+               <body>Call ended</body>
+               <notice xmlns="urn:waddle:call-notice:0" code="call-ended-by-owner">
+                 <value name="initiator">b@example.test</value>
+                 <value name="sid">bad session</value>
+               </notice>
+             </message>"#,
+        ));
+        assert!(message.call_notice.is_none());
+        assert_eq!(message.body.as_deref(), Some("Call ended"));
+    }
+
+    #[test]
+    fn native_call_notice_preserves_the_exact_jingle_session_id() {
+        let message = inbound_to_ffi(parse_message(
+            r#"<message xmlns="jabber:client" from="example.test" to="a@example.test/mobile" type="normal">
+               <body>Call ended</body>
+               <notice xmlns="urn:waddle:call-notice:0" code="call-ended-by-owner">
+                 <value name="initiator">b@example.test</value>
+                 <value name="sid">9:Session_1.ß</value>
+               </notice>
+             </message>"#,
+        ));
+        let notice = message.call_notice.expect("direct call notice");
+        assert_eq!(notice.sid.expect("session id").as_str(), "9:Session_1.ß");
+    }
+
+    #[test]
+    fn native_call_notice_preserves_actor_and_readable_text() {
+        let message = inbound_to_ffi(parse_message(
+            r#"<message xmlns="jabber:client" from="room@muc.example.test" to="a@example.test/mobile" type="normal">
+               <body>Removed by Ana</body>
+               <notice xmlns="urn:waddle:call-notice:0" code="removed-by-moderator">
+                 <value name="actor">Ana</value>
+               </notice>
+             </message>"#,
+        ));
+        let notice = message.call_notice.expect("personal notice");
+        assert_eq!(notice.code.as_str(), "removed-by-moderator");
+        assert_eq!(notice.actor.as_deref(), Some("Ana"));
+        assert_eq!(message.body.as_deref(), Some("Removed by Ana"));
     }
 
     #[test]
