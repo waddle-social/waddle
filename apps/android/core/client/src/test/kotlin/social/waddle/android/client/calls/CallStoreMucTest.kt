@@ -1,8 +1,9 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package social.waddle.android.client.calls
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -29,7 +30,6 @@ import social.waddle.client.ffi.WaddleJingleReason
  * presence-first rollback/teardown ordering, in-call flag re-stamps,
  * and DM/group mutual exclusion.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class CallStoreMucTest {
     private val preparingPresenceVerb = RecordedCallVerb.UpdateMujiPresence(
         roomJid = ROOM_JID, nick = SELF_NICK,
@@ -41,26 +41,8 @@ class CallStoreMucTest {
         active = true, preparing = false, video = false,
         handRaised = false, muted = false,
     )
-    private val leavePresenceVerb = RecordedCallVerb.UpdateMujiPresence(
-        roomJid = ROOM_JID, nick = SELF_NICK,
-        active = false, preparing = false, video = false,
-        handRaised = false, muted = false,
-    )
     private val initiateVerb =
         RecordedCallVerb.MujiSessionInitiate(ROOM_JID, OWN_FULL, "c-fixed", video = false)
-    private val terminateVerb = RecordedCallVerb.MujiSessionTerminate(ROOM_JID, "c-fixed")
-
-    private fun TestScope.begin(f: Fixture, scope: CoroutineScope): Deferred<Boolean> {
-        val started = scope.async { f.store.muc.begin(ROOM_JID, audio, SELF_NICK, OWN_FULL, MIXER_JID) }
-        runCurrent()
-        return started
-    }
-
-    private fun TestScope.echoOwnPreparing(f: Fixture) {
-        f.store.onPresence(mujiPresence(SELF_NICK, preparing = true, mucJid = OWN_FULL))
-        runCurrent()
-    }
-
     private fun TestScope.activateMucCall(f: Fixture): Deferred<Boolean> {
         val started = begin(f, this)
         echoOwnPreparing(f)
@@ -244,40 +226,6 @@ class CallStoreMucTest {
         assertFalse(started.await())
         assertEquals(CallState.Idle, f.store.state.value)
         assertEquals(listOf(preparingPresenceVerb, leavePresenceVerb), f.client.callVerbs)
-    }
-
-    @Test
-    fun `a forbidden mixer reply explains a locked call and rolls back the join`() = runTest {
-        val f = Fixture()
-        f.store.start(backgroundScope)
-        val reason = "A moderator locked this call. You can join when it is unlocked."
-        f.client.mujiSessionInitiateFailure = WaddleException.Stanza("forbidden", reason)
-        val started = begin(f, this)
-        echoOwnPreparing(f)
-        assertFalse(started.await())
-        assertEquals(CallState.Ended("c-fixed", CallEndReason.Refused(reason)), f.store.state.value)
-        assertEquals(listOf(leavePresenceVerb, terminateVerb), f.client.callVerbs.takeLast(2))
-    }
-
-    @Test
-    fun `a lock notice only explains the current failed attempt on this device`() = runTest {
-        val f = Fixture()
-        f.store.start(backgroundScope)
-        val started = begin(f, this)
-        echoOwnPreparing(f)
-        val notice = WaddleCallNotice("call-locked", null, null, "c-fixed")
-        val message = testMessage(from = ROOM_JID, to = OWN_FULL, body = "Locked", messageType = "normal")
-            .copy(callNotice = notice)
-        assertFalse(f.store.onCallNotice(message.copy(from = PEER_BARE)))
-        assertFalse(f.store.onCallNotice(message.copy(to = PEER_FULL)))
-        assertFalse(f.store.onCallNotice(message.copy(callNotice = notice.copy(sid = "old"))))
-        assertTrue(f.store.onCallNotice(message))
-        assertTrue(f.store.state.value is CallState.MucPending)
-        advanceTimeBy(10_001)
-        runCurrent()
-        assertFalse(started.await())
-        assertEquals(CallState.Ended("c-fixed", CallEndReason.Refused("Locked")), f.store.state.value)
-        assertFalse(f.store.onCallNotice(message))
     }
 
     @Test
@@ -823,4 +771,58 @@ class CallStoreMucTest {
         advanceTimeBy(2_001)
         assertFalse(started.await())
     }
+}
+
+class CallStoreMucLockTest {
+    @Test
+    fun `a forbidden mixer reply explains a locked call and rolls back the join`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        val reason = "A moderator locked this call. You can join when it is unlocked."
+        f.client.mujiSessionInitiateFailure = WaddleException.Stanza("forbidden", reason)
+        val started = begin(f, this)
+        echoOwnPreparing(f)
+        assertFalse(started.await())
+        assertEquals(CallState.Ended("c-fixed", CallEndReason.Refused(reason)), f.store.state.value)
+        assertEquals(listOf(leavePresenceVerb, terminateVerb), f.client.callVerbs.takeLast(2))
+    }
+
+    @Test
+    fun `a lock notice only explains the current failed attempt on this device`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        val started = begin(f, this)
+        echoOwnPreparing(f)
+        val notice = WaddleCallNotice("call-locked", null, null, "c-fixed")
+        val message = testMessage(from = ROOM_JID, to = OWN_FULL, body = "Locked", messageType = "normal")
+            .copy(callNotice = notice)
+        assertFalse(f.store.onCallNotice(message.copy(from = PEER_BARE)))
+        assertFalse(f.store.onCallNotice(message.copy(to = PEER_FULL)))
+        assertFalse(f.store.onCallNotice(message.copy(callNotice = notice.copy(sid = "old"))))
+        assertTrue(f.store.onCallNotice(message))
+        assertTrue(f.store.state.value is CallState.MucPending)
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertFalse(started.await())
+        assertEquals(CallState.Ended("c-fixed", CallEndReason.Refused("Locked")), f.store.state.value)
+        assertFalse(f.store.onCallNotice(message))
+    }
+}
+
+private val leavePresenceVerb = RecordedCallVerb.UpdateMujiPresence(
+    roomJid = ROOM_JID, nick = SELF_NICK,
+    active = false, preparing = false, video = false,
+    handRaised = false, muted = false,
+)
+private val terminateVerb = RecordedCallVerb.MujiSessionTerminate(ROOM_JID, "c-fixed")
+
+private fun TestScope.begin(f: Fixture, scope: CoroutineScope): Deferred<Boolean> {
+    val started = scope.async { f.store.muc.begin(ROOM_JID, audio, SELF_NICK, OWN_FULL, MIXER_JID) }
+    runCurrent()
+    return started
+}
+
+private fun TestScope.echoOwnPreparing(f: Fixture) {
+    f.store.onPresence(mujiPresence(SELF_NICK, preparing = true, mucJid = OWN_FULL))
+    runCurrent()
 }
