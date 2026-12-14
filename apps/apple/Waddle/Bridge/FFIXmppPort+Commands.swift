@@ -3,6 +3,18 @@ import WaddleKit
 
 /// XEP-0050 extension commands of the server's extension service.
 extension FFIXmppPort {
+    func roomCallCommands(_ room: BareJID) async throws -> [String] {
+        do {
+            return try await client.roomCallCommands(roomJid: room.description)
+        } catch WaddleError.Transport {
+            throw PortError.notConnected
+        } catch WaddleError.Stanza(condition: "remote-server-timeout", text: _) {
+            throw PortError.timeout
+        } catch {
+            throw FFIOutbound.portError(error)
+        }
+    }
+
     func discoverExtensionCommands() async throws -> [ExtensionCommand] {
         let commands = try await mappingPortErrors { try await client.discoverExtensionCommands() }
         return commands.map(FFIInbound.extensionCommand)

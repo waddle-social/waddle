@@ -61,6 +61,10 @@ class LiveKitCallMediaController(
     override val remoteParticipantIdentities: StateFlow<List<String>> =
         _remoteParticipantIdentities.asStateFlow()
 
+    private var localViewer: LocalViewer? = null
+    private val _viewerIdentities = MutableStateFlow<Set<String>>(emptySet())
+    override val viewerIdentities: StateFlow<Set<String>> = _viewerIdentities.asStateFlow()
+
     private val _activeSpeakers = MutableStateFlow<Set<String>>(emptySet())
     override val activeSpeakers: StateFlow<Set<String>> = _activeSpeakers.asStateFlow()
 
@@ -109,6 +113,7 @@ class LiveKitCallMediaController(
             _connection.value = CallMediaConnection.Failed(failure.message ?: "connect failed")
             throw CallMediaException("LiveKit connect failed", failure)
         }
+        localViewer = LocalViewer(join)
         room = freshRoom
         _connection.value = CallMediaConnection.Connected
         // Seed the remote-roster snapshot at Connected time so peers
@@ -118,10 +123,11 @@ class LiveKitCallMediaController(
         // Publishing is BEST-EFFORT and decoupled from joining: a
         // missing device or denied permission must not eject the user —
         // they stay a receive-only participant (web parity).
-        if (media.audio) {
+        val viewer = join.identity in _viewerIdentities.value
+        if (media.audio && !viewer) {
             bestEffortCapture { freshRoom.localParticipant.setMicrophoneEnabled(true) }
         }
-        if (media.video) {
+        if (media.video && !viewer) {
             bestEffortCapture { freshRoom.localParticipant.setCameraEnabled(true) }
         }
         refreshLocalTrackStates()
@@ -203,7 +209,9 @@ class LiveKitCallMediaController(
             // Re-project the full remote set from the SDK's map instead
             // of applying deltas — replay/duplicate events can't drift
             // the snapshot that way.
-            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected ->
+            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected,
+            is RoomEvent.ParticipantPermissionsChanged,
+            ->
                 refreshRemoteParticipants(event.room)
             // The SFU's audio-level verdict, local participant included;
             // a full snapshot each time, so it replaces the set.
@@ -214,7 +222,10 @@ class LiveKitCallMediaController(
                 _activeSpeakers.value = emptySet()
                 _connection.value = CallMediaConnection.Reconnecting
             }
-            is RoomEvent.Reconnected -> _connection.value = CallMediaConnection.Connected
+            is RoomEvent.Reconnected -> {
+                refreshRemoteParticipants(event.room)
+                _connection.value = CallMediaConnection.Connected
+            }
             is RoomEvent.Disconnected -> {
                 _activeSpeakers.value = emptySet()
                 // Local disconnect() nulls `room` first; a remote/SDK
@@ -243,6 +254,16 @@ class LiveKitCallMediaController(
     }
 
     private fun refreshRemoteParticipants(target: Room) {
+        if (room !== target) return
+        val viewers = target.remoteParticipants.values.mapNotNullTo(mutableSetOf()) { participant ->
+            val permission = participant.permissions
+            participant.identity?.value?.takeIf {
+                permission != null && permission.canSubscribe && !permission.canPublish
+            }
+        }
+        val permission = target.localParticipant.permissions
+        localViewer?.identity(permission?.let { it.canSubscribe && !it.canPublish })?.let(viewers::add)
+        _viewerIdentities.value = viewers
         _remoteParticipantIdentities.value =
             target.remoteParticipants.values.mapNotNull { participant -> participant.identity?.value }
     }
@@ -251,6 +272,8 @@ class LiveKitCallMediaController(
         eventsJob?.cancel()
         eventsJob = null
         _remoteParticipantIdentities.value = emptyList()
+        localViewer = null
+        _viewerIdentities.value = emptySet()
         _activeSpeakers.value = emptySet()
         _remoteVideo.value = null
         _localVideo.value = null

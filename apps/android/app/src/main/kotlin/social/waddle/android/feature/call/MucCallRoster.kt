@@ -115,6 +115,7 @@ data class MucRosterEntry(
     val speaking: Boolean = false,
     /** This row is our own account. */
     val self: Boolean = false,
+    val viewer: Boolean = false,
 )
 
 /**

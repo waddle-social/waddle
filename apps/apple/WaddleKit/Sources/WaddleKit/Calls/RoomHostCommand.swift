@@ -1,0 +1,109 @@
+/// XEP-0050 nodes understood by this client. Only nodes offered by the
+/// active room are surfaced, irrespective of the member's cached role.
+public enum RoomHostCommand: String, Sendable {
+    case muteAll = "urn:waddle:call:mute-all:0"
+    case remove = "urn:waddle:call:remove:0"
+
+    func command(in room: BareJID) -> ExtensionCommand {
+        ExtensionCommand(
+            serviceJID: room.description, node: rawValue, name: self == .muteAll ? "Mute all" : "Remove from call",
+            scope: .channel, composerPrefix: nil, inlineField: nil, composerExecute: false
+        )
+    }
+}
+
+extension SessionCoordinator {
+    public func roomHostCommands(for call: GroupCall) async -> Set<RoomHostCommand> {
+        let epoch = connectionEpoch
+        func isCurrent() -> Bool {
+            !Task.isCancelled && epoch == connectionEpoch && connection == .online && calls.state == .inGroup(call)
+        }
+        // Only discovery is repeatable. A refusal or an empty list is final.
+        for delay in [0, 500, 1_000] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard isCurrent() else { return [] }
+            do {
+                let nodes = try await port.roomCallCommands(call.room)
+                guard isCurrent() else { return [] }
+                return Set(nodes.compactMap(RoomHostCommand.init(rawValue:)))
+            } catch PortError.timeout, PortError.notConnected {
+                continue
+            } catch {
+                return []
+            }
+        }
+        return []
+    }
+}
+
+public extension ExtensionCommandResult {
+    /// Labels are for display only. The value ties the choice to the
+    /// participant the server listed in this exact session.
+    var removalChoices: [ExtensionFieldOption] {
+        guard actions.contains(.complete), let form = pendingForm, form.blockedField == nil,
+              let field = form.field("participant"), field.type == .listSingle else { return [] }
+        return field.options.filter { !$0.value.isEmpty && $0.label?.isEmpty == false }
+    }
+}
+
+extension SessionCoordinator {
+    public func startRoomHostCommand(_ command: RoomHostCommand, in call: GroupCall) async throws -> ExtensionCommandResult {
+        guard await roomHostCommands(for: call).contains(command) else { throw PortError.rejected }
+        let epoch = connectionEpoch
+        let stage = try await runExtensionCommand(command.command(in: call.room), room: nil)
+        guard !Task.isCancelled, epoch == connectionEpoch, calls.state == .inGroup(call) else { throw PortError.notConnected }
+        return stage
+    }
+
+    public func finishRemoval(
+        in call: GroupCall, stage: ExtensionCommandResult, choice: ExtensionFieldOption?
+    ) async throws -> ExtensionCommandResult {
+        guard calls.state == .inGroup(call), stage.awaitsAction else { throw PortError.rejected }
+        var submission = stage
+        if let choice {
+            guard stage.removalChoices.contains(choice) else { throw PortError.invalidRequest }
+            guard await roomHostCommands(for: call).contains(.remove) else {
+                if !Task.isCancelled, calls.state == .inGroup(call) {
+                    _ = try? await submitExtensionCommand(
+                        RoomHostCommand.remove.command(in: call.room), continuing: stage, action: .cancel, room: nil
+                    )
+                }
+                throw PortError.rejected
+            }
+            submission.form = stage.form?.setting([choice.value], for: "participant")
+        }
+        return try await submitExtensionCommand(
+            RoomHostCommand.remove.command(in: call.room), continuing: submission,
+            action: choice == nil ? .cancel : .complete, room: nil
+        )
+    }
+}
+
+/// Service notices are explanatory only. Media and Jingle events
+/// still own teardown, including when the SFU closes the room first.
+public struct CallServiceNotice: Hashable, Sendable {
+    var isPersonalRoomNotice: Bool {
+        !isBroadcast && (code == "removed-by-moderator" || code == "muted-by-moderator")
+    }
+
+    let code: String
+    let from: BareJID
+    let to: JID
+    let isBroadcast: Bool
+    let text: String
+    let initiator: BareJID?
+    let sid: String?
+
+    public init(
+        code: String, from: BareJID, to: JID, isBroadcast: Bool, text: String,
+        initiator: BareJID? = nil, sid: String? = nil
+    ) {
+        self.initiator = initiator
+        self.sid = sid
+        self.code = code
+        self.from = from
+        self.to = to
+        self.isBroadcast = isBroadcast
+        self.text = text
+    }
+}

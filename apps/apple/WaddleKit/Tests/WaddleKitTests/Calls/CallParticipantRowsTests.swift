@@ -17,6 +17,18 @@ import Testing
         )
     }
 
+    @Test func viewersComeFromPermissionsAndNotMissingTracks() {
+        let rows = CallParticipantRows.make(
+            tiles: [Self.tile(Self.me, label: "You", isSelf: true), Self.tile(Self.grace, label: "Grace")],
+            audio: [
+                .init(identity: Self.me, hasMicrophone: false, volume: 1, isViewer: true),
+                .init(identity: Self.grace, hasMicrophone: false, volume: 1),
+            ]
+        )
+        #expect(rows.map(\.isViewer) == [true, false])
+        #expect(rows.first?.spokenLabel.contains("viewer") == true)
+    }
+
     @Test func weComeFirstAndHaveNoVolumeOfOurOwn() {
         let rows = CallParticipantRows.make(
             tiles: [Self.tile(Self.linus, label: "linus"), Self.tile(Self.me, label: "You", isSelf: true, isMuted: true)],
