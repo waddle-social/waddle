@@ -34,6 +34,20 @@ export function readXmlAttr(attrs: string, name: string): string | undefined {
   return match?.[1] ? decodeXml(match[1]) : undefined;
 }
 
+function extractErrorConditionFromXml(xml: string): string | undefined {
+  if (!/<iq\b[^>]*type=["']error["']/i.test(xml)) return undefined;
+  if (/<forbidden\b/i.test(xml)) return "forbidden";
+  if (/<item-not-found\b/i.test(xml)) return "item-not-found";
+  return "unknown";
+}
+
+/** Raw IQ transports may return an error stanza instead of rejecting. */
+export function parseCommandIqResult(xml: string): ExtensionCommandResult {
+  const condition = extractErrorConditionFromXml(xml);
+  if (condition) throw Object.assign(new Error(condition), { condition });
+  return parseCommandIqResponse(xml);
+}
+
 export function parseCommandIqResponse(xml: string): ExtensionCommandResult {
   const commandMatch = xml.match(/<command\b([^>]*)>([\s\S]*?)<\/command>|<command\b([^>]*)\/>/);
   const commandAttrs = commandMatch?.[1] ?? commandMatch?.[3] ?? "";

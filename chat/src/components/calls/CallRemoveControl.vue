@@ -9,14 +9,13 @@ import AppDialog from "@/components/ui/AppDialog.vue";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
 import { dialogParts } from "@/ui/part-classes";
 import { toast } from "@/ui/toaster";
-import { $removeOffered, beginRemoval } from "@/lib/calls/call-remove";
+import { $removeOffered, beginRemoval, runRoomCallRemoval, type RemovalSelection } from "@/lib/calls/call-remove";
 import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 
 const props = defineProps<{ transport: XmppSendIq; buttonClass: string }>();
 const offered = useStore($removeOffered);
 const pending = ref(false);
-type Selection = Extract<Awaited<ReturnType<typeof beginRemoval>>, { kind: "selection" }>;
-const form = shallowRef<Selection>();
+const form = shallowRef<RemovalSelection>();
 const selected = ref("");
 let disposed = false;
 
@@ -36,16 +35,21 @@ onBeforeUnmount(() => {
 async function start() {
   if (pending.value) return;
   pending.value = true;
+  const transport = props.transport;
   try {
-    const result = await beginRemoval(props.transport);
+    const result = await beginRemoval(transport);
+    if (result.kind === "stale") return;
+    if (disposed || transport !== props.transport) {
+      if (result.kind === "selection") void result.cancel().catch(() => { /* The server expires abandoned sessions. */ });
+      return;
+    }
     if (result.kind === "empty") {
-      if (!disposed) toast({ title: result.message, tone: "neutral" });
+      toast({ title: result.message, tone: "neutral" });
       return;
     }
     form.value = result;
-    if (disposed) close();
   } catch {
-    if (!disposed) toast({ title: "Could not load the participants. Try again.", tone: "warning" });
+    if (!disposed && transport === props.transport) toast({ title: "Could not load the participants. Try again.", tone: "warning" });
   } finally {
     pending.value = false;
   }
@@ -54,13 +58,13 @@ async function start() {
 async function remove() {
   if (!selected.value || !form.value || pending.value) return;
   pending.value = true;
+  const selection = form.value;
+  const transport = props.transport;
   try {
-    const note = await form.value.complete(selected.value);
-    toast({ title: note?.value || "Participant removed from this call.", tone: note?.type === "warn" ? "warning" : "neutral" });
-  } catch {
-    toast({ title: "Could not remove this participant. Try again.", tone: "danger" });
+    await runRoomCallRemoval(selection, selected.value,
+      () => !disposed && form.value === selection && props.transport === transport);
   } finally {
-    close();
+    if (form.value === selection) close();
     pending.value = false;
   }
 }
