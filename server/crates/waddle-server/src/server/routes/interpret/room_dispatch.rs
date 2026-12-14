@@ -15,6 +15,7 @@ use super::{
 use crate::ingress::RoomManifestSnapshot;
 use crate::permissions::ForTenant;
 use waddle_xmpp::ingress::{EntityGeneration, IngressEffectIntent};
+use waddle_xmpp::xep::xep0372::{is_reference_element, parse_reference_element};
 
 /// Bind the subject mutation emitted from one frozen room snapshot to
 /// that actor incarnation's immutable ownership proof. This is mandatory
@@ -303,6 +304,19 @@ pub(super) async fn dispatch_to_room(
         // The gate cannot emit ArchiveGroupchat. Any future batch-local retry
         // marker is deliberately not folded into the enclosing dispatch.
         return outcome;
+    }
+
+    // Only co-hosted guests can bring references through remote ingress.
+    // Do not let a guest notify an absent account or expose a reference
+    // to it in history. Apply this before the archive and inbox plans.
+    if !room_tenant.serves(&sender_full.to_bare()) {
+        prototype.payloads.retain(|payload| {
+            !is_reference_element(payload)
+                || parse_reference_element(payload)
+                    .ok()
+                    .and_then(|reference| reference.bare_jid())
+                    .is_some_and(|target| occupants.iter().any(|o| o.full_jid.to_bare() == target))
+        });
     }
 
     if message_has_framework_envelope(&prototype) {

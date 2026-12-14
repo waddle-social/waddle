@@ -544,7 +544,7 @@ export class WaddleClient {
      * real JID (a resource is ignored). Resolves to the name, or `null` when
      * none is known and none will be fetched: the JID is on the viewer's own
      * domain, is a room or an occupant of one, a lookup failed recently, or
-     * the lookup budget ran out. A name already known is returned without a
+     * the lookup budget ran out. A name beyond the account handle is returned without a
      * fetch; a fetched name is recorded in the same directory
      * [`Self::display_name`] reads, so a later stamped name still wins.
      */

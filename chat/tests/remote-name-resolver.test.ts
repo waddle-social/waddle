@@ -119,6 +119,18 @@ describe("display-name binding drives the resolver", () => {
     binding.logout();
   });
 
+  test("a remote account handle does not stop a full name lookup", async () => {
+    const directory = new DisplayNameDirectory();
+    const binding = createDisplayNameBinding(directory);
+    const jid = "alex@remote.test";
+    directory.record(jid, "alex");
+    binding.bind(client(async (target) => target === jid ? "Alex Smith" : null));
+    expect(directory.lookup(jid)).toBe("alex");
+    await flush();
+    expect(directory.lookup(jid)).toBe("Alex Smith");
+    binding.logout();
+  });
+
   test("local people, rooms and known names are never fetched", async () => {
     const directory = new DisplayNameDirectory();
     const asked: string[] = [];

@@ -18,6 +18,7 @@ import type { CallMedia } from "../src/lib/calls/types";
 import type { ChannelSummary } from "../src/lib/chat-types";
 import { resolveChannelIdForRoomJid } from "../src/lib/threads-channel-resolve";
 import { resolveThreadEntryTarget } from "../src/lib/threads-view-target";
+import { knownChannelIdForRoomJid } from "../src/lib/channel-room";
 
 const MUC_DOMAIN = "muc.waddle.example";
 
@@ -178,19 +179,17 @@ describe("ThreadsView click handler", () => {
 });
 
 /**
- * Mirrors `ThreadsView.vue`'s `joinCall(entry, media)` exactly: resolve
- * the row's room JID to a channel-id and hand off to the controller's
- * `onJoinChannelCall(channelId, roomJid, media)` — the shared Join path
- * the call banner and the in-channel anchor card also drive.
+ * Mirrors `ThreadsView.vue`'s `joinCall(entry, media)` exactly: hand the
+ * row's room JID to the controller's `onJoinChannelCall` with no channel
+ * id. The shell resolves the JID against its home MUC service
+ * (`selectChannelByRoomJid` → `knownChannelIdForRoomJid`).
  */
 function handleJoinCall(
   e: WasmThreadEntry,
   media: CallMedia,
-  channels: readonly ChannelSummary[],
   onJoinChannelCall: (channelId: string | null, roomJid: string, media: CallMedia) => void,
 ): void {
-  const channelId = resolveChannelIdForRoomJid(e.channel, channels);
-  onJoinChannelCall(channelId, e.channel, media);
+  onJoinChannelCall(null, e.channel, media);
 }
 
 function channel(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
@@ -210,45 +209,24 @@ describe("ThreadsView join-call handler", () => {
     };
   }
 
-  test("resolves the channel-id and hands off the room JID + media to onJoinChannelCall", () => {
+  test("hands off the room JID + media to onJoinChannelCall", () => {
     const onJoinChannelCall = mock(
       (_channelId: string | null, _roomJid: string, _media: CallMedia) => {},
     );
     const media: CallMedia = { audio: true, video: true };
-    handleJoinCall(
-      entry({ channel: "general@muc.waddle.example" }),
-      media,
-      [channel()],
-      onJoinChannelCall,
-    );
-    // Resolved channel-id, the original room JID (unchanged), and the
-    // exact media object — same reference, not a copy.
-    expect(onJoinChannelCall).toHaveBeenCalledTimes(1);
-    expect(onJoinChannelCall.mock.calls[0]).toEqual([
-      "general",
-      "general@muc.waddle.example",
-      media,
-    ]);
+    handleJoinCall(entry({ channel: "general@muc.waddle.example" }), media, onJoinChannelCall);
+    expect(onJoinChannelCall.mock.calls).toEqual([[null, "general@muc.waddle.example", media]]);
     expect(onJoinChannelCall.mock.calls[0]?.[2]).toBe(media);
   });
 
-  test("passes the resolver's local-part fallback through when the channel is unknown", () => {
-    // `resolveChannelIdForRoomJid` falls back to the JID's local-part
-    // for an unknown managed-room JID (not null) — that value must reach
-    // onJoinChannelCall verbatim so the Join still targets the right room.
-    const onJoinChannelCall = mock(
-      (_channelId: string | null, _roomJid: string, _media: CallMedia) => {},
-    );
-    const media: CallMedia = { audio: false, video: true };
-    handleJoinCall(
-      entry({ channel: "orphan@muc.waddle.example" }),
-      media,
-      [],
-      onJoinChannelCall,
-    );
-    expect(onJoinChannelCall.mock.calls).toEqual([
-      ["orphan", "orphan@muc.waddle.example", media],
-    ]);
+  test("another server's room never resolves to the home channel with its localpart", () => {
+    const remote = "general@muc.other.example";
+    const channels = [channel()];
+    // The old localpart guess named the home `general` for this room.
+    expect(resolveChannelIdForRoomJid(remote, channels)).toBe("general");
+    // The shell's lookup, which the Join path now takes, finds no channel.
+    expect(knownChannelIdForRoomJid(remote, channels, MUC_DOMAIN)).toBeNull();
+    expect(knownChannelIdForRoomJid("general@muc.waddle.example", channels, MUC_DOMAIN)).toBe("general");
   });
 
   // No DM-row-no-join test at this layer: it would be vacuous. The Join

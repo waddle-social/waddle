@@ -1,0 +1,131 @@
+{{- if .Values.networkPolicy.enabled -}}
+{{- $rtc := .Values.livekit.rtc -}}
+{{- $turn := .Values.livekit.turn -}}
+{{- $webhooks := list -}}
+{{- $external := false -}}
+{{- if .Values.webhook.enabled -}}
+{{- range .Values.webhook.urls -}}
+{{- $url := urlParse . -}}
+{{- $host := lower $url.hostname -}}
+{{- $inCluster := regexMatch "^[a-z0-9-]+[.][a-z0-9-]+[.]svc([.]cluster[.]local)?$" $host -}}
+{{- if not (or (and $inCluster (eq $url.scheme "http")) (and (eq $url.scheme "https") (regexMatch "^[a-z0-9-]+([.][a-z0-9-]+)+$" $host))) -}}
+{{- fail "webhook.urls must use a WaddleServer Service DNS name or an external HTTPS hostname" -}}
+{{- end -}}
+{{- $port := default (ternary "443" "80" (eq $url.scheme "https")) (trimPrefix ":" (regexFind ":[0-9]+$" $url.host)) -}}
+{{- if or (lt (int $port) 1) (gt (int $port) 65535) -}}
+{{- fail "webhook.urls port must be within 1-65535" -}}
+{{- end -}}
+{{- $webhooks = append $webhooks (dict "host" $host "port" $port "inCluster" $inCluster) -}}
+{{- $external = or $external (not $inCluster) -}}
+{{- end -}}
+{{- end -}}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  # Distinct from the pre-chart "livekit-sfu" policy during migration.
+  name: {{ printf "%s-policy" (include "livekit-sfu.fullname" .) | quote }}
+  labels:
+    {{- include "livekit-sfu.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "livekit-sfu.selectorLabels" . | nindent 6 }}
+  ingress:
+    {{- with (.Values.livekit.prometheus | default dict).port }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ required "networkPolicy.metricsNamespace is required for metrics" $.Values.networkPolicy.metricsNamespace | quote }}
+      toPorts:
+        - ports:
+            - port: {{ . | quote }}
+              protocol: TCP
+    {{- end }}
+    # The Gateway proxy uses the ingress identity or runs on the host.
+    - fromEntities: [ingress, host, remote-node]
+      toPorts:
+        - ports:
+            - port: {{ .Values.livekit.port | quote }}
+              protocol: TCP
+            {{- if and $turn.enabled $turn.tls_port }}
+            - port: {{ $turn.tls_port | quote }}
+              protocol: TCP
+            {{- end }}
+    - fromEntities: [host, remote-node, world]
+      toPorts:
+        - ports:
+            {{- include "livekit-sfu.rtcPorts" . | trim | nindent 12 }}
+            {{- if and $turn.enabled $turn.udp_port }}
+            - port: {{ $turn.udp_port | quote }}
+              protocol: UDP
+            {{- end }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          {{- if $external }}
+          # DNS proxy observes answers for the exact toFQDNs targets below.
+          rules:
+            dns:
+              - matchPattern: "*"
+          {{- end }}
+    {{- range $webhooks }}
+    {{- if .inCluster }}
+    {{- $service := splitList "." .host }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ index $service 1 | quote }}
+            k8s:app.kubernetes.io/name: waddle-server
+            k8s:app.kubernetes.io/instance: {{ index $service 0 | quote }}
+    {{- else }}
+    - toFQDNs:
+        - matchName: {{ .host | quote }}
+    {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ .port | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- with .Values.networkPolicy.storePort }}
+    {{- if or (lt (int .) 1) (gt (int .) 65535) }}
+    {{- fail "networkPolicy.storePort must be within 1-65535 or zero to disable" }}
+    {{- end }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+            k8s:app.kubernetes.io/component: store
+      toPorts:
+        - ports:
+            - port: {{ . | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- if and $turn.enabled .Values.nodePorts.rtc.enabled $rtc.udp_port }}
+    # Embedded TURN sends UDP to the advertised RTC peer on the node's
+    # public IP. This hop can carry a node identity even for TURN/TLS.
+    - toEntities: [host, remote-node]
+      toPorts:
+        - ports:
+            - port: {{ $rtc.udp_port | quote }}
+              protocol: UDP
+    {{- end }}
+    - toEntities: [world]
+      toPorts:
+        - ports:
+            {{- include "livekit-sfu.rtcPorts" . | trim | nindent 12 }}
+            {{- if $turn.enabled }}
+            - port: {{ $turn.relay_range_start | quote }}
+              endPort: {{ $turn.relay_range_end }}
+              protocol: UDP
+            {{- end }}
+            {{- if $rtc.use_external_ip }}
+            # LiveKit discovers its external IP via STUN before startup.
+            - port: "3478"
+              protocol: UDP
+            - port: "19302"
+              protocol: UDP
+            {{- end }}
+{{- end }}

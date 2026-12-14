@@ -1207,7 +1207,15 @@ Where a message records its author this holds for every sender; a message
 that records none keeps the address comparison for an address this
 deployment serves and is not revised by a remote occupant.
 
-Dropped from a remote occupant's message: this deployment's own payloads
+**Co-hosted tenants.** Only a sender authenticated by this deployment
+on the co-hosted route can send a personal XEP-0372 mention to another
+tenant's room. The room accepts a canonical bare account URI and a nonempty
+range in the single body. It checks the XEP-0513 count before filtering
+targets to current occupants in the dispatch snapshot. The usual inbox
+and notification rules apply. Channel mentions and data references remain
+excluded. External streams have no such exception.
+
+Dropped from an external server's occupant message: this deployment's own payloads
 (pins, forum actions, framework envelopes and everything else in a
 `urn:waddle:` namespace), mentions (XEP-0513) and references (XEP-0372),
 which notify accounts, processing hints (XEP-0334), which would decide
@@ -1655,7 +1663,7 @@ following is applied to a remote principal on top of them:
   a room that is not members-only admits any account of an
   admitted domain as a participant and serves it the archive.
 
-A mention is not among the payloads carried from a remote occupant, so
+A mention is not among the payloads carried from an external server, so
 nobody is notified as mentioned, and the channel-wide mention, which a
 managed room decides for its sender without stream evidence, is never
 reached.
@@ -1800,7 +1808,7 @@ answered for as one that cannot say, within that budget.
 - Registration, vCards, pins, voice requests and call signalling: refused
   with `service-unavailable` before they reach a handler.
 - Private messages to and from remote occupants and mediated invitations.
-- In a remote occupant's message: this deployment's own payloads,
+- In a message from an external server: this deployment's own payloads,
   mentions, references and processing hints. A mention therefore notifies
   nobody, and the channel-wide mention, which a managed room decides for
   its sender without stream evidence, is never reached.

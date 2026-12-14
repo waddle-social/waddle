@@ -48,6 +48,10 @@ use waddle_server::test_support::{
     WebSocketState,
 };
 use waddle_ws_test_support::WsXmppClient;
+use waddle_xmpp::xep::xep0372::{build_reference_element, is_reference_element, Reference};
+use waddle_xmpp::xep::xep0513::{
+    build_mention_markup, is_mention_markup, ExplicitMention, DEFAULT_MENTIONS_COUNT,
+};
 
 const ROOM: &str = "lounge@muc.example.com";
 const GUEST: &str = "rawkode@rawkode.chat/web";
@@ -611,6 +615,69 @@ async fn a_guests_attachment_reaches_the_room_over_https_only() {
             .any(|child| child.is("file-sharing", "urn:xmpp:sfs:0")),
         "{at_owner:?}"
     );
+}
+
+#[tokio::test]
+async fn xep0372_guest_mentions_only_present_accounts_within_the_limit() {
+    let server = Server::hosting().await;
+    let mut alice = server.room_owner(true).await;
+    let (mut guest, _) = guest_in_room(&server, &mut alice).await;
+    let alice_ref = Reference::mention_at(2, 8, "xmpp:alice@example.com");
+    let cases = [
+        (
+            "personal",
+            vec![
+                alice_ref.clone(),
+                Reference::mention_at(9, 13, "xmpp:bob@example.com"),
+                Reference::mention_at(9, 15, "xmpp:alice@example.com"),
+                Reference::mention_at(9, 13, "xmpp:alice@example.com/web"),
+                Reference::data("https://example.com"),
+            ],
+            vec![build_reference_element(&alice_ref)],
+        ),
+        ("quiet", vec![alice_ref.clone()], vec![]),
+        (
+            "over-limit",
+            vec![alice_ref; DEFAULT_MENTIONS_COUNT as usize + 1],
+            vec![],
+        ),
+    ];
+    for (id, references, expected) in cases {
+        let mut explicit = ExplicitMention::channel();
+        if id == "quiet" {
+            explicit = ExplicitMention::jid("alice@example.com".parse().expect("account"));
+            explicit.noping = true;
+        }
+        guest
+            .send(
+                Element::builder("message", "jabber:client")
+                    .attr(attr!("to"), ROOM)
+                    .attr(attr!("type"), "groupchat")
+                    .attr(attr!("id"), id)
+                    .append(
+                        Element::builder("body", "jabber:client")
+                            .append("👋 @alice @bob")
+                            .build(),
+                    )
+                    .append(build_mention_markup(&explicit))
+                    .append_all(references.iter().map(build_reference_element))
+                    .build(),
+            )
+            .await;
+        let seen = alice
+            .receives(ARRIVES, |stanza| {
+                stanza.name() == "message" && stanza.attr("from") == Some(GUEST_OCCUPANT)
+            })
+            .await
+            .expect("guest message");
+        assert!(!seen.children().any(is_mention_markup));
+        let kept: Vec<_> = seen
+            .children()
+            .filter(|child| is_reference_element(child))
+            .cloned()
+            .collect();
+        assert_eq!(kept, expected, "{id}");
+    }
 }
 
 #[tokio::test]

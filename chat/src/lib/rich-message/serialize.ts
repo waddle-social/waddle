@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import { xmppUri } from "@/lib/mentions";
 import { codePointLength } from "@/lib/text-offsets";
 import { extractPlainText } from "./nodes";
 import {
@@ -128,6 +129,14 @@ function serializeText(state: SerializeState, node: TiptapNode): void {
 
   if (styles.length > 0 && end > start) {
     state.markup.push({ type: "span", start, end, styles });
+  }
+
+  // Keep the selected account even if its display name is ambiguous or
+  // changes before send. Editing the label cancels the original selection.
+  const picked = node.marks?.find((mark) => mark.type === "pickedMention")?.attrs;
+  if (picked?.label === text && typeof picked.jid === "string" && !styles.includes("code")) {
+    state.references.push({ type: "mention", uri: xmppUri(picked.jid), begin: start, end });
+    return;
   }
 
   const href = typeof link?.attrs?.href === "string" ? safeUri(link.attrs.href) : null;
