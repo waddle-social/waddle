@@ -3,10 +3,21 @@
 public enum RoomHostCommand: String, Sendable {
     case muteAll = "urn:waddle:call:mute-all:0"
     case remove = "urn:waddle:call:remove:0"
+    case lock = "urn:waddle:call:lock:0"
+    case unlock = "urn:waddle:call:unlock:0"
+
+    private var title: String {
+        switch self {
+        case .muteAll: "Mute all"
+        case .remove: "Remove from call"
+        case .lock: "Lock call"
+        case .unlock: "Unlock call"
+        }
+    }
 
     func command(in room: BareJID) -> ExtensionCommand {
         ExtensionCommand(
-            serviceJID: room.description, node: rawValue, name: self == .muteAll ? "Mute all" : "Remove from call",
+            serviceJID: room.description, node: rawValue, name: title,
             scope: .channel, composerPrefix: nil, inlineField: nil, composerExecute: false
         )
     }
@@ -25,7 +36,11 @@ extension SessionCoordinator {
             do {
                 let nodes = try await port.roomCallCommands(call.room)
                 guard isCurrent() else { return [] }
-                return Set(nodes.compactMap(RoomHostCommand.init(rawValue:)))
+                var offered = Set(nodes.compactMap(RoomHostCommand.init(rawValue:)))
+                if offered.contains(.lock), offered.contains(.unlock) {
+                    offered.subtract([.lock, .unlock])
+                }
+                return offered
             } catch PortError.timeout, PortError.notConnected {
                 continue
             } catch {
@@ -52,6 +67,9 @@ extension SessionCoordinator {
         let epoch = connectionEpoch
         let stage = try await runExtensionCommand(command.command(in: call.room), room: nil)
         guard !Task.isCancelled, epoch == connectionEpoch, calls.state == .inGroup(call) else { throw PortError.notConnected }
+        if (command == .lock || command == .unlock), stage.status != .completed {
+            throw PortError.rejected
+        }
         return stage
     }
 
@@ -83,7 +101,7 @@ extension SessionCoordinator {
 /// still own teardown, including when the SFU closes the room first.
 public struct CallServiceNotice: Hashable, Sendable {
     var isPersonalRoomNotice: Bool {
-        !isBroadcast && (code == "removed-by-moderator" || code == "muted-by-moderator")
+        !isBroadcast && (code == "removed-by-moderator" || code == "muted-by-moderator" || code == "call-locked")
     }
 
     // A direct call ends at the initiator's domain. This remains a service

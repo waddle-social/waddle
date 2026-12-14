@@ -9,6 +9,7 @@ public extension CallEndReason {
         case .timeout: "No answer"
         case .missed: "Missed call"
         case .error: "Call could not connect"
+        case .refused(let text): text
         case .finished(let reason): Self.summary(of: reason)
         }
     }

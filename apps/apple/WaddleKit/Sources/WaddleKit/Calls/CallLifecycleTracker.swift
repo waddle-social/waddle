@@ -117,7 +117,7 @@ public struct CallLifecycleTracker: Sendable {
                 return (.proposed, connected && own ? .hangup : .peerLeft)
             case .retracted, .missed: return (.proposed, connected && own ? .hangup : .peerLeft)
             case .timeout: return (.timeout, .error)
-            case .error: return (.failed, .error)
+            case .error, .refused: return (.failed, .error)
             case .finished(let reason):
                 switch reason {
                 case .decline?, .busy?: return (.declined, own ? .hangup : .peerLeft)

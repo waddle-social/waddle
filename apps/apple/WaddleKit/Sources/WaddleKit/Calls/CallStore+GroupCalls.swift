@@ -155,9 +155,13 @@ extension CallStore {
         let sent = await port.sendGroupCallSessionInitiate(
             in: attempt.room, mixer: mixer, initiator: initiator, sid: attempt.sid, video: attempt.media.video)
         guard generation == epoch else { return false }
-        guard sent else {
+        switch sent {
+        case .acknowledged: break
+        case .failed, .refused:
             cancelGroupAccept(attempt.sid)
-            return await rollbackGroup(attempt, identity: identity, message: "muji session initiate failed", epoch: epoch)
+            let explanation: String? = if case .refused(let text) = sent { text } else { nil }
+            return await rollbackGroup(
+                attempt, identity: identity, message: "muji session initiate failed", epoch: epoch, refusal: explanation)
         }
         let join = await waiter.wait(timeout: groupControl.acceptTimeout)
         guard generation == epoch else { return false }
@@ -207,12 +211,15 @@ extension CallStore {
         return current.sid == attempt.sid && current.room == attempt.room
     }
 
-    private func rollbackGroup(_ attempt: GroupCallAttempt, identity: JID?, message: String, epoch: Int) async -> Bool {
+    private func rollbackGroup(
+        _ attempt: GroupCallAttempt, identity: JID?, message: String, epoch: Int, refusal: String? = nil
+    ) async -> Bool {
         guard groupStillPending(attempt, epoch: epoch), case .joiningGroup(let claimed) = state else { return false }
         // Nobody chose this ending, so it stays on show: tapping Join must
         // not look like nothing happened.
         cancelTimers()
-        transition(.ended(sid: attempt.sid, reason: .error))
+        let reason = (refusal ?? claimed.lockNotice).map(CallEndReason.refused) ?? .error
+        transition(.ended(sid: attempt.sid, reason: reason))
         await teardownGroup(.joiningGroup(claimed), identity: identity, epoch: epoch)
         reportError(message, epoch: epoch)
         return false

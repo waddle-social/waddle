@@ -23,6 +23,17 @@ class RoomHostControlsTest {
     )
 
     @Test
+    fun `only a single supported lock action offered by the room is displayed`() {
+        val lock = "urn:waddle:call:lock:0"
+        val unlock = "urn:waddle:call:unlock:0"
+        assertEquals(lock, roomLockCommand(listOf(lock, "urn:waddle:call:unlock:1"))?.node)
+        assertEquals(unlock, roomLockCommand(listOf(unlock, unlock))?.node)
+        assertNull(roomLockCommand(listOf("urn:waddle:call:lock:1")))
+        assertNull(roomLockCommand(listOf(lock, unlock)))
+        assertNull(roomLockCommand(emptyList()))
+    }
+
+    @Test
     fun `removal is addressed to the room with only a server supplied opaque choice`() {
         val room = "room@muc.waddle.test"
         val submission = checkNotNull(stage.removalSubmission(room, option))

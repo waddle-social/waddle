@@ -242,6 +242,12 @@ struct RoomHostButtons: View {
         if offered.contains(.remove) {
             Button("Remove from call…") { perform(.remove) }
         }
+        if offered.contains(.lock) {
+            Button("Lock call") { perform(.lock) }
+        }
+        if offered.contains(.unlock) {
+            Button("Unlock call") { perform(.unlock) }
+        }
     }
 }
 
@@ -338,7 +344,11 @@ private struct RoomHostActions: View {
                     result = try await session.startRoomHostCommand(command, in: call)
                 }
                 guard session.calls.state == .inGroup(call) else { return }
-                if command == .remove, result.awaitsAction, !result.removalChoices.isEmpty {
+                if command == .lock || command == .unlock {
+                    offered = []
+                    feedback = result.notes.first?.text ?? "Done"
+                    offered = await session.roomHostCommands(for: call)
+                } else if command == .remove, result.awaitsAction, !result.removalChoices.isEmpty {
                     if offered.contains(.remove) {
                         removal = result
                     } else {

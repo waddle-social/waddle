@@ -324,10 +324,11 @@ internal fun CallEndedBanner(reason: CallEndReason?, onDismiss: () -> Unit) {
                     maxLines = 1,
                 )
                 Text(
-                    text = stringResource(callEndedReasonRes(reason)),
+                    text = (reason as? CallEndReason.Refused)?.explanation
+                        ?: stringResource(callEndedReasonRes(reason)),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.fgMuted,
-                    maxLines = 1,
+                    maxLines = if (reason is CallEndReason.Refused) 4 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -349,7 +350,7 @@ fun callEndedReasonRes(reason: CallEndReason?): Int = when (reason) {
     CallEndReason.Retracted -> R.string.call_ended_cancelled
     CallEndReason.Expired -> R.string.call_ended_elsewhere
     CallEndReason.Timeout -> R.string.call_ended_no_answer
-    CallEndReason.Error -> R.string.call_ended_failed
+    CallEndReason.Error, is CallEndReason.Refused -> R.string.call_ended_failed
     is CallEndReason.Finished -> jingleEndReasonRes(reason.reason)
     null -> R.string.call_ended_hung_up
 }

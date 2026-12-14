@@ -106,7 +106,7 @@ internal class XmppEventRouter(
     private fun isPersonalRoomNotice(message: WaddleMessage): Boolean {
         if (message.messageType != "normal") return false
         val code = message.callNotice?.code
-        if (code != "muted-by-moderator" && code != "removed-by-moderator") return false
+        if (code != "muted-by-moderator" && code != "removed-by-moderator" && code != "call-locked") return false
         val room = message.from?.takeUnless { '/' in it } ?: return false
         return isRoomJid(room) || room in stores.roomStore.joinedRooms.value ||
             stores.roomStore.topology.value.channels.any { it.roomJid.equals(room, ignoreCase = true) }

@@ -165,15 +165,19 @@ extension FFIXmppPort {
         return parsed
     }
 
-    func sendGroupCallSessionInitiate(in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool {
+    func sendGroupCallSessionInitiate(
+        in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool
+    ) async -> GroupCallInitiation {
         do {
             try await client.sendMujiSessionInitiate(
                 roomJid: room.description, mixerJid: mixer.description, initiatorFullJid: initiator.description,
                 sid: sid, video: video)
-            return true
+            return .acknowledged
+        } catch WaddleError.Stanza(condition: "forbidden", text: let reason?) where !reason.allSatisfy(\.isWhitespace) {
+            return .refused(reason)
         } catch {
             BridgeLog.debug("muji session initiate failed: \(error)")
-            return false
+            return .failed
         }
     }
 

@@ -518,8 +518,7 @@ class MucCallEngine internal constructor(
     private suspend fun runSetup(attempt: MucAttempt): Boolean {
         if (!prepare(attempt)) return rollback(attempt, "muc call preparation failed")
         if (!publishActivePresence(attempt)) return rollback(attempt, "muji active presence failed")
-        val join = initiate(attempt) ?: return rollback(attempt, "muji session initiate failed")
-        return activate(attempt, join)
+        return initiate(attempt)
     }
 
     /**
@@ -607,12 +606,9 @@ class MucCallEngine internal constructor(
      * registers BEFORE the send (XEP-0166 §6.3 separate-IQ accept), so
      * an accept racing the empty ack cannot be missed.
      */
-    private suspend fun initiate(attempt: MucAttempt): WaddleLiveKitJoin? {
-        val initiator = ownFullJid()
-        if (initiator == null) {
-            store.reportCallError("muji session initiate failed: no bound resource")
-            return null
-        }
+    private suspend fun initiate(attempt: MucAttempt): Boolean {
+        val failure = "muji session initiate failed"
+        val initiator = ownFullJid() ?: return rollback(attempt, failure)
         val deferred = CompletableDeferred<WaddleLiveKitJoin>()
         synchronized(lock) {
             pendingAccepts[attempt.sid] = PendingMujiAccept(attempt.room, attempt.mixerJid, deferred)
@@ -624,7 +620,7 @@ class MucCallEngine internal constructor(
         // room-visible cleanup, so bail without further sends.
         if (!stillPending(attempt)) {
             cancelPendingAccept(attempt.sid)
-            return null
+            return false
         }
         val sent = attempt.connection.mujiSessionInitiate(
             attempt.room,
@@ -633,9 +629,9 @@ class MucCallEngine internal constructor(
             attempt.sid,
             attempt.media.video,
         )
-        if (!sent) {
+        if (sent != MujiInitiation.Acknowledged) {
             cancelPendingAccept(attempt.sid)
-            return null
+            return rollback(attempt, failure, (sent as? MujiInitiation.Refused)?.explanation)
         }
         val join = withTimeoutOrNull(MUJI_ACCEPT_TIMEOUT_MILLIS) {
             try {
@@ -644,8 +640,11 @@ class MucCallEngine internal constructor(
                 if (deferred.isCancelled) null else throw cancellation
             }
         }
-        if (join == null) cancelPendingAccept(attempt.sid)
-        return join
+        if (join == null) {
+            cancelPendingAccept(attempt.sid)
+            return rollback(attempt, failure)
+        }
+        return activate(attempt, join)
     }
 
     /** Step 4 — promote the slot; a concurrent teardown owns cleanup otherwise. */
@@ -682,10 +681,16 @@ class MucCallEngine internal constructor(
      * the teardown otherwise. Presence-clear first; terminate only once
      * the active presence became room-visible.
      */
-    private suspend fun rollback(attempt: MucAttempt, message: String): Boolean {
+    private suspend fun rollback(attempt: MucAttempt, message: String, refusal: String? = null): Boolean {
         val pending = store.updateCallSlot { current ->
             if (current is CallState.MucPending && current.roomJid == attempt.room && current.sid == attempt.sid) {
-                CallState.Idle to current
+                val explanation = refusal ?: current.lockNotice
+                val next = if (explanation != null) {
+                    CallState.Ended(attempt.sid, CallEndReason.Refused(explanation))
+                } else {
+                    CallState.Idle
+                }
+                next to current
             } else {
                 current to null
             }

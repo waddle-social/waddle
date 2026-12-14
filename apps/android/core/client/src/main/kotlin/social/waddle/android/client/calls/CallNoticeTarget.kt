@@ -11,6 +11,15 @@ internal fun WaddleMessage.isDirectCallEndNotice(): Boolean {
     return messageType == "normal" && !notice.sid.isNullOrBlank() && from == service
 }
 
+/** A personal lock notice can explain this join, but never ends it on its own. */
+internal fun CallState.MucPending.acceptsLockNotice(message: WaddleMessage, ownFullJid: String?): Boolean {
+    val notice = message.callNotice ?: return false
+    val device = fullJidIdentityKey(ownFullJid)
+    return activePresencePublished && notice.code == "call-locked" && notice.sid == sid &&
+        message.carbon == null && message.messageType == "normal" && roomJid.equals(message.from, ignoreCase = true) &&
+        '/' in device && fullJidIdentityKey(message.to) == device && fullJidIdentityKey(selfFullJid) == device
+}
+
 /** Only addressing survives teardown, never the room credential. */
 internal class CallNoticeTarget(call: CallState.Active) {
     private val device = fullJidIdentityKey(call.join.identity)
