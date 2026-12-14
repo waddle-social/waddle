@@ -1,5 +1,6 @@
 //! Production routing, audit and device delivery for the room mute command.
 
+mod locking;
 mod races;
 mod removal;
 

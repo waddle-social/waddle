@@ -137,6 +137,7 @@ XEP-0050 = [
   "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs",
   "crates/waddle-server/tests/it/call_binding_production/host_mute.rs",
   "crates/waddle-server/tests/it/call_binding_production/host_mute/removal.rs",
+  "crates/waddle-server/tests/it/call_binding_production/host_mute/locking.rs",
 ]
 XEP-0166 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs"]
 XEP-0167 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs"]

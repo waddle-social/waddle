@@ -1,4 +1,4 @@
-//! XEP-0050 discovery and execution of the room's host mute command.
+//! XEP-0050 discovery and execution of room call host controls.
 #![cfg(feature = "test-support")]
 
 use jid::Jid;
@@ -272,7 +272,7 @@ async fn a_non_member_cannot_detect_a_live_call_in_a_members_only_room() {
     }
 }
 
-async fn set_lock(client: &mut WsXmppClient, node: &str) -> Iq {
+pub(crate) async fn set_lock(client: &mut WsXmppClient, node: &str) -> Iq {
     round_trip(
         client,
         Iq::Set {
