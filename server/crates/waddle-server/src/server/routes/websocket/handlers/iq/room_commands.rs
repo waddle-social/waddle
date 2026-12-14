@@ -3,7 +3,8 @@ use std::time::Duration;
 use jid::{BareJid, FullJid};
 use tracing::warn;
 use waddle_xmpp::admin::{
-    CHANNEL_TYPE_GROUP_DM, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_GROUP_DM_RENAME,
+    CHANNEL_TYPE_GROUP_DM, NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_CALL_UNLOCK,
+    NS_GROUP_DM_RENAME,
 };
 use waddle_xmpp::muc::room_actor::GetSnapshot;
 use waddle_xmpp::{StanzaErrorCondition, StanzaErrorType, XmppError};
@@ -121,6 +122,52 @@ pub(super) async fn check_room_command_gate(
     }
 }
 
+/// Evaluate both lock commands against one snapshot so a transition
+/// cannot advertise lock and unlock in the same command list.
+struct HostControls {
+    eligibility: RoomCommandEligibility,
+    locked: bool,
+}
+
+impl HostControls {
+    async fn load(
+        state: &WebSocketState,
+        room: &BareJid,
+        requester: &FullJid,
+    ) -> Result<Self, RoomCommandError> {
+        let eligibility = authorize(state, room, requester, None).await?;
+        let locked = if let RoomCommandEligibility::Offered(host) = &eligibility {
+            let manager = state
+                .deps
+                .app_state
+                .call_binding_manager()
+                .ok_or(RoomCommandError::BindingLookup)?;
+            manager.call_locked(&host.binding).await.map_err(|error| {
+                warn!(%room, %error, "Could not read call lock");
+                RoomCommandError::BindingLookup
+            })?
+        } else {
+            false
+        };
+        Ok(Self {
+            eligibility: eligibility.erase_details(),
+            locked,
+        })
+    }
+
+    fn check(&self, node: &str) -> RoomCommandEligibility {
+        if self.eligibility != RoomCommandEligibility::Offered(()) {
+            return self.eligibility;
+        }
+        match node {
+            NS_CALL_LOCK if !self.locked => self.eligibility,
+            NS_CALL_UNLOCK if self.locked => self.eligibility,
+            NS_CALL_MUTE_ALL | NS_CALL_REMOVE => self.eligibility,
+            _ => RoomCommandEligibility::Hidden,
+        }
+    }
+}
+
 pub(super) async fn room_command_eligibility(
     state: &WebSocketState,
     room: &BareJid,
@@ -132,9 +179,11 @@ pub(super) async fn room_command_eligibility(
     };
     match node {
         NS_GROUP_DM_RENAME => rename_eligibility(state, room, &requester.to_bare()).await,
-        NS_CALL_MUTE_ALL | NS_CALL_REMOVE => authorize(state, room, requester, None)
-            .await
-            .map(RoomCommandEligibility::erase_details),
+        NS_CALL_MUTE_ALL | NS_CALL_REMOVE | NS_CALL_LOCK | NS_CALL_UNLOCK => {
+            Ok(HostControls::load(state, room, requester)
+                .await?
+                .check(node))
+        }
         _ => Ok(RoomCommandEligibility::Hidden),
     }
 }
@@ -144,11 +193,19 @@ pub(super) async fn offered_room_commands(
     room: &BareJid,
     requester: Option<&FullJid>,
 ) -> Result<Vec<(String, String)>, RoomCommandError> {
+    let Some(requester) = requester.filter(|_| room.node().is_some()) else {
+        return Ok(Vec::new());
+    };
     let registry = &state.deps.protocol.command_registry;
     let mut offered = Vec::new();
+    let controls = HostControls::load(state, room, requester).await?;
     for (node, name) in registry.list_commands().await {
         if CommandBoundary::classify(&node) == CommandBoundary::MucRoom {
-            match room_command_eligibility(state, room, requester, &node).await? {
+            let eligibility = match node.as_str() {
+                NS_GROUP_DM_RENAME => rename_eligibility(state, room, &requester.to_bare()).await?,
+                _ => controls.check(&node),
+            };
+            match eligibility {
                 RoomCommandEligibility::Offered(()) => offered.push((node, name)),
                 RoomCommandEligibility::MissingRoom => return Err(RoomCommandError::MissingRoom),
                 RoomCommandEligibility::Hidden | RoomCommandEligibility::Forbidden => {}

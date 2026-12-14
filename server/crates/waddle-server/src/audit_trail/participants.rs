@@ -721,6 +721,24 @@ impl AuditTrailStore {
         Ok(())
     }
 
+    /// Use the same join grace for room limits and the moderator's
+    /// snapshot. A lock can arrive long after the most recent admission.
+    pub(crate) fn seat_holders(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        now_ms: i64,
+    ) -> Result<Vec<Identity>, AuditTrailError> {
+        let id = binding.id.to_string();
+        let pending_since = now_ms.saturating_sub(PENDING_SEAT_MS);
+        let mut rows = tx.query(
+            SEATS_TAKEN_SQL,
+            crate::db_params![id.as_str(), pending_since, id.as_str(), pending_since],
+        )?;
+        std::iter::from_fn(|| rows.next_row())
+            .map(|row| decode_identity(row.get(0)?))
+            .collect()
+    }
+
     /// How many participants hold a seat in the call, not counting
     /// `admitting`: those the SFU reported joined and not departed, and those
     /// admitted or seen in an unordered join receipt within
@@ -733,23 +751,13 @@ impl AuditTrailStore {
         binding: &CallBinding,
         admitting: &[Identity],
     ) -> Result<usize, AuditTrailError> {
-        let id = binding.id.to_string();
-        let pending_since = binding.last_admitted_at_ms.saturating_sub(PENDING_SEAT_MS);
-        let mut rows = tx.query(
-            SEATS_TAKEN_SQL,
-            crate::db_params![id.as_str(), pending_since, id.as_str(), pending_since],
-        )?;
-        let admitting: std::collections::HashSet<&str> = admitting
-            .iter()
-            .map(|identity| identity.as_jid().as_str())
-            .collect();
-        let mut taken = 0;
-        while let Some(row) = rows.next_row() {
-            if !admitting.contains(row.get::<String>(0)?.as_str()) {
-                taken += 1;
-            }
-        }
-        Ok(taken)
+        let admitting: std::collections::HashSet<_> = admitting.iter().collect();
+        Ok(
+            Self::seat_holders(tx, binding, binding.last_admitted_at_ms)?
+                .into_iter()
+                .filter(|identity| !admitting.contains(identity))
+                .count(),
+        )
     }
 
     /// Accept a new provider participant only on the authorized exact binding

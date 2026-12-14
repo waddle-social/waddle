@@ -100,6 +100,15 @@ impl CallBindingManagerError {
         )
     }
 
+    pub(crate) fn call_locked(&self) -> bool {
+        matches!(
+            self,
+            Self::Authority(CallBindingAuthorityError::Store(
+                CallBindingError::CallLocked
+            )) | Self::Store(CallBindingError::CallLocked)
+        )
+    }
+
     /// The tenant's room limit, when it is why a new call was refused.
     pub(crate) fn room_limit(&self) -> Option<u32> {
         match self {
@@ -1156,6 +1165,48 @@ impl CallBindingManager {
         Ok((tenant.tenant_id, entry))
     }
 
+    pub(crate) async fn call_locked(
+        &self,
+        binding: &CallBinding,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        Ok(entry.store.locked(binding.id).await?)
+    }
+
+    fn host_actor(
+        &self,
+        binding: &CallBinding,
+        moderator: &Identity,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+    ) -> Result<AuditActor, CallBindingManagerError> {
+        self.audit_subjects(
+            &binding.call_id,
+            std::slice::from_ref(moderator),
+            None,
+            occupant_secret,
+        )?
+        .pop()
+        .map(|actor| AuditActor::Participant(actor.subject))
+        .ok_or(CallBindingManagerError::UnknownParticipantTenant)
+    }
+
+    pub(crate) async fn record_host_lock(
+        &self,
+        binding: &CallBinding,
+        moderator: &Identity,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+        locked: bool,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        let actor = self.host_actor(binding, moderator, occupant_secret)?;
+        Ok(entry
+            .authority
+            .record_host_lock(binding, actor, locked)
+            .await?)
+    }
+
     pub(crate) async fn record_host_removal(
         &self,
         binding: &CallBinding,
@@ -1166,23 +1217,10 @@ impl CallBindingManager {
     ) -> Result<bool, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
-        let actor = self
-            .audit_subjects(
-                &binding.call_id,
-                std::slice::from_ref(moderator),
-                None,
-                occupant_secret,
-            )?
-            .pop()
-            .ok_or(CallBindingManagerError::UnknownParticipantTenant)?;
+        let actor = self.host_actor(binding, moderator, occupant_secret)?;
         Ok(entry
             .authority
-            .record_host_removal(
-                binding,
-                AuditActor::Participant(actor.subject),
-                room_sid,
-                targets,
-            )
+            .record_host_removal(binding, actor, room_sid, targets)
             .await?)
     }
 

@@ -1,4 +1,4 @@
-//! One-shot mute of a room call's current audio publications.
+//! Single-stage XEP-0050 host controls for live room calls.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use waddle_sfu::{
     AdminCallSite, CallBindingId, CallId, Identity, ParticipantPublications, TrackMuteOutcome,
     TrackSid,
 };
-use waddle_xmpp::admin::NS_CALL_MUTE_ALL;
+use waddle_xmpp::admin::{NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_UNLOCK};
 use waddle_xmpp::commands::{CommandContext, CommandResult, Note};
 use waddle_xmpp::muc::room_actor::{GetSnapshot, RoomActor};
 use waddle_xmpp::muc::room_registry_actor::{CheckRoomActorClaim, GetRoom};
@@ -37,28 +37,34 @@ const MUTE_CONCURRENCY: usize = 8;
 
 pub(crate) async fn register_room_host_controls(state: &Arc<WebSocketState>) {
     super::room_call_remove::register(state).await;
-    let weak_state = Arc::downgrade(state);
-    state
-        .deps
-        .protocol
-        .command_registry
-        .register(NS_CALL_MUTE_ALL, "Mute all audio", move |ctx| {
-            let state = weak_state.clone();
-            async move {
-                let Some(state) = state.upgrade() else {
-                    return CommandResult::Error(XmppError::internal_server_error(None));
-                };
-                match execute(&state, ctx).await {
-                    Ok(note) => CommandResult::Completed {
-                        session_id: None,
-                        form: None,
-                        notes: vec![note],
-                    },
-                    Err(error) => CommandResult::Error(error),
+    for (node, name) in [
+        (NS_CALL_MUTE_ALL, "Mute all audio"),
+        (NS_CALL_LOCK, "Lock call"),
+        (NS_CALL_UNLOCK, "Unlock call"),
+    ] {
+        let weak_state = Arc::downgrade(state);
+        state
+            .deps
+            .protocol
+            .command_registry
+            .register(node, name, move |ctx| {
+                let state = weak_state.clone();
+                async move {
+                    let Some(state) = state.upgrade() else {
+                        return CommandResult::Error(XmppError::internal_server_error(None));
+                    };
+                    match execute(&state, ctx).await {
+                        Ok(note) => CommandResult::Completed {
+                            session_id: None,
+                            form: None,
+                            notes: vec![note],
+                        },
+                        Err(error) => CommandResult::Error(error),
+                    }
                 }
-            }
-        })
-        .await;
+            })
+            .await;
+    }
 }
 
 pub(super) struct AuthorizedHost {
@@ -213,6 +219,36 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
         .app_state
         .call_binding_manager()
         .ok_or_else(command_missing)?;
+    if matches!(ctx.command.node.as_str(), NS_CALL_LOCK | NS_CALL_UNLOCK) {
+        if ctx.command.form.is_some() {
+            return Err(XmppError::ad_hoc_command(
+                AdHocCommandCondition::BadPayload,
+                None,
+            ));
+        }
+        let locked = ctx.command.node == NS_CALL_LOCK;
+        let current = recheck_moderator(state, &room, &requester, auth.binding.id).await?;
+        let changed = manager
+            .record_host_lock(
+                &current.binding,
+                &Identity::from_jid(requester),
+                &state.deps.occupant_id_secret,
+                locked,
+            )
+            .await
+            .map_err(|error| {
+                warn!(%room, %error, "Could not commit call lock");
+                XmppError::internal_server_error(None)
+            })?;
+        if !changed {
+            return Err(command_missing());
+        }
+        return Ok(Note::info(if locked {
+            "Call locked."
+        } else {
+            "Call unlocked."
+        }));
+    }
     let projected = manager.resolve_existing(&auth.binding.call_id).await;
     match projected {
         Ok(Some(binding)) if binding.id == auth.binding.id => {}

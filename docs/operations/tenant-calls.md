@@ -354,6 +354,25 @@ A tenant that a reload removed keeps its whole trail until it is purged.
 Only tenants with their own database are swept. Every replica must run with
 the same values.
 
+## Locking a room call
+
+A current room moderator can lock the live call from the room's host controls.
+Clients discover one of `urn:waddle:call:lock:0` and `urn:waddle:call:unlock:0`
+on the bare room JID and execute it in a single XEP-0050 step. The server
+checks the moderator's role again when the command runs. Locking leaves room
+membership, chat and current media connections unchanged.
+
+The owning tenant records the lock and the accounts holding seats in one
+transaction. This includes recent token admissions during the usual SFU
+join grace period. Those accounts can reconnect from another resource even
+after a server restart. A moderator's removal still takes precedence.
+Other accounts receive a personal `call-locked` notice naming the rejected
+Jingle session and a `forbidden` IQ error before any new token is issued.
+
+Unlocking clears the reconnect list. Locking again takes a fresh snapshot.
+Both commands write to the tenant's audit trail. Ending the call clears its
+admission state, so the next call in the room starts unlocked.
+
 ## Tenant schema v16 rollout
 
 **The waddle-next release operator owns the pre-merge backup and recovery

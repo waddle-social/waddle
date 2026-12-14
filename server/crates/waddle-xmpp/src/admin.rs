@@ -133,6 +133,10 @@ pub const NS_CALL_MUTE_ALL: &str = "urn:waddle:call:mute-all:0";
 /// XEP-0050 node for a moderator to remove one person from a room call.
 pub const NS_CALL_REMOVE: &str = "urn:waddle:call:remove:0";
 
+/// Single-stage XEP-0050 commands on the bare room JID.
+pub const NS_CALL_LOCK: &str = "urn:waddle:call:lock:0";
+pub const NS_CALL_UNLOCK: &str = "urn:waddle:call:unlock:0";
+
 /// Disco feature advertised by group-DM rooms so clients can classify them
 /// into the DM surface instead of the channel surface.
 pub const NS_GROUP_DM_FEATURE: &str = "urn:waddle:group-dm:0";

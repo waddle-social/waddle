@@ -126,7 +126,8 @@ availability = "configured"
 protocols = ["XEP-0050", "XEP-0166", "XEP-0167", "XEP-0215", "XEP-0272", "XEP-0298", "XEP-0353"]
 advertised_features = ["http://jabber.org/protocol/commands", "urn:xmpp:jingle:1", "urn:xmpp:jingle:apps:rtp:1", "urn:xmpp:jingle:apps:rtp:audio", "urn:xmpp:jingle:apps:rtp:video", "urn:xmpp:jingle-message:0", "urn:xmpp:extdisco:2", "urn:xmpp:jingle:muji:0", "urn:xmpp:coin:1"]
 custom_namespaces = ["urn:waddle:transports:livekit:0", "urn:waddle:call-lifecycle:0"]
-# Moderators discover urn:waddle:call:mute-all:0 and urn:waddle:call:remove:0 on live rooms.
+# Live room moderators discover urn:waddle:call:mute-all:0, urn:waddle:call:remove:0
+# and either urn:waddle:call:lock:0 or urn:waddle:call:unlock:0.
 # Affected devices receive urn:waddle:call-notice:0 in a personal message.
 # Visitor moderators depend on co-hosted XEP-0050 support (#3349).
 server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs"]

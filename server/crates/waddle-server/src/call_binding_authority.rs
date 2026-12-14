@@ -806,6 +806,63 @@ impl CallBindingAuthority {
         .await
     }
 
+    /// Serialize the lock, reconnect eligibility and moderator's audit
+    /// event with token publication on the owning tenant's writer.
+    pub(crate) async fn record_host_lock(
+        &self,
+        binding: &CallBinding,
+        actor: AuditActor,
+        locked: bool,
+    ) -> Result<bool, CallBindingAuthorityError> {
+        self.check_owner(&binding.call_id)?;
+        if !matches!(
+            CallRoomOwner::parse(binding.call_id.as_str()),
+            Some(CallRoomOwner::MucRoom(_))
+        ) {
+            return Err(CallBindingAuthorityError::NotARoomCall);
+        }
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let expected = binding.clone();
+        let trace = current_trace_id();
+        self.db
+            .write(move |tx| {
+                let Some(current) = Self::host_binding(tx, &expected)? else {
+                    return Ok(false);
+                };
+                let now = crate::time::now_ms();
+                if !CallBindingStore::change_lock(tx, &current, locked, now)? {
+                    return Ok(false);
+                }
+                let sfu = SfuId::of(&current);
+                let event = if locked {
+                    CallAuditEvent::HostLock { actor, sfu }
+                } else {
+                    CallAuditEvent::HostUnlock { actor, sfu }
+                };
+                AuditTrailStore::append(
+                    tx,
+                    &AuditRecord::for_binding(now, &current, trace, event)?,
+                )?;
+                Ok(true)
+            })
+            .await
+    }
+
+    fn host_binding(
+        tx: &mut WriteTransaction<'_, '_>,
+        expected: &CallBinding,
+    ) -> Result<Option<CallBinding>, CallBindingError> {
+        Ok(
+            CallBindingStore::binding_in(tx, expected.id)?.filter(|current| {
+                current.call_id == expected.call_id
+                    && current.provider_id == expected.provider_id
+                    && current.end.is_none()
+                    && current.termination_requested_at_ms.is_none()
+            }),
+        )
+    }
+
     /// Record a person-level decision and enqueue every observed device
     /// in the same commit. A new SID racing this command is caught by the
     /// webhook or the periodic occupancy pass under the same binding fence.
@@ -822,12 +879,7 @@ impl CallBindingAuthority {
         let expected = binding.clone();
         let trace = current_trace_id();
         self.db.write(move |tx| {
-            let Some(current) = CallBindingStore::binding_in(tx, expected.id)?.filter(|current| {
-                current.call_id == expected.call_id
-                    && current.provider_id == expected.provider_id
-                    && current.end.is_none()
-                    && current.termination_requested_at_ms.is_none()
-            }) else {
+            let Some(current) = Self::host_binding(tx, &expected)? else {
                 return Ok(false);
             };
             let Some(first) = targets.first() else {
@@ -879,14 +931,7 @@ impl CallBindingAuthority {
         let trace = current_trace_id();
         self.db
             .write(move |tx| {
-                let Some(current) =
-                    CallBindingStore::binding_in(tx, expected.id)?.filter(|current| {
-                        current.call_id == expected.call_id
-                            && current.provider_id == expected.provider_id
-                            && current.end.is_none()
-                            && current.termination_requested_at_ms.is_none()
-                    })
-                else {
+                let Some(current) = Self::host_binding(tx, &expected)? else {
                     return Ok(false);
                 };
                 let record = AuditRecord::for_binding(
