@@ -1896,6 +1896,89 @@ async fn a_guest_of_any_tenant_joins_a_public_room_of_any_other_tenant() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// A guest of `guest_home` posts to the public `lounge` of `host`, then reads
+/// the room's archive (XEP-0313) as a client does on reload: its message is
+/// there, read from the room's own tenant's archive. `Err` names the step
+/// that did not hold.
+async fn guest_reads_its_message_back_from_room_of(
+    host: Tenant,
+    guest_home: Tenant,
+) -> Result<(), String> {
+    let server = Server::hosting().await;
+    let _alice = server.owner_of(&host, true).await;
+    let mut guest = server.account_of(&guest_home, "gus").await;
+    let room = host.room();
+    let own = guest.join(&room, "gus").await;
+    if own.attr("type").is_some() {
+        return Err(format!("the join was refused: {own:?}"));
+    }
+    let occupant = host.occupant_of(&guest_home, "gus");
+    guest
+        .groupchat(&room, "g1", "still here after reload")
+        .await;
+    guest
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "message" && stanza.attr("from") == Some(occupant.as_str())
+        })
+        .await
+        .ok_or("the guest's message was not reflected")?;
+    guest
+        .send(
+            Element::builder("iq", "jabber:client")
+                .attr(attr!("type"), "set")
+                .attr(attr!("id"), "mam")
+                .attr(attr!("to"), room.as_str())
+                .append(
+                    Element::builder("query", "urn:xmpp:mam:2")
+                        .attr(attr!("queryid"), "history")
+                        .build(),
+                )
+                .build(),
+        )
+        .await;
+    let mut archived = Vec::new();
+    loop {
+        let stanza = guest
+            .receives(ARRIVES, |stanza| {
+                stanza.name() == "message"
+                    && stanza.attr("from") == Some(room.as_str())
+                    && stanza
+                        .children()
+                        .any(|child| child.is("result", "urn:xmpp:mam:2"))
+                    || stanza.name() == "iq" && stanza.attr("id") == Some("mam")
+            })
+            .await
+            .ok_or("the archive query was not answered")?;
+        if stanza.name() == "iq" {
+            if stanza.attr("type") != Some("result") {
+                return Err(format!("the archive query was refused: {stanza:?}"));
+            }
+            break;
+        }
+        archived.push(String::from(&stanza));
+    }
+    if !archived
+        .iter()
+        .any(|result| result.contains("still here after reload"))
+    {
+        return Err(format!(
+            "the guest's message is not in the archive: {archived:#?}"
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_guest_of_any_tenant_reads_its_message_from_the_archive_of_any_other_tenants_room() {
+    let mut failures = Vec::new();
+    for (host, guest_home) in directions() {
+        if let Err(why) = guest_reads_its_message_back_from_room_of(host, guest_home).await {
+            failures.push(format!("{} -> {}: {why}", guest_home.domain, host.domain));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[tokio::test]
 async fn a_hidden_room_of_a_non_default_tenant_is_joined_by_its_address() {
     for guest_home in [DEFAULT, STRANGER] {

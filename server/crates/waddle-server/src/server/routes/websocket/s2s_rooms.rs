@@ -1012,8 +1012,10 @@ impl Asked<'_> {
         if is_mam_query_form_request(iq) {
             return RoomReplies::of(vec![Stanza::Iq(Box::new(build_query_form_iq(iq)))]);
         }
+        // The room's archive is its own tenant's, as for the tenant's own
+        // accounts: never the deployment's.
+        let storage = self.state.mam_storage_of(&room);
         if is_mam_metadata_query(iq) {
-            let storage = &self.state.deps.protocol.mam_storage;
             let Ok(bounds) = storage
                 .archive_bounds(&room, MamArchiveKind::Room, None)
                 .await
@@ -1043,7 +1045,6 @@ impl Asked<'_> {
                 "Malformed archive query.",
             ));
         };
-        let storage = &self.state.deps.protocol.mam_storage;
         let mut page = match storage
             .query_messages(&room, MamArchiveKind::Room, &query)
             .await
