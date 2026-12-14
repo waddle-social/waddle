@@ -261,6 +261,8 @@ final class LiveKitCallMediaController: CallMediaController, CallMediaControls {
     }
 
     private func setSource(_ kind: AVMediaType, enabled: Bool, in room: Room) async {
+        // A subscribe-only participant must never receive a capture permission prompt.
+        if enabled, room.localParticipant.permissions.canSubscribe, !room.localParticipant.permissions.canPublish { return }
         await deviceCapture.setSource(kind, enabled: enabled, in: room) {
             self.captureChoices[kind] ?? enabled
         }

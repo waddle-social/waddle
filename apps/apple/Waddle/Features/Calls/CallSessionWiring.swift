@@ -73,6 +73,8 @@ extension CallMediaControls {
         )
     }
 
+    var isViewer: Bool { participants.first(where: \.isLocal)?.isViewer == true }
+
     /// A share is on, or on its way: either way it is ours to stop.
     var isSharingOrStartingScreen: Bool { isScreenShareOn || isScreenShareStarting }
 
@@ -101,7 +103,7 @@ extension CallControls.Devices {
         self.init(
             isMicrophoneOn: media?.isMicrophoneOn ?? false,
             isCameraOn: media?.isCameraOn ?? false,
-            hasMedia: status.hasMedia,
+            hasMedia: status.hasMedia && media?.isViewer != true,
             isSharingScreen: media.flatMap { $0.canShareScreen ? $0.isSharingOrStartingScreen : nil }
         )
     }

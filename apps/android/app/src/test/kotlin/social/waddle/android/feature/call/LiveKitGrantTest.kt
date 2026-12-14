@@ -26,6 +26,15 @@ class LiveKitGrantTest {
     )
 
     @Test
+    fun `viewer requires an explicit matching subscribe only grant`() {
+        val viewer = token("""{"video":{"roomJoin":true,"room":"dm-room","canPublish":false,"canSubscribe":true}}""")
+        val regular = token("""{"video":{"roomJoin":true,"room":"dm-room","canSubscribe":true}}""")
+        assertEquals(true, isViewerGrant(join(viewer)))
+        assertEquals(false, isViewerGrant(join(regular)))
+        assertEquals(false, isViewerGrant(join(viewer).copy(room = "another")))
+    }
+
+    @Test
     fun `valid grant with matching room and identity passes`() {
         val jwt = token(
             """{"sub":"alice@waddle.test/phone","video":{"roomJoin":true,"room":"dm-room"}}""",

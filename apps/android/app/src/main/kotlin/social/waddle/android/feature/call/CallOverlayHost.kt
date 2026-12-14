@@ -27,10 +27,13 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -46,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
 import social.waddle.android.client.calls.CallEndReason
@@ -82,6 +86,10 @@ fun CallOverlayHost(
     val state by viewModel.callState.collectAsStateWithLifecycle()
     val minimized by viewModel.minimized.collectAsStateWithLifecycle()
     val autoAnswer by pendingCallAnswer.collectAsStateWithLifecycle()
+    val notices = remember { SnackbarHostState() }
+    LaunchedEffect(graph.sessionManager) {
+        graph.sessionManager.callStore.hostNotices.collectLatest { notices.showSnackbar(it) }
+    }
 
     // A pending Answer tap whose ring is already gone (retracted,
     // timed out, answered on another device) MUST be consumed, or the
@@ -151,6 +159,10 @@ fun CallOverlayHost(
                 }
             is CallState.Ended, CallState.Idle -> Unit
         }
+        SnackbarHost(
+            hostState = notices,
+            modifier = Modifier.align(Alignment.TopCenter).windowInsetsPadding(BannerInsets.banner),
+        )
     }
 }
 

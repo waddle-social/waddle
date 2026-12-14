@@ -81,6 +81,10 @@ final class RoomObserver: NSObject, RoomDelegate, Sendable {
         forward(.tracks, from: room)
     }
 
+    func room(_ room: Room, participant _: Participant, didUpdatePermissions _: ParticipantPermissions) {
+        forward(.participants, from: room)
+    }
+
     func room(_ room: Room, participantDidDisconnect _: RemoteParticipant) {
         forward(.tracks, from: room)
     }

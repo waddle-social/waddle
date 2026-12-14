@@ -62,7 +62,10 @@ internal class XmppEventRouter(
     /** Single fan-out point: domain stores first, then the shared stream. */
     fun dispatch(event: XmppEvent) {
         when (event) {
-            is XmppEvent.Message -> routeMessage(event.message)
+            is XmppEvent.Message -> {
+                if (event.message.callNotice != null && callStore.onCallNotice(event.message)) return
+                routeMessage(event.message)
+            }
             is XmppEvent.MdsEntries -> {
                 event.entries.forEach(readState::applyMdsEntry)
                 event.applied?.complete()

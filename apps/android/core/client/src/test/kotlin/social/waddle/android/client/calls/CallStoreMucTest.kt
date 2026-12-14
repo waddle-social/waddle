@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +16,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import social.waddle.android.client.FAKE_CALL_SERVICE
 import social.waddle.android.client.RecordedCallVerb
+import social.waddle.android.client.testMessage
+import social.waddle.client.ffi.WaddleCallNotice
 import social.waddle.client.ffi.WaddleJingleReason
 
 /**
@@ -62,6 +65,33 @@ class CallStoreMucTest {
         f.store.onCallEvent(mucSessionAccept("c-fixed"))
         runCurrent()
         return started
+    }
+
+    @Test
+    fun `personal room notices match the current room and exact device`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        assertTrue(activateMucCall(f).await())
+        val notice = testMessage(from = ROOM_JID, to = OWN_FULL, body = "Ada muted you.", messageType = "normal")
+            .copy(callNotice = WaddleCallNotice("muted-by-moderator", "Ada", null, null))
+        val shown = async { f.store.hostNotices.first() }
+        runCurrent()
+        f.store.onCallNotice(notice.copy(to = PEER_FULL, body = "Wrong device."))
+        f.store.onCallNotice(notice.copy(from = "$ROOM_JID/nick", body = "Wrong sender."))
+        f.store.onCallNotice(notice)
+        assertEquals("Ada muted you.", shown.await())
+    }
+
+    @Test
+    fun `a direct call accepts only the initiating service for that session`() {
+        val active = CallState.Active(PEER_FULL, "one", audio, join.copy(room = "$PEER_BARE::one"))
+        val target = CallNoticeTarget(active)
+        val message = testMessage(from = "waddle.test", to = OWN_FULL, messageType = "normal")
+            .copy(callNotice = WaddleCallNotice("call-ended-by-owner", null, PEER_BARE, "one"))
+        assertTrue(target.accepts(message, OWN_FULL, live = false))
+        assertFalse(target.accepts(message.copy(from = "elsewhere.test"), OWN_FULL, live = true))
+        val old = message.copy(callNotice = message.callNotice?.copy(sid = "old"))
+        assertFalse(target.accepts(old, OWN_FULL, live = true))
     }
 
     // ── Happy path ───────────────────────────────────────────────────────────

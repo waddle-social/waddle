@@ -231,7 +231,7 @@ struct CurrentCallCardHost: View {
         let devices = CallControls.Devices(
             isMicrophoneOn: media?.isMicrophoneOn ?? false,
             isCameraOn: media?.isCameraOn ?? false,
-            hasMedia: status.hasMedia,
+            hasMedia: status.hasMedia && media?.isViewer != true,
             isSharingScreen: media?.isSharingOrStartingScreen == true
         )
         return CurrentCallCard(

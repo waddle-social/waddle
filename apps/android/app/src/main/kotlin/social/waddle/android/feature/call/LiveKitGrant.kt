@@ -78,3 +78,10 @@ private fun decodeJwtPayload(token: String): JsonObject? {
         null
     }
 }
+
+/** Before the SDK reports permissions, only an explicit receive-only grant is a viewer. */
+internal fun isViewerGrant(join: WaddleLiveKitJoin): Boolean {
+    if (validateLiveKitGrant(join) != LiveKitGrantCheck.Ok) return false
+    val grant = decodeJwtPayload(join.token)?.get("video") as? JsonObject ?: return false
+    return grant["canPublish"] == JsonPrimitive(false) && grant["canSubscribe"] == JsonPrimitive(true)
+}

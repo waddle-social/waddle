@@ -74,6 +74,11 @@ struct SessionCallDock: View {
                 let floats = state.sid.flatMap { stageModel?.stage(of: $0).isFloating } ?? false
                 VStack(spacing: Theme.Spacing.xs) {
                     clocked(shown, group: group, showsVideo: content == .call && !floats, in: session)
+                    if let notice = session.calls.hostNotice {
+                        Text(notice)
+                            .huddleText(Theme.Typography.caption)
+                            .foregroundStyle(Theme.Colors.fg)
+                    }
                     if let elsewhere {
                         Text("On \(elsewhere.tenant)")
                             .huddleText(Theme.Typography.caption)
