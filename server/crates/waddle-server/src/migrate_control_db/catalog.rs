@@ -297,6 +297,7 @@ pub const CATALOG: &[TableSpec] = &[
     .indexed(&[&["call_id"]]),
     destination_only("call_sfu_providers"),
     destination_only("call_sfu_bindings"),
+    destination_only("call_admission"),
     destination_only("call_active_notices"),
     destination_only("call_revoked_tokens"),
     // Never infer an audit trail's tenant from its subject or a migration
