@@ -327,6 +327,10 @@ class XmppSessionManager(
     suspend fun roomCallService(roomJid: String): String? =
         activeSession.fetch { it.roomCallService(roomJid).orEmpty() }?.ifEmpty { null }
 
+    /** XEP-0050 nodes for the current occupant, never cached across calls. */
+    suspend fun roomCallCommands(roomJid: String): List<String> =
+        extensions.roomCallCommands(roomJid)
+
     /** Community calendar operations use the same account fence as all XMPP verbs. */
     suspend fun fetchCommunityEvents(communityJid: String): List<WaddleEvent>? =
         activeSession.fetch { it.fetchCommunityEvents(communityJid) }

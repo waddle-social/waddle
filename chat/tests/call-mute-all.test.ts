@@ -179,6 +179,22 @@ describe("room call mute-all discovery and execution", () => {
     expect(queries).toBe(1);
   });
 
+  test("a failed role refresh withdraws both host actions until the room offers them again", async () => {
+    const { $removeOffered } = await import("../src/lib/calls/call-remove");
+    $callState.set(activeRoomCall);
+    $muteAllOffered.set(true);
+    $removeOffered.set(true);
+
+    const refresh = refreshMuteAllAvailability({
+      async getDiscoItems() { throw new Error("timeout"); },
+    }, activeRoomCall, { retryDelaysMs: [] });
+    expect($muteAllOffered.get()).toBe(false);
+    expect($removeOffered.get()).toBe(false);
+    await refresh;
+    expect($muteAllOffered.get()).toBe(false);
+    expect($removeOffered.get()).toBe(false);
+  });
+
   test("reruns discovery when own room role changes mid-call", async () => {
     let offered = false;
     let queries = 0;
@@ -321,6 +337,53 @@ describe("room call mute-all discovery and execution", () => {
     expect($muteAllPending.get()).toBe(false);
   });
 
+  test("a failed command from the old connection cannot overwrite fresh discovery", async () => {
+    const { $removeOffered, REMOVE_COMMAND_NODE } = await import("../src/lib/calls/call-remove");
+    $callState.set(activeRoomCall);
+    let rejectIq!: (error: Error) => void;
+    let staleQueries = 0;
+    const command = runRoomCallMuteAll({
+      send_raw_iq() {
+        return new Promise<string>((_, reject) => { rejectIq = reject; });
+      },
+      async getDiscoItems() {
+        staleQueries++;
+        return { items: [] };
+      },
+    }, activeRoomCall);
+    await refreshMuteAllAvailability({
+      async getDiscoItems() {
+        return { items: [{ jid: join.room, node: REMOVE_COMMAND_NODE }] };
+      },
+    }, activeRoomCall);
+    expect($removeOffered.get()).toBe(true);
+
+    rejectIq(new Error("connection closed"));
+    await command;
+    expect(staleQueries).toBe(0);
+    expect($removeOffered.get()).toBe(true);
+    expect(toaster.getVisibleToasts()).toHaveLength(0);
+    expect($muteAllPending.get()).toBe(false);
+  });
+
+  test("a previous session's completion cannot unlock the new session's pending command", async () => {
+    $callState.set(activeRoomCall);
+    const previous = Promise.withResolvers<string>();
+    const first = runRoomCallMuteAll({ send_raw_iq: () => previous.promise }, activeRoomCall);
+    resetMuteAllState();
+    const nextCall = { ...activeRoomCall, sid: "muc-sid-2" };
+    $callState.set(nextCall);
+    const next = Promise.withResolvers<string>();
+    const second = runRoomCallMuteAll({ send_raw_iq: () => next.promise }, nextCall);
+    previous.resolve(await completed("")());
+    await first;
+    expect($muteAllPending.get()).toBe(true);
+    expect(toaster.getVisibleToasts()).toHaveLength(0);
+    next.resolve(await completed("")());
+    await second;
+    expect($muteAllPending.get()).toBe(false);
+  });
+
   test("executeRoomCallMuteAll throws if raw IQ transport is unavailable", async () => {
     await expect(executeRoomCallMuteAll({}, "room@muc.example.com")).rejects.toThrow();
   });
@@ -370,4 +433,160 @@ describe("CallControls mute-all button rendering", () => {
 
     expect(html).not.toContain('aria-label="Mute all"');
   });
+});
+
+describe("remove from the current call", () => {
+  test("uses only the room's offered command and opaque participant value", async () => {
+    const { $removeOffered, beginRemoval } = await import("../src/lib/calls/call-remove");
+    $callState.set(activeRoomCall);
+    const sent: string[] = [];
+    const xmpp = {
+      async getDiscoItems() {
+        return { items: [{ jid: join.room, node: "urn:waddle:call:remove:0" }] };
+      },
+      async send_raw_iq(xml: string) {
+        sent.push(xml);
+        if (sent.length === 1) return `<iq type="result"><command xmlns="http://jabber.org/protocol/commands" node="urn:waddle:call:remove:0" status="executing" sessionid="stage">
+          <x xmlns="jabber:x:data" type="form">
+          <field type="hidden" var="FORM_TYPE"><value>urn:waddle:call:remove:0</value></field>
+          <field type="list-single" var="participant">
+            <option label="Bea"><value>a&amp;b</value></option>
+          </field></x></command></iq>`;
+        return '<iq type="result"><command xmlns="http://jabber.org/protocol/commands" status="completed"/></iq>';
+      },
+    };
+    await refreshMuteAllAvailability(xmpp, activeRoomCall);
+    expect($removeOffered.get()).toBe(true);
+    expect($muteAllOffered.get()).toBe(false);
+    const form = await beginRemoval(xmpp);
+    if (form.kind !== "selection") throw new Error("Expected participant choices");
+    expect(form.options).toEqual([{ label: "Bea", value: "a&b" }]);
+    await expect(form.complete("Bea")).rejects.toThrow();
+    await form.complete("a&b");
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('action="complete" sessionid="stage"');
+    expect(sent[1]).toContain('<field var="FORM_TYPE"><value>urn:waddle:call:remove:0</value></field>');
+    expect(sent[1]).toContain('<field var="participant"><value>a&amp;b</value>');
+  });
+
+  test("accepts a normalized bare room but never an occupant's command", async () => {
+    const { $removeOffered, REMOVE_COMMAND_NODE } = await import("../src/lib/calls/call-remove");
+    $callState.set(activeRoomCall);
+    await refreshMuteAllAvailability({
+      async getDiscoItems() {
+        return { items: [
+          { jid: "ROOM@MUC.EXAMPLE.COM.", node: REMOVE_COMMAND_NODE },
+          { jid: "room@muc.example.com/nick", node: MUTE_ALL_COMMAND_NODE },
+        ] };
+      },
+    }, activeRoomCall);
+    expect($removeOffered.get()).toBe(true);
+    expect($muteAllOffered.get()).toBe(false);
+  });
+
+  async function pendingRemoval() {
+    const { $removeOffered, beginRemoval } = await import("../src/lib/calls/call-remove");
+    const reply = Promise.withResolvers<string>();
+    const sent: string[] = [];
+    $callState.set(activeRoomCall);
+    $removeOffered.set(true);
+    const selection = await beginRemoval({
+      async send_raw_iq(xml: string) {
+        sent.push(xml);
+        if (xml.includes('action="execute"')) return `<iq type="result">
+          <command xmlns="http://jabber.org/protocol/commands" status="executing" sessionid="stage">
+            <x xmlns="jabber:x:data" type="form">
+              <field type="hidden" var="FORM_TYPE"><value>urn:waddle:call:remove:0</value></field>
+              <field type="list-single" var="participant"><option label="Bea"><value>opaque</value></option></field>
+            </x>
+          </command></iq>`;
+        if (xml.includes('action="cancel"')) return '<iq type="result"/>';
+        return reply.promise;
+      },
+    });
+    if (selection.kind !== "selection") throw new Error("Expected removal choices");
+    return { reply, sent, selection };
+  }
+
+  for (const outcome of ["success", "failure"]) {
+    for (const transition of ["hangup", "account", "reconnect", "unmount"]) {
+      test(`suppresses late removal ${outcome} after ${transition}`, async () => {
+        const { $removeOffered, runRoomCallRemoval } = await import("../src/lib/calls/call-remove");
+        const { reply, selection } = await pendingRemoval();
+        let attached = true;
+        const done = runRoomCallRemoval(selection, "opaque", () => attached);
+        if (transition === "hangup") clearCallState();
+        if (transition === "account") {
+          $callState.set({ ...activeRoomCall, join: { ...join, identity: "another@example.com/web" } });
+        }
+        if (transition === "reconnect") {
+          resetMuteAllState();
+          $removeOffered.set(true);
+        }
+        if (transition === "unmount") attached = false;
+        if (outcome === "success") reply.resolve('<iq type="result"><command status="completed"/></iq>');
+        else reply.reject({ condition: "forbidden" });
+        await done;
+        expect(toaster.getVisibleToasts()).toHaveLength(0);
+      });
+    }
+  }
+
+  test("a refused completion explains lost privileges and cancels the command once", async () => {
+    const { runRoomCallRemoval } = await import("../src/lib/calls/call-remove");
+    const { reply, sent, selection } = await pendingRemoval();
+    const done = runRoomCallRemoval(selection, "opaque", () => true);
+    reply.reject({ condition: "forbidden" });
+    await done;
+    await selection.cancel();
+    expect(sent.filter(xml => xml.includes('action="cancel"'))).toHaveLength(1);
+    expect(toaster.getVisibleToasts()[0]?.title).toContain("moderator");
+  });
+
+  test("an equivalent room address still accepts the current removal result", async () => {
+    const { runRoomCallRemoval } = await import("../src/lib/calls/call-remove");
+    const { reply, sent, selection } = await pendingRemoval();
+    $callState.set({ ...activeRoomCall, peer: "ROOM@MUC.EXAMPLE.COM." });
+    const done = runRoomCallRemoval(selection, "opaque", () => true);
+    reply.resolve('<iq type="result"><command status="completed"><note type="info">Removed.</note></command></iq>');
+    await done;
+    await selection.cancel();
+    expect(sent).toHaveLength(2);
+    expect(toaster.getVisibleToasts()[0]?.title).toBe("Removed.");
+  });
+
+  test("rejects an offer for another room", async () => {
+    const { $removeOffered } = await import("../src/lib/calls/call-remove");
+    $callState.set(activeRoomCall);
+    await refreshMuteAllAvailability({
+      async getDiscoItems() {
+        return { items: [{ jid: "other@muc.example.com", node: "urn:waddle:call:remove:0" }] };
+      },
+    }, activeRoomCall);
+    expect($removeOffered.get()).toBe(false);
+  });
+});
+
+test("the shared controls expose the removal dialog only with a room command offer", async () => {
+  const { $removeOffered } = await import("../src/lib/calls/call-remove");
+  const render = () => renderVueComponent("../src/components/calls/CallControls.vue",
+    { ...baseControlsProps, roomCommands: {} }, import.meta.url);
+  expect(await render()).not.toContain('aria-label="Remove from call"');
+  $removeOffered.set(true);
+  expect(await render()).toContain('aria-label="Remove from call"');
+});
+
+test("a completed removal prompt with no choices differs from a refused request", async () => {
+  const { $removeOffered, beginRemoval } = await import("../src/lib/calls/call-remove");
+  $callState.set(activeRoomCall);
+  $removeOffered.set(true);
+  const completed = await beginRemoval({
+    async send_raw_iq() {
+      return '<iq type="result"><command xmlns="http://jabber.org/protocol/commands" status="completed"><note type="info">Nobody to remove.</note></command></iq>';
+    },
+  });
+  expect(completed).toEqual({ kind: "empty", message: "Nobody to remove." });
+  await expect(beginRemoval({
+    async send_raw_iq() { throw new Error("forbidden"); },
+  })).rejects.toThrow("forbidden");
 });

@@ -791,6 +791,12 @@ public final class SessionCoordinator {
         // Errors only change send state through the typed rejection event,
         // where the outbound id and addresses are checked together.
         guard message.type != .error else { return }
+        if let notice = message.callNotice {
+            if calls.receiveNotice(notice) || notice.isDirectEndNotice { return }
+            // A late personal notice from an actual room is never a DM.
+            if notice.isPersonalRoomNotice,
+               directory.isRoom(notice.from) || presence.joinedRooms.contains(notice.from) { return }
+        }
         // PEP notifications (avatar, mood…) are headlines without a body;
         // their typed payloads arrive as their own events.
         if message.type == .headline, message.body == nil, message.displayedCursors == nil, message.pinEvent == nil {

@@ -26,7 +26,7 @@ import social.waddle.android.viewModelFactoryOf
  * presentation state (duration ticker, minimized flag, MUC roster).
  */
 class CallViewModel(
-    private val sessionManager: XmppSessionManager,
+    internal val sessionManager: XmppSessionManager,
     val media: CallMediaController,
     /**
      * Scope for the WIRE-side actions (accept/decline/hang-up): these
@@ -72,10 +72,15 @@ class CallViewModel(
         ),
         combine(liveParticipants.participants, liveParticipants.leavingRooms, ::LiveRosterView),
         speakingJids,
-    ) { state, presenceView, liveView, speakers ->
+        media.viewerIdentities,
+    ) { state, presenceView, liveView, speakers, viewers ->
         val room = activeMucRoomOf(state) ?: return@combine emptyList()
         val selfJid = (state as? CallState.Active)?.join?.identity
-        rosterWithVoices(mucRosterOf(room, presenceView, liveView), speakers, selfJid)
+        val byAccount = liveView.participants[room].orEmpty().groupBy { it.substringBefore('/').lowercase() }
+        rosterWithVoices(mucRosterOf(room, presenceView, liveView), speakers, selfJid).map { entry ->
+            val devices = byAccount[entry.jid]
+            entry.copy(viewer = !devices.isNullOrEmpty() && devices.all { it in viewers })
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
 
     /**
@@ -128,11 +133,6 @@ class CallViewModel(
     fun toggleMic() {
         val enable = !media.micEnabled.value
         viewModelScope.launch { media.setMicEnabled(enable) }
-        // Group calls broadcast the mute marker over Muji presence so
-        // every occupant's roster shows it (web broadcastMucCallSelfMute).
-        if (isActiveMucCall(callState.value)) {
-            actionScope.launch { sessionManager.callStore.muc.broadcastSelfMute(muted = !enable) }
-        }
     }
 
     /** Raise/lower our hand in the live MUC call (no-op otherwise). */

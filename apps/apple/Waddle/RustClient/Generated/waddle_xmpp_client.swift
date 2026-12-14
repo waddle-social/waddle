@@ -931,6 +931,12 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func invokeExtensionCommand(serviceJid: String, node: String, roomJid: String?) async throws  -> WaddleExtensionCommandResult
 
     /**
+     * XEP-0030 commands offered by this room to the current account.
+     * Never infer host privileges from local room membership.
+     */
+    func roomCallCommands(roomJid: BareJid) async throws  -> [RoomCallCommand]
+
+    /**
      * XEP-0050 §3: submit a stage of an extension command session.
      * `session_id` is threaded verbatim from the previous response;
      * `cancel`/`prev` submissions never carry a form.
@@ -2933,6 +2939,27 @@ open func invokeExtensionCommand(serviceJid: String, node: String, roomJid: Stri
             completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeWaddleExtensionCommandResult_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * XEP-0030 commands offered by this room to the current account.
+     * Never infer host privileges from local room membership.
+     */
+open func roomCallCommands(roomJid: BareJid)async throws  -> [RoomCallCommand]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_commands(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeBareJid_lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeRoomCallCommand.lift,
             errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
@@ -8729,6 +8756,68 @@ public func FfiConverterTypeWaddleCallMedia_lower(_ value: WaddleCallMedia) -> R
 }
 
 
+public struct WaddleCallNotice: Equatable, Hashable {
+    public var code: NoticeCode
+    public var actor: String?
+    public var initiator: BareJid?
+    public var sid: InCallSessionId?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(code: NoticeCode, actor: String?, initiator: BareJid?, sid: InCallSessionId?) {
+        self.code = code
+        self.actor = actor
+        self.initiator = initiator
+        self.sid = sid
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleCallNotice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleCallNotice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleCallNotice {
+        return
+            try WaddleCallNotice(
+                code: FfiConverterTypeNoticeCode.read(from: &buf),
+                actor: FfiConverterOptionString.read(from: &buf),
+                initiator: FfiConverterOptionTypeBareJid.read(from: &buf),
+                sid: FfiConverterOptionTypeInCallSessionId.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleCallNotice, into buf: inout [UInt8]) {
+        FfiConverterTypeNoticeCode.write(value.code, into: &buf)
+        FfiConverterOptionString.write(value.actor, into: &buf)
+        FfiConverterOptionTypeBareJid.write(value.initiator, into: &buf)
+        FfiConverterOptionTypeInCallSessionId.write(value.sid, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleCallNotice_lift(_ buf: RustBuffer) throws -> WaddleCallNotice {
+    return try FfiConverterTypeWaddleCallNotice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleCallNotice_lower(_ value: WaddleCallNotice) -> RustBuffer {
+    return FfiConverterTypeWaddleCallNotice.lower(value)
+}
+
+
 public struct WaddleCallThreadAnchor: Equatable, Hashable {
     public var kind: String
     public var sid: String
@@ -12169,6 +12258,10 @@ public struct WaddleMessage: Equatable, Hashable {
      * identify the sender by JID. `None`: show the localpart.
      */
     public var senderDisplayName: String?
+    /**
+     * Live service notice. Check the room, recipient and call before displaying.
+     */
+    public var callNotice: WaddleCallNotice?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -12310,7 +12403,10 @@ public struct WaddleMessage: Equatable, Hashable {
          * XEP-0172 display name of the sender, stamped by the sender's server
          * (for Waddle accounts, the identity provider's name). Display only:
          * identify the sender by JID. `None`: show the localpart.
-         */senderDisplayName: String? = nil) {
+         */senderDisplayName: String? = nil,
+        /**
+         * Live service notice. Check the room, recipient and call before displaying.
+         */callNotice: WaddleCallNotice? = nil) {
         self.id = id
         self.from = from
         self.to = to
@@ -12362,6 +12458,7 @@ public struct WaddleMessage: Equatable, Hashable {
         self.mdsDisplayed = mdsDisplayed
         self.inCallReaction = inCallReaction
         self.senderDisplayName = senderDisplayName
+        self.callNotice = callNotice
     }
 
 
@@ -12430,7 +12527,8 @@ public struct FfiConverterTypeWaddleMessage: FfiConverterRustBuffer {
                 sharedFiles: FfiConverterSequenceTypeWaddleSharedFile.read(from: &buf),
                 mdsDisplayed: FfiConverterOptionSequenceTypeWaddleMdsDisplayedEntry.read(from: &buf),
                 inCallReaction: FfiConverterOptionTypeWaddleInCallReaction.read(from: &buf),
-                senderDisplayName: FfiConverterOptionString.read(from: &buf)
+                senderDisplayName: FfiConverterOptionString.read(from: &buf),
+                callNotice: FfiConverterOptionTypeWaddleCallNotice.read(from: &buf)
         )
     }
 
@@ -12486,6 +12584,7 @@ public struct FfiConverterTypeWaddleMessage: FfiConverterRustBuffer {
         FfiConverterOptionSequenceTypeWaddleMdsDisplayedEntry.write(value.mdsDisplayed, into: &buf)
         FfiConverterOptionTypeWaddleInCallReaction.write(value.inCallReaction, into: &buf)
         FfiConverterOptionString.write(value.senderDisplayName, into: &buf)
+        FfiConverterOptionTypeWaddleCallNotice.write(value.callNotice, into: &buf)
     }
 }
 
@@ -23860,6 +23959,30 @@ fileprivate struct FfiConverterOptionTypeWaddleCallEvent: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWaddleCallNotice: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleCallNotice?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWaddleCallNotice.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWaddleCallNotice.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeWaddleCallThreadAnchor: FfiConverterRustBuffer {
     typealias SwiftType = WaddleCallThreadAnchor?
 
@@ -25004,6 +25127,30 @@ fileprivate struct FfiConverterOptionTypeBareJid: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeBareJid.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeInCallSessionId: FfiConverterRustBuffer {
+    typealias SwiftType = InCallSessionId?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeInCallSessionId.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeInCallSessionId.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -26608,6 +26755,31 @@ fileprivate struct FfiConverterSequenceTypeJid: FfiConverterRustBuffer {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRoomCallCommand: FfiConverterRustBuffer {
+    typealias SwiftType = [RoomCallCommand]
+
+    public static func write(_ value: [RoomCallCommand], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRoomCallCommand.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RoomCallCommand] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RoomCallCommand]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRoomCallCommand.read(from: &buf))
+        }
+        return seq
+    }
+}
+
 
 /**
  * Typealias from the type name used in the UDL file to the builtin type.  This
@@ -26657,6 +26829,50 @@ public func FfiConverterTypeBareJid_lower(_ value: BareJid) -> RustBuffer {
  * Typealias from the type name used in the UDL file to the builtin type.  This
  * is needed because the UDL type name is used in function/method signatures.
  */
+public typealias InCallSessionId = String
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInCallSessionId: FfiConverter {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InCallSessionId {
+        return try FfiConverterString.read(from: &buf)
+    }
+
+    public static func write(_ value: InCallSessionId, into buf: inout [UInt8]) {
+        return FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func lift(_ value: RustBuffer) throws -> InCallSessionId {
+        return try FfiConverterString.lift(value)
+    }
+
+    public static func lower(_ value: InCallSessionId) -> RustBuffer {
+        return FfiConverterString.lower(value)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInCallSessionId_lift(_ value: RustBuffer) throws -> InCallSessionId {
+    return try FfiConverterTypeInCallSessionId.lift(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInCallSessionId_lower(_ value: InCallSessionId) -> RustBuffer {
+    return FfiConverterTypeInCallSessionId.lower(value)
+}
+
+
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
 public typealias Jid = String
 
 #if swift(>=5.8)
@@ -26693,6 +26909,94 @@ public func FfiConverterTypeJid_lift(_ value: RustBuffer) throws -> Jid {
 #endif
 public func FfiConverterTypeJid_lower(_ value: Jid) -> RustBuffer {
     return FfiConverterTypeJid.lower(value)
+}
+
+
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+public typealias NoticeCode = String
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNoticeCode: FfiConverter {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NoticeCode {
+        return try FfiConverterString.read(from: &buf)
+    }
+
+    public static func write(_ value: NoticeCode, into buf: inout [UInt8]) {
+        return FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func lift(_ value: RustBuffer) throws -> NoticeCode {
+        return try FfiConverterString.lift(value)
+    }
+
+    public static func lower(_ value: NoticeCode) -> RustBuffer {
+        return FfiConverterString.lower(value)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNoticeCode_lift(_ value: RustBuffer) throws -> NoticeCode {
+    return try FfiConverterTypeNoticeCode.lift(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNoticeCode_lower(_ value: NoticeCode) -> RustBuffer {
+    return FfiConverterTypeNoticeCode.lower(value)
+}
+
+
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+public typealias RoomCallCommand = String
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRoomCallCommand: FfiConverter {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RoomCallCommand {
+        return try FfiConverterString.read(from: &buf)
+    }
+
+    public static func write(_ value: RoomCallCommand, into buf: inout [UInt8]) {
+        return FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func lift(_ value: RustBuffer) throws -> RoomCallCommand {
+        return try FfiConverterString.lift(value)
+    }
+
+    public static func lower(_ value: RoomCallCommand) -> RustBuffer {
+        return FfiConverterString.lower(value)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomCallCommand_lift(_ value: RustBuffer) throws -> RoomCallCommand {
+    return try FfiConverterTypeRoomCallCommand.lift(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomCallCommand_lower(_ value: RoomCallCommand) -> RustBuffer {
+    return FfiConverterTypeRoomCallCommand.lower(value)
 }
 
 
@@ -27006,6 +27310,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invoke_extension_command() != 62127) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_commands() != 34285) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {

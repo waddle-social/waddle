@@ -115,6 +115,7 @@ internal class CallTeardown(
                     }
                     callbacks.cancelTimers()
                     current = active
+                    callbacks.mediaClosed(active)
                     state.value = CallState.Idle
                 }
             }
@@ -171,4 +172,5 @@ internal data class CallTeardownCallbacks(
     val cancelTimers: () -> Unit,
     val reportError: (String) -> Unit,
     val clearError: () -> Unit,
+    val mediaClosed: (CallState.Active) -> Unit,
 )

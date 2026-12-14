@@ -52,6 +52,29 @@ class XmppSessionManagerExtensionCommandsTest {
         val client get() = factory.clients.last()
     }
 
+    @Test
+    fun `room discovery retries transient errors but accepts an empty result or refusal immediately`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val room = "chat@muc.waddle.test"
+        val offered = listOf("urn:waddle:call:remove:0")
+        harness.client.roomCommandNodes = offered
+        harness.client.commandFailures.add(WaddleException.Timeout())
+        harness.client.commandFailures.add(WaddleException.Transport())
+        assertEquals(offered, harness.manager.roomCallCommands(room))
+        assertEquals(3, harness.client.roomCommandQueries)
+        harness.client.commandFailures.add(WaddleException.Stanza("forbidden", null))
+        assertTrue(harness.manager.roomCallCommands(room).isEmpty())
+        assertEquals(4, harness.client.roomCommandQueries)
+        harness.client.roomCommandNodes = emptyList()
+        assertTrue(harness.manager.roomCallCommands(room).isEmpty())
+        assertEquals(5, harness.client.roomCommandQueries)
+        repeat(5) { harness.client.commandFailures.add(WaddleException.Timeout()) }
+        assertTrue(harness.manager.roomCallCommands(room).isEmpty())
+        assertEquals(8, harness.client.roomCommandQueries)
+        harness.manager.logout()
+    }
+
     private fun ffiCommand(
         node: String = "urn:waddle:extension:1:decision-polls",
         prefix: String? = "poll",

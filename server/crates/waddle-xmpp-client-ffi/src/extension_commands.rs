@@ -19,19 +19,21 @@ use minidom::Element;
 
 use waddle_xmpp_client::discovery::{
     build_disco_info_iq, build_disco_items_iq, parse_disco_info_result, parse_disco_items_result,
+    DISCO_ITEMS_NS,
 };
 use waddle_xmpp_client::extension_commands as core;
-use waddle_xmpp_client::xep::xep0050::{AdHocAction, AdHocStatus};
+use waddle_xmpp_client::xep::xep0050::{AdHocAction, AdHocStatus, NS_COMMANDS};
 use waddle_xmpp_client::{ClientError, ClientHandle};
 
 use crate::boundary_convert::jid_domain;
 use crate::error::client_error_to_waddle;
 use crate::messaging_verbs::send_iq_with_timeout;
 use crate::{
-    WaddleAdhocAction, WaddleAdhocStatus, WaddleClient, WaddleError, WaddleExtensionCommand,
-    WaddleExtensionCommandForm, WaddleExtensionCommandFormField, WaddleExtensionCommandNote,
-    WaddleExtensionCommandResult, WaddleExtensionCommandScope, WaddleExtensionFieldOption,
-    WaddleExtensionFieldType, WaddleExtensionFormField, WaddleExtensionNoteType,
+    RoomCallCommand, WaddleAdhocAction, WaddleAdhocStatus, WaddleClient, WaddleError,
+    WaddleExtensionCommand, WaddleExtensionCommandForm, WaddleExtensionCommandFormField,
+    WaddleExtensionCommandNote, WaddleExtensionCommandResult, WaddleExtensionCommandScope,
+    WaddleExtensionFieldOption, WaddleExtensionFieldType, WaddleExtensionFormField,
+    WaddleExtensionNoteType,
 };
 
 // ── FFI ↔ core mappings ─────────────────────────────────────────────────────
@@ -288,10 +290,51 @@ async fn fetch_command_metadata(
     }
 }
 
+pub(crate) fn room_call_commands_from_reply(
+    room: &BareJid,
+    reply: &Element,
+) -> Result<Vec<RoomCallCommand>, WaddleError> {
+    let query = reply
+        .get_child("query", DISCO_ITEMS_NS)
+        .ok_or(WaddleError::MalformedResponse)?;
+    if query.attr("node") != Some(NS_COMMANDS)
+        || reply
+            .attr("from")
+            .and_then(|jid| jid.parse::<BareJid>().ok())
+            .as_ref()
+            != Some(room)
+    {
+        return Err(WaddleError::MalformedResponse);
+    }
+    let items = parse_disco_items_result(reply).ok_or(WaddleError::MalformedResponse)?;
+    Ok(items
+        .into_iter()
+        .filter(|item| item.jid.parse::<BareJid>().as_ref() == Ok(room))
+        .filter_map(|item| RoomCallCommand::parse(item.node.as_deref()?))
+        .collect())
+}
+
 // ── Exported verbs ───────────────────────────────────────────────────────────
 
 #[uniffi::export(async_runtime = "tokio")]
 impl WaddleClient {
+    /// XEP-0030 commands offered by this room to the current account.
+    /// Never infer host privileges from local room membership.
+    pub async fn room_call_commands(
+        &self,
+        room_jid: BareJid,
+    ) -> Result<Vec<RoomCallCommand>, WaddleError> {
+        if room_jid.node().is_none() {
+            return Err(WaddleError::InvalidJid);
+        }
+        let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
+        let iq = build_disco_items_iq(room_jid.as_str(), Some(NS_COMMANDS));
+        let reply = send_iq_with_timeout(&handle, iq)
+            .await
+            .map_err(|e| client_error_to_waddle(&e))?;
+        room_call_commands_from_reply(&room_jid, &reply)
+    }
+
     /// Discover the extension service and its XEP-0050 command list,
     /// hydrated with per-command composer metadata (scope, slash
     /// prefix, inline field, direct-execute). Cache-free: callers
@@ -304,10 +347,7 @@ impl WaddleClient {
         };
         let domain = jid_domain(&self.config.jid).to_string();
         let service_jid = discover_extension_service(&handle, &domain).await;
-        let items_iq = build_disco_items_iq(
-            &service_jid,
-            Some(waddle_xmpp_client::xep::xep0050::NS_COMMANDS),
-        );
+        let items_iq = build_disco_items_iq(&service_jid, Some(NS_COMMANDS));
         let reply = send_iq_with_timeout(&handle, items_iq)
             .await
             .map_err(|e| client_error_to_waddle(&e))?;

@@ -1678,6 +1678,17 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     /** Extension-command verbs, sliced out into [FakeExtensionCommandVerbs]. */
     val extensionCommands = FakeExtensionCommandVerbs()
 
+    var roomCommandNodes: List<String> = emptyList()
+
+    val commandFailures = ArrayDeque<Throwable>()
+    var roomCommandQueries = 0
+
+    override suspend fun roomCallCommands(roomJid: String): List<String> {
+        roomCommandQueries++
+        commandFailures.removeFirstOrNull()?.let { throw it }
+        return roomCommandNodes
+    }
+
     override suspend fun discoverExtensionCommands(): List<WaddleExtensionCommand> =
         extensionCommands.discover()
 

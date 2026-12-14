@@ -99,6 +99,7 @@ public struct WireMessage: Hashable, Sendable {
     /// `urn:waddle:in-call:0`: an emoji for everyone in a call to see for a
     /// moment. Live only, and no part of any timeline.
     public var inCallReaction: InCallReaction?
+    public var callNotice: CallServiceNotice?
     /// XEP-0172 display name the sender's server stamped (the identity
     /// provider's name for a Waddle account). Display only: the sender is
     /// identified by `from` or `authorRealJID`. Nil: show the localpart.

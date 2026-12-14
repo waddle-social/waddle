@@ -4,6 +4,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +17,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import social.waddle.android.client.FAKE_CALL_SERVICE
 import social.waddle.android.client.RecordedCallVerb
+import social.waddle.android.client.testMessage
+import social.waddle.client.ffi.WaddleCallNotice
 import social.waddle.client.ffi.WaddleJingleReason
 
 /**
@@ -62,6 +66,57 @@ class CallStoreMucTest {
         f.store.onCallEvent(mucSessionAccept("c-fixed"))
         runCurrent()
         return started
+    }
+
+    @Test
+    fun `removal survives media teardown with no observer until the displayed notice is acknowledged`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        assertTrue(activateMucCall(f).await())
+        val notice = testMessage(from = ROOM_JID, to = OWN_FULL, body = "Ada removed you.", messageType = "normal")
+            .copy(callNotice = WaddleCallNotice("removed-by-moderator", "Ada", null, null))
+        assertFalse(f.store.onCallNotice(notice.copy(to = PEER_FULL)))
+        assertNull(f.store.pendingRemoval.value)
+        assertTrue(f.store.onCallNotice(notice))
+        f.store.hangUpActiveIf("c-fixed", WaddleJingleReason.GONE)
+        assertEquals(CallState.Idle, f.store.state.value)
+        val first = checkNotNull(f.store.pendingRemoval.first())
+        assertEquals("Ada removed you.", first.text)
+        f.store.acknowledgeRemoval(first)
+        assertNull(f.store.pendingRemoval.value)
+        assertTrue(activateMucCall(f).await())
+        assertTrue(f.store.onCallNotice(notice))
+        f.store.acknowledgeRemoval(first)
+        assertEquals("Ada removed you.", f.store.pendingRemoval.value?.text)
+        f.store.clear()
+        assertNull(f.store.pendingRemoval.value)
+    }
+
+    @Test
+    fun `personal room notices match the current room and exact device`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        assertTrue(activateMucCall(f).await())
+        val notice = testMessage(from = ROOM_JID, to = OWN_FULL, body = "Ada muted you.", messageType = "normal")
+            .copy(callNotice = WaddleCallNotice("muted-by-moderator", "Ada", null, null))
+        val shown = async { f.store.hostNotices.first() }
+        runCurrent()
+        f.store.onCallNotice(notice.copy(to = PEER_FULL, body = "Wrong device."))
+        f.store.onCallNotice(notice.copy(from = "$ROOM_JID/nick", body = "Wrong sender."))
+        f.store.onCallNotice(notice)
+        assertEquals("Ada muted you.", shown.await())
+    }
+
+    @Test
+    fun `a direct call accepts only the initiating service for that session`() {
+        val active = CallState.Active(PEER_FULL, "one", audio, join.copy(room = "$PEER_BARE::one"))
+        val target = CallNoticeTarget(active)
+        val message = testMessage(from = "waddle.test", to = OWN_FULL, messageType = "normal")
+            .copy(callNotice = WaddleCallNotice("call-ended-by-owner", null, PEER_BARE, "one"))
+        assertTrue(target.accepts(message, OWN_FULL, live = false))
+        assertFalse(target.accepts(message.copy(from = "elsewhere.test"), OWN_FULL, live = true))
+        val old = message.copy(callNotice = message.callNotice?.copy(sid = "old"))
+        assertFalse(target.accepts(old, OWN_FULL, live = true))
     }
 
     // ── Happy path ───────────────────────────────────────────────────────────
@@ -491,18 +546,19 @@ class CallStoreMucTest {
     // ── In-call flag re-stamps ───────────────────────────────────────────────
 
     @Test
-    fun `hand raise re-stamps BOTH in-call flags on the active presence`() = runTest {
+    fun `a host mute re-stamps both in-call flags and ignores a different sessions mic`() = runTest {
         val f = Fixture()
         f.store.start(backgroundScope)
         assertTrue(activateMucCall(f).await())
-        assertTrue(f.store.muc.broadcastSelfMute(true))
-
+        val before = f.client.callVerbs.size
+        f.store.muc.mirrorMicrophone("previous", flowOf(false))
+        f.store.muc.mirrorMicrophone("c-fixed", flowOf(true, false, false))
+        assertEquals(before + 1, f.client.callVerbs.size)
+        assertEquals(activePresenceVerb.copy(muted = true), f.client.callVerbs.last())
         assertTrue(f.store.muc.setHandRaised(true))
-
-        assertEquals(
-            activePresenceVerb.copy(handRaised = true, muted = true),
-            f.client.callVerbs.last(),
-        )
+        assertEquals(activePresenceVerb.copy(handRaised = true, muted = true), f.client.callVerbs.last())
+        f.store.muc.mirrorMicrophone("c-fixed", flowOf(true))
+        assertEquals(activePresenceVerb.copy(handRaised = true), f.client.callVerbs.last())
     }
 
     @Test

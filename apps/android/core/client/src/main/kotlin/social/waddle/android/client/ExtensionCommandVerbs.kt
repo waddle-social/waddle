@@ -1,6 +1,7 @@
 package social.waddle.android.client
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import social.waddle.android.client.session.ActiveSession
@@ -28,6 +29,38 @@ internal class ExtensionCommandVerbs(
     private val stores: SessionStores,
 ) {
     private val discoveryMutex = Mutex()
+
+    /** Retry only the room's read-only discovery, never a moderator action.
+     * Delays stay outside the session fence, so logout cannot be held up.
+     */
+    suspend fun roomCallCommands(roomJid: String): List<String> {
+        val lease = activeSession.captureOwnerLease() ?: return emptyList()
+        for (wait in listOf(0L, 500L, 1_000L)) {
+            delay(wait)
+            val nodes = queryRoomCommands(lease, roomJid) ?: continue
+            return if (activeSession.isCurrent(lease)) nodes else emptyList()
+        }
+        return emptyList()
+    }
+
+    /** Only a temporary failure returns null. An empty list ends discovery. */
+    private suspend fun queryRoomCommands(lease: ActiveSession.OwnerLease, roomJid: String): List<String>? = try {
+        when (val result = activeSession.invokeIfCurrent(lease) { it.roomCallCommands(roomJid) }) {
+            ActiveSession.LeaseInvocation.Stale -> emptyList()
+            ActiveSession.LeaseInvocation.NotConnected -> null
+            is ActiveSession.LeaseInvocation.Completed -> result.value
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        if (failure.transientDiscoveryFailure()) null else emptyList()
+    }
+
+    private fun Throwable.transientDiscoveryFailure(): Boolean = when (this) {
+        is WaddleException.Timeout, is WaddleException.Transport, is WaddleException.NotConnected -> true
+        is WaddleException.Stanza -> condition == "remote-server-timeout"
+        else -> false
+    }
 
     suspend fun discoverExtensionCommands(): List<ExtensionCommand> {
         val lease = activeSession.captureOwnerLease() ?: return emptyList()

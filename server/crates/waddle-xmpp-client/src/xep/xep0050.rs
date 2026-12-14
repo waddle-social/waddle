@@ -18,6 +18,35 @@ pub const NS_COMMANDS: &str = "http://jabber.org/protocol/commands";
 /// `<command/>`.
 pub const NS_DATA_FORMS: &str = "jabber:x:data";
 
+/// Room host controls understood by this client. A room may advertise
+/// other commands or newer versions that require a different form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomCallCommand {
+    /// Mute the current audio publications of non-moderators.
+    MuteAll,
+    /// Choose a participant to remove from the current call.
+    Remove,
+}
+
+impl RoomCallCommand {
+    /// Accept only exact XEP-0050 nodes with a supported wire contract.
+    #[must_use]
+    pub fn parse(node: &str) -> Option<Self> {
+        [Self::MuteAll, Self::Remove]
+            .into_iter()
+            .find(|command| command.as_wire_str() == node)
+    }
+
+    /// The node used for discovery and command execution.
+    #[must_use]
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::MuteAll => "urn:waddle:call:mute-all:0",
+            Self::Remove => "urn:waddle:call:remove:0",
+        }
+    }
+}
+
 /// XEP-0050 §3 `action` attribute. Typed-payloads hard rule: callers
 /// pass this enum, not a `&str`, so a typo can't reach the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +254,26 @@ pub fn parse_command_response(iq: &Element) -> Option<CommandResponse> {
 mod tests {
     use super::*;
     use xmpp_parsers::data_forms::{DataForm, DataFormType};
+
+    #[test]
+    fn room_call_nodes_accept_only_exact_supported_commands() {
+        for (node, command) in [
+            ("urn:waddle:call:mute-all:0", RoomCallCommand::MuteAll),
+            ("urn:waddle:call:remove:0", RoomCallCommand::Remove),
+        ] {
+            assert_eq!(RoomCallCommand::parse(node), Some(command));
+            assert_eq!(command.as_wire_str(), node);
+        }
+        for other in [
+            "urn:waddle:call:",
+            "urn:waddle:call:remove:1",
+            "urn:waddle:call:remove:0 ",
+            "urn:waddle:call:unknown:0",
+            "urn:waddle:admin:calls:end:0",
+        ] {
+            assert_eq!(RoomCallCommand::parse(other), None);
+        }
+    }
 
     #[test]
     fn build_command_request_execute_carries_node_and_action() {

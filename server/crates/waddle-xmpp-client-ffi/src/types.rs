@@ -1,9 +1,12 @@
 // ── Data types ───────────────────────────────────────────────────────────────
 
-use crate::{WaddleActivity, WaddleMucInvitationEvent, WaddleStatusPreference};
+use crate::{WaddleActivity, WaddleError, WaddleMucInvitationEvent, WaddleStatusPreference};
 use jid::BareJid;
 pub use jid::Jid;
+pub use waddle_xmpp_client::messaging::InCallSessionId;
 pub use waddle_xmpp_client::request::StanzaId;
+pub use waddle_xmpp_client::xep::xep0050::RoomCallCommand;
+use waddle_xmpp_core::waddle_call_notice::NoticeCode;
 
 // Keep validated protocol values in Rust. Only the UniFFI ABI lowers them
 // to strings; lifting validates them with the same core constructors.
@@ -16,6 +19,11 @@ uniffi::custom_type!(BareJid, String, {
     remote,
     lower: |jid| jid.to_string(),
     try_lift: |value| Ok(BareJid::new(&value)?),
+});
+uniffi::custom_type!(RoomCallCommand, String, {
+    remote,
+    lower: |command| command.as_wire_str().to_owned(),
+    try_lift: |value| Ok(RoomCallCommand::parse(&value).ok_or(WaddleError::InvalidArgument)?),
 });
 uniffi::custom_type!(StanzaId, String, {
     remote,
@@ -160,7 +168,51 @@ pub struct WaddleMessage {
     /// identify the sender by JID. `None`: show the localpart.
     #[uniffi(default = None)]
     pub sender_display_name: Option<String>,
+    /// Live service notice. Check the room, recipient and call before displaying.
+    #[uniffi(default = None)]
+    pub call_notice: Option<WaddleCallNotice>,
 }
+
+uniffi::custom_type!(NoticeCode, String, {
+    remote,
+    lower: |code| code.as_str().to_owned(),
+    try_lift: |value| Ok(NoticeCode::try_from(value)?),
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WaddleCallNotice {
+    pub code: NoticeCode,
+    pub actor: Option<String>,
+    pub initiator: Option<BareJid>,
+    pub sid: Option<InCallSessionId>,
+}
+
+/// XEP-0166 recommends an XML Nmtoken. Waddle's direct-call notices
+/// also echo admitted room suffixes containing '@' (waddle_sfu::CallId).
+/// Accept that exact alphabet only in this notice adapter, before the
+/// session ID constructor can trim whitespace and change the identity.
+pub(crate) fn notice_session_id(value: &str) -> Result<InCallSessionId, WaddleError> {
+    if value.contains('@') {
+        if value.len() > 256
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.' | b'@'))
+        {
+            return Err(WaddleError::InvalidArgument);
+        }
+    } else {
+        // A leading NameStartChar lets rxml validate every Nmtoken character.
+        minidom::rxml::strings::validate_name(&format!("_{value}"))
+            .map_err(|_| WaddleError::InvalidArgument)?;
+    }
+    InCallSessionId::try_new(value).map_err(|_| WaddleError::InvalidArgument)
+}
+
+uniffi::custom_type!(InCallSessionId, String, {
+    remote,
+    lower: |sid| sid.as_str().to_owned(),
+    try_lift: |value| Ok(notice_session_id(&value)?),
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct WaddleInCallReaction {

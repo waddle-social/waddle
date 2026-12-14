@@ -40,8 +40,8 @@ public enum CallShortcut: CaseIterable, Equatable, Sendable {
     public static func available(for controls: CallControls) -> [CallShortcut] {
         allCases.filter { shortcut in
             switch shortcut {
-            case .microphone, .camera: controls.devices.hasMedia
-            case .screenShare: controls.devices.hasMedia && controls.devices.isSharingScreen != nil
+            case .microphone, .camera: controls.devices.canCapture
+            case .screenShare: controls.devices.canCapture && controls.devices.isSharingScreen != nil
             case .hand: controls.isHandRaised != nil
             // Full screen is as big as a call gets.
             // Nor has a phone's stage, which covers the screen, a step to take.

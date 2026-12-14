@@ -12,6 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * the microphone, or the camera — mandatory for CI emulators.
  */
 class FakeCallMediaController : CallMediaController {
+    override val viewerIdentities = MutableStateFlow(emptySet<String>())
     data class ConnectCall(
         val join: WaddleLiveKitJoin,
         val media: WaddleCallMedia,

@@ -126,6 +126,7 @@ data class ActiveCallUi(
     val speakerOn: Boolean = false,
     /** Our raised hand; `null` hides the control (DM calls, group setup). */
     val handRaised: Boolean? = null,
+    val viewer: Boolean = false,
 )
 
 /** What the stage's controls do. */
@@ -175,6 +176,7 @@ fun ActiveCallScreen(
     val mucRoster by viewModel.mucRoster.collectAsStateWithLifecycle()
     val selfHandRaised by viewModel.selfHandRaised.collectAsStateWithLifecycle()
     val speaking by viewModel.speaking.collectAsStateWithLifecycle()
+    val viewers by viewModel.media.viewerIdentities.collectAsStateWithLifecycle()
     val phase = callPhaseOf(state, durationSeconds, connection) ?: return
 
     ActiveCallContent(
@@ -193,6 +195,7 @@ fun ActiveCallScreen(
             // Raise-hand is a Muji presence re-stamp — only live once
             // the group call is Active on the wire.
             handRaised = selfHandRaised.takeIf { isActiveMucCall },
+            viewer = isActiveMucCall && (state as CallState.Active).join.identity in viewers,
         ),
         actions = ActiveCallActions(
             onMinimize = onMinimize,
@@ -205,6 +208,7 @@ fun ActiveCallScreen(
         ),
         remoteVideo = remoteVideo,
         localVideo = localVideo,
+        hostControls = { RoomHostControls(viewModel.sessionManager, state) },
     )
 }
 
@@ -216,6 +220,7 @@ fun ActiveCallContent(
     modifier: Modifier = Modifier,
     remoteVideo: VideoTrackHandle? = null,
     localVideo: VideoTrackHandle? = null,
+    hostControls: @Composable () -> Unit = {},
 ) {
     NightStage {
         val colors = Waddle.colors
@@ -250,6 +255,13 @@ fun ActiveCallContent(
                         ui.group -> GroupStage(ui)
                         else -> PersonStage(ui)
                     }
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (ui.viewer) HuddleTag(text = stringResource(R.string.call_viewer_only))
+                    hostControls()
                 }
                 CallControls(ui = ui, actions = actions)
             }
@@ -454,6 +466,7 @@ private fun ParticipantTile(entry: MucRosterEntry, width: Dp) {
     val name = LocalDisplayNames.current.labelOf(entry.jid, fallback = entry.nick)
     val states = listOfNotNull(
         stringResource(R.string.call_you).takeIf { entry.self },
+        stringResource(R.string.call_viewer).takeIf { entry.viewer },
         stringResource(R.string.call_speaking).takeIf { entry.speaking },
         stringResource(R.string.call_roster_hand_raised).takeIf { entry.handRaised },
         stringResource(R.string.call_roster_muted).takeIf { entry.muted },
@@ -512,6 +525,7 @@ private fun ParticipantTile(entry: MucRosterEntry, width: Dp) {
         ) {
             when {
                 entry.speaking -> SpeakingBars()
+                entry.viewer -> HuddleTag(text = stringResource(R.string.call_viewer))
                 entry.self -> HuddleTag(text = stringResource(R.string.call_you))
             }
         }
@@ -628,13 +642,15 @@ private fun CallControls(ui: ActiveCallUi, actions: ActiveCallActions) {
         verticalAlignment = Alignment.Top,
     ) {
         val control = Modifier.weight(1f)
-        CallControl(
-            icon = if (ui.micEnabled) Icons.Outlined.Mic else Icons.Outlined.MicOff,
-            label = stringResource(R.string.call_control_mute),
-            onClick = actions.onToggleMic,
-            engaged = !ui.micEnabled,
-            modifier = control.testTag(CallTestTags.MUTE_BUTTON),
-        )
+        if (!ui.viewer) {
+            CallControl(
+                icon = if (ui.micEnabled) Icons.Outlined.Mic else Icons.Outlined.MicOff,
+                label = stringResource(R.string.call_control_mute),
+                onClick = actions.onToggleMic,
+                engaged = !ui.micEnabled,
+                modifier = control.testTag(CallTestTags.MUTE_BUTTON),
+            )
+        }
         if (ui.handRaised != null) {
             CallControl(
                 icon = Icons.Outlined.FrontHand,
@@ -645,7 +661,7 @@ private fun CallControls(ui: ActiveCallUi, actions: ActiveCallActions) {
                 modifier = control.testTag(CallTestTags.RAISE_HAND_BUTTON),
             )
         }
-        if (ui.video) {
+        if (ui.video && !ui.viewer) {
             CallControl(
                 icon = if (ui.cameraEnabled) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff,
                 label = stringResource(R.string.call_control_camera_off),
