@@ -4476,6 +4476,27 @@ impl SfuService for LiveKitSfu {
         SidObservationDisposition::Applied
     }
 
+    fn direct_call_parties(&self, call_id: &CallId) -> Vec<Identity> {
+        let Some(entry) = self.calls.get(call_id) else {
+            return Vec::new();
+        };
+        let reports = self
+            .teardown_reporter
+            .state
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        entry
+            .participants
+            .iter()
+            .filter(|(_, state)| {
+                !reports.departures.keys().any(|(intent, revision)| {
+                    &intent.call_id == call_id && *revision == Some(state.registration_revision)
+                })
+            })
+            .map(|(identity, _)| identity.clone())
+            .collect()
+    }
+
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {
         self.calls
             .get(call_id)

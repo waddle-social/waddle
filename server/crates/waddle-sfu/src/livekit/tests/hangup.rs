@@ -102,3 +102,38 @@ async fn concurrent_departures_persist_room_before_last_clear() {
     );
     assert_eq!(sfu.participant_count(&call), 0);
 }
+
+#[tokio::test]
+async fn inline_completion_retries_when_provider_occupancy_cannot_prove_departure() {
+    use crate::{HangupPersistence, TeardownOutbox};
+    let admin = Arc::new(RecordingAdmin::default());
+    let (done, mut results) = tokio::sync::mpsc::unbounded_channel();
+    let sfu = LiveKitSfu::with_admin(fixture_config(), admin.clone() as Arc<_>)
+        .with_teardown_outbox(TeardownOutbox {
+            report: Arc::new(|_| panic!("hangups use batches")),
+            track: Arc::new(|| Box::new(())),
+            persist: Arc::new(move |intents, inline| {
+                assert!(inline);
+                assert_eq!(intents.len(), 2);
+                let done = done.clone();
+                Box::pin(async move {
+                    HangupPersistence::Inline(Box::new(move |result| {
+                        Box::pin(async move {
+                            done.send(result).expect("settlement");
+                        })
+                    }))
+                })
+            }),
+        });
+    let call = CallId::try_new("occupied@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let other = fixture_identity("bob");
+    sfu.register_call_participant(&call, &alice);
+    admin.set_live(&call, vec![alice.clone(), other]);
+    let result = pending(sfu.unregister_call_participant(&call, &alice, None))
+        .wait()
+        .await;
+    assert_eq!(result, TeardownResolution::Applied(CallState::Ended));
+    assert_eq!(results.recv().await, Some(vec![true, false]));
+    assert!(admin.delete_snapshot().is_empty());
+}

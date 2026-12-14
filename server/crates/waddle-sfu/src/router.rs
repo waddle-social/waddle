@@ -742,6 +742,11 @@ impl SfuService for SfuRouter {
         .unwrap_or(SidObservationDisposition::RoomRotationPending)
     }
 
+    fn direct_call_parties(&self, call_id: &CallId) -> Vec<Identity> {
+        self.with_service(call_id, |sfu| sfu.direct_call_parties(call_id))
+            .unwrap_or_default()
+    }
+
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {
         self.with_service(call_id, |sfu| sfu.has_call_participant(call_id, identity))
             .unwrap_or(false)

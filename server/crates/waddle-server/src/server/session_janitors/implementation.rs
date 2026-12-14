@@ -3005,8 +3005,18 @@ pub(crate) async fn run_graceful_shutdown_drain(
     }
     // An unbound 1:1 teardown needs the current node identity to write its
     // outbox row. Wait after ingress and before relinquishing that identity.
-    let reports = &websocket_state.deps.protocol.call_teardown_persistence;
-    if tokio::time::timeout_at(drain_deadline.into(), reports.drain())
+    let drain_reports = async {
+        websocket_state
+            .deps
+            .protocol
+            .call_teardown_persistence
+            .drain()
+            .await;
+        if let Some(manager) = websocket_state.deps.app_state.call_binding_manager() {
+            manager.drain_teardown_writers().await;
+        }
+    };
+    if tokio::time::timeout_at(drain_deadline.into(), drain_reports)
         .await
         .is_err()
     {

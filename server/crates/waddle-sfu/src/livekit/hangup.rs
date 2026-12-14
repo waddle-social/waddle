@@ -8,8 +8,8 @@ use tokio::sync::watch;
 use super::{
     CallId, CallTeardownIntentLite, ClearDisposition, Identity, LiveKitSfu, ObservedCallSids,
     ParticipantRemovalCause, PendingMediaRetirement, SessionGate, SessionScopedTeardown,
-    SidGuardDisposition, SidObservationDirection, TeardownDisposition, TeardownFailureSink,
-    TeardownPersistenceOutcome, TeardownTargetLite, UnboundOccupantPolicy,
+    SidGuardDisposition, SidObservationDirection, TeardownDisposition, TeardownExecution,
+    TeardownFailureSink, TeardownPersistenceOutcome, TeardownTargetLite, UnboundOccupantPolicy,
 };
 use crate::{CallState, TeardownReceipt, TeardownResolution};
 
@@ -140,7 +140,6 @@ impl LiveKitSfu {
             cutoff: now,
             room: participant.is_some() && entry.participants.len() == 1,
         };
-        drop(entry);
         let key = (departure.participant.clone(), departure.revision);
         let reporter = &self.teardown_reporter;
         let mut state = reporter
@@ -153,6 +152,7 @@ impl LiveKitSfu {
         let (completion, wait) = watch::channel(None);
         let receipt = TeardownReceipt(wait);
         state.departures.insert(key.clone(), receipt.clone());
+        drop(entry);
         let service = self.clone();
         let identity = identity.clone();
         let observed = observed.cloned();
@@ -172,6 +172,7 @@ impl LiveKitSfu {
         reporter.dispatch(Vec::new());
         SessionScopedTeardown::Applied(TeardownDisposition::Pending(receipt))
     }
+
     async fn persist_departure(
         &self,
         intents: Vec<CallTeardownIntentLite>,
@@ -263,7 +264,14 @@ impl LiveKitSfu {
                     departure.room = true;
                 }
                 ClearDisposition::Cleared(outcome) => break outcome,
-                _ => return TeardownResolution::Superseded,
+                // The registration changed while writing. Retire stale claims
+                // immediately so an expired lease cannot evict a replacement.
+                _ => {
+                    if let HangupPersistence::Inline(settle) = persistence {
+                        settle(vec![true; intents.len()]).await;
+                    }
+                    return TeardownResolution::Superseded;
+                }
             }
         };
         if let (Some(permit), HangupPersistence::Inline(settle)) = (permit, persistence) {
@@ -293,7 +301,12 @@ impl LiveKitSfu {
                         } else {
                             executor.execute(&intent).await
                         };
-                        results.push(result.is_ok());
+                        // Occupied also represents inconclusive SID evidence.
+                        // Leave that row available for the regular fenced drain.
+                        results.push(matches!(
+                            result,
+                            Ok(TeardownExecution::Executed | TeardownExecution::StaleGeneration)
+                        ));
                     }
                     settle(results).await;
                 });

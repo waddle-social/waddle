@@ -743,7 +743,7 @@ async fn resolve_bound_followups(
         if let Ok(call) = scoped_call_id(&party, &jingle.sid.0) {
             if let Some(binding) = manager.resolve_existing(&call).await.map_err(error)? {
                 if let Some(provider) = manager.router().bound_sfu(&call, binding.id) {
-                    let participants = provider.service.participants_for_call(&call);
+                    let participants = provider.service.direct_call_parties(&call);
                     resolved.push((binding, participants));
                 }
             }

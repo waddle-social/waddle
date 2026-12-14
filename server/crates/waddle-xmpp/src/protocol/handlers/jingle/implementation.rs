@@ -1005,6 +1005,21 @@ impl JingleHandler {
         } = direct;
         let correlation = CallCorrelationId::for_call(call_id);
 
+        // The old provider removal may have no media SID yet. Hold any
+        // replacement for that exact party until its writer has committed.
+        let parties = self.sfu.direct_call_parties(call_id);
+        if [&self_identity, &peer_identity].iter().any(|identity| {
+            self.sfu.has_call_participant(call_id, identity) && !parties.contains(identity)
+        }) {
+            attempt.failed(CallSetupFailureReason::MediaPreparationFailed);
+            return error_reply(
+                iq,
+                DefinedCondition::ServiceUnavailable,
+                "the previous Jingle session is ending",
+            )
+            .into();
+        }
+
         // The invite was checked and claimed before asynchronous admission;
         // do not mint if it expired or a newer initiate superseded it.
         if claimed_invite.as_ref().is_some_and(|invite| {
@@ -1883,7 +1898,10 @@ impl JingleHandler {
         hangup: Option<&mut PendingHangup>,
     ) {
         let mut hangup = hangup;
-        let at = Instant::now();
+        // Withdraw the authority to accept under the same authorization
+        // turn, before any writer can block or the caller can cancel its
+        // receipt. Delayed cleanup must never remove a later invitation.
+        self.lock_pending_dm_invites().remove(call_id);
         for identity in participants {
             let result = self
                 .sfu
@@ -1891,21 +1909,6 @@ impl JingleHandler {
             if let Some(hold) = hangup.as_deref_mut() {
                 hold.capture(result);
             }
-        }
-        if let Some(hold) = hangup {
-            let handler = self.clone();
-            let id = call_id.clone();
-            hold.finish = Some(Box::new(move || {
-                let mut pending = handler.lock_pending_dm_invites();
-                if pending
-                    .get(&id)
-                    .is_some_and(|invite| invite.created_at <= at)
-                {
-                    pending.remove(&id);
-                }
-            }));
-        } else {
-            self.lock_pending_dm_invites().remove(call_id);
         }
     }
 
@@ -1965,8 +1968,8 @@ impl JingleHandler {
 
         // Case 1: the fully-live session — both parties registered.
         if let Some(call_id) = candidates.iter().find(|call_id| {
-            self.sfu.has_call_participant(call_id, &sender_identity)
-                && self.sfu.has_call_participant(call_id, &peer_identity)
+            let parties = self.sfu.direct_call_parties(call_id);
+            parties.contains(&sender_identity) && parties.contains(&peer_identity)
         }) {
             // Charge the limiter only now that this is a validated,
             // mutating teardown of the sender's own session.
@@ -1983,7 +1986,7 @@ impl JingleHandler {
         // JTIs) and ack per XEP-0166 §6.7 on the departed peer's
         // behalf.
         if let Some(call_id) = candidates.iter().find(|call_id| {
-            let participants = self.sfu.participants_for_call(call_id);
+            let participants = self.sfu.direct_call_parties(call_id);
             !participants.is_empty() && participants.iter().all(|p| p == &sender_identity)
         }) {
             // Same charge point as case 1: an authorized survivor

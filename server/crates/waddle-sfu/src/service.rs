@@ -263,6 +263,12 @@ pub trait SfuService: Send + Sync + 'static {
     /// before revoking any other participant's token state.
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool;
 
+    /// Signaling authority excludes a displaced responder even while the
+    /// registry still retains its media to await durable teardown.
+    fn direct_call_parties(&self, call_id: &CallId) -> Vec<Identity> {
+        self.participants_for_call(call_id)
+    }
+
     /// Wall-clock instant `identity`'s CURRENT registration in
     /// `call_id` was recorded, or `None` when not registered (or when
     /// the implementation does not track registration times). The

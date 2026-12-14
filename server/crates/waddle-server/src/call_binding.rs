@@ -545,6 +545,25 @@ impl CallBindingStore {
             )?,
             identities,
         )?;
+        // A direct call can reuse its sid. Without an observed participant
+        // SID, a queued removal cannot distinguish the next device session
+        // from the one that hung up. Serialize reuse with its exact row.
+        if matches!(
+            CallRoomOwner::parse(call_id.as_str()),
+            Some(CallRoomOwner::Initiator(_))
+        ) {
+            for identity in identities {
+                let mut pending = tx.query(
+                    "SELECT 1 FROM call_teardown_outbox WHERE binding_id=? AND identity=? \
+                     AND action='remove_participant' AND participant_sid IS NULL \
+                     AND status IN ('queued','in-progress') LIMIT 1",
+                    crate::db_params![existing.id.to_string(), identity.as_jid().as_str()],
+                )?;
+                if pending.next_row().is_some() {
+                    return Err(CallBindingError::TerminationInProgress);
+                }
+            }
+        }
         let provider = first_provider(tx.query(
             &provider_by_id_sql(),
             crate::db_params![existing.provider_id.to_string()],

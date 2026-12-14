@@ -860,6 +860,53 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn terminate_withdraws_invitation_even_if_the_reply_wait_is_cancelled() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let writer = Arc::clone(&gate);
+        let sfu = Arc::new(
+            Arc::try_unwrap(fixture_livekit_sfu())
+                .expect("sole handle")
+                .with_teardown_failure_sink(Arc::new(move |_| {
+                    let writer = Arc::clone(&writer);
+                    Box::pin(async move {
+                        writer.acquire().await.expect("writer").forget();
+                        waddle_sfu::TeardownPersistenceOutcome::Persisted
+                    })
+                })),
+        );
+        let alice = test_ctx_jid();
+        let bob: FullJid = "bob@waddle.test/desktop".parse().expect("Bob");
+        let from = alice.as_str();
+        let to = bob.as_str();
+        let handler = JingleHandler::new(sfu.clone());
+        let initiate = session_initiate_iq(from, to, "withdraw");
+        let _ = handler.handle(&initiate, &ctx(&alice));
+        let call = scoped_call_id(&alice.to_bare(), "withdraw").expect("call");
+        assert_eq!(sfu.participant_count(&call), 2);
+        let terminate = session_terminate_iq(from, to, "withdraw");
+        let accept = session_accept_iq(to, from, "withdraw");
+        let mut pending = PendingHangup::default();
+        let _ = handler.handle_with_hangup(&terminate, &ctx(&alice), None, &mut pending);
+        assert_error_condition(
+            &handler.handle(&accept, &ctx(&bob)),
+            DefinedCondition::Forbidden,
+        );
+        drop(pending);
+        gate.add_permits(3);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while sfu.participant_count(&call) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("committed after cancellation");
+        assert_error_condition(
+            &handler.handle(&accept, &ctx(&bob)),
+            DefinedCondition::Forbidden,
+        );
+    }
+
     #[test]
     fn session_terminate_routes_to_peer_and_unregisters() {
         let jingle = Jingle::new(Action::SessionTerminate, SessionId("c1".into())).set_reason(
