@@ -8,7 +8,7 @@ use waddle_sfu::CallId;
 use super::implementation::decode_uuid;
 use super::{AuditResult, AuditTrailError, AuditTrailStore, CallAdmin, OwnerCallCommand};
 use crate::call_binding::BindingId;
-use crate::db::{write_settled, Row, Settle, WriteTransaction};
+use crate::db::{Row, Rows, Value};
 
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct AuditCursor {
@@ -79,9 +79,15 @@ impl AuditTrailStore {
         filters: AuditFilters,
         export: bool,
     ) -> Result<Vec<CallAuditRow>, AuditTrailError> {
-        write_settled(&self.db, move |tx| {
-            let page = select(tx, &filters)?;
-            if matches!(actor, CallAdmin::DeploymentOperator(_)) {
+        let (sql, params) = page_query(&filters);
+        if matches!(actor, CallAdmin::TenantOwner(_)) {
+            // A plain SELECT runs on the tenant reader pool, so a broad
+            // actor or subject filter cannot monopolize the admission writer.
+            return decode_page(self.db.guard().await?.query(&sql, params).await?);
+        }
+        self.db
+            .write(move |tx| {
+                let page = decode_page(tx.query(&sql, params)?)?;
                 OwnerCallCommand::AuditRead {
                     filters: &filters,
                     export,
@@ -92,21 +98,19 @@ impl AuditTrailStore {
                     actor,
                     AuditResult::Succeeded,
                 )?;
-                Ok(Settle::Commit(page))
-            } else {
-                Ok(Settle::Rollback(page))
-            }
-        })
-        .await
+                Ok(page)
+            })
+            .await
     }
+}
+
+fn decode_page(mut rows: Rows) -> Result<Vec<CallAuditRow>, AuditTrailError> {
+    std::iter::from_fn(|| rows.next_row()).map(decode).collect()
 }
 
 // Push indexed range, kind and exact column matches down to the store.
 // Keep parameters separate from SQL, including all cursor components.
-fn select(
-    tx: &mut WriteTransaction<'_, '_>,
-    filters: &AuditFilters,
-) -> Result<Vec<CallAuditRow>, AuditTrailError> {
+fn page_query(filters: &AuditFilters) -> (String, Vec<Value>) {
     let mut sql = String::from(
         "SELECT record_id, occurred_at_ms, event_type, room_jid, call_id, binding_id,
                 payload_json, correlation_id, trace_id
@@ -181,6 +185,5 @@ fn select(
     }
     sql.push_str(" ORDER BY occurred_at_ms DESC, record_id DESC LIMIT ?");
     params.push((filters.page_size + 1).into());
-    let mut rows = tx.query(&sql, params)?;
-    std::iter::from_fn(|| rows.next_row()).map(decode).collect()
+    (sql, params)
 }
