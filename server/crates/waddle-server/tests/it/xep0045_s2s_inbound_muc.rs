@@ -50,6 +50,7 @@ use waddle_server::s2s::route::{
 };
 use waddle_server::s2s::verify::TrustProfileKind;
 use waddle_server::test_support::websocket_state_running_s2s;
+use waddle_xmpp::xep::xep0372::{add_reference, Reference, NS_REFERENCE};
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
 use xmpp_parsers::message::{Message, MessageType};
@@ -219,6 +220,10 @@ async fn a_remote_occupants_message_carries_standard_payloads_and_none_of_this_d
             .attr(minidom::rxml::xml_ncname!("by").to_owned(), ROOM)
             .build(),
     );
+    add_reference(
+        &mut carried,
+        &Reference::mention_at(0, 4, "xmpp:alice@example.com"),
+    );
     hosted.peer_sends(carried).await;
     let received = local_receives(&mut alice, ARRIVES, |stanza| {
         body(stanza).as_deref() == Some("text with baggage")
@@ -233,6 +238,7 @@ async fn a_remote_occupants_message_carries_standard_payloads_and_none_of_this_d
     assert!(
         received.children().all(|child| {
             !child.ns().starts_with("urn:waddle:")
+                && child.ns() != NS_REFERENCE
                 && child.ns() != "urn:xmpp:mentions:0"
                 && child.ns() != "urn:xmpp:markup:0"
                 && child.ns() != "urn:xmpp:hints"

@@ -153,7 +153,11 @@ describe("useComposerAutocomplete mention trigger", () => {
   test("a remote pick keeps its account when the display name is no longer available", () => {
     const jid = "alex@other.example";
     const { editor, chains } = makeEditor(["@al"], { para: 0, offset: 3 });
-    const { api, stop } = makeHarness({ editor, mentions: [{ username: jid, jid, kind: "member" }] });
+    const { api, stop } = makeHarness({ editor, mentions: [
+      { username: jid, jid, kind: "member" },
+      candidate("alex"),
+    ] });
+    displayNameDirectory.record("alex@example.com", "Alex Smith");
     displayNameDirectory.record(jid, "Alex Smith");
     try {
       api.checkAutocompleteFromEditor();

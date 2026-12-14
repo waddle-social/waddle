@@ -29,7 +29,7 @@ impl WaddleClient {
     /// real JID (a resource is ignored). Resolves to the name, or `null` when
     /// none is known and none will be fetched: the JID is on the viewer's own
     /// domain, is a room or an occupant of one, a lookup failed recently, or
-    /// the lookup budget ran out. A name already known is returned without a
+    /// the lookup budget ran out. A name beyond the account handle is returned without a
     /// fetch; a fetched name is recorded in the same directory
     /// [`Self::display_name`] reads, so a later stamped name still wins.
     pub fn resolve_display_name(&self, jid: String) -> Promise {
@@ -63,7 +63,11 @@ async fn resolve(inner: Rc<RefCell<WaddleClientInner>>, raw: &str) -> Option<Str
     }
     let mut waited_ms = 0u64;
     loop {
-        let known = directory.display_name(&bare);
+        // An account handle still needs a vCard lookup, subject to the same
+        // admission limits as a missing name.
+        let known = directory.display_name(&bare).filter(|name| {
+            name != bare.as_str() && bare.node().is_none_or(|node| name != node.as_str())
+        });
         let admission = {
             let mut state = inner.borrow_mut();
             state.remote_names.request(

@@ -65,7 +65,6 @@ export function useMemberDirectory(deps: MemberDirectoryDeps) {
       remotePresentOccupants.value ?? mergedMentionMembers.value.members,
       mentionDirectory.results.value,
       deps.selfJid.value,
-      mentionDirectory.seenUsers.value,
     ),
   );
   const mentionSourceDiagnostic = computed(() =>

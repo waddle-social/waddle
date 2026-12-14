@@ -5,7 +5,6 @@ import {
   mentionAutocompleteCandidates,
   mentionCandidateLabel,
   mentionCandidateMatches,
-  mentionInsertionLabel,
   mentionMatchesBareJid,
   mentionUriJid,
   mergeMentionMembers,
@@ -290,36 +289,17 @@ describe("mention candidates by display name", () => {
     expect(mentionCandidateMatches(bob, "lidd")).toBe(false);
   });
 
-  test("inserts the display name, or the username when another candidate shares it", () => {
-    displayNameDirectory.record("alice@example.com", "Alice Liddell");
-    expect(mentionInsertionLabel(alice, [everyone, alice, bob])).toBe("Alice Liddell");
-    displayNameDirectory.record("bob@example.com", "alice liddell");
-    // Ambiguous on the wire (it would resolve to nobody): the unique username goes in.
-    expect(mentionInsertionLabel(alice, [everyone, alice, bob])).toBe("alice");
-    expect(mentionInsertionLabel(everyone, [everyone, alice])).toBe("everyone");
-  });
-
   test("folds letters NFD leaves whole, such as Ø", () => {
     displayNameDirectory.record("alice@example.com", "Øyvind Randa");
     expect(mentionCandidateMatches(alice, "oyv")).toBe(true);
-    // Names that fold alike resolve to nobody on the wire, so the username goes in.
-    displayNameDirectory.record("bob@example.com", "Oyvind Randa");
-    expect(mentionInsertionLabel(alice, [alice, bob])).toBe("alice");
   });
 
-  test("a display name shared with a user from an earlier search inserts the username", () => {
+  test("a shared display name stays visible but cannot identify a typed mention", () => {
     const sam1 = { username: "sam1", jid: "sam1@example.com", displayName: "Sam" };
     const sam2 = { username: "sam2", jid: "sam2@example.com", displayName: "Sam" };
-    // The current results hold only sam1; sam2 was seen in an earlier search,
-    // so the send map leaves "Sam" unmapped.
-    const candidates = mentionAutocompleteCandidates([], [sam1], null, [sam1, sam2]);
-    const picked = candidates.at(-1)!;
+    const picked = mentionAutocompleteCandidates([], [sam1]).at(-1)!;
     expect(mentionCandidateLabel(picked)).toBe("Sam");
-    expect(mentionInsertionLabel(picked, candidates)).toBe("sam1");
     expect(withDirectoryMentionJids({}, [sam1, sam2])).not.toHaveProperty("Sam");
-    // Alone, the display name goes in and is mapped.
-    const alone = mentionAutocompleteCandidates([], [sam1], null, [sam1]);
-    expect(mentionInsertionLabel(alone.at(-1)!, alone)).toBe("Sam");
     expect(withDirectoryMentionJids({}, [sam1])).toHaveProperty("Sam", "sam1@example.com");
   });
 

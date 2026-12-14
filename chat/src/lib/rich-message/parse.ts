@@ -27,7 +27,7 @@ interface ParseContext {
 }
 
 type MentionRange =
-  | { jid: string; begin: number; end: number }
+  | { jid: string; begin: number; end: number; label?: string }
   | { broadcast: BroadcastSpan["kind"]; begin: number; end: number };
 
 /**
@@ -49,8 +49,15 @@ export function richMessageToTiptap(input: {
   /** Mark XEP-0372 and XEP-0513 mentions (display rendering only). */
   mentions?: boolean;
 }): BlockNode {
-  const context = createParseContext(input.body, input.markup ?? [], input.references ?? [], input.broadcastSpans ?? []);
-  if (!input.mentions) context.mentions = [];
+  const broadcasts = input.mentions ? input.broadcastSpans ?? [] : [];
+  const context = createParseContext(input.body, input.markup ?? [], input.references ?? [], broadcasts);
+  if (!input.mentions) {
+    // Restore personal picks on edit, including names like "everyone"
+    // that would otherwise be reinterpreted as a broadcast.
+    for (const range of context.mentions) {
+      if ("jid" in range) range.label = sliceByCodePoints(input.body, range.begin, range.end);
+    }
+  }
   const content = blocksFromRange(context, 0, context.length);
   return {
     type: "doc",
@@ -364,7 +371,9 @@ function inlineNodesForSegments(context: ParseContext, segments: TextSegment[]):
 function marksAtOffset(context: ParseContext, offset: number): TiptapMark[] {
   const marks: TiptapMark[] = [];
   const mention = context.mentions.find((candidate) => candidate.begin <= offset && offset < candidate.end);
-  if (mention) {
+  if (mention && "jid" in mention && mention.label !== undefined) {
+    marks.push({ type: "pickedMention", attrs: { jid: mention.jid, label: mention.label } });
+  } else if (mention) {
     const target = "jid" in mention ? { jid: mention.jid } : { broadcast: mention.broadcast };
     return [{ type: MENTION_MARK_TYPE, attrs: { ...target, begin: mention.begin } }];
   }

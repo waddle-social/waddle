@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, watch } from "vue";
 import { emojiSearch, emojiSearchLoading, loadEmojiSearch } from "@/lib/emoji-search";
 import { getComposerAutocompleteAction } from "@/lib/reply-ux";
 import { searchRoomLinks, type RoomLinkCandidate } from "@/lib/room-links";
-import { mentionCandidateMatches, mentionInsertionLabel, type MentionCandidate } from "@/lib/mentions";
+import { mentionCandidateMatches, mentionCandidateLabel, type MentionCandidate } from "@/lib/mentions";
 import { bareJidKey } from "@/lib/xmpp/jid";
 import { parseSlashTrigger } from "@/lib/slash-trigger";
 import {
@@ -239,7 +239,7 @@ export function useComposerAutocomplete(input: {
     const tiptapEditor = input.getTiptapEditor();
     if (!tiptapEditor || !triggerRange.value) return;
 
-    const label = `@${mentionInsertionLabel(candidate, input.mentionCandidates())}`;
+    const label = `@${mentionCandidateLabel(candidate)}`;
     const replacement = candidate.jid ? [
       { type: "text", text: label, marks: [{ type: "pickedMention", attrs: { jid: bareJidKey(candidate.jid), label } }] },
       { type: "text", text: " " },

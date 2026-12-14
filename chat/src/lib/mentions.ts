@@ -17,9 +17,6 @@ export interface MentionCandidate {
   kind: "broadcast" | "member" | "directory";
   /** Display name the directory search returned (members resolve theirs by JID). */
   displayName?: string;
-  /** Its display name is shared with someone outside the current list, so
-   * it would resolve to nobody at send: insert the username instead. */
-  labelShared?: true;
 }
 
 /** A XEP-0055 user-directory hit offered as a mention target. */
@@ -61,25 +58,6 @@ export function mentionCandidateMatches(candidate: MentionCandidate, query: stri
   if (!needle) return true;
   return foldLabel(mentionCandidateLabel(candidate)).includes(needle)
     || foldLabel(candidate.username).includes(needle);
-}
-
-/**
- * The text a picked candidate inserts after `@`. A person goes in as their
- * display name, which the send path resolves to their bare JID; when the
- * name is shared with another candidate (and so would resolve to nobody)
- * the unique username goes in instead.
- */
-export function mentionInsertionLabel(candidate: MentionCandidate, candidates: readonly MentionCandidate[]): string {
-  const label = mentionCandidateLabel(candidate);
-  if (label === candidate.username || candidate.labelShared) return candidate.username;
-  const folded = labelKey(label);
-  const shared = candidates.some((other) =>
-    other !== candidate
-    && (other.jid ?? "").toLowerCase() !== (candidate.jid ?? "").toLowerCase()
-    && (labelKey(mentionCandidateLabel(other)) === folded
-      || labelKey(other.username) === folded)
-  );
-  return shared ? candidate.username : label;
 }
 
 /**
@@ -144,14 +122,13 @@ export function messageMentionsBareJid(
  * Broadcasts first, then mentionable room members, then directory users
  * (people with no room presence) not already listed. Directory users are
  * deduplicated by bare JID, never include the signed-in user, and never
- * reuse a label an earlier candidate already owns: the label is what gets
- * inserted and resolved at send time, so a collision would be ambiguous.
+ * reuse a username an earlier candidate already owns. A picked mention
+ * carries its JID, so two accounts can share a display name.
  */
 export function mentionAutocompleteCandidates(
   members: readonly MemberSummary[],
   directoryUsers: readonly MentionDirectoryUser[] = [],
   selfJid?: string | null,
-  seenDirectoryUsers: readonly MentionDirectoryUser[] = directoryUsers,
 ): MentionCandidate[] {
   const candidates: MentionCandidate[] = BROADCAST_MENTIONS.map((username) => ({
     username,
@@ -175,18 +152,7 @@ export function mentionAutocompleteCandidates(
 
   const listedJids = new Set(candidates.flatMap((candidate) => candidate.jid ? [bareJidKey(candidate.jid)] : []));
   if (selfJid) listedJids.add(bareJidKey(selfJid));
-  const listed = [...candidates, ...directoryCandidates(directoryUsers, seen, listedJids)];
-  // The send path resolves labels against every directory user seen in
-  // this room's searches (`withDirectoryMentionJids`), not only the current
-  // results: a display name one of them shares inserts the username.
-  const pool = [...listed, ...directoryCandidates(seenDirectoryUsers, seen, listedJids)];
-  return listed.map((candidate) =>
-    candidate.kind !== "broadcast"
-      && mentionCandidateLabel(candidate) !== candidate.username
-      && mentionInsertionLabel(candidate, pool) === candidate.username
-      ? { ...candidate, labelShared: true }
-      : candidate,
-  );
+  return [...candidates, ...directoryCandidates(directoryUsers, seen, listedJids)];
 }
 
 /**
