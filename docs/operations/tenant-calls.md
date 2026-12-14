@@ -354,12 +354,43 @@ A tenant that a reload removed keeps its whole trail until it is purged.
 Only tenants with their own database are swept. Every replica must run with
 the same values.
 
-## Tenant schema v15 rollout
+## Tenant schema v16 rollout
 
 **The waddle-next release operator owns the pre-merge backup and recovery
 check.** The [server image pipeline and Flux](../../infrastructure/waddle.cloud/gitops/README.md#image-rollouts)
 can roll out a successful build from `main` automatically. Opening a tenant
-database upgrades it even when operator access is disabled.
+database upgrades it even when operator access is disabled. The v15 to v16
+migration adds the optional webhook signer name to `call_sfu_providers` and
+creates the `call_admission` table and two triggers. The admission decisions
+belong to one call binding and are cleared when that binding ends.
+
+### Before scheduling the outage
+
+Merge the [ExternalSecret prerequisite](https://github.com/waddle-social/waddle/pull/3682)
+separately. Wait for External Secrets to reconcile the new generation. The
+existing server ignores the extra key. Check the generated Secret against
+the shared SFU signer without printing either value. Run these checks with
+the release operator's cluster context and shell tracing disabled.
+
+```bash
+set -euo pipefail
+set +x
+kubectl -n waddle-next wait --for=condition=Ready externalsecret/waddle-livekit-config --timeout=10m
+server_key=$(kubectl -n waddle-next get secret waddle-livekit-config -o jsonpath='{.data.LIVEKIT_WEBHOOK_KEY}')
+signer_key=$(kubectl -n livekit get secret livekit-sfu-api-keys -o jsonpath='{.data.webhook-key}')
+test -n "$server_key" && test "$server_key" = "$signer_key" || exit 1
+kubectl -n waddle-next get secret waddle-livekit-config -o json |
+  jq -e '(.data.LIVEKIT_WEBHOOK_SECRET // "" | length) > 0' >/dev/null
+unset server_key signer_key
+```
+
+A Ready condition can predate the manifest update. Record the synchronized
+Secret resource version and successful comparison in the release log.
+Verify distinct signing names across current, retained and draining SFUs
+before the outage. A duplicate shared key can prevent startup. Do not
+proceed if the key is missing, mismatched or still in use by another SFU.
+The server reads the Secret through `envFrom` at pod creation. Updating
+the Secret after startup does not refresh an existing pod's environment.
 
 ### Before merging
 
@@ -368,8 +399,8 @@ database upgrades it even when operator access is disabled.
    [WaddleServer manifest](../../infrastructure/waddle.cloud/gitops/waddle-next/waddleserver.yaml).
    The repository configures the `waddle-next/waddle` server with one Turso
    writer, PVC `waddle-next/waddle-data` and directory `/var/lib/waddle/tenants`.
-   Check free space for staging the binding, admission, participant, notice
-   and revoked-token tables and rebuilding their indexes.
+   Verify the current image opens every tenant at v15. Check free space for
+   the offline copy, the v16 admission table, its index and migration WAL.
 2. Suspend automatic rollout through `flux-system/infra-waddle-next` and
    verify it stays suspended. Drain traffic and calls, set the managed
    WaddleServer to zero replicas, and verify that every writer and maintenance
@@ -391,11 +422,13 @@ database upgrades it even when operator access is disabled.
 After merge, verify the published digest corresponds to the intended revision.
 Resume reconciliation with the new image and a single writer. Keep traffic
 closed until all tenants have opened, migrated and passed readiness and
-lineage checks. Check live-call listing, an administrative end and participant
-delivery before reopening traffic.
+lineage checks. Check live-call listing, a moderator removal, an administrative
+end and participant delivery. Confirm that the shared SFU delivers signed
+participant and room events without `unknown_key` or signature errors and
+that the server clears the call before reopening traffic.
 
 The migration commits per tenant. If any file has advanced, keep old writers
-off the volume and prefer a forward fix. A v14 rollback requires stopping all
+off the volume and prefer a forward fix. A rollback to v15 requires stopping all
 writers, preserving the upgraded files, explicitly authorizing the loss of
 any writes since the backup and restoring the complete verified backup with
 the prior image, configuration and deployment UUID. Verify every tenant
@@ -543,10 +576,10 @@ See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.4.0**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.3.0**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.4.0 | Companion ticket |
+| Component | Version in 0.3.0 | Companion ticket |
 | --- | --- | --- |
 | LiveKit SFU | v1.13.11 | included |
 | coturn | not included | #1447 |
@@ -556,9 +589,8 @@ contains these components (also listed in its `Chart.yaml` annotations):
 
 Each companion will get its own `enabled` value when it is added. The chart
 does not supply the cluster, DNS, certificates, Gateway/routes or R2 bucket.
-The chart installs a [Cilium policy for each release](../../infrastructure/waddle.cloud/docs/livekit-network-policy.md)
-by default. On a cluster without Cilium, install equivalent isolation before
-setting `networkPolicy.enabled=false`.
+Per-release network policy is #3644. Until then, provide the ingress and
+egress policy for each release yourself.
 
 Choose a unique release name, for example `tenant-a`, and reserve the public
 hostnames, certificates, media NodePorts and TURN relay range before installing
@@ -611,7 +643,7 @@ turn:
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.4.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.3.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
 Configure an HTTPS listener and WebSocket route to `tenant-a:7880` and
@@ -645,7 +677,7 @@ Install the matching secret files in the tenant's server-side secret directory
 or use the operator's `spec.secretRef` as described below. Do not put secret
 contents, the TLS private key, or the SFU's pod mount paths in the manifest.
 
-**Current TURN limit:** 0.4.0 still runs LiveKit's embedded TURN service,
+**Current TURN limit:** 0.3.0 still runs LiveKit's embedded TURN service,
 which cannot authenticate the coturn REST-style credentials Waddle issues
 through XEP-0215. It does not generate a TURN REST shared secret. Until #1447,
 provision a compatible coturn service separately for a complete dedicated

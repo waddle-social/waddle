@@ -1,5 +1,0 @@
-30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498  vosk.zip
-98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02  zipformer/decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx
-0d072fd4ef956294ba9db9e9a71a541ac70659095ec4934c8453d8b2fe740187  zipformer/encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx
-d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297  zipformer/joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx
-49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb  zipformer/tokens.txt

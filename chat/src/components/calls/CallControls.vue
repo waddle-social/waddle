@@ -2,8 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { css, cx } from "styled-system/css";
 import { btn, huddleCtl } from "styled-system/recipes";
-import CallRemoveControl from "./CallRemoveControl.vue";
-import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
 import { menuClasses } from "@/ui/menu-classes";
 import {
@@ -77,7 +75,6 @@ const props = defineProps<{
   raisedHandActive?: boolean;
   /** True when the room advertises the moderator mute-all command (#1558). */
   muteAllAvailable?: boolean;
-  roomCommands?: XmppSendIq | null;
   /** True while a mute-all command is in flight. */
   muteAllPending?: boolean;
   /** True for a room huddle, which you leave; a 1:1 call is hung up. */
@@ -511,7 +508,6 @@ onBeforeUnmount(() => {
         <Hand aria-hidden="true" />
       </button>
     </AppTooltip>
-    <CallRemoveControl v-if="roomCommands" :transport="roomCommands" :button-class="ctlClass" />
     <AppTooltip v-if="muteAllAvailable" label="Mute all">
       <button
         type="button"

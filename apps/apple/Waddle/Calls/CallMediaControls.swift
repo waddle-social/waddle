@@ -12,7 +12,6 @@ struct CallMediaParticipant: Identifiable, Equatable {
     let isSpeaking: Bool
     /// Playout gain from 0 to 2, with 1 at unity.
     let volume: Double
-    var isViewer = false
 
     var id: String { identity }
 }

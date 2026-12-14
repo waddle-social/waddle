@@ -62,15 +62,6 @@ extension FFIInbound {
     /// pin broadcasts, XEP-0490 sibling cursors).
     static func wireMessage(_ message: WaddleMessage, mediaOrigin: URL?) -> WireMessage? {
         guard var wire = wireMessage(fields: message, source: .live, mediaOrigin: mediaOrigin) else { return nil }
-        if let notice = message.callNotice, message.carbon == nil,
-           message.messageType == "normal" || message.messageType == "groupchat",
-           let sender = bareJID(message.from), let recipient = wire.to, let text = message.body, !text.isEmpty {
-            wire.callNotice = CallServiceNotice(
-                code: notice.code, from: sender, to: recipient,
-                isBroadcast: message.messageType == "groupchat", text: text,
-                initiator: bareJID(notice.initiator), sid: notice.sid
-            )
-        }
         wire.chatState = message.chatState.map(chatState)
         wire.displayedMarkerRequested = message.displayedMarkerRequested
         wire.displayedMarkerID = message.displayedMarkerId

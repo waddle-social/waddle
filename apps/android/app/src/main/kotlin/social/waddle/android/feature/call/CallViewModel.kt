@@ -26,7 +26,7 @@ import social.waddle.android.viewModelFactoryOf
  * presentation state (duration ticker, minimized flag, MUC roster).
  */
 class CallViewModel(
-    internal val sessionManager: XmppSessionManager,
+    private val sessionManager: XmppSessionManager,
     val media: CallMediaController,
     /**
      * Scope for the WIRE-side actions (accept/decline/hang-up): these
@@ -72,15 +72,10 @@ class CallViewModel(
         ),
         combine(liveParticipants.participants, liveParticipants.leavingRooms, ::LiveRosterView),
         speakingJids,
-        media.viewerIdentities,
-    ) { state, presenceView, liveView, speakers, viewers ->
+    ) { state, presenceView, liveView, speakers ->
         val room = activeMucRoomOf(state) ?: return@combine emptyList()
         val selfJid = (state as? CallState.Active)?.join?.identity
-        val byAccount = liveView.participants[room].orEmpty().groupBy { it.substringBefore('/').lowercase() }
-        rosterWithVoices(mucRosterOf(room, presenceView, liveView), speakers, selfJid).map { entry ->
-            val devices = byAccount[entry.jid]
-            entry.copy(viewer = !devices.isNullOrEmpty() && devices.all { it in viewers })
-        }
+        rosterWithVoices(mucRosterOf(room, presenceView, liveView), speakers, selfJid)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
 
     /**

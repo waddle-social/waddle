@@ -54,9 +54,6 @@ public extension GroupCallStage {
         }
     }
 
-    /// Viewers may raise their hand but cannot publish microphone or camera tracks.
-    func canCapture(isViewer: Bool) -> Bool { hasMedia && !isViewer }
-
     /// The room's media has connected, even if it is reconnecting now: the
     /// SFU's participants are known and the devices can be switched.
     var hasMedia: Bool {

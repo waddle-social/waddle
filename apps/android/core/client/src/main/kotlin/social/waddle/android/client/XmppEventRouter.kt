@@ -62,14 +62,7 @@ internal class XmppEventRouter(
     /** Single fan-out point: domain stores first, then the shared stream. */
     fun dispatch(event: XmppEvent) {
         when (event) {
-            is XmppEvent.Message -> {
-                if (event.message.callNotice != null &&
-                    (callStore.onCallNotice(event.message) || isPersonalRoomNotice(event.message))
-                ) {
-                    return
-                }
-                routeMessage(event.message)
-            }
+            is XmppEvent.Message -> routeMessage(event.message)
             is XmppEvent.MdsEntries -> {
                 event.entries.forEach(readState::applyMdsEntry)
                 event.applied?.complete()
@@ -99,15 +92,6 @@ internal class XmppEventRouter(
             else -> Unit
         }
         _events.tryEmit(event)
-    }
-
-    private fun isPersonalRoomNotice(message: WaddleMessage): Boolean {
-        if (message.messageType != "normal") return false
-        val code = message.callNotice?.code
-        if (code != "muted-by-moderator" && code != "removed-by-moderator") return false
-        val room = message.from?.takeUnless { '/' in it } ?: return false
-        return isRoomJid(room) || room in stores.roomStore.joinedRooms.value ||
-            stores.roomStore.topology.value.channels.any { it.roomJid.equals(room, ignoreCase = true) }
     }
 
     private fun routeMessage(message: WaddleMessage) {

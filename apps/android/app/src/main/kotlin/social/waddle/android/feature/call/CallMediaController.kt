@@ -40,9 +40,6 @@ interface CallMediaController {
      */
     val remoteParticipantIdentities: StateFlow<List<String>>
 
-    /** Full identities the SFU reports as subscribe-only. */
-    val viewerIdentities: StateFlow<Set<String>>
-
     /**
      * LiveKit identities (full JIDs) the SFU currently reports as
      * speaking, our own local participant included; empty while no room

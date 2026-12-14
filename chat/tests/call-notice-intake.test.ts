@@ -312,30 +312,3 @@ describe("muted-by-moderator call notice intake", () => {
 		},
 	);
 });
-
-test("personal removal explains the call ending without creating a DM", async () => {
-	const result = await deliver(activeRoomCall, (to) => ({
-		to, body: "Alice removed you from this call.",
-		call_notice: { code: "removed-by-moderator", values: [{ name: "actor", value: "Alice" }] },
-	}));
-	expect(result.dms).toHaveLength(0);
-	expect(result.toasts.map(t => t.title)).toEqual(["Alice removed you from this call."]);
-});
-
-test("a removal for another device cannot explain this call ending", async () => {
-	const result = await deliver(activeRoomCall, () => ({
-		to: "bob@example.com/another", body: "Removed",
-		call_notice: { code: "removed-by-moderator", values: [] },
-	}));
-	expect(result.toasts).toHaveLength(0);
-	expect(result.dms).toHaveLength(0);
-});
-
-test("a person cannot hide a normal message with a removal payload", async () => {
-	const result = await deliver(activeRoomCall, (to) => ({
-		from: "alice@example.com", to, body: "hello",
-		call_notice: { code: "removed-by-moderator", values: [] },
-	}));
-	expect(result.toasts).toHaveLength(0);
-	expect(result.dms).toHaveLength(1);
-});

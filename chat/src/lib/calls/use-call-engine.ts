@@ -126,7 +126,7 @@ function transportDisconnectMessage(
     case DisconnectReason.DUPLICATE_IDENTITY:
       return "This call ended because the same account joined from another device.";
     case DisconnectReason.PARTICIPANT_REMOVED:
-      return handleRoomClosure(call, true);
+      return "You were removed from the call.";
     case DisconnectReason.ROOM_DELETED:
     case DisconnectReason.ROOM_CLOSED:
       return handleRoomClosure(call);

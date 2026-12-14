@@ -23,7 +23,6 @@ function noticeTarget(call: Extract<CallState, { phase: "active" }>) {
 // last call's addressing data, never its join token, until the next call.
 let recentEnd: ReturnType<typeof noticeTarget> | undefined;
 let explained = false;
-const PARTICIPANT_REMOVED = "You were removed from the call.";
 const ROOM_CLOSED = "The call room was closed.";
 
 export function clearRecentCallEnd(): void {
@@ -32,12 +31,12 @@ export function clearRecentCallEnd(): void {
 }
 
 /** A trusted administrative notice takes precedence in either arrival order. */
-export function handleRoomClosure(call: Extract<CallState, { phase: "active" }>, removed = false): string | null {
+export function handleRoomClosure(call: Extract<CallState, { phase: "active" }>): string | null {
   if (explained) return null;
   // Room broadcasts have no session ID. Only wait for one if the SFU
-  // closed the room or removed this device, never when we chose to leave it.
+  // actually closed the room, never when we chose to leave it.
   recentEnd = noticeTarget(call);
-  return removed ? PARTICIPANT_REMOVED : ROOM_CLOSED;
+  return ROOM_CLOSED;
 }
 
 $callState.listen((next, previous) => {
@@ -68,11 +67,10 @@ function matchesDirectCall(
  * A notice only explains the end. LiveKit and Jingle still own teardown. */
 export function consumeCallEndNotice(message: WasmMessage, selfFullJid: string): boolean {
   const { call_notice: notice, from, to } = message;
-  const removal = notice?.code === "removed-by-moderator";
-  if (!removal && notice?.code !== "call-ended-by-owner" && notice?.code !== "call-ended-by-operator") return false;
+  if (notice?.code !== "call-ended-by-owner" && notice?.code !== "call-ended-by-operator") return false;
   if (!from || from.includes("/")) return false;
-  const roomNotice = message.message_type === (removal ? "normal" : "groupchat") && from.includes("@");
-  const directNotice = !removal && message.message_type === "normal" && !from.includes("@");
+  const roomNotice = message.message_type === "groupchat" && from.includes("@");
+  const directNotice = message.message_type === "normal" && !from.includes("@");
   if (!roomNotice && !directNotice) return false;
   const self = fullJidIdentityKey(selfFullJid);
   if (message.carbon || !resourceOf(selfFullJid) || fullJidIdentityKey(to) !== self) return true;
@@ -85,12 +83,7 @@ export function consumeCallEndNotice(message: WasmMessage, selfFullJid: string):
   if (!matches || explained) return true;
   explained = true;
   recentEnd = undefined;
-  if ($lastCallError.get() === (removal ? PARTICIPANT_REMOVED : ROOM_CLOSED)) clearLastCallError();
-  if (removal) {
-    const actor = notice.values.find(item => item.name === "actor")?.value.trim();
-    toast({ id: "call-removed", title: actor ? `${actor} removed you from this call.` : PARTICIPANT_REMOVED, duration: 5_000 });
-    return true;
-  }
+  if ($lastCallError.get() === ROOM_CLOSED) clearLastCallError();
   const title = notice.code === "call-ended-by-owner"
     ? "The tenant owner ended this call."
     : "A deployment operator ended this call.";

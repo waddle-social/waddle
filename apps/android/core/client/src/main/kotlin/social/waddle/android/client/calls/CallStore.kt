@@ -4,10 +4,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import social.waddle.android.client.bareJid
@@ -15,7 +13,6 @@ import social.waddle.client.ffi.WaddleCallEvent
 import social.waddle.client.ffi.WaddleCallEventKind
 import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddleJingleReason
-import social.waddle.client.ffi.WaddleMessage
 import social.waddle.client.ffi.WaddlePresence
 import java.util.UUID
 
@@ -54,12 +51,6 @@ class CallStore internal constructor(
 
     /** The live call slot; the UI renders ringing/in-call surfaces off this. */
     val state: StateFlow<CallState> = _state.asStateFlow()
-    private val _hostNotices = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val hostNotices = _hostNotices.asSharedFlow()
-
-    // A media disconnect can beat the explanation. Retain only addressing,
-    // never the join token, and never let the next call inherit this room.
-    private var closedRoom: CallNoticeTarget? = null
     private val _lastError = MutableStateFlow<String?>(null)
 
     /** Most recent wire-send failure; cleared on the next transition. */
@@ -117,7 +108,6 @@ class CallStore internal constructor(
             cancelTimers = ::cancelCallTimersLocked,
             reportError = ::reportError,
             clearError = { _lastError.value = null },
-            mediaClosed = { active -> closedRoom = CallNoticeTarget(active) },
         ),
     )
     private val remoteEffects = CallRemoteEffects(
@@ -172,30 +162,11 @@ class CallStore internal constructor(
             effects = null
             scope = null
             recentlyAbortedSids.clear()
-            closedRoom = null
             _state.value = CallState.Idle
             _lastError.value = null
         }
         muc.clear()
         mucCallPresence.clear()
-    }
-
-    private fun rememberEnd(before: CallState, next: CallState) {
-        closedRoom = if (next is CallState.Ended && before is CallState.Active) CallNoticeTarget(before) else null
-    }
-
-    internal fun onCallNotice(message: WaddleMessage): Boolean = synchronized(stateLock) {
-        val current = _state.value
-        val target = when (current) {
-            is CallState.Active -> CallNoticeTarget(current)
-            CallState.Idle, is CallState.Ended -> closedRoom
-            else -> null
-        } ?: return false
-        val text = message.body?.takeIf { it.isNotBlank() } ?: return false
-        if (!target.accepts(message, ownFullJid(), current is CallState.Active)) return false
-        closedRoom = null
-        _hostNotices.tryEmit(text)
-        true
     }
 
     /** Inbound presence fan-out from the router: XEP-0272 Muji bookkeeping. */
@@ -254,7 +225,6 @@ class CallStore internal constructor(
                 val current = _state.value
                 if (current !is CallState.Idle && current !is CallState.Ended) return@applyIfCurrent
                 cancelCallTimersLocked()
-                closedRoom = null
                 _state.value = CallState.Outgoing(
                     to = peerBare, sid = sid, media = media, initiator = ownFullJid(),
                 ).copyWithConnection(connection = connection)
@@ -410,7 +380,6 @@ class CallStore internal constructor(
     private fun applyCallEventLocked(before: CallState, event: WaddleCallEvent, connection: CallConnection?) {
         val next = reduceCallState(before, event).withConnectionIfMissing(connection)
         if (next != before) {
-            rememberEnd(before, next)
             _lastError.value = null
             if (leftTimerOwningPhase(before, next)) {
                 cancelCallTimersLocked()
@@ -876,7 +845,6 @@ class CallStore internal constructor(
             val (next, result) = block(current)
             if (next != current) {
                 cancelCallTimersLocked()
-                rememberEnd(current, next)
                 _state.value = next
                 _lastError.value = null
             }

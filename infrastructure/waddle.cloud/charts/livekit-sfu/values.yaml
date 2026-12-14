@@ -45,15 +45,6 @@ webhook:
   apiKey: ""
   urls: []
 
-# Requires Cilium. The policy follows the release's actual pod ports and
-# webhook URLs. Set enabled=false only if isolation is managed separately.
-networkPolicy:
-  enabled: true
-  metricsNamespace: grafana-alloy
-  # A store with the same release instance and component=store in this
-  # namespace. Leave at zero when this SFU has no store.
-  storePort: 0
-
 livekit:
   port: 7880
   prometheus:

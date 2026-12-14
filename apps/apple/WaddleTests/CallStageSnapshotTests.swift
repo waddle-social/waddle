@@ -384,13 +384,6 @@ final class CallStageSnapshotTests: XCTestCase {
         )
     }
 
-    func testRoomHostControls() {
-        assertHuddleSnapshot(
-            of: RoomHostButtons(offered: [.muteAll, .remove], perform: { _ in }),
-            width: CallParticipantsPanel.width
-        )
-    }
-
     func testRoomExpandedWithParticipants() async throws {
         try await assertParticipants(coverTiles: false, size: CGSize(width: 1000, height: 640))
     }

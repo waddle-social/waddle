@@ -59,21 +59,3 @@ API keys secret name.
 {{- printf "%s-api-keys" (include "livekit-sfu.fullname" .) -}}
 {{- end -}}
 {{- end -}}
-
-{{/* RTC media ports are shared by ingress and egress. */}}
-{{- define "livekit-sfu.rtcPorts" -}}
-{{- with .Values.livekit.rtc }}
-{{- if .tcp_port }}
-- port: {{ .tcp_port | quote }}
-  protocol: TCP
-{{- end }}
-{{- if .udp_port }}
-- port: {{ .udp_port | quote }}
-  protocol: UDP
-{{- else }}
-- port: {{ .port_range_start | quote }}
-  endPort: {{ .port_range_end }}
-  protocol: UDP
-{{- end }}
-{{- end }}
-{{- end -}}

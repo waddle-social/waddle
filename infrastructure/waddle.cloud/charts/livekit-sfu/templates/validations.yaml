@@ -1,14 +1,6 @@
 {{- if .Values.fullnameOverride -}}
 {{- fail "fullnameOverride is not supported: resource names are scoped to the release" -}}
 {{- end -}}
-{{- if .Values.networkPolicy.enabled -}}
-{{- if .Values.podHostNetwork -}}
-{{- fail "podHostNetwork pods cannot be isolated by a pod network policy: configure node isolation and set networkPolicy.enabled=false" -}}
-{{- end -}}
-{{- if or (hasKey .Values.podLabels "app.kubernetes.io/name") (hasKey .Values.podLabels "app.kubernetes.io/instance") -}}
-{{- fail "podLabels must not override the network policy's release selector" -}}
-{{- end -}}
-{{- end -}}
 {{- if and .Values.serviceAccount.create .Values.serviceAccount.name -}}
 {{- fail "serviceAccount.name is only supported when serviceAccount.create=false" -}}
 {{- end -}}

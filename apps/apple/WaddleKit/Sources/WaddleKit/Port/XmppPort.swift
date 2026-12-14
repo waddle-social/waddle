@@ -252,7 +252,6 @@ public extension PushPort {
 /// XEP-0050 ad-hoc commands of the server's extension service. In a
 /// room, `room` travels as the `waddle#room_jid` submit field.
 public protocol CommandPort: AnyObject, Sendable {
-    func roomCallCommands(_ room: BareJID) async throws -> [String]
     func discoverExtensionCommands() async throws -> [ExtensionCommand]
     /// XEP-0050 §2.4: starts `command` with `execute`.
     func invokeExtensionCommand(_ command: ExtensionCommand, room: BareJID?) async throws -> ExtensionCommandResult

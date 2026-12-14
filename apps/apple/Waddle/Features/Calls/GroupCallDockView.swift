@@ -29,7 +29,6 @@ struct GroupCallDockView: View {
     var isMicrophoneOn = false
     var isCameraOn = false
     var isHandRaised = false
-    var isViewer = false
     var video = CallDockVideo()
     /// Something the person should know about their own devices.
     var notice: String?
@@ -240,7 +239,7 @@ struct GroupCallDockView: View {
             tint: isMicrophoneOn ? Theme.Colors.fg : Theme.Colors.dangerText, stretched: stretched,
             action: actions.toggleMicrophone
         )
-        .disabled(!stage.canCapture(isViewer: isViewer))
+        .disabled(!stage.hasMedia)
     }
 
     private func cameraToggle(stretched: Bool) -> some View {
@@ -248,7 +247,7 @@ struct GroupCallDockView: View {
             title: isCameraOn ? "Turn camera off" : "Turn camera on", symbol: isCameraOn ? "video.fill" : "video.slash.fill",
             stretched: stretched, action: actions.toggleCamera
         )
-        .disabled(!stage.canCapture(isViewer: isViewer))
+        .disabled(!stage.hasMedia)
     }
 
     private func handToggle(stretched: Bool) -> some View {

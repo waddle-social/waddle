@@ -170,8 +170,7 @@ final class CallRoomPicture {
                 identity: identity, isLocal: isLocal, isCameraOn: cameraTracks[identity] != nil,
                 screenPublicationID: screenTracks[identity]?.publicationID,
                 hasMicrophoneTrack: participant.audioTracks.contains { $0.source == .microphone && $0.isLive },
-                isSpeaking: participant.isSpeaking, volume: isLocal ? 1 : gain(identity),
-                isViewer: participant.permissions.canSubscribe && !participant.permissions.canPublish
+                isSpeaking: participant.isSpeaking, volume: isLocal ? 1 : gain(identity)
             )
         }
         if participants != rows {

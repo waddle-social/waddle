@@ -39,18 +39,6 @@ import Testing
         #expect(GroupCallStage(state: state, media: .connected) == nil)
     }
 
-    @Test func connectedViewersCannotOperateCaptureControls() {
-        let stage = GroupCallStage.inCall(room: room, media: callVideo)
-        #expect(!stage.canCapture(isViewer: true))
-        let controls = CallControls(devices: .init(hasMedia: true, isViewer: true), isHandRaised: false)
-        #expect(controls.devices.hasMedia)
-        #expect(!controls.devices.canCapture)
-        #expect(CallShortcut.available(for: controls).contains(.hand))
-        #expect(!CallShortcut.available(for: controls).contains(.microphone))
-        #expect(stage.canCapture(isViewer: false))
-        #expect(!GroupCallStage.connecting(room: room, media: callVideo).canCapture(isViewer: false))
-    }
-
     @Test func everyStageNamesItsRoomAndMedia() {
         let stage = GroupCallStage.reconnecting(room: room, media: callVideo)
         #expect(stage.room == room)

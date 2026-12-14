@@ -94,13 +94,12 @@ type livekitResourceName struct {
 }
 
 type livekitReleaseInventory struct {
-	resources                 []livekitResourceName
-	podLabels, policySelector map[string]string
-	nodePorts                 []int
-	hosts                     []string
-	tlsSecrets                []string
-	relayStart                int
-	relayEnd                  int
+	resources  []livekitResourceName
+	nodePorts  []int
+	hosts      []string
+	tlsSecrets []string
+	relayStart int
+	relayEnd   int
 }
 
 // Inspect the rendered resources and LiveKit config, not just input values.
@@ -119,16 +118,10 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			} `yaml:"metadata"`
 			Data map[string]string `yaml:"data"`
 			Spec struct {
-				EndpointSelector struct {
-					MatchLabels map[string]string `yaml:"matchLabels"`
-				} `yaml:"endpointSelector"`
 				Ports []struct {
 					NodePort int `yaml:"nodePort"`
 				} `yaml:"ports"`
 				Template struct {
-					Metadata struct {
-						Labels map[string]string `yaml:"labels"`
-					} `yaml:"metadata"`
 					Spec struct {
 						Volumes []struct {
 							Name   string `yaml:"name"`
@@ -185,10 +178,7 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			}
 			inventory.hosts = append(inventory.hosts, config.Turn.Domain)
 			inventory.relayStart, inventory.relayEnd = config.Turn.Start, config.Turn.End
-		case "CiliumNetworkPolicy":
-			inventory.policySelector = resource.Spec.EndpointSelector.MatchLabels
 		case "Deployment":
-			inventory.podLabels = resource.Spec.Template.Metadata.Labels
 			for _, volume := range resource.Spec.Template.Spec.Volumes {
 				if volume.Name == "turn-cert" {
 					if volume.Secret.Name == "" {
@@ -201,25 +191,13 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 	}
 	// The fixtures use every listener, both certificates, and a generated
 	// Secret. A missing resource or field must not make the check vacuous.
-	if len(inventory.policySelector) == 0 || !policySelects(inventory.policySelector, inventory.podLabels) {
-		t.Fatalf("missing or incorrect SFU policy selector %v for pod %v", inventory.policySelector, inventory.podLabels)
-	}
-	if len(inventory.resources) != 9 || len(inventory.nodePorts) != 3 || len(inventory.hosts) != 2 || len(inventory.tlsSecrets) != 2 || inventory.relayStart <= 0 || inventory.relayEnd < inventory.relayStart {
+	if len(inventory.resources) != 8 || len(inventory.nodePorts) != 3 || len(inventory.hosts) != 2 || len(inventory.tlsSecrets) != 2 || inventory.relayStart <= 0 || inventory.relayEnd < inventory.relayStart {
 		t.Fatalf("incomplete release inventory: %+v", inventory)
 	}
 	for i, host := range inventory.hosts {
 		inventory.hosts[i] = strings.ToLower(strings.TrimSuffix(host, "."))
 	}
 	return inventory
-}
-
-func policySelects(selector, labels map[string]string) bool {
-	for key, value := range selector {
-		if actual, ok := labels[key]; !ok || actual != value {
-			return false
-		}
-	}
-	return true
 }
 
 func livekitDuplicate[T comparable](a, b []T) (T, bool) {
@@ -239,9 +217,6 @@ func livekitDuplicate[T comparable](a, b []T) (T, bool) {
 func checkLivekitReleaseClashes(a, b livekitReleaseInventory) error {
 	if name, clash := livekitDuplicate(a.resources, b.resources); clash {
 		return fmt.Errorf("resource name clash: %v", name)
-	}
-	if policySelects(a.policySelector, b.podLabels) || policySelects(b.policySelector, a.podLabels) {
-		return fmt.Errorf("SFU network policy selects the other release's pod")
 	}
 	if port, clash := livekitDuplicate(a.nodePorts, b.nodePorts); clash {
 		return fmt.Errorf("NodePort clash: %d", port)
@@ -373,7 +348,6 @@ func TestLivekitAllowsExplicitRTCUDPRange(t *testing.T) {
 	// to a port range on the host. Disabling a listener must be explicit.
 	out, err := renderLivekitChart(t,
 		"podHostNetwork=true",
-		"networkPolicy.enabled=false",
 		"livekit.rtc.udp_port=0",
 		"nodePorts.rtc.udp=null",
 		"livekit.rtc.port_range_start=50000",
@@ -426,7 +400,6 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 		}
 	}
 	want := []livekitResourceName{
-		{"CiliumNetworkPolicy", "", "livekit-sfu-policy"},
 		{"ConfigMap", "", "livekit-sfu"},
 		{"Deployment", "", "livekit-sfu"},
 		{"Service", "", "livekit-sfu"},
@@ -452,94 +425,6 @@ func TestLivekitSignalingAnnotationsAreStrings(t *testing.T) {
 	for _, line := range []string{`waddle.social/signaling-host: "123"`, `waddle.social/signaling-tls-secret: "true"`} {
 		if !strings.Contains(out, line) {
 			t.Fatalf("want %s in:\n%s", line, out)
-		}
-	}
-}
-
-// Each configured service opens just its own destination and TCP port.
-// The media rule must never serve as a blanket webhook allowance.
-func TestLivekitPolicyEgress(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		overrides []string
-		want      []string
-	}{
-		{"no companions", nil, nil},
-		{"cluster server and store", []string{
-			"webhook.enabled=true", "webhook.apiKey=test",
-			"webhook.urls={http://chat.sandbox.svc.cluster.local:3100/api/v1/livekit/webhook}",
-			"networkPolicy.storePort=6379",
-		}, []string{
-			"chat/sandbox:3100", "livekit-sfu/store:6379",
-		}},
-		{"remote server", []string{
-			"webhook.enabled=true", "webhook.apiKey=test",
-			"webhook.urls={https://chat.example.org/api/v1/livekit/webhook}",
-		}, []string{"chat.example.org:443"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out, err := renderLivekitTemplate(t, "templates/networkpolicy.yaml", tc.overrides...)
-			if err != nil {
-				t.Fatalf("render policy: %v\n%s", err, out)
-			}
-			var policy ciliumNetworkPolicy
-			if err := yaml.Unmarshal([]byte(out), &policy); err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, rule := range policy.Spec.Egress {
-				if len(rule.ToPorts) != 1 || len(rule.ToPorts[0].Ports) == 0 {
-					t.Fatalf("unrestricted egress: %+v", rule)
-				}
-				for _, p := range rule.ToPorts[0].Ports {
-					if p.Protocol != "TCP" {
-						continue
-					}
-					if len(rule.ToEntities) > 0 {
-						if p.Port != "30881" {
-							t.Errorf("unexpected entity egress on %s/TCP", p.Port)
-						}
-						continue
-					}
-					for _, ep := range rule.ToEndpoints {
-						labels := ep.MatchLabels
-						instance := labels["k8s:app.kubernetes.io/instance"]
-						switch {
-						case labels["k8s:app.kubernetes.io/name"] == "waddle-server":
-							got = append(got, instance+"/"+labels["k8s:io.kubernetes.pod.namespace"]+":"+p.Port)
-						case labels["k8s:app.kubernetes.io/component"] == "store":
-							got = append(got, instance+"/store:"+p.Port)
-						default:
-							t.Errorf("unknown TCP target %v", labels)
-						}
-					}
-					for _, dns := range rule.ToFQDNs {
-						got = append(got, dns.MatchName+":"+p.Port)
-					}
-				}
-			}
-			sort.Strings(got)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("TCP destinations %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestLivekitPolicyRejectsUnenforceableSettings(t *testing.T) {
-	for _, tc := range []struct {
-		want      string
-		overrides []string
-	}{
-		{"podHostNetwork", []string{"podHostNetwork=true"}},
-		{"podLabels", []string{`podLabels.app\.kubernetes\.io/instance=other`}},
-		{"webhook.urls", []string{"webhook.enabled=true", "webhook.apiKey=test", "webhook.urls={http://public.example.org/hook}"}},
-		{"webhook.urls", []string{"webhook.enabled=true", "webhook.apiKey=test", "webhook.urls={https://*.example.org/hook}"}},
-		{"networkPolicy.storePort", []string{"networkPolicy.storePort=65536"}},
-	} {
-		out, err := renderLivekitChart(t, tc.overrides...)
-		if err == nil || !strings.Contains(out, tc.want) {
-			t.Fatalf("expected rejection naming %s for %v, got %v:\n%s", tc.want, tc.overrides, err, out)
 		}
 	}
 }

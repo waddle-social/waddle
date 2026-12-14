@@ -25,16 +25,6 @@ import Observation
     /// The one call slot; terminal states remain until dismissed or replaced.
     public private(set) var state: CallState = .idle {
         didSet {
-            if !state.isLive || oldValue.sid != state.sid { clearMuteNotice() }
-            if state == .idle || (state.isLive && oldValue.sid != state.sid) {
-                terminalNotice = nil
-                noticeTarget = nil
-            }
-            if case .inGroup(let call) = state {
-                noticeTarget = (call.room.description, JID(parsing: call.join.identity), nil)
-            } else if case .active(let call) = state {
-                noticeTarget = (call.join.room, JID(parsing: call.join.identity), call.sid)
-            }
             let cause = exitCause
             exitCause = nil
             if oldValue.isLive, oldValue.sid != state.sid || !state.isLive, let sid = oldValue.sid {
@@ -67,52 +57,6 @@ import Observation
     public var isLineBusy: Bool { lineIsBusy() }
     /// Last failed wire verb; fresh calls, inbound transitions, dismissal and clear reset it.
     public private(set) var lastError: String?
-    public var hostNotice: String? { terminalNotice ?? muteNotice }
-    private var terminalNotice: String?
-    private var muteNotice: String?
-    @ObservationIgnored private var muteExpiry: Task<Void, Never>?
-
-    private func clearMuteNotice() {
-        muteExpiry?.cancel()
-        muteExpiry = nil
-        muteNotice = nil
-    }
-
-    // Keep only the addressing data for a late server explanation after media teardown.
-    @ObservationIgnored private var noticeTarget: (room: String, device: JID?, directSID: String?)?
-
-    @discardableResult
-    func receiveNotice(_ notice: CallServiceNotice) -> Bool {
-        guard let target = noticeTarget, notice.to.resource != nil,
-              notice.to == ownJID(), notice.to == target.device else { return false }
-        if let sid = target.directSID {
-            guard !notice.isBroadcast, notice.sid == sid,
-                  let initiator = notice.initiator, notice.from.description == initiator.domain,
-                  target.room == "\(initiator)::\(sid)",
-                  notice.code == "call-ended-by-owner" || notice.code == "call-ended-by-operator" else { return false }
-        } else {
-            guard notice.from.description == target.room else { return false }
-            switch (notice.code, notice.isBroadcast) {
-            case ("muted-by-moderator", false):
-                guard case .inGroup = state else { return false }
-                clearMuteNotice()
-                muteNotice = notice.text
-                muteExpiry = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(5))
-                    guard !Task.isCancelled else { return }
-                    self?.clearMuteNotice()
-                }
-                return true
-            case ("removed-by-moderator", false), ("call-ended-by-owner", true), ("call-ended-by-operator", true):
-                break
-            default:
-                return false
-            }
-        }
-        clearMuteNotice()
-        terminalNotice = notice.text
-        return true
-    }
     @ObservationIgnored private var lifecycle = CallLifecycleTracker()
     @ObservationIgnored var exitCause: CallLifecycleTracker.Exit?
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
@@ -370,10 +314,7 @@ import Observation
 
     func setGroupMarkers(hand: Bool? = nil, muted: Bool? = nil, confirmedMute: Bool? = nil) {
         if let hand { isHandRaised = hand }
-        if let muted {
-            if !muted { clearMuteNotice() }
-            isSelfMuteAdvertised = muted
-        }
+        if let muted { isSelfMuteAdvertised = muted }
         if let confirmedMute, confirmedSelfMute != confirmedMute { confirmedSelfMute = confirmedMute }
     }
 

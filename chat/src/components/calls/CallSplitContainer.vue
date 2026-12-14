@@ -689,7 +689,6 @@ const parkingClass = css({ display: "none" });
           :raised-hand-available="isMucCall"
           :huddle="isMucCall"
           :raised-hand-active="selfHandRaised"
-          :room-commands="isMucCall ? xmppClient?.callCommandTransport() : null"
           :mute-all-available="isMucCall && muteAllOffered"
           :mute-all-pending="muteAllPending"
           @toggle-mic="toggleMic"

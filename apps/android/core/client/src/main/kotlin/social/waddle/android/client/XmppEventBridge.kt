@@ -46,10 +46,9 @@ class XmppEventBridge : WaddleEventListener {
     private fun stanzaEventOf(event: WaddleClientEvent): XmppEvent? = when (event) {
         is WaddleClientEvent.Message -> XmppEvent.Message(event.message)
         // Update refusals change neither the roster nor a pending join.
-        is WaddleClientEvent.Presence ->
-            event.presence
-                .takeUnless { it.mucErrorKind == WaddleMucPresenceErrorKind.UPDATE }
-                ?.let { XmppEvent.Presence(it) }
+        is WaddleClientEvent.Presence -> event.presence
+            .takeUnless { it.mucErrorKind == WaddleMucPresenceErrorKind.UPDATE }
+            ?.let { XmppEvent.Presence(it) }
         is WaddleClientEvent.DeliveryAcked -> XmppEvent.DeliveryAcked(event.stanzaId)
         is WaddleClientEvent.DeliveryFailed -> XmppEvent.DeliveryFailed(event.stanzaId)
         is WaddleClientEvent.MessageRejected ->

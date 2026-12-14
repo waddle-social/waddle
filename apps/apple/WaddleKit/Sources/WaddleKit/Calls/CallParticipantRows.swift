@@ -6,10 +6,7 @@ public struct CallParticipantAudio: Equatable, Sendable {
     /// Playout gain from 0 to 2, with 1 at unity.
     public let volume: Double
 
-    public let isViewer: Bool
-
-    public init(identity: String, hasMicrophone: Bool, volume: Double, isViewer: Bool = false) {
-        self.isViewer = isViewer
+    public init(identity: String, hasMicrophone: Bool, volume: Double) {
         self.identity = identity
         self.hasMicrophone = hasMicrophone
         self.volume = volume
@@ -27,7 +24,6 @@ public struct CallParticipantRow: Equatable, Identifiable, Sendable {
     public let id: String
     public let label: String
     public let isSelf: Bool
-    public let isViewer: Bool
     public let isSpeaking: Bool
     public let isHandRaised: Bool
     /// `nil` until the device is in the media session: before that nobody knows.
@@ -39,7 +35,6 @@ public struct CallParticipantRow: Equatable, Identifiable, Sendable {
     /// What VoiceOver says for the row: the name, then its state.
     public var spokenLabel: String {
         var parts = [label]
-        if isViewer { parts.append("viewer") }
         if isSpeaking { parts.append("speaking") }
         if isHandRaised { parts.append("hand raised") }
         if let devices {
@@ -60,7 +55,7 @@ public enum CallParticipantRows {
         return (cameras.filter(\.isSelf) + cameras.filter { !$0.isSelf }).map { tile in
             let sound = audio.first { $0.identity == tile.identity }
             return CallParticipantRow(
-                id: tile.identity, label: tile.label, isSelf: tile.isSelf, isViewer: sound?.isViewer ?? false, isSpeaking: tile.isSpeaking,
+                id: tile.identity, label: tile.label, isSelf: tile.isSelf, isSpeaking: tile.isSpeaking,
                 isHandRaised: tile.isHandRaised,
                 devices: sound.map {
                     // A muted microphone stays published, so the room's word on a mute wins over the track.

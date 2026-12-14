@@ -1,4 +1,4 @@
-use crate::{WaddleCallNotice, WaddleStickerRef};
+use crate::WaddleStickerRef;
 use jid::Jid;
 use waddle_xmpp_client::inbox::{InboxStreamEntry, InboxStreamEntrySource};
 use waddle_xmpp_client::mds::MdsCatchupEntry;
@@ -17,7 +17,6 @@ use waddle_xmpp_client::{
     stickers, ClientEvent, ConnectionEvent, InboundMessage, LifecycleEvent, MessageDeliveryEvent,
     MessagingEvent, SessionPhase,
 };
-use waddle_xmpp_core::waddle_call_notice::NoticeValueName;
 
 use crate::profile_verbs::activity_from_core;
 use crate::safety_scores::safety_scores_fastening_to_ffi;
@@ -901,21 +900,6 @@ pub(crate) fn inbound_to_ffi(msg: InboundMessage) -> WaddleMessage {
         None => (None, None),
     };
     WaddleMessage {
-        call_notice: msg.call_notice.map(|notice| {
-            let value = |name| {
-                notice
-                    .values
-                    .iter()
-                    .find(|v| v.name == name)
-                    .map(|v| v.value.as_str())
-            };
-            WaddleCallNotice {
-                code: notice.code,
-                actor: value(NoticeValueName::actor()).map(str::to_owned),
-                initiator: value(NoticeValueName::initiator()).and_then(|jid| jid.parse().ok()),
-                sid: value(NoticeValueName::sid()).map(str::to_owned),
-            }
-        }),
         id: msg.id,
         sender_display_name: msg.sender_display_name,
         from: msg.from,
@@ -1775,22 +1759,6 @@ mod tests {
             Some("room@conf.waddle.test/mod")
         );
         assert_eq!(ffi.moderation_reason.as_deref(), Some("spam"));
-    }
-
-    #[test]
-    fn native_call_notice_preserves_actor_and_readable_text() {
-        let message = inbound_to_ffi(parse_message(
-            r#"<message xmlns="jabber:client" from="room@muc.example.test" to="a@example.test/mobile" type="normal">
-               <body>Removed by Ana</body>
-               <notice xmlns="urn:waddle:call-notice:0" code="removed-by-moderator">
-                 <value name="actor">Ana</value>
-               </notice>
-             </message>"#,
-        ));
-        let notice = message.call_notice.expect("personal notice");
-        assert_eq!(notice.code.as_str(), "removed-by-moderator");
-        assert_eq!(notice.actor.as_deref(), Some("Ana"));
-        assert_eq!(message.body.as_deref(), Some("Removed by Ana"));
     }
 
     #[test]

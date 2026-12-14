@@ -110,7 +110,7 @@ struct CurrentCallCard: View {
     private var deviceButtons: some View {
         let isMicrophoneOn = devices.isMicrophoneOn
         let isCameraOn = devices.isCameraOn
-        let hasMedia = devices.canCapture
+        let hasMedia = devices.hasMedia
         control(
             isMicrophoneOn ? "Mute" : "Unmute", symbol: isMicrophoneOn ? "mic" : "mic.slash",
             isOff: !isMicrophoneOn && hasMedia, action: actions.toggleMicrophone
@@ -231,7 +231,7 @@ struct CurrentCallCardHost: View {
         let devices = CallControls.Devices(
             isMicrophoneOn: media?.isMicrophoneOn ?? false,
             isCameraOn: media?.isCameraOn ?? false,
-            hasMedia: status.hasMedia, isViewer: media?.isViewer == true,
+            hasMedia: status.hasMedia,
             isSharingScreen: media?.isSharingOrStartingScreen == true
         )
         return CurrentCallCard(

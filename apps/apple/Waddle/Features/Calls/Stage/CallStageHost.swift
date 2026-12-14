@@ -66,7 +66,7 @@ struct CallStageHost: View {
         let rows = memory.showsParticipants ? CallParticipantRows.make(
             tiles: tiles,
             audio: (media?.participants ?? []).map {
-                CallParticipantAudio(identity: $0.identity, hasMicrophone: $0.hasMicrophoneTrack, volume: $0.volume, isViewer: call.isRoom && $0.isViewer)
+                CallParticipantAudio(identity: $0.identity, hasMicrophone: $0.hasMicrophoneTrack, volume: $0.volume)
             }
         ) : nil
         let controls = CallControls(
@@ -86,8 +86,7 @@ struct CallStageHost: View {
         )
         return CallStageView(
             title: call.title,
-            subtitle: session.calls.hostNotice ?? (call.isRoom && media?.isViewer == true
-                ? "Viewer · Listen only" : cast.subtitle),
+            subtitle: cast.subtitle,
             status: call.status,
             // The media session keeps when it connected, so the stage and a dock show one clock.
             connectedSince: media?.connectedSince,
@@ -131,7 +130,7 @@ struct CallStageHost: View {
             model.update(call.sid) { $0.sawChat(upTo: newest) }
         }
         .callPushToTalk(
-            hasMedia: call.status.hasMedia && media?.isViewer != true, isMicrophoneOn: media?.isMicrophoneOn ?? false,
+            hasMedia: call.status.hasMedia, isMicrophoneOn: media?.isMicrophoneOn ?? false,
             coversConversation: size != .split,
             setMicrophone: CallCommands(calls: session.calls, media: media).setMicrophone
         )

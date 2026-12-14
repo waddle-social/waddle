@@ -33,7 +33,6 @@ struct CallParticipantsPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            RoomHostControls()
             Theme.Colors.borderSoft.frame(height: WaddleTokens.BorderWidth.hair)
             ScrollView {
                 VStack(spacing: Theme.Spacing.xxs) {
@@ -116,11 +115,6 @@ private struct CallParticipantRowView: View {
                     .huddleText(Theme.Typography.label.sized(WaddleTokens.FontSize.sm))
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)
-                if row.isViewer {
-                    Text("Viewer")
-                        .huddleText(Theme.Typography.caption)
-                        .foregroundStyle(Theme.Colors.fgMuted)
-                }
                 if row.isSpeaking {
                     Circle().fill(Theme.Colors.live).frame(width: Theme.Size.liveDot, height: Theme.Size.liveDot)
                 }
@@ -207,150 +201,5 @@ private struct CallVolumeSlider: View {
         static let glyph: CGFloat = 16
         static let tick: CGFloat = 14
         static let readout: CGFloat = 40
-    }
-}
-
-/// A room supplies both the available commands and the removal list.
-/// A session change destroys any pending selection, even in the same room.
-private struct RoomHostControls: View {
-    @Environment(SessionCoordinator.self) private var session: SessionCoordinator?
-
-    var body: some View {
-        if let session, session.connection == .online, case .inGroup(let call) = session.calls.state {
-            RoomHostActions(session: session, call: call)
-                .id(call.sid)
-        }
-    }
-}
-
-struct RoomHostButtons: View {
-    let offered: Set<RoomHostCommand>
-    let perform: @MainActor (RoomHostCommand) -> Void
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack { buttons }
-            VStack { buttons }
-        }
-        .buttonStyle(.huddle(size: .small))
-    }
-
-    @ViewBuilder private var buttons: some View {
-        if offered.contains(.muteAll) {
-            Button("Mute all") { perform(.muteAll) }
-        }
-        if offered.contains(.remove) {
-            Button("Remove from call…") { perform(.remove) }
-        }
-    }
-}
-
-private struct RoomHostActions: View {
-    let session: SessionCoordinator
-    let call: GroupCall
-    @State private var offered: Set<RoomHostCommand> = []
-    @State private var removal: ExtensionCommandResult?
-    @State private var busy = false
-    @State private var feedback: String?
-    @State private var confirmsMute = false
-
-    // Presence only invalidates discovery. Never infer authority from a role.
-    private struct Membership: Equatable {
-        let role: RoomRole?
-        let affiliation: RoomAffiliation?
-    }
-
-    private var membership: Membership {
-        let occupant = session.presence.selfNicks[call.room].flatMap {
-            session.presence.occupant(named: $0, in: call.room)
-        }
-        return Membership(role: occupant?.role, affiliation: occupant?.affiliation)
-    }
-
-    var body: some View {
-        VStack(spacing: Theme.Spacing.xs) {
-            if !offered.isEmpty {
-                RoomHostButtons(offered: offered) { command in
-                    if command == .muteAll {
-                        confirmsMute = true
-                    } else {
-                        perform(command)
-                    }
-                }
-                .disabled(busy)
-                .confirmationDialog("Mute all non-moderators?", isPresented: $confirmsMute) {
-                    Button("Mute all") { perform(.muteAll) }
-                }
-                .padding(.bottom, Theme.Spacing.s)
-            }
-            if let feedback {
-                Text(feedback)
-                    .huddleText(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Colors.fgMuted)
-                    .padding(.horizontal, Theme.Spacing.m)
-            }
-        }
-        .task(id: membership) {
-            offered = []
-            confirmsMute = false
-            let previous = removal
-            removal = nil
-            let commands = await session.roomHostCommands(for: call)
-            guard !Task.isCancelled else { return }
-            offered = commands
-            if let previous {
-                if commands.contains(.remove) {
-                    removal = previous
-                } else {
-                    _ = try? await session.finishRemoval(in: call, stage: previous, choice: nil)
-                }
-            }
-        }
-        .confirmationDialog(
-            "Remove from this call only", isPresented: Binding(
-                get: { removal != nil }, set: { if !$0 { removal = nil } }
-            ), titleVisibility: .visible, presenting: removal
-        ) { stage in
-            ForEach(stage.removalChoices, id: \.value) { choice in
-                Button(choice.label ?? "", role: .destructive) {
-                    perform(.remove, stage: stage, choice: choice)
-                }
-            }
-            Button("Cancel", role: .cancel) { perform(.remove, stage: stage) }
-        } message: { _ in
-            Text("They can still chat in this room and join future calls.")
-        }
-    }
-
-    private func perform(
-        _ command: RoomHostCommand, stage: ExtensionCommandResult? = nil, choice: ExtensionFieldOption? = nil
-    ) {
-        guard !busy else { return }
-        feedback = nil
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                let result: ExtensionCommandResult
-                if let stage {
-                    result = try await session.finishRemoval(in: call, stage: stage, choice: choice)
-                } else {
-                    result = try await session.startRoomHostCommand(command, in: call)
-                }
-                guard session.calls.state == .inGroup(call) else { return }
-                if command == .remove, result.awaitsAction, !result.removalChoices.isEmpty {
-                    if offered.contains(.remove) {
-                        removal = result
-                    } else {
-                        _ = try? await session.finishRemoval(in: call, stage: result, choice: nil)
-                    }
-                } else if result.status != .canceled {
-                    feedback = result.notes.first?.text ?? (result.status == .completed ? "Done" : "No one available to remove.")
-                }
-            } catch {
-                offered = await session.roomHostCommands(for: call)
-                feedback = "Couldn’t complete that action. Check your connection and moderator access."
-            }
-        }
     }
 }

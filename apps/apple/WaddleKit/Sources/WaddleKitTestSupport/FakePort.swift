@@ -559,9 +559,6 @@ final class FakePort: XmppPort {
         return disablesPush
     }
 
-    var roomCommandNodes: [String] = []
-    func roomCallCommands(_ room: BareJID) async throws -> [String] { roomCommandNodes }
-
     var extensionCommandDiscovery: Result<[ExtensionCommand], PortError> = .success([])
     var extensionDiscoveryCount = 0
     var invokeResult: Result<ExtensionCommandResult, PortError> = .failure(.failed)
