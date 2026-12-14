@@ -4,6 +4,7 @@ use crate::{WaddleActivity, WaddleMucInvitationEvent, WaddleStatusPreference};
 use jid::BareJid;
 pub use jid::Jid;
 pub use waddle_xmpp_client::request::StanzaId;
+use waddle_xmpp_core::waddle_call_notice::NoticeCode;
 
 // Keep validated protocol values in Rust. Only the UniFFI ABI lowers them
 // to strings; lifting validates them with the same core constructors.
@@ -160,6 +161,23 @@ pub struct WaddleMessage {
     /// identify the sender by JID. `None`: show the localpart.
     #[uniffi(default = None)]
     pub sender_display_name: Option<String>,
+    /// Live service notice. Check the room, recipient and call before displaying.
+    #[uniffi(default = None)]
+    pub call_notice: Option<WaddleCallNotice>,
+}
+
+uniffi::custom_type!(NoticeCode, String, {
+    remote,
+    lower: |code| code.as_str().to_owned(),
+    try_lift: |value| Ok(NoticeCode::try_from(value)?),
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WaddleCallNotice {
+    pub code: NoticeCode,
+    pub actor: Option<String>,
+    pub initiator: Option<BareJid>,
+    pub sid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

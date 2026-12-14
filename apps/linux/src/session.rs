@@ -1381,6 +1381,7 @@ pub(crate) mod tests {
 
     pub(crate) fn wire(from: &str, kind: &str, body: &str) -> WaddleMessage {
         WaddleMessage {
+            call_notice: None,
             id: Some("m1".into()),
             from: Some(from.into()),
             to: Some("david@waddle.social/linux".into()),

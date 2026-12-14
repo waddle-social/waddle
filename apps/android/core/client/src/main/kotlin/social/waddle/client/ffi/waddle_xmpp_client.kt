@@ -827,6 +827,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_discover
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invoke_extension_command(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_commands(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_server_display_name(
@@ -1205,6 +1207,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_event_planning
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_discover_extension_commands(`ptr`: Long,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_invoke_extension_command(`ptr`: Long,`serviceJid`: RustBuffer.ByValue,`node`: RustBuffer.ByValue,`roomJid`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_commands(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_submit_extension_command_form(`ptr`: Long,`serviceJid`: RustBuffer.ByValue,`node`: RustBuffer.ByValue,`sessionId`: RustBuffer.ByValue,`fields`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,`roomJid`: RustBuffer.ByValue,
 ): Long
@@ -1742,6 +1746,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invoke_extension_command() != 62127) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_commands() != 17353) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {
@@ -3012,6 +3019,12 @@ public interface WaddleClientInterface {
      * room, `room_jid` travels as the `waddle#room_jid` submit field.
      */
     suspend fun `invokeExtensionCommand`(`serviceJid`: kotlin.String, `node`: kotlin.String, `roomJid`: kotlin.String?): WaddleExtensionCommandResult
+
+    /**
+     * XEP-0030 commands offered by this room to the current account.
+     * Never infer host privileges from local room membership.
+     */
+    suspend fun `roomCallCommands`(`roomJid`: BareJid): List<kotlin.String>
 
     /**
      * XEP-0050 §3: submit a stage of an extension command session.
@@ -5239,6 +5252,31 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeWaddleExtensionCommandResult.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * XEP-0030 commands offered by this room to the current account.
+     * Never infer host privileges from local room membership.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `roomCallCommands`(`roomJid`: BareJid) : List<kotlin.String> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_commands(
+                uniffiHandle,
+                FfiConverterTypeBareJid.lower(`roomJid`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceString.lift(it) },
         // Error FFI converter
         WaddleException.ErrorHandler,
     )
@@ -10916,6 +10954,54 @@ public object FfiConverterTypeWaddleCallMedia: FfiConverterRustBuffer<WaddleCall
 
 
 
+data class WaddleCallNotice (
+    var `code`: NoticeCode
+    ,
+    var `actor`: kotlin.String?
+    ,
+    var `initiator`: BareJid?
+    ,
+    var `sid`: kotlin.String?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleCallNotice: FfiConverterRustBuffer<WaddleCallNotice> {
+    override fun read(buf: ByteBuffer): WaddleCallNotice {
+        return WaddleCallNotice(
+            FfiConverterTypeNoticeCode.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeBareJid.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleCallNotice) = (
+            FfiConverterTypeNoticeCode.allocationSize(value.`code`) +
+            FfiConverterOptionalString.allocationSize(value.`actor`) +
+            FfiConverterOptionalTypeBareJid.allocationSize(value.`initiator`) +
+            FfiConverterOptionalString.allocationSize(value.`sid`)
+    )
+
+    override fun write(value: WaddleCallNotice, buf: ByteBuffer) {
+            FfiConverterTypeNoticeCode.write(value.`code`, buf)
+            FfiConverterOptionalString.write(value.`actor`, buf)
+            FfiConverterOptionalTypeBareJid.write(value.`initiator`, buf)
+            FfiConverterOptionalString.write(value.`sid`, buf)
+    }
+}
+
+
+
 data class WaddleCallThreadAnchor (
     var `kind`: kotlin.String
     ,
@@ -13632,6 +13718,11 @@ data class WaddleMessage (
      * identify the sender by JID. `None`: show the localpart.
      */
     var `senderDisplayName`: kotlin.String? = null
+    ,
+    /**
+     * Live service notice. Check the room, recipient and call before displaying.
+     */
+    var `callNotice`: WaddleCallNotice? = null
 
 ){
 
@@ -13699,6 +13790,7 @@ public object FfiConverterTypeWaddleMessage: FfiConverterRustBuffer<WaddleMessag
             FfiConverterOptionalSequenceTypeWaddleMdsDisplayedEntry.read(buf),
             FfiConverterOptionalTypeWaddleInCallReaction.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeWaddleCallNotice.read(buf),
         )
     }
 
@@ -13753,7 +13845,8 @@ public object FfiConverterTypeWaddleMessage: FfiConverterRustBuffer<WaddleMessag
             FfiConverterSequenceTypeWaddleSharedFile.allocationSize(value.`sharedFiles`) +
             FfiConverterOptionalSequenceTypeWaddleMdsDisplayedEntry.allocationSize(value.`mdsDisplayed`) +
             FfiConverterOptionalTypeWaddleInCallReaction.allocationSize(value.`inCallReaction`) +
-            FfiConverterOptionalString.allocationSize(value.`senderDisplayName`)
+            FfiConverterOptionalString.allocationSize(value.`senderDisplayName`) +
+            FfiConverterOptionalTypeWaddleCallNotice.allocationSize(value.`callNotice`)
     )
 
     override fun write(value: WaddleMessage, buf: ByteBuffer) {
@@ -13808,6 +13901,7 @@ public object FfiConverterTypeWaddleMessage: FfiConverterRustBuffer<WaddleMessag
             FfiConverterOptionalSequenceTypeWaddleMdsDisplayedEntry.write(value.`mdsDisplayed`, buf)
             FfiConverterOptionalTypeWaddleInCallReaction.write(value.`inCallReaction`, buf)
             FfiConverterOptionalString.write(value.`senderDisplayName`, buf)
+            FfiConverterOptionalTypeWaddleCallNotice.write(value.`callNotice`, buf)
     }
 }
 
@@ -22370,6 +22464,38 @@ public object FfiConverterOptionalTypeWaddleCallEvent: FfiConverterRustBuffer<Wa
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeWaddleCallNotice: FfiConverterRustBuffer<WaddleCallNotice?> {
+    override fun read(buf: ByteBuffer): WaddleCallNotice? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWaddleCallNotice.read(buf)
+    }
+
+    override fun allocationSize(value: WaddleCallNotice?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWaddleCallNotice.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WaddleCallNotice?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWaddleCallNotice.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeWaddleCallThreadAnchor: FfiConverterRustBuffer<WaddleCallThreadAnchor?> {
     override fun read(buf: ByteBuffer): WaddleCallThreadAnchor? {
         if (buf.get().toInt() == 0) {
@@ -25715,6 +25841,16 @@ public typealias FfiConverterTypeBareJid = FfiConverterString
  */
 public typealias Jid = kotlin.String
 public typealias FfiConverterTypeJid = FfiConverterString
+
+
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ * It's also what we have an external type that references a custom type.
+ */
+public typealias NoticeCode = kotlin.String
+public typealias FfiConverterTypeNoticeCode = FfiConverterString
 
 
 

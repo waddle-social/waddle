@@ -8,7 +8,7 @@ use jid::{BareJid, Jid};
 use waddle_xmpp_client_ffi::{
     WaddleCallEvent, WaddleCallEventKind, WaddleCallMedia, WaddleCallSessionTerminateOutcome,
     WaddleExternalService, WaddleExternalServiceTransport, WaddleExternalServiceType,
-    WaddleJingleReason, WaddleLiveKitJoin,
+    WaddleJingleReason, WaddleLiveKitJoin, WaddleMessage,
 };
 
 use crate::call::{CallEvent, CallEventKind, CallJoin, CallMedia, JingleReason};
@@ -85,6 +85,49 @@ fn reason_to(reason: JingleReason) -> WaddleJingleReason {
         JingleReason::UnsupportedApplications => WaddleJingleReason::UnsupportedApplications,
         JingleReason::UnsupportedTransports => WaddleJingleReason::UnsupportedTransports,
     }
+}
+
+/// Live notices have a readable body for this exact device. Linux has no
+/// room-call slot, so a personal removal can only be presented as a notice
+/// from a joined room. It never changes membership or the 1:1 call slot.
+pub fn personal_notice<'a>(
+    message: &'a WaddleMessage,
+    own: &Jid,
+    active_room: Option<&str>,
+    joined: impl FnOnce(&str) -> bool,
+) -> Option<&'a str> {
+    let notice = message.call_notice.as_ref()?;
+    if message.message_type != "normal"
+        || message.timestamp.is_some()
+        || message.carbon.is_some()
+        || own.resource().is_none()
+        || message.to.as_deref()?.parse::<Jid>().ok()? != *own
+    {
+        return None;
+    }
+    let from = message.from.as_deref()?.parse::<BareJid>().ok()?;
+    let trusted = match notice.code.as_str() {
+        "removed-by-moderator" | "muted-by-moderator" => {
+            from.node().is_some()
+                && notice.initiator.is_none()
+                && notice.sid.is_none()
+                && joined(from.as_str())
+        }
+        "call-ended-by-owner" | "call-ended-by-operator" => {
+            // For 1:1 calls, the server scopes the SFU room to initiator::sid.
+            let (initiator, sid) = active_room?.split_once("::")?;
+            let caller = notice.initiator.as_ref()?;
+            from.node().is_none()
+                && from.domain() == caller.domain()
+                && caller.as_str() == initiator
+                && notice.sid.as_deref() == Some(sid)
+        }
+        _ => false,
+    };
+    message
+        .body
+        .as_deref()
+        .filter(|body| trusted && !body.trim().is_empty())
 }
 
 /// A call event from the facade. A malformed sender address never crosses
@@ -293,6 +336,56 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_removal_notice_is_personal_live_and_from_a_joined_room() {
+        let own: Jid = "david@waddle.social/linux".parse().expect("device");
+        let room = "general@muc.waddle.social";
+        let mut message = crate::session::tests::wire(room, "normal", "Ana removed you.");
+        message.timestamp = None;
+        message.call_notice = Some(waddle_xmpp_client_ffi::WaddleCallNotice {
+            code: waddle_xmpp_core::waddle_call_notice::NoticeCode::new("removed-by-moderator")
+                .expect("notice code"),
+            actor: Some("Ana".into()),
+            initiator: None,
+            sid: None,
+        });
+        let read = |msg: &waddle_xmpp_client_ffi::WaddleMessage| {
+            personal_notice(msg, &own, None, |jid| jid == room).map(str::to_owned)
+        };
+        assert_eq!(read(&message).as_deref(), Some("Ana removed you."));
+        assert!(personal_notice(&message, &own, None, |_| false).is_none());
+        message.from = Some(format!("{room}/Ana"));
+        assert!(read(&message).is_none());
+        message.from = Some(room.into());
+        message.to = Some("david@waddle.social/phone".into());
+        assert!(read(&message).is_none());
+        message.to = Some(own.to_string());
+        message.timestamp = Some("2026-10-18T12:00:00Z".into());
+        assert!(read(&message).is_none());
+    }
+
+    #[test]
+    fn administrative_notice_matches_the_initiators_service_and_bound_direct_call() {
+        let own: Jid = "david@waddle.social/linux".parse().expect("device");
+        let mut message =
+            crate::session::tests::wire("example.org", "normal", "The owner ended this call.");
+        message.timestamp = None;
+        message.call_notice = Some(waddle_xmpp_client_ffi::WaddleCallNotice {
+            code: waddle_xmpp_core::waddle_call_notice::NoticeCode::call_ended_by_owner(),
+            actor: None,
+            initiator: Some("ana@example.org".parse().expect("initiator")),
+            sid: Some("c9".into()),
+        });
+        let active = Some("ana@example.org::c9");
+        assert_eq!(
+            personal_notice(&message, &own, active, |_| false),
+            message.body.as_deref()
+        );
+        assert!(personal_notice(&message, &own, Some("ana@example.org::c8"), |_| false).is_none());
+        message.from = Some("other.example.org".into());
+        assert!(personal_notice(&message, &own, active, |_| false).is_none());
+    }
 
     fn event(from: &str, kind: WaddleCallEventKind) -> WaddleCallEvent {
         WaddleCallEvent {
