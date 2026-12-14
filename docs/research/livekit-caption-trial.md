@@ -60,8 +60,7 @@ one call. Each pass used two different eSpeak NG voices. The machine
 was the same model as in the pilot, running macOS 27.2.1, Python 3.11.18,
 Vosk 0.3.41, NumPy 2.4.6 and espeakng-loader 0.2.4. Its one-minute load
 average exceeded 100 on ten CPU cores during concurrent builds. The
-single completed load took 185 seconds. We stopped the sweep because
-further runs at this load could not establish available capacity.
+single completed load took 185 seconds. We paused the sweep until the load fell.
 
 | Segments | Worst partial p95 | Worst final p95 | Worst word error | Missing partials / finals | Peak RSS |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -69,14 +68,40 @@ further runs at this load could not establish available capacity.
 
 Both delays failed. The corpus, repeat count and background workload
 differ from the pilot. The difference cannot establish a regression or
-isolate the effect of contention. No repeated Zipformer or higher-load
-result is available for the expanded corpus.
+isolate the effect of contention.
 
-All completed measurements used synthetic audio in memory with network
-access and file writes denied by the macOS sandbox. Both engines emitted
-only aggregate measurements in the pilot. The repeated Vosk run also
-had empty stderr. We did not measure host swap or enforce the Linux
-memory limit on macOS. No call audio, transcripts or model weights
+## Expanded two-pass sweep
+
+From 15:42 to 15:54 UTC we repeated both engines on the same Mac with
+the 20-phrase corpus. We ran Zipformer (sherpa-onnx 2.0.4) then Vosk at
+each load, with one thread per math library. Each row reports the worse
+of the two pass results for each metric. Every one of the 1,200 segments
+returned a partial and a final. No load passed all the targets.
+
+| Engine | Calls | Segments | Partial p95 (s) | Final p95 (s) | Word error | Peak RSS (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Zipformer | 1 | 40 | 1.545 | 0.708 | 71.1% | 269.2 |
+| Zipformer | 2 | 80 | 1.581 | 0.711 | 71.1% | 254.0 |
+| Zipformer | 4 | 160 | 1.605 | 0.722 | 71.1% | 305.3 |
+| Zipformer | 8 | 320 | 1.691 | 0.843 | 71.1% | 293.1 |
+| Vosk | 1 | 40 | 1.546 | 0.719 | 19.3% | 204.2 |
+| Vosk | 2 | 80 | 3.260 | 3.159 | 20.2% | 255.7 |
+| Vosk | 4 | 160 | 4.135 | 4.368 | 19.1% | 432.4 |
+| Vosk | 8 | 320 | 7.224 | 10.350 | 19.1% | 698.1 |
+
+At one call, Vosk met the accuracy and final delay targets but missed
+the partial target by 46 ms. At two calls its final delay exceeded
+three seconds. Zipformer kept final delay under a second at all four
+loads, but its word error rate was over three times the limit. The
+machine was still doing other work. One-minute load averages at process
+start ranged from 10.43 to 55.73, so the figures describe this run only.
+They cannot establish a fair speed ranking or a production capacity.
+
+The macOS sandbox denied network access and file writes during
+recognition. Each of the eight processes returned only aggregate
+measurements and wrote zero bytes to stderr. Peak RSS covers the
+recognizer process. The Mac did not enforce the Linux cgroup or
+zero-swap requirement. No call audio, transcripts or model weights
 are part of this report.
 
 ## What would allow deployment
