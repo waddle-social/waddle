@@ -721,6 +721,19 @@ describe("message input editor", () => {
     expect(tiptapToRichMessage(hydrated).body).toBe(serialized.body);
   });
 
+  test("an edit keeps a remote person named everyone as a personal mention", () => {
+    const references = [{ type: "mention" as const, uri: "xmpp:alex@remote.test", begin: 2, end: 11 }];
+    const editor = createEditor(richMessageToTiptap({ body: "👋 @everyone hi", references }));
+    try {
+      editor.commands.insertContent({ type: "text", text: "!" });
+      const edited = tiptapToRichMessage(editor.getJSON());
+      expect(edited.body).toBe("👋 @everyone hi!");
+      expect(edited.references).toEqual(references);
+    } finally {
+      editor.destroy();
+    }
+  });
+
   test("hydrates existing XEP list messages as sibling TipTap list items", () => {
     const body = "- one\n- three";
     const markup: MarkupSpan[] = [

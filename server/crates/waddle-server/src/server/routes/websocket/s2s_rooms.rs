@@ -24,7 +24,7 @@
 //! administering the room (`muc#admin`, `muc#owner`, XEP-0425 moderation)
 //! with a standing the effect boundary honours for its stream. Private
 //! messages, invitations, voice requests and every extension of this
-//! deployment (calls, pins, hats, commands, forum actions, mentions) are
+//! deployment (calls, pins, hats, commands, forum actions, channel mentions) are
 //! refused or dropped. Presence and messages from a remote occupant
 //! are rebuilt from an allowlist before the room sees them
 //! ([`reduced_presence`], [`reduced_message`]): what is not named there
@@ -65,11 +65,16 @@ use waddle_xmpp::xep::xep0085::NS_CHATSTATES;
 use waddle_xmpp::xep::xep0115::NS_CAPS;
 use waddle_xmpp::xep::xep0308::NS_MESSAGE_CORRECT;
 use waddle_xmpp::xep::xep0333::NS_CHAT_MARKERS;
+use waddle_xmpp::xep::xep0372::{add_reference, extract_references_from_message, has_references};
 use waddle_xmpp::xep::xep0424::NS_MESSAGE_RETRACT;
 use waddle_xmpp::xep::xep0428::NS_FALLBACK;
 use waddle_xmpp::xep::xep0444::NS_REACTIONS;
 use waddle_xmpp::xep::xep0461::NS_REPLY;
+use waddle_xmpp::xep::xep0513::{
+    extract_explicit_mentions, mentions_exceed_threshold_from_parts, DEFAULT_MENTIONS_COUNT,
+};
 use waddle_xmpp::Stanza;
+use waddle_xmpp_core::xmpp_uri::xmpp_uri;
 use xmpp_parsers::disco::{DiscoInfoResult, DiscoItemsQuery, DiscoItemsResult};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::{Message, MessageType};
@@ -612,11 +617,54 @@ fn file_sharing_carried(payload: &Element) -> bool {
     https_sources(payload)
 }
 
+/// Only authenticated loopback senders can submit personal XEP-0372
+/// references. Rebuild them without nested payloads. Room dispatch checks
+/// each account against the same snapshot that admits the sender.
+fn carry_personal_mentions(source: &Message, reduced: &mut Message) {
+    if !has_references(source) || source.bodies.len() != 1 {
+        return;
+    }
+    let references = extract_references_from_message(source);
+    let mentions = extract_explicit_mentions(source)
+        .map(|m| m.mentions)
+        .unwrap_or_default();
+    // Dropping a personal notification modifier must never turn a quiet
+    // mention into an unconditional ping.
+    if mentions
+        .iter()
+        .any(|m| m.mentions.is_none() && (m.noping || m.active))
+        || mentions_exceed_threshold_from_parts(&mentions, &references, DEFAULT_MENTIONS_COUNT)
+    {
+        return;
+    }
+    let Some((_, body)) = source.get_best_body(vec![]) else {
+        return;
+    };
+    let length = body.chars().count();
+    for reference in references {
+        if !reference.is_mention() || reference.anchor.is_some() {
+            continue;
+        }
+        let (Some(begin), Some(end), Some(target)) =
+            (reference.begin, reference.end, reference.bare_jid())
+        else {
+            continue;
+        };
+        if begin < end
+            && end <= length
+            && target.node().is_some()
+            && reference.uri == xmpp_uri(&target)
+        {
+            add_reference(reduced, &reference);
+        }
+    }
+}
+
 /// A remote occupant's message as the room sees it: its text, its subject,
 /// its thread and the payloads [`carried_in_message`] names, each kind once
 /// except `fallback`, which a message may carry for several extensions.
 /// `None` when nothing of the message is carried.
-fn reduced_message(message: &Message) -> Option<Message> {
+fn reduced_message(message: &Message, evidence: PrincipalEvidence) -> Option<Message> {
     let mut reduced = Message::new_with_type(MessageType::Groupchat, message.to.clone());
     reduced.from = message.from.clone();
     reduced.id = message.id.clone();
@@ -633,6 +681,9 @@ fn reduced_message(message: &Message) -> Option<Message> {
         if !repeated {
             reduced.payloads.push(payload.clone());
         }
+    }
+    if matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted()) {
+        carry_personal_mentions(message, &mut reduced);
     }
     let carried =
         !reduced.bodies.is_empty() || !reduced.subjects.is_empty() || !reduced.payloads.is_empty();
@@ -1366,7 +1417,7 @@ impl Asked<'_> {
                 "You are not an occupant of this room.",
             ));
         };
-        let Some(mut message) = reduced_message(message) else {
+        let Some(mut message) = reduced_message(message, self.evidence) else {
             // Nothing a room carries between occupants: not relayed and
             // not answered.
             return RoomReplies::none();

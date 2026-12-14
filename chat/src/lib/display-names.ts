@@ -48,15 +48,14 @@ export class DisplayNameDirectory {
   lookup(jid: string | null | undefined): string | null {
     const key = personKey(jid);
     if (!key) return null;
-    const known = this.names.get(key);
-    if (known) return known;
-    let learned: string | null = null;
+    let learned = this.names.get(key) ?? null;
     try {
-      learned = this.fallback?.(key)?.trim() || null;
+      learned ??= this.fallback?.(key)?.trim() || null;
     } catch {
       learned = null;
     }
-    if (!learned) this.onMiss?.(key);
+    // A cached handle can be all we learned before the remote profile arrived.
+    if (!learned || learned === jidLocalpart(key) || learned === key) this.onMiss?.(key);
     return learned;
   }
 
