@@ -30,7 +30,7 @@ test("the scheduled runner allows just the generators that ship chart and Swift 
   expect(outputs).toContain("apps/apple/Waddle.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved");
 });
 
-test("a shared SFU update publishes one chart patch and leaves the deployment chart pin alone", () => {
+test.each(["", "@sha256:" + "a".repeat(64)])("an SFU bump updates chart metadata without moving the deployment selector (%s)", (digest) => {
   const dir = mkdtempSync(join(tmpdir(), "livekit-chart-"));
   try {
     const metadata = read(chart + "/Chart.yaml");
@@ -43,7 +43,10 @@ test("a shared SFU update publishes one chart patch and leaves the deployment ch
       const sfu = matches.find(match => match.groups?.depName === "livekit/livekit-server");
       expect(sfu?.groups?.currentValue).toBe(original.appVersion);
       mkdirSync(join(dir, dirname(file)), { recursive: true });
-      writeFileSync(join(dir, file), read(file).replace(sfu![0], sfu![0].replace(original.appVersion, next)));
+      const updatedPin = sfu![0].replace(/v?\d+\.\d+\.\d+(?:@sha256:[a-f0-9]{64})?$/, next + digest);
+      expect(new RegExp(manager.matchStrings[0]).exec(updatedPin)?.groups?.currentDigest)
+        .toBe(digest.slice(1) || undefined);
+      writeFileSync(join(dir, file), read(file).replace(sfu![0], updatedPin));
     }
     const path = join(dir, chart, "Chart.yaml");
     writeFileSync(path, metadata);
