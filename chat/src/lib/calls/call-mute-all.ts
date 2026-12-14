@@ -1,4 +1,5 @@
 import { atom } from "nanostores";
+import { $removeOffered, REMOVE_COMMAND_NODE } from "./call-remove";
 import { toast } from "@/ui/toaster";
 import { barePeerJid } from "@/lib/xmpp/jid";
 import { NS_ADHOC_COMMANDS } from "@/lib/xmpp/extension-commands/constants";
@@ -53,25 +54,30 @@ export function resetMuteAllState(): void {
   clearDiscoveryRetryTimer();
   $muteAllOffered.set(false);
   $muteAllPending.set(false);
+  $removeOffered.set(false);
 }
 
-export async function discoverRoomCallMuteAll(
+async function discoverHostCommands(
   xmpp: XmppSendIq,
   roomJid: string,
-): Promise<boolean> {
+): Promise<Set<string>> {
   const bareRoom = barePeerJid(roomJid).trim();
-  if (!bareRoom) return false;
+  if (!bareRoom) return new Set();
   try {
     const items = await rawDiscoItems(xmpp, bareRoom, NS_ADHOC_COMMANDS, {
       throwOnError: true,
     });
-    return items.some((item) => item.node === MUTE_ALL_COMMAND_NODE);
+    return new Set(items.flatMap(item => item.jid === bareRoom && item.node ? [item.node] : []));
   } catch (err) {
     // The server answers item-not-found when the room offers us no
     // command. That is a definite "not offered"; retry anything else.
-    if (DEFINITE_REFUSALS.has(stanzaErrorCondition(err) ?? "")) return false;
+    if (DEFINITE_REFUSALS.has(stanzaErrorCondition(err) ?? "")) return new Set();
     throw err;
   }
+}
+
+export async function discoverRoomCallMuteAll(xmpp: XmppSendIq, roomJid: string): Promise<boolean> {
+  return (await discoverHostCommands(xmpp, roomJid)).has(MUTE_ALL_COMMAND_NODE);
 }
 
 const DEFINITE_REFUSALS = new Set(["item-not-found", "forbidden", "feature-not-implemented"]);
@@ -159,6 +165,7 @@ export async function refreshMuteAllAvailability(
   options?: { retryDelaysMs?: readonly number[] },
 ): Promise<void> {
   const gen = ++availabilityGen;
+  $removeOffered.set(false);
   clearDiscoveryRetryTimer();
   if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) {
     $muteAllOffered.set(false);
@@ -170,13 +177,14 @@ export async function refreshMuteAllAvailability(
 
   const attempt = async (retryIndex: number): Promise<void> => {
     try {
-      const offered = await discoverRoomCallMuteAll(xmpp, callState.peer);
+      const offered = await discoverHostCommands(xmpp, callState.peer);
       if (gen !== availabilityGen) return;
       if (!isSameActiveMucCall(targetRoom, targetSid)) {
         $muteAllOffered.set(false);
         return;
       }
-      $muteAllOffered.set(offered);
+      $muteAllOffered.set(offered.has(MUTE_ALL_COMMAND_NODE));
+      $removeOffered.set(offered.has(REMOVE_COMMAND_NODE));
     } catch {
       if (gen !== availabilityGen) return;
       if (!isSameActiveMucCall(targetRoom, targetSid)) {

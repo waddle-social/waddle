@@ -4464,7 +4464,11 @@ export class BrowserXmppClient {
       });
       return;
     }
-    if (message.call_notice && consumeCallEndNotice(message, this.fullJid)) return;
+    if (
+      message.call_notice
+      && (message.call_notice.code !== "removed-by-moderator" || this.isBareRoomJid(message.from))
+      && consumeCallEndNotice(message, this.fullJid)
+    ) return;
     if (
       message.call_notice?.code === MUTED_BY_MODERATOR_CODE
       && this.isBareRoomJid(message.from)
