@@ -47,7 +47,7 @@ async fn open_room_call(path: &Path) -> Fixture {
 }
 
 #[tokio::test]
-async fn lock_survives_reopening_the_database_and_expires_with_its_binding() {
+async fn lock_and_reconnect_eligibility_survive_reopening_the_database() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let path = dir.path().join("tenant.db");
     build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
@@ -97,6 +97,17 @@ async fn lock_survives_reopening_the_database_and_expires_with_its_binding() {
             CallBindingError::CallLocked
         ))
     ));
+}
+
+#[tokio::test]
+async fn a_locked_call_ends_without_locking_the_next_call_in_the_room() {
+    // Terminal Muji cleanup needs a live room actor. The cold-restart
+    // fixture exercises durable admission before the room has reloaded.
+    let (fixture, mut host, _, binding) = live_mute_fixture().await;
+    completion_note(set_lock(&mut host, NS_CALL_LOCK).await);
+    let call = binding.call_id.clone();
+    let (_, authority) = fixture.manager.authorities().await.remove(0);
+    let newcomer = Identity::from_jid("bob@example.com/web".parse().expect("new account"));
     assert!(fixture
         .manager
         .end_confirmed(&binding, BindingEndReason::Completed)
