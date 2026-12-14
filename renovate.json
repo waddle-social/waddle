@@ -1,0 +1,93 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["bun", "cargo", "gradle", "xcodegen", "custom.regex", "pep621", "pip_requirements"],
+  "automerge": false,
+  "dependencyDashboard": {
+    "enabled": false
+  },
+  "semanticCommits": "enabled",
+  "semanticCommitScope": "deps",
+  "commitBody": "Keep call dependencies current under the LiveKit version policy.\n\nDirective: Review ATTENTION release notes before merging",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "infrastructure/waddle.cloud/charts/livekit-sfu/values.yaml",
+        "infrastructure/waddle.cloud/gitops/livekit-sfu/helmrelease.yaml"
+      ],
+      "matchStrings": [
+        "repository: +[\"']?(?<depName>[a-z0-9./_-]+)[\"']?\\s+tag: +[\"']?(?<currentValue>v?[0-9][a-zA-Z0-9._-]*)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchPackageNames": ["livekit-client", "@livekit/track-processors", "@livekit/agents"],
+      "enabled": true,
+      "rangeStrategy": "bump"
+    },
+    {
+      "matchManagers": ["gradle"],
+      "matchPackageNames": ["io.livekit:livekit-android"],
+      "enabled": true
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["livekit"],
+      "enabled": true
+    },
+    {
+      "matchManagers": ["pep621", "pip_requirements"],
+      "matchPackageNames": ["livekit-agents"],
+      "enabled": true
+    },
+    {
+      "matchManagers": ["xcodegen"],
+      "matchPackageNames": ["livekit/client-sdk-swift"],
+      "enabled": true,
+      "postUpgradeTasks": {
+        "commands": ["bun scripts/sync-livekit-swift.ts"],
+        "executionMode": "branch",
+        "fileFilters": [
+          "apps/apple/Waddle.xcodeproj/project.pbxproj",
+          "apps/apple/Waddle.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+        ]
+      }
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "groupName": "livekit chart images",
+      "postUpgradeTasks": {
+        "commands": ["bun scripts/sync-livekit-chart.ts"],
+        "executionMode": "branch",
+        "fileFilters": ["infrastructure/waddle.cloud/charts/livekit-sfu/Chart.yaml"]
+      },
+      "enabled": true,
+      "prBodyNotes": [
+        "Merging a shared SFU image update can roll production. Confirm an empty-call window and dedicated SFU notice before merging."
+      ]
+    }
+  ],
+  "includePaths": [
+    "apps/android/gradle/libs.versions.toml",
+    "apps/apple/project.yml",
+    "apps/linux/Cargo.toml",
+    "apps/linux/Cargo.lock",
+    "infrastructure/waddle.cloud/charts/livekit-sfu/values.yaml",
+    "infrastructure/waddle.cloud/gitops/livekit-sfu/helmrelease.yaml",
+    "**/pyproject.toml",
+    "**/requirements*.txt",
+    "**/package.json",
+    "**/bun.lock"
+  ],
+  "prBodyNotes": [
+    "Read each intervening ATTENTION release note and check generated files before merging. Follow the [LiveKit release policy](https://github.com/waddle-social/waddle/blob/main/infrastructure/waddle.cloud/docs/livekit-versions.md)."
+  ]
+}
