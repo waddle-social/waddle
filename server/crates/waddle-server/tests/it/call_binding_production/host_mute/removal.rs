@@ -11,12 +11,14 @@ use waddle_xmpp::admin::NS_CALL_REMOVE;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType, FromElement, ToElement};
 use waddle_xmpp::xep::xep0050::{Action, Command, Status};
 use waddle_xmpp::xep::xep_waddle_call_notice::NS_WADDLE_CALL_NOTICE;
+use waddle_xmpp_core::types::Role;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::DefinedCondition;
 
 use super::super::participant_notices::{
     full_jid, join_call, join_call_response, join_room, receive_body, room,
 };
+use super::races::set_role;
 use super::{assert_error, completion_note, live_mute_fixture};
 
 async fn send(client: &mut WsXmppClient, command: Command) -> Iq {
@@ -160,6 +162,42 @@ async fn select_bob(host: &mut WsXmppClient) -> Command {
         .with_session_id(prompt.session_id.expect("session"))
         .with_action(Action::Complete)
         .with_form(submitted)
+}
+
+#[tokio::test]
+async fn a_participant_nick_cannot_make_a_moderators_other_device_removable() {
+    let (fixture, mut host, admin, binding) = live_mute_fixture().await;
+    let mut bob = fixture.client("bob").await;
+    join_room(&mut bob, "bob").await;
+    join_call(&mut bob, "before-promotion").await;
+    admin
+        .occupancy
+        .lock()
+        .expect("occupancy")
+        .push(LiveParticipant {
+            identity: Identity::from_jid(full_jid(&bob)),
+            participant_sid: Some(ParticipantSid::try_new("PA_bob").expect("sid")),
+            media_generation: None,
+            binding_id: Some(binding.id),
+            jti_hash: None,
+        });
+    let complete = select_bob(&mut host).await;
+    let mut phone = fixture.resource("bob", "phone").await;
+    join_room(&mut phone, "bob-phone").await;
+    set_role(&mut host, "bob", Role::Moderator).await;
+
+    // The second nickname remains a participant, but removal would eject
+    // and block the moderator's entire account.
+    assert_error(
+        send(&mut host, complete).await,
+        DefinedCondition::ItemNotFound,
+    );
+    completion_note(send(&mut host, Command::new(NS_CALL_REMOVE)).await);
+    let outbox = fixture
+        .manager
+        .binding_outbox(&binding.call_id)
+        .expect("outbox");
+    assert_eq!(outbox.queue_stats().await.expect("stats").queued_count, 0);
 }
 
 #[tokio::test]

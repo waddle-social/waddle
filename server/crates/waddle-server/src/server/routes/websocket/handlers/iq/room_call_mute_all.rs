@@ -133,12 +133,17 @@ pub(super) async fn authorize(
         .filter(|occupant| occupant.role == Role::Moderator)
         .flat_map(|occupant| snapshot.occupant_sessions(&occupant.nick))
         .collect();
-    let participants = snapshot
+    let mut participants: HashMap<_, _> = snapshot
         .occupants
         .values()
         .filter(|occupant| occupant.role != Role::Moderator)
         .map(|occupant| (occupant.real_jid.to_bare(), occupant.nick.clone()))
         .collect();
+    // Removal affects the entire account. A second nick with a lesser
+    // role must not make any moderator's devices eligible for removal.
+    for moderator in &moderators {
+        participants.remove(&moderator.to_bare());
+    }
     Ok(RoomCommandEligibility::Offered(AuthorizedHost {
         participants,
         room_actor,
