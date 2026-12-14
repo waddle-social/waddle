@@ -210,6 +210,12 @@ pub enum CallAuditEvent {
         reason: ParticipantLeaveReason,
         result: AuditResult,
     },
+    /// The durable removal decision and its provider ejections commit together.
+    HostRemove {
+        actor: AuditActor,
+        sfu: SfuId,
+        subject: CallParticipant,
+    },
     /// Recorded before the provider requests. This is an intent, not a result.
     HostMuteAll {
         actor: AuditActor,
@@ -225,6 +231,7 @@ impl CallAuditEvent {
             Self::Ended { .. } => "call_ended",
             Self::ParticipantJoined { .. } => "participant_joined",
             Self::ParticipantLeft { .. } => "participant_left",
+            Self::HostRemove { .. } => "host_remove",
             Self::HostMuteAll { .. } => "host_mute_all",
         }
     }
@@ -235,6 +242,7 @@ impl CallAuditEvent {
             | Self::Ended { actor, .. }
             | Self::ParticipantJoined { actor, .. }
             | Self::ParticipantLeft { actor, .. }
+            | Self::HostRemove { actor, .. }
             | Self::HostMuteAll { actor, .. } => actor,
         }
     }
@@ -244,6 +252,7 @@ impl CallAuditEvent {
             Self::Started { sfu, .. }
             | Self::Ended { sfu, .. }
             | Self::ParticipantLeft { sfu, .. }
+            | Self::HostRemove { sfu, .. }
             | Self::HostMuteAll { sfu, .. } => Some(*sfu),
             Self::ParticipantJoined { .. } => None,
         }
@@ -251,9 +260,9 @@ impl CallAuditEvent {
 
     fn subjects(&self) -> impl Iterator<Item = &CallParticipant> {
         let (subject, targets) = match self {
-            Self::ParticipantJoined { subject, .. } | Self::ParticipantLeft { subject, .. } => {
-                (Some(subject), &[][..])
-            }
+            Self::HostRemove { subject, .. }
+            | Self::ParticipantJoined { subject, .. }
+            | Self::ParticipantLeft { subject, .. } => (Some(subject), &[][..]),
             Self::HostMuteAll { targets, .. } => (None, targets.as_slice()),
             Self::Started { .. } | Self::Ended { .. } => (None, &[][..]),
         };

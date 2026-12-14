@@ -40,6 +40,7 @@ fn serving_sfu() -> Arc<dyn waddle_sfu::SfuService> {
         waddle_sfu::LiveKitSfu::try_new(waddle_sfu::SfuConfig {
             api_key: waddle_sfu::ApiKey::new("APIlifecycle"),
             api_secret: secret.clone(),
+            webhook_api_key: None,
             webhook_secret: secret,
             ws_url: waddle_sfu::WebsocketUrl::try_new(
                 "wss://livekit.test/".parse().expect("valid url"),
@@ -84,6 +85,7 @@ fn ctx(jid: &FullJid) -> StanzaContext<'_> {
         domain: "waddle.test",
         full_jid: jid,
         occupant_session: None,
+        muc_domain: Some("muc.waddle.test"),
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: None,

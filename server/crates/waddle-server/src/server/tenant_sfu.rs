@@ -36,6 +36,10 @@ pub enum InvalidTenantSfu {
     WsUrl,
     #[error("calls.sfu.apiKey must not be empty")]
     ApiKey,
+    #[error("calls.sfu.webhookApiKey must not be empty")]
+    WebhookApiKey,
+    #[error("SFU issuer name already used by another SFU")]
+    DuplicateKey,
     #[error("calls.sfu.turnHost must not be empty")]
     TurnHost,
     #[error("calls.sfu.{field} must be a port in 1..=65535")]
@@ -60,6 +64,7 @@ pub enum InvalidTenantSfu {
 /// What the routing table needs of the environment to build dedicated SFUs.
 pub struct TenantSfuEnvironment {
     secrets_dir: Option<PathBuf>,
+    reserved_keys: std::collections::HashSet<String>,
     /// Where an SFU reports a teardown it could not run, bound once the
     /// durable outbox exists. Dedicated SFUs are built earlier than the
     /// outbox, so they hold the slot, not the sink.
@@ -80,8 +85,21 @@ impl TenantSfuEnvironment {
     pub fn new(secrets_dir: Option<PathBuf>) -> Self {
         Self {
             secrets_dir,
+            reserved_keys: std::collections::HashSet::new(),
             teardown_failure_sink: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Shared and retained shared endpoints reserve their names before the
+    /// first manifest is accepted. Keep those reservations across reloads.
+    pub(crate) fn for_deployment(secrets_dir: Option<PathBuf>) -> anyhow::Result<Self> {
+        let mut environment = Self::new(secrets_dir);
+        environment.reserved_keys = crate::call_binding_runtime::shared_issuer_names()?;
+        Ok(environment)
+    }
+
+    pub(crate) fn reserved_key(&self, name: &str) -> bool {
+        self.reserved_keys.contains(name)
     }
 
     /// Bind the sink every dedicated SFU reports unrunnable teardowns to,
@@ -127,6 +145,14 @@ pub struct DedicatedSfu {
 }
 
 impl DedicatedSfu {
+    /// Both API and webhook names must be unique across providers. A single
+    /// SFU using the same name for both claims it only once.
+    pub(crate) fn signing_names(&self) -> impl Iterator<Item = &str> {
+        let api = self.config.api_key.as_str();
+        let issuer = self.config.webhook_issuer().as_str();
+        std::iter::once(api).chain((api != issuer).then_some(issuer))
+    }
+
     /// Whether `config` is what this SFU runs.
     pub fn runs(&self, config: &SfuConfig) -> bool {
         same_config(&self.config, config)
@@ -151,6 +177,7 @@ impl DedicatedSfu {
 fn same_config(a: &SfuConfig, b: &SfuConfig) -> bool {
     a.api_key.as_str() == b.api_key.as_str()
         && a.api_secret.as_bytes() == b.api_secret.as_bytes()
+        && a.webhook_issuer().as_str() == b.webhook_issuer().as_str()
         && a.webhook_secret.as_bytes() == b.webhook_secret.as_bytes()
         && a.ws_url == b.ws_url
         && a.turn_host == b.turn_host
@@ -197,6 +224,13 @@ pub(crate) fn validate_dedicated_sfu_spec(
     let endpoint = validate_sfu_endpoint(&spec.ws_url, true)?;
     if spec.api_key.trim().is_empty() {
         return Err(InvalidTenantSfu::ApiKey);
+    }
+    if spec
+        .webhook_api_key
+        .as_ref()
+        .is_some_and(|key| key.trim().is_empty())
+    {
+        return Err(InvalidTenantSfu::WebhookApiKey);
     }
     if spec.turn_host.trim().is_empty() {
         return Err(InvalidTenantSfu::TurnHost);
@@ -266,6 +300,10 @@ pub fn sfu_config_from_spec(
     Ok(SfuConfig {
         api_key: ApiKey::new(spec.api_key.trim()),
         api_secret,
+        webhook_api_key: spec
+            .webhook_api_key
+            .as_deref()
+            .map(|key| ApiKey::new(key.trim())),
         webhook_secret,
         ws_url,
         turn_host: TurnHost::new(spec.turn_host.trim()),

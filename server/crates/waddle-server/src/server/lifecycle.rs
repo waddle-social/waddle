@@ -212,9 +212,9 @@ pub async fn start_with_config(
                 super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
                     fallback_tenant.clone(),
                     &set.manifests,
-                    super::tenant_sfu::TenantSfuEnvironment::new(
+                    super::tenant_sfu::TenantSfuEnvironment::for_deployment(
                         server_config.tenancy.tenant_secrets_dir.clone(),
-                    ),
+                    )?,
                     deployment_call_settings.clone(),
                 );
             if let Some(file) = accepting.default_tenant_file_rejection(&set.rejected_files) {
@@ -307,9 +307,9 @@ pub async fn start_with_config(
             super::tenant_routing::TenantHostResolver::multi_tenant_isolated_in(
                 fallback_tenant.clone(),
                 &tenant_manifests,
-                super::tenant_sfu::TenantSfuEnvironment::new(
+                super::tenant_sfu::TenantSfuEnvironment::for_deployment(
                     server_config.tenancy.tenant_secrets_dir.clone(),
-                ),
+                )?,
                 deployment_call_settings,
             );
         super::tenant_routing::record_rejections(&rejected);

@@ -378,7 +378,7 @@ fn a_router_without_a_shared_sfu_serves_only_a_tenant_with_its_own_sfu() {
 
 fn grant(sfu: &dyn SfuService, call: &CallId, identity: &Identity) -> MintGrant {
     TenantCallsPolicy::UNRESTRICTED
-        .authorize(sfu, "tenant.test", call, identity)
+        .authorize(sfu, "tenant.test", Some("muc.tenant.test"), call, identity)
         .expect("test call admitted")
 }
 
@@ -400,6 +400,7 @@ fn provider(host: &str, admin: Arc<ListingAdmin>) -> Arc<TenantSfu> {
     let config = SfuConfig {
         api_key: ApiKey::new(host),
         api_secret: secret.clone(),
+        webhook_api_key: None,
         webhook_secret: secret,
         ws_url: WebsocketUrl::try_new(format!("wss://{host}/").parse().expect("test URL"))
             .expect("ws URL"),
@@ -567,6 +568,10 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
     router.register_call_participant(&bound, &alice);
     dedicated.set(Some(new.clone()));
 
+    let issuer = ApiKey::new("old.test");
+    let signer = router.webhook_signer(&issuer).expect("draining signer");
+    assert!(router.accepts_webhook(&bound, &issuer, &signer));
+    assert!(!router.accepts_webhook(&fresh, &issuer, &signer));
     let token = router
         .issue_join_token(
             &grant(&router, &bound, &alice),
@@ -671,6 +676,7 @@ async fn bound_call_keeps_original_provider_and_filters_reconciliation_after_rep
         .is_err());
     assert!(!router.release_binding(&bound, binding()));
     assert!(router.release_binding(&bound, id));
+    assert!(router.webhook_signer(&issuer).is_none());
     let successor = binding();
     router
         .install_binding(bound.clone(), successor, new)

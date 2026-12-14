@@ -55,21 +55,22 @@ impl TenantCallsPolicy {
     }
 
     /// Whether `identity` may be minted a token for `call_id` on the tenant
-    /// whose XMPP domain is `tenant_domain`. Checks run in the order of the
-    /// variants of [`CallsDenial`]. The counts are read from `sfu`, which
+    /// with the given account and optional MUC domains. Checks follow the
+    /// order of [`CallsDenial`]. The counts are read from `sfu`, which
     /// knows one process's calls: passing here does not take a room or a
     /// seat. The call binding store does that, across replicas.
     pub fn authorize(
         &self,
         sfu: &dyn SfuService,
         tenant_domain: &str,
+        muc_domain: Option<&str>,
         call_id: &CallId,
         identity: &Identity,
     ) -> Result<MintGrant, CallsDenial> {
         if !self.enabled {
             return Err(CallsDenial::Disabled);
         }
-        if !call_belongs_to_tenant(call_id, tenant_domain) {
+        if !call_belongs_to_tenant(call_id, tenant_domain, muc_domain) {
             return Err(CallsDenial::ForeignRoom);
         }
         if let Some(limit) = self.max_concurrent_rooms {
@@ -77,7 +78,7 @@ impl TenantCallsPolicy {
             if !active.contains(call_id) {
                 let held = active
                     .iter()
-                    .filter(|call| call_belongs_to_tenant(call, tenant_domain))
+                    .filter(|call| call_belongs_to_tenant(call, tenant_domain, muc_domain))
                     .count();
                 if held >= limit as usize {
                     return Err(CallsDenial::RoomLimit { limit });
@@ -211,9 +212,16 @@ impl CallRoomOwner {
             .filter(|initiator| initiator.node().is_some())
             .map(Self::Initiator)
     }
+
+    fn belongs_to(&self, account_domain: &str, muc_domain: Option<&str>) -> bool {
+        match self {
+            Self::MucRoom(room) => muc_domain == Some(room.domain().as_str()),
+            Self::Initiator(initiator) => initiator.domain().as_str() == account_domain,
+        }
+    }
 }
 
-/// Immutable ownership boundary of a dedicated SFU, including the actual
+/// Ownership boundary of a tenant's calls, including the actual
 /// configured MUC service (which need not be derived from the account domain).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallTenantScope {
@@ -229,34 +237,32 @@ impl CallTenantScope {
         }
     }
 
+    pub fn account_domain(&self) -> &str {
+        self.account_domain.as_str()
+    }
+
+    pub fn muc_domain(&self) -> Option<&str> {
+        self.muc_domain.as_ref().map(|domain| domain.as_str())
+    }
+
     pub fn owns(&self, owner: &CallRoomOwner) -> bool {
-        match owner {
-            CallRoomOwner::MucRoom(room) => self
-                .muc_domain
-                .as_ref()
-                .is_some_and(|domain| domain.as_str() == room.domain().as_str()),
-            CallRoomOwner::Initiator(account) => {
-                self.account_domain.as_str() == account.domain().as_str()
-            }
-        }
+        owner.belongs_to(self.account_domain(), self.muc_domain())
     }
 
     pub fn owns_call(&self, call_id: &CallId) -> bool {
-        CallRoomOwner::parse(call_id.as_str()).is_some_and(|owner| self.owns(&owner))
+        call_belongs_to_tenant(call_id, self.account_domain(), self.muc_domain())
     }
 }
 
-/// Whether `call_id` names a room of the tenant whose XMPP domain is
-/// `tenant_domain`: a MUC room on `muc.<tenant_domain>`, or a 1:1 call
-/// (`<initiator bare JID>::<sid>`) whose initiator is an account of the tenant.
-pub fn call_belongs_to_tenant(call_id: &CallId, tenant_domain: &str) -> bool {
-    match CallRoomOwner::parse(call_id.as_str()) {
-        Some(CallRoomOwner::MucRoom(room)) => {
-            room.domain().as_str() == format!("muc.{tenant_domain}")
-        }
-        Some(CallRoomOwner::Initiator(initiator)) => initiator.domain().as_str() == tenant_domain,
-        None => false,
-    }
+/// Whether the configured MUC service owns a group call or the account
+/// domain owns the initiator of a direct call.
+fn call_belongs_to_tenant(
+    call_id: &CallId,
+    account_domain: &str,
+    muc_domain: Option<&str>,
+) -> bool {
+    CallRoomOwner::parse(call_id.as_str())
+        .is_some_and(|owner| owner.belongs_to(account_domain, muc_domain))
 }
 
 #[cfg(test)]
@@ -299,19 +305,14 @@ mod tests {
 
     #[test]
     fn muc_rooms_belong_to_their_own_tenants_muc_service() {
-        assert!(call_belongs_to_tenant(
-            &call("r@muc.a.example"),
-            "a.example"
-        ));
-        assert!(!call_belongs_to_tenant(
-            &call("r@muc.b.example"),
-            "a.example"
-        ));
-        assert!(!call_belongs_to_tenant(&call("r@a.example"), "a.example"));
-        assert!(!call_belongs_to_tenant(
-            &call("r@muc.a.example.evil"),
-            "a.example"
-        ));
+        let scope = CallTenantScope::new(
+            "a.example".parse().expect("domain"),
+            Some("muc.a.example".parse().expect("MUC domain")),
+        );
+        assert!(scope.owns_call(&call("r@muc.a.example")));
+        assert!(!scope.owns_call(&call("r@muc.b.example")));
+        assert!(!scope.owns_call(&call("r@a.example")));
+        assert!(!scope.owns_call(&call("r@muc.a.example.evil")));
     }
 
     #[test]
@@ -347,15 +348,10 @@ mod tests {
 
     #[test]
     fn one_to_one_calls_belong_to_the_initiators_tenant() {
-        assert!(call_belongs_to_tenant(
-            &call("alice@a.example::sid-1"),
-            "a.example"
-        ));
-        assert!(!call_belongs_to_tenant(
-            &call("alice@b.example::sid-1"),
-            "a.example"
-        ));
-        assert!(!call_belongs_to_tenant(&call("sid-only"), "a.example"));
-        assert!(!call_belongs_to_tenant(&call("::sid"), "a.example"));
+        let scope = CallTenantScope::new("a.example".parse().expect("domain"), None);
+        assert!(scope.owns_call(&call("alice@a.example::sid-1")));
+        assert!(!scope.owns_call(&call("alice@b.example::sid-1")));
+        assert!(!scope.owns_call(&call("sid-only")));
+        assert!(!scope.owns_call(&call("::sid")));
     }
 }

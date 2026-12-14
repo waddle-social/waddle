@@ -1,11 +1,16 @@
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 use waddle_sfu::{CallId, CallRoomOwner};
-use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST};
+use waddle_xmpp::admin::{
+    NS_ADMIN_AUDIT_EXPORT, NS_ADMIN_AUDIT_LIST, NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL,
+    NS_ADMIN_CALLS_LIST,
+};
 use waddle_xmpp::commands::Action;
 
 use super::implementation::{insert_record, AuditKind, InsertRecord};
-use super::{current_trace_id, AccountSubject, AuditActor, AuditResult, AuditTrailError};
+use super::{
+    current_trace_id, AccountSubject, AuditActor, AuditFilters, AuditResult, AuditTrailError,
+};
 use crate::call_binding::BindingId;
 use crate::db::WriteTransaction;
 
@@ -31,11 +36,15 @@ pub(crate) enum OwnerCallNode {
     List,
     End,
     EndAll,
+    AuditList,
+    AuditExport,
 }
 
 impl OwnerCallNode {
     pub(crate) fn parse(node: &str) -> Option<Self> {
         match node {
+            NS_ADMIN_AUDIT_LIST => Some(Self::AuditList),
+            NS_ADMIN_AUDIT_EXPORT => Some(Self::AuditExport),
             NS_ADMIN_CALLS_LIST => Some(Self::List),
             NS_ADMIN_CALLS_END => Some(Self::End),
             NS_ADMIN_CALLS_END_ALL => Some(Self::EndAll),
@@ -62,6 +71,10 @@ pub(crate) enum OwnerCallCommand<'a> {
     },
     EndAll {
         requested_count: u64,
+    },
+    AuditRead {
+        filters: &'a AuditFilters,
+        export: bool,
     },
     Action {
         node: OwnerCallNode,
@@ -97,6 +110,8 @@ impl OwnerCallCommand<'_> {
             Self::EndAllPrompt => "owner_calls_end_all_prompted",
             Self::End { .. } => "owner_call_end_requested",
             Self::EndAll { .. } => "owner_calls_end_all_requested",
+            Self::AuditRead { export: false, .. } => "operator_audit_read",
+            Self::AuditRead { export: true, .. } => "operator_audit_exported",
             Self::Action { .. } => "owner_call_command_action",
         };
         let (binding_id, call_id) = match self {

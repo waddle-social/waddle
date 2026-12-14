@@ -52,6 +52,7 @@ fn provider_config(endpoint: &str) -> SfuConfig {
     SfuConfig {
         api_key: ApiKey::new("api-key"),
         api_secret: ApiSecret::from_text("test-only-api-secret-at-least-32-bytes").expect("secret"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text("test-only-webhook-secret-at-least-32-bytes")
             .expect("secret"),
         ws_url: WebsocketUrl::try_new(endpoint.parse().expect("url")).expect("endpoint"),

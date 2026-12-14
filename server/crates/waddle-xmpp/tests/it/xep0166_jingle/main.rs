@@ -86,6 +86,7 @@ fn fixture_livekit_sfu() -> Arc<LiveKitSfu> {
         api_key: ApiKey::new("APIxxxxxxxx"),
         api_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
         ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().unwrap()).unwrap(),
@@ -105,6 +106,7 @@ fn ctx<'a>(jid: &'a FullJid) -> StanzaContext<'a> {
         domain: "waddle.test",
         full_jid: jid,
         occupant_session: None,
+        muc_domain: Some("muc.waddle.test"),
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: None,

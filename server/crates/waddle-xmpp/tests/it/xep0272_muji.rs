@@ -293,6 +293,7 @@ fn fixture_livekit_sfu() -> Arc<LiveKitSfu> {
         api_key: ApiKey::new("APIxxxxxxxx"),
         api_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
         ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().unwrap()).unwrap(),
@@ -326,6 +327,7 @@ fn ctx<'a>(jid: &'a jid::FullJid) -> StanzaContext<'a> {
         domain: TEST_DOMAIN,
         full_jid: jid,
         occupant_session: Some(test_occupant_session()),
+        muc_domain: Some("muc.waddle.test"),
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: Some(waddle_sfu::MediaCapabilities::from_muc_voice(
@@ -492,6 +494,30 @@ fn local_muji_mixer_jid_passes_federation_guard() {
 }
 
 #[test]
+fn only_the_configured_muc_service_can_receive_room_call_tokens() {
+    let jid = test_full_jid();
+    let handler = JingleHandler::new(fixture_sfu());
+    let context = StanzaContext {
+        muc_domain: Some("conference.waddle.test"),
+        ..ctx(&jid)
+    };
+    let join = |room, sid| {
+        let iq = muji_session_initiate_iq(TEST_INITIATOR, "calls.waddle.test", room, sid);
+        handler.handle(&iq, &context)
+    };
+    let accepted = join("room@conference.waddle.test", "configured");
+    assert!(
+        has_session_accept_to(&accepted, TEST_INITIATOR),
+        "{accepted:?}"
+    );
+    let denied = join("room@muc.waddle.test", "derived");
+    assert_eq!(
+        first_error_condition(&denied),
+        Some(DefinedCondition::BadRequest)
+    );
+}
+
+#[test]
 fn local_muji_session_accept_uses_focus_responder_without_initiator_attr() {
     // XEP-0166 only recommends echoing `initiator` on actions sent
     // by the responder. The Muji focus is the authenticated sender
@@ -577,7 +603,7 @@ fn muji_with_foreign_room_jid_is_rejected_as_bad_request() {
     // Payload gate (distinct from the peer-JID federation guard):
     // even when the IQ is correctly addressed to the LOCAL mixer,
     // the `<muji room='…'/>` JID must reference a room on this
-    // server's MUC service (`muc.<ctx.domain>`). Otherwise a local
+    // tenant's configured MUC service. Otherwise a local
     // user could pollute our LiveKit namespace with arbitrary
     // attacker-supplied call ids and register themselves into a
     // participant registry keyed by a foreign room JID.
@@ -782,6 +808,7 @@ fn fixture_sfu_with_admin(admin: Arc<RecordingAdmin>) -> Arc<dyn SfuService> {
         api_key: ApiKey::new("APIxxxxxxxx"),
         api_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
         ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().unwrap()).unwrap(),
@@ -1009,6 +1036,7 @@ fn ctx_with_caps<'a>(
         domain: TEST_DOMAIN,
         full_jid: jid,
         occupant_session: Some(test_occupant_session()),
+        muc_domain: Some("muc.waddle.test"),
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: caps,
@@ -1025,6 +1053,7 @@ fn ctx_with_caps_and_session<'a>(
         domain: TEST_DOMAIN,
         full_jid: jid,
         occupant_session,
+        muc_domain: Some("muc.waddle.test"),
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: caps,
@@ -1077,6 +1106,7 @@ fn muji_initiate_with_context_generation_binds_the_sfu_registration() {
                 api_key: ApiKey::new("APIxxxxxxxx"),
                 api_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
                     .expect("test secret meets min length"),
+                webhook_api_key: None,
                 webhook_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
                     .expect("test secret meets min length"),
                 ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().unwrap()).unwrap(),
@@ -1185,6 +1215,7 @@ fn muji_initiate_without_context_generation_is_refused_and_does_not_register() {
                 api_key: ApiKey::new("APIxxxxxxxx"),
                 api_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
                     .expect("test secret meets min length"),
+                webhook_api_key: None,
                 webhook_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
                     .expect("test secret meets min length"),
                 ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().unwrap()).unwrap(),

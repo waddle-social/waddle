@@ -13,7 +13,8 @@ use waddle_server::test_support::make_deployment_owner;
 use waddle_sfu::{AdminCallSite, CallId};
 use waddle_xmpp::admin::call_fields;
 use waddle_xmpp::admin::{
-    NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST, NS_ADMIN_USERS_LIST,
+    NS_ADMIN_AUDIT_EXPORT, NS_ADMIN_AUDIT_LIST, NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL,
+    NS_ADMIN_CALLS_LIST, NS_ADMIN_USERS_LIST,
 };
 use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
 use waddle_xmpp::ns::STANZAS;
@@ -117,8 +118,10 @@ async fn operator_discovers_only_call_commands_and_lists_in_the_target_trail() {
         .children()
         .filter_map(|item| item.attr("node"))
         .collect();
-    assert_eq!(offered.len(), 3, "{items:?}");
+    assert_eq!(offered.len(), 5, "{items:?}");
     for node in [
+        NS_ADMIN_AUDIT_LIST,
+        NS_ADMIN_AUDIT_EXPORT,
         NS_ADMIN_CALLS_LIST,
         NS_ADMIN_CALLS_END,
         NS_ADMIN_CALLS_END_ALL,

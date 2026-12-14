@@ -21,6 +21,7 @@ fn dedicated(endpoint: &str, credential_file: &str) -> ProviderDescriptor {
         ws_url: endpoint.to_owned(),
         api_key: "dedicated-key".to_owned(),
         api_secret_file: credential_file.to_owned(),
+        webhook_api_key: Some("hook-tenant-test".to_owned()),
         webhook_secret_file: None,
         turn_host: "turn.example".to_owned(),
         turn_tls_port: Some(443),

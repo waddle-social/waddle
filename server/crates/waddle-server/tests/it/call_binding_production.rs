@@ -167,6 +167,7 @@ fn provider() -> (ProviderDescriptor, Arc<TenantSfu>, Arc<CountingAdmin>) {
     let config = SfuConfig {
         api_key: ApiKey::new("fixture-binding-key"),
         api_secret: ApiSecret::from_text(SECRET).expect("fixture secret"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text(SECRET).expect("fixture secret"),
         ws_url: WebsocketUrl::try_new(PROVIDER_URL.parse().expect("URL")).expect("endpoint"),
         turn_host: TurnHost::new("turn.example.test"),

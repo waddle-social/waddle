@@ -380,6 +380,7 @@ mod webhook {
             let config = SfuConfig {
                 api_key: ApiKey::new(KEY),
                 api_secret: ApiSecret::from_text(SECRET).expect("secret"),
+                webhook_api_key: None,
                 webhook_secret: ApiSecret::from_text(SECRET).expect("secret"),
                 ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
                     .expect("endpoint"),
@@ -901,6 +902,7 @@ mod webhook {
         let config = SfuConfig {
             api_key: ApiKey::new(KEY),
             api_secret: secret.clone(),
+            webhook_api_key: None,
             webhook_secret: secret,
             ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
                 .expect("endpoint"),
@@ -953,7 +955,7 @@ mod webhook {
                 })
             )
             .await,
-            StatusCode::UNAUTHORIZED
+            StatusCode::SERVICE_UNAVAILABLE
         );
         let samples = metrics
             .counter_samples("waddle.call.webhook.events")
@@ -964,6 +966,7 @@ mod webhook {
                 vec![
                     ("event".into(), "unknown".into()),
                     ("outcome".into(), "probe_room".into()),
+                    ("sfu".into(), "shared".into()),
                     ("tenant".into(), "unknown".into()),
                 ],
             )),
@@ -987,6 +990,7 @@ mod webhook {
         let config = SfuConfig {
             api_key: ApiKey::new(KEY),
             api_secret: ApiSecret::from_text(SECRET).expect("secret"),
+            webhook_api_key: None,
             webhook_secret: ApiSecret::from_text(SECRET).expect("secret"),
             ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
                 .expect("endpoint"),
@@ -1152,6 +1156,7 @@ mod webhook {
         let config = SfuConfig {
             api_key: ApiKey::new(KEY),
             api_secret: ApiSecret::from_text(SECRET).expect("secret"),
+            webhook_api_key: None,
             webhook_secret: ApiSecret::from_text(SECRET).expect("secret"),
             ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
                 .expect("endpoint"),
@@ -1327,12 +1332,11 @@ mod webhook {
         assert_eq!(current.id, successor.id);
         assert!(current.observed_room_sid.is_none());
 
-        // A pre-verification database failure is also unauthorized: only
-        // authenticated effects may expose availability failures as 503.
+        // A verified sender can retry an unavailable binding database.
         database.close().await.expect("close binding database");
         assert_eq!(
             deliver(&state, finish("EV_binding_db_closed", "RM_first", ordered)).await,
-            StatusCode::UNAUTHORIZED
+            StatusCode::SERVICE_UNAVAILABLE
         );
     }
     #[tokio::test]
@@ -1345,6 +1349,7 @@ mod webhook {
         let config = SfuConfig {
             api_key: ApiKey::new(KEY),
             api_secret: ApiSecret::from_text(SECRET).expect("secret"),
+            webhook_api_key: None,
             webhook_secret: ApiSecret::from_text(SECRET).expect("secret"),
             ws_url: WebsocketUrl::try_new("wss://binding.test/".parse().expect("URL"))
                 .expect("endpoint"),

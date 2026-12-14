@@ -795,6 +795,20 @@ impl waddle_sfu::SfuService for RecordingSfu {
         false
     }
 
+    fn webhook_signer(&self, issuer: &waddle_sfu::ApiKey) -> Option<waddle_sfu::WebhookSigner> {
+        if issuer.as_str() != "APItestkey" {
+            return None;
+        }
+        Some(waddle_sfu::WebhookSigner {
+            secret: self.webhook_secret_for_room(None)?,
+            scope: None,
+            endpoint: waddle_sfu::WebsocketUrl::try_new(
+                "wss://livekit.test/".parse().expect("test URL"),
+            )
+            .expect("endpoint"),
+        })
+    }
+
     fn webhook_secret_for_room(
         &self,
         _: Option<&waddle_sfu::CallRoomOwner>,
@@ -895,6 +909,7 @@ fn fixture_call_sfu() -> Arc<dyn waddle_sfu::SfuService> {
         api_key: waddle_sfu::ApiKey::new("APItestkey"),
         api_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test api secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test webhook secret meets min length"),
         ws_url: waddle_sfu::WebsocketUrl::try_new("wss://livekit.test/".parse().expect("ws url"))

@@ -91,6 +91,15 @@ pub enum CallBindingManagerError {
 }
 
 impl CallBindingManagerError {
+    pub(crate) fn participant_removed(&self) -> bool {
+        matches!(
+            self,
+            Self::Authority(CallBindingAuthorityError::Store(
+                CallBindingError::ParticipantRemoved
+            )) | Self::Store(CallBindingError::ParticipantRemoved)
+        )
+    }
+
     /// The tenant's room limit, when it is why a new call was refused.
     pub(crate) fn room_limit(&self) -> Option<u32> {
         match self {
@@ -179,6 +188,28 @@ impl RetainedSharedSfus {
             .find(|handle| handle.sfu.endpoint() == endpoint)
             .map(|handle| Arc::clone(&handle.sfu))
     }
+}
+
+/// Shared providers are deployment configuration, never a tenant choice.
+/// Refuse duplicate signing names without including them in diagnostics.
+pub(crate) fn shared_issuer_names() -> anyhow::Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    for var in ["LIVEKIT_API_KEY", "LIVEKIT_WEBHOOK_KEY"] {
+        if let Ok(name) = std::env::var(var) {
+            names.insert(name.trim().to_owned());
+        }
+    }
+    let (_, specs) = read_retained_shared_specs(std::env::var_os(RETAINED_SHARED_FILE))?;
+    for spec in specs {
+        let api = spec.api_key.trim();
+        let issuer = spec.webhook_api_key.as_deref().map_or(api, str::trim);
+        if !names.insert(api.to_owned()) || (issuer != api && !names.insert(issuer.to_owned())) {
+            anyhow::bail!(
+                "duplicate signing key name across shared SFUs in {RETAINED_SHARED_FILE}"
+            );
+        }
+    }
+    Ok(names)
 }
 
 fn read_retained_shared_specs(
@@ -438,14 +469,14 @@ impl CallBindingManager {
     pub fn current_owner_policy(
         &self,
         call_id: &CallId,
-    ) -> Result<(DomainPart, TenantCallsPolicy), CallBindingManagerError> {
+    ) -> Result<(waddle_sfu::CallTenantScope, TenantCallsPolicy), CallBindingManagerError> {
         let state = self.state()?;
         let table = state.tenant_resolver.snapshot()?;
         let tenant = self
             .active_owner(&state, &table, call_id)
             .ok_or(CallBindingManagerError::UnknownOwner)?;
         let calls = self.calls_policy(&tenant);
-        Ok((tenant.xmpp_domain, calls))
+        Ok((tenant.into_call_scope(), calls))
     }
 
     /// The calls policy enforced for `tenant`: its manifest's, with the
@@ -1114,6 +1145,36 @@ impl CallBindingManager {
             .ok_or(CallBindingManagerError::UnknownOwner)?;
         let entry = self.entry(state, &tenant)?;
         Ok((tenant.tenant_id, entry))
+    }
+
+    pub(crate) async fn record_host_removal(
+        &self,
+        binding: &CallBinding,
+        moderator: &Identity,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+        room_sid: waddle_sfu::RoomSid,
+        targets: Vec<waddle_sfu::LiveParticipant>,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        let actor = self
+            .audit_subjects(
+                &binding.call_id,
+                std::slice::from_ref(moderator),
+                None,
+                occupant_secret,
+            )?
+            .pop()
+            .ok_or(CallBindingManagerError::UnknownParticipantTenant)?;
+        Ok(entry
+            .authority
+            .record_host_removal(
+                binding,
+                AuditActor::Participant(actor.subject),
+                room_sid,
+                targets,
+            )
+            .await?)
     }
 
     pub(crate) async fn record_host_mute_all<'a>(

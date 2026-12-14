@@ -10,6 +10,7 @@
 mod call_commands;
 mod implementation;
 mod participants;
+mod reader;
 mod settings;
 
 pub(crate) use call_commands::{CallAdmin, OwnerCallCommand, OwnerCallNode};
@@ -20,6 +21,7 @@ pub use implementation::{
     ModerationAuditRecord, ParticipantLeaveReason, RoomOccupant, SfuId,
 };
 pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
+pub(crate) use reader::{AuditCursor, AuditFilters, CallAuditRow};
 pub use settings::CallSettingChangeRecord;
 
 #[cfg(test)]

@@ -66,6 +66,7 @@ mod tests {
             domain: "waddle.social",
             full_jid: &jid,
             occupant_session: None,
+            muc_domain: None,
             calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             tenant: crate::telemetry::attributes::TenantLabel::UNKNOWN,
             media_capabilities: None,

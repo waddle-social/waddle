@@ -4731,6 +4731,16 @@ impl SfuService for LiveKitSfu {
         false
     }
 
+    fn webhook_signer(&self, issuer: &crate::ApiKey) -> Option<crate::WebhookSigner> {
+        let credentials = credential_snapshot(&self.credentials);
+        let config = &credentials.config;
+        (config.webhook_issuer().as_str() == issuer.as_str()).then(|| crate::WebhookSigner {
+            secret: config.webhook_secret.clone(),
+            scope: self.tenant_scope.clone(),
+            endpoint: config.ws_url.clone(),
+        })
+    }
+
     fn webhook_secret_for_room(&self, _owner: Option<&crate::CallRoomOwner>) -> Option<ApiSecret> {
         Some(self.webhook_secret())
     }

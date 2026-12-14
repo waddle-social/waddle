@@ -4,7 +4,7 @@ use waddle_sfu::{
     CallBindingId, Identity, JtiHash, ObservedCallSids, RevokedTokenBatch, RoomOccupancy, RoomSid,
 };
 
-use crate::call_binding::CallBinding;
+use crate::call_binding::{CallBinding, CallBindingStore};
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
 use crate::db::{Database, DatabaseError, WriteTransaction};
 
@@ -45,7 +45,8 @@ pub(crate) async fn has_entries(
         .guard()
         .await?
         .query(
-            "SELECT 1 FROM call_revoked_tokens WHERE binding_id = ? LIMIT 1",
+            "SELECT 1 FROM call_revoked_tokens WHERE binding_id = ?1 \
+             UNION ALL SELECT 1 FROM call_admission WHERE binding_id = ?1 AND decision='removed' LIMIT 1",
             crate::db_params![binding_id.to_string()],
         )
         .await?;
@@ -69,9 +70,6 @@ pub(crate) fn enqueue_occupancy(
     now_ms: i64,
 ) -> Result<(), CallTeardownOutboxError> {
     for participant in &occupancy.waddle {
-        let Some(hash) = participant.jti_hash.as_ref() else {
-            continue;
-        };
         let evidence = ObservedCallSids {
             room_sid: Some(room_sid.clone()),
             participant_sid: participant.participant_sid.clone(),
@@ -84,7 +82,7 @@ pub(crate) fn enqueue_occupancy(
             binding,
             &participant.identity,
             &evidence,
-            Some(hash),
+            participant.jti_hash.as_ref(),
             false,
             now_ms,
         )?;
@@ -101,8 +99,7 @@ pub(crate) fn enqueue_observed(
     pending_match: bool,
     now_ms: i64,
 ) -> Result<(), CallTeardownOutboxError> {
-    let (Some(jti_hash), Some(room_sid), Some(participant_sid)) = (
-        jti_hash,
+    let (Some(room_sid), Some(participant_sid)) = (
         evidence.room_sid.as_ref(),
         evidence.participant_sid.as_ref(),
     ) else {
@@ -115,9 +112,11 @@ pub(crate) fn enqueue_observed(
         return Ok(());
     }
 
-    let revoked = if pending_match {
+    // All credentials for a removed account are revoked for this binding,
+    // including tokens issued on other replicas and older tokens without a JTI.
+    let revoked = if pending_match || CallBindingStore::removed(tx, binding.id, identity)? {
         true
-    } else {
+    } else if let Some(jti_hash) = jti_hash {
         let mut rows = tx.query(
             "SELECT 1 FROM call_revoked_tokens \
              WHERE binding_id = ? AND identity = ? AND jti_hash = ?",
@@ -128,6 +127,8 @@ pub(crate) fn enqueue_observed(
             ],
         )?;
         rows.next_row().is_some()
+    } else {
+        false
     };
     if revoked {
         CallTeardownOutboxStore::append_observed_revocation(

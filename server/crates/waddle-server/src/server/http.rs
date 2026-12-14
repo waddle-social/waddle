@@ -1999,7 +1999,8 @@ async fn create_websocket_state(
     // it when it is installed.
     let _ = websocket_state.served_ingress();
     room_effect_arm_supervisor.attach_drain_state(&websocket_state);
-    crate::server::routes::websocket::handlers::iq::register_mute_all(&websocket_state).await;
+    crate::server::routes::websocket::handlers::iq::register_room_host_controls(&websocket_state)
+        .await;
     crate::admin::channels::register(
         &websocket_state.deps.protocol.command_registry,
         Arc::clone(&state),

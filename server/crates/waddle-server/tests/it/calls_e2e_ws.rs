@@ -786,6 +786,7 @@ fn livekit_webhook_auth(body: &[u8]) -> String {
     hasher.update(body);
     let digest = hasher.finalize();
     let claims = json!({
+        "iss": "APItestkeyworkshop",
         "sha256": BASE64_STANDARD.encode(digest),
         "exp": (chrono::Utc::now() + chrono::Duration::seconds(60)).timestamp(),
         "iat": chrono::Utc::now().timestamp(),

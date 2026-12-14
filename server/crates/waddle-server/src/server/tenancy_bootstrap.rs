@@ -164,6 +164,9 @@ pub struct TenantSfuSpec {
     /// API secret, as LiveKit signs webhooks with the key pair.
     #[serde(default)]
     pub webhook_secret_file: Option<String>,
+    /// Key name for webhook JWTs when independent of the room API key.
+    #[serde(default)]
+    pub webhook_api_key: Option<String>,
     /// The SFU's TURN host.
     pub turn_host: String,
     /// TURN over TLS port (default 443).

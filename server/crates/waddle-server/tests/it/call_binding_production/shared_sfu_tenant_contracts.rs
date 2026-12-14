@@ -56,7 +56,7 @@ async fn teardown_rows(db: &Database) -> Vec<(String, String)> {
     result
 }
 
-async fn fail_teardown_insert(db: &Database) {
+pub(super) async fn fail_teardown_insert(db: &Database) {
     db.guard()
         .await
         .expect("database")
@@ -65,7 +65,7 @@ async fn fail_teardown_insert(db: &Database) {
         .expect("inject owning outbox write failure");
 }
 
-async fn restore_teardown_insert(db: &Database) {
+pub(super) async fn restore_teardown_insert(db: &Database) {
     db.guard()
         .await
         .expect("database")
@@ -637,11 +637,17 @@ async fn a_tenant_is_granted_tokens_only_for_the_calls_it_owns() {
         let call = CallId::try_new(room).expect("call");
         let identity = Identity::from_jid(user.parse().expect("identity"));
         manager.admit(&call, true).await.expect("admit");
-        let (owner_domain, owner_policy) = manager.current_owner_policy(&call).expect("owner");
-        assert_eq!(owner_domain.as_str(), tenants[owner], "{room}");
+        let (owner_scope, owner_policy) = manager.current_owner_policy(&call).expect("owner");
+        assert_eq!(owner_scope.account_domain(), tenants[owner], "{room}");
 
         let grant = owner_policy
-            .authorize(&**manager.router(), owner_domain.as_str(), &call, &identity)
+            .authorize(
+                &**manager.router(),
+                owner_scope.account_domain(),
+                owner_scope.muc_domain(),
+                &call,
+                &identity,
+            )
             .expect("the owner is granted its own call");
         let token = manager
             .router()
@@ -655,6 +661,7 @@ async fn a_tenant_is_granted_tokens_only_for_the_calls_it_owns() {
             TenantCallsPolicy::UNRESTRICTED.authorize(
                 &**manager.router(),
                 tenants[1 - owner],
+                Some(["muc.example.com", "muc.other.example"][1 - owner]),
                 &call,
                 &identity
             ),

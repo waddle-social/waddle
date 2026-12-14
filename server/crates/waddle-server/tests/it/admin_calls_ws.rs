@@ -8,7 +8,10 @@ use minidom::rxml::xml_ncname;
 use minidom::Element;
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::{TestServer, WsXmppClient};
-use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST};
+use waddle_xmpp::admin::{
+    NS_ADMIN_AUDIT_EXPORT, NS_ADMIN_AUDIT_LIST, NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL,
+    NS_ADMIN_CALLS_LIST,
+};
 use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
 use waddle_xmpp::ns::{JABBER_CLIENT, STANZAS};
 use waddle_xmpp::xep::xep0004::{ToElement, NS_DATA_FORMS};
@@ -65,26 +68,32 @@ async fn list_is_owner_only_and_reports_quota_when_empty() {
         let query = disco
             .get_child("query", DISCO_ITEMS_NS)
             .expect("command list");
-        assert_eq!(
-            query
-                .children()
-                .any(|item| item.attr("node") == Some(NS_ADMIN_CALLS_LIST)),
-            offered,
-            "{disco:?}"
-        );
+        for node in [
+            NS_ADMIN_CALLS_LIST,
+            NS_ADMIN_AUDIT_LIST,
+            NS_ADMIN_AUDIT_EXPORT,
+        ] {
+            assert_eq!(
+                query.children().any(|item| item.attr("node") == Some(node)),
+                offered,
+                "{disco:?}"
+            );
+        }
     }
 
-    let denied = execute(&mut member, "localhost", NS_ADMIN_CALLS_LIST).await;
-    assert!(denied
-        .get_child("error", JABBER_CLIENT)
-        .expect("IQ error")
-        .get_child("forbidden", STANZAS)
-        .is_some());
     for node in [
+        NS_ADMIN_AUDIT_LIST,
+        NS_ADMIN_AUDIT_EXPORT,
         NS_ADMIN_CALLS_LIST,
         NS_ADMIN_CALLS_END,
         NS_ADMIN_CALLS_END_ALL,
     ] {
+        let denied = execute(&mut member, "localhost", node).await;
+        assert!(denied
+            .get_child("error", JABBER_CLIENT)
+            .expect("IQ error")
+            .get_child("forbidden", STANZAS)
+            .is_some());
         let hidden = discover_node(&mut member, "localhost", DISCO_INFO_NS, node).await;
         assert!(hidden
             .get_child("error", JABBER_CLIENT)

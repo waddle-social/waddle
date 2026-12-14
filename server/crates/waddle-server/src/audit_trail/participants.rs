@@ -313,18 +313,41 @@ enum SubjectResolution {
     Untracked,
 }
 
+impl AuditTrailStore {
+    /// Admission supplied the authenticated account or guest invitation.
+    /// Never infer either from a provider's participant attributes.
+    pub(crate) fn admitted_subject(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        identity: &Identity,
+    ) -> Result<Option<CallParticipant>, AuditTrailError> {
+        let Some(row) = latest_admission(tx, binding, identity)? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(&row.get::<String>(1)?)?))
+    }
+}
+
+fn latest_admission(
+    tx: &mut WriteTransaction<'_, '_>,
+    binding: &CallBinding,
+    identity: &Identity,
+) -> Result<Option<Row>, AuditTrailError> {
+    let mut rows = tx.query(
+        "SELECT generation, subject_json FROM call_audit_admissions \
+         WHERE binding_id=? AND identity=? ORDER BY admission_revision DESC LIMIT 1",
+        crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
+    )?;
+    Ok(rows.next_row())
+}
+
 fn current_subject(
     tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &Evidence<'_>,
 ) -> Result<SubjectResolution, AuditTrailError> {
-    let mut rows = tx.query(
-        "SELECT generation, subject_json FROM call_audit_admissions \
-         WHERE binding_id=? AND identity=? ORDER BY admission_revision DESC LIMIT 1",
-        crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
-    )?;
-    let Some(row) = rows.next_row() else {
+    let Some(row) = latest_admission(tx, binding, identity)? else {
         return Ok(SubjectResolution::Untracked);
     };
     if row.get::<String>(0)? != generation_key(evidence.generation) {

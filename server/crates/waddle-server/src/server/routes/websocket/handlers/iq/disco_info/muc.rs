@@ -11,7 +11,7 @@ use super::super::event_planning_access::is_private_event_room;
 use super::super::room_commands::{
     offered_room_commands, room_command_eligibility, RoomCommandEligibility, RoomCommandError,
 };
-use waddle_xmpp::admin::NS_GROUP_DM_RENAME;
+use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_GROUP_DM_RENAME};
 use waddle_xmpp::muc::roominfo::MucRoomInfo;
 
 /// Private event titles require the current owner's membership decision.
@@ -573,7 +573,7 @@ async fn room_command_info<'a>(
             let mut features = vec![Feature::disco_info(), Feature::commands()];
             match node {
                 NODE_COMMANDS => features.push(Feature::disco_items()),
-                NS_GROUP_DM_RENAME => features.push(Feature::new(DATA_FORMS_NS)),
+                NS_GROUP_DM_RENAME | NS_CALL_REMOVE => features.push(Feature::new(DATA_FORMS_NS)),
                 _ => {}
             }
             DiscoInfoResponse::iq(build_disco_info_response(

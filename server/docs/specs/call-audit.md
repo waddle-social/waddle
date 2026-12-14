@@ -11,9 +11,12 @@ database (ADR-0022), rather than a second database service.
 
 The store must accept the caller's transaction: a successful transition and its
 audit records commit together, and a failed write or rollback exposes neither.
-Records are immutable and only retention or tenant purge removes them. Record
-kind distinguishes call and moderation records so the read authorization layers
-in #3343 and #2036 can be implemented separately.
+Records are immutable and only retention or tenant purge removes them. The tenant's
+[call audit reader](../../../docs/operations/tenant-calls.md#reading-and-exporting-the-call-audit-trail)
+selects only call records. Moderation records require separate space permissions
+under #2036. A deployment operator's read or export and the corresponding
+access record share a transaction. The command releases the page only after
+that transaction commits.
 
 The durable call binding is the authority for a logical call incarnation.
 The authenticated signaling initiator and the selected provider accompany its
@@ -177,3 +180,21 @@ records or editing the version stamp.
 4. Run the dedicated storage/lifecycle tests, workspace checks and independent
    spec/standards review. Do not advertise an audit-complete lifecycle until all
    existing transition paths share the boundary.
+
+## Moderator removal
+
+The XEP-0050 command `urn:waddle:call:remove:0` runs on the bare room JID.
+Both form stages require a live room moderator. A choice combines the current
+binding and the person's opaque room occupant ID. The server checks the
+provider's roster again before accepting the choice.
+
+Tenant schema v16 stores the decision in `call_admission` by binding and bare
+account. A host removal appends one `host_remove` event with the acting
+moderator, admitted subject and SFU. The subject comes from token admission,
+preserving a guest invitation or a visiting account's home tenant. The same
+transaction enqueues SID-fenced ejections on the bound SFU. Completion
+acknowledges that durable decision. Provider retries run through the existing
+teardown outbox. A subsequent join observation or occupancy scan enqueues
+another ejection for a new SID even if the device has a still-valid token.
+Ending the binding clears admission decisions and leaves the audit trail
+subject to the tenant's usual retention policy.

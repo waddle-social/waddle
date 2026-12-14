@@ -586,7 +586,7 @@ fn is_token(frame: &str) -> bool {
             })
 }
 
-async fn join_call_response(client: &mut WsXmppClient, sid: &str) -> Vec<String> {
+pub(super) async fn join_call_response(client: &mut WsXmppClient, sid: &str) -> Vec<String> {
     let iq = jingle_iq(
         &full_jid(client),
         "calls.example.com".parse().expect("mixer"),

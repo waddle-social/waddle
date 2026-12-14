@@ -7,7 +7,7 @@ use waddle_server::audit_trail::AuditActor;
 use waddle_sfu::{CallId, Identity};
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::admin::NS_CALL_MUTE_ALL;
+use waddle_xmpp::admin::{NS_CALL_MUTE_ALL, NS_CALL_REMOVE};
 use waddle_xmpp::xep::xep0004::{ToElement, NS_DATA_FORMS};
 use waddle_xmpp::xep::xep0050::{Command, NS_COMMANDS};
 use waddle_xmpp_core::disco::info::DISCO_INFO_NS;
@@ -133,6 +133,26 @@ async fn mute_all_is_offered_only_to_live_room_moderators() {
     assert!(items
         .children()
         .any(|item| item.attr("node") == Some(NS_CALL_MUTE_ALL)));
+    assert!(items
+        .children()
+        .any(|item| item.attr("node") == Some(NS_CALL_REMOVE)));
+    let remove_info = discover(
+        &mut alice,
+        target.clone(),
+        DISCO_INFO_NS,
+        Some(NS_CALL_REMOVE),
+    )
+    .await;
+    let Iq::Result {
+        payload: Some(remove_info),
+        ..
+    } = remove_info
+    else {
+        panic!("expected removal command info, got {remove_info:?}");
+    };
+    assert!(remove_info
+        .children()
+        .any(|feature| feature.attr("var") == Some(NS_DATA_FORMS)));
     let info = discover(
         &mut alice,
         target.clone(),

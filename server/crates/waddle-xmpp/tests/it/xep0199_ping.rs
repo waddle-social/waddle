@@ -20,6 +20,7 @@ fn stanza_ctx<'a>(jid: &'a jid::FullJid) -> StanzaContext<'a> {
         domain: "waddle.social",
         full_jid: jid,
         occupant_session: None,
+        muc_domain: None,
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: None,

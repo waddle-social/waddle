@@ -44,7 +44,7 @@ disables the whole tenant, see [Invalid configuration](#invalid-configuration).
 
 ## Administering live calls
 
-An owner addresses the tenant's bare server JID with one of three XEP-0050
+An owner addresses the tenant's bare server JID with one of five XEP-0050
 commands. A deployment operator can use the same commands on any active tenant
 served here. The target domain selects the inventory, quotas and audit trail.
 
@@ -53,6 +53,8 @@ served here. The target domain selects the inventory, quotas and audit trail.
 | `urn:waddle:admin:calls:list:0` | Show live calls, their bound SFUs, participant counts and tenant quota use. |
 | `urn:waddle:admin:calls:end:0` | Select one binding and request its termination. |
 | `urn:waddle:admin:calls:end-all:0` | Confirm termination of the tenant's live calls. |
+| `urn:waddle:admin:audit:list:0` | Read a page of the tenant's call audit trail. |
+| `urn:waddle:admin:audit:export:0` | Export a page of the same records as JSON over XMPP. |
 
 **Only enable operators if the deployment controls the default tenant's
 accounts, manifest and every sign-in provider.** A provider that can sign
@@ -89,12 +91,43 @@ or revoke access. Use `[]` to revoke all operators.
 
 This role grants no server affiliation, room permissions, media tokens or
 other administration commands. When a caller holds both roles, the call
-command records the operator UUID. Each command stage is audited in the
+command records the operator UUID. Each live-call command stage is audited in the
 addressed tenant only. The first accepted termination fixes the actor and
 reason through retries, even after revocation. The bound SFU receives an
 admin token with subject `waddle:operator-end-call` or `waddle:owner-end-call`.
 Participants see the [role that ended the call](../../server/docs/specs/call-participant-notices.md)
 without the operator's account or UUID.
+
+### Reading and exporting the call audit trail
+
+Address the list or export node to the tenant's server domain. Both accept
+a single XEP-0004 submit form with `FORM_TYPE` set to the command node.
+Omitting the form requests the first unfiltered page. Each filter is optional.
+Combine filters to narrow the results. Unknown or repeated fields, malformed
+cursors and invalid ranges return `bad-request`.
+
+| Field | Match |
+| --- | --- |
+| `from_ms`, `until_ms` | Unix milliseconds, inclusive start and exclusive end. |
+| `event_type` | Exact event name, such as `participant_joined`. |
+| `actor`, `subject` | Exact account JID, occupant ID, guest JID or invitation ID. Actors can also be operator UUIDs or service names. Subject includes individual mute-all targets. |
+| `room`, `call_id`, `binding_id` | Bare room JID, reusable call ID or exact call incarnation UUID. |
+| `page_size` | 1 to 100 records, default 25. |
+| `after_cursor` | Opaque continuation from the previous page. |
+
+The server returns newest records first, breaking ties by descending record
+UUID. Repeat the same request with the last processed item's `next_cursor`
+as `after_cursor`. An empty cursor ends the result set. This allows clients
+to resume a partially processed export. List rows include `record_id`,
+`occurred_at_ms`, `event_type`, `room`, `call_id`, `binding_id`, `payload_json`,
+`correlation_id` and `trace_id`. Export rows carry a `record_json`
+field whose object contains the same metadata and a nested `payload` object.
+Only call records appear. The server stores no export file.
+
+Every operator page, even an empty one, records the operator UUID, time
+and requested filters in the addressed tenant's trail as `operator_audit_read`
+or `operator_audit_exported`. If that write fails, the server withholds the
+page. A tenant owner's own reads do not add entries.
 
 ## What is refused, and how
 
@@ -452,6 +485,7 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
       "wsUrl": "wss://livekit.a.example",
       "apiKey": "APIa1b2c3",
       "apiSecretFile": "livekit-api-secret",
+      "webhookApiKey": "webhook-a",
       "webhookSecretFile": "livekit-webhook-secret",
       "turnHost": "turn.a.example",
       "turnTlsPort": 443,
@@ -469,6 +503,7 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
 | `wsUrl` | required | Client-facing LiveKit URL; `wss://` only. The server derives the admin (Twirp) base URL from it. |
 | `apiKey` | required | The LiveKit API key: the public id, the `iss` of join tokens. Not a secret. |
 | `apiSecretFile` | required | File name of the API secret, at least 32 bytes. |
+| `webhookApiKey` | `apiKey` | The webhook signer name in LiveKit’s `webhook.apiKey`. |
 | `webhookSecretFile` | the API secret | File name of the secret LiveKit signs webhooks with. LiveKit signs with the API key pair, so omit it unless your deployment separates them. At least 32 bytes. |
 | `turnHost` | required | TURN host advertised through XEP-0215 to this tenant's clients. |
 | `turnTlsPort`, `turnUdpPort` | 443, 3478 | TURN ports advertised. |
@@ -508,10 +543,10 @@ See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.3.0**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.4.0**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.3.0 | Companion ticket |
+| Component | Version in 0.4.0 | Companion ticket |
 | --- | --- | --- |
 | LiveKit SFU | v1.13.11 | included |
 | coturn | not included | #1447 |
@@ -521,8 +556,9 @@ contains these components (also listed in its `Chart.yaml` annotations):
 
 Each companion will get its own `enabled` value when it is added. The chart
 does not supply the cluster, DNS, certificates, Gateway/routes or R2 bucket.
-Per-release network policy is #3644. Until then, provide the ingress and
-egress policy for each release yourself.
+The chart installs a [Cilium policy for each release](../../infrastructure/waddle.cloud/docs/livekit-network-policy.md)
+by default. On a cluster without Cilium, install equivalent isolation before
+setting `networkPolicy.enabled=false`.
 
 Choose a unique release name, for example `tenant-a`, and reserve the public
 hostnames, certificates, media NodePorts and TURN relay range before installing
@@ -575,7 +611,7 @@ turn:
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.3.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.4.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
 Configure an HTTPS listener and WebSocket route to `tenant-a:7880` and
@@ -598,6 +634,7 @@ Map the release's values and credentials to `calls.sfu` as follows:
 | `wsUrl` | `wss://` followed by the public host of the WebSocket route you configure (`wss://livekit.a.example`). |
 | `apiKey` | Room-token key ID in `keys.yaml` (for example `APIa1b2c3`). |
 | `apiSecretFile` | Tenant secret file `livekit-api-secret`, containing the secret for that ID, not the entire `keys.yaml`. |
+| `webhookApiKey` | `webhook.apiKey` (`webhook-a`). |
 | `webhookSecretFile` | Tenant secret file `livekit-webhook-secret`, containing the secret for `webhook.apiKey` (`webhook-a`). Omit only if the same pair signs room tokens and webhooks. |
 | `turnHost` | Public TURN host (`livekit.turn.domain`, `turn.a.example` for the release's embedded TURN). |
 | `turnTlsPort` | Public TLS port, matching `livekit.turn.tls_port` (443 in this example). |
@@ -608,7 +645,7 @@ Install the matching secret files in the tenant's server-side secret directory
 or use the operator's `spec.secretRef` as described below. Do not put secret
 contents, the TLS private key, or the SFU's pod mount paths in the manifest.
 
-**Current TURN limit:** 0.3.0 still runs LiveKit's embedded TURN service,
+**Current TURN limit:** 0.4.0 still runs LiveKit's embedded TURN service,
 which cannot authenticate the coturn REST-style credentials Waddle issues
 through XEP-0215. It does not generate a TURN REST shared secret. Until #1447,
 provision a compatible coturn service separately for a complete dedicated
@@ -796,6 +833,7 @@ secrets):
     "wsUrl": "wss://old-livekit.example",
     "apiKey": "APIold",
     "apiSecretFile": "old-api-secret",
+    "webhookApiKey": "old-webhook-key",
     "webhookSecretFile": "old-webhook-secret",
     "turnHost": "old-turn.example",
     "turnSharedSecretFile": "old-turn-secret"
@@ -873,7 +911,7 @@ apiKeys:
   existingSecret: tenant-a-api-keys
 webhook:
   enabled: true
-  apiKey: APIa1b2c3
+  apiKey: webhook-a
   urls:
     - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
 ```
@@ -884,39 +922,42 @@ If `webhookSecretFile` is set, it must hold the secret of the key named by
 
 ## Webhook routing
 
-Every SFU, shared or dedicated, posts to the one `/api/v1/livekit/webhook`
-endpoint. The server routes each delivery to its tenant by the room name
-LiveKit reports, the same rule the join-token check uses:
+All SFUs deliver to `/api/v1/livekit/webhook`. The server reads the issuer
+(`iss`) from the authorization JWT to select one SFU. It verifies the
+signature, time window and hash of the raw body before decoding the body or
+looking up any call. Missing or invalid credentials return HTTP 401.
+Unknown issuers count as `unknown_key`. A valid signature with invalid event
+JSON returns HTTP 400 and counts as `decode_failed`.
 
-| Room name | Tenant |
-| --- | --- |
-| `<room>@muc.<tenant domain>` | the tenant that runs that MUC service |
-| `<initiator bare JID>::<sid>` | the tenant whose accounts include the initiator |
-| absent, or neither shape | no durable binding (legacy mode: the default tenant) |
+**Before upgrading**, set `LIVEKIT_WEBHOOK_KEY` and `LIVEKIT_WEBHOOK_SECRET`
+on the server when the shared SFU signs webhooks with a separate key pair.
+The GitOps ExternalSecret reads both from Infisical. Wait for it to sync
+before starting the new server. For a dedicated or retained provider, set
+`webhookApiKey` and `webhookSecretFile` to match the signer configured in
+LiveKit. Otherwise the room API key pair is the default. Install the updated
+tenant CRD before setting `webhookApiKey` on a WaddleTenant.
 
-### Which secret verifies
+Key names must be unique across SFUs. Current and retained shared SFUs
+reserve their names. Duplicate shared names fail configuration. An existing
+dedicated provider keeps its names on reload. A new provider claiming one of
+those names is refused. When multiple new dedicated providers claim the same
+name, all conflicting manifests are rejected. Give a replacement endpoint
+fresh names before switching. Draining providers remain eligible while bound
+calls exist. A collision found during recovery fails closed.
 
-Each SFU signs with its own key. First, the server requires a syntactically
-valid JWT authorization header, without consulting any room or tenant state.
-It then reads only `room.name` from the body before verification (a hint,
-never trusted), finds the owning tenant's active durable call binding, and
-verifies the delivery with **the bound SFU's webhook secret**. A provider
-replacement, removal, or disablement does not switch a live call's secret to
-the current manifest. During a drain the old provider still authenticates its
-delivery. There is no fallback to the current accepting provider, another
-tenant's secret, or the default tenant's secret when a binding is absent.
-An unverifiable delivery is rejected without creating a binding or applying
-effects. A participant event must additionally carry the bound call's
-incarnation ID in its authenticated attributes.
+A dedicated SFU can report only rooms within its own tenant scope. For
+shared SFUs the authenticated room names the tenant. Room and participant
+events use `room.name`, recorder events use `egressInfo.roomName`, and
+ingress events use `ingressInfo.roomName`. A room JID belongs to the tenant
+running its configured MUC service. A direct call belongs to the tenant of
+the initiating account. A roomless event is acknowledged with HTTP 200 and
+counted as `no_room` without opening any ledger.
 
-After verification, the room the typed event names must equal the room the
-secret was chosen for; otherwise the delivery is rejected as `signature_failed`
-(`401`). All per-call routing failures before authentication — including an
-unknown binding, unavailable provider secret, or failed database lookup —
-also return `401`, so an unauthenticated sender cannot distinguish them from
-an invalid signature. Server logs and the bounded `tenant="unknown"` counters
-preserve the distinction between permanent verification failures
-(`signature_failed`) and temporary routing failures (`retryable_failure`).
+The sender must match the call's exact bound provider, including during a
+drain. A foreign room returns HTTP 401 and counts as `foreign_room`. A
+participant event must also carry the bound call's incarnation ID. A
+temporary binding or ledger failure after authentication returns HTTP 503
+so LiveKit can retry. The server never creates a call from a webhook.
 
 The webhook router bounds syntactically valid requests before performing any
 tenant or binding lookup: a shared per-router fixed window permits 512
@@ -931,15 +972,10 @@ own database, rows keyed by tenant). A delivery is deduplicated against its own
 tenant's ledger only, so two tenants may receive the same LiveKit event id and
 each processes its own. There is no process-wide ledger.
 
-For legacy non-durable routing, the configured tenant's SFU determines the
-secret and an absent room routes to the default tenant. After successful
-verification, a room belonging to no served tenant is acknowledged with `200`
-and dropped without effects (`outcome="unknown_tenant"`). In durable mode,
-the absence of a binding means there is no exact secret to verify, so such
-deliveries receive `401` instead. That response does not acknowledge the
-delivery, so LiveKit can retry a temporary pre-verification routing failure
-after recovery without disclosing the affected call. Once a delivery has been
-authenticated, a temporary ledger or effect failure returns `503` as before.
+Without durable bindings, the sender must match the provider currently
+serving the room. A shared SFU's delivery for an unknown tenant is counted
+as `unknown_tenant` and acknowledged without effects in this mode. Durable
+mode refuses unbound calls with HTTP 401.
 
 The SFU reconciliation pass does not use the ledger and is unchanged.
 
@@ -956,7 +992,7 @@ delivery or request no tenant owns are all `unknown`.
 | `waddle.call.setup.attempted` | counter | none | Jingle `session-initiate`s of the tenant. |
 | `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
 | `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
-| `waddle.call.webhook.events` | counter | `event`, `outcome` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, and `unknown_tenant` use `tenant="unknown"`. |
+| `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, and `unknown_tenant` use `tenant="unknown"`. |
 | `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant, as this replica sees them. |
 | `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
 | `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |

@@ -336,7 +336,7 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
         || std::future::ready(None),
     )
     .await;
-    crate::server::routes::websocket::handlers::iq::register_mute_all(&state).await;
+    crate::server::routes::websocket::handlers::iq::register_room_host_controls(&state).await;
     (state, binding_database, manager)
 }
 

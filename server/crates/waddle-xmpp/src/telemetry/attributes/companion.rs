@@ -13,6 +13,8 @@ use super::MetricAttribute;
 pub enum SfuLabel {
     Shared,
     Dedicated,
+    /// No SFU has been authenticated.
+    Unknown,
 }
 
 impl sealed::Sealed for SfuLabel {}
@@ -25,6 +27,7 @@ impl MetricAttribute for SfuLabel {
         match self {
             Self::Shared => "shared",
             Self::Dedicated => "dedicated",
+            Self::Unknown => "unknown",
         }
     }
 }

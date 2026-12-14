@@ -33,6 +33,7 @@ fn fixture_config() -> SfuConfig {
         api_key: ApiKey::new("APIxxxxxxxx"),
         api_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
         ws_url: WebsocketUrl::try_new(Url::parse("wss://livekit.waddle.social").unwrap()).unwrap(),
@@ -424,8 +425,8 @@ fn tenant_policy_counts_only_the_tenants_own_rooms_and_participants() {
     let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
     let alice = fixture_identity("alice");
     let bob = fixture_identity("bob");
-    let a_room = CallId::try_new("one@muc.a.example").unwrap();
-    let a_other = CallId::try_new("two@muc.a.example").unwrap();
+    let a_room = CallId::try_new("one@conference.a.example").unwrap();
+    let a_other = CallId::try_new("two@conference.a.example").unwrap();
     let b_room = CallId::try_new("one@muc.b.example").unwrap();
     sfu.register_call_participant(&a_room, &alice);
     sfu.register_call_participant(&b_room, &alice);
@@ -439,23 +440,41 @@ fn tenant_policy_counts_only_the_tenants_own_rooms_and_participants() {
     // existing room is not a new room, and the other tenant's room is not
     // counted against it.
     assert_eq!(
-        policy.authorize(&sfu, "a.example", &a_other, &alice),
+        policy.authorize(
+            &sfu,
+            "a.example",
+            Some("conference.a.example"),
+            &a_other,
+            &alice
+        ),
         Err(CallsDenial::RoomLimit { limit: 1 })
     );
     assert_eq!(
         policy
-            .authorize(&sfu, "a.example", &a_room, &alice)
+            .authorize(
+                &sfu,
+                "a.example",
+                Some("conference.a.example"),
+                &a_room,
+                &alice
+            )
             .map(|_| ()),
         Ok(()),
         "a participant already in the room may re-mint"
     );
     assert_eq!(
-        policy.authorize(&sfu, "a.example", &a_room, &bob),
+        policy.authorize(
+            &sfu,
+            "a.example",
+            Some("conference.a.example"),
+            &a_room,
+            &bob
+        ),
         Err(CallsDenial::ParticipantLimit { limit: 1 })
     );
     assert_eq!(
         policy
-            .authorize(&sfu, "b.example", &b_room, &alice)
+            .authorize(&sfu, "b.example", Some("muc.b.example"), &b_room, &alice)
             .map(|_| ()),
         Ok(())
     );
@@ -474,7 +493,7 @@ fn a_grant_names_the_admitted_call_and_identity_and_the_tenants_token_lifetime()
     };
 
     let grant = policy
-        .authorize(&sfu, "a.example", &room, &alice)
+        .authorize(&sfu, "a.example", Some("muc.a.example"), &room, &alice)
         .expect("own room");
     let token = sfu
         .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
@@ -503,16 +522,17 @@ fn tenant_policy_refuses_disabled_calls_and_another_tenants_rooms() {
         ..TenantCallsPolicy::UNRESTRICTED
     };
     assert_eq!(
-        disabled.authorize(&sfu, "a.example", &own, &alice),
+        disabled.authorize(&sfu, "a.example", Some("muc.a.example"), &own, &alice),
         Err(CallsDenial::Disabled)
     );
     let open = TenantCallsPolicy::UNRESTRICTED;
     assert_eq!(
-        open.authorize(&sfu, "a.example", &own, &alice).map(|_| ()),
+        open.authorize(&sfu, "a.example", Some("muc.a.example"), &own, &alice)
+            .map(|_| ()),
         Ok(())
     );
     assert_eq!(
-        open.authorize(&sfu, "a.example", &foreign, &alice),
+        open.authorize(&sfu, "a.example", Some("muc.a.example"), &foreign, &alice),
         Err(CallsDenial::ForeignRoom)
     );
 }
@@ -2523,6 +2543,7 @@ async fn rotating_credentials_keeps_registry_revocations_and_existing_executor()
     let rotated = SfuConfig {
         api_key: ApiKey::new("APIrotated"),
         api_secret: new_secret.clone(),
+        webhook_api_key: None,
         webhook_secret: new_webhook.clone(),
         turn_host: TurnHost::new("turn.rotated.example"),
         turn_shared_secret: new_turn.clone(),

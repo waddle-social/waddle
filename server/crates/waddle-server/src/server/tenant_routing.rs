@@ -71,7 +71,7 @@ pub struct ResolvedTenant {
     pub public_ws_url: Url,
     /// Canonical XMPP account domain for this tenant (`tenant_id`).
     pub xmpp_domain: DomainPart,
-    /// Canonical MUC component domain for this tenant (`muc.<xmpp_domain>`).
+    /// Canonical MUC component domain, including any default-tenant override.
     pub muc_domain: DomainPart,
     /// Canonical Spaces component bare JID for this tenant (`spaces.<xmpp_domain>`).
     pub spaces_jid: BareJid,
@@ -143,6 +143,14 @@ impl ResolvedTenant {
             calls: waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
             identity_only: false,
         })
+    }
+
+    /// The accounts and room service this tenant owns for calls.
+    pub(crate) fn into_call_scope(self) -> waddle_sfu::CallTenantScope {
+        waddle_sfu::CallTenantScope::new(
+            self.xmpp_domain,
+            (!self.identity_only).then_some(self.muc_domain),
+        )
     }
 
     /// This tenant trusting `cors_origins` as browser origins besides its own.
@@ -853,10 +861,7 @@ impl TenantHostResolver {
         let tenant = self.active_tenant(tenant_id).ok_or_else(|| {
             crate::server::tenant_sfu::InvalidTenantSfu::Build("owning tenant unavailable".into())
         })?;
-        let scope = waddle_sfu::CallTenantScope::new(
-            tenant.xmpp_domain,
-            (!tenant.identity_only).then_some(tenant.muc_domain),
-        );
+        let scope = tenant.into_call_scope();
         build_dedicated_sfu(&self.sfu_environment, config, Some(scope), previous)
     }
 
@@ -1123,8 +1128,10 @@ impl TenantHostResolver {
     /// several for the same tenant, or loses a hostname is left out and
     /// returned; it disables only the tenant it declares.
     ///
-    /// The result depends only on the set of manifests, never on their
-    /// order or on what is serving now. A hostname claimed by one tenant
+    /// Signing names already held by a provider are reserved for it. If
+    /// multiple new tenants claim a name, all claimants are refused.
+    /// Hostname resolution depends only on the set of manifests, never on
+    /// their order or what is serving now. A hostname claimed by one tenant
     /// goes to it. A hostname claimed by several goes to the default
     /// tenant when it is the default tenant's id or base-URL host, else to
     /// the tenant whose id it is, else to none of them: every claimant
@@ -1157,6 +1164,50 @@ impl TenantHostResolver {
             .filter(|(_, count)| *count > 1)
             .map(|(tenant_id, _)| tenant_id.clone())
             .collect();
+        // The current route wins over a newcomer, independently of file order.
+        // Do not let a new manifest borrow the identity of a draining SFU.
+        let serving = self.snapshot().ok();
+        let mut reserved = HashMap::new();
+        if let Some(table) = &serving {
+            for (tenant, sfu) in &table.sfus {
+                for name in sfu.signing_names() {
+                    reserved.insert(name, (tenant, sfu.sfu.endpoint()));
+                }
+            }
+        }
+        let mut signing_claims = HashMap::new();
+        for manifest in &resolved {
+            if let Some(sfu) = &manifest.sfu {
+                for name in sfu.signing_names() {
+                    *signing_claims.entry(name.to_owned()).or_insert(0usize) += 1;
+                }
+            }
+        }
+        resolved.retain(|manifest| {
+            let Some(provider) = &manifest.sfu else {
+                return true;
+            };
+            let duplicate = provider.signing_names().any(|name| {
+                self.sfu_environment.reserved_key(name)
+                    || match reserved.get(name) {
+                        Some((tenant, endpoint)) => {
+                            *tenant != &manifest.tenant_id || *endpoint != provider.sfu.endpoint()
+                        }
+                        None => signing_claims.get(name).is_some_and(|count| *count > 1),
+                    }
+            });
+            if duplicate {
+                rejected.push(RejectedTenant {
+                    tenant_id: manifest.tenant_id.to_string(),
+                    error: TenantRoutingError::InvalidCalls {
+                        tenant_id: manifest.tenant_id.to_string(),
+                        source: crate::server::tenant_sfu::InvalidTenantSfu::DuplicateKey.into(),
+                    },
+                    disabled: true,
+                });
+            }
+            !duplicate
+        });
         let tenant_ids: HashSet<TenantId> = resolved
             .iter()
             .map(|manifest| manifest.tenant_id.clone())

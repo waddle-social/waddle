@@ -5,7 +5,7 @@
 //!
 //! - **No REST**: admin actions flow over XMPP, specifically XEP-0050.
 //! - **Owner gate**: require ownership of the addressed tenant. Only the
-//!   three live-call commands also admit a configured deployment operator.
+//!   call and audit commands also admit a configured deployment operator.
 //!   That check lives in `calls` and never confers community ownership.
 //! - **Custom namespace**: no XEP defines "list users with prefix
 //!   search," so the V1 command lives under

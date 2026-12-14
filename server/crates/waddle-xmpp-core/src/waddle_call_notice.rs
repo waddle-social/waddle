@@ -19,6 +19,12 @@ impl NoticeCode {
         Self("muted-by-moderator".to_owned())
     }
 
+    /// A moderator removed this account from the current call only.
+    #[must_use]
+    pub fn removed_by_moderator() -> Self {
+        Self("removed-by-moderator".to_owned())
+    }
+
     /// The tenant owner ended the call.
     #[must_use]
     pub fn call_ended_by_owner() -> Self {
