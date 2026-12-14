@@ -43,6 +43,20 @@ pub(super) struct Departure {
 }
 
 impl Departure {
+    pub(super) fn matches_media(&self, state: &super::ParticipantState) -> bool {
+        let sid = match &self.participant.target {
+            TeardownTargetLite::Participant {
+                participant_sid, ..
+            }
+            | TeardownTargetLite::RemovedParticipant {
+                participant_sid, ..
+            } => participant_sid,
+            _ => return false,
+        };
+        (sid.is_none() || *sid == state.participant_sid)
+            && state.participant_sid_contested_at.is_none()
+    }
+
     fn room_intent(&self) -> CallTeardownIntentLite {
         CallTeardownIntentLite {
             target: TeardownTargetLite::Room,
@@ -136,7 +150,7 @@ impl LiveKitSfu {
             revision: entry
                 .participants
                 .get(identity)
-                .map(|state| state.registration_revision),
+                .map(|state| state.signaling_revision),
             cutoff: now,
             room: participant.is_some() && entry.participants.len() == 1,
         };

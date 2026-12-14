@@ -191,6 +191,9 @@ pub(in crate::protocol::handlers::jingle) struct PendingDmInvite {
     pub(in crate::protocol::handlers::jingle) responder: Identity,
     pub(in crate::protocol::handlers::jingle) created_at: Instant,
     binding_id: Option<CallBindingId>,
+    /// Leave a claim in the map until publication, so a racing terminate
+    /// can invalidate it and dropping the waiter cannot restore authority.
+    claim: Option<uuid::Uuid>,
 }
 
 impl PendingDmInvite {
@@ -203,6 +206,27 @@ impl PendingDmInvite {
             responder,
             created_at: Instant::now(),
             binding_id: None,
+            claim: None,
+        }
+    }
+
+    fn current_claim(&self, handler: &JingleHandler, call: &CallId) -> bool {
+        handler
+            .lock_pending_dm_invites()
+            .get(call)
+            .is_some_and(|current| current.claim.is_some() && current.claim == self.claim)
+    }
+
+    fn settle_claim(&self, handler: &JingleHandler, call: &CallId, consumed: bool) {
+        let mut pending = handler.lock_pending_dm_invites();
+        if let Some(current) = pending.get_mut(call) {
+            if current.claim.is_some() && current.claim == self.claim {
+                if consumed || current.is_expired(Instant::now()) {
+                    pending.remove(call);
+                } else {
+                    current.claim = None;
+                }
+            }
         }
     }
 
@@ -267,14 +291,20 @@ pub struct DirectPublicationCompletion {
 
 impl DirectPublicationCompletion {
     pub fn complete(mut self) {
-        if let Some(DirectInviteAction::Install(invite)) = self.action.take() {
-            let mut pending = self.handler.lock_pending_dm_invites();
-            prune_expired_pending_dm_invites(&mut pending);
-            if pending
-                .get(&self.call_id)
-                .is_none_or(|newer| newer.created_at <= invite.created_at)
-            {
-                pending.insert(self.call_id.clone(), invite);
+        match self.action.take() {
+            None => {}
+            Some(DirectInviteAction::Claimed(invite)) => {
+                invite.settle_claim(&self.handler, &self.call_id, true)
+            }
+            Some(DirectInviteAction::Install(invite)) => {
+                let mut pending = self.handler.lock_pending_dm_invites();
+                prune_expired_pending_dm_invites(&mut pending);
+                if pending
+                    .get(&self.call_id)
+                    .is_none_or(|newer| newer.created_at <= invite.created_at)
+                {
+                    pending.insert(self.call_id.clone(), invite);
+                }
             }
         }
     }
@@ -283,12 +313,7 @@ impl DirectPublicationCompletion {
 impl Drop for DirectPublicationCompletion {
     fn drop(&mut self) {
         if let Some(DirectInviteAction::Claimed(invite)) = self.action.take() {
-            if !invite.is_expired(Instant::now()) {
-                self.handler
-                    .lock_pending_dm_invites()
-                    .entry(self.call_id.clone())
-                    .or_insert(invite);
-            }
+            invite.settle_claim(&self.handler, &self.call_id, false);
         }
     }
 }
@@ -491,12 +516,7 @@ impl Drop for PreparedJingle {
         }
         if let Some(PreparedJingleKind::Direct(direct)) = self.kind.as_mut() {
             if let Some(invite) = direct.claimed_invite.take() {
-                if !invite.is_expired(Instant::now()) {
-                    self.handler
-                        .lock_pending_dm_invites()
-                        .entry(self.call_id.clone())
-                        .or_insert(invite);
-                }
+                invite.settle_claim(&self.handler, &self.call_id, false);
             }
         }
     }
@@ -901,22 +921,15 @@ impl JingleHandler {
         let claimed_invite = if jingle.action == Action::SessionAccept {
             let mut pending = self.lock_pending_dm_invites();
             prune_expired_pending_dm_invites(&mut pending);
-            match pending.remove(&call_id) {
-                Some(invite) if invite.matches_parties(&peer_identity, &self_identity) => {
-                    Some(invite)
+            match pending.get_mut(&call_id) {
+                Some(invite)
+                    if invite.claim.is_none()
+                        && invite.matches_parties(&peer_identity, &self_identity) =>
+                {
+                    invite.claim = Some(uuid::Uuid::new_v4());
+                    Some(invite.clone())
                 }
-                Some(invite) => {
-                    if !invite.is_expired(Instant::now()) {
-                        pending.insert(call_id.clone(), invite);
-                    }
-                    attempt.failed(CallSetupFailureReason::NotAuthorized);
-                    return error_reply(
-                        iq,
-                        DefinedCondition::Forbidden,
-                        "Jingle responder was not invited to this call party",
-                    );
-                }
-                None => {
+                _ => {
                     attempt.failed(CallSetupFailureReason::NotAuthorized);
                     return error_reply(
                         iq,
@@ -1025,7 +1038,7 @@ impl JingleHandler {
         if claimed_invite.as_ref().is_some_and(|invite| {
             invite.binding_id != binding_id
                 || invite.is_expired(Instant::now())
-                || self.lock_pending_dm_invites().contains_key(call_id)
+                || !invite.current_claim(self, call_id)
         }) {
             attempt.failed(CallSetupFailureReason::NotAuthorized);
             return error_reply(
@@ -1037,9 +1050,7 @@ impl JingleHandler {
         }
         if self_identity.as_jid() != ctx.full_jid {
             if let Some(invite) = claimed_invite {
-                self.lock_pending_dm_invites()
-                    .entry(call_id.clone())
-                    .or_insert(invite);
+                invite.settle_claim(self, call_id, false);
             }
             attempt.failed(CallSetupFailureReason::NotAuthorized);
             return error_reply(
@@ -1062,9 +1073,8 @@ impl JingleHandler {
             &*self.sfu,
             admission,
         ) {
-            if let Some(invite) = claimed_invite.clone() {
-                let mut pending = self.lock_pending_dm_invites();
-                pending.entry(call_id.clone()).or_insert(invite);
+            if let Some(invite) = claimed_invite {
+                invite.settle_claim(self, call_id, false);
             }
             attempt.failed(reason.setup_failure_reason());
             // 1:1 P2P path: the requester addressed the
@@ -1074,7 +1084,10 @@ impl JingleHandler {
             return reason.into_error_reply(iq, &jingle.sid, &peer).into();
         }
 
-        if claimed_invite.is_some() && self.lock_pending_dm_invites().contains_key(call_id) {
+        if claimed_invite
+            .as_ref()
+            .is_some_and(|invite| !invite.current_claim(self, call_id))
+        {
             attempt.failed(CallSetupFailureReason::NotAuthorized);
             return error_reply(
                 iq,

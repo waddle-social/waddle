@@ -116,6 +116,9 @@ struct ParticipantState {
     /// Changes with registration, token publication, or observed incarnation.
     /// Occupancy alone cannot distinguish absence from an unbound restoration.
     registration_revision: uuid::Uuid,
+    /// Only an authorized registration or token refresh can supersede a
+    /// pending hangup. Learning the first provider SIDs does not.
+    signaling_revision: uuid::Uuid,
     participant_sid: Option<ParticipantSid>,
     /// Provider-observed generation of the connected media, never MUC authority.
     media_generation: Option<OccupancySessionGeneration>,
@@ -175,8 +178,10 @@ impl PreparationAnchor {
 
 impl ParticipantState {
     fn new(first_registered_at: DateTime<Utc>) -> Self {
+        let revision = uuid::Uuid::new_v4();
         Self {
-            registration_revision: uuid::Uuid::new_v4(),
+            registration_revision: revision,
+            signaling_revision: revision,
             participant_sid: None,
             media_generation: None,
             participant_sid_observed_at: None,
@@ -194,8 +199,10 @@ impl ParticipantState {
         participant_sid: Option<ParticipantSid>,
         media_generation: Option<OccupancySessionGeneration>,
     ) -> Self {
+        let revision = uuid::Uuid::new_v4();
         Self {
-            registration_revision: uuid::Uuid::new_v4(),
+            registration_revision: revision,
+            signaling_revision: revision,
             participant_sid_observed_at: participant_sid.is_some().then_some(first_registered_at),
             participant_sid_event_at: None,
             participant_sid_contested_at: None,
@@ -500,7 +507,8 @@ impl SessionGate<'_> {
         match self {
             Self::Any => true,
             Self::Persisted(departure) => {
-                participant.map(|p| p.registration_revision) == departure.revision
+                participant.map(|p| p.signaling_revision) == departure.revision
+                    && participant.is_none_or(|p| departure.matches_media(p))
             }
             Self::Registration(expected) => {
                 participant.is_some_and(|state| state.registration_revision == expected)
@@ -3000,6 +3008,7 @@ impl LiveKitSfu {
                             }
                         }
                         participant.registration_revision = registration_revision;
+                        participant.signaling_revision = registration_revision;
                         participant.session = session.cloned();
                         participant.occupant_session = occupant_session;
                         if publication.is_some() {
@@ -3154,6 +3163,27 @@ impl LiveKitSfu {
         session_gate: SessionGate<'_>,
         removal_cause: Option<ParticipantRemovalCause>,
     ) -> SessionScopedTeardown {
+        // A dedicated provider may have been assembled before a runtime
+        // was entered. Never bypass its durable writer on that account.
+        if self.runtime.is_none() && self.teardown_reporter.outbox.is_some() {
+            let Ok(runtime) = Handle::try_current() else {
+                let (_, wait) =
+                    tokio::sync::watch::channel(Some(crate::TeardownResolution::Abandoned));
+                return SessionScopedTeardown::Applied(TeardownDisposition::Pending(
+                    crate::TeardownReceipt(wait),
+                ));
+            };
+            let mut active = self.clone();
+            active.runtime = Some(runtime.clone());
+            active.teardown_reporter.runtime = Some(runtime);
+            return active.begin_departure(
+                call_id,
+                identity,
+                observed_sids,
+                session_gate,
+                removal_cause,
+            );
+        }
         if self.runtime.is_some() && self.teardown_reporter.sink.is_some() {
             return self.begin_departure(
                 call_id,
@@ -3283,7 +3313,8 @@ impl LiveKitSfu {
         if let SessionGate::Persisted(departure) = session_gate {
             if entry.binding_id != departure.participant.binding_id
                 || Some(entry.generation) != departure.participant.generation
-                || (entry.room_sid.is_some() && entry.room_sid != departure.participant.room_sid)
+                || (departure.participant.room_sid.is_some()
+                    && entry.room_sid != departure.participant.room_sid)
             {
                 return ClearDisposition::SessionMismatch;
             }
@@ -4260,6 +4291,7 @@ impl SfuService for LiveKitSfu {
         if let Some(mut call_entry) = self.calls.get_mut(call_id) {
             if let Some(participant) = call_entry.participants.get_mut(identity) {
                 participant.advance_registration_revision();
+                participant.signaling_revision = participant.registration_revision;
                 protected_from_empty_bucket_eject = participant.registered_without_mint;
                 participant.registered_without_mint = false;
             }
@@ -4490,7 +4522,7 @@ impl SfuService for LiveKitSfu {
             .iter()
             .filter(|(_, state)| {
                 !reports.departures.keys().any(|(intent, revision)| {
-                    &intent.call_id == call_id && *revision == Some(state.registration_revision)
+                    &intent.call_id == call_id && *revision == Some(state.signaling_revision)
                 })
             })
             .map(|(identity, _)| identity.clone())

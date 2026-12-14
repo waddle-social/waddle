@@ -818,21 +818,30 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn session_terminate_waits_for_both_participants_and_the_last_room_write() {
+    fn provider_with_blocked_outbox() -> (Arc<LiveKitSfu>, Arc<tokio::sync::Semaphore>) {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let writer = Arc::clone(&gate);
-        let sfu = Arc::new(
-            Arc::try_unwrap(fixture_livekit_sfu())
-                .expect("sole handle")
-                .with_teardown_failure_sink(Arc::new(move |_| {
+        let sfu = Arc::try_unwrap(fixture_livekit_sfu())
+            .expect("sole handle")
+            .with_teardown_outbox(waddle_sfu::TeardownOutbox {
+                report: Arc::new(|_| panic!("hangups use batches")),
+                track: Arc::new(|| Box::new(())),
+                persist: Arc::new(move |intents, _| {
                     let writer = Arc::clone(&writer);
                     Box::pin(async move {
-                        writer.acquire().await.expect("writer").forget();
-                        waddle_sfu::TeardownPersistenceOutcome::Persisted
+                        for _ in intents {
+                            writer.acquire().await.expect("writer").forget();
+                        }
+                        waddle_sfu::HangupPersistence::Queued
                     })
-                })),
-        );
+                }),
+            });
+        (Arc::new(sfu), gate)
+    }
+
+    #[tokio::test]
+    async fn session_terminate_waits_for_both_participants_and_the_last_room_write() {
+        let (sfu, gate) = provider_with_blocked_outbox();
         let from = "alice@waddle.test/desktop";
         let to = "bob@waddle.test/desktop";
         let call = register_dm_call(&sfu, from, to, "commit");
@@ -862,19 +871,7 @@ mod tests {
 
     #[tokio::test]
     async fn terminate_withdraws_invitation_even_if_the_reply_wait_is_cancelled() {
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let writer = Arc::clone(&gate);
-        let sfu = Arc::new(
-            Arc::try_unwrap(fixture_livekit_sfu())
-                .expect("sole handle")
-                .with_teardown_failure_sink(Arc::new(move |_| {
-                    let writer = Arc::clone(&writer);
-                    Box::pin(async move {
-                        writer.acquire().await.expect("writer").forget();
-                        waddle_sfu::TeardownPersistenceOutcome::Persisted
-                    })
-                })),
-        );
+        let (sfu, gate) = provider_with_blocked_outbox();
         let alice = test_ctx_jid();
         let bob: FullJid = "bob@waddle.test/desktop".parse().expect("Bob");
         let from = alice.as_str();
@@ -901,6 +898,29 @@ mod tests {
         })
         .await
         .expect("committed after cancellation");
+        assert_error_condition(
+            &handler.handle(&accept, &ctx(&bob)),
+            DefinedCondition::Forbidden,
+        );
+    }
+
+    #[test]
+    fn terminate_prevents_a_failed_in_flight_accept_from_restoring_its_invitation() {
+        use crate::protocol::traits::BindingDispatchOutcome;
+        let alice = test_ctx_jid();
+        let bob: FullJid = "bob@waddle.test/desktop".parse().expect("Bob");
+        let handler = JingleHandler::new(fixture_livekit_sfu());
+        let invite = session_initiate_iq(alice.as_str(), bob.as_str(), "claimed");
+        let _ = handler.handle(&invite, &ctx(&alice));
+        let accept = session_accept_iq(bob.as_str(), alice.as_str(), "claimed");
+        let BindingDispatchOutcome::Admit(claimed) =
+            handler.handle_for_binding(&accept, &ctx(&bob))
+        else {
+            panic!("accepted invitation");
+        };
+        let terminate = session_terminate_iq(alice.as_str(), bob.as_str(), "claimed");
+        let _ = handler.handle(&terminate, &ctx(&alice));
+        drop(claimed);
         assert_error_condition(
             &handler.handle(&accept, &ctx(&bob)),
             DefinedCondition::Forbidden,

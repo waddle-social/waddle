@@ -137,3 +137,22 @@ async fn inline_completion_retries_when_provider_occupancy_cannot_prove_departur
     assert_eq!(results.recv().await, Some(vec![true, false]));
     assert!(admin.delete_snapshot().is_empty());
 }
+
+#[test]
+fn a_durable_provider_without_an_executor_does_not_clear_local_state() {
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::new(RecordingAdmin::default()))
+        .with_teardown_outbox(crate::TeardownOutbox {
+            report: Arc::new(|_| panic!("durable hangups require a batch")),
+            track: Arc::new(|| Box::new(())),
+            persist: Arc::new(|_, _| panic!("no executor available")),
+        });
+    let call = CallId::try_new("no-executor@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    sfu.register_call_participant(&call, &alice);
+    let receipt = pending(sfu.unregister_call_participant(&call, &alice, None));
+    assert_eq!(
+        futures::executor::block_on(receipt.wait()),
+        TeardownResolution::Abandoned
+    );
+    assert!(sfu.has_call_participant(&call, &alice));
+}

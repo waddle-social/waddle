@@ -934,7 +934,18 @@ async fn xep_0166_superseded_responder_cannot_terminate_during_deferred_eviction
         assert!(has_route_to(&handler.handle(&invite, &ctx(&alice)), peer));
     }
     let call = waddle_sfu::CallId::try_new("alice@waddle.test::deferred").expect("call");
-    assert!(sfu.has_call_participant(&call, &Identity::from_jid(bob.clone())));
+    let old = Identity::from_jid(bob.clone());
+    assert!(sfu.has_call_participant(&call, &old));
+    // A late first media observation of the displaced responder does not
+    // renew its signaling authority.
+    sfu.register_call_participant_observed(
+        &call,
+        &old,
+        &waddle_sfu::ObservedCallSids::new(
+            Some(waddle_sfu::RoomSid::try_new("RM_delayed").expect("room sid")),
+            Some(waddle_sfu::ParticipantSid::try_new("PA_old").expect("participant sid")),
+        ),
+    );
     let stale = dm_jingle_iq(
         Action::SessionTerminate,
         bob.as_str(),
