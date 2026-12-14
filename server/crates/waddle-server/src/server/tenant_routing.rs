@@ -847,6 +847,13 @@ impl TenantHostResolver {
         if !Arc::ptr_eq(&guard, expected) {
             return Ok(false);
         }
+        if let Err(error) = self
+            .sfu_environment
+            .reserve_signers(std::iter::once(provider))
+        {
+            warn!(%error, "refusing conflicting recovered SFU");
+            return Ok(false);
+        }
         provider.activate();
         Ok(true)
     }
@@ -862,7 +869,14 @@ impl TenantHostResolver {
             crate::server::tenant_sfu::InvalidTenantSfu::Build("owning tenant unavailable".into())
         })?;
         let scope = tenant.into_call_scope();
-        build_dedicated_sfu(&self.sfu_environment, config, Some(scope), previous)
+        let provider = build_dedicated_sfu(&self.sfu_environment, config, Some(scope), previous)?;
+        if self
+            .sfu_environment
+            .conflicts(&provider, &self.sfu_environment.reserved_names())
+        {
+            return Err(crate::server::tenant_sfu::InvalidTenantSfu::DuplicateKey);
+        }
+        Ok(provider)
     }
 
     /// The dedicated SFU of `tenant_id`, if its manifest has `calls.sfu`.
@@ -938,6 +952,13 @@ impl TenantHostResolver {
             // SFU key rotation is prepared while candidates are validated,
             // but the serving provider is changed only once this table is
             // actually accepted for publication.
+            if let Err(error) = self
+                .sfu_environment
+                .reserve_signers(next.sfus.values().map(Arc::as_ref))
+            {
+                warn!(%error, "SFU issuer ownership changed before publication; keeping the current table");
+                return false;
+            }
             for sfu in next.sfus.values() {
                 sfu.activate();
             }
@@ -1166,15 +1187,7 @@ impl TenantHostResolver {
             .collect();
         // The current route wins over a newcomer, independently of file order.
         // Do not let a new manifest borrow the identity of a draining SFU.
-        let serving = self.snapshot().ok();
-        let mut reserved = HashMap::new();
-        if let Some(table) = &serving {
-            for (tenant, sfu) in &table.sfus {
-                for name in sfu.signing_names() {
-                    reserved.insert(name, (tenant, sfu.sfu.endpoint()));
-                }
-            }
-        }
+        let reserved = self.sfu_environment.reserved_names();
         let mut signing_claims = HashMap::new();
         for manifest in &resolved {
             if let Some(sfu) = &manifest.sfu {
@@ -1187,15 +1200,11 @@ impl TenantHostResolver {
             let Some(provider) = &manifest.sfu else {
                 return true;
             };
-            let duplicate = provider.signing_names().any(|name| {
-                self.sfu_environment.reserved_key(name)
-                    || match reserved.get(name) {
-                        Some((tenant, endpoint)) => {
-                            *tenant != &manifest.tenant_id || *endpoint != provider.sfu.endpoint()
-                        }
-                        None => signing_claims.get(name).is_some_and(|count| *count > 1),
-                    }
-            });
+            let duplicate = self.sfu_environment.conflicts(provider, &reserved)
+                || provider.signing_names().any(|name| {
+                    !reserved.contains_key(name)
+                        && signing_claims.get(name).is_some_and(|count| *count > 1)
+                });
             if duplicate {
                 rejected.push(RejectedTenant {
                     tenant_id: manifest.tenant_id.to_string(),

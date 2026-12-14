@@ -248,28 +248,50 @@ async fn livekit_webhook_handler(
     }
     let manager = state.deps.app_state.call_binding_manager();
     let mut bound = if let Some(manager) = manager {
-        let binding = match manager.resolve_existing(&call_id).await {
-            Ok(Some(binding)) => binding,
-            Ok(None)
-            | Err(CallBindingManagerError::UnknownOwner | CallBindingManagerError::NoBinding) => {
-                record_unrouted(WebhookOutcome::UnknownTenant);
-                return StatusCode::UNAUTHORIZED;
+        if matches!(
+            &event,
+            LiveKitWebhookEvent::Informational { service: true, .. }
+        ) {
+            // Room closure and egress completion are delivered independently.
+            // Only ledger the report. A historical binding is never authority
+            // to mutate a later call that happens to reuse the same room.
+            match manager.accepts_service_webhook(&call_id, &signer).await {
+                Ok(true) => None,
+                Ok(false) | Err(CallBindingManagerError::UnknownOwner) => {
+                    record_unrouted(WebhookOutcome::ForeignRoom);
+                    return StatusCode::UNAUTHORIZED;
+                }
+                Err(error) => {
+                    warn!(%call_id, %error, "service webhook provider history unavailable");
+                    record_unrouted(WebhookOutcome::RetryableFailure);
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
             }
-            Err(error) => {
-                warn!(%call_id, %error, "durable webhook binding unavailable");
+        } else {
+            let binding = match manager.resolve_existing(&call_id).await {
+                Ok(Some(binding)) => binding,
+                Ok(None)
+                | Err(CallBindingManagerError::UnknownOwner | CallBindingManagerError::NoBinding) =>
+                {
+                    record_unrouted(WebhookOutcome::UnknownTenant);
+                    return StatusCode::UNAUTHORIZED;
+                }
+                Err(error) => {
+                    warn!(%call_id, %error, "durable webhook binding unavailable");
+                    record_unrouted(WebhookOutcome::RetryableFailure);
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
+            };
+            let Some(provider) = manager.router().bound_sfu(&call_id, binding.id) else {
                 record_unrouted(WebhookOutcome::RetryableFailure);
                 return StatusCode::SERVICE_UNAVAILABLE;
+            };
+            if !provider.service.accepts_webhook(&call_id, &issuer, &signer) {
+                record_unrouted(WebhookOutcome::ForeignRoom);
+                return StatusCode::UNAUTHORIZED;
             }
-        };
-        let Some(provider) = manager.router().bound_sfu(&call_id, binding.id) else {
-            record_unrouted(WebhookOutcome::RetryableFailure);
-            return StatusCode::SERVICE_UNAVAILABLE;
-        };
-        if !provider.service.accepts_webhook(&call_id, &issuer, &signer) {
-            record_unrouted(WebhookOutcome::ForeignRoom);
-            return StatusCode::UNAUTHORIZED;
+            Some(binding)
         }
-        Some(binding)
     } else {
         if !sfu.accepts_webhook(&call_id, &issuer, &signer) {
             record_unrouted(WebhookOutcome::ForeignRoom);
@@ -301,8 +323,8 @@ async fn livekit_webhook_handler(
     let correlation = CallCorrelationId::for_room_name(room);
     let call_id_field = correlation.as_str();
 
-    let (tenant_id, deliveries) = if let (Some(manager), Some(binding)) = (manager, &bound) {
-        let Some(ledger) = manager.binding_webhook_deliveries(&binding.call_id) else {
+    let (tenant_id, deliveries) = if let Some(manager) = manager {
+        let Some(ledger) = manager.binding_webhook_deliveries(&call_id) else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };
         ledger

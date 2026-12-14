@@ -1469,6 +1469,26 @@ impl CallBindingManager {
         Ok(entry.persistence.clone())
     }
 
+    /// Informational ingress and egress events never acquire a live route.
+    /// An earlier binding to this exact provider is enough to attribute them.
+    pub(crate) async fn accepts_service_webhook(
+        &self,
+        call_id: &CallId,
+        signer: &waddle_sfu::WebhookSigner,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        let kind = if signer.scope.is_some() {
+            ProviderKind::Dedicated
+        } else {
+            ProviderKind::Shared
+        };
+        Ok(entry
+            .store
+            .carried_call(call_id, &signer.endpoint, kind)
+            .await?)
+    }
+
     pub(crate) fn binding_webhook_deliveries(
         &self,
         call_id: &CallId,

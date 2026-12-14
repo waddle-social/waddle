@@ -943,7 +943,11 @@ dedicated provider keeps its names on reload. A new provider claiming one of
 those names is refused. When multiple new dedicated providers claim the same
 name, all conflicting manifests are rejected. Give a replacement endpoint
 fresh names before switching. Draining providers remain eligible while bound
-calls exist. A collision found during recovery fails closed.
+calls exist. The resolver rechecks the names before publishing any recovered
+provider or new routing table. If a cold restart finds a conflicting name,
+the already accepted provider keeps the name and the conflicting historical
+provider stays unavailable. Restore distinct signing names before retrying
+recovery.
 
 A dedicated SFU can report only rooms within its own tenant scope. For
 shared SFUs the authenticated room names the tenant. Room and participant
@@ -953,8 +957,11 @@ running its configured MUC service. A direct call belongs to the tenant of
 the initiating account. A roomless event is acknowledged with HTTP 200 and
 counted as `no_room` without opening any ledger.
 
-The sender must match the call's exact bound provider, including during a
-drain. A foreign room returns HTTP 401 and counts as `foreign_room`. A
+Call lifecycle changes require the exact live binding, including during a
+drain. Recorder and ingress notifications can arrive after room closure.
+The server records these in the tenant ledger only if the signing provider
+has carried that room. Such notifications cannot change a live call.
+A foreign room returns HTTP 401 and counts as `foreign_room`. A
 participant event must also carry the bound call's incarnation ID. A
 temporary binding or ledger failure after authentication returns HTTP 503
 so LiveKit can retry. The server never creates a call from a webhook.

@@ -8,8 +8,9 @@
 //! included; key rotation is staged and published only with the accepted
 //! routing table. A different endpoint gets a new service.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use chrono::Duration;
 use waddle_broker_core::identity::TenantId;
@@ -61,10 +62,38 @@ pub enum InvalidTenantSfu {
     Build(String),
 }
 
+struct PublishedSigner {
+    scope: CallTenantScope,
+    provider: Weak<TenantSfu>,
+    names: Vec<String>,
+}
+
+type ReservedNames = HashMap<String, (CallTenantScope, WebsocketUrl)>;
+
+fn live_names(signers: &mut HashMap<usize, PublishedSigner>) -> ReservedNames {
+    let mut names = HashMap::new();
+    signers.retain(|_, signer| {
+        let Some(provider) = signer.provider.upgrade() else {
+            return false;
+        };
+        for name in &signer.names {
+            names.insert(
+                name.clone(),
+                (signer.scope.clone(), provider.endpoint().clone()),
+            );
+        }
+        true
+    });
+    names
+}
+
 /// What the routing table needs of the environment to build dedicated SFUs.
 pub struct TenantSfuEnvironment {
     secrets_dir: Option<PathBuf>,
-    reserved_keys: std::collections::HashSet<String>,
+    reserved_keys: HashSet<String>,
+    /// Key ownership follows the actual provider, including historical handles
+    /// reconstructed by the binding manager after restart.
+    signers: Mutex<HashMap<usize, PublishedSigner>>,
     /// Where an SFU reports a teardown it could not run, bound once the
     /// durable outbox exists. Dedicated SFUs are built earlier than the
     /// outbox, so they hold the slot, not the sink.
@@ -85,7 +114,8 @@ impl TenantSfuEnvironment {
     pub fn new(secrets_dir: Option<PathBuf>) -> Self {
         Self {
             secrets_dir,
-            reserved_keys: std::collections::HashSet::new(),
+            reserved_keys: HashSet::new(),
+            signers: Mutex::default(),
             teardown_failure_sink: Arc::new(OnceLock::new()),
         }
     }
@@ -98,8 +128,71 @@ impl TenantSfuEnvironment {
         Ok(environment)
     }
 
-    pub(crate) fn reserved_key(&self, name: &str) -> bool {
-        self.reserved_keys.contains(name)
+    pub(crate) fn reserved_names(&self) -> ReservedNames {
+        live_names(
+            &mut self
+                .signers
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison),
+        )
+    }
+
+    pub(crate) fn conflicts(&self, provider: &DedicatedSfu, names: &ReservedNames) -> bool {
+        provider.signing_names().any(|name| {
+            self.reserved_keys.contains(name)
+                || names.get(name).is_some_and(|(scope, endpoint)| {
+                    Some(scope) != provider.tenant_scope.as_ref()
+                        || endpoint != provider.sfu.endpoint()
+                })
+        })
+    }
+
+    /// Called under the resolver's publication guard. Validate once more in
+    /// case a draining provider was recovered while the candidate was built.
+    /// Replacing an entry for the same handle frees its old names on rotation.
+    pub(crate) fn reserve_signers<'a>(
+        &self,
+        providers: impl Iterator<Item = &'a DedicatedSfu> + Clone,
+    ) -> Result<(), InvalidTenantSfu> {
+        let mut signers = self
+            .signers
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        // A binding refresh often republishes the same handles. Avoid a
+        // registry scan per unchanged tenant on each reconciliation pass.
+        if providers.clone().all(|provider| {
+            signers
+                .get(&Arc::as_ptr(&provider.sfu).addr())
+                .is_some_and(|entry| {
+                    entry
+                        .names
+                        .iter()
+                        .map(String::as_str)
+                        .eq(provider.signing_names())
+                })
+        }) {
+            return Ok(());
+        }
+        let names = live_names(&mut signers);
+        if providers
+            .clone()
+            .any(|provider| self.conflicts(provider, &names))
+        {
+            return Err(InvalidTenantSfu::DuplicateKey);
+        }
+        for provider in providers {
+            if let Some(scope) = &provider.tenant_scope {
+                signers.insert(
+                    Arc::as_ptr(&provider.sfu).addr(),
+                    PublishedSigner {
+                        scope: scope.clone(),
+                        provider: Arc::downgrade(&provider.sfu),
+                        names: provider.signing_names().map(str::to_owned).collect(),
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Bind the sink every dedicated SFU reports unrunnable teardowns to,

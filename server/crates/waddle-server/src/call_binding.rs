@@ -929,6 +929,26 @@ impl CallBindingStore {
         ).await?)
     }
 
+    /// A recorder may finish after the room has ended. Only a provider
+    /// that actually carried this room can report a service event for it.
+    pub(crate) async fn carried_call(
+        &self,
+        call: &CallId,
+        endpoint: &WebsocketUrl,
+        kind: ProviderKind,
+    ) -> Result<bool, CallBindingError> {
+        let conn = self.db.guard().await?;
+        let mut rows = conn
+            .query(
+                "SELECT 1 FROM call_sfu_bindings b
+             JOIN call_sfu_providers p ON p.provider_id=b.provider_id
+             WHERE b.call_id=? AND p.ws_url=? AND p.kind=? LIMIT 1",
+                crate::db_params![call.as_str(), endpoint.as_str(), kind.as_str()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
+    }
+
     pub async fn binding(&self, id: BindingId) -> Result<Option<CallBinding>, CallBindingError> {
         let conn = self.db.guard().await?;
         first_binding(

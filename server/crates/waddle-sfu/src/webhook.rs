@@ -158,6 +158,7 @@ pub fn verify_webhook_signature(
         LiveKitWebhookEvent::Other => Ok(LiveKitWebhookEvent::Informational {
             id: address.id,
             room,
+            service: address.event.starts_with("egress_") || address.event.starts_with("ingress_"),
         }),
         typed => Ok(typed),
     }
@@ -299,7 +300,12 @@ pub enum LiveKitWebhookEvent {
     /// A verified informational delivery that names a room. Preserve its
     /// event id in the same tenant ledger as participant lifecycle events.
     #[serde(skip)]
-    Informational { id: Option<String>, room: String },
+    Informational {
+        id: Option<String>,
+        room: String,
+        /// Only service events may arrive after a room has closed.
+        service: bool,
+    },
 
     /// No typed event. An addressed delivery becomes `Informational` after
     /// verification, while a roomless event remains `Other`.

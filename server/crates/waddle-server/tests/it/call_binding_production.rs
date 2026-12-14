@@ -388,6 +388,50 @@ async fn deliver_audit_webhook(
 }
 
 #[tokio::test]
+async fn a_late_egress_webhook_is_ledgered_only_for_a_room_the_sender_carried() {
+    let (descriptor, provider, _) = provider();
+    let (state, database, manager) =
+        websocket_state_with_durable_calls(descriptor, provider, &manifest(true), None).await;
+    state.deps.app_state.node_lifecycle.serve();
+    let app = livekit_application_router(Arc::clone(&state));
+    let call = call_id("recording");
+    let binding = manager.admit(&call, true).await.expect("admission");
+    assert!(manager
+        .end_confirmed(&binding, BindingEndReason::Completed)
+        .await
+        .expect("end"));
+    let completion = |room: &str| {
+        serde_json::json!({
+            "event": "egress_ended", "id": "EV_late_recording",
+            "egressInfo": { "roomName": room }
+        })
+    };
+    assert_eq!(
+        deliver_audit_webhook(&app, completion("never@muc.example.com")).await,
+        axum::http::StatusCode::UNAUTHORIZED
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            deliver_audit_webhook(&app, completion(call.as_str())).await,
+            axum::http::StatusCode::OK
+        );
+    }
+    assert!(manager
+        .resolve_existing(&call)
+        .await
+        .expect("check binding")
+        .is_none());
+    let conn = database.guard().await.expect("tenant ledger");
+    let mut rows = conn.query(
+        "SELECT status, attempt_count FROM webhook_deliveries WHERE event_id='example.com/EV_late_recording'",
+        (),
+    ).await.expect("lookup delivery");
+    let delivery = rows.next().await.expect("delivery").expect("owner ledger");
+    assert_eq!(delivery.get::<String>(0).expect("status"), "done");
+    assert_eq!(delivery.get::<i64>(1).expect("attempts"), 1);
+}
+
+#[tokio::test]
 async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint() {
     let (descriptor, provider, _) = provider();
     let (state, database, _) = websocket_state_with_durable_calls(

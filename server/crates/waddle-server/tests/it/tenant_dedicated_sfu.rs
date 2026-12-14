@@ -1294,3 +1294,63 @@ fn conflicting_signer_names_are_rejected_before_any_ambiguous_route_is_published
     routing.replace_table(next);
     assert_eq!(routing.all().len(), 1);
 }
+
+#[test]
+fn a_draining_endpoint_keeps_its_signer_across_successive_reloads_until_the_last_binding_ends() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    write_secret(dir.path(), "b.example", "api-secret", SHARED_SECRET);
+    write_secret(
+        dir.path(),
+        "b.example",
+        "turn-secret",
+        "tenant-b-turn-secret",
+    );
+    let mut first = sfu_block();
+    first["webhookApiKey"] = json!("old-issuer");
+    let (routing, rejected) = resolver(dir.path(), &[manifest("a.example", Some(first))]);
+    assert!(rejected.is_empty());
+    let router = router(&shared_sfu(), &routing);
+    let room = call("meeting@muc.a.example");
+    let binding = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let provider = router.current_sfu(&room).expect("original provider");
+    router
+        .install_binding(room.clone(), binding, provider)
+        .expect("bind");
+
+    let mut replacement = sfu_block();
+    replacement["wsUrl"] = json!("wss://replacement.a.example");
+    replacement["apiKey"] = json!("replacement-api");
+    let a = manifest("a.example", Some(replacement));
+    let (table, rejected) = routing.build_table_isolated(std::slice::from_ref(&a));
+    assert!(rejected.is_empty());
+    routing.replace_table(table);
+
+    let mut contender = sfu_block();
+    contender["wsUrl"] = json!("wss://livekit.b.example");
+    contender["apiKey"] = json!("tenant-b-api");
+    contender["webhookApiKey"] = json!("old-issuer");
+    let proposed = [a, manifest("b.example", Some(contender))];
+    let (table, rejected) = routing.build_table_isolated(&proposed);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].tenant_id, "b.example");
+    routing.replace_table(table);
+    let key = ApiKey::new("old-issuer");
+    let signer = router.webhook_signer(&key).expect("still draining");
+    assert!(router.accepts_webhook(&room, &key, &signer));
+
+    assert!(router.release_binding(&room, binding));
+    let (table, rejected) = routing.build_table_isolated(&proposed);
+    assert!(rejected.is_empty());
+    routing.replace_table(table);
+    assert!(!router.accepts_webhook(&room, &key, &signer));
+    assert_eq!(
+        router
+            .webhook_signer(&key)
+            .expect("reassigned")
+            .scope
+            .expect("dedicated")
+            .account_domain(),
+        "b.example"
+    );
+}
