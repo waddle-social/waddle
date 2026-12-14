@@ -67,6 +67,9 @@ fn room_discovery_returns_only_supported_nodes_at_the_requested_room() {
     let iq: Element = r#"<iq xmlns="jabber:client" type="result" from="team@muc.waddle.test">
         <query xmlns="http://jabber.org/protocol/disco#items" node="http://jabber.org/protocol/commands">
           <item jid="team@muc.waddle.test" node="urn:waddle:call:remove:0"/>
+          <item jid="team@muc.waddle.test" node="urn:waddle:call:lock:0"/>
+          <item jid="team@muc.waddle.test" node="urn:waddle:call:unlock:1"/>
+          <item jid="other@muc.waddle.test" node="urn:waddle:call:unlock:0"/>
           <item jid="team@muc.waddle.test" node="urn:waddle:call:mute-all:1"/>
           <item jid="other@muc.waddle.test" node="urn:waddle:call:remove:0"/>
           <item jid="team@muc.waddle.test/nick" node="urn:waddle:call:mute-all:0"/>
@@ -77,7 +80,11 @@ fn room_discovery_returns_only_supported_nodes_at_the_requested_room() {
     let room = bare("team@muc.waddle.test");
     assert_eq!(
         room_call_commands_from_reply(&room, &iq).expect("room commands"),
-        [RoomCallCommand::Remove, RoomCallCommand::MuteAll]
+        [
+            RoomCallCommand::Remove,
+            RoomCallCommand::Lock,
+            RoomCallCommand::MuteAll
+        ]
     );
     assert!(matches!(
         room_call_commands_from_reply(&bare("other@muc.waddle.test"), &iq),

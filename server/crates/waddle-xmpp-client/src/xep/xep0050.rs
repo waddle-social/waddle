@@ -26,13 +26,17 @@ pub enum RoomCallCommand {
     MuteAll,
     /// Choose a participant to remove from the current call.
     Remove,
+    /// Restrict the current call to returning participants.
+    Lock,
+    /// Allow new participants into the current call again.
+    Unlock,
 }
 
 impl RoomCallCommand {
     /// Accept only exact XEP-0050 nodes with a supported wire contract.
     #[must_use]
     pub fn parse(node: &str) -> Option<Self> {
-        [Self::MuteAll, Self::Remove]
+        [Self::MuteAll, Self::Remove, Self::Lock, Self::Unlock]
             .into_iter()
             .find(|command| command.as_wire_str() == node)
     }
@@ -43,6 +47,8 @@ impl RoomCallCommand {
         match self {
             Self::MuteAll => "urn:waddle:call:mute-all:0",
             Self::Remove => "urn:waddle:call:remove:0",
+            Self::Lock => "urn:waddle:call:lock:0",
+            Self::Unlock => "urn:waddle:call:unlock:0",
         }
     }
 }
@@ -260,6 +266,8 @@ mod tests {
         for (node, command) in [
             ("urn:waddle:call:mute-all:0", RoomCallCommand::MuteAll),
             ("urn:waddle:call:remove:0", RoomCallCommand::Remove),
+            ("urn:waddle:call:lock:0", RoomCallCommand::Lock),
+            ("urn:waddle:call:unlock:0", RoomCallCommand::Unlock),
         ] {
             assert_eq!(RoomCallCommand::parse(node), Some(command));
             assert_eq!(command.as_wire_str(), node);
@@ -267,6 +275,8 @@ mod tests {
         for other in [
             "urn:waddle:call:",
             "urn:waddle:call:remove:1",
+            "urn:waddle:call:lock:1",
+            "urn:waddle:call:unlock:0 ",
             "urn:waddle:call:remove:0 ",
             "urn:waddle:call:unknown:0",
             "urn:waddle:admin:calls:end:0",
