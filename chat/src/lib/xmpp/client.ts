@@ -4464,6 +4464,10 @@ export class BrowserXmppClient {
       });
       return;
     }
+    // The matching session-initiate IQ already reports the refusal. A
+    // delayed service notice must not create a DM or interrupt a later call.
+    if (message.call_notice?.code === "call-locked" && message.message_type === "normal"
+      && this.isBareRoomJid(message.from)) return;
     if (
       message.call_notice
       && (message.call_notice.code !== "removed-by-moderator" || this.isBareRoomJid(message.from))

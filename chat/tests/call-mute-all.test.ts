@@ -590,3 +590,116 @@ test("a completed removal prompt with no choices differs from a refused request"
     async send_raw_iq() { throw new Error("forbidden"); },
   })).rejects.toThrow("forbidden");
 });
+
+describe("room call lock", () => {
+  test("executes the advertised action once and discovers the next action from the room", async () => {
+    const { $callLockOffer, runRoomCallLock } = await import("../src/lib/calls/call-mute-all");
+    $callState.set(activeRoomCall);
+    const sent: string[] = [];
+    const xmpp = {
+      async getDiscoItems() {
+        const node = sent.length === 1 ? "urn:waddle:call:unlock:0" : "urn:waddle:call:lock:0";
+        return { items: [{ jid: join.room, node }] };
+      },
+      async send_raw_iq(xml: string) {
+        sent.push(xml);
+        return '<iq type="result"><command xmlns="http://jabber.org/protocol/commands" status="completed"/></iq>';
+      },
+    };
+    await refreshMuteAllAvailability(xmpp, activeRoomCall);
+    expect($callLockOffer.get()?.action).toBe("lock");
+    await Promise.all([runRoomCallLock(xmpp, "lock"), runRoomCallLock(xmpp, "lock")]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('to="room@muc.example.com"');
+    expect(sent[0]).toContain('node="urn:waddle:call:lock:0"');
+    expect(sent[0]).toContain('action="execute"');
+    expect($callLockOffer.get()?.action).toBe("unlock");
+    await runRoomCallLock(xmpp, "lock");
+    await runRoomCallLock(xmpp, "unlock");
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('node="urn:waddle:call:unlock:0"');
+    expect($callLockOffer.get()?.action).toBe("lock");
+  });
+});
+
+test("the control bar shows only the current room's unambiguous lock action", async () => {
+  $callState.set(activeRoomCall);
+  const htmlFor = async (nodes: string[]) => {
+    const roomCommands = {
+      async getDiscoItems() {
+        return { items: [
+          ...nodes.map(node => ({ jid: join.room, node })),
+          { jid: "another@muc.example.com", node: "urn:waddle:call:lock:0" },
+        ] };
+      },
+    };
+    await refreshMuteAllAvailability(roomCommands, activeRoomCall);
+    return renderVueComponent("../src/components/calls/CallControls.vue", {
+      ...baseControlsProps, roomCommands,
+    }, import.meta.url);
+  };
+  expect(await htmlFor(["urn:waddle:call:unlock:0"])).toContain('aria-label="Unlock call"');
+  expect(await htmlFor(["urn:waddle:call:lock:0"])).toContain('aria-label="Lock call"');
+  expect(await htmlFor([])).not.toMatch(/aria-label="(Lock|Unlock) call"/);
+  expect(await htmlFor(["urn:waddle:call:lock:0", "urn:waddle:call:unlock:0"]))
+    .not.toMatch(/aria-label="(Lock|Unlock) call"/);
+});
+
+test("a lock offer cannot be used for a replacement session, even in the same room", async () => {
+  const { runRoomCallLock } = await import("../src/lib/calls/call-mute-all");
+  $callState.set(activeRoomCall);
+  let executions = 0;
+  const xmpp = {
+    async getDiscoItems() {
+      return { items: [{ jid: join.room, node: "urn:waddle:call:lock:0" }] };
+    },
+    async send_raw_iq() {
+      executions++;
+      return '<iq type="result"><command status="completed"/></iq>';
+    },
+  };
+  await refreshMuteAllAvailability(xmpp, activeRoomCall);
+  $callState.set({ ...activeRoomCall, sid: "new-call" });
+  await runRoomCallLock(xmpp, "lock");
+  expect(executions).toBe(0);
+  expect(toaster.getVisibleToasts()).toHaveLength(0);
+});
+
+test("a revoked moderator loses the lock action, with no optimistic unlock", async () => {
+  const { $callLockOffer, runRoomCallLock } = await import("../src/lib/calls/call-mute-all");
+  $callState.set(activeRoomCall);
+  let moderator = true;
+  const xmpp = {
+    async getDiscoItems() {
+      return { items: moderator ? [{ jid: join.room, node: "urn:waddle:call:lock:0" }] : [] };
+    },
+    async send_raw_iq(): Promise<string> {
+      moderator = false;
+      throw { condition: "forbidden" };
+    },
+  };
+  await refreshMuteAllAvailability(xmpp, activeRoomCall);
+  await runRoomCallLock(xmpp, "lock");
+  expect($callLockOffer.get()).toBeNull();
+  expect(toaster.getVisibleToasts().map(t => t.title)).toEqual(["Only moderators can lock or unlock this call."]);
+});
+
+test("a late lock reply cannot replace a new connection's command offer", async () => {
+  const { $callLockOffer, runRoomCallLock } = await import("../src/lib/calls/call-mute-all");
+  $callState.set(activeRoomCall);
+  const reply = Promise.withResolvers<string>();
+  const xmpp = {
+    async getDiscoItems() { return { items: [{ jid: join.room, node: "urn:waddle:call:lock:0" }] }; },
+    send_raw_iq: () => reply.promise,
+  };
+  await refreshMuteAllAvailability(xmpp, activeRoomCall);
+  const first = runRoomCallLock(xmpp, "lock");
+  resetMuteAllState();
+  await refreshMuteAllAvailability({
+    async getDiscoItems() { return { items: [{ jid: join.room, node: "urn:waddle:call:unlock:0" }] }; },
+  }, activeRoomCall);
+  reply.resolve('<iq type="result"><command status="completed"/></iq>');
+  await first;
+  expect($callLockOffer.get()?.action).toBe("unlock");
+  expect(toaster.getVisibleToasts()).toHaveLength(0);
+});

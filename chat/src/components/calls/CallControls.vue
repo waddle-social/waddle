@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { css, cx } from "styled-system/css";
 import { btn, huddleCtl } from "styled-system/recipes";
+import { useStore } from "@nanostores/vue";
+import { $callLockOffer, $callLockPending, runRoomCallLock } from "@/lib/calls/call-mute-all";
 import CallRemoveControl from "./CallRemoveControl.vue";
 import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
@@ -10,6 +12,8 @@ import {
   Check,
   Fullscreen,
   LayoutGrid,
+  Lock,
+  LockOpen,
   Maximize2,
   MessageSquare,
   Hand,
@@ -84,6 +88,9 @@ const props = defineProps<{
   huddle?: boolean;
 }>();
 
+const lockOffer = useStore($callLockOffer);
+const lockPending = useStore($callLockPending);
+const lockLabel = computed(() => lockOffer.value?.action === "lock" ? "Lock call" : "Unlock call");
 const endLabel = computed(() => callEndVerb(props.huddle === true));
 const noun = computed(() => callNoun(props.huddle === true));
 const returnLabel = computed(() => `Return to ${noun.value}`);
@@ -509,6 +516,19 @@ onBeforeUnmount(() => {
         @click="emit('toggleRaisedHand')"
       >
         <Hand aria-hidden="true" />
+      </button>
+    </AppTooltip>
+    <AppTooltip v-if="roomCommands && lockOffer" :label="lockLabel">
+      <button
+        type="button"
+        :class="ctlClass"
+        :aria-label="lockLabel"
+        :aria-busy="lockPending || undefined"
+        :aria-disabled="lockPending || undefined"
+        @click="runRoomCallLock(roomCommands, lockOffer.action)"
+      >
+        <Lock v-if="lockOffer.action === 'lock'" aria-hidden="true" />
+        <LockOpen v-else aria-hidden="true" />
       </button>
     </AppTooltip>
     <CallRemoveControl v-if="roomCommands" :transport="roomCommands" :button-class="ctlClass" />

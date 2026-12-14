@@ -1305,6 +1305,12 @@ async function sendMujiSessionInitiate(
       err instanceof Error ? err : new Error(String(err)),
       attemptId,
     );
+    // The correlated IQ carries the readable admission refusal. Its WASM
+    // Error.message is the protocol diagnostic, including the stanza type.
+    if (err instanceof Error && "condition" in err && err.condition === "forbidden"
+      && "text" in err && typeof err.text === "string" && err.text.trim()) {
+      throw new Error(err.text.trim(), { cause: err });
+    }
     throw err;
   }
   return await acceptWait;

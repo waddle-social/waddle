@@ -16,6 +16,20 @@ import type { CallState } from "./types";
 
 export const MUTE_ALL_COMMAND_NODE = "urn:waddle:call:mute-all:0";
 
+const LOCK_NODES = {
+  lock: "urn:waddle:call:lock:0",
+  unlock: "urn:waddle:call:unlock:0",
+} as const;
+type LockAction = keyof typeof LOCK_NODES;
+interface LockOffer {
+  action: LockAction;
+  room: string;
+  sid: string;
+  identity: string;
+}
+export const $callLockOffer = atom<LockOffer | null>(null);
+export const $callLockPending = atom(false);
+
 const MUTE_ALL_TOAST_ID = "call-mute-all-result";
 const MUTE_ALL_TOAST_DURATION_MS = 5_000;
 const DEFAULT_DISCOVERY_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000];
@@ -51,6 +65,8 @@ function clearDiscoveryRetryTimer(): void {
 
 export function resetMuteAllState(): void {
   availabilityGen += 1;
+  $callLockOffer.set(null);
+  $callLockPending.set(false);
   clearDiscoveryRetryTimer();
   $muteAllOffered.set(false);
   $muteAllPending.set(false);
@@ -142,12 +158,13 @@ export async function executeRoomCallMuteAll(
   return { noteType, message };
 }
 
-function isSameActiveMucCall(targetRoom: string, targetSid: string): boolean {
+function isSameActiveMucCall(targetRoom: string, targetSid: string, identity: string): boolean {
   const current = $callState.get();
   return (
     current.phase === "active"
     && current.kind === "muc"
     && current.sid === targetSid
+    && current.join.identity === identity
     && bareJidKey(current.peer) === targetRoom
   );
 }
@@ -158,27 +175,35 @@ export async function refreshMuteAllAvailability(
   options?: { retryDelaysMs?: readonly number[] },
 ): Promise<void> {
   const gen = ++availabilityGen;
+  $callLockOffer.set(null);
+  $callLockPending.set(false);
   $muteAllOffered.set(false);
   withdrawRemovalOffer();
   clearDiscoveryRetryTimer();
   if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) return;
   const targetRoom = bareJidKey(callState.peer);
   const targetSid = callState.sid;
+  const identity = callState.join.identity;
   const retryDelays = options?.retryDelaysMs ?? DEFAULT_DISCOVERY_RETRY_DELAYS_MS;
 
   const attempt = async (retryIndex: number): Promise<void> => {
     try {
       const offered = await discoverHostCommands(xmpp, callState.peer);
       if (gen !== availabilityGen) return;
-      if (!isSameActiveMucCall(targetRoom, targetSid)) {
+      if (!isSameActiveMucCall(targetRoom, targetSid, identity)) {
         $muteAllOffered.set(false);
         return;
       }
       $muteAllOffered.set(offered.has(MUTE_ALL_COMMAND_NODE));
       $removeOffered.set(offered.has(REMOVE_COMMAND_NODE));
+      const lock = offered.has(LOCK_NODES.lock);
+      const unlock = offered.has(LOCK_NODES.unlock);
+      if (lock !== unlock) {
+        $callLockOffer.set({ action: lock ? "lock" : "unlock", room: targetRoom, sid: targetSid, identity });
+      }
     } catch {
       if (gen !== availabilityGen) return;
-      if (!isSameActiveMucCall(targetRoom, targetSid)) {
+      if (!isSameActiveMucCall(targetRoom, targetSid, identity)) {
         $muteAllOffered.set(false);
         return;
       }
@@ -186,7 +211,7 @@ export async function refreshMuteAllAvailability(
       if (delay === undefined) return;
       discoveryRetryTimer = setTimeout(() => {
         discoveryRetryTimer = null;
-        if (gen !== availabilityGen || !isSameActiveMucCall(targetRoom, targetSid)) {
+        if (gen !== availabilityGen || !isSameActiveMucCall(targetRoom, targetSid, identity)) {
           return;
         }
         void attempt(retryIndex + 1);
@@ -206,7 +231,7 @@ export async function runRoomCallMuteAll(
   const command = ++commandGen;
   const gen = availabilityGen;
   const targetRoom = bareJidKey(callState.peer);
-  const current = () => gen === availabilityGen && isSameActiveMucCall(targetRoom, callState.sid);
+  const current = () => gen === availabilityGen && isSameActiveMucCall(targetRoom, callState.sid, callState.join.identity);
   $muteAllPending.set(true);
   try {
     const result = await executeRoomCallMuteAll(xmpp, callState.peer);
@@ -228,5 +253,36 @@ export async function runRoomCallMuteAll(
     void refreshMuteAllAvailability(xmpp, $callState.get());
   } finally {
     if (command === commandGen) $muteAllPending.set(false);
+  }
+}
+
+/** Send only the advertised action. Another moderator may already have changed the lock. */
+export async function runRoomCallLock(xmpp: XmppSendIq, action: LockAction): Promise<void> {
+  const offer = $callLockOffer.get();
+  if (!offer || offer.action !== action || $callLockPending.get()) return;
+  const { room, sid, identity } = offer;
+  const current = () => $callLockOffer.get() === offer && isSameActiveMucCall(room, sid, identity);
+  if (!current()) return;
+  $callLockPending.set(true);
+  try {
+    const send = requireRawIq(xmpp);
+    const result = parseCommandIqResult(await send(buildCommandIqXml(room, LOCK_NODES[action], "execute")));
+    if (!current()) return;
+    if (result.status !== "completed" || result.notes.some(note => note.type === "error")) {
+      throw new Error("Call lock change refused");
+    }
+    const note = result.notes[0];
+    toast({
+      title: note?.value || (action === "lock" ? "Call locked." : "Call unlocked."),
+      tone: toastToneForNote(normalizeNoteType(note?.type)),
+    });
+  } catch (err) {
+    if (!current()) return;
+    const title = stanzaErrorCondition(err) === "forbidden"
+      ? "Only moderators can lock or unlock this call."
+      : "Could not confirm the call lock. Check the controls before trying again.";
+    toast({ title, tone: "danger" });
+  } finally {
+    if (current()) await refreshMuteAllAvailability(xmpp, $callState.get());
   }
 }

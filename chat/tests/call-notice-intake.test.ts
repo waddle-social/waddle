@@ -339,3 +339,13 @@ test("a person cannot hide a normal message with a removal payload", async () =>
 	expect(result.toasts).toHaveLength(0);
 	expect(result.dms).toHaveLength(1);
 });
+
+test("a personal call-lock notice creates no conversation or duplicate of the IQ refusal", async () => {
+	const result = await deliver(null, (to) => ({
+		to, body: "A moderator locked this call.",
+		call_notice: { code: "call-locked", values: [{ name: "sid", value: "old-attempt" }] },
+	}));
+	expect(result.dms).toHaveLength(0);
+	expect(result.roomMessages).toHaveLength(0);
+	expect(result.toasts).toHaveLength(0);
+});
