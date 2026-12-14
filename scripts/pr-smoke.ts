@@ -98,6 +98,14 @@ if (affected(".github/workflows/**", "scripts/integration-ci*", "scripts/pr-smok
   run([process.execPath, "test", "scripts/integration-ci.test.ts"]);
 }
 
+if (affected(
+  "renovate.json", ".github/workflows/livekit-renovate.yml", "scripts/livekit-renovate.test.ts",
+  "scripts/sync-livekit-*.ts", "apps/apple/project.yml", "apps/apple/Waddle.xcodeproj/**/Package.resolved",
+  "infrastructure/waddle.cloud/gitops/livekit-sfu/helmrelease.yaml",
+)) {
+  run([process.execPath, "test", "scripts/livekit-renovate.test.ts"]);
+}
+
 if (affected("infrastructure/github/**")) {
   run(["python3", "-B", "-m", "unittest", "discover", "-s", "infrastructure/github", "-p", "test_*.py"]);
 }

@@ -1,0 +1,60 @@
+name: LiveKit dependency updates
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: livekit-renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    if: github.repository == 'waddle-social/waddle' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      RENOVATE_VERSION: 45.34.3
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Prepare the Apple package resolver
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip -o xcodegen.zip
+          echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Validate update rules and generators
+        run: |
+          xcodegen version
+          cargo --version
+          bunx --package "renovate@$RENOVATE_VERSION" renovate-config-validator --strict --no-global renovate.json
+          bun test scripts/livekit-renovate.test.ts
+      - name: Open update PRs
+        env:
+          RENOVATE_TOKEN: ${{ github.token }}
+          RENOVATE_USERNAME: github-actions[bot]
+          RENOVATE_GIT_AUTHOR: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+          RENOVATE_BINARY_SOURCE: global
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_REQUIRE_CONFIG: required
+          RENOVATE_ALLOWED_COMMANDS: '^bun scripts/sync-livekit-chart\.ts$,^bun scripts/sync-livekit-swift\.ts$'
+        run: bunx --package "renovate@$RENOVATE_VERSION" renovate "$GITHUB_REPOSITORY"
