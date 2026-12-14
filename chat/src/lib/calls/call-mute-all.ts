@@ -40,6 +40,7 @@ export const $muteAllOffered = atom<boolean>(false);
 export const $muteAllPending = atom<boolean>(false);
 
 let availabilityGen = 0;
+let commandGen = 0;
 let discoveryRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearDiscoveryRetryTimer(): void {
@@ -165,12 +166,10 @@ export async function refreshMuteAllAvailability(
   options?: { retryDelaysMs?: readonly number[] },
 ): Promise<void> {
   const gen = ++availabilityGen;
+  $muteAllOffered.set(false);
   $removeOffered.set(false);
   clearDiscoveryRetryTimer();
-  if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) {
-    $muteAllOffered.set(false);
-    return;
-  }
+  if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) return;
   const targetRoom = normalizeMucCallRoomJid(callState.peer);
   const targetSid = callState.sid;
   const retryDelays = options?.retryDelaysMs ?? DEFAULT_DISCOVERY_RETRY_DELAYS_MS;
@@ -212,9 +211,14 @@ export async function runRoomCallMuteAll(
 ): Promise<void> {
   if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) return;
   if ($muteAllPending.get()) return;
+  const command = ++commandGen;
+  const gen = availabilityGen;
+  const targetRoom = normalizeMucCallRoomJid(callState.peer);
+  const current = () => gen === availabilityGen && isSameActiveMucCall(targetRoom, callState.sid);
   $muteAllPending.set(true);
   try {
     const result = await executeRoomCallMuteAll(xmpp, callState.peer);
+    if (!current()) return;
     toast({
       id: MUTE_ALL_TOAST_ID,
       title: result.message,
@@ -222,6 +226,7 @@ export async function runRoomCallMuteAll(
       duration: MUTE_ALL_TOAST_DURATION_MS,
     });
   } catch (err) {
+    if (!current()) return;
     toast({
       id: MUTE_ALL_TOAST_ID,
       title: friendlyMuteAllErrorMessage(err),
@@ -230,6 +235,6 @@ export async function runRoomCallMuteAll(
     });
     void refreshMuteAllAvailability(xmpp, $callState.get());
   } finally {
-    $muteAllPending.set(false);
+    if (command === commandGen) $muteAllPending.set(false);
   }
 }

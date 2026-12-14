@@ -179,6 +179,22 @@ describe("room call mute-all discovery and execution", () => {
     expect(queries).toBe(1);
   });
 
+  test("a failed role refresh withdraws both host actions until the room offers them again", async () => {
+    const { $removeOffered } = await import("../src/lib/calls/call-remove");
+    $callState.set(activeRoomCall);
+    $muteAllOffered.set(true);
+    $removeOffered.set(true);
+
+    const refresh = refreshMuteAllAvailability({
+      async getDiscoItems() { throw new Error("timeout"); },
+    }, activeRoomCall, { retryDelaysMs: [] });
+    expect($muteAllOffered.get()).toBe(false);
+    expect($removeOffered.get()).toBe(false);
+    await refresh;
+    expect($muteAllOffered.get()).toBe(false);
+    expect($removeOffered.get()).toBe(false);
+  });
+
   test("reruns discovery when own room role changes mid-call", async () => {
     let offered = false;
     let queries = 0;
@@ -318,6 +334,53 @@ describe("room call mute-all discovery and execution", () => {
       + `</iq>`,
     );
     await first;
+    expect($muteAllPending.get()).toBe(false);
+  });
+
+  test("a failed command from the old connection cannot overwrite fresh discovery", async () => {
+    const { $removeOffered, REMOVE_COMMAND_NODE } = await import("../src/lib/calls/call-remove");
+    $callState.set(activeRoomCall);
+    let rejectIq!: (error: Error) => void;
+    let staleQueries = 0;
+    const command = runRoomCallMuteAll({
+      send_raw_iq() {
+        return new Promise<string>((_, reject) => { rejectIq = reject; });
+      },
+      async getDiscoItems() {
+        staleQueries++;
+        return { items: [] };
+      },
+    }, activeRoomCall);
+    await refreshMuteAllAvailability({
+      async getDiscoItems() {
+        return { items: [{ jid: join.room, node: REMOVE_COMMAND_NODE }] };
+      },
+    }, activeRoomCall);
+    expect($removeOffered.get()).toBe(true);
+
+    rejectIq(new Error("connection closed"));
+    await command;
+    expect(staleQueries).toBe(0);
+    expect($removeOffered.get()).toBe(true);
+    expect(toaster.getVisibleToasts()).toHaveLength(0);
+    expect($muteAllPending.get()).toBe(false);
+  });
+
+  test("a previous session's completion cannot unlock the new session's pending command", async () => {
+    $callState.set(activeRoomCall);
+    const previous = Promise.withResolvers<string>();
+    const first = runRoomCallMuteAll({ send_raw_iq: () => previous.promise }, activeRoomCall);
+    resetMuteAllState();
+    const nextCall = { ...activeRoomCall, sid: "muc-sid-2" };
+    $callState.set(nextCall);
+    const next = Promise.withResolvers<string>();
+    const second = runRoomCallMuteAll({ send_raw_iq: () => next.promise }, nextCall);
+    previous.resolve(await completed("")());
+    await first;
+    expect($muteAllPending.get()).toBe(true);
+    expect(toaster.getVisibleToasts()).toHaveLength(0);
+    next.resolve(await completed("")());
+    await second;
     expect($muteAllPending.get()).toBe(false);
   });
 
