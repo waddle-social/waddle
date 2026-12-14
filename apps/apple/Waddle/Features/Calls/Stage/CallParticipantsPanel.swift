@@ -254,6 +254,19 @@ private struct RoomHostActions: View {
     @State private var feedback: String?
     @State private var confirmsMute = false
 
+    // Presence only invalidates discovery. Never infer authority from a role.
+    private struct Membership: Equatable {
+        let role: RoomRole?
+        let affiliation: RoomAffiliation?
+    }
+
+    private var membership: Membership {
+        let occupant = session.presence.selfNicks[call.room].flatMap {
+            session.presence.occupant(named: $0, in: call.room)
+        }
+        return Membership(role: occupant?.role, affiliation: occupant?.affiliation)
+    }
+
     var body: some View {
         VStack(spacing: Theme.Spacing.xs) {
             if !offered.isEmpty {
@@ -277,7 +290,22 @@ private struct RoomHostActions: View {
                     .padding(.horizontal, Theme.Spacing.m)
             }
         }
-        .task { offered = await session.roomHostCommands(for: call) }
+        .task(id: membership) {
+            offered = []
+            confirmsMute = false
+            let previous = removal
+            removal = nil
+            let commands = await session.roomHostCommands(for: call)
+            guard !Task.isCancelled else { return }
+            offered = commands
+            if let previous {
+                if commands.contains(.remove) {
+                    removal = previous
+                } else {
+                    _ = try? await session.finishRemoval(in: call, stage: previous, choice: nil)
+                }
+            }
+        }
         .confirmationDialog(
             "Remove from this call only", isPresented: Binding(
                 get: { removal != nil }, set: { if !$0 { removal = nil } }
@@ -311,7 +339,11 @@ private struct RoomHostActions: View {
                 }
                 guard session.calls.state == .inGroup(call) else { return }
                 if command == .remove, result.awaitsAction, !result.removalChoices.isEmpty {
-                    removal = result
+                    if offered.contains(.remove) {
+                        removal = result
+                    } else {
+                        _ = try? await session.finishRemoval(in: call, stage: result, choice: nil)
+                    }
                 } else if result.status != .canceled {
                     feedback = result.notes.first?.text ?? (result.status == .completed ? "Done" : "No one available to remove.")
                 }

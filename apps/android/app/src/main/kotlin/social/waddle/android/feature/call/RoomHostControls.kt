@@ -32,6 +32,7 @@ import social.waddle.android.client.ExtensionSubmitField
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.calls.CallKind
 import social.waddle.android.client.calls.CallState
+import social.waddle.android.client.selfOccupantOf
 
 private const val MUTE_ALL = "urn:waddle:call:mute-all:0"
 private const val REMOVE = "urn:waddle:call:remove:0"
@@ -95,7 +96,23 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
     var confirmMute by remember { mutableStateOf(false) }
     var removal by remember { mutableStateOf<ExtensionCommandResult?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { offered = session.roomCallCommands(call.peer) }
+    val occupants by session.presenceStore.occupants.collectAsStateWithLifecycle()
+    val self = selfOccupantOf(occupants[call.peer].orEmpty())
+    // A role change invalidates discovery, but only the room grants commands.
+    LaunchedEffect(self?.mucRole, self?.mucAffiliation) {
+        offered = emptyList()
+        confirmMute = false
+        val prior = removal
+        removal = null
+        offered = session.roomCallCommands(call.peer)
+        if (prior != null && session.callStore.state.value === call) {
+            if (REMOVE in offered) {
+                removal = prior
+            } else {
+                prior.removalSubmission(call.peer, null)?.let { session.submitExtensionCommandForm(it) }
+            }
+        }
+    }
 
     fun perform(node: String, submission: ExtensionCommandSubmission? = null) {
         if (pending || node !in offered || session.callStore.state.value !== call) return
@@ -103,12 +120,20 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
         feedback = null
         scope.launch {
             try {
-                val result = if (submission == null) {
+                if (submission?.action != ExtensionCommandAction.CANCEL) {
                     offered = session.roomCallCommands(call.peer)
-                    if (node !in offered || session.callStore.state.value !== call) {
+                    if (session.callStore.state.value !== call) return@launch
+                    if (node !in offered) {
+                        if (submission != null) {
+                            session.submitExtensionCommandForm(
+                                submission.copy(action = ExtensionCommandAction.CANCEL, fields = emptyList()),
+                            )
+                        }
                         feedback = failed
                         return@launch
                     }
+                }
+                val result = if (submission == null) {
                     session.invokeExtensionCommand(call.peer, node)
                 } else {
                     session.submitExtensionCommandForm(submission)
@@ -126,7 +151,8 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
                             stage.status == ExtensionCommandStatus.CANCELED -> Unit
                             stage.status == ExtensionCommandStatus.COMPLETED ->
                                 feedback = stage.notes.firstOrNull()?.value ?: done
-                            node == REMOVE && stage.removalChoices().isNotEmpty() -> removal = stage
+                            node == REMOVE && REMOVE in offered && stage.removalChoices().isNotEmpty() ->
+                                removal = stage
                             else -> feedback = failed
                         }
                     }

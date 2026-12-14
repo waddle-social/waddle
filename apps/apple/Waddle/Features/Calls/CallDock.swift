@@ -138,6 +138,7 @@ struct SessionCallDock: View {
                 isMicrophoneOn: media?.isMicrophoneOn ?? false,
                 isCameraOn: media?.isCameraOn ?? false,
                 isHandRaised: session.calls.isHandRaised,
+                isViewer: media?.isViewer == true,
                 video: video,
                 notice: media?.dockNotice,
                 announcesChanges: !isInSheet,

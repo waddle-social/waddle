@@ -25,8 +25,9 @@ import Observation
     /// The one call slot; terminal states remain until dismissed or replaced.
     public private(set) var state: CallState = .idle {
         didSet {
+            if !state.isLive || oldValue.sid != state.sid { clearMuteNotice() }
             if state == .idle || (state.isLive && oldValue.sid != state.sid) {
-                hostNotice = nil
+                terminalNotice = nil
                 noticeTarget = nil
             }
             if case .inGroup(let call) = state {
@@ -66,7 +67,17 @@ import Observation
     public var isLineBusy: Bool { lineIsBusy() }
     /// Last failed wire verb; fresh calls, inbound transitions, dismissal and clear reset it.
     public private(set) var lastError: String?
-    public private(set) var hostNotice: String?
+    public var hostNotice: String? { terminalNotice ?? muteNotice }
+    private var terminalNotice: String?
+    private var muteNotice: String?
+    @ObservationIgnored private var muteExpiry: Task<Void, Never>?
+
+    private func clearMuteNotice() {
+        muteExpiry?.cancel()
+        muteExpiry = nil
+        muteNotice = nil
+    }
+
     // Keep only the addressing data for a late server explanation after media teardown.
     @ObservationIgnored private var noticeTarget: (room: String, device: JID?, directSID: String?)?
 
@@ -84,13 +95,22 @@ import Observation
             switch (notice.code, notice.isBroadcast) {
             case ("muted-by-moderator", false):
                 guard case .inGroup = state else { return false }
+                clearMuteNotice()
+                muteNotice = notice.text
+                muteExpiry = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled else { return }
+                    self?.clearMuteNotice()
+                }
+                return true
             case ("removed-by-moderator", false), ("call-ended-by-owner", true), ("call-ended-by-operator", true):
                 break
             default:
                 return false
             }
         }
-        hostNotice = notice.text
+        clearMuteNotice()
+        terminalNotice = notice.text
         return true
     }
     @ObservationIgnored private var lifecycle = CallLifecycleTracker()
@@ -350,7 +370,10 @@ import Observation
 
     func setGroupMarkers(hand: Bool? = nil, muted: Bool? = nil, confirmedMute: Bool? = nil) {
         if let hand { isHandRaised = hand }
-        if let muted { isSelfMuteAdvertised = muted }
+        if let muted {
+            if !muted { clearMuteNotice() }
+            isSelfMuteAdvertised = muted
+        }
         if let confirmedMute, confirmedSelfMute != confirmedMute { confirmedSelfMute = confirmedMute }
     }
 

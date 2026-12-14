@@ -85,3 +85,14 @@ internal fun isViewerGrant(join: WaddleLiveKitJoin): Boolean {
     val grant = decodeJwtPayload(join.token)?.get("video") as? JsonObject ?: return false
     return grant["canPublish"] == JsonPrimitive(false) && grant["canSubscribe"] == JsonPrimitive(true)
 }
+
+/** Keep the initial grant only until LiveKit supplies this device's permissions. */
+internal class LocalViewer(join: WaddleLiveKitJoin) {
+    private val device = join.identity
+    private var viewer = isViewerGrant(join)
+
+    fun identity(explicitViewer: Boolean?): String? {
+        if (explicitViewer != null) viewer = explicitViewer
+        return device.takeIf { viewer }
+    }
+}

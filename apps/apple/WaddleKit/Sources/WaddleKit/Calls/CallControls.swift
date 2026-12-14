@@ -7,15 +7,19 @@ public struct CallControls: Equatable, Sendable {
         public var isCameraOn: Bool
         /// Media has connected: the devices can be switched.
         public var hasMedia: Bool
+        public var isViewer: Bool
+        public var canCapture: Bool { hasMedia && !isViewer }
         /// Whether we are sharing our screen; `nil` where this device cannot.
         public var isSharingScreen: Bool?
 
         public init(
-            isMicrophoneOn: Bool = false, isCameraOn: Bool = false, hasMedia: Bool = true, isSharingScreen: Bool? = nil
+            isMicrophoneOn: Bool = false, isCameraOn: Bool = false, hasMedia: Bool = true,
+            isViewer: Bool = false, isSharingScreen: Bool? = nil
         ) {
             self.isMicrophoneOn = isMicrophoneOn
             self.isCameraOn = isCameraOn
             self.hasMedia = hasMedia
+            self.isViewer = isViewer
             self.isSharingScreen = isSharingScreen
         }
     }

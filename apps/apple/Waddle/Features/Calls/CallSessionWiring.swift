@@ -103,7 +103,7 @@ extension CallControls.Devices {
         self.init(
             isMicrophoneOn: media?.isMicrophoneOn ?? false,
             isCameraOn: media?.isCameraOn ?? false,
-            hasMedia: status.hasMedia && media?.isViewer != true,
+            hasMedia: status.hasMedia, isViewer: media?.isViewer == true,
             isSharingScreen: media.flatMap { $0.canShareScreen ? $0.isSharingOrStartingScreen : nil }
         )
     }

@@ -79,7 +79,7 @@ struct CallControlBar: View {
                 tone: isSharingScreen ? .chosen : .plain, action: { perform(.toggleScreenShare) }
             )
             .accessibilityAddTraits(isSharingScreen ? .isSelected : [])
-            .disabled(!hasMedia)
+            .disabled(!controls.devices.canCapture)
         }
         // Unread messages, like a share in progress, keep their button whatever the width:
         // a count nobody can see is no count, and an open chat must be one click from closed.
@@ -214,7 +214,7 @@ struct CallControlBar: View {
     private func more(_ layout: CallControlBarLayout) -> some View {
         Menu {
             if isInMenu(.screenShare, layout) {
-                Button("Share screen", action: { perform(.toggleScreenShare) }).disabled(!hasMedia)
+                Button("Share screen", action: { perform(.toggleScreenShare) }).disabled(!controls.devices.canCapture)
             }
             if isInMenu(.participants, layout) {
                 Button(showsParticipants ? "Hide participants" : "Participants", action: { perform(.toggleParticipants) })
@@ -280,15 +280,15 @@ struct CallDeviceButtons: View {
     var body: some View {
         CallControlButton(
             title: devices.isMicrophoneOn ? "Mute" : "Unmute", symbol: devices.isMicrophoneOn ? "mic" : "mic.slash",
-            tone: devices.isMicrophoneOn || !devices.hasMedia ? .plain : .off, action: { perform(.toggleMicrophone) }
+            tone: devices.isMicrophoneOn || !devices.canCapture ? .plain : .off, action: { perform(.toggleMicrophone) }
         )
-        .disabled(!devices.hasMedia)
+        .disabled(!devices.canCapture)
         CallControlButton(
             title: devices.isCameraOn ? "Turn camera off" : "Turn camera on",
             symbol: devices.isCameraOn ? "video" : "video.slash",
-            tone: devices.isCameraOn || !devices.hasMedia ? .plain : .chosen, action: { perform(.toggleCamera) }
+            tone: devices.isCameraOn || !devices.canCapture ? .plain : .chosen, action: { perform(.toggleCamera) }
         )
-        .disabled(!devices.hasMedia)
+        .disabled(!devices.canCapture)
     }
 }
 

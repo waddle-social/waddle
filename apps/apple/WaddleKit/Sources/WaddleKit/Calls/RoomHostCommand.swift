@@ -48,6 +48,14 @@ extension SessionCoordinator {
         var submission = stage
         if let choice {
             guard stage.removalChoices.contains(choice) else { throw PortError.invalidRequest }
+            guard await roomHostCommands(for: call).contains(.remove) else {
+                if !Task.isCancelled, calls.state == .inGroup(call) {
+                    _ = try? await submitExtensionCommand(
+                        RoomHostCommand.remove.command(in: call.room), continuing: stage, action: .cancel, room: nil
+                    )
+                }
+                throw PortError.rejected
+            }
             submission.form = stage.form?.setting([choice.value], for: "participant")
         }
         return try await submitExtensionCommand(
@@ -60,6 +68,10 @@ extension SessionCoordinator {
 /// Service notices are explanatory only. Media and Jingle events
 /// still own teardown, including when the SFU closes the room first.
 public struct CallServiceNotice: Hashable, Sendable {
+    var isPersonalRoomNotice: Bool {
+        !isBroadcast && (code == "removed-by-moderator" || code == "muted-by-moderator")
+    }
+
     let code: String
     let from: BareJID
     let to: JID

@@ -26,6 +26,16 @@ class LiveKitGrantTest {
     )
 
     @Test
+    fun `viewer identity uses the grant until permissions arrive and remembers the last explicit result`() {
+        val viewer = token("""{"video":{"roomJoin":true,"room":"dm-room","canPublish":false,"canSubscribe":true}}""")
+        val projection = LocalViewer(join(viewer))
+        assertEquals("alice@waddle.test/phone", projection.identity(null))
+        assertEquals(null, projection.identity(false))
+        assertEquals(null, projection.identity(null))
+        assertEquals("alice@waddle.test/phone", projection.identity(true))
+    }
+
+    @Test
     fun `viewer requires an explicit matching subscribe only grant`() {
         val viewer = token("""{"video":{"roomJoin":true,"room":"dm-room","canPublish":false,"canSubscribe":true}}""")
         val regular = token("""{"video":{"roomJoin":true,"room":"dm-room","canSubscribe":true}}""")

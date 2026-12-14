@@ -42,11 +42,36 @@ struct RoomHostTests {
         #expect(port.submissions.first?.sessionID == "opaque-session")
         #expect(port.submissions.first?.values == [.init(variable: "participant", values: ["server-only-target"])])
         #expect(port.submissions.first?.action == .complete)
+        port.roomCommandNodes = []
+        await #expect(throws: PortError.self) {
+            _ = try await session.finishRemoval(in: call, stage: removal, choice: option)
+        }
+        #expect(port.submissions.map(\.action) == [.complete, .cancel])
         session.calls.transition(.idle)
         await #expect(throws: PortError.self) {
             _ = try await session.finishRemoval(in: call, stage: removal, choice: option)
         }
-        #expect(port.submissions.count == 1)
+        #expect(port.submissions.count == 2)
+    }
+
+    @Test func lateRoomNoticesNeverCreateAConversationAndDoNotHidePeerMessages() {
+        let session = SessionCoordinator(account: me, port: FakePort())
+        session.directory.apply(Topology(spaces: [], channels: [Channel(roomJID: groupRoom, name: "general")]))
+        var message = directMessage("Removed", from: jid(groupRoom.description), to: callOwn, id: "personal")
+        message.type = .normal
+        message.callNotice = CallServiceNotice(
+            code: "removed-by-moderator", from: groupRoom, to: callOwn, isBroadcast: false, text: "Removed"
+        )
+        session.route(message)
+        session.route(message)
+        #expect(session.directory.directConversations.isEmpty)
+        #expect(session.calls.hostNotice == nil)
+        var peer = directMessage("hello", from: callPeer, to: callOwn, id: "ordinary")
+        peer.callNotice = CallServiceNotice(
+            code: "removed-by-moderator", from: callPeer.bare, to: callOwn, isBroadcast: false, text: "hello"
+        )
+        session.route(peer)
+        #expect(session.directory.directConversations.first?.peer == callPeer.bare)
     }
 
     @Test func onlyThisRoomsPersonalNoticeReachesThisDevice() {
@@ -59,6 +84,11 @@ struct RoomHostTests {
         )
         store.receiveNotice(notice)
         #expect(store.hostNotice == "Ada muted you.")
+        store.setGroupMarkers(muted: false)
+        #expect(store.hostNotice == nil)
+        store.receiveNotice(notice)
+        store.transition(.ended(sid: call.sid, reason: .finished(nil)))
+        #expect(store.hostNotice == nil)
         store.transition(.idle)
         store.transition(.inGroup(call))
         store.receiveNotice(CallServiceNotice(

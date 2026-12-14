@@ -11,6 +11,7 @@ import org.junit.Test
 import social.waddle.android.client.prefs.SessionPrefs
 import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.android.client.store.TimelineItem
+import social.waddle.client.ffi.WaddleCallNotice
 import social.waddle.client.ffi.WaddleClientEvent
 
 /**
@@ -73,6 +74,23 @@ class XmppSessionManagerMucUserTest {
         assertEquals(emptyList<TimelineItem>(), harness.manager.timelineStore.timeline(ROOM).value)
         assertEquals(emptyMap<String, Int>(), harness.manager.unreadStore.counts.value)
 
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `stale room notices never create a conversation or hide a normal peer message`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady()
+        harness.manager.roomStore.markJoined(ROOM)
+        val notice = WaddleCallNotice("removed-by-moderator", "Ada", null, null)
+        val message = testMessage(from = ROOM, messageType = "normal").copy(callNotice = notice)
+        harness.emit(WaddleClientEvent.Message(message))
+        harness.emit(WaddleClientEvent.Message(message))
+        assertEquals(emptyList<TimelineItem>(), harness.manager.timelineStore.timeline(ROOM).value)
+        assertEquals(emptyMap<String, Int>(), harness.manager.unreadStore.counts.value)
+        val peer = testMessage(from = "alice@waddle.test", id = "ordinary").copy(callNotice = notice)
+        harness.emit(WaddleClientEvent.Message(peer))
+        assertEquals(listOf("alice@waddle.test"), harness.manager.dmStore.peers.value)
         harness.manager.logout()
     }
 
