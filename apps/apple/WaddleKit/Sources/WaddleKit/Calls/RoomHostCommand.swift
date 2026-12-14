@@ -86,6 +86,15 @@ public struct CallServiceNotice: Hashable, Sendable {
         !isBroadcast && (code == "removed-by-moderator" || code == "muted-by-moderator")
     }
 
+    // A direct call ends at the initiator's domain. This remains a service
+    // message even after the call slot has been dismissed or replaced.
+    var isDirectEndNotice: Bool {
+        guard !isBroadcast, to.resource != nil, from.localpart == nil,
+              let initiator, initiator.localpart != nil, from.domain == initiator.domain,
+              let sid, !sid.isEmpty else { return false }
+        return code == "call-ended-by-owner" || code == "call-ended-by-operator"
+    }
+
     let code: String
     let from: BareJID
     let to: JID

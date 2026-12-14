@@ -94,6 +94,31 @@ struct RoomHostTests {
         #expect(session.directory.directConversations.first?.peer == callPeer.bare)
     }
 
+    @Test func lateDirectCallEndDoesNotOpenAConversationWithTheService() {
+        let session = SessionCoordinator(account: me, port: FakePort())
+        let service = jid(callPeer.bare.domain)
+        for code in ["call-ended-by-owner", "call-ended-by-operator"] {
+            var message = directMessage("Call ended", from: service, to: callOwn, id: code)
+            message.type = .normal
+            message.callNotice = CallServiceNotice(
+                code: code, from: service.bare, to: callOwn, isBroadcast: false,
+                text: "Call ended", initiator: callPeer.bare, sid: "previous"
+            )
+            session.route(message)
+        }
+        #expect(session.calls.hostNotice == nil)
+        #expect(session.directory.directConversations.isEmpty)
+
+        var ordinary = directMessage("hello", from: callPeer, to: callOwn, id: "ordinary")
+        ordinary.type = .normal
+        ordinary.callNotice = CallServiceNotice(
+            code: "call-ended-by-owner", from: callPeer.bare, to: callOwn, isBroadcast: false,
+            text: "hello", initiator: callPeer.bare, sid: "previous"
+        )
+        session.route(ordinary)
+        #expect(session.directory.directConversations.first?.peer == callPeer.bare)
+    }
+
     @Test func onlyThisRoomsPersonalNoticeReachesThisDevice() {
         let fixture = CallFixture()
         defer { withExtendedLifetime(fixture) {} }

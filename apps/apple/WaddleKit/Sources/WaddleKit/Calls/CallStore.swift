@@ -86,10 +86,8 @@ import Observation
         guard let target = noticeTarget, notice.to.resource != nil,
               notice.to == ownJID(), notice.to == target.device else { return false }
         if let sid = target.directSID {
-            guard !notice.isBroadcast, notice.sid == sid,
-                  let initiator = notice.initiator, notice.from.description == initiator.domain,
-                  target.room == "\(initiator)::\(sid)",
-                  notice.code == "call-ended-by-owner" || notice.code == "call-ended-by-operator" else { return false }
+            guard notice.isDirectEndNotice, notice.sid == sid, let initiator = notice.initiator,
+                  target.room == "\(initiator)::\(sid)" else { return false }
         } else {
             guard notice.from.description == target.room else { return false }
             switch (notice.code, notice.isBroadcast) {

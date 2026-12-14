@@ -792,7 +792,7 @@ public final class SessionCoordinator {
         // where the outbound id and addresses are checked together.
         guard message.type != .error else { return }
         if let notice = message.callNotice {
-            if calls.receiveNotice(notice) { return }
+            if calls.receiveNotice(notice) || notice.isDirectEndNotice { return }
             // A late personal notice from an actual room is never a DM.
             if notice.isPersonalRoomNotice,
                directory.isRoom(notice.from) || presence.joinedRooms.contains(notice.from) { return }
