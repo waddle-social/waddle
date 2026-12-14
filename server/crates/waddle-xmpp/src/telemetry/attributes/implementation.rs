@@ -1775,6 +1775,12 @@ pub enum WebhookOutcome {
     Duplicate,
     /// Signature verification failed.
     SignatureFailed,
+    /// No SFU is configured for this issuer.
+    UnknownKey,
+    /// The verified sender does not own the room or its active binding.
+    ForeignRoom,
+    /// The signed event has no room to attribute.
+    NoRoom,
     /// The signature was valid, but the body did not decode as an event.
     DecodeFailed,
     /// A valid delivery's effects could not be completed and LiveKit was asked to retry.
@@ -1798,6 +1804,9 @@ impl MetricAttribute for WebhookOutcome {
             Self::Received => "received",
             Self::Duplicate => "duplicate",
             Self::SignatureFailed => "signature_failed",
+            Self::UnknownKey => "unknown_key",
+            Self::ForeignRoom => "foreign_room",
+            Self::NoRoom => "no_room",
             Self::DecodeFailed => "decode_failed",
             Self::RetryableFailure => "retryable_failure",
             Self::PermanentFailure => "permanent_failure",

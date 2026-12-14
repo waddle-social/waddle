@@ -182,7 +182,7 @@ async fn publish_prepared_binding(
     // policy follows the current declaration of the call's owning tenant.
     // Read it after the asynchronous occupancy check, immediately before
     // admitting a fresh call. A disabled tenant may still use an incumbent.
-    let (owner_domain, owner_policy) = match manager.current_owner_policy(&call_id) {
+    let (owner_scope, owner_policy) = match manager.current_owner_policy(&call_id) {
         Ok(policy) => policy,
         Err(error) => {
             warn!(%error, "could not resolve the current owning tenant's call policy");
@@ -195,7 +195,8 @@ async fn publish_prepared_binding(
         }
     };
     let mut ctx = ProtocolStanzaContext {
-        domain: owner_domain.as_str(),
+        domain: owner_scope.account_domain(),
+        muc_domain: owner_scope.muc_domain(),
         calls: &owner_policy,
         ..ctx
     };
@@ -315,6 +316,14 @@ async fn publish_prepared_binding(
                     ctx.media_capabilities,
                 ));
             }
+            if error.participant_removed() {
+                return Err(fail_prepared(
+                    prepared,
+                    CallSetupFailureReason::NotAuthorized,
+                    reply,
+                    forbidden_iq_error("a moderator removed you from this call"),
+                ));
+            }
             warn!(%error, "durable call admission refused");
             return Err(fail_prepared(
                 prepared,
@@ -355,7 +364,7 @@ async fn publish_prepared_binding(
         // No policy-refused Muji initiate should perform provider I/O. A
         // declaration may have changed during admission or actor checks;
         // read it again before asking the SFU to prepare media.
-        let (current_domain, current_policy) = match manager.current_owner_policy(&call_id) {
+        let (current_scope, current_policy) = match manager.current_owner_policy(&call_id) {
             Ok(policy) => policy,
             Err(error) => {
                 warn!(%error, "could not recheck call policy before media preparation");
@@ -368,7 +377,8 @@ async fn publish_prepared_binding(
             }
         };
         let policy_ctx = ProtocolStanzaContext {
-            domain: current_domain.as_str(),
+            domain: current_scope.account_domain(),
+            muc_domain: current_scope.muc_domain(),
             calls: &current_policy,
             ..ctx
         };
@@ -435,7 +445,7 @@ async fn publish_prepared_binding(
     // owning-tenant limits and token lifetime for the final publication.
     // The existing binding exception covers only disabled-new-call policy;
     // the durable publication transaction still checks its drain deadline.
-    let (owner_domain, owner_policy) = match manager.current_owner_policy(&call_id) {
+    let (owner_scope, owner_policy) = match manager.current_owner_policy(&call_id) {
         Ok(policy) => policy,
         Err(error) => {
             warn!(%error, "could not recheck call policy before publication");
@@ -448,7 +458,8 @@ async fn publish_prepared_binding(
         }
     };
     let ctx = ProtocolStanzaContext {
-        domain: owner_domain.as_str(),
+        domain: owner_scope.account_domain(),
+        muc_domain: owner_scope.muc_domain(),
         calls: &owner_policy,
         ..ctx
     };
@@ -462,7 +473,8 @@ async fn publish_prepared_binding(
     // and commit before any returned token-bearing event is interpreted.
     // The continuation runs on the tenant's writer thread, so it owns its
     // inputs: the context is rebuilt from copies of the borrowed fields.
-    let (domain, full_jid, calls) = (ctx.domain.to_owned(), ctx.full_jid.clone(), *ctx.calls);
+    let (full_jid, calls) = (ctx.full_jid.clone(), *ctx.calls);
+    let publication_scope = owner_scope.clone();
     let (occupant_session, participant_registration, media_capabilities, tenant) = (
         ctx.occupant_session,
         ctx.participant_registration,
@@ -490,7 +502,8 @@ async fn publish_prepared_binding(
                 permit
                     .start_if_current(move || {
                         let ctx = ProtocolStanzaContext {
-                            domain: &domain,
+                            domain: publication_scope.account_domain(),
+                            muc_domain: publication_scope.muc_domain(),
                             full_jid: &full_jid,
                             occupant_session,
                             participant_registration,
@@ -568,6 +581,9 @@ async fn publish_prepared_binding(
                 )]);
             }
         },
+        Err(error) if error.participant_removed() => {
+            forbidden_iq_error("a moderator removed you from this call")
+        }
         Err(error) => {
             warn!(%error, "durable call publication refused");
             service_unavailable_iq_error("could not publish call; please retry")
@@ -656,6 +672,7 @@ async fn resolve_bound_followups(
     iq: &xmpp_parsers::iq::Iq,
     full_jid: &FullJid,
     domain: &str,
+    muc_domain: Option<&str>,
 ) -> Result<FollowupResolution, Box<StanzaError>> {
     use waddle_xmpp::protocol::handlers::jingle::{
         calls_mixer_jid, room_is_on_local_muc_service, scoped_call_id,
@@ -693,7 +710,7 @@ async fn resolve_bound_followups(
         let Some(room) = room else {
             return Ok(FollowupResolution::Missing);
         };
-        if !room_is_on_local_muc_service(&room, domain) {
+        if !room_is_on_local_muc_service(&room, muc_domain) {
             return Ok(FollowupResolution::NotFollowup);
         }
         let Ok(call) = CallId::try_new(room.to_string()) else {
@@ -1171,6 +1188,10 @@ async fn handle_sans_io_iq_with_relay_override(
             domain,
             full_jid,
             media_capabilities,
+            muc_domain: conn_state
+                .tenant
+                .serves_rooms()
+                .then_some(conn_state.tenant.services().muc.as_str()),
             calls: conn_state.tenant.calls(),
             tenant: waddle_xmpp::telemetry::attributes::TenantLabel::of(
                 conn_state.tenant.tenant_id(),
@@ -1181,17 +1202,18 @@ async fn handle_sans_io_iq_with_relay_override(
         let mut muji_completion = None;
         let mut muji_binding = None;
         let events = if durable_jingle {
-            let followup = match resolve_bound_followups(state, iq, full_jid, domain).await {
-                Ok(resolved) => resolved,
-                Err(error) => {
-                    return Some(vec![build_iq_error_xml_typed(
-                        id,
-                        response_from,
-                        response_to,
-                        *error,
-                    )]);
-                }
-            };
+            let followup =
+                match resolve_bound_followups(state, iq, full_jid, domain, ctx.muc_domain).await {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        return Some(vec![build_iq_error_xml_typed(
+                            id,
+                            response_from,
+                            response_to,
+                            *error,
+                        )]);
+                    }
+                };
             match followup {
                 FollowupResolution::Missing => {
                     waddle_xmpp::protocol::handlers::jingle::unknown_session_reply(iq)

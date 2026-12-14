@@ -522,6 +522,7 @@ fn config(host: &str) -> SfuConfig {
     SfuConfig {
         api_key: ApiKey::new(host),
         api_secret: secret.clone(),
+        webhook_api_key: None,
         webhook_secret: secret,
         ws_url: WebsocketUrl::try_new(format!("wss://{host}/").parse().expect("url"))
             .expect("ws url"),

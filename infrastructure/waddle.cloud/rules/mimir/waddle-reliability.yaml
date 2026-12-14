@@ -176,13 +176,13 @@ groups:
             runbook: 'The Muji membership gate found no room actor for the requested MUC room, so no LiveKit token was minted. A steady stream means clients are sending the Muji session-initiate before their XEP-0045 join has landed, or room actors are being evicted under an active call. Correlate with the gate WARN line ("SFU token request denied") and its `call.id` on the same call. https://github.com/waddle-social/waddle/issues/1452'
             summary: Muji call setups are being refused because the MUC room has no live room actor.
         - alert: LiveKitWebhookRejections
-          expr: sum(increase(waddle_call_webhook_events_total{outcome=~"signature_failed|decode_failed"}[30m])) > 0
+          expr: sum(increase(waddle_call_webhook_events_total{outcome=~"signature_failed|decode_failed|unknown_key|foreign_room"}[30m])) > 0
           for: 15m
           labels:
             severity: warning
             team: waddle
           annotations:
-            runbook: '0 in healthy history - LiveKit signs every delivery with the shared API secret. Sustained `signature_failed` means the `livekit-sfu-api-keys` Secret drifted between the SFU and waddle-server (or something unauthenticated is posting at the endpoint); `decode_failed` means LiveKit changed a payload shape we parse. Rejected deliveries are dropped, so participant-left cleanup stops and ghost Muji occupants accumulate until the 60s reconciler sweeps them.'
+            runbook: '0 in healthy history - Check the webhook signer for the affected SFU. Confirm issuer names and bound providers for unknown_key or foreign_room. Sustained `signature_failed` means the `livekit-sfu-api-keys` Secret drifted between the SFU and waddle-server (or something unauthenticated is posting at the endpoint); `decode_failed` means LiveKit changed a payload shape we parse. Rejected deliveries are dropped, so participant-left cleanup stops and ghost Muji occupants accumulate until the 60s reconciler sweeps them.'
             summary: Inbound LiveKit webhooks are being rejected - SFU participant cleanup is not being applied.
         - alert: LiveKitWebhookSilent
           expr: (sum(increase(waddle_call_webhook_events_total{outcome="received"}[6h])) or vector(0)) == 0 and sum(increase(waddle_call_setup_ok_total[6h])) > 0

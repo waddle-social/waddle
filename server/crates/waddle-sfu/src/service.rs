@@ -617,11 +617,25 @@ pub trait SfuService: Send + Sync + 'static {
     /// truth.
     fn is_revoked(&self, jti: &Jti) -> bool;
 
-    /// The secret LiveKit signs webhooks with for the room named `owner`
-    /// (`None`: a delivery naming no room, which belongs to the default
-    /// tenant). A router over several SFUs returns the secret of the SFU that
-    /// room's tenant runs, and `None` when that tenant has no SFU; a single
-    /// SFU returns its own.
+    /// Resolve an untrusted issuer to a unique credential, without consulting
+    /// any room, tenant binding or unverified body. Unknown issuers fail closed.
+    fn webhook_signer(&self, _issuer: &crate::ApiKey) -> Option<crate::WebhookSigner> {
+        None
+    }
+
+    /// After authentication, require the active call route to match the signer.
+    fn accepts_webhook(
+        &self,
+        _call_id: &CallId,
+        issuer: &crate::ApiKey,
+        signer: &crate::WebhookSigner,
+    ) -> bool {
+        self.webhook_signer(issuer)
+            .is_some_and(|current| current.same_provider(signer))
+    }
+
+    /// Inspect the configured secret for an existing route. Never select a
+    /// webhook verifier from an unverified room name.
     fn webhook_secret_for_room(&self, owner: Option<&crate::CallRoomOwner>) -> Option<ApiSecret>;
 
     /// The signing secret of the provider bound to this call, if routed.

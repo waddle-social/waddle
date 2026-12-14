@@ -444,6 +444,11 @@ pub struct TenantSfuSpec {
         validation = r#"self != '' && self != '.' && self != '..' && !self.contains('/') && !self.contains('\\')"#
     )]
     pub api_secret_file: String,
+    /// Webhook JWT issuer when different from the room API key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    #[x_kube(validation = r#"self.matches('\\S')"#)]
+    pub webhook_api_key: Option<String>,
     /// File name of the secret LiveKit signs webhooks with (at least 32 bytes). Defaults to
     /// the API secret, as LiveKit signs webhooks with the API key pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -566,6 +571,10 @@ impl TenantSfuSpec {
             .is_ok_and(|u| u.scheme() == "wss" && u.host_str().is_some());
         url_ok
             && !self.api_key.trim().is_empty()
+            && self
+                .webhook_api_key
+                .as_deref()
+                .is_none_or(|key| !key.trim().is_empty())
             && !self.turn_host.trim().is_empty()
             && is_plain_secret_file_name(&self.api_secret_file)
             && self

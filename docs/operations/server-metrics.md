@@ -79,7 +79,7 @@ and a deployment with a handful of tenants sees a small fraction of that.
 | `waddle.session.init.failed` | counter | `reason` | the tenant at whose domain the account that failed to bind is |
 | `waddle.call.setup.attempted`, `waddle.call.setup.ok` | counter | none | the tenant of the connection that sent the `session-initiate`; for a rejection at a pre-dispatch gate, the tenant running the sender's account domain |
 | `waddle.call.setup.failed` | counter | `reason` | as `waddle.call.setup.attempted`; includes `calls_disabled` and `calls_quota_exceeded` |
-| `waddle.call.webhook.events` | counter | `event`, `outcome` | the tenant the LiveKit room name routes to, or `unknown` for probe rooms, deliveries that fail verification, and deliveries that name no served tenant |
+| `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | the tenant the LiveKit room name routes to, or `unknown` for probe rooms, deliveries that fail verification, and deliveries that name no served tenant |
 | `waddle.call.rooms.active`, `waddle.call.participants.active` | gauge | none | the tenant that owns the call's room, sampled every 15 s from the SFU registry (see `docs/operations/tenant-calls.md`) |
 | `waddle.call.companion.ready`, `.missing`, `.failing`, `.failed_after_ready` | gauge | `sfu`, `companion` | the tenant assigned a dedicated SFU; `unknown` for the shared SFU or the dedicated tenants past the label cap (see [SFU companion probes](tenant-calls.md#sfu-companion-probes)) |
 | `waddle.call.companion.snapshot_time` | gauge | `sfu` | same as the companion status gauges |
@@ -368,7 +368,7 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.call.teardown.outbox.requeued` | counter | `1` | — | `waddle_call_teardown_outbox_requeued_total` | Durable call teardown intents requeued after retryable failures. |
 | `waddle.call.teardown.stale_dropped` | counter | `1` | — | `waddle_call_teardown_stale_dropped_total` | Webhook-driven call teardowns dropped due to stale room or participant SIDs. |
 | `waddle.call.turn_credentials` | counter | `1` | `outcome` | `waddle_call_turn_credentials_total` | TURN credential issuance attempts by outcome. |
-| `waddle.call.webhook.events` | counter | `1` | `event`, `outcome` | `waddle_call_webhook_events_total` | LiveKit webhook deliveries by event type and outcome. Probe rooms use `event="unknown"` and `outcome="probe_room"`. |
+| `waddle.call.webhook.events` | counter | `1` | `event`, `outcome`, `tenant`, `sfu` | `waddle_call_webhook_events_total` | LiveKit deliveries by tenant and authenticated SFU (`shared`, `dedicated`, `unknown`). Rejected or unaddressed deliveries include `unknown_key`, `foreign_room` and `no_room`. Probe rooms use `event="unknown"` and `outcome="probe_room"`. |
 | `waddle.clustering.claim.cancellations` | counter | `{mutation}` | `operation` | `waddle_clustering_claim_cancellations_total` | Ownership claim mutations whose in-flight future was dropped (caller deadline or lifecycle cancellation) before the store answered. |
 | `waddle.clustering.claim.mutations` | counter | `{mutation}` | `operation`, `result` | `waddle_clustering_claim_mutations_total` | External ownership claim mutation attempts by operation and bounded result. |
 | `waddle.clustering.claims_abandoned_on_drain` | counter | `{claim}` | — | `waddle_clustering_claims_abandoned_on_drain_total` | Claims left held (not released) when a graceful drain's budget overran or a per-entity seal/release failed -- alert on any nonzero value |
@@ -461,7 +461,7 @@ Declarations for the table above are in
 - `waddle-server/src/server/routes/auth_telemetry.rs`: `waddle.auth.failures`,
   `waddle.auth.success`.
 - `waddle-server/src/server/routes/interpret/room_dispatch.rs`: `xmpp.muc.fanout.latency`.
-- `waddle-server/src/server/routes/livekit_webhook.rs`: `waddle.call.webhook.events`.
+- `waddle-xmpp/src/telemetry/call.rs` records `waddle.call.webhook.events`.
 - `waddle-server/src/server/routes/websocket/call_signaling_telemetry.rs`: `waddle.call.signaling`.
 - `waddle-server/src/server/routes/websocket/handlers/presence/muc/implementation.rs`:
   `waddle.muc.admission.denied`.

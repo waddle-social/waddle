@@ -40,7 +40,10 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_ws_test_support::iq::{bound_jid, round_trip, send_stanza, unlock_created_room};
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::admin::call_fields;
-use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST};
+use waddle_xmpp::admin::{
+    NS_ADMIN_AUDIT_EXPORT, NS_ADMIN_AUDIT_LIST, NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL,
+    NS_ADMIN_CALLS_LIST,
+};
 use waddle_xmpp::disco::DISCO_ITEMS_NS;
 use waddle_xmpp::muc::admin::NS_MUC_ADMIN;
 use waddle_xmpp::muc::presence::NS_MUC;
@@ -59,6 +62,9 @@ use super::{discover, execute, run_command};
 
 #[path = "room_end.rs"]
 mod room_end;
+
+#[path = "audit.rs"]
+mod audit;
 
 #[path = "operators.rs"]
 mod operators;
@@ -168,6 +174,7 @@ fn provider(endpoint: &str, admin: Arc<RecordingAdmin>) -> (ProviderDescriptor, 
     let config = SfuConfig {
         api_key: ApiKey::new("owner-fixture-key"),
         api_secret: secret.clone(),
+        webhook_api_key: None,
         webhook_secret: secret,
         ws_url: WebsocketUrl::try_new(endpoint.parse().expect("URL")).expect("endpoint"),
         turn_host: TurnHost::new("turn.example.com"),
@@ -1076,6 +1083,8 @@ async fn end_all_is_tenant_scoped_and_uses_each_calls_provider() {
     let cohosted_commands = discover(&mut owner, B_DOMAIN).await;
     let hidden = discover(&mut member, DOMAIN).await;
     for node in [
+        NS_ADMIN_AUDIT_LIST,
+        NS_ADMIN_AUDIT_EXPORT,
         NS_ADMIN_CALLS_LIST,
         NS_ADMIN_CALLS_END,
         NS_ADMIN_CALLS_END_ALL,

@@ -168,6 +168,8 @@ pub struct SfuConfig {
     /// should set `LIVEKIT_WEBHOOK_SECRET` independently so a leaked
     /// API secret does not also forge inbound webhook deliveries.
     pub webhook_secret: ApiSecret,
+    /// LiveKit webhook JWT issuer. Defaults to the room API key name.
+    pub webhook_api_key: Option<ApiKey>,
     pub ws_url: WebsocketUrl,
     pub turn_host: TurnHost,
     pub turn_tls_port: u16,
@@ -185,6 +187,11 @@ pub struct SfuConfig {
 }
 
 impl SfuConfig {
+    /// Key name LiveKit uses as `iss` on webhook deliveries.
+    pub fn webhook_issuer(&self) -> &ApiKey {
+        self.webhook_api_key.as_ref().unwrap_or(&self.api_key)
+    }
+
     /// The lifetime of a join token minted under `cap`: the shorter of `cap`
     /// and [`Self::token_ttl`], never under one second. A cap never extends
     /// the SFU's own lifetime.
@@ -208,6 +215,7 @@ impl SfuConfig {
     /// `LIVEKIT_TOKEN_TTL_SECONDS` (default 600, hard-capped at 3600;
     /// out-of-range values are rejected),
     /// `LIVEKIT_TURN_TTL_SECONDS` ([`DEFAULT_TURN_TTL_SECONDS`]),
+    /// `LIVEKIT_WEBHOOK_KEY` (defaults to `LIVEKIT_API_KEY`),
     /// `LIVEKIT_WEBHOOK_SECRET` (defaults to `LIVEKIT_API_SECRET` for
     /// dev parity; production should set both independently so a
     /// leaked API secret can't forge webhook deliveries).
@@ -258,6 +266,15 @@ impl SfuConfig {
         Ok(Some(Self {
             api_key: ApiKey::new(api_key),
             api_secret: api_secret_value,
+            webhook_api_key: std::env::var("LIVEKIT_WEBHOOK_KEY")
+                .ok()
+                .map(|name| {
+                    if name.trim().is_empty() {
+                        return Err(FromEnvError::Missing("LIVEKIT_WEBHOOK_KEY"));
+                    }
+                    Ok(ApiKey::new(name.trim()))
+                })
+                .transpose()?,
             webhook_secret,
             ws_url,
             turn_host: TurnHost::new(turn_host),
@@ -387,6 +404,8 @@ mod tests {
     ];
 
     const OPTIONAL_VARS: &[&str] = &[
+        "LIVEKIT_WEBHOOK_KEY",
+        "LIVEKIT_WEBHOOK_SECRET",
         "LIVEKIT_TURN_TLS_PORT",
         "LIVEKIT_TURN_UDP_PORT",
         "LIVEKIT_TOKEN_TTL_SECONDS",
@@ -428,6 +447,13 @@ mod tests {
         assert_eq!(cfg.token_ttl, Duration::seconds(DEFAULT_TOKEN_TTL_SECONDS));
         assert_eq!(cfg.turn_ttl, Duration::seconds(3600));
         assert_eq!(cfg.turn_host.as_str(), "turn.test");
+        assert_eq!(cfg.webhook_issuer().as_str(), "APIxxxxxxxx");
+        overrides.push(("LIVEKIT_WEBHOOK_KEY", Some("webhook-shared")));
+        let separate = with_env(&overrides, SfuConfig::from_env)
+            .expect("ok")
+            .expect("some");
+        assert_eq!(separate.webhook_issuer().as_str(), "webhook-shared");
+        assert_eq!(separate.api_key.as_str(), "APIxxxxxxxx");
     }
 
     #[test]

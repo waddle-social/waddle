@@ -226,6 +226,7 @@ async fn real_muji_pipeline_persists_and_retires_old_media_then_rejects_unfenced
         SfuConfig {
             api_key: ApiKey::new("APIpipeline"),
             api_secret: ApiSecret::from_text(SIGNING_SECRET).expect("signing secret"),
+            webhook_api_key: None,
             webhook_secret: ApiSecret::from_text(SIGNING_SECRET).expect("webhook secret"),
             ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().expect("URL"))
                 .expect("WebSocket URL"),

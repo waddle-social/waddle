@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use jid::{BareJid, FullJid};
 use tracing::warn;
-use waddle_xmpp::admin::{CHANNEL_TYPE_GROUP_DM, NS_CALL_MUTE_ALL, NS_GROUP_DM_RENAME};
+use waddle_xmpp::admin::{
+    CHANNEL_TYPE_GROUP_DM, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_GROUP_DM_RENAME,
+};
 use waddle_xmpp::muc::room_actor::GetSnapshot;
 use waddle_xmpp::{StanzaErrorCondition, StanzaErrorType, XmppError};
 use waddle_xmpp_core::types::Affiliation;
@@ -130,7 +132,7 @@ pub(super) async fn room_command_eligibility(
     };
     match node {
         NS_GROUP_DM_RENAME => rename_eligibility(state, room, &requester.to_bare()).await,
-        NS_CALL_MUTE_ALL => authorize(state, room, requester, None)
+        NS_CALL_MUTE_ALL | NS_CALL_REMOVE => authorize(state, room, requester, None)
             .await
             .map(RoomCommandEligibility::erase_details),
         _ => Ok(RoomCommandEligibility::Hidden),

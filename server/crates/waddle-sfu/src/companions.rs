@@ -23,7 +23,8 @@ const CAPTION_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const CAPTION_PROBE_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// A throwaway LiveKit room. The tilde keeps it outside the CallId namespace.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
 pub struct ProbeRoomName(String);
 
 impl ProbeRoomName {

@@ -564,18 +564,10 @@ impl SfuRouter {
 
     fn every_sfu(&self) -> Vec<Arc<TenantSfu>> {
         let mut providers: Vec<_> = self.shared.iter().cloned().collect();
-        let current = self.dedicated.all();
-        let retained: Vec<_> = self
-            .routes
-            .0
-            .iter()
-            .filter_map(|route| route.sfu.clone())
-            .collect();
-        for candidate in current.into_iter().chain(retained) {
-            if !providers
-                .iter()
-                .any(|sfu| Arc::ptr_eq(&sfu.service, &candidate.service))
-            {
+        let mut seen: HashSet<_> = providers.iter().map(|p| Arc::as_ptr(&p.provider)).collect();
+        let retained = self.routes.0.iter().filter_map(|route| route.sfu.clone());
+        for candidate in self.dedicated.all().into_iter().chain(retained) {
+            if seen.insert(Arc::as_ptr(&candidate.provider)) {
                 providers.push(candidate);
             }
         }
@@ -998,6 +990,38 @@ impl SfuService for SfuRouter {
         self.every_sfu()
             .iter()
             .any(|sfu| sfu.service.is_revoked(jti))
+    }
+
+    fn webhook_signer(&self, issuer: &crate::ApiKey) -> Option<crate::WebhookSigner> {
+        // Include still-bound providers removed from the current manifest.
+        // Two handles can name the same SFU during recovery. A distinct
+        // endpoint, tenant scope or secret is always ambiguous and refused.
+        let mut found = None;
+        for provider in self.every_sfu() {
+            if let Some(candidate) = provider.service.webhook_signer(issuer) {
+                if found
+                    .as_ref()
+                    .is_some_and(|previous| !candidate.same_provider(previous))
+                {
+                    tracing::error!(
+                        "ambiguous SFU webhook issuer across live or draining providers"
+                    );
+                    return None;
+                }
+                found = Some(candidate);
+            }
+        }
+        found
+    }
+
+    fn accepts_webhook(
+        &self,
+        call_id: &CallId,
+        issuer: &crate::ApiKey,
+        signer: &crate::WebhookSigner,
+    ) -> bool {
+        self.selected_sfu(call_id)
+            .is_some_and(|provider| provider.service.accepts_webhook(call_id, issuer, signer))
     }
 
     fn webhook_secret_for_room(&self, owner: Option<&CallRoomOwner>) -> Option<ApiSecret> {

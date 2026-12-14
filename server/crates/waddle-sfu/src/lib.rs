@@ -70,15 +70,15 @@ pub use revocation::{
     JtiHash, RevokedJoinToken, RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink,
 };
 pub use tenant_calls::{
-    call_belongs_to_tenant, CallRoomOwner, CallTenantScope, CallsDenial, CallsQuotaDefaults,
-    MintGrant, TenantCallsPolicy, MIN_TENANT_TOKEN_TTL_SECONDS,
+    CallRoomOwner, CallTenantScope, CallsDenial, CallsQuotaDefaults, MintGrant, TenantCallsPolicy,
+    MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 pub use token::{JoinToken, Jti, Jwt, VideoGrant};
 pub use turn::{TurnCredential, TurnEndpoint, TurnHost, TurnPassword, TurnUsername};
 pub use webhook::{
-    peek_unverified_room_name, validate_webhook_authorization_header, verify_webhook_signature,
-    LiveKitWebhookEvent, ParticipantEnvelope, ParticipantInfo, RoomEnvelope, RoomInfo,
-    WebhookVerifyError,
+    validate_webhook_authorization_header, verify_webhook_signature, webhook_issuer,
+    LiveKitWebhookEvent, ParticipantEnvelope, ParticipantInfo, RoomEnvelope, RoomInfo, WebhookRoom,
+    WebhookSigner, WebhookVerifyError,
 };
 
 mod router;

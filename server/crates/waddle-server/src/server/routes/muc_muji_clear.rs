@@ -863,6 +863,7 @@ mod tests {
             api_key: waddle_sfu::ApiKey::new("APItestkey"),
             api_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
                 .expect("API secret"),
+            webhook_api_key: None,
             webhook_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
                 .expect("webhook secret"),
             ws_url: waddle_sfu::WebsocketUrl::try_new("wss://livekit.test/".parse().expect("URL"))

@@ -42,6 +42,11 @@ pub const NS_ADMIN_CALLS_END: &str = "urn:waddle:admin:calls:end:0";
 /// Request termination of all live calls in the addressed tenant (owner only).
 pub const NS_ADMIN_CALLS_END_ALL: &str = "urn:waddle:admin:calls:end-all:0";
 
+/// Filtered call audit trail for the addressed tenant.
+pub const NS_ADMIN_AUDIT_LIST: &str = "urn:waddle:admin:audit:list:0";
+/// The same call audit trail as a paged machine-readable export.
+pub const NS_ADMIN_AUDIT_EXPORT: &str = "urn:waddle:admin:audit:export:0";
+
 /// XEP-0004 field variables used by the tenant call commands.
 pub mod call_fields {
     pub const BINDING_ID: &str = "binding_id";
@@ -124,6 +129,9 @@ pub const NS_GROUP_DM_RENAME: &str = "urn:waddle:group-dm:rename:0";
 
 /// XEP-0050 node that mutes the current audio in a room call.
 pub const NS_CALL_MUTE_ALL: &str = "urn:waddle:call:mute-all:0";
+
+/// XEP-0050 node for a moderator to remove one person from a room call.
+pub const NS_CALL_REMOVE: &str = "urn:waddle:call:remove:0";
 
 /// Disco feature advertised by group-DM rooms so clients can classify them
 /// into the DM surface instead of the channel surface.

@@ -283,6 +283,8 @@ pub enum CallBindingError {
     TerminationInProgress,
     #[error("the previous call's terminal room cleanup is still pending")]
     TerminalCleanupPending,
+    #[error("a moderator removed this account from this call")]
+    ParticipantRemoved,
     #[error("the tenant already has {limit} calls in progress")]
     RoomLimit { limit: u32 },
 }
@@ -338,7 +340,7 @@ impl ProviderOperationKey<'_> {
 /// bounded-settlement contract, not proof of a remote cancellation.
 pub(crate) const PROVIDER_SETTLEMENT_MS: i64 = 120_000;
 
-const PROVIDER_COLUMNS: &str = "provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms, token_ttl_seconds, turn_ttl_seconds";
+const PROVIDER_COLUMNS: &str = "provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, state, created_at_ms, drain_deadline_ms, token_ttl_seconds, turn_ttl_seconds, webhook_api_key";
 const BINDING_COLUMNS: &str = "binding_id, call_id, provider_id, started_at_ms, ended_at_ms, end_reason, termination_requested_at_ms, observed_room_sid, last_admitted_at_ms";
 
 impl CallBindingStore {
@@ -387,6 +389,7 @@ impl CallBindingStore {
 
         let spec = descriptor.dedicated_spec();
         let api_secret_file = spec.map(|spec| spec.api_secret_file.as_str());
+        let webhook_api_key = spec.and_then(|spec| spec.webhook_api_key.as_deref());
         let webhook_secret_file = spec.and_then(|spec| spec.webhook_secret_file.as_deref());
         let turn_host = spec.map(|spec| spec.turn_host.as_str());
         let turn_tls_port = spec.and_then(|spec| spec.turn_tls_port).map(i64::from);
@@ -396,13 +399,13 @@ impl CallBindingStore {
         let turn_ttl_seconds = spec.and_then(|spec| spec.turn_ttl_seconds).map(i64::from);
         if existing.is_some() {
             tx.execute(
-                "UPDATE call_sfu_providers SET api_key=?, api_secret_file=?, webhook_secret_file=?, turn_host=?, turn_tls_port=?, turn_udp_port=?, turn_shared_secret_file=?, token_ttl_seconds=?, turn_ttl_seconds=?, state='accepting', drain_deadline_ms=NULL WHERE provider_id=?",
-                crate::db_params![descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, id.to_string()],
+                "UPDATE call_sfu_providers SET api_key=?, api_secret_file=?, webhook_secret_file=?, turn_host=?, turn_tls_port=?, turn_udp_port=?, turn_shared_secret_file=?, token_ttl_seconds=?, turn_ttl_seconds=?, webhook_api_key=?, state='accepting', drain_deadline_ms=NULL WHERE provider_id=?",
+                crate::db_params![descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, webhook_api_key, id.to_string()],
             )?;
         } else {
             tx.execute(
-                "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, state, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepting', ?)",
-                crate::db_params![id.to_string(), descriptor.kind().as_str(), descriptor.endpoint().as_str(), descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, created_at_ms],
+                "INSERT INTO call_sfu_providers (provider_id, kind, ws_url, api_key, api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, webhook_api_key, state, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepting', ?)",
+                crate::db_params![id.to_string(), descriptor.kind().as_str(), descriptor.endpoint().as_str(), descriptor.api_key(), api_secret_file, webhook_secret_file, turn_host, turn_tls_port, turn_udp_port, turn_shared_secret_file, token_ttl_seconds, turn_ttl_seconds, webhook_api_key, created_at_ms],
             )?;
         }
         Ok(Some(ProviderRecord {
@@ -497,6 +500,20 @@ impl CallBindingStore {
         Self::admit_existing_for_participants(tx, call_id, now_ms, &[])
     }
 
+    /// Resource changes, stream resumption and provider restarts do not
+    /// change the account to which a moderator's decision applies.
+    pub(crate) fn removed(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding_id: BindingId,
+        identity: &Identity,
+    ) -> Result<bool, DatabaseError> {
+        let mut rows = tx.query(
+            "SELECT 1 FROM call_admission WHERE binding_id=? AND account=? AND decision='removed'",
+            crate::db_params![binding_id.to_string(), identity.as_jid().to_bare().as_str()],
+        )?;
+        Ok(rows.next_row().is_some())
+    }
+
     /// A participant-scoped reservation excludes only identities affected by
     /// that provider request. Unknown/room-wide scopes still exclude all
     /// admission; terminal transitions are fenced separately by any token.
@@ -514,6 +531,13 @@ impl CallBindingStore {
         else {
             return Ok(None);
         };
+        // Shared by initial, exact/rejoin, and final token publication.
+        // The same tenant writer serializes a concurrent removal.
+        for identity in identities {
+            if Self::removed(tx, existing.id, identity)? {
+                return Err(CallBindingError::ParticipantRemoved);
+            }
+        }
         let blocked = operation_blocks_admission(
             tx.query(
                 OPERATION_IDENTITY_SQL,
@@ -905,6 +929,26 @@ impl CallBindingStore {
         ).await?)
     }
 
+    /// A recorder may finish after the room has ended. Only a provider
+    /// that actually carried this room can report a service event for it.
+    pub(crate) async fn carried_call(
+        &self,
+        call: &CallId,
+        endpoint: &WebsocketUrl,
+        kind: ProviderKind,
+    ) -> Result<bool, CallBindingError> {
+        let conn = self.db.guard().await?;
+        let mut rows = conn
+            .query(
+                "SELECT 1 FROM call_sfu_bindings b
+             JOIN call_sfu_providers p ON p.provider_id=b.provider_id
+             WHERE b.call_id=? AND p.ws_url=? AND p.kind=? LIMIT 1",
+                crate::db_params![call.as_str(), endpoint.as_str(), kind.as_str()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
+    }
+
     pub async fn binding(&self, id: BindingId) -> Result<Option<CallBinding>, CallBindingError> {
         let conn = self.db.guard().await?;
         first_binding(
@@ -1106,6 +1150,7 @@ fn decode_provider(row: &Row) -> Result<ProviderRecord, CallBindingError> {
             api_key,
             api_secret_file: row.get(4)?,
             webhook_secret_file: row.get(5)?,
+            webhook_api_key: row.get(15)?,
             turn_host: row.get(6)?,
             turn_tls_port: decode_optional_integer(row, 7)?,
             turn_udp_port: decode_optional_integer(row, 8)?,

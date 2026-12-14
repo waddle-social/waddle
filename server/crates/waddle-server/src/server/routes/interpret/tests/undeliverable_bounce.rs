@@ -14,6 +14,7 @@ fn sfu_fixture_for_route_test() -> Arc<dyn waddle_sfu::SfuService> {
         api_key: waddle_sfu::ApiKey::new("APIxxxxxxxx"),
         api_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test secret meets min length"),
         ws_url: waddle_sfu::WebsocketUrl::try_new("wss://livekit.test/".parse().expect("url"))

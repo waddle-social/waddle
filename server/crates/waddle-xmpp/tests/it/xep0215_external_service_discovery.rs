@@ -30,6 +30,7 @@ fn fixture_cred() -> TurnCredential {
         api_key: ApiKey::new("APIxxxxxxxx"),
         api_secret: ApiSecret::from_text("api-secret-meets-min-length-32!!")
             .expect("test secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text("api-secret-meets-min-length-32!!")
             .expect("test secret meets min length"),
         ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().expect("valid url"))
@@ -53,6 +54,7 @@ fn fixture_sfu() -> Arc<LiveKitSfu> {
         api_key: ApiKey::new("APIxxxxxxxx"),
         api_secret: ApiSecret::from_text("api-secret-meets-min-length-32!!")
             .expect("test secret meets min length"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text("api-secret-meets-min-length-32!!")
             .expect("test secret meets min length"),
         ws_url: WebsocketUrl::try_new("wss://livekit.test/".parse().expect("valid url"))
@@ -77,6 +79,7 @@ fn stanza_ctx<'a>(jid: &'a jid::FullJid) -> StanzaContext<'a> {
         domain: "waddle.social",
         full_jid: jid,
         occupant_session: None,
+        muc_domain: None,
         calls: &waddle_sfu::TenantCallsPolicy::UNRESTRICTED,
         tenant: waddle_xmpp::telemetry::attributes::TenantLabel::UNKNOWN,
         media_capabilities: None,

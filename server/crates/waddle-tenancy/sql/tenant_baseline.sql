@@ -2063,6 +2063,7 @@ CREATE TABLE call_sfu_providers (
     drain_deadline_ms INTEGER,
     token_ttl_seconds INTEGER CHECK (token_ttl_seconds IS NULL OR (kind = 'dedicated' AND token_ttl_seconds BETWEEN 30 AND 3600)),
     turn_ttl_seconds INTEGER CHECK (turn_ttl_seconds IS NULL OR (kind = 'dedicated' AND turn_ttl_seconds BETWEEN 1 AND 86400)),
+    webhook_api_key TEXT,
     UNIQUE (ws_url),
     CHECK ((state = 'draining' AND drain_deadline_ms IS NOT NULL AND drain_deadline_ms >= created_at_ms)
         OR (state IN ('accepting', 'retired') AND drain_deadline_ms IS NULL)),
@@ -2272,4 +2273,33 @@ AFTER UPDATE OF ended_at_ms ON call_sfu_bindings
 WHEN OLD.ended_at_ms IS NULL AND NEW.ended_at_ms IS NOT NULL
 BEGIN
     DELETE FROM call_revoked_tokens WHERE binding_id = NEW.binding_id;
+END;
+
+-- A call incarnation owns the admission decisions. The empty account is
+-- reserved for the room-wide lock. Accounts never include a device resource.
+CREATE TABLE call_admission (
+    binding_id TEXT NOT NULL REFERENCES call_sfu_bindings(binding_id),
+    account TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (
+        (account = '' AND decision = 'locked') OR
+        (account <> '' AND instr(account, '/') = 0 AND decision IN ('removed', 'waiting', 'admitted'))
+    ),
+    PRIMARY KEY (binding_id, account)
+);
+
+CREATE TRIGGER call_admission_live_binding
+BEFORE INSERT ON call_admission
+WHEN NOT EXISTS (
+    SELECT 1 FROM call_sfu_bindings WHERE binding_id = NEW.binding_id
+        AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL
+)
+BEGIN
+    SELECT RAISE(ABORT, 'admission requires a live binding');
+END;
+
+CREATE TRIGGER call_admission_clear_on_end
+AFTER UPDATE OF ended_at_ms ON call_sfu_bindings
+WHEN OLD.ended_at_ms IS NULL AND NEW.ended_at_ms IS NOT NULL
+BEGIN
+    DELETE FROM call_admission WHERE binding_id = NEW.binding_id;
 END;

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
@@ -5,9 +7,9 @@ use waddle_sfu::CallId;
 use waddle_xmpp::xep::xep0421::OccupantId;
 
 use super::{
-    AccountSubject, AuditActor, AuditRecord, AuditResult, AuditTrailError, AuditTrailStore,
-    CallAuditEvent, CallParticipant, ModerationActor, ModerationAuditEvent, ModerationAuditRecord,
-    RoomOccupant, SfuId,
+    AccountSubject, AuditActor, AuditFilters, AuditRecord, AuditResult, AuditTrailError,
+    AuditTrailStore, CallAdmin, CallAuditEvent, CallParticipant, ModerationActor,
+    ModerationAuditEvent, ModerationAuditRecord, RoomOccupant, SfuId,
 };
 use crate::db::Database;
 
@@ -69,6 +71,40 @@ fn moderation_record(
         result: AuditResult::Succeeded,
         event: TestModerationPayload { affected_items: 1 },
     }
+}
+
+#[tokio::test]
+async fn owner_audit_pages_do_not_wait_for_the_tenant_writer() {
+    let db = Database::in_memory("audit-reader").await.expect("db");
+    let store = AuditTrailStore::new(db.clone());
+    db.write(|tx| AuditTrailStore::append(tx, &record(100)))
+        .await
+        .expect("committed audit entry");
+    let writer = db.begin().await.expect("hold the tenant writer");
+    for export in [false, true] {
+        let filters = AuditFilters {
+            from_ms: None,
+            until_ms: None,
+            actor: Some("alice@owner.example".into()),
+            subject: None,
+            event_type: None,
+            room: None,
+            call_id: None,
+            binding_id: None,
+            after_cursor: None,
+            page_size: 10,
+        };
+        let page = tokio::time::timeout(
+            Duration::from_secs(5),
+            store.read_call_page(CallAdmin::TenantOwner(account()), filters, export),
+        )
+        .await
+        .expect("owner reads must use a reader connection")
+        .expect("read committed records");
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].cursor.occurred_at_ms, 100);
+    }
+    writer.rollback().await.expect("release the tenant writer");
 }
 
 #[tokio::test]

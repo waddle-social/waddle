@@ -1,5 +1,6 @@
 //! Tenant owner and deployment operator XEP-0050 commands on the tenant's domain JID.
 
+mod audit;
 mod end;
 mod inventory;
 mod session;
@@ -9,7 +10,10 @@ pub(crate) use session::dispatch;
 use std::sync::Arc;
 
 use jid::{BareJid, FullJid, Jid};
-use waddle_xmpp::admin::{NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL, NS_ADMIN_CALLS_LIST};
+use waddle_xmpp::admin::{
+    NS_ADMIN_AUDIT_EXPORT, NS_ADMIN_AUDIT_LIST, NS_ADMIN_CALLS_END, NS_ADMIN_CALLS_END_ALL,
+    NS_ADMIN_CALLS_LIST,
+};
 use waddle_xmpp::commands::{CommandContext, CommandRegistry, CommandResult, Note};
 use waddle_xmpp::XmppError;
 
@@ -29,7 +33,7 @@ fn forbidden() -> XmppError {
     ))
 }
 
-/// Only the live-call nodes use this grant. An operator who also owns the
+/// Only the call and audit nodes use this grant. An operator who also owns the
 /// target tenant acts under their deployment identity for these commands.
 async fn authorize(
     state: &AppState,
@@ -69,6 +73,8 @@ pub(crate) async fn can_discover(
 
 pub(crate) async fn register(registry: &CommandRegistry, state: Arc<AppState>) {
     for (node, name) in [
+        (NS_ADMIN_AUDIT_LIST, "Admin · Read the call audit trail"),
+        (NS_ADMIN_AUDIT_EXPORT, "Admin · Export the call audit trail"),
         (NS_ADMIN_CALLS_LIST, "Admin · List live calls"),
         (NS_ADMIN_CALLS_END, "Admin · End a live call"),
         (NS_ADMIN_CALLS_END_ALL, "Admin · End all live calls"),
@@ -99,6 +105,7 @@ async fn handle(ctx: CommandContext, state: &AppState) -> Result<CommandResult, 
     let services = runtime.own_services().ok_or_else(unavailable)?;
     let db = services.db.global();
     match ctx.command.node.as_str() {
+        NS_ADMIN_AUDIT_LIST | NS_ADMIN_AUDIT_EXPORT => audit::handle(&ctx.command, db, actor).await,
         NS_ADMIN_CALLS_LIST => list(state, &scope, db, actor).await,
         NS_ADMIN_CALLS_END | NS_ADMIN_CALLS_END_ALL => end::handle(&ctx.command, db, actor).await,
         _ => Err(XmppError::item_not_found(None)),

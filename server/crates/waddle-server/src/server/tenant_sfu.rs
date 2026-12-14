@@ -8,8 +8,9 @@
 //! included; key rotation is staged and published only with the accepted
 //! routing table. A different endpoint gets a new service.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use chrono::Duration;
 use waddle_broker_core::identity::TenantId;
@@ -36,6 +37,10 @@ pub enum InvalidTenantSfu {
     WsUrl,
     #[error("calls.sfu.apiKey must not be empty")]
     ApiKey,
+    #[error("calls.sfu.webhookApiKey must not be empty")]
+    WebhookApiKey,
+    #[error("SFU issuer name already used by another SFU")]
+    DuplicateKey,
     #[error("calls.sfu.turnHost must not be empty")]
     TurnHost,
     #[error("calls.sfu.{field} must be a port in 1..=65535")]
@@ -57,9 +62,38 @@ pub enum InvalidTenantSfu {
     Build(String),
 }
 
+struct PublishedSigner {
+    scope: CallTenantScope,
+    provider: Weak<TenantSfu>,
+    names: Vec<String>,
+}
+
+type ReservedNames = HashMap<String, (CallTenantScope, WebsocketUrl)>;
+
+fn live_names(signers: &mut HashMap<usize, PublishedSigner>) -> ReservedNames {
+    let mut names = HashMap::new();
+    signers.retain(|_, signer| {
+        let Some(provider) = signer.provider.upgrade() else {
+            return false;
+        };
+        for name in &signer.names {
+            names.insert(
+                name.clone(),
+                (signer.scope.clone(), provider.endpoint().clone()),
+            );
+        }
+        true
+    });
+    names
+}
+
 /// What the routing table needs of the environment to build dedicated SFUs.
 pub struct TenantSfuEnvironment {
     secrets_dir: Option<PathBuf>,
+    reserved_keys: HashSet<String>,
+    /// Key ownership follows the actual provider, including historical handles
+    /// reconstructed by the binding manager after restart.
+    signers: Mutex<HashMap<usize, PublishedSigner>>,
     /// Where an SFU reports a teardown it could not run, bound once the
     /// durable outbox exists. Dedicated SFUs are built earlier than the
     /// outbox, so they hold the slot, not the sink.
@@ -80,8 +114,85 @@ impl TenantSfuEnvironment {
     pub fn new(secrets_dir: Option<PathBuf>) -> Self {
         Self {
             secrets_dir,
+            reserved_keys: HashSet::new(),
+            signers: Mutex::default(),
             teardown_failure_sink: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Shared and retained shared endpoints reserve their names before the
+    /// first manifest is accepted. Keep those reservations across reloads.
+    pub(crate) fn for_deployment(secrets_dir: Option<PathBuf>) -> anyhow::Result<Self> {
+        let mut environment = Self::new(secrets_dir);
+        environment.reserved_keys = crate::call_binding_runtime::shared_issuer_names()?;
+        Ok(environment)
+    }
+
+    pub(crate) fn reserved_names(&self) -> ReservedNames {
+        live_names(
+            &mut self
+                .signers
+                .lock()
+                .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison),
+        )
+    }
+
+    pub(crate) fn conflicts(&self, provider: &DedicatedSfu, names: &ReservedNames) -> bool {
+        provider.signing_names().any(|name| {
+            self.reserved_keys.contains(name)
+                || names.get(name).is_some_and(|(scope, endpoint)| {
+                    Some(scope) != provider.tenant_scope.as_ref()
+                        || endpoint != provider.sfu.endpoint()
+                })
+        })
+    }
+
+    /// Called under the resolver's publication guard. Validate once more in
+    /// case a draining provider was recovered while the candidate was built.
+    /// Replacing an entry for the same handle frees its old names on rotation.
+    pub(crate) fn reserve_signers<'a>(
+        &self,
+        providers: impl Iterator<Item = &'a DedicatedSfu> + Clone,
+    ) -> Result<(), InvalidTenantSfu> {
+        let mut signers = self
+            .signers
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        // A binding refresh often republishes the same handles. Avoid a
+        // registry scan per unchanged tenant on each reconciliation pass.
+        if providers.clone().all(|provider| {
+            signers
+                .get(&Arc::as_ptr(&provider.sfu).addr())
+                .is_some_and(|entry| {
+                    entry
+                        .names
+                        .iter()
+                        .map(String::as_str)
+                        .eq(provider.signing_names())
+                })
+        }) {
+            return Ok(());
+        }
+        let names = live_names(&mut signers);
+        if providers
+            .clone()
+            .any(|provider| self.conflicts(provider, &names))
+        {
+            return Err(InvalidTenantSfu::DuplicateKey);
+        }
+        for provider in providers {
+            if let Some(scope) = &provider.tenant_scope {
+                signers.insert(
+                    Arc::as_ptr(&provider.sfu).addr(),
+                    PublishedSigner {
+                        scope: scope.clone(),
+                        provider: Arc::downgrade(&provider.sfu),
+                        names: provider.signing_names().map(str::to_owned).collect(),
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Bind the sink every dedicated SFU reports unrunnable teardowns to,
@@ -127,6 +238,14 @@ pub struct DedicatedSfu {
 }
 
 impl DedicatedSfu {
+    /// Both API and webhook names must be unique across providers. A single
+    /// SFU using the same name for both claims it only once.
+    pub(crate) fn signing_names(&self) -> impl Iterator<Item = &str> {
+        let api = self.config.api_key.as_str();
+        let issuer = self.config.webhook_issuer().as_str();
+        std::iter::once(api).chain((api != issuer).then_some(issuer))
+    }
+
     /// Whether `config` is what this SFU runs.
     pub fn runs(&self, config: &SfuConfig) -> bool {
         same_config(&self.config, config)
@@ -151,6 +270,7 @@ impl DedicatedSfu {
 fn same_config(a: &SfuConfig, b: &SfuConfig) -> bool {
     a.api_key.as_str() == b.api_key.as_str()
         && a.api_secret.as_bytes() == b.api_secret.as_bytes()
+        && a.webhook_issuer().as_str() == b.webhook_issuer().as_str()
         && a.webhook_secret.as_bytes() == b.webhook_secret.as_bytes()
         && a.ws_url == b.ws_url
         && a.turn_host == b.turn_host
@@ -197,6 +317,13 @@ pub(crate) fn validate_dedicated_sfu_spec(
     let endpoint = validate_sfu_endpoint(&spec.ws_url, true)?;
     if spec.api_key.trim().is_empty() {
         return Err(InvalidTenantSfu::ApiKey);
+    }
+    if spec
+        .webhook_api_key
+        .as_ref()
+        .is_some_and(|key| key.trim().is_empty())
+    {
+        return Err(InvalidTenantSfu::WebhookApiKey);
     }
     if spec.turn_host.trim().is_empty() {
         return Err(InvalidTenantSfu::TurnHost);
@@ -266,6 +393,10 @@ pub fn sfu_config_from_spec(
     Ok(SfuConfig {
         api_key: ApiKey::new(spec.api_key.trim()),
         api_secret,
+        webhook_api_key: spec
+            .webhook_api_key
+            .as_deref()
+            .map(|key| ApiKey::new(key.trim())),
         webhook_secret,
         ws_url,
         turn_host: TurnHost::new(spec.turn_host.trim()),

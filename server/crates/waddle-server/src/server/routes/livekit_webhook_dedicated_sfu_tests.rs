@@ -1,5 +1,5 @@
 //! Webhook verification with dedicated SFUs: each delivery is verified with
-//! the secret of the SFU of the tenant its room belongs to, and only that one.
+//! the secret selected by its issuer, then scoped to the owning SFU.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use waddle_sfu::{
     TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 
-use super::tests::signed_webhook_headers;
+use super::tests::signed_webhook_headers_for;
 use super::{livekit_webhook_handler, WebSocketState};
 use crate::db::{DatabaseConfig, DatabasePool};
 use crate::server::routes::webhook_delivery::{WebhookDeliveryObservation, WebhookEventId};
@@ -37,6 +37,7 @@ fn manifest(tenant_id: &str, dedicated: bool) -> TenantManifestSpec {
         body["calls"] = json!({"sfu": {
             "wsUrl": format!("wss://livekit.{tenant_id}"),
             "apiKey": format!("API-{tenant_id}"),
+            "webhookApiKey": format!("hook-{tenant_id}"),
             "apiSecretFile": "api-secret",
             "turnHost": format!("turn.{tenant_id}"),
             "turnSharedSecretFile": "turn-secret",
@@ -82,6 +83,7 @@ async fn state() -> (Arc<WebSocketState>, tempfile::TempDir) {
         LiveKitSfu::try_new(SfuConfig {
             api_key: ApiKey::new("API-shared"),
             api_secret: secret.clone(),
+            webhook_api_key: None,
             webhook_secret: secret,
             ws_url: WebsocketUrl::try_new("wss://livekit.shared.test".parse().expect("url"))
                 .expect("ws url"),
@@ -127,7 +129,15 @@ async fn deliver(
     .expect("webhook body");
     livekit_webhook_handler(
         Extension(Arc::clone(state)),
-        signed_webhook_headers(secret.as_bytes(), &body),
+        signed_webhook_headers_for(
+            match secret {
+                A_SECRET => "hook-a.test",
+                C_SECRET => "hook-c.test",
+                _ => "API-shared",
+            },
+            secret.as_bytes(),
+            &body,
+        ),
         Bytes::from(body),
     )
     .await
@@ -196,7 +206,7 @@ async fn one_dedicated_tenants_key_cannot_sign_another_tenants_rooms() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let (state, _dir) = state().await;
 
-    // Tenant a's key on tenant c's room: the room selects c's secret.
+    // A valid signature from A gives it no authority over C.
     assert_eq!(
         deliver(&state, A_SECRET, "EV_a_on_c", "carol@c.test::call-1").await,
         StatusCode::UNAUTHORIZED
@@ -216,8 +226,7 @@ async fn a_dedicated_key_cannot_sign_a_room_of_no_served_tenant() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let (state, _dir) = state().await;
 
-    // An unknown tenant's room is verified with the shared secret, which a
-    // tenant's own key is not.
+    // Reject a dedicated issuer before consulting an unrelated tenant.
     assert_eq!(
         deliver(
             &state,
@@ -227,5 +236,76 @@ async fn a_dedicated_key_cannot_sign_a_room_of_no_served_tenant() {
         )
         .await,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_signed_recording_uses_its_egress_room_and_a_roomless_event_uses_no_ledger() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let (state, _dir) = state().await;
+    let deliver_body = |issuer: &str, secret: &str, event| {
+        let body = serde_json::to_vec(&event).expect("webhook");
+        livekit_webhook_handler(
+            Extension(Arc::clone(&state)),
+            signed_webhook_headers_for(issuer, secret.as_bytes(), &body),
+            Bytes::from(body),
+        )
+    };
+    let event = json!({
+        "event":"egress_ended", "id":"EV_recorded",
+        "egressInfo":{"roomName":"meeting@muc.a.test"},
+    });
+    for (issuer, secret) in [
+        ("API-a.test", A_SECRET),
+        ("unknown", A_SECRET),
+        ("hook-c.test", A_SECRET),
+    ] {
+        let result = deliver_body(issuer, secret, event.clone()).await;
+        assert_eq!(result.into_response().status(), StatusCode::UNAUTHORIZED);
+        assert!(!ledgered(&state, "a.test", "EV_recorded").await);
+    }
+    assert_eq!(
+        deliver_body("hook-a.test", A_SECRET, event)
+            .await
+            .into_response()
+            .status(),
+        StatusCode::OK
+    );
+    assert!(ledgered(&state, "a.test", "EV_recorded").await);
+    let empty = json!({"event":"room_finished","id":"EV_roomless"});
+    assert_eq!(
+        deliver_body("API-shared", SHARED_SECRET, empty)
+            .await
+            .into_response()
+            .status(),
+        StatusCode::OK
+    );
+    for tenant in ["localhost", "a.test", "b.test", "c.test"] {
+        assert!(!ledgered(&state, tenant, "EV_roomless").await);
+    }
+    assert_eq!(
+        metrics.counter_sum(
+            "waddle.call.webhook.events",
+            &[("sfu", "unknown"), ("outcome", "unknown_key")]
+        ),
+        Some(2)
+    );
+    assert_eq!(
+        metrics.counter_sum(
+            "waddle.call.webhook.events",
+            &[("sfu", "shared"), ("outcome", "no_room")]
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        metrics.counter_sum(
+            "waddle.call.webhook.events",
+            &[
+                ("sfu", "dedicated"),
+                ("tenant", "a.test"),
+                ("outcome", "received")
+            ]
+        ),
+        Some(1)
     );
 }

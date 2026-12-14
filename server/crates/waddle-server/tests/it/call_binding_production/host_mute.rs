@@ -1,6 +1,7 @@
 //! Production routing, audit and device delivery for the room mute command.
 
 mod races;
+mod removal;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,6 +38,7 @@ use crate::xep0050_call_mute_all_ws::{assert_error, execute};
 
 #[derive(Default)]
 pub(super) struct MuteAdmin {
+    occupancy: Mutex<Vec<waddle_sfu::LiveParticipant>>,
     pub(super) inventory: Mutex<Vec<ParticipantPublications>>,
     pub(super) inventory_reads: AtomicUsize,
     fail_listing: AtomicBool,
@@ -61,17 +63,61 @@ impl MuteAdmin {
 
 impl LiveKitAdmin for MuteAdmin {
     fn list_rooms(&self, _: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async {
+            let participants = self.occupancy.lock().expect("occupancy");
+            if participants.is_empty() {
+                return Ok(Vec::new());
+            }
+            Ok(vec![ListedRoom {
+                name: waddle_sfu::ListedRoomName::Waddle(
+                    CallId::try_new(room().as_str()).expect("room"),
+                ),
+                sid: Some(waddle_sfu::RoomSid::try_new("RM_removal").expect("room SID")),
+                num_participants: Some(participants.len() as u64),
+            }])
+        })
     }
 
-    accept_admin_mutations!();
+    fn remove_participant<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        identity: &'a Identity,
+    ) -> AdminFuture<'a, ()> {
+        Box::pin(async move {
+            self.occupancy
+                .lock()
+                .expect("occupancy")
+                .retain(|p| &p.identity != identity);
+            Ok(())
+        })
+    }
+
+    fn delete_room<'a>(&'a self, _: AdminCallSite, _: &'a CallId) -> AdminFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn update_participant<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+        _: waddle_sfu::MediaCapabilities,
+    ) -> AdminFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 
     fn room_occupancy<'a>(
         &'a self,
         _: AdminCallSite,
         _: &'a CallId,
     ) -> AdminFuture<'a, RoomOccupancy> {
-        Box::pin(async { Ok(RoomOccupancy::default()) })
+        Box::pin(async {
+            Ok(RoomOccupancy {
+                waddle: self.occupancy.lock().expect("occupancy").clone(),
+                foreign: 0,
+            })
+        })
     }
 
     fn room_publications<'a>(
@@ -163,6 +209,7 @@ pub(super) fn mock_sfu(
     let config = SfuConfig {
         api_key: ApiKey::new(api_key),
         api_secret: ApiSecret::from_text(secret).expect("fixture secret"),
+        webhook_api_key: None,
         webhook_secret: ApiSecret::from_text(secret).expect("fixture secret"),
         ws_url: endpoint.clone(),
         turn_host: TurnHost::new("turn.example.test"),

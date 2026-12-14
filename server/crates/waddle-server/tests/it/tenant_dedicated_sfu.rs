@@ -82,6 +82,7 @@ fn shared_sfu() -> Arc<LiveKitSfu> {
         LiveKitSfu::try_new(SfuConfig {
             api_key: ApiKey::new(SHARED_KEY),
             api_secret: secret.clone(),
+            webhook_api_key: None,
             webhook_secret: secret,
             ws_url: WebsocketUrl::try_new("wss://livekit.shared.example".parse().expect("url"))
                 .expect("ws url"),
@@ -194,7 +195,13 @@ fn dedicated_credentials_use_the_sfu_lifetimes_and_the_tenant_cap_only_shortens(
             .expect("tenant");
         let grant = tenant
             .calls
-            .authorize(&router, "a.example", &room, &alice)
+            .authorize(
+                &router,
+                tenant.xmpp_domain.as_str(),
+                Some(tenant.muc_domain.as_str()),
+                &room,
+                &alice,
+            )
             .expect("grant");
         let token = router
             .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
@@ -468,9 +475,11 @@ fn without_a_shared_sfu_only_a_tenant_with_its_own_sfu_and_calls_on_serves_calls
         "turn-secret",
         "tenant-c-turn-secret",
     );
+    let mut c_sfu = sfu_block();
+    c_sfu["apiKey"] = json!("APItenantC");
     let calls_off: TenantManifestSpec = serde_json::from_value(json!({
         "tenantId": "c.example", "admins": [], "hostnames": ["chat.c.example"],
-        "calls": {"enabled": false, "sfu": sfu_block()},
+        "calls": {"enabled": false, "sfu": c_sfu},
     }))
     .expect("calls-off manifest");
     let (resolver, rejected) = resolver(
@@ -799,6 +808,7 @@ fn an_unchanged_or_rotated_sfu_block_keeps_its_registry_until_endpoint_replaceme
     // A different endpoint represents a new provider and must not reuse the
     // previous provider's local registry.
     rotated_block["wsUrl"] = json!("wss://replacement.a.example");
+    rotated_block["apiKey"] = json!("APItenantAreplacement");
     let old = resolver
         .for_room(CallRoomOwner::parse(a_call.as_str()).as_ref())
         .expect("old provider");
@@ -1248,4 +1258,99 @@ fn dedicated_sfu_lifetime_bounds_are_validated_before_loading_or_persisting_cred
         assert_eq!(config.turn_ttl.num_seconds(), turn);
         assert!(ProviderDescriptor::dedicated(&spec).is_ok());
     }
+}
+
+#[test]
+fn conflicting_signer_names_are_rejected_before_any_ambiguous_route_is_published() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    write_secret(dir.path(), "b.example", "api-secret", A_SECRET);
+    write_secret(
+        dir.path(),
+        "b.example",
+        "turn-secret",
+        "tenant-b-turn-secret",
+    );
+    let mut b = sfu_block();
+    b["apiKey"] = json!("APItenantB");
+    b["webhookApiKey"] = json!("APItenantA");
+    let a = manifest("a.example", Some(sfu_block()));
+    let b = manifest("b.example", Some(b));
+    let (routing, rejected) = resolver(dir.path(), &[a.clone(), b.clone()]);
+    assert_eq!(rejected.len(), 2);
+    assert!(rejected.iter().all(|rejection| matches!(
+        rejection.error,
+        TenantRoutingError::InvalidCalls {
+            source: InvalidTenantCalls::Sfu(InvalidTenantSfu::DuplicateKey),
+            ..
+        }
+    )));
+    assert!(routing.all().is_empty());
+    let (routing, rejected) = resolver(dir.path(), std::slice::from_ref(&a));
+    assert!(rejected.is_empty());
+    let (next, rejected) = routing.build_table_isolated(&[b, a]);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].tenant_id, "b.example");
+    routing.replace_table(next);
+    assert_eq!(routing.all().len(), 1);
+}
+
+#[test]
+fn a_draining_endpoint_keeps_its_signer_across_successive_reloads_until_the_last_binding_ends() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    secrets_for_a(dir.path());
+    write_secret(dir.path(), "b.example", "api-secret", SHARED_SECRET);
+    write_secret(
+        dir.path(),
+        "b.example",
+        "turn-secret",
+        "tenant-b-turn-secret",
+    );
+    let mut first = sfu_block();
+    first["webhookApiKey"] = json!("old-issuer");
+    let (routing, rejected) = resolver(dir.path(), &[manifest("a.example", Some(first))]);
+    assert!(rejected.is_empty());
+    let router = router(&shared_sfu(), &routing);
+    let room = call("meeting@muc.a.example");
+    let binding = waddle_sfu::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let provider = router.current_sfu(&room).expect("original provider");
+    router
+        .install_binding(room.clone(), binding, provider)
+        .expect("bind");
+
+    let mut replacement = sfu_block();
+    replacement["wsUrl"] = json!("wss://replacement.a.example");
+    replacement["apiKey"] = json!("replacement-api");
+    let a = manifest("a.example", Some(replacement));
+    let (table, rejected) = routing.build_table_isolated(std::slice::from_ref(&a));
+    assert!(rejected.is_empty());
+    routing.replace_table(table);
+
+    let mut contender = sfu_block();
+    contender["wsUrl"] = json!("wss://livekit.b.example");
+    contender["apiKey"] = json!("tenant-b-api");
+    contender["webhookApiKey"] = json!("old-issuer");
+    let proposed = [a, manifest("b.example", Some(contender))];
+    let (table, rejected) = routing.build_table_isolated(&proposed);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].tenant_id, "b.example");
+    routing.replace_table(table);
+    let key = ApiKey::new("old-issuer");
+    let signer = router.webhook_signer(&key).expect("still draining");
+    assert!(router.accepts_webhook(&room, &key, &signer));
+
+    assert!(router.release_binding(&room, binding));
+    let (table, rejected) = routing.build_table_isolated(&proposed);
+    assert!(rejected.is_empty());
+    routing.replace_table(table);
+    assert!(!router.accepts_webhook(&room, &key, &signer));
+    assert_eq!(
+        router
+            .webhook_signer(&key)
+            .expect("reassigned")
+            .scope
+            .expect("dedicated")
+            .account_domain(),
+        "b.example"
+    );
 }

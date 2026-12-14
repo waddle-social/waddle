@@ -128,7 +128,7 @@ pub(in crate::protocol::handlers::jingle) fn is_local_jingle_peer(
 }
 
 /// Predicate for the Muji payload gate: returns `true` iff `room` is
-/// a MUC room on this server's MUC service (`muc.<ctx.domain>`).
+/// a MUC room on this tenant's configured MUC service.
 ///
 /// XEP-0272 §Joining lets the room JID range over any conference,
 /// but accepting foreign rooms here would mint local LiveKit tokens
@@ -139,18 +139,13 @@ pub(in crate::protocol::handlers::jingle) fn is_local_muji_room(
     room: &BareJid,
     ctx: &StanzaContext<'_>,
 ) -> bool {
-    room_is_on_local_muc_service(room, ctx.domain)
+    room_is_on_local_muc_service(room, ctx.muc_domain)
 }
 
-/// Whether `room` lives on this server's MUC service.
-///
-/// Single MUC service per server, derived from the apex like the rest
-/// of the routing layer (`waddle-xmpp/src/routing.rs:80`). Public so
-/// the websocket layer's #1445 relay pre-check uses the SAME predicate
-/// as the handler's payload guard — two independent spellings of
-/// "local MUC domain" would drift.
-pub fn room_is_on_local_muc_service(room: &BareJid, server_domain: &str) -> bool {
-    room.domain().as_str() == format!("muc.{server_domain}")
+/// Apply the same configured service check to the payload guard and to
+/// the WebSocket layer's binding lookup for follow-up actions.
+pub fn room_is_on_local_muc_service(room: &BareJid, muc_domain: Option<&str>) -> bool {
+    muc_domain == Some(room.domain().as_str())
 }
 
 #[derive(Clone)]
@@ -402,8 +397,13 @@ impl PreparedJingle {
         };
         let mut policy = *ctx.calls;
         policy.enabled |= existing;
-        self.grant =
-            Some(policy.authorize(&*self.handler.sfu, ctx.domain, &self.call_id, identity)?);
+        self.grant = Some(policy.authorize(
+            &*self.handler.sfu,
+            ctx.domain,
+            ctx.muc_domain,
+            &self.call_id,
+            identity,
+        )?);
         Ok(())
     }
 
@@ -1147,7 +1147,7 @@ impl JingleHandler {
         };
 
         // The `<muji room='…'/>` JID must point at a MUC room on
-        // THIS server's MUC service (`muc.<ctx.domain>`). Without
+        // the tenant's configured MUC service. Without
         // this check a local user could mint a LiveKit token whose
         // SFU room id is `victim@muc.other.example`, polluting our
         // LiveKit namespace with arbitrary attacker-supplied call
@@ -2298,6 +2298,7 @@ pub(in crate::protocol::handlers::jingle) fn apply_issued_transport(
 pub(in crate::protocol::handlers::jingle) enum Admission<'a> {
     Check {
         tenant_domain: &'a str,
+        muc_domain: Option<&'a str>,
         policy: &'a TenantCallsPolicy,
     },
     Granted(MintGrant),
@@ -2308,6 +2309,7 @@ impl<'a> Admission<'a> {
     fn check(ctx: &StanzaContext<'a>) -> Self {
         Self::Check {
             tenant_domain: ctx.domain,
+            muc_domain: ctx.muc_domain,
             policy: ctx.calls,
         }
     }
@@ -2323,8 +2325,9 @@ impl<'a> Admission<'a> {
         match self {
             Self::Check {
                 tenant_domain,
+                muc_domain,
                 policy,
-            } => policy.authorize(sfu, tenant_domain, call_id, identity),
+            } => policy.authorize(sfu, tenant_domain, muc_domain, call_id, identity),
             Self::Granted(grant) if grant.call_id() == call_id && grant.identity() == identity => {
                 Ok(grant)
             }

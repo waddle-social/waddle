@@ -4,7 +4,7 @@
 //! The registry is in-process, so a snapshot is one pass over its calls
 //! with no I/O. A call is attributed to a tenant with the same rule the
 //! calls policy enforces its room limit by
-//! ([`waddle_sfu::call_belongs_to_tenant`]), so the gauge and the quota agree.
+//! ([`waddle_sfu::CallTenantScope`]), so the gauge and the quota agree.
 //! The `tenant` label is bounded by
 //! [`waddle_xmpp::telemetry::attributes::TenantLabel`]; calls of no served
 //! tenant, and of tenants past its cap, count under `unknown`.
@@ -13,11 +13,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use waddle_sfu::{call_belongs_to_tenant, CallId, SfuService};
+use waddle_sfu::{CallId, CallRoomOwner, SfuService};
 use waddle_xmpp::telemetry::attributes::TenantLabel;
 use waddle_xmpp::telemetry::call::{record_active_calls, record_active_calls_snapshot_time};
 
-use super::tenant_routing::TenantHostResolver;
+use super::tenant_routing::{ResolvedTenant, TenantHostResolver};
 
 /// How often the registry is sampled; matches the state-inventory cadence.
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
@@ -31,24 +31,26 @@ pub(crate) struct ActiveCalls {
 
 /// Attribute each `(call, participant count)` to the tenant that owns it.
 ///
-/// Every tenant in `served` and `unknown` is present in the result, zeros
+/// Every tenant in `tenants` and `unknown` is present in the result, zeros
 /// included, so a snapshot is always complete. Tenants that collapse to the
 /// same label (past the label cap) are summed.
-pub(crate) fn tally_active_calls<'a>(
-    served: impl IntoIterator<Item = (TenantLabel, &'a str)> + Clone,
+pub(crate) fn tally_active_calls(
+    tenants: Vec<ResolvedTenant>,
     calls: impl IntoIterator<Item = (CallId, usize)>,
 ) -> HashMap<TenantLabel, ActiveCalls> {
     let mut tally: HashMap<TenantLabel, ActiveCalls> = HashMap::new();
     tally.insert(TenantLabel::UNKNOWN, ActiveCalls::default());
-    for (label, _) in served.clone() {
-        tally.entry(label).or_default();
+    let served: Vec<_> = tenants
+        .into_iter()
+        .map(|tenant| (TenantLabel::of(&tenant.tenant_id), tenant.into_call_scope()))
+        .collect();
+    for (label, _) in &served {
+        tally.entry(*label).or_default();
     }
     for (call, participants) in calls {
-        let label = served
-            .clone()
-            .into_iter()
-            .find(|(_, domain)| call_belongs_to_tenant(&call, domain))
-            .map_or(TenantLabel::UNKNOWN, |(label, _)| label);
+        let label = CallRoomOwner::parse(call.as_str())
+            .and_then(|owner| served.iter().find(|(_, scope)| scope.owns(&owner)))
+            .map_or(TenantLabel::UNKNOWN, |(label, _)| *label);
         let entry = tally.entry(label).or_default();
         entry.rooms += 1;
         entry.participants += participants as u64;
@@ -58,16 +60,6 @@ pub(crate) fn tally_active_calls<'a>(
 
 /// Publish one complete snapshot, then its freshness.
 fn sample(sfu: &dyn SfuService, resolver: &TenantHostResolver) {
-    let tenants = resolver.active_tenants();
-    let served: Vec<(TenantLabel, &str)> = tenants
-        .iter()
-        .map(|tenant| {
-            (
-                TenantLabel::of(&tenant.tenant_id),
-                tenant.xmpp_domain.as_str(),
-            )
-        })
-        .collect();
     let calls = sfu
         .active_calls()
         .into_iter()
@@ -76,7 +68,7 @@ fn sample(sfu: &dyn SfuService, resolver: &TenantHostResolver) {
             (call, participants)
         })
         .collect::<Vec<_>>();
-    for (label, counts) in tally_active_calls(served.iter().copied(), calls) {
+    for (label, counts) in tally_active_calls(resolver.active_tenants(), calls) {
         record_active_calls(label, counts.rooms, counts.participants);
     }
     let unix_seconds = SystemTime::now()
@@ -107,8 +99,25 @@ mod tests {
         CallId::try_new(name).expect("call id")
     }
 
+    fn tenant(account: &str, muc: &str) -> ResolvedTenant {
+        use crate::server::tenant_admins::TenantAdmins;
+
+        let domain: jid::DomainPart = account.parse().expect("account domain");
+        ResolvedTenant::from_static_defaults(
+            TenantId::parse(account).expect("tenant"),
+            &format!("https://{account}"),
+            &format!("wss://{account}/ws").parse().expect("URL"),
+            domain.clone(),
+            muc.parse().expect("MUC domain"),
+            format!("spaces.{account}").parse().expect("Spaces service"),
+            TenantAdmins::none(&domain),
+        )
+        .expect("tenant")
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn tally_attributes_calls_to_tenants_and_reports_empty_tenants() {
+        let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
         let acme = TenantId::parse("acme.example").expect("tenant id");
         let globex = TenantId::parse("globex.example").expect("tenant id");
         let idle = TenantId::parse("idle.example").expect("tenant id");
@@ -118,10 +127,10 @@ mod tests {
             TenantLabel::of(&globex),
             TenantLabel::of(&idle),
         );
-        let served = [
-            (a, "acme.example"),
-            (g, "globex.example"),
-            (i, "idle.example"),
+        let served = vec![
+            tenant("acme.example", "muc.acme.example"),
+            tenant("globex.example", "muc.globex.example"),
+            tenant("idle.example", "muc.idle.example"),
         ];
 
         let tally = tally_active_calls(
@@ -157,6 +166,36 @@ mod tests {
             }
         );
         assert_eq!(tally.len(), 4);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn default_tenant_counts_only_rooms_at_its_configured_muc_service() {
+        let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+        let resolver =
+            TenantHostResolver::single_tenant(tenant("example.com", "conference.example.com"));
+        let label = TenantLabel::of(&resolver.default_tenant().tenant_id);
+        assert_ne!(label, TenantLabel::UNKNOWN);
+        let tally = tally_active_calls(
+            resolver.active_tenants(),
+            [
+                (call("one@conference.example.com"), 3),
+                (call("two@muc.example.com"), 1),
+            ],
+        );
+        assert_eq!(
+            tally[&label],
+            ActiveCalls {
+                rooms: 1,
+                participants: 3
+            }
+        );
+        assert_eq!(
+            tally[&TenantLabel::UNKNOWN],
+            ActiveCalls {
+                rooms: 1,
+                participants: 1
+            }
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

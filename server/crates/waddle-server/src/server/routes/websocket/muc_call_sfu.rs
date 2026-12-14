@@ -1242,6 +1242,7 @@ mod tests {
             let config = SfuConfig {
                 api_key: ApiKey::new("test-provider"),
                 api_secret: secret(),
+                webhook_api_key: None,
                 webhook_secret: secret(),
                 ws_url: WebsocketUrl::try_new(endpoint.parse().expect("URL")).expect("endpoint"),
                 turn_host: TurnHost::new("turn.example.test"),

@@ -1,6 +1,6 @@
 //! One-shot mute of a room call's current audio publications.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures::stream;
@@ -35,7 +35,8 @@ use crate::server::routes::websocket::WebSocketState;
 
 const MUTE_CONCURRENCY: usize = 8;
 
-pub(crate) async fn register_mute_all(state: &Arc<WebSocketState>) {
+pub(crate) async fn register_room_host_controls(state: &Arc<WebSocketState>) {
+    super::room_call_remove::register(state).await;
     let weak_state = Arc::downgrade(state);
     state
         .deps
@@ -60,10 +61,11 @@ pub(crate) async fn register_mute_all(state: &Arc<WebSocketState>) {
         .await;
 }
 
-pub(super) struct AuthorizedMute {
+pub(super) struct AuthorizedHost {
+    pub(super) participants: HashMap<BareJid, String>,
     room_actor: ActorRef<RoomActor>,
-    binding: CallBinding,
-    nick: NoticeValueText,
+    pub(super) binding: CallBinding,
+    pub(super) nick: NoticeValueText,
     moderators: HashSet<FullJid>,
 }
 
@@ -72,7 +74,7 @@ pub(super) async fn authorize(
     room: &BareJid,
     requester: &FullJid,
     expected_binding: Option<CallBindingId>,
-) -> Result<RoomCommandEligibility<AuthorizedMute>, RoomCommandError> {
+) -> Result<RoomCommandEligibility<AuthorizedHost>, RoomCommandError> {
     check_room_command_gate(state, room).await?;
     let Some(manager) = state.deps.app_state.call_binding_manager() else {
         return Ok(RoomCommandEligibility::Hidden);
@@ -131,7 +133,19 @@ pub(super) async fn authorize(
         .filter(|occupant| occupant.role == Role::Moderator)
         .flat_map(|occupant| snapshot.occupant_sessions(&occupant.nick))
         .collect();
-    Ok(RoomCommandEligibility::Offered(AuthorizedMute {
+    let mut participants: HashMap<_, _> = snapshot
+        .occupants
+        .values()
+        .filter(|occupant| occupant.role != Role::Moderator)
+        .map(|occupant| (occupant.real_jid.to_bare(), occupant.nick.clone()))
+        .collect();
+    // Removal affects the entire account. A second nick with a lesser
+    // role must not make any moderator's devices eligible for removal.
+    for moderator in &moderators {
+        participants.remove(&moderator.to_bare());
+    }
+    Ok(RoomCommandEligibility::Offered(AuthorizedHost {
+        participants,
         room_actor,
         binding,
         nick,
@@ -230,25 +244,9 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
 
     // The provider lookup can take time. Re-read live room authority and the
     // binding before accepting the action.
-    let current = require_moderator(state, &room, &requester, Some(auth.binding.id)).await?;
-    let current_claim = state
-        .room_registry_of(&room)
-        .ask(CheckRoomActorClaim {
-            room_jid: room.clone(),
-            actor_id: current.room_actor.id(),
-        })
-        .reply_timeout(ROOM_COMMAND_LOOKUP_TIMEOUT)
-        .await
-        .map_err(|error| {
-            warn!(%room, ?error, "Could not validate room claim for mute-all");
-            XmppError::internal_server_error(None)
-        })?;
-    if !current_claim {
-        return Err(command_missing());
-    }
-
+    let current = recheck_moderator(state, &room, &requester, auth.binding.id).await?;
     let targets = mute_targets(&current, participants);
-    let notice = MutedByModerator::new(current.nick);
+    let notice = ModeratorNotice::new(current.nick);
     let committed = manager
         .record_host_mute_all(
             &current.binding,
@@ -270,12 +268,38 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
     mute_and_notify(state, manager, &room, &current.binding, targets, &notice).await
 }
 
-async fn require_moderator(
+pub(super) async fn recheck_moderator(
+    state: &WebSocketState,
+    room: &BareJid,
+    requester: &FullJid,
+    binding: CallBindingId,
+) -> Result<AuthorizedHost, XmppError> {
+    let current = require_moderator(state, room, requester, Some(binding)).await?;
+    let current_claim = state
+        .room_registry_of(room)
+        .ask(CheckRoomActorClaim {
+            room_jid: room.clone(),
+            actor_id: current.room_actor.id(),
+        })
+        .reply_timeout(ROOM_COMMAND_LOOKUP_TIMEOUT)
+        .await
+        .map_err(|error| {
+            warn!(%room, ?error, "Could not validate room claim for host control");
+            XmppError::internal_server_error(None)
+        })?;
+    if !current_claim {
+        return Err(command_missing());
+    }
+
+    Ok(current)
+}
+
+pub(super) async fn require_moderator(
     state: &WebSocketState,
     room: &BareJid,
     requester: &FullJid,
     expected_binding: Option<CallBindingId>,
-) -> Result<AuthorizedMute, XmppError> {
+) -> Result<AuthorizedHost, XmppError> {
     authorize(state, room, requester, expected_binding)
         .await
         .and_then(RoomCommandEligibility::require_offered)
@@ -292,7 +316,7 @@ struct MuteTarget {
 }
 
 fn mute_targets(
-    auth: &AuthorizedMute,
+    auth: &AuthorizedHost,
     participants: Vec<ParticipantPublications>,
 ) -> Vec<MuteTarget> {
     participants
@@ -322,7 +346,7 @@ async fn mute_and_notify(
     room: &BareJid,
     binding: &CallBinding,
     targets: Vec<MuteTarget>,
-    notice: &MutedByModerator,
+    notice: &ModeratorNotice,
 ) -> Result<Note, XmppError> {
     let tracks = targets.into_iter().flat_map(|target| {
         target
@@ -380,17 +404,22 @@ async fn mute_and_notify(
     }
 }
 
-struct MutedByModerator {
+pub(super) struct ModeratorNotice {
     payload: NoticePayload,
     texts: NoticeTexts,
 }
 
-impl MutedByModerator {
+impl ModeratorNotice {
     fn new(nick: NoticeValueText) -> Self {
-        let texts = NoticeTexts::new(format!("{} muted your audio.", nick.as_str()));
+        let text = format!("{} muted your audio.", nick.as_str());
+        Self::personal(NoticeCode::muted_by_moderator(), nick, text)
+    }
+
+    pub(super) fn personal(code: NoticeCode, nick: NoticeValueText, text: String) -> Self {
+        let texts = NoticeTexts::new(text);
         Self {
             payload: NoticePayload {
-                code: NoticeCode::muted_by_moderator(),
+                code,
                 values: vec![NoticeValue {
                     name: NoticeValueName::actor(),
                     value: nick,
@@ -401,7 +430,7 @@ impl MutedByModerator {
     }
 }
 
-impl CallNotice for MutedByModerator {
+impl CallNotice for ModeratorNotice {
     fn payload(&self) -> NoticePayload {
         self.payload.clone()
     }

@@ -27,7 +27,8 @@ const MAX_SID_LEN: usize = 256;
 /// LiveKit accepts arbitrary UTF-8 room names but Waddle constrains
 /// them to a printable ASCII subset (alphanumerics + `-`, `_`, `:`)
 /// to keep them safe to embed in stanzas and URLs.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
 pub struct CallId(String);
 
 impl CallId {

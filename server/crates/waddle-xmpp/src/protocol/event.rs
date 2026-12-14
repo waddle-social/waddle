@@ -289,6 +289,9 @@ pub struct StanzaContext<'a> {
     /// Borrowed from `AppState`'s static configuration; not a dynamic
     /// protocol value, hence `&str` rather than a parsed JID component.
     pub domain: &'a str,
+    /// Configured room service of the tenant, absent for identity-only
+    /// tenants and dispatchers with no room service.
+    pub muc_domain: Option<&'a str>,
     /// The currently authenticated full JID of the connection owner.
     pub full_jid: &'a FullJid,
     /// The current MUC occupant-session generation, when this stanza

@@ -806,6 +806,65 @@ impl CallBindingAuthority {
         .await
     }
 
+    /// Record a person-level decision and enqueue every observed device
+    /// in the same commit. A new SID racing this command is caught by the
+    /// webhook or the periodic occupancy pass under the same binding fence.
+    pub(crate) async fn record_host_removal(
+        &self,
+        binding: &CallBinding,
+        actor: AuditActor,
+        room_sid: RoomSid,
+        targets: Vec<waddle_sfu::LiveParticipant>,
+    ) -> Result<bool, CallBindingAuthorityError> {
+        self.check_owner(&binding.call_id)?;
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let expected = binding.clone();
+        let trace = current_trace_id();
+        self.db.write(move |tx| {
+            let Some(current) = CallBindingStore::binding_in(tx, expected.id)?.filter(|current| {
+                current.call_id == expected.call_id
+                    && current.provider_id == expected.provider_id
+                    && current.end.is_none()
+                    && current.termination_requested_at_ms.is_none()
+            }) else {
+                return Ok(false);
+            };
+            let Some(first) = targets.first() else {
+                return Ok(false);
+            };
+            let account = first.identity.as_jid().to_bare();
+            if targets.iter().any(|target| target.binding_id != Some(current.id)
+                || target.identity.as_jid().to_bare() != account
+                || target.participant_sid.is_none()) {
+                return Err(CallBindingError::InvalidRecord.into());
+            }
+            let Some(subject) = AuditTrailStore::admitted_subject(tx, &current, &first.identity)? else {
+                return Ok(false);
+            };
+            if CallBindingStore::removed(tx, current.id, &first.identity)? {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO call_admission (binding_id, account, decision) VALUES (?, ?, 'removed') \
+                 ON CONFLICT(binding_id, account) DO UPDATE SET decision='removed'",
+                crate::db_params![current.id.to_string(), account.as_str()],
+            )?;
+            let now = crate::time::now_ms();
+            let record = AuditRecord::for_binding(now, &current, trace, CallAuditEvent::HostRemove {
+                actor, sfu: SfuId::of(&current), subject,
+            })?;
+            AuditTrailStore::append(tx, &record)?;
+            for target in targets {
+                let sid = target.participant_sid.ok_or(CallBindingError::InvalidRecord)?;
+                CallTeardownOutboxStore::append_observed_revocation(
+                    tx, &current, &target.identity, &room_sid, &sid, now,
+                )?;
+            }
+            Ok(true)
+        }).await
+    }
+
     /// Record the host's intent while the exact binding is still active.
     pub(crate) async fn record_host_mute_all(
         &self,

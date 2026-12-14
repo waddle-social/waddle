@@ -23,6 +23,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "auth_identities",
     "blocking_list",
     "call_active_notices",
+    "call_admission",
     "call_audit_admissions",
     "call_audit_participants",
     "call_revoked_tokens",
@@ -1853,4 +1854,62 @@ async fn a_version_seven_database_migrates_to_retracted_suppression_and_banner_t
         .await
         .expect("banner marks and retraction marker");
     migrated.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn removing_a_caller_survives_restart_and_expires_with_the_binding() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("v15.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let old = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(15),
+    )
+    .await
+    .expect("open v15");
+    for sql in [INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING] {
+        old.execute(sql, tenant_params![]).await.expect("seed v15");
+    }
+    old.close().await.expect("close");
+    let opts = || TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let db = TenantDb::open(&path, opts()).await.expect("migrate");
+    let remove = "INSERT INTO call_admission (binding_id, account, decision) VALUES ('binding', 'alice@example', 'removed')";
+    db.execute(remove, tenant_params![]).await.expect("remove");
+    db.close().await.expect("close");
+    let db = TenantDb::open(&path, opts()).await.expect("reopen");
+    assert_eq!(count(&db, "call_admission").await, 1);
+    db.execute("UPDATE call_sfu_bindings SET ended_at_ms=31, end_reason='completed' WHERE binding_id='binding'", tenant_params![]).await.expect("end");
+    assert_eq!(count(&db, "call_admission").await, 0);
+    assert!(db.execute(remove, tenant_params![]).await.is_err());
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn conflicting_admission_schema_rolls_back_the_whole_migration() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("v15-conflict.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let opts = || TenantDbOptions::default().with_expected_schema_version(15);
+    let old = TenantDb::open(&path, opts()).await.expect("open v15");
+    old.execute(
+        "CREATE TABLE call_admission (conflict TEXT)",
+        tenant_params![],
+    )
+    .await
+    .expect("conflict");
+    let before = schema_shape(&old).await;
+    old.close().await.expect("close");
+    assert!(TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION)
+    )
+    .await
+    .is_err());
+    let reopened = TenantDb::open(&path, opts()).await.expect("still v15");
+    assert_eq!(schema_shape(&reopened).await, before);
+    reopened.close().await.expect("close");
 }

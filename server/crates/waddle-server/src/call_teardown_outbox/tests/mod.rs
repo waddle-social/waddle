@@ -205,6 +205,7 @@ fn fixture_config() -> waddle_sfu::SfuConfig {
         api_key: waddle_sfu::ApiKey::new("APItestkey"),
         api_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test API secret"),
+        webhook_api_key: None,
         webhook_secret: waddle_sfu::ApiSecret::from_text("super-secret-secret-32-bytes-min")
             .expect("test webhook secret"),
         ws_url: waddle_sfu::WebsocketUrl::try_new("wss://livekit.test/".parse().expect("test URL"))

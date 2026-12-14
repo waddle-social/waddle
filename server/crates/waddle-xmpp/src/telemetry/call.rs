@@ -5,12 +5,32 @@
 use super::attributes::{
     AdminOp, CallControlRateLimitedSurface, CallSetupFailureReason, ClientCallEndReason,
     ClientCallPlatform, ClientCallSetupOutcome, MessageKind, SfuDenialReason, SfuLabel,
-    TenantLabel,
+    TenantLabel, WebhookEventType, WebhookOutcome,
 };
 use waddle_sfu::{Companion, CompanionState};
 use waddle_xmpp_core::waddle_call_lifecycle::{
     CallLifecycleKind, CallLifecycleReport, CallSetupOutcome,
 };
+
+/// Count inbound webhooks. No room or unverified issuer reaches a label.
+pub fn add_webhook_event(
+    count: u64,
+    tenant: TenantLabel,
+    sfu: SfuLabel,
+    event: WebhookEventType,
+    outcome: WebhookOutcome,
+) {
+    crate::counter_add!(
+        "waddle.call.webhook.events",
+        "1",
+        "LiveKit webhook ingestion events by event type, outcome, tenant and SFU.",
+        count,
+        event,
+        outcome,
+        tenant,
+        sfu,
+    );
+}
 
 /// Count a valid, permitted report from the client's own view of a call.
 /// `accepted` means media connected on the reporting device.

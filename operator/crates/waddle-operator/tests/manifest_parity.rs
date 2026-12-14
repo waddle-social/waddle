@@ -113,6 +113,8 @@ struct ServerSfu {
     api_secret_file: String,
     #[serde(default)]
     webhook_secret_file: Option<String>,
+    #[serde(default)]
+    webhook_api_key: Option<String>,
     turn_host: String,
     #[serde(default)]
     turn_tls_port: Option<u16>,
@@ -482,6 +484,13 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             if sfu.api_key.trim().is_empty() {
                 errors.push("calls.sfu.apiKey".to_owned());
             }
+            if sfu
+                .webhook_api_key
+                .as_deref()
+                .is_some_and(|key| key.trim().is_empty())
+            {
+                errors.push("calls.sfu.webhookApiKey".to_owned());
+            }
             if sfu.turn_host.trim().is_empty() {
                 errors.push("calls.sfu.turnHost".to_owned());
             }
@@ -776,6 +785,7 @@ fn valid_calls() -> serde_json::Value {
             "wsUrl": "wss://livekit.rawkode.chat",
             "apiKey": "APIa1b2c3",
             "apiSecretFile": "livekit-api-secret",
+            "webhookApiKey": "hook-tenant-a",
             "webhookSecretFile": "livekit-webhook-secret",
             "turnHost": "turn.rawkode.chat",
             "turnTlsPort": 443,
@@ -915,7 +925,7 @@ fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
         .into_iter()
         .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
         .expect("rawkode.chat fixture");
-    let edits: [(&str, Option<&str>, &str, serde_json::Value); 22] = [
+    let edits: [(&str, Option<&str>, &str, serde_json::Value); 23] = [
         (
             "no recording days",
             None,
@@ -973,6 +983,12 @@ fn calls_values_the_server_refuses_fail_cel_and_operator_validation() {
             "ws://livekit.example".into(),
         ),
         ("blank api key", Some("sfu"), "apiKey", "  ".into()),
+        (
+            "blank webhook key",
+            Some("sfu"),
+            "webhookApiKey",
+            "  ".into(),
+        ),
         ("blank turn host", Some("sfu"), "turnHost", "".into()),
         (
             "api secret path",

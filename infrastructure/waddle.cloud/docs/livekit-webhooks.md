@@ -30,19 +30,20 @@ remains behind the application admission gate and ingress budget.
 
 ## Tenants
 
-The shared SFU and its webhook key serve every tenant without its own SFU, and
-this endpoint receives all webhooks, dedicated SFUs' included. The server routes each delivery to its tenant by room name
-and deduplicates it in that tenant's own ledger; a room of no served tenant is
-acknowledged with 200 and counted as
-`waddle_call_webhook_events_total{outcome="unknown_tenant"}`. See
-`docs/operations/tenant-calls.md` ("Webhook routing").
+Each SFU signs with a unique key name. The server uses the JWT issuer
+to select the secret and verifies the signature and body hash before
+reading any room name. For the shared SFU, the server's ExternalSecret
+projects `LIVEKIT_WEBHOOK_KEY` and `LIVEKIT_WEBHOOK_SECRET` from the
+same Infisical keys as the chart. Confirm both have synced before upgrading.
+A verified roomless event returns HTTP 200 with no tenant effects. Each
+addressed delivery uses the owning tenant's ledger and must match the
+call's bound SFU. See [Webhook routing](../../../docs/operations/tenant-calls.md#webhook-routing).
 
 ## Dedicated SFUs
 
-A tenant with its own SFU (`calls.sfu` in its manifest, see
-`docs/operations/tenant-calls.md`) posts to the same URL with its own key; the
-server picks the secret by the tenant of the room, so no per-tenant endpoint is
-needed. In that SFU's helm values:
+Configure the dedicated SFU with its own key. The server's `calls.sfu`
+uses `apiKey` and `apiSecretFile` unless `webhookApiKey` and
+`webhookSecretFile` name a separate signing pair.
 
 ```yaml
 livekit:
@@ -54,9 +55,8 @@ webhook:
     - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
 ```
 
-A delivery signed with the wrong key for its room's tenant (the shared key for
-a dedicated tenant's room, or the reverse) is a 401 counted as
-`outcome="signature_failed"`. If the dedicated SFU sits in another namespace,
+An unknown issuer, invalid signature or foreign room returns HTTP 401.
+These count as `unknown_key`, `signature_failed` and `foreign_room` respectively. If the dedicated SFU sits in another namespace,
 give it the same egress allowance as below.
 
 ## Network policy

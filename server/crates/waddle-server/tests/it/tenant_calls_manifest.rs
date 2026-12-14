@@ -448,12 +448,12 @@ fn a_setting_out_of_range_turns_off_its_tenants_calls_with_the_field_named() {
     );
 }
 
-fn sfu_block() -> serde_json::Value {
+fn sfu_block(name: &str) -> serde_json::Value {
     json!({
-        "wsUrl": "wss://sfu.own.example",
-        "apiKey": "APIownexample",
+        "wsUrl": format!("wss://sfu.{name}.example"),
+        "apiKey": format!("API{name}example"),
         "apiSecretFile": "api-secret",
-        "turnHost": "turn.own.example",
+        "turnHost": format!("turn.{name}.example"),
         "turnSharedSecretFile": "turn-secret"
     })
 }
@@ -479,10 +479,10 @@ fn the_deployments_limits_do_not_apply_to_a_tenant_with_its_own_sfu() {
     let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated_in(
         default_tenant(),
         &[
-            manifest("own.example", Some(json!({"sfu": sfu_block()}))),
+            manifest("own.example", Some(json!({"sfu": sfu_block("own")}))),
             manifest(
                 "limited.example",
-                Some(json!({"sfu": sfu_block(), "maxConcurrentRecordings": 4})),
+                Some(json!({"sfu": sfu_block("limited"), "maxConcurrentRecordings": 4})),
             ),
             manifest("shared.example", None),
         ],
