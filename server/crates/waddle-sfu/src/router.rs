@@ -88,6 +88,17 @@ impl TenantSfu {
             .has_pending_revoked_hash(call_id, binding_id, identity, hash)
     }
 
+    /// Compare the exact device session before and after token publication.
+    pub fn session_registration(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        occupant: OccupancySessionGeneration,
+    ) -> Option<crate::SessionRegistration> {
+        self.provider
+            .session_registration(call_id, identity, occupant)
+    }
+
     /// Operational companion observations of this provider.
     pub fn companions(&self) -> &crate::CompanionProbes {
         self.provider.companions()
@@ -740,6 +751,11 @@ impl SfuService for SfuRouter {
             sfu.register_call_participant_observed(call_id, identity, observed_sids)
         })
         .unwrap_or(SidObservationDisposition::RoomRotationPending)
+    }
+
+    fn direct_call_parties(&self, call_id: &CallId) -> Vec<Identity> {
+        self.with_service(call_id, |sfu| sfu.direct_call_parties(call_id))
+            .unwrap_or_default()
     }
 
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {

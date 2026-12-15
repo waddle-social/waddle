@@ -77,6 +77,14 @@ impl CallTeardownOutboxStore {
         &self,
         intents: &[CallTeardownIntent],
     ) -> Result<Vec<CallTeardownIntentId>, CallTeardownOutboxError> {
+        self.enqueue_guarded_batch(intents, None).await
+    }
+
+    pub(super) async fn enqueue_guarded_batch(
+        &self,
+        intents: &[CallTeardownIntent],
+        request: Option<waddle_sfu::HangupRequest>,
+    ) -> Result<Vec<CallTeardownIntentId>, CallTeardownOutboxError> {
         let now_ms = crate::time::now_ms();
         let producing_node_guard = self
             .producing_node_guard(intents.iter().any(|intent| intent.room_scope().is_none()))
@@ -89,6 +97,12 @@ impl CallTeardownOutboxStore {
         let intent_ids = self
             .db
             .write(move |tx| {
+                // A refresh may have committed since the hangup was staged,
+                // including while a previous insert was being retried. Do not
+                // enqueue any part of a superseded departure.
+                if request.is_some_and(|request| request.superseded()) {
+                    return Ok(Vec::new());
+                }
                 intents
                     .iter()
                     .zip(producing_nodes)
@@ -100,6 +114,29 @@ impl CallTeardownOutboxStore {
             .await?;
         drop(producing_node_guard);
         Ok(intent_ids)
+    }
+
+    /// A new credential for this exact room session supersedes previous
+    /// voluntary hangups, including jobs a drainer selected before it could
+    /// reserve the provider. Provider reservations check live job status.
+    /// Explicit removals, displacement and other sessions retain custody.
+    pub(crate) fn retire_refreshed_hangups(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        identity: &Identity,
+        occupant: waddle_xmpp_core::OccupancySessionGeneration,
+        session: &SessionBinding,
+    ) -> Result<(), crate::db::DatabaseError> {
+        tx.execute(
+            "UPDATE call_teardown_outbox SET status='done', last_error=NULL, next_attempt_at_ms=NULL, \
+             claimed_at_ms=NULL, claim_token=NULL, updated_at_ms=? \
+             WHERE binding_id=? AND call_id=? AND identity=? AND occupant=? AND session_binding=? \
+             AND action='remove_participant' AND authorization_cause=0 AND observed_revocation=0 \
+             AND generation IS NOT NULL AND status IN ('queued','in-progress')",
+            crate::db_params![binding.last_admitted_at_ms, binding.id.to_string(), binding.call_id.as_str(),
+                identity.as_jid().as_str(), occupant.to_string(), session.as_str()],
+        )?;
+        Ok(())
     }
 
     /// The same durable reservation used for Jingle admission must first

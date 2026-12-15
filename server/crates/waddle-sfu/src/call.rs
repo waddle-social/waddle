@@ -509,17 +509,49 @@ pub enum CallState {
 /// signaling-session identifier did not match the stored binding and
 /// NOTHING was mutated — no registry removal, no JWT revocation, no
 /// SFU-side eviction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionScopedTeardown {
     Applied(TeardownDisposition),
     SessionMismatch,
 }
 
 /// Result of a teardown path guarded by observed LiveKit sids.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TeardownDisposition {
     Applied(CallState),
     StaleSid,
+    /// The caller must await this receipt before acknowledging a hangup.
+    Pending(TeardownReceipt),
+}
+
+/// Neither an in-memory handoff nor a dropped writer is a durable hangup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeardownResolution {
+    Applied(CallState),
+    Superseded,
+    Abandoned,
+}
+
+#[derive(Debug, Clone)]
+pub struct TeardownReceipt(pub(crate) tokio::sync::watch::Receiver<Option<TeardownResolution>>);
+
+impl PartialEq for TeardownReceipt {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for TeardownReceipt {}
+
+impl TeardownReceipt {
+    pub async fn wait(mut self) -> TeardownResolution {
+        self.0
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|result| *result)
+            .unwrap_or(TeardownResolution::Abandoned)
+    }
 }
 
 /// Result of non-destructive SID observation.

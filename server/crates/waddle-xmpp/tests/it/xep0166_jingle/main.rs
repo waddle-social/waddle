@@ -918,6 +918,46 @@ fn xep_0166_dm_accepted_call_reuse_revokes_previous_responder() {
     );
 }
 
+#[tokio::test]
+async fn xep_0166_superseded_responder_cannot_terminate_during_deferred_eviction() {
+    let sfu = Arc::new(
+        Arc::try_unwrap(fixture_livekit_sfu())
+            .expect("sole provider")
+            .with_teardown_failure_sink(Arc::new(|_| Box::pin(std::future::pending()))),
+    );
+    let handler = JingleHandler::new(sfu.clone());
+    let alice: FullJid = "alice@waddle.test/desktop".parse().expect("Alice");
+    let bob: FullJid = "bob@waddle.test/phone".parse().expect("Bob");
+    let charlie = "charlie@waddle.test/tablet";
+    for peer in [bob.as_str(), charlie] {
+        let invite = dm_jingle_iq(Action::SessionInitiate, alice.as_str(), peer, "deferred");
+        assert!(has_route_to(&handler.handle(&invite, &ctx(&alice)), peer));
+    }
+    let call = waddle_sfu::CallId::try_new("alice@waddle.test::deferred").expect("call");
+    let old = Identity::from_jid(bob.clone());
+    assert!(sfu.has_call_participant(&call, &old));
+    // A late first media observation of the displaced responder does not
+    // renew its signaling authority.
+    sfu.register_call_participant_observed(
+        &call,
+        &old,
+        &waddle_sfu::ObservedCallSids::new(
+            Some(waddle_sfu::RoomSid::try_new("RM_delayed").expect("room sid")),
+            Some(waddle_sfu::ParticipantSid::try_new("PA_old").expect("participant sid")),
+        ),
+    );
+    let stale = dm_jingle_iq(
+        Action::SessionTerminate,
+        bob.as_str(),
+        alice.as_str(),
+        "deferred",
+    );
+    assert_eq!(
+        first_error_condition(&handler.handle(&stale, &ctx(&bob))),
+        Some(DefinedCondition::Forbidden)
+    );
+}
+
 #[test]
 fn xep_0166_dm_superseded_responder_cannot_terminate_current_call() {
     // A superseded responder is removed from the SFU room and must

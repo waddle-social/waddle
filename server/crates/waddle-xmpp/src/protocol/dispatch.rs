@@ -142,18 +142,17 @@ impl StanzaDispatcher {
         BindingDispatchOutcome::Complete(self.dispatch_iq(iq, ctx))
     }
 
-    /// Dispatch a follow-up only while its exact provider route is held by
-    /// the caller. Jingle restricts any teardown candidates to this call.
-    pub fn dispatch_bound_followup(
+    /// Capture pending teardown work for a held route or a legacy provider.
+    pub fn dispatch_with_hangup(
         &self,
         iq: &Iq,
         ctx: &StanzaContext<'_>,
-        call_id: &waddle_sfu::CallId,
-        provider: Arc<dyn waddle_sfu::SfuService>,
+        route: Option<(&waddle_sfu::CallId, Arc<dyn waddle_sfu::SfuService>)>,
+        hangup: &mut super::handlers::jingle::PendingHangup,
     ) -> Vec<OutboundEvent> {
         if let Iq::Get { payload, .. } | Iq::Set { payload, .. } = iq {
             if let Some(handler) = self.iq_handlers.get(payload.ns().as_str()) {
-                return handler.handle_bound_followup(iq, ctx, call_id, provider);
+                return handler.handle_with_hangup(iq, ctx, route, hangup);
             }
         }
         self.dispatch_iq(iq, ctx)

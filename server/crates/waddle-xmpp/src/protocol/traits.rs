@@ -95,14 +95,17 @@ pub trait IqHandler: Send + Sync {
         BindingDispatchOutcome::Complete(self.handle(iq, ctx))
     }
 
-    /// Resume a non-minting follow-up against one exact durable call route.
-    /// The adapter holds that route's fence for the synchronous operation.
-    fn handle_bound_followup(
+    /// Capture hangup receipts while the adapter holds the exact route.
+    /// The adapter releases all routing guards before waiting for storage.
+    fn handle_with_hangup(
         &self,
         iq: &Iq,
         ctx: &StanzaContext<'_>,
-        _call_id: &waddle_sfu::CallId,
-        _provider: std::sync::Arc<dyn waddle_sfu::SfuService>,
+        _route: Option<(
+            &waddle_sfu::CallId,
+            std::sync::Arc<dyn waddle_sfu::SfuService>,
+        )>,
+        _hangup: &mut super::handlers::jingle::PendingHangup,
     ) -> Vec<OutboundEvent> {
         self.handle(iq, ctx)
     }

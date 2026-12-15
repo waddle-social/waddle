@@ -1055,3 +1055,60 @@ async fn differing_session_binding_inserts_a_second_queued_row() {
     let third_id = store.enqueue(second).await.unwrap();
     assert_eq!(third_id, second_id);
 }
+
+#[tokio::test]
+async fn inline_completion_retires_only_the_successful_effect() {
+    let store = Arc::new(store("call-inline-completion").await);
+    let participant = participant_intent();
+    let mut room = participant.clone();
+    room.target = TeardownTarget::Room;
+    room.occupant = None;
+    room.session = None;
+    let ids = store
+        .enqueue_batch(&[participant, room])
+        .await
+        .expect("persist");
+    let waddle_sfu::HangupPersistence::Inline(settle) =
+        store.claim_inline(&ids).await.expect("reserve exact rows")
+    else {
+        panic!("legacy inline claims")
+    };
+    assert!(store
+        .claim_due(8)
+        .await
+        .expect("competing drain")
+        .is_empty());
+    settle(vec![true, false]).await;
+    assert_eq!(
+        store.find(&ids[0]).await.unwrap().unwrap().status,
+        CallTeardownStatus::Done
+    );
+    assert_eq!(
+        store.find(&ids[1]).await.unwrap().unwrap().status,
+        CallTeardownStatus::Queued
+    );
+}
+
+#[tokio::test]
+async fn teardown_drain_waits_even_before_a_retry_worker_is_polled() {
+    let (db, store) = store_with_db("call-teardown-shutdown").await;
+    let store = Arc::new(store);
+    let held = db.begin_immediate().await.expect("hold writer");
+    let supervisor = CallTeardownPersistenceSupervisor::new(
+        Arc::clone(&store),
+        tokio::runtime::Handle::current(),
+    );
+    supervisor.retry_batch(vec![participant_intent()]);
+    let drain = supervisor.drain();
+    tokio::pin!(drain);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(25), &mut drain)
+            .await
+            .is_err()
+    );
+    held.commit().await.expect("release writer");
+    tokio::time::timeout(std::time::Duration::from_secs(5), drain)
+        .await
+        .expect("drain");
+    assert_eq!(store.queue_stats().await.unwrap().queued_count, 1);
+}

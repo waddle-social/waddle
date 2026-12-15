@@ -307,8 +307,13 @@ fn a_dedicated_tenant_mints_with_its_own_key_and_url_and_others_use_the_shared_s
     );
 }
 
-#[test]
-fn a_call_is_counted_registered_and_torn_down_on_the_sfu_it_was_minted_on() {
+#[tokio::test]
+async fn a_call_is_counted_registered_and_torn_down_on_the_sfu_it_was_minted_on() {
+    use waddle_sfu::{
+        CallState, HangupPersistence, TeardownDisposition, TeardownOutbox,
+        TeardownPersistenceOutcome, TeardownResolution, TeardownTargetLite,
+    };
+
     let dir = tempfile::tempdir().expect("tempdir");
     secrets_for_a(dir.path());
     let (resolver, _) = resolver(
@@ -361,7 +366,35 @@ fn a_call_is_counted_registered_and_torn_down_on_the_sfu_it_was_minted_on() {
         .current_generation(&b_call)
         .is_none());
 
-    router.unregister_call_participant(&a_call, &alice, None);
+    // Dedicated SFUs receive their outbox after the resolver builds them.
+    // Accept the batch without contacting a real LiveKit admin endpoint.
+    let (tx, mut batches) = tokio::sync::mpsc::unbounded_channel();
+    resolver.bind_teardown_outbox(TeardownOutbox {
+        track: Arc::new(|| Box::new(())),
+        report: Arc::new(|_| Box::pin(async { TeardownPersistenceOutcome::Abandoned })),
+        persist: Arc::new(move |intents, _| {
+            tx.send(intents).expect("record teardown batch");
+            Box::pin(async { HangupPersistence::Queued })
+        }),
+    });
+    let TeardownDisposition::Pending(receipt) =
+        router.unregister_call_participant(&a_call, &alice, None)
+    else {
+        panic!("dedicated SFU must wait for its outbox");
+    };
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), receipt.wait())
+            .await
+            .expect("teardown acknowledgement"),
+        TeardownResolution::Applied(CallState::Ended)
+    );
+    let batch = batches.try_recv().expect("dedicated SFU handoff");
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(|intent| intent.call_id == a_call));
+    assert!(
+        matches!(&batch[0].target, TeardownTargetLite::Participant { identity, .. } if identity == &alice)
+    );
+    assert!(matches!(batch[1].target, TeardownTargetLite::Room));
     assert!(!router.has_call_participant(&a_call, &alice));
     assert!(!dedicated.service.has_call_participant(&a_call, &alice));
     assert!(router.has_call_participant(&b_call, &bob), "b is untouched");

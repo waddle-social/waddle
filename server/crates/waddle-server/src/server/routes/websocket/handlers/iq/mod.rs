@@ -99,6 +99,7 @@ pub(crate) mod event_planning_access;
 mod extension_forms;
 mod extension_route_items;
 pub(crate) mod full_jid_forward;
+mod jingle_hangup;
 mod jingle_muji_gate;
 mod last_activity;
 mod link_preview_lookup;

@@ -4,6 +4,7 @@
 //! (`grant_locks`, `desired_grants`, `issued`) that several invariants
 //! here assert on directly.
 
+mod hangup;
 mod retirement;
 mod retirement_receipts;
 mod takeover_preparation;
@@ -57,6 +58,7 @@ fn applied_state(disposition: TeardownDisposition) -> CallState {
     match disposition {
         TeardownDisposition::Applied(state) => state,
         TeardownDisposition::StaleSid => panic!("expected applied teardown, got stale sid"),
+        TeardownDisposition::Pending(_) => panic!("expected synchronous teardown"),
     }
 }
 
@@ -1569,6 +1571,49 @@ async fn drain_admin_tasks() {
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
+}
+
+#[tokio::test]
+async fn hangup_waits_for_durable_participant_and_room_before_any_effect() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let gate = Arc::new(Semaphore::new(0));
+    let sink_gate = Arc::clone(&gate);
+    let started = Arc::new(AtomicUsize::new(0));
+    let sink_started = Arc::clone(&started);
+    let sfu = LiveKitSfu::with_admin(fixture_config(), admin.clone() as Arc<_>)
+        .with_teardown_failure_sink(Arc::new(move |_| {
+            let gate = Arc::clone(&sink_gate);
+            let started = Arc::clone(&sink_started);
+            Box::pin(async move {
+                started.fetch_add(1, Ordering::SeqCst);
+                gate.acquire().await.expect("persistence gate").forget();
+                crate::TeardownPersistenceOutcome::Persisted
+            })
+        }));
+    let call = CallId::try_new("hangup@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let token = sfu
+        .issue_join_token(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+        )
+        .expect("token");
+    sfu.register_call_participant(&call, &alice);
+    let _ = sfu.unregister_call_participant(&call, &alice, None);
+    drain_admin_tasks().await;
+    assert_eq!(started.load(Ordering::SeqCst), 2);
+    gate.add_permits(1);
+    drain_admin_tasks().await;
+    assert!(sfu.has_call_participant(&call, &alice));
+    assert!(!sfu.is_revoked(&token.jti));
+    assert!(admin.remove_snapshot().is_empty());
+    assert!(admin.delete_snapshot().is_empty());
+    gate.add_permits(1);
+    drain_admin_tasks().await;
+    assert!(!sfu.has_call_participant(&call, &alice));
+    assert!(sfu.is_revoked(&token.jti));
+    assert_eq!(admin.remove_snapshot().len(), 1);
+    assert_eq!(admin.delete_snapshot().len(), 1);
 }
 
 #[test]

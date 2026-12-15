@@ -741,10 +741,10 @@ impl CallBindingAuthority {
             else {
                 return Ok(Settle::Rollback(None));
             };
-            if binding.id != id
-                || !providers.contains(&binding.provider_id)
-                || router.bound_sfu(&call, id).is_none()
-            {
+            let Some(provider) = router.bound_sfu(&call, id) else {
+                return Ok(Settle::Rollback(None));
+            };
+            if binding.id != id || !providers.contains(&binding.provider_id) {
                 return Ok(Settle::Rollback(None));
             }
             // The seats are counted in the command that takes them, so
@@ -774,10 +774,34 @@ impl CallBindingAuthority {
             } else {
                 Vec::new()
             };
-            Ok(match apply(Ok(()), notices) {
-                Some(output) => Settle::Commit(Some(output)),
-                None => Settle::Rollback(None),
-            })
+            let prior: Vec<_> = subjects
+                .iter()
+                .filter_map(|subject| {
+                    let occupant = subject.generation?;
+                    let registration =
+                        provider.session_registration(&call, &subject.identity, occupant);
+                    Some((&subject.identity, occupant, registration))
+                })
+                .collect();
+            let Some(output) = apply(Ok(()), notices) else {
+                return Ok(Settle::Rollback(None));
+            };
+            // An error stanza is also an output. Only a new registration
+            // supersedes a voluntary hangup. A removal that already acquired
+            // provider custody would have blocked this admission above.
+            for (identity, occupant, previous) in prior {
+                let current = provider.session_registration(&call, identity, occupant);
+                if let Some(refreshed) = current.filter(|next| previous.as_ref() != Some(next)) {
+                    CallTeardownOutboxStore::retire_refreshed_hangups(
+                        tx,
+                        &binding,
+                        identity,
+                        occupant,
+                        &refreshed.session,
+                    )?;
+                }
+            }
+            Ok(Settle::Commit(Some(output)))
         })
         .await
     }

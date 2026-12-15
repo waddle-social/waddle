@@ -1,5 +1,5 @@
 use crate::auth::directory::ACCOUNT_KEY_BACKFILL_INTERVAL;
-use crate::call_teardown_outbox::teardown_failure_sink;
+use crate::call_teardown_outbox::teardown_outbox;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
 use crate::config::ServerConfig;
@@ -1330,11 +1330,10 @@ async fn create_websocket_state(
     // tenant, not the default deployment outbox. Lightweight fixtures that
     // do not provision tenant-local databases retain their legacy sink.
     let durable_calls = tenant_services.is_some();
-    let failure_sink =
-        teardown_failure_sink(&state, call_teardown_persistence.clone(), durable_calls);
+    let failure_sink = teardown_outbox(&state, call_teardown_persistence.clone(), durable_calls);
     state
         .tenant_resolver
-        .bind_teardown_failure_sink(Arc::clone(&failure_sink));
+        .bind_teardown_outbox(failure_sink.clone());
 
     let current_shared = match waddle_sfu::SfuConfig::from_env() {
         Ok(Some(config)) => {
@@ -1350,7 +1349,7 @@ async fn create_websocket_state(
                     Ok(sfu) => Some((
                         descriptor,
                         Arc::new(waddle_sfu::TenantSfu::new(Arc::new(
-                            sfu.with_teardown_failure_sink(Arc::clone(&failure_sink)),
+                            sfu.with_teardown_outbox(failure_sink.clone()),
                         ))),
                     )),
                     Err(error) => {
