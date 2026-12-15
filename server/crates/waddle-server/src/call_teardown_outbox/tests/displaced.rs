@@ -297,6 +297,7 @@ async fn drain_ownerless_retirement(
                 identity: identity.clone(),
                 participant_sid: Some(ParticipantSid::try_new(live_sid).expect("live SID")),
                 media_generation: Some(provider_generation),
+                media_access: None,
             }],
             foreign: 0,
         }),

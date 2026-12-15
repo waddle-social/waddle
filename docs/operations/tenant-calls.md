@@ -219,6 +219,38 @@ in the room.
 
 A 1:1 call has no viewers: both parties publish.
 
+A members-only room cannot have a viewer-only audience by affiliation alone,
+since every occupant is at least a member and joins with voice. A revoked
+voice lasts for that occupant's session in the room: a member who leaves and
+rejoins gets the participant role again.
+
+### Viewers and capacity
+
+**A viewer takes a seat.** `maxParticipantsPerRoom` counts everyone in the
+call, and the cap each join token carries to the SFU does too. A room limited
+to 25 holds 25 people in total, whether 2 or 20 of them publish. There is no
+separate limit on publishers.
+
+A viewer costs the SFU less than a publisher but not nothing: the SFU still
+forwards every subscribed track to them. Do not plan capacity on the
+assumption that viewers are free; measure it.
+`waddle.call.participants.active` reports the two kinds apart, and
+`waddle.call.sfu_token.minted` counts the join tokens of each kind (see
+[Metrics](#metrics)). Read them beside the SFU's own CPU and egress bandwidth
+for the same period to learn what a viewer costs on your hardware.
+
+### Viewers in the audit trail
+
+Every `participant_joined` record carries `media_access`, `publisher` or
+`viewer`: what the participant could do when they joined. A voice grant or
+revoke for someone in the call adds a `participant_media_access_changed`
+record with the new value, once the SFU has confirmed it. The record names
+the room's voice decision as its actor, not the moderator. The
+[call audit specification](../../server/docs/specs/call-audit.md#media-access)
+has the exact rules and their limits. `media_access` is independent of the
+record's subject kind: a `visitor` subject (an account of another tenant) can
+be a publisher, and a `member` can be a viewer.
+
 ## Deployment defaults
 
 A tenant whose manifest leaves a limit out gets the deployment's default for
@@ -518,6 +550,21 @@ any writes since the backup and restoring the complete verified backup with
 the prior image, configuration and deployment UUID. Verify every tenant
 before reopening. Never edit `schema_version`, mix restored and upgraded
 files or bypass a lineage failure.
+
+## Tenant schema v17
+
+The v16 to v17 migration adds one `media_access` column to each of
+`call_audit_admissions` and `call_audit_participants` (see
+[Viewers in the audit trail](#viewers-in-the-audit-trail)). Existing rows
+read `publisher`. It creates no table, index or trigger and rewrites no row.
+
+It is applied like every tenant migration: opening a tenant database with the
+new binary upgrades that tenant in one transaction with its version stamp.
+A binary that expects v16 does not open a v17 database, so rolling the image
+back after any tenant has opened needs the same full restore as the
+[v16 rollout](#tenant-schema-v16-rollout) describes. Take the backup that
+section requires before the release that carries v17 reaches a server with
+tenant data.
 
 ## Upgrade to durable call bindings (tenant schema v6)
 
@@ -1118,14 +1165,34 @@ delivery or request no tenant owns are all `unknown`.
 | `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
 | `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, and `unknown_tenant` use `tenant="unknown"`. |
 | `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant, as this replica sees them. |
-| `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
+| `waddle.call.participants.active` | gauge | `media_access` | Participants in those rooms: `publisher` may publish media, `viewer` only receives it. |
 | `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
 
 The two active gauges are sampled every 15 s from the in-process SFU registry,
 attributing each call to a tenant by the rule the room limit uses. Every served
 tenant is published on every sample, zeros included, so an idle tenant reads 0
-rather than no data. They exist only where an SFU is configured, and each
-replica reports its own registry, so sum across pods for a deployment total.
+rather than no data. `waddle.call.participants.active` publishes both
+`media_access` values for every tenant on every sample, so
+`sum by (tenant) (waddle_call_participants_active)` is the total the gauge
+reported before it was split, and
+`waddle_call_participants_active{media_access="viewer"}` is the audience.
+
+A replica knows a participant's media access from the token it minted, from a
+grant it pushed itself, and from the SFU's own participant list, which it
+reads at each reconciliation pass. A voice change made through another
+replica therefore shows on this one after its next pass, not at once. A
+participant the replica has registered but knows none of these about counts
+as `publisher`, the kind that costs the SFU more. Reading the SFU's list
+relies on the `permission` object LiveKit returns from `ListParticipants`;
+this has not been tested against a running SFU, so confirm on your deployment
+that a known viewer moves to the `viewer` series on a replica that did not
+mint their token.
+
+The gauges exist only where an SFU is configured, and each replica reports
+its own registry. A replica also registers participants it finds in the SFU's
+list, so with several replicas the same participant can be in more than one
+registry. Compare the per-pod series before adding them up: if the pods
+agree, read the maximum across pods, not the sum.
 Compare `waddle.call.rooms.active` with `maxConcurrentRooms` to see roughly how
 close a tenant is to its limit; the limit itself is counted in the tenant's
 database, not from this gauge.

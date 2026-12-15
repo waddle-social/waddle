@@ -92,6 +92,18 @@ pub(crate) enum RecheckedProviderAction {
     Skip(TeardownExecution),
 }
 
+/// What the transaction that releases a provider operation also records.
+enum TeardownSettlement {
+    Release,
+    /// Settle the removal marker prepared by this operation's own evidence.
+    FinishRemoval,
+    /// The SFU confirmed this grant for the identity (#1585).
+    MediaAccess {
+        identity: Identity,
+        media_access: waddle_sfu::MediaAccess,
+    },
+}
+
 /// How an exact-binding admission ended its transaction.
 enum ExactAdmission {
     /// No such binding, or it is no longer the call's incumbent.
@@ -1088,6 +1100,23 @@ impl CallBindingAuthority {
         .await
     }
 
+    /// Confirm an already derived grant under its durable intent, as the
+    /// authorization recheck does once it has read the occupant's voice.
+    #[cfg(feature = "test-support")]
+    pub async fn execute_grant_for_intent(
+        &self,
+        intent: &CallTeardownIntentLite,
+        intent_id: &CallTeardownIntentId,
+        capabilities: MediaCapabilities,
+    ) -> Result<TeardownExecution, CallBindingAuthorityError> {
+        self.execute_teardown_rechecked(
+            intent,
+            intent_id,
+            std::future::ready(RecheckedProviderAction::UpdateCapabilities(capabilities)),
+        )
+        .await
+    }
+
     /// Current room authorization is checked with the subject's admission
     /// excluded. The derived action selects a confirmed provider removal or
     /// grant update; a skipped action leaves no false uncertainty reservation.
@@ -1182,6 +1211,14 @@ impl CallBindingAuthority {
         // for operational enforcement. Reuse it for optional audit evidence
         // rather than introducing an additional provider precondition.
         let removal = matches!(&action, RecheckedProviderAction::RemoveParticipant);
+        let granted = match (&action, &intent.target) {
+            (
+                RecheckedProviderAction::UpdateCapabilities(capabilities),
+                TeardownTargetLite::Participant { identity, .. }
+                | TeardownTargetLite::RemovedParticipant { identity, .. },
+            ) => Some((identity.clone(), capabilities.media_access())),
+            _ => None,
+        };
         let observer_ran = AtomicBool::new(false);
         let marker_prepared = AtomicBool::new(false);
         // Preserve the original ten-second provider budget; an explicit
@@ -1256,8 +1293,20 @@ impl CallBindingAuthority {
         let finish_marker = removal
             && outcome == TeardownExecution::Executed
             && (!observer_ran.load(Ordering::Relaxed) || marker_prepared.load(Ordering::Relaxed));
+        let settlement = match granted {
+            // The SFU holds the grant, or the participant is not connected
+            // and will join with it: either way it is what the trail says.
+            Some((identity, media_access)) if outcome == TeardownExecution::Executed => {
+                TeardownSettlement::MediaAccess {
+                    identity,
+                    media_access,
+                }
+            }
+            _ if finish_marker => TeardownSettlement::FinishRemoval,
+            _ => TeardownSettlement::Release,
+        };
         if !self
-            .settle_teardown_operation(id, claim, intent_id, finish_marker)
+            .settle_teardown_operation(id, claim, intent_id, settlement)
             .await?
         {
             return Err(CallBindingAuthorityError::ProviderOperationBusy);
@@ -1314,8 +1363,9 @@ impl CallBindingAuthority {
         binding_id: BindingId,
         claim: ProviderOperationClaim,
         intent_id: &CallTeardownIntentId,
-        finish_marker: bool,
+        settlement: TeardownSettlement,
     ) -> Result<bool, CallBindingAuthorityError> {
+        let records_media_access = matches!(settlement, TeardownSettlement::MediaAccess { .. });
         let settled: Result<bool, CallBindingAuthorityError> = async {
             let projection = self.projection.lock().await;
             projection.ensure_attached()?;
@@ -1324,16 +1374,33 @@ impl CallBindingAuthority {
                 if !CallBindingStore::owns_provider_operation(tx, binding_id, claim)? {
                     return Ok(Settle::Rollback(false));
                 }
-                if finish_marker {
-                    let binding = CallBindingStore::binding_in(tx, binding_id)?
-                        .ok_or(CallBindingError::InvalidRecord)?;
-                    AuditTrailStore::finish_participant_removal(
-                        tx,
-                        &binding,
-                        &intent_id,
-                        crate::time::now_ms(),
-                        AuditActor::Service(AuditService::SignalingCleanup),
-                    )?;
+                match &settlement {
+                    TeardownSettlement::Release => {}
+                    TeardownSettlement::FinishRemoval => {
+                        let binding = CallBindingStore::binding_in(tx, binding_id)?
+                            .ok_or(CallBindingError::InvalidRecord)?;
+                        AuditTrailStore::finish_participant_removal(
+                            tx,
+                            &binding,
+                            &intent_id,
+                            crate::time::now_ms(),
+                            AuditActor::Service(AuditService::SignalingCleanup),
+                        )?;
+                    }
+                    TeardownSettlement::MediaAccess {
+                        identity,
+                        media_access,
+                    } => {
+                        let binding = CallBindingStore::binding_in(tx, binding_id)?
+                            .ok_or(CallBindingError::InvalidRecord)?;
+                        AuditTrailStore::record_media_access(
+                            tx,
+                            &binding,
+                            identity,
+                            *media_access,
+                            crate::time::now_ms(),
+                        )?;
+                    }
                 }
                 if !CallBindingStore::release_provider_operation(tx, binding_id, claim, None)? {
                     return Ok(Settle::Rollback(false));
@@ -1348,15 +1415,23 @@ impl CallBindingAuthority {
             Ok(released) => Ok(released),
             Err(error) => {
                 tracing::warn!(%binding_id, %error,
-                    "optional removal audit settlement failed; releasing definitive provider custody");
+                    "audit settlement failed; releasing definitive provider custody");
                 let projection = self.projection.lock().await;
                 projection.ensure_attached()?;
-                Ok(self
+                let released = self
                     .db
                     .write(move |tx| {
                         CallBindingStore::release_provider_operation(tx, binding_id, claim, None)
                     })
-                    .await?)
+                    .await?;
+                // A removal marker is optional evidence. The stored media
+                // access is not: every later join record reads it, so the
+                // obligation stays queued and the idempotent grant is
+                // confirmed again.
+                if records_media_access {
+                    return Err(error);
+                }
+                Ok(released)
             }
         }
     }
@@ -1369,7 +1444,7 @@ impl CallBindingAuthority {
         claim: ProviderOperationClaim,
         intent_id: &CallTeardownIntentId,
     ) -> Result<(), CallBindingAuthorityError> {
-        self.settle_teardown_operation(binding_id, claim, intent_id, false)
+        self.settle_teardown_operation(binding_id, claim, intent_id, TeardownSettlement::Release)
             .await?;
         Ok(())
     }

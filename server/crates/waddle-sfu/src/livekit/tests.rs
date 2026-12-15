@@ -5,6 +5,7 @@
 //! here assert on directly.
 
 mod hangup;
+mod media_access;
 mod retirement;
 mod retirement_receipts;
 mod takeover_preparation;
@@ -1276,6 +1277,7 @@ impl RecordingAdmin {
                     identity,
                     participant_sid: None,
                     media_generation: None,
+                    media_access: None,
                 })
                 .collect(),
         );
@@ -1296,6 +1298,7 @@ impl RecordingAdmin {
                     identity,
                     participant_sid,
                     media_generation: None,
+                    media_access: None,
                 })
                 .collect(),
         );
@@ -2161,6 +2164,7 @@ async fn confirmed_bound_grant_requires_provider_attribution_and_revokes_local_t
                 participant_sid: None,
                 media_generation: None,
                 binding_id,
+                media_access: None,
             }],
         );
     };
@@ -2219,6 +2223,7 @@ async fn confirmed_bound_grant_propagates_provider_errors_for_durable_retry() {
             participant_sid: None,
             media_generation: None,
             binding_id: Some(binding),
+            media_access: None,
         }],
     );
     let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
@@ -2258,6 +2263,7 @@ async fn confirmed_bound_grant_never_overwrites_a_newer_queued_grant() {
             participant_sid: None,
             media_generation: None,
             binding_id: Some(binding),
+            media_access: None,
         }],
     );
     let muted = MediaCapabilities::from_muc_voice(waddle_xmpp_core::types::Voice::Muted);
@@ -3792,7 +3798,8 @@ fn restored_participant_skips_the_first_empty_bucket_eject_after_adoption() {
             binding_id: None,
             identity: alice.clone(),
             participant_sid: None,
-            media_generation: None
+            media_generation: None,
+            media_access: None,
         }],
         Utc::now()
     ));
@@ -4085,7 +4092,8 @@ fn reconciliation_listing_never_regresses_an_already_known_participant_sid() {
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(stale_listed_sid),
-                media_generation: None
+                media_generation: None,
+                media_access: None,
             }],
             Utc::now(),
             probe_started_at,
@@ -4206,7 +4214,8 @@ fn equal_event_time_join_contests_lineage_and_defers_matching_leave() {
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(twin_sid),
-                media_generation: None
+                media_generation: None,
+                media_access: None,
             }],
             Utc::now(),
             Utc::now(),
@@ -4276,7 +4285,8 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid.clone()),
-                media_generation: None
+                media_generation: None,
+                media_access: None,
             }],
             Utc::now(),
             pre_contest_probe_boundary,
@@ -4299,7 +4309,8 @@ fn contested_lineage_resolves_only_via_a_probe_started_after_the_contest() {
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(first_sid),
-                media_generation: None
+                media_generation: None,
+                media_access: None,
             }],
             Utc::now(),
             Utc::now(),
@@ -4353,7 +4364,8 @@ fn reconcile_rearms_pending_revocation_eject_for_already_tracked_identity() {
                 binding_id: None,
                 identity: alice.clone(),
                 participant_sid: Some(fixture_participant_sid("PA_rearm")),
-                media_generation: None
+                media_generation: None,
+                media_access: None,
             }],
             Utc::now(),
             Utc::now(),
@@ -5716,6 +5728,7 @@ async fn participant_teardown_attributes_provider_calls_to_the_removal_cause() {
             identity: alice.clone(),
             participant_sid: None,
             media_generation: None,
+            media_access: None,
         }],
     );
     let executor = sfu.teardown_executor();
@@ -5904,6 +5917,7 @@ async fn same_name_reuse_ignores_old_binding_provider_evidence() {
             binding_id: Some(first),
             participant_sid: old.participant_sid.clone(),
             media_generation: None,
+            media_access: None,
         }],
     );
     let prepared = sfu

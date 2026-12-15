@@ -950,6 +950,8 @@ impl CallBindingManager {
                     identity: identity.clone(),
                     generation: room.as_ref().and(generation),
                     subject,
+                    // The caller that mints a token for a viewer says so.
+                    media_access: waddle_sfu::MediaAccess::Publisher,
                 })
             })
             .collect()

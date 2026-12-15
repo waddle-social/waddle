@@ -35,7 +35,7 @@ use url::Url;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::call::{
-    CallBindingId, CallId, Identity, MediaCapabilities, ParticipantAttributes,
+    CallBindingId, CallId, Identity, MediaAccess, MediaCapabilities, ParticipantAttributes,
     ParticipantRemovalCause, ParticipantSid, RoomSid, TeardownTargetLite, TrackSid,
 };
 use crate::companions::{CaptionWorkerName, ProbeRoomName};
@@ -190,6 +190,9 @@ pub struct LiveParticipant {
     pub media_generation: Option<OccupancySessionGeneration>,
     pub binding_id: Option<CallBindingId>,
     pub jti_hash: Option<JtiHash>,
+    /// Whether the SFU lets this connection publish, when its listing said
+    /// so in a form that can be trusted; `None` otherwise.
+    pub media_access: Option<MediaAccess>,
 }
 
 /// A LiveKit room name classified once at the admin boundary (#1612
@@ -929,6 +932,9 @@ impl LiveKitAdmin for ReqwestLiveKitAdmin {
                         media_generation: participant.attributes.media_generation,
                         binding_id: participant.attributes.binding_id,
                         jti_hash: participant.attributes.jti_hash,
+                        media_access: participant
+                            .permission
+                            .and_then(ListedPermission::media_access),
                     }),
                     Err(_) => occupancy.foreign += 1,
                 }
@@ -1164,6 +1170,32 @@ struct ListedParticipant<T> {
     attributes: ParticipantAttributes,
     #[serde(default)]
     tracks: Option<T>,
+    #[serde(default)]
+    permission: Option<ListedPermission>,
+}
+
+/// LiveKit's `ParticipantPermission` as a listing returns it. Proto JSON
+/// leaves out a `false`, and the field names are camelCase by default but
+/// snake_case if the server is configured to keep proto names, so an absent
+/// `canPublish` alone proves nothing. Every token Waddle mints may
+/// subscribe: only a permission that says so is read, and then an absent
+/// `canPublish` means it is false.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+struct ListedPermission {
+    #[serde(default, rename = "canSubscribe", alias = "can_subscribe")]
+    can_subscribe: bool,
+    #[serde(default, rename = "canPublish", alias = "can_publish")]
+    can_publish: bool,
+}
+
+impl ListedPermission {
+    fn media_access(self) -> Option<MediaAccess> {
+        self.can_subscribe.then_some(if self.can_publish {
+            MediaAccess::Publisher
+        } else {
+            MediaAccess::Viewer
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -1627,6 +1659,45 @@ mod tests {
             malformed.participants[0].attributes.media_generation, None,
             "malformed attributes provide no generation evidence"
         );
+    }
+
+    /// #1585: a listing's permission is read only when it can be trusted.
+    /// Proto JSON omits a `false`, and the server may keep proto field names.
+    #[test]
+    fn listed_permission_is_media_access_only_when_it_says_subscribe() {
+        let cases = [
+            (
+                r#"{"canSubscribe":true,"canPublish":true}"#,
+                Some(MediaAccess::Publisher),
+            ),
+            (r#"{"canSubscribe":true}"#, Some(MediaAccess::Viewer)),
+            (
+                r#"{"can_subscribe":true,"can_publish":true}"#,
+                Some(MediaAccess::Publisher),
+            ),
+            (
+                r#"{"can_subscribe":true,"can_publish":false}"#,
+                Some(MediaAccess::Viewer),
+            ),
+            // Nothing recognizable: not evidence that publishing is refused.
+            (r#"{}"#, None),
+            (r#"{"canPublish":true}"#, None),
+        ];
+        for (permission, expected) in cases {
+            let body = format!(
+                r#"{{"participants":[{{"sid":"PA_1","identity":"a@waddle.social/web","permission":{permission}}}]}}"#
+            );
+            let parsed: ListParticipantsResponse = serde_json::from_str(&body).expect("parses");
+            let access = parsed.participants[0]
+                .permission
+                .and_then(ListedPermission::media_access);
+            assert_eq!(access, expected, "{permission}");
+        }
+        let absent: ListParticipantsResponse = serde_json::from_str(
+            r#"{"participants":[{"sid":"PA_1","identity":"a@waddle.social/web"}]}"#,
+        )
+        .expect("parses");
+        assert!(absent.participants[0].permission.is_none());
     }
 
     #[test]

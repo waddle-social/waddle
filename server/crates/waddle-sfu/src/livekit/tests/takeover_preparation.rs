@@ -75,6 +75,7 @@ impl TakeoverFixture {
                 identity: self.alice.clone(),
                 participant_sid: Some(fixture_participant_sid(sid)),
                 media_generation: Some(generation),
+                media_access: None,
             }],
         );
     }

@@ -5746,6 +5746,10 @@ impl waddle_sfu::SfuService for RecordingSfu {
     fn participants_for_call(&self, _: &waddle_sfu::CallId) -> Vec<waddle_sfu::Identity> {
         Vec::new()
     }
+
+    fn media_access_counts(&self, _: &waddle_sfu::CallId) -> waddle_sfu::MediaAccessCounts {
+        waddle_sfu::MediaAccessCounts::default()
+    }
 }
 
 async fn state_with_recording_sfu(

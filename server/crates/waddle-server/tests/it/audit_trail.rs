@@ -53,6 +53,7 @@ async fn call_audit_records_commit_and_rollback_with_the_callers_action() {
         CallAuditEvent::ParticipantJoined {
             actor: actor.clone(),
             subject: participant("bob@visitor.example", "visitor.example", true),
+            media_access: waddle_sfu::MediaAccess::Publisher,
             result: AuditResult::Succeeded,
         },
         CallAuditEvent::ParticipantLeft {
@@ -198,6 +199,7 @@ fn bound_audit_events_cannot_name_another_sfu() {
         CallAuditEvent::ParticipantJoined {
             actor,
             subject,
+            media_access: waddle_sfu::MediaAccess::Publisher,
             result: AuditResult::Succeeded,
         },
     )
@@ -216,6 +218,7 @@ async fn visitor_audit_is_written_only_to_the_room_owners_database() {
         CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Participant(subject.clone()),
             subject,
+            media_access: waddle_sfu::MediaAccess::Publisher,
             result: AuditResult::Succeeded,
         },
     );
@@ -355,6 +358,7 @@ fn a_participants_room_must_match_the_calls_room() {
         CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Service(AuditService::SfuWebhook),
             subject: CallParticipant::Member(account),
+            media_access: waddle_sfu::MediaAccess::Publisher,
             result: AuditResult::Succeeded,
         },
     );
@@ -367,6 +371,7 @@ fn a_room_participants_occupant_identity_is_required_but_direct_calls_have_none(
     let event = CallAuditEvent::ParticipantJoined {
         actor: AuditActor::Service(AuditService::SfuWebhook),
         subject: CallParticipant::Member(account()),
+        media_access: waddle_sfu::MediaAccess::Publisher,
         result: AuditResult::Succeeded,
     };
     assert!(AuditRecord::new_call(1, call.clone(), None, event.clone()).is_err());
@@ -388,6 +393,7 @@ fn a_room_participants_occupant_identity_is_required_but_direct_calls_have_none(
     let mismatched = CallAuditEvent::ParticipantJoined {
         actor: AuditActor::Service(AuditService::SfuWebhook),
         subject: CallParticipant::Member(room_account),
+        media_access: waddle_sfu::MediaAccess::Publisher,
         result: AuditResult::Succeeded,
     };
     assert!(AuditRecord::new_call(1, direct, None, mismatched).is_err());
@@ -412,6 +418,7 @@ async fn guest_subject_persists_temporary_identity_and_invitation() {
                     occupant_id: OccupantId::new("opaque-guest-occupant"),
                 },
             }),
+            media_access: waddle_sfu::MediaAccess::Publisher,
             result: AuditResult::Succeeded,
         },
     )
@@ -452,6 +459,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
         identity: identity.clone(),
         generation: Some(generation),
         subject: subject.clone(),
+        media_access: waddle_sfu::MediaAccess::Publisher,
     };
     let descriptor = ProviderDescriptor::shared(
         WebsocketUrl::try_new("wss://sfu.example".parse().expect("url")).expect("endpoint"),
@@ -699,6 +707,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
                 participant_sid: Some(ParticipantSid::try_new("PA_third").expect("sid")),
                 media_generation: Some(generation),
                 binding_id: Some(binding.id),
+                media_access: None,
             };
             let occupancy = RoomOccupancy {
                 waddle: vec![third],
@@ -1037,6 +1046,7 @@ async fn durable_participant_observations_are_atomic_and_exactly_once() {
                     participant_sid: fifth.participant_sid.clone(),
                     media_generation: Some(generation),
                     binding_id: Some(binding.id),
+                    media_access: None,
                 }],
                 foreign: 0,
             };
@@ -1450,6 +1460,7 @@ async fn explicit_removal_provenance_is_preserved_across_provider_confirmation()
         identity: identity.clone(),
         generation: Some(generation),
         subject,
+        media_access: waddle_sfu::MediaAccess::Publisher,
     };
     let descriptor = ProviderDescriptor::shared(
         WebsocketUrl::try_new("wss://sfu.example".parse().expect("url")).expect("endpoint"),

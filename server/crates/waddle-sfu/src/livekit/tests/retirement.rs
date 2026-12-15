@@ -32,6 +32,7 @@ async fn older_poll_cannot_pair_a_newer_sid_with_a_displaced_generation() {
             identity: alice.clone(),
             participant_sid: old.participant_sid,
             media_generation: Some(first),
+            media_access: None,
         }],
     );
     admin.hold_list();
@@ -104,6 +105,7 @@ async fn fresh_poll_can_fill_missing_generation_for_the_same_sid_without_grantin
             identity: alice.clone(),
             participant_sid: observation.participant_sid.clone(),
             media_generation: Some(generation),
+            media_access: None,
         }],
     );
     sfu.reconcile_active_calls(chrono::Duration::zero()).await;
@@ -499,6 +501,7 @@ impl RetirementFixture {
                 } else {
                     old_generation
                 }),
+                media_access: None,
             }],
         );
         admin.set_rooms(vec![crate::ListedRoom {
@@ -746,6 +749,7 @@ async fn tagged_cached_media_join_and_poll_do_not_create_retirement() {
             identity: alice.clone(),
             participant_sid: observation.participant_sid.clone(),
             media_generation: Some(media_generation),
+            media_access: None,
         }],
     );
     let summary = sfu.reconcile_active_calls(chrono::Duration::zero()).await;
@@ -954,6 +958,7 @@ async fn bound_registration_accepts_an_untagged_reconnect_from_a_fresh_poll() {
             identity: alice.clone(),
             participant_sid: Some(fixture_participant_sid("PA_new")),
             media_generation: None,
+            media_access: None,
         }],
     );
 

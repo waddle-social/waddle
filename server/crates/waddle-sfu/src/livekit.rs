@@ -36,9 +36,9 @@ use crate::admin::{
 };
 use crate::call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
-    MediaCapabilities, ObservedCallSids, ParticipantRemovalCause, ParticipantSid, RoomSid,
-    SessionBinding, SessionScopedTeardown, SidObservationDirection, SidObservationDisposition,
-    TeardownDisposition, TeardownTargetLite, TrackSid,
+    MediaAccess, MediaAccessCounts, MediaCapabilities, ObservedCallSids, ParticipantRemovalCause,
+    ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown, SidObservationDirection,
+    SidObservationDisposition, TeardownDisposition, TeardownTargetLite, TrackSid,
 };
 use crate::config::{SfuConfig, WebsocketUrl};
 use crate::error::SfuError;
@@ -153,6 +153,13 @@ struct ParticipantState {
     /// registration (#1703). `None` for non-MUC registrations and
     /// webhook/probe-restored entries.
     occupant_session: Option<OccupancySessionGeneration>,
+    /// Whether this participant may publish, as last minted or pushed here
+    /// or read from the SFU's roster; `None` when this process knows none of
+    /// those. It feeds the capacity gauge only and never authorizes anything.
+    media_access: Option<MediaAccess>,
+    /// When `media_access` was last written, so a roster sampled before a
+    /// newer local grant cannot put the older value back.
+    media_access_observed_at: Option<DateTime<Utc>>,
 }
 
 /// Provider observations may change during preparation; the signaling request
@@ -191,6 +198,8 @@ impl ParticipantState {
             registered_without_mint: false,
             session: None,
             occupant_session: None,
+            media_access: None,
+            media_access_observed_at: None,
         }
     }
 
@@ -212,6 +221,8 @@ impl ParticipantState {
             registered_without_mint: true,
             session: None,
             occupant_session: None,
+            media_access: None,
+            media_access_observed_at: None,
         }
     }
 
@@ -238,6 +249,11 @@ impl ParticipantState {
 
     fn advance_registration_revision(&mut self) {
         self.registration_revision = uuid::Uuid::new_v4();
+    }
+
+    fn note_media_access(&mut self, media_access: MediaAccess, now: DateTime<Utc>) {
+        self.media_access = Some(media_access);
+        self.media_access_observed_at = Some(now);
     }
 }
 
@@ -306,6 +322,21 @@ impl GenerationEntry {
 /// firing `DeleteRoom`, closing the race where a fresh joiner
 /// re-creates the call between local-clear and the remote evict.
 type CallRegistry = Arc<DashMap<CallId, CallEntry>>;
+
+/// Remember the grant just minted or pushed for a participant this process
+/// has registered. One it has not registered is left to reconciliation.
+fn note_media_access(
+    calls: &CallRegistry,
+    call_id: &CallId,
+    identity: &Identity,
+    media_access: MediaAccess,
+) {
+    if let Some(mut entry) = calls.get_mut(call_id) {
+        if let Some(participant) = entry.participants.get_mut(identity) {
+            participant.note_media_access(media_access, Utc::now());
+        }
+    }
+}
 type CallBindings = Arc<DashMap<CallId, CallBindingId>>;
 
 /// Key identifying one participant within one call across the
@@ -960,6 +991,7 @@ impl LiveKitTeardownExecutor {
         // A newer local authorization arrived while the RPC was in
         // flight. Do not settle the durable row for the obsolete value.
         Ok(if grant.is_current() {
+            note_media_access(&self.calls, call_id, identity, capabilities.media_access());
             TeardownExecution::Executed
         } else {
             TeardownExecution::Occupied
@@ -1974,14 +2006,15 @@ impl LiveKitSfu {
             .iter()
             .cloned()
             .map(|participant| {
-                (
-                    participant.identity,
-                    ParticipantState::restored(
-                        now,
-                        participant.participant_sid,
-                        participant.media_generation,
-                    ),
-                )
+                let mut state = ParticipantState::restored(
+                    now,
+                    participant.participant_sid,
+                    participant.media_generation,
+                );
+                if let Some(media_access) = participant.media_access {
+                    state.note_media_access(media_access, now);
+                }
+                (participant.identity, state)
             })
             .collect();
         entry.insert(CallEntry {
@@ -2110,15 +2143,29 @@ impl LiveKitSfu {
                         participant.media_generation = live_participant.media_generation;
                         participant.advance_registration_revision();
                     }
+                    // The roster's permission describes its own SID. Take it
+                    // for that connection only, and never over a grant this
+                    // process minted or pushed after the probe went out.
+                    if let Some(media_access) = live_participant.media_access {
+                        if participant_sid.is_some()
+                            && participant.participant_sid.as_ref() == participant_sid.as_ref()
+                            && participant
+                                .media_access_observed_at
+                                .is_none_or(|at| at <= probe_freshness_boundary)
+                        {
+                            participant.note_media_access(media_access, now);
+                        }
+                    }
                 } else {
-                    entry.participants.insert(
-                        identity.clone(),
-                        ParticipantState::restored(
-                            now,
-                            participant_sid.clone(),
-                            live_participant.media_generation,
-                        ),
+                    let mut restored = ParticipantState::restored(
+                        now,
+                        participant_sid.clone(),
+                        live_participant.media_generation,
                     );
+                    if let Some(media_access) = live_participant.media_access {
+                        restored.note_media_access(media_access, now);
+                    }
+                    entry.participants.insert(identity.clone(), restored);
                     merged += 1;
                 }
             }
@@ -4294,6 +4341,7 @@ impl SfuService for LiveKitSfu {
                 participant.signaling_revision = participant.registration_revision;
                 protected_from_empty_bucket_eject = participant.registered_without_mint;
                 participant.registered_without_mint = false;
+                participant.note_media_access(capabilities.media_access(), minted_at);
             }
         }
         while entry.len() >= MAX_ISSUED_PER_PARTICIPANT {
@@ -4365,6 +4413,9 @@ impl SfuService for LiveKitSfu {
             Some(occupant),
             Some((&token, expected)),
         );
+        if registered {
+            note_media_access(&self.calls, call_id, identity, capabilities.media_access());
+        }
         Ok(registered.then_some(token))
     }
 
@@ -4812,6 +4863,7 @@ impl SfuService for LiveKitSfu {
         if capabilities.is_listen_only() {
             self.revoke_issued_tokens(call_id, identity);
         }
+        note_media_access(&self.calls, call_id, identity, capabilities.media_access());
         self.schedule_permission_update(call_id.clone(), identity.clone(), capabilities);
     }
 
@@ -4859,6 +4911,21 @@ impl SfuService for LiveKitSfu {
             .get(call_id)
             .map(|entry| entry.participants.keys().cloned().collect())
             .unwrap_or_default()
+    }
+
+    fn media_access_counts(&self, call_id: &CallId) -> MediaAccessCounts {
+        let Some(entry) = self.calls.get(call_id) else {
+            return MediaAccessCounts::default();
+        };
+        let viewers = entry
+            .participants
+            .values()
+            .filter(|participant| participant.media_access == Some(MediaAccess::Viewer))
+            .count();
+        MediaAccessCounts {
+            publishers: entry.participants.len() - viewers,
+            viewers,
+        }
     }
 }
 

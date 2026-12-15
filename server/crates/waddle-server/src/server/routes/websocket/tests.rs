@@ -828,6 +828,13 @@ impl waddle_sfu::SfuService for RecordingSfu {
     fn participants_for_call(&self, _: &waddle_sfu::CallId) -> Vec<waddle_sfu::Identity> {
         self.participants.lock().expect("recording lock").clone()
     }
+
+    fn media_access_counts(&self, call: &waddle_sfu::CallId) -> waddle_sfu::MediaAccessCounts {
+        waddle_sfu::MediaAccessCounts {
+            publishers: self.participants_for_call(call).len(),
+            viewers: 0,
+        }
+    }
 }
 
 type CallAdminFuture<'a, T> = std::pin::Pin<

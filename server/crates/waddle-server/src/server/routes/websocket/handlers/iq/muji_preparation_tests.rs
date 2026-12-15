@@ -311,6 +311,10 @@ impl SfuService for PausedPreparationSfu {
     fn participants_for_call(&self, call: &CallId) -> Vec<Identity> {
         self.inner.participants_for_call(call)
     }
+
+    fn media_access_counts(&self, call: &CallId) -> waddle_sfu::MediaAccessCounts {
+        self.inner.media_access_counts(call)
+    }
 }
 
 fn initiate_iq(room: &BareJid, sender: &FullJid) -> Iq {

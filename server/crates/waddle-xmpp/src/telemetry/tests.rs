@@ -877,3 +877,66 @@ async fn capacity_backpressure_exports_separately_from_accepted_work() {
         Some(1)
     );
 }
+
+/// #1585: viewer and publisher load are separate series, and a tenant with
+/// neither still publishes both at zero.
+#[tokio::test]
+async fn active_participants_are_split_by_media_access() {
+    use super::attributes::TenantLabel;
+    use super::call::{increment_sfu_token_minted, record_active_calls, ActiveParticipants};
+    use waddle_sfu::MediaAccess;
+
+    let metrics = test_support::acquire().await;
+    let sample = |publishers, viewers| {
+        let mut samples = metrics
+            .gauge_samples("waddle.call.participants.active")
+            .expect("participant samples");
+        samples.sort();
+        let series = |value, access: &str| {
+            (
+                value,
+                vec![
+                    ("media_access".to_string(), access.to_string()),
+                    ("tenant".to_string(), "unknown".to_string()),
+                ],
+            )
+        };
+        let mut expected = vec![series(publishers, "publisher"), series(viewers, "viewer")];
+        expected.sort();
+        assert_eq!(samples, expected);
+    };
+
+    record_active_calls(
+        TenantLabel::UNKNOWN,
+        1,
+        ActiveParticipants {
+            publishers: 2,
+            viewers: 40,
+        },
+    );
+    sample(2, 40);
+    // A viewer was granted voice, then everyone left.
+    record_active_calls(
+        TenantLabel::UNKNOWN,
+        1,
+        ActiveParticipants {
+            publishers: 3,
+            viewers: 39,
+        },
+    );
+    sample(3, 39);
+    record_active_calls(TenantLabel::UNKNOWN, 0, ActiveParticipants::default());
+    sample(0, 0);
+    assert_eq!(
+        metrics.gauge_samples("waddle.call.rooms.active"),
+        Some(vec![(0, vec![("tenant".into(), "unknown".into())])])
+    );
+
+    increment_sfu_token_minted(MediaAccess::Viewer);
+    increment_sfu_token_minted(MediaAccess::Viewer);
+    increment_sfu_token_minted(MediaAccess::Publisher);
+    let minted =
+        |access| metrics.counter_sum("waddle.call.sfu_token.minted", &[("media_access", access)]);
+    assert_eq!(minted("viewer"), Some(2));
+    assert_eq!(minted("publisher"), Some(1));
+}

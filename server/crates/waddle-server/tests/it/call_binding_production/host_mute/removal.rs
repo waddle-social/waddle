@@ -56,6 +56,7 @@ async fn removal_fences_the_account_and_keeps_the_room() {
             media_generation: None,
             binding_id: Some(binding.id),
             jti_hash: None,
+            media_access: None,
         });
     let complete = select_bob(&mut host).await;
     completion_note(send(&mut host, complete).await);
@@ -105,6 +106,7 @@ async fn removal_fences_the_account_and_keeps_the_room() {
         media_generation: None,
         binding_id: Some(binding.id),
         jti_hash: None,
+        media_access: None,
     };
     let mut evidence = ObservedCallSids::new(
         Some(RoomSid::try_new("RM_removal").expect("room")),
@@ -180,6 +182,7 @@ async fn a_participant_nick_cannot_make_a_moderators_other_device_removable() {
             media_generation: None,
             binding_id: Some(binding.id),
             jti_hash: None,
+            media_access: None,
         });
     let complete = select_bob(&mut host).await;
     let mut phone = fixture.resource("bob", "phone").await;
@@ -216,6 +219,7 @@ async fn a_prompt_from_a_previous_binding_cannot_remove_a_returning_participant(
             media_generation: None,
             binding_id: Some(binding.id),
             jti_hash: None,
+            media_access: None,
         });
     let complete = select_bob(&mut host).await;
     assert!(fixture
@@ -273,6 +277,7 @@ async fn a_failed_ejection_write_rolls_back_removal_and_permits_a_retry() {
             media_generation: None,
             binding_id: Some(binding.id),
             jti_hash: None,
+            media_access: None,
         });
     let complete = select_bob(&mut host).await;
     fail_teardown_insert(&fixture.database).await;

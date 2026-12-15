@@ -2188,14 +2188,17 @@ INSERT INTO ingress_protocol_epoch (id, epoch, activated_at, lineage_uuid) VALUE
 INSERT INTO pending_notification_recovery_counter (singleton, last_ordinal) VALUES (1, 0);
 
 
--- Admissions carry the authenticated subject independently of process-local
--- registries. An observation is tied to one admission and exact provider SIDs.
+-- Admissions carry the authenticated subject and the media access of the
+-- released token independently of process-local registries. A participant
+-- row keeps its own copy from the moment it is observed. An observation is
+-- tied to one admission and exact provider SIDs.
 CREATE TABLE call_audit_admissions (
     binding_id TEXT NOT NULL REFERENCES call_sfu_bindings(binding_id),
     identity TEXT NOT NULL CHECK (length(identity) > 0),
     generation TEXT NOT NULL,
     subject_json TEXT NOT NULL CHECK (length(subject_json) > 0),
     admission_revision INTEGER NOT NULL,
+    media_access TEXT NOT NULL DEFAULT 'publisher' CHECK (media_access IN ('publisher','viewer')),
     PRIMARY KEY (binding_id, identity, generation)
 );
 
@@ -2214,6 +2217,7 @@ CREATE TABLE call_audit_participants (
     pending_join INTEGER NOT NULL DEFAULT 0 CHECK (pending_join IN (0,1) AND (pending_join=0 OR departed=0)),
     pending_actor_json TEXT NULL,
     pending_trace_id TEXT NULL,
+    media_access TEXT NOT NULL DEFAULT 'publisher' CHECK (media_access IN ('publisher','viewer')),
     CHECK ((removal_intent_id IS NULL AND removal_reason IS NULL AND removal_operation_token IS NULL) OR (removal_intent_id IS NOT NULL AND removal_reason IS NOT NULL AND removal_operation_token IS NOT NULL AND pending_join=0)),
     CHECK ((pending_join=1 AND pending_actor_json IS NOT NULL) OR (pending_join=0 AND pending_actor_json IS NULL AND pending_trace_id IS NULL)),
     PRIMARY KEY (binding_id, identity, room_sid, participant_sid),

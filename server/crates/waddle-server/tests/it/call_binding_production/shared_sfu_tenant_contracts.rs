@@ -904,6 +904,7 @@ async fn reconcile_adopts_nothing_the_shared_sfu_lists_outside_a_bound_call() {
                 participant_sid: None,
                 media_generation: None,
                 binding_id: None,
+                media_access: None,
             }],
         );
     }

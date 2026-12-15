@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
-use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner, TrackSid};
+use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner, MediaAccess, TrackSid};
 use waddle_xmpp::xep::xep0421::OccupantId;
 
 use crate::call_binding::{BindingId, CallBinding};
@@ -123,6 +123,10 @@ pub enum AuditService {
     /// The tenant's manifest or the deployment's configuration, which name
     /// no person.
     TenantConfiguration,
+    /// The room's XEP-0045 voice decision, applied to a call in progress.
+    /// It names no person: the moderator or configuration change behind it
+    /// is not carried to the call.
+    RoomVoice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,9 +202,20 @@ pub enum CallAuditEvent {
         reason: CallEndReason,
         result: AuditResult,
     },
+    /// `media_access` is what the participant was admitted with: a viewer
+    /// could not publish media when they joined.
     ParticipantJoined {
         actor: AuditActor,
         subject: CallParticipant,
+        media_access: MediaAccess,
+        result: AuditResult,
+    },
+    /// A participant in the call gained or lost the right to publish media;
+    /// `media_access` is the new value, confirmed on the SFU.
+    ParticipantMediaAccessChanged {
+        actor: AuditActor,
+        subject: CallParticipant,
+        media_access: MediaAccess,
         result: AuditResult,
     },
     ParticipantLeft {
@@ -239,6 +254,7 @@ impl CallAuditEvent {
             Self::Started { .. } => "call_started",
             Self::Ended { .. } => "call_ended",
             Self::ParticipantJoined { .. } => "participant_joined",
+            Self::ParticipantMediaAccessChanged { .. } => "participant_media_access_changed",
             Self::ParticipantLeft { .. } => "participant_left",
             Self::HostLock { .. } => "host_lock",
             Self::HostUnlock { .. } => "host_unlock",
@@ -252,6 +268,7 @@ impl CallAuditEvent {
             Self::Started { actor, .. }
             | Self::Ended { actor, .. }
             | Self::ParticipantJoined { actor, .. }
+            | Self::ParticipantMediaAccessChanged { actor, .. }
             | Self::ParticipantLeft { actor, .. }
             | Self::HostLock { actor, .. }
             | Self::HostUnlock { actor, .. }
@@ -269,7 +286,7 @@ impl CallAuditEvent {
             | Self::HostUnlock { sfu, .. }
             | Self::HostRemove { sfu, .. }
             | Self::HostMuteAll { sfu, .. } => Some(*sfu),
-            Self::ParticipantJoined { .. } => None,
+            Self::ParticipantJoined { .. } | Self::ParticipantMediaAccessChanged { .. } => None,
         }
     }
 
@@ -277,6 +294,7 @@ impl CallAuditEvent {
         let (subject, targets) = match self {
             Self::HostRemove { subject, .. }
             | Self::ParticipantJoined { subject, .. }
+            | Self::ParticipantMediaAccessChanged { subject, .. }
             | Self::ParticipantLeft { subject, .. } => (Some(subject), &[][..]),
             Self::HostMuteAll { targets, .. } => (None, targets.as_slice()),
             Self::Started { .. }
@@ -547,14 +565,15 @@ impl AuditTrailStore {
         )
     }
 
-    /// Read call starts, ends, joins and departures. The caller must be authorized.
+    /// Read call starts, ends, joins, departures and media access changes.
+    /// The caller must be authorized.
     pub async fn read_call_lifecycle(
         &self,
         limit: u32,
     ) -> Result<Vec<AuditRecord>, AuditTrailError> {
         self.read_call_records(
             "SELECT record_id, occurred_at_ms, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id, binding_id \
-             FROM audit_records WHERE kind = 'call' AND event_type IN ('call_started', 'call_ended', 'participant_joined', 'participant_left') \
+             FROM audit_records WHERE kind = 'call' AND event_type IN ('call_started', 'call_ended', 'participant_joined', 'participant_left', 'participant_media_access_changed') \
              ORDER BY occurred_at_ms DESC, record_id DESC LIMIT ?",
             limit,
         )

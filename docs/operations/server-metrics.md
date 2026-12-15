@@ -80,7 +80,8 @@ and a deployment with a handful of tenants sees a small fraction of that.
 | `waddle.call.setup.attempted`, `waddle.call.setup.ok` | counter | none | the tenant of the connection that sent the `session-initiate`; for a rejection at a pre-dispatch gate, the tenant running the sender's account domain |
 | `waddle.call.setup.failed` | counter | `reason` | as `waddle.call.setup.attempted`; includes `calls_disabled` and `calls_quota_exceeded` |
 | `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | the tenant the LiveKit room name routes to, or `unknown` for probe rooms, deliveries that fail verification, and deliveries that name no served tenant |
-| `waddle.call.rooms.active`, `waddle.call.participants.active` | gauge | none | the tenant that owns the call's room, sampled every 15 s from the SFU registry (see `docs/operations/tenant-calls.md`) |
+| `waddle.call.rooms.active` | gauge | none | the tenant that owns the call's room, sampled every 15 s from the SFU registry (see `docs/operations/tenant-calls.md`) |
+| `waddle.call.participants.active` | gauge | `media_access` | as `waddle.call.rooms.active`; `publisher` or `viewer`, both published on every sample (see [Viewers](tenant-calls.md#viewers)) |
 | `waddle.call.companion.ready`, `.missing`, `.failing`, `.failed_after_ready` | gauge | `sfu`, `companion` | the tenant assigned a dedicated SFU; `unknown` for the shared SFU or the dedicated tenants past the label cap (see [SFU companion probes](tenant-calls.md#sfu-companion-probes)) |
 | `waddle.call.companion.snapshot_time` | gauge | `sfu` | same as the companion status gauges |
 | `http.server.request.duration` | histogram | `route`, `status_class` | the tenant the request's `Host` resolved to; `unknown` for an unserved `Host` and for routes outside the tenant middleware (`/health`, `/metrics`, ...) |
@@ -359,7 +360,7 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `waddle.call.setup.failed` | counter | `1` | `reason` | `waddle_call_setup_failed_total` | Jingle call setups that failed, by reason. |
 | `waddle.call.setup.ok` | counter | `1` | — | `waddle_call_setup_ok_total` | Jingle call setups that completed successfully. |
 | `waddle.call.sfu_token.denied` | counter | `1` | `reason` | `waddle_call_sfu_token_denied_total` | SFU token requests denied by reason. |
-| `waddle.call.sfu_token.minted` | counter | `1` | — | `waddle_call_sfu_token_minted_total` | LiveKit SFU tokens minted. |
+| `waddle.call.sfu_token.minted` | counter | `1` | `media_access` | `waddle_call_sfu_token_minted_total` | LiveKit SFU tokens minted, by the media access granted (`publisher` or `viewer`). |
 | `waddle.call.signaling` | counter | `1` | `event` | `waddle_call_signaling_total` | JMI and Muji call-signaling events. |
 | `waddle.call.teardown.outbox.depth` | histogram | `1` | — | `waddle_call_teardown_outbox_depth_bucket / _sum / _count` | Queued durable call teardown intents observed at sweep time. |
 | `waddle.call.teardown.outbox.drained` | counter | `1` | — | `waddle_call_teardown_outbox_drained_total` | Durable call teardown intents completed by the outbox drain. |

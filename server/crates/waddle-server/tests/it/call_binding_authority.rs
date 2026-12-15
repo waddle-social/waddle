@@ -266,6 +266,7 @@ impl LiveKitAdmin for DrainAdmin {
                     participant_sid: state.participant_sid.clone(),
                     media_generation: None,
                     binding_id: state.binding_id,
+                    media_access: None,
                 }]
             } else {
                 Vec::new()
@@ -574,6 +575,7 @@ fn alice_direct_admission() -> AuthorizedParticipant {
             tenant: TenantId::parse("example.test").expect("tenant"),
             room_occupant: None,
         }),
+        media_access: waddle_sfu::MediaAccess::Publisher,
     }
 }
 
@@ -671,6 +673,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
         &CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Service(AuditService::SfuReconciliation),
             subject: admission.subject.clone(),
+            media_access: waddle_sfu::MediaAccess::Publisher,
             result: AuditResult::Succeeded,
         }
     );
@@ -848,6 +851,137 @@ async fn accepted_leave_only_proves_the_room_and_cross_replica_join_fences_termi
             ..
         }
     ));
+}
+
+/// #1585: the transaction that releases a confirmed grant update also
+/// records the change, once, and only for a participant in the call.
+#[tokio::test]
+async fn a_confirmed_voice_grant_is_recorded_when_its_operation_settles() {
+    use waddle_sfu::MediaAccess;
+    use waddle_xmpp_core::types::Voice;
+
+    let db = Database::in_memory("binding-audit-media-access")
+        .await
+        .expect("db");
+    let room = call("townhall@muc.example.test");
+    let admin = Arc::new(DrainAdmin::new(room.clone(), false));
+    let (descriptor, service) =
+        provider_with_admin("wss://provider.example.test/", Arc::clone(&admin));
+    let owner = authority(
+        db.clone(),
+        Arc::new(SfuRouter::new(
+            Some((*service).clone()),
+            Arc::new(NoDedicated),
+        )),
+    );
+    owner
+        .select_current(Some((&descriptor, service)), 10, 50)
+        .await
+        .expect("select");
+    // A visitor of a moderated room: admitted to watch and listen.
+    let mut admission = member("vera@example.test", Some("townhall@muc.example.test"));
+    admission.media_access = MediaAccess::Viewer;
+    let binding = owner
+        .bind_authorized_with_actor(
+            &room,
+            11,
+            std::slice::from_ref(&admission.identity),
+            &AuditActor::Participant(admission.subject.clone()),
+            None,
+        )
+        .await
+        .expect("start");
+    owner
+        .publish_for_participants_with_subjects(
+            &room,
+            binding.id,
+            12,
+            std::slice::from_ref(&admission.identity),
+            std::slice::from_ref(&admission),
+            || Some(()),
+        )
+        .await
+        .expect("publish")
+        .expect("publication");
+    admin.attribute_to(binding.id);
+    let intent = CallTeardownIntentLite {
+        call_id: room.clone(),
+        binding_id: Some(binding.id),
+        target: TeardownTargetLite::Participant {
+            identity: admission.identity.clone(),
+            participant_sid: None,
+        },
+        generation: None,
+        room_sid: None,
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let intent_id = persist_intent(&db, &intent).await;
+    let store = AuditTrailStore::new(db);
+    let grant = |voice| {
+        let (owner, intent, intent_id) = (&owner, &intent, &intent_id);
+        async move {
+            owner
+                .execute_grant_for_intent(
+                    intent,
+                    intent_id,
+                    MediaCapabilities::from_muc_voice(voice),
+                )
+                .await
+                .expect("grant")
+        }
+    };
+    let media_access = |records: &[waddle_server::audit_trail::AuditRecord]| -> Vec<_> {
+        records
+            .iter()
+            .rev()
+            .filter_map(|record| match record.event() {
+                CallAuditEvent::ParticipantJoined { media_access, .. } => {
+                    Some(("joined", *media_access))
+                }
+                CallAuditEvent::ParticipantMediaAccessChanged {
+                    actor: AuditActor::Service(AuditService::RoomVoice),
+                    subject,
+                    media_access,
+                    result: AuditResult::Succeeded,
+                } if subject == &admission.subject => Some(("changed", *media_access)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Voice granted before the join: nothing to record yet, but the join
+    // that follows is a publisher's.
+    assert_eq!(grant(Voice::Voiced).await, TeardownExecution::Executed);
+    assert!(media_access(&store.read_call_lifecycle(10).await.expect("audit")).is_empty());
+    let evidence = ObservedCallSids {
+        binding_id: Some(binding.id),
+        room_sid: Some(RoomSid::try_new("room-sid").expect("room SID")),
+        participant_sid: Some(ParticipantSid::try_new("participant-sid").expect("SID")),
+        media_generation: None,
+        observed_event_at: None,
+    };
+    assert_eq!(
+        owner
+            .observe_join_without_credential(&room, binding.id, &admission.identity, &evidence, 13)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+
+    // Revoked during the call, confirmed twice by the drain, then granted.
+    assert_eq!(grant(Voice::Muted).await, TeardownExecution::Executed);
+    assert_eq!(grant(Voice::Muted).await, TeardownExecution::Executed);
+    assert_eq!(grant(Voice::Voiced).await, TeardownExecution::Executed);
+    assert_eq!(
+        media_access(&store.read_call_lifecycle(10).await.expect("audit")),
+        [
+            ("joined", MediaAccess::Publisher),
+            ("changed", MediaAccess::Viewer),
+            ("changed", MediaAccess::Publisher),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -3120,6 +3254,7 @@ fn member(account: &str, room: Option<&str>) -> AuthorizedParticipant {
                 occupant_id: OccupantId::new(format!("{account}-occupant")),
             }),
         }),
+        media_access: waddle_sfu::MediaAccess::Publisher,
     }
 }
 
