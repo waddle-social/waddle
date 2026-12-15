@@ -22,6 +22,18 @@ SENTENCES = (
     "could you repeat the last question",
     "thank you for joining the call",
     "the next train will leave in ten minutes",
+    "what time is the next meeting",
+    "the office is closed today",
+    "i will send the link after lunch",
+    "do you have any questions",
+    "the first test passed yesterday",
+    "my microphone was turned off",
+    "please send a copy to everyone",
+    "how long does it take",
+    "we have three more items to discuss",
+    "that is a good idea",
+    "let us try a different approach",
+    "i can hear you clearly now",
 )
 
 
@@ -42,12 +54,43 @@ def summarize(samples, peak):
         return sorted(values)[math.ceil(0.95 * len(values)) - 1]
 
     partials = [p for p, *_ in samples if p is not None]
-    partial = p95(partials) if len(partials) == len(samples) else None
-    final = p95([s[1] for s in samples])
+    partial = p95(partials) if partials else None
+    finals = [s[1] for s in samples if s[1] is not None]
+    final = p95(finals) if finals else None
     wer = sum(s[2] for s in samples) / sum(s[3] for s in samples)
-    return dict(segments=len(samples), partial_s=partial, final_s=final, wer=wer,
-                peak_bytes=peak, **{"pass": partial is not None and partial <= 1.5
-                                    and final <= 1 and wer <= 0.2 and peak <= LIMIT})
+    return {
+        "segments": len(samples),
+        "partial_s": partial,
+        "final_s": final,
+        "wer": wer,
+        "missing_partials": len(samples) - len(partials),
+        "missing_finals": len(samples) - len(finals),
+        "peak_bytes": peak,
+        "pass": (
+            len(partials) == len(finals) == len(samples)
+            and partial <= 1.5 and final <= 1 and wer <= 0.2 and peak <= LIMIT
+        ),
+    }
+
+
+def summarize_passes(passes, peak):
+    # A slow repeat must not disappear into the tail of a larger sample.
+    runs = [summarize(samples, peak) for samples in passes]
+
+    def worst(metric):
+        return max((run[metric] for run in runs if run[metric] is not None), default=None)
+
+    return {
+        "passes": len(runs),
+        "segments": sum(run["segments"] for run in runs),
+        "partial_s": worst("partial_s"),
+        "final_s": worst("final_s"),
+        "wer": worst("wer"),
+        "missing_partials": sum(run["missing_partials"] for run in runs),
+        "missing_finals": sum(run["missing_finals"] for run in runs),
+        "peak_bytes": peak,
+        "pass": all(run["pass"] for run in runs),
+    }
 
 
 def synthesize():
@@ -146,7 +189,7 @@ def measure(engine, calls, clips):
                 text = feed(data[pos:pos + FRAME], last)
                 elapsed = time.monotonic() - start
                 if last:
-                    rows.append((first[i], elapsed - end / RATE,
+                    rows.append((first[i], elapsed - end / RATE if text else None,
                                  word_errors(reference, text), len(reference.split())))
                 elif text and first[i] is None:
                     first[i] = elapsed
@@ -158,11 +201,15 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("vosk", "zipformer"))
     parser.add_argument("models", type=Path)
     parser.add_argument("calls", type=int, choices=(1, 2, 4, 8))
+    parser.add_argument("--passes", type=int, default=2)
     args = parser.parse_args()
+    if args.passes < 1:
+        parser.error("--passes must be positive")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     clips = synthesize()
-    results = measure(load_engine(args.engine, args.models), args.calls, clips)
+    engine = load_engine(args.engine, args.models)
+    results = [measure(engine, args.calls, clips) for _ in range(args.passes)]
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if sys.platform != "darwin":
         peak *= 1024
-    print(json.dumps(dict(engine=args.engine, calls=args.calls, **summarize(results, peak))))
+    print(json.dumps(dict(engine=args.engine, calls=args.calls, **summarize_passes(results, peak))))
