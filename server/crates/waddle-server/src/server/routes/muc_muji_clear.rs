@@ -654,7 +654,7 @@ pub(crate) async fn clear_muji_presence_for_departure_bound(
     super::call_thread_end::maybe_broadcast_call_thread_ended(state, room_jid).await
 }
 
-async fn enqueue_muji_presence_clear(
+pub(crate) async fn enqueue_muji_presence_clear(
     state: &WebSocketState,
     room_jid: &BareJid,
     full_jid: &FullJid,

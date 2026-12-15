@@ -1298,26 +1298,38 @@ async fn handle_sans_io_iq_with_relay_override(
                 .dispatcher
                 .dispatch_with_hangup(iq, &ctx, None, &mut hangup)
         };
-        // Both the exact route and connection permit guards are released.
-        // Abandoning a wait never cancels the independently tracked writer.
-        match tokio::time::timeout(std::time::Duration::from_secs(5), hangup.complete()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(waddle_sfu::TeardownResolution::Superseded)) => {
-                return Some(vec![build_iq_error_xml_typed(
-                    reply_id,
-                    reply_from,
-                    reply_to,
-                    service_unavailable_iq_error("call registration changed during hangup"),
-                )]);
+        // The exact route and connection permit have both been released.
+        // Give the receipt and its protocol effects the same lifetime.
+        if hangup.is_pending() {
+            if let Some(bound) = state
+                .deps
+                .app_state
+                .bound_websocket_state()
+                .filter(|bound| std::ptr::eq(bound.as_ref(), state))
+            {
+                return Some(
+                    super::jingle_hangup::respond(
+                        &bound,
+                        conn_state,
+                        full_jid,
+                        iq,
+                        terminate_binding,
+                        hangup,
+                        events,
+                    )
+                    .await,
+                );
             }
-            _ => {
-                return Some(vec![build_iq_error_xml_typed(
-                    reply_id,
-                    reply_from,
-                    reply_to,
-                    service_unavailable_iq_error("call teardown persistence unavailable"),
-                )])
-            }
+        }
+        // Synchronous providers still have a mixer-session completion.
+        // Unbound in-process adapters have no background delivery endpoint.
+        if let Err(result) = hangup.complete().await {
+            return Some(vec![build_iq_error_xml_typed(
+                reply_id,
+                reply_from,
+                reply_to,
+                super::jingle_hangup::failure(result),
+            )]);
         }
         if muji_terminate_room.is_none() && !events_contain_iq_error(&events) {
             if let Some(room) = super::jingle_muji_gate::relayed_muji_room(iq) {
@@ -1392,26 +1404,16 @@ async fn handle_sans_io_iq_with_relay_override(
         };
         let outcome = crate::server::routes::interpret::interpret(events, &deps).await;
         if let Some(room_jid) = muji_clear_after {
-            let terminate_session = super::jingle_muji_gate::muji_session_terminate_session(iq);
             if !durable_jingle || terminate_binding.is_some() {
-                crate::server::routes::muc_muji_clear::clear_muji_presence_for_departure_bound(
+                super::jingle_hangup::clear_room(
                     state,
                     &room_jid,
                     full_jid,
-                    crate::server::routes::muc_muji_clear::DepartureEvidence {
-                        observed_sids: None,
-                        occupant: Some(*conn_state.occupancy_session),
-                        unbound: waddle_sfu::UnboundOccupantPolicy::TearDown,
-                        session: terminate_session.as_ref(),
-                        binding_id: terminate_binding,
-                    },
+                    *conn_state.occupancy_session,
+                    iq,
+                    terminate_binding,
                 )
                 .await;
-            }
-            if let xmpp_parsers::iq::Iq::Set { payload, .. } = iq {
-                if let Some(sid) = payload.attr("sid") {
-                    state.muji_session_rooms.forget(full_jid, sid);
-                }
             }
         }
         if outcome.close {

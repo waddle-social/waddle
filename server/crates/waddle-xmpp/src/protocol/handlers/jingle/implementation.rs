@@ -589,6 +589,12 @@ impl PendingHangup {
         }
     }
 
+    /// Whether a writer owns work that can outlive the requesting socket.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        !self.receipts.is_empty()
+    }
+
     pub async fn complete(self) -> Result<(), TeardownResolution> {
         for receipt in self.receipts {
             match receipt.wait().await {
@@ -1328,9 +1334,12 @@ impl JingleHandler {
         sessions.insert((full_jid.clone(), sid.to_owned()), room.clone());
     }
 
-    fn forget_mixer_session(&self, full_jid: &jid::FullJid, sid: &str) {
-        self.lock_mixer_sessions()
-            .remove(&(full_jid.clone(), sid.to_owned()));
+    fn forget_mixer_session(&self, full_jid: &jid::FullJid, sid: &str, room: &BareJid) {
+        let mut sessions = self.lock_mixer_sessions();
+        let key = (full_jid.clone(), sid.to_owned());
+        if sessions.get(&key) == Some(room) {
+            sessions.remove(&key);
+        }
     }
 
     fn lock_mixer_sessions(&self) -> MutexGuard<'_, HashMap<MixerSessionKey, BareJid>> {
@@ -1804,11 +1813,11 @@ impl JingleHandler {
                 let sid = jingle.sid.0.clone();
                 hold.finish = Some(Box::new(move || {
                     if !handler.sfu.has_call_participant(&call_id, &sender_identity) {
-                        handler.forget_mixer_session(&sender, &sid);
+                        handler.forget_mixer_session(&sender, &sid, &room_jid);
                     }
                 }));
             } else {
-                self.forget_mixer_session(ctx.full_jid, &jingle.sid.0);
+                self.forget_mixer_session(ctx.full_jid, &jingle.sid.0, &room_jid);
             }
         }
         // Empty IQ result per XEP-0166 §6.7.
