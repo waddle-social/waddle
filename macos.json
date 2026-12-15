@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29956116,
+    "build": 29956127,
     "version": "0.1.0",
-    "length": 56912801,
-    "edSignature": "slUbb/ZB+Sb57tFS9Zwl65NNFr5EpSFYkZK8+7BQdtVf+nd2Oc1Gi4rKbj9ZvdzFzcbEAxXEeto2UIth99jKBQ==",
+    "length": 56921529,
+    "edSignature": "OHwPnb8XIPir/kVFPhtSgIZSYuDmEKewRxIvzULIras454gA1xNgStEV3bPV3tEKHYSUrtRegVC/KBOan8OkAw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29956116-d169d6d/waddle-macos.dmg",
-    "notes": "feat(server): lock room calls to the people in them and room moderators (#3690)",
-    "publishedAt": "2026-12-15T20:47:22.375Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29956127-db8b01c/waddle-macos.dmg",
+    "notes": "fix(chat): restore channel notification settings and unread counts on reload (#3699)",
+    "publishedAt": "2026-12-15T20:59:13.092Z"
   }
 }
