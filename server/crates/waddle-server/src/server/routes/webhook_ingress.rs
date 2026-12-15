@@ -1,7 +1,10 @@
 //! Admission in front of the LiveKit webhook handler.
 //!
-//! Every decision here is made from request headers alone, before the body
-//! is read, a signing key is looked up or a tenant is resolved.
+//! Everything here runs before a signing key is looked up, a signature is
+//! verified or a tenant is resolved. The limits on starting a delivery are
+//! decided from request headers alone. An outside delivery that passes them
+//! then has its body read under a size and time bound and waits a bounded
+//! time for a slot, so those two refusals come after reading the body.
 //!
 //! A delivery that entered through the gateway carries the
 //! `X-Forwarded-For` element the gateway appended; a delivery sent straight
@@ -16,12 +19,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::Next;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::Router;
+use futures::StreamExt;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use waddle_sfu::validate_webhook_authorization_header;
 use waddle_xmpp::telemetry::attributes::{SfuLabel, TenantLabel, WebhookEventType, WebhookOutcome};
@@ -112,8 +117,10 @@ pub enum WebhookRefusal {
     OutsideBudgetSpent,
     /// An outside delivery's body did not arrive in time.
     OutsideBodyTimedOut,
-    /// An outside delivery's body was too large or could not be read.
-    OutsideBodyRefused,
+    /// An outside delivery's body was over the size bound.
+    OutsideBodyTooLarge,
+    /// An outside delivery's body could not be read to its end.
+    OutsideBodyUnreadable,
     /// In-cluster deliveries spent the process budget.
     InClusterBudgetSpent,
     /// The authorization header is not a bearer compact JWT.
@@ -220,8 +227,16 @@ impl WebhookIngress {
     }
 }
 
+/// Put this admission in front of `routes`.
+pub(crate) fn guard(routes: Router, limits: WebhookIngressLimits) -> Router {
+    routes.layer(middleware::from_fn_with_state(
+        Arc::new(WebhookIngress::new(limits)),
+        admit_webhook_ingress,
+    ))
+}
+
 /// Refuse a delivery over its limits before any authentication work.
-pub(super) async fn admit_webhook_ingress(
+async fn admit_webhook_ingress(
     State(ingress): State<Arc<WebhookIngress>>,
     request: Request,
     next: Next,
@@ -231,10 +246,13 @@ pub(super) async fn admit_webhook_ingress(
         Ok(WebhookAdmission::Outside) => {
             let limits = ingress.outside_limits;
             let (parts, body) = request.into_parts();
-            let read = tokio::time::timeout(limits.body_timeout, to_bytes(body, limits.body_bytes));
+            let read = tokio::time::timeout(
+                limits.body_timeout,
+                read_outside_body(body, limits.body_bytes),
+            );
             let body = match read.await {
                 Ok(Ok(body)) => body,
-                Ok(Err(_)) => return refuse(WebhookRefusal::OutsideBodyRefused),
+                Ok(Err(refusal)) => return refuse(refusal),
                 Err(_) => return refuse(WebhookRefusal::OutsideBodyTimedOut),
             };
             match ingress.outside_slot().await {
@@ -246,9 +264,29 @@ pub(super) async fn admit_webhook_ingress(
     }
 }
 
+async fn read_outside_body(body: Body, limit: usize) -> Result<Bytes, WebhookRefusal> {
+    let mut chunks = body.into_data_stream();
+    let mut read = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| WebhookRefusal::OutsideBodyUnreadable)?;
+        if chunk.len() > limit - read.len() {
+            return Err(WebhookRefusal::OutsideBodyTooLarge);
+        }
+        read.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(read))
+}
+
+/// Count a refusal and answer it. LiveKit retries a `429` and a `5xx` and
+/// drops the event on anything else, so only a refusal a retry cannot cure
+/// gets another status.
 fn refuse(refusal: WebhookRefusal) -> Response {
     let (outcome, status) = match refusal {
-        WebhookRefusal::SourceRateLimited | WebhookRefusal::OutsideBudgetSpent => {
+        // A late body is refused to protect the outside budget, like the
+        // other outside limits, and an honest sender's next attempt succeeds.
+        WebhookRefusal::SourceRateLimited
+        | WebhookRefusal::OutsideBudgetSpent
+        | WebhookRefusal::OutsideBodyTimedOut => {
             (WebhookOutcome::RateLimited, StatusCode::TOO_MANY_REQUESTS)
         }
         WebhookRefusal::InClusterBudgetSpent => (
@@ -258,13 +296,14 @@ fn refuse(refusal: WebhookRefusal) -> Response {
         WebhookRefusal::MalformedAuthorization => {
             (WebhookOutcome::SignatureFailed, StatusCode::UNAUTHORIZED)
         }
-        // Neither body can be checked against a signature.
-        WebhookRefusal::OutsideBodyTimedOut => {
-            (WebhookOutcome::SignatureFailed, StatusCode::REQUEST_TIMEOUT)
+        // Never decoded, and the same body again would be as large.
+        WebhookRefusal::OutsideBodyTooLarge => {
+            (WebhookOutcome::DecodeFailed, StatusCode::PAYLOAD_TOO_LARGE)
         }
-        WebhookRefusal::OutsideBodyRefused => (
-            WebhookOutcome::SignatureFailed,
-            StatusCode::PAYLOAD_TOO_LARGE,
+        // The connection broke; the sender sees that and tries again.
+        WebhookRefusal::OutsideBodyUnreadable => (
+            WebhookOutcome::RetryableFailure,
+            StatusCode::SERVICE_UNAVAILABLE,
         ),
     };
     add_webhook_event(
@@ -306,11 +345,14 @@ impl From<IpAddr> for Source {
 /// appended it, and the sender wrote everything before it.
 fn forwarded_source(headers: &HeaderMap) -> Option<Source> {
     let appended = headers.get_all(X_FORWARDED_FOR).iter().next_back()?;
+    // Bytes, not text: the sender may have written anything before the
+    // last comma, and must not be able to hide the appended address with it.
     Some(
         appended
-            .to_str()
-            .ok()
-            .and_then(|value| value.rsplit(',').next())
+            .as_bytes()
+            .rsplit(|byte| *byte == b',')
+            .next()
+            .and_then(|element| std::str::from_utf8(element).ok())
             .and_then(|element| element.trim().parse::<IpAddr>().ok())
             .map_or(Source::Unattributed, Source::from),
     )
@@ -368,14 +410,14 @@ struct SourceAllowances {
 #[derive(Debug)]
 struct SourceState {
     replenished_at: HashMap<Source, Instant>,
-    swept_at: Option<Instant>,
+    takes_since_sweep: usize,
 }
 
 impl SourceAllowances {
-    /// At most one sweep of the full table in this long, so a flood from
-    /// more sources than the table holds cannot make every request scan it.
-    /// A source arriving in between is not refused: see `try_take_at`.
-    const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+    /// A full table is swept at most once in this many takes per entry it
+    /// holds, so a take costs a bounded number of entry visits on average
+    /// however a flood arranges its sources.
+    const TAKES_PER_SWEPT_ENTRY: usize = 16;
 
     fn new(limits: SourceLimits) -> Self {
         Self {
@@ -383,15 +425,17 @@ impl SourceAllowances {
             tolerance: limits.refill * limits.burst.saturating_sub(1),
             state: Mutex::new(SourceState {
                 replenished_at: HashMap::new(),
-                swept_at: None,
+                takes_since_sweep: 0,
             }),
         }
     }
 
-    /// Spend one delivery of `source`'s allowance. While the table is full
-    /// of active sources a further source is admitted untracked: refusing it
-    /// would let a many-source flood lock out a dedicated SFU that had been
-    /// idle, and the outside budget bounds what it can start either way.
+    /// Spend one delivery of `source`'s allowance. A full table first
+    /// forgets the sources that have earned everything back. Only while it is
+    /// full of sources still spending is a further source admitted untracked:
+    /// refusing it would let a many-source flood lock out a dedicated SFU
+    /// that had been idle, and the outside budget bounds what it can start
+    /// either way.
     fn try_take_at(&self, source: Source, now: Instant) -> bool {
         if self.limits.burst == 0 {
             return false;
@@ -400,15 +444,15 @@ impl SourceAllowances {
             .state
             .lock()
             .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        state.takes_since_sweep = state.takes_since_sweep.saturating_add(1);
         if !state.replenished_at.contains_key(&source)
             && state.replenished_at.len() >= self.limits.max_sources
         {
-            let swept_recently = state
-                .swept_at
-                .is_some_and(|at| now.saturating_duration_since(at) < Self::SWEEP_INTERVAL);
-            if !swept_recently {
+            let sweep_due = state.takes_since_sweep
+                >= (self.limits.max_sources / Self::TAKES_PER_SWEPT_ENTRY).max(1);
+            if sweep_due {
                 state.replenished_at.retain(|_, at| *at > now);
-                state.swept_at = Some(now);
+                state.takes_since_sweep = 0;
             }
             if state.replenished_at.len() >= self.limits.max_sources {
                 return true;

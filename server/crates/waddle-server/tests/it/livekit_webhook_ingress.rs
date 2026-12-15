@@ -3,19 +3,31 @@
 //! deliveries the shared SFU sends straight to the in-cluster Service.
 #![cfg(feature = "test-support")]
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
+use axum::routing::post;
 use axum::Router;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
 use tower::ServiceExt;
+use waddle_server::call_binding::ProviderDescriptor;
+use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
-    livekit_webhook_router_with_limits, register_livekit_webhook_counters, websocket_state,
+    guard_with_livekit_webhook_ingress, livekit_webhook_router_with_limits,
+    register_livekit_webhook_counters, websocket_state, websocket_state_with_durable_calls,
     BudgetLimits, OutsideLimits, SourceLimits, WebhookAdmission, WebhookIngress,
     WebhookIngressLimits, WebhookRefusal,
+};
+use waddle_sfu::{
+    AdminCallSite, ApiKey, ApiSecret, CallId, ListedRoom, LiveKitAdmin, LiveKitSfu, RoomOccupancy,
+    SfuConfig, SfuError, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::telemetry::test_support;
 
@@ -149,33 +161,77 @@ async fn an_outside_flood_is_refused_before_any_authentication_work() {
 #[tokio::test]
 async fn in_cluster_deliveries_are_not_throttled_by_an_outside_flood() {
     let _metrics = test_support::acquire().await;
-    // One delivery per source and two per second for all of outside.
-    let app = router(limits(1, 2)).await;
 
+    // A source past its allowance, which never refills here.
+    let app = router(limits(1, 1000)).await;
     let reached_handler = status(&app, &[]).await;
     assert_ne!(reached_handler, StatusCode::TOO_MANY_REQUESTS);
-
-    // Flood one source past its allowance and many sources past the
-    // outside budget.
     assert_eq!(status(&app, &["203.0.113.7"]).await, reached_handler);
-    assert_eq!(
-        status(&app, &["203.0.113.7"]).await,
-        StatusCode::TOO_MANY_REQUESTS
-    );
-    assert_eq!(status(&app, &["203.0.113.8"]).await, reached_handler);
-    for last_octet in 9..40 {
+    for _ in 0..50 {
+        assert_eq!(
+            status(&app, &["203.0.113.7"]).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(status(&app, &[]).await, reached_handler);
+    }
+
+    // The outside budget spent, whatever the clock does: it admits nothing.
+    let app = router(limits(100, 0)).await;
+    for last_octet in 1..50 {
         let source = format!("203.0.113.{last_octet}");
         assert_eq!(
             status(&app, &[source.as_str()]).await,
             StatusCode::TOO_MANY_REQUESTS,
             "the outside budget is spent"
         );
-    }
-
-    // Deliveries straight to the Service are still admitted throughout.
-    for _ in 0..100 {
         assert_eq!(status(&app, &[]).await, reached_handler);
     }
+}
+
+#[test]
+fn the_outside_budget_and_the_in_cluster_budget_are_spent_separately() {
+    let ingress = WebhookIngress::new(WebhookIngressLimits {
+        in_cluster: BudgetLimits {
+            per_second: 3,
+            concurrent: 32,
+        },
+        ..limits(1, 2)
+    });
+    let in_cluster = {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer a.b.c"));
+        headers
+    };
+    let start = Instant::now() + Duration::from_secs(5);
+
+    // Two outside deliveries a second, however many sources send them.
+    let outside = ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"]
+        .map(|source| ingress.admit_at(&forwarded(source), start).err());
+    assert_eq!(
+        outside,
+        [
+            None,
+            None,
+            Some(WebhookRefusal::OutsideBudgetSpent),
+            Some(WebhookRefusal::OutsideBudgetSpent)
+        ]
+    );
+    // The in-cluster budget is untouched by them, and the reverse.
+    let admitted = [(); 5].map(|()| ingress.admit_at(&in_cluster, start).map(drop));
+    assert_eq!(
+        admitted,
+        [
+            Ok(()),
+            Ok(()),
+            Ok(()),
+            Err(WebhookRefusal::InClusterBudgetSpent),
+            Err(WebhookRefusal::InClusterBudgetSpent)
+        ]
+    );
+    let next_second = start + Duration::from_secs(1);
+    assert!(ingress
+        .admit_at(&forwarded("203.0.113.5"), next_second)
+        .is_ok());
 }
 
 #[tokio::test]
@@ -202,6 +258,17 @@ async fn each_outside_source_has_its_own_allowance() {
     ] {
         assert_eq!(status(&app, spoofed).await, StatusCode::TOO_MANY_REQUESTS);
     }
+    // Bytes that are not text in what the sender wrote do not hide the
+    // address the gateway appended after them.
+    let mut obscured = delivery(&[], Some(&unsigned_token()), Body::empty());
+    obscured.headers_mut().insert(
+        "x-forwarded-for",
+        HeaderValue::from_bytes(b"\x80\xff, 203.0.113.7").expect("obs-text header value"),
+    );
+    assert_eq!(
+        app.clone().oneshot(obscured).await.expect("reply").status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
     // Every address in one IPv6 /64 is the same sender.
     assert_eq!(
         status(&app, &["2001:db8:1:1:ffff::2"]).await,
@@ -231,6 +298,9 @@ async fn each_outside_source_has_its_own_allowance() {
 /// seconds between attempts, with one delivery in flight per room.
 const LIVEKIT_ATTEMPTS_AT_SECONDS: [u64; 5] = [0, 1, 3, 7, 15];
 
+/// This and the five-SFU case below are about the limits on *starting* a
+/// delivery. They leave out the wait for one of the 32 slots, which depends
+/// on how long the server takes to apply a delivery.
 #[test]
 fn a_dedicated_sfu_recovering_every_room_at_once_loses_no_delivery() {
     let ingress = WebhookIngress::new(WebhookIngressLimits::PRODUCTION);
@@ -386,6 +456,48 @@ fn outside_source_state_is_bounded() {
     assert_eq!(admitted, 1, "a newly remembered source has an allowance");
 }
 
+#[test]
+fn a_table_full_of_spent_sources_still_tracks_a_new_one() {
+    let ingress = WebhookIngress::new(WebhookIngressLimits {
+        source: SourceLimits {
+            burst: 2,
+            refill: Duration::from_millis(20),
+            max_sources: 8,
+        },
+        ..WebhookIngressLimits::PRODUCTION
+    });
+    let source = |last_octet: u8| {
+        let mut headers = HeaderMap::new();
+        let address = format!("203.0.113.{last_octet}");
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_str(&address).expect("address header"),
+        );
+        headers.insert("authorization", HeaderValue::from_static("Bearer a.b.c"));
+        headers
+    };
+    let start = Instant::now();
+
+    // Nine one-shot sources: eight fill the table, and the ninth finds it
+    // full of sources that are all still spending.
+    for last_octet in 1..=9 {
+        assert!(ingress.admit_at(&source(last_octet), start).is_ok());
+    }
+    // Half a second later every one of them has its allowance back. Sources
+    // arriving now are tracked and held to their own allowance.
+    let later = start + Duration::from_millis(500);
+    for last_octet in 20..28 {
+        let refusals: Vec<_> = (0..4)
+            .filter_map(|_| ingress.admit_at(&source(last_octet), later).err())
+            .collect();
+        assert_eq!(
+            refusals,
+            [WebhookRefusal::SourceRateLimited; 2],
+            "source {last_octet} was not held to its allowance of two"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_outside_burst_waits_briefly_for_a_delivery_in_progress() {
     let one_slot = |slot_wait| {
@@ -421,10 +533,113 @@ async fn an_outside_burst_waits_briefly_for_a_delivery_in_progress() {
     );
 }
 
+/// An admission in front of a handler that stays in progress until released.
+fn held_handler(limits: WebhookIngressLimits) -> (Router, Arc<Notify>, Arc<Notify>) {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let handler = {
+        let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+        move || {
+            let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                StatusCode::OK
+            }
+        }
+    };
+    let app = guard_with_livekit_webhook_ingress(Router::new().route("/", post(handler)), limits);
+    (app, entered, release)
+}
+
+fn held_delivery(forwarded_for: &[&str]) -> Request<Body> {
+    let mut request = delivery(forwarded_for, Some("Bearer a.b.c"), Body::empty());
+    *request.uri_mut() = "/".parse().expect("fixture path");
+    request
+}
+
+fn one_outside_slot(slot_wait: Duration) -> WebhookIngressLimits {
+    WebhookIngressLimits {
+        outside: OutsideLimits {
+            budget: BudgetLimits {
+                per_second: 100,
+                concurrent: 1,
+            },
+            slot_wait,
+            ..WebhookIngressLimits::PRODUCTION.outside
+        },
+        ..WebhookIngressLimits::PRODUCTION
+    }
+}
+
 #[tokio::test]
-async fn a_slow_outside_body_holds_no_slot_and_is_dropped() {
+async fn an_outside_delivery_holds_its_slot_while_the_handler_runs() {
     let metrics = test_support::acquire().await;
-    let app = router(WebhookIngressLimits {
+    let (app, entered, release) = held_handler(one_outside_slot(Duration::from_millis(50)));
+
+    let in_progress = tokio::spawn(app.clone().oneshot(held_delivery(&["203.0.113.7"])));
+    entered.notified().await;
+
+    // The only outside slot is taken for as long as the handler runs, so the
+    // next outside delivery is refused once it has waited.
+    let reply = app
+        .clone()
+        .oneshot(held_delivery(&["203.0.113.8"]))
+        .await
+        .expect("reply");
+    assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(count(&metrics, "rate_limited"), 1);
+    assert!(!in_progress.is_finished());
+
+    // An in-cluster delivery does not need an outside slot.
+    let in_cluster = tokio::spawn(app.clone().oneshot(held_delivery(&[])));
+    entered.notified().await;
+
+    release.notify_waiters();
+    for delivery in [in_progress, in_cluster] {
+        let reply = delivery.await.expect("delivery").expect("reply");
+        assert_eq!(reply.status(), StatusCode::OK);
+    }
+
+    // With the slot free again an outside delivery is admitted.
+    let next = tokio::spawn(app.clone().oneshot(held_delivery(&["203.0.113.8"])));
+    entered.notified().await;
+    release.notify_waiters();
+    assert_eq!(
+        next.await.expect("delivery").expect("reply").status(),
+        StatusCode::OK
+    );
+    assert_eq!(count(&metrics, "rate_limited"), 1);
+}
+
+#[tokio::test]
+async fn an_outside_delivery_queues_for_a_slot_about_to_come_free() {
+    let _metrics = test_support::acquire().await;
+    let (app, entered, release) = held_handler(one_outside_slot(Duration::from_secs(30)));
+
+    let first = tokio::spawn(app.clone().oneshot(held_delivery(&["203.0.113.7"])));
+    entered.notified().await;
+    let second = tokio::spawn(app.clone().oneshot(held_delivery(&["203.0.113.8"])));
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!second.is_finished(), "the second delivery must queue");
+
+    release.notify_waiters();
+    assert_eq!(
+        first.await.expect("delivery").expect("reply").status(),
+        StatusCode::OK
+    );
+    entered.notified().await;
+    release.notify_waiters();
+    assert_eq!(
+        second.await.expect("delivery").expect("reply").status(),
+        StatusCode::OK
+    );
+}
+
+fn tight_body_limits() -> WebhookIngressLimits {
+    WebhookIngressLimits {
         outside: OutsideLimits {
             budget: BudgetLimits {
                 per_second: 100,
@@ -435,13 +650,19 @@ async fn a_slow_outside_body_holds_no_slot_and_is_dropped() {
             body_bytes: 16,
         },
         ..WebhookIngressLimits::PRODUCTION
-    })
-    .await;
+    }
+}
+
+#[tokio::test]
+async fn a_slow_outside_body_holds_no_slot_and_can_be_retried() {
+    let metrics = test_support::acquire().await;
+    let app = router(tight_body_limits()).await;
     let source = ["203.0.113.7"];
     let token = unsigned_token();
     let reached_handler = status(&app, &source).await;
+    let signature_failed = count(&metrics, "signature_failed");
 
-    // A body that never arrives, on the only outside slot's worth of budget.
+    // A body that never arrives.
     let stalled = tokio::spawn(app.clone().oneshot(delivery(
         &source,
         Some(&token),
@@ -450,29 +671,215 @@ async fn a_slow_outside_body_holds_no_slot_and_is_dropped() {
     tokio::task::yield_now().await;
     assert!(!stalled.is_finished());
 
-    // Other outside deliveries are processed meanwhile.
+    // It does not hold the one outside slot: others are processed meanwhile.
     for _ in 0..5 {
         assert_eq!(status(&app, &source).await, reached_handler);
     }
     assert_eq!(count(&metrics, "rate_limited"), 0);
 
+    // LiveKit retries a 429 and nothing else below 500, so an honest SFU
+    // whose body stalled gets its four further attempts.
     let reply = stalled.await.expect("stalled delivery").expect("reply");
-    assert_eq!(reply.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(count(&metrics, "rate_limited"), 1);
+    assert_eq!(
+        count(&metrics, "signature_failed"),
+        signature_failed,
+        "a slow body is not a signature failure"
+    );
+}
 
+#[tokio::test]
+async fn an_oversized_or_broken_outside_body_is_not_a_signature_failure() {
+    let metrics = test_support::acquire().await;
+    let app = router(tight_body_limits()).await;
+    let source = ["203.0.113.7"];
+    let token = unsigned_token();
+    let reached_handler = status(&app, &source).await;
+    let before = ["signature_failed", "decode_failed", "retryable_failure"]
+        .map(|outcome| count(&metrics, outcome));
+
+    // Too large: a retry cannot help, and the body was never decoded.
     let reply = app
         .clone()
         .oneshot(delivery(&source, Some(&token), Body::from(vec![b'x'; 17])))
         .await
         .expect("reply");
     assert_eq!(reply.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let after_oversized = ["signature_failed", "decode_failed", "retryable_failure"]
+        .map(|outcome| count(&metrics, outcome));
+    assert_eq!(after_oversized, [before[0], before[1] + 1, before[2]]);
 
-    // The same body sent straight to the Service is the handler's to judge.
+    // The same when it arrives in pieces that each fit.
+    let pieces = futures::stream::iter([vec![b'x'; 9], vec![b'x'; 8]].map(Ok::<_, std::io::Error>));
     let reply = app
         .clone()
-        .oneshot(delivery(&[], Some(&token), Body::from(vec![b'x'; 17])))
+        .oneshot(delivery(&source, Some(&token), Body::from_stream(pieces)))
         .await
         .expect("reply");
-    assert_eq!(reply.status(), reached_handler);
+    assert_eq!(reply.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // A connection that breaks mid-body is not an oversized body, and the
+    // sender may try again.
+    let broken = futures::stream::iter([
+        Ok(vec![b'x'; 4]),
+        Err(std::io::Error::other("connection reset")),
+    ]);
+    let reply = app
+        .clone()
+        .oneshot(delivery(&source, Some(&token), Body::from_stream(broken)))
+        .await
+        .expect("reply");
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let after_broken = ["signature_failed", "decode_failed", "retryable_failure"]
+        .map(|outcome| count(&metrics, outcome));
+    assert_eq!(after_broken, [before[0], before[1] + 2, before[2] + 1]);
+    assert_eq!(count(&metrics, "rate_limited"), 0);
+
+    // A body of exactly the limit is read, and an oversized one sent
+    // straight to the Service is the handler's to judge.
+    for (forwarded_for, bytes) in [(&source[..], 16), (&[][..], 17)] {
+        let reply = app
+            .clone()
+            .oneshot(delivery(
+                forwarded_for,
+                Some(&token),
+                Body::from(vec![b'x'; bytes]),
+            ))
+            .await
+            .expect("reply");
+        assert_eq!(reply.status(), reached_handler);
+    }
+}
+
+const KEY: &str = "outside-webhook-key";
+const SECRET: &str = "outside-webhook-secret-of-at-least-32-bytes";
+
+type AdminFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SfuError>> + Send + 'a>>;
+
+struct EmptyAdmin;
+
+impl LiveKitAdmin for EmptyAdmin {
+    fn list_rooms(&self, _site: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    accept_admin_mutations!();
+
+    fn room_publications<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+    ) -> AdminFuture<'a, Vec<waddle_sfu::ParticipantPublications>> {
+        panic!("unexpected call publication listing")
+    }
+
+    fn mute_published_track<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a waddle_sfu::Identity,
+        _: &'a waddle_sfu::TrackSid,
+    ) -> AdminFuture<'a, waddle_sfu::TrackMuteOutcome> {
+        panic!("unexpected track mute")
+    }
+
+    fn room_occupancy<'a>(
+        &'a self,
+        _site: AdminCallSite,
+        _: &'a CallId,
+    ) -> AdminFuture<'a, RoomOccupancy> {
+        Box::pin(async {
+            Ok(RoomOccupancy {
+                waddle: Vec::new(),
+                foreign: 0,
+            })
+        })
+    }
+}
+
+/// The re-buffered body of an outside delivery is the body LiveKit signed.
+#[tokio::test]
+async fn a_signed_delivery_through_the_gateway_is_verified_and_accepted() {
+    let metrics = test_support::acquire().await;
+    let secret = ApiSecret::from_text(SECRET).expect("secret");
+    let config = SfuConfig {
+        api_key: ApiKey::new(KEY),
+        api_secret: secret.clone(),
+        webhook_api_key: None,
+        webhook_secret: secret,
+        ws_url: WebsocketUrl::try_new("wss://outside.test/".parse().expect("URL"))
+            .expect("endpoint"),
+        turn_host: TurnHost::new("turn.example.test"),
+        turn_tls_port: 443,
+        turn_udp_port: 3478,
+        turn_shared_secret: TurnSharedSecret::from_text("test-only-turn"),
+        token_ttl: chrono::Duration::seconds(60),
+        turn_ttl: chrono::Duration::seconds(60),
+    };
+    let descriptor =
+        ProviderDescriptor::shared(config.ws_url.clone(), &config.api_key).expect("descriptor");
+    let sfu = Arc::new(LiveKitSfu::with_admin(config, Arc::new(EmptyAdmin)));
+    let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+        "tenantId": "example.com", "admins": [], "hostnames": ["example.com"], "calls": {"enabled": true}
+    }))
+    .expect("manifest");
+    let (state, _database, _manager) = websocket_state_with_durable_calls(
+        descriptor,
+        Arc::new(TenantSfu::new(sfu)),
+        &manifest,
+        None,
+    )
+    .await;
+    let app = livekit_webhook_router_with_limits(state, WebhookIngressLimits::PRODUCTION);
+
+    let body = serde_json::json!({
+        "event": "participant_joined", "id": "EV_outside_probe",
+        "room": {"name": "waddle-probe-~55fb2d186c2c4491b60d8b497f5a9c8a", "sid": "RM_probe"},
+        "participant": {"identity": "caption-agent", "sid": "PA_probe", "kind": "AGENT"}
+    })
+    .to_string();
+    let token = |signed_body: &str| {
+        let claims = serde_json::json!({
+            "sha256": STANDARD.encode(Sha256::digest(signed_body.as_bytes())),
+            "exp": (chrono::Utc::now() + chrono::Duration::seconds(60)).timestamp(),
+            "iat": chrono::Utc::now().timestamp(),
+            "iss": KEY,
+        });
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        )
+        .expect("sign fixture event");
+        format!("Bearer {token}")
+    };
+
+    for forwarded_for in [&["203.0.113.7"][..], &[]] {
+        let reply = app
+            .clone()
+            .oneshot(delivery(
+                forwarded_for,
+                Some(&token(&body)),
+                Body::from(body.clone()),
+            ))
+            .await
+            .expect("reply");
+        assert_eq!(reply.status(), StatusCode::OK, "{forwarded_for:?}");
+    }
+    assert_eq!(count(&metrics, "probe_room"), 2);
+
+    // A body that is not the one signed is still caught behind the gateway.
+    let reply = app
+        .clone()
+        .oneshot(delivery(
+            &["203.0.113.7"],
+            Some(&token("another body")),
+            Body::from(body.clone()),
+        ))
+        .await
+        .expect("reply");
+    assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

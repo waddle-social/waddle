@@ -70,14 +70,38 @@ rate-limited per source address as described next.
 
 ## Rate limits
 
-The server limits deliveries from request headers alone, before it reads the
-body, looks up a signing key or resolves a tenant
-(`server/crates/waddle-server/src/server/routes/webhook_ingress.rs`).
+The server limits deliveries before it looks up a signing key, verifies a
+signature or resolves a tenant
+(`server/crates/waddle-server/src/server/routes/webhook_ingress.rs`). The
+per-source limit and both per-second limits are decided from request headers
+alone, before any of the body is read. An outside delivery that passes them
+has its body read next (at most 64 KiB, for at most 2 s) and then waits up to
+250 ms for one of the 32 slots, so the refusals for a late body, an oversized
+body and a missing slot come after that reading and waiting.
 
 | Delivery | Limits | Refusal |
 |---|---|---|
 | No `X-Forwarded-For` header: sent straight to the Service | 512 started per second and 32 in progress, for all such deliveries together | `429`, `outcome="retryable_failure"` |
-| `X-Forwarded-For` present: forwarded by the gateway | Per source: 50 per second, burst 100. All sources together: 256 started per second; 32 in progress, with up to 250 ms queueing for a slot. Body within 2 s and 64 KiB | `429`, `outcome="rate_limited"`. A late body gets `408` and an oversized one `413`, both `outcome="signature_failed"` |
+| `X-Forwarded-For` present: forwarded by the gateway | Per source: 50 per second, burst 100. All sources together: 256 started per second; 32 in progress, with up to 250 ms queueing for a slot. Body within 2 s and 64 KiB | See below |
+
+Refusals of an outside delivery, in the order they are decided:
+
+| Cause | Status | `outcome` | LiveKit retries |
+|---|---|---|---|
+| Source over its allowance | `429` | `rate_limited` | yes |
+| Malformed `Authorization` header | `401` | `signature_failed` | no |
+| Outside sources together over 256 per second | `429` | `rate_limited` | yes |
+| Body not complete within 2 s | `429` | `rate_limited` | yes |
+| Body over 64 KiB | `413` | `decode_failed` | no |
+| Body could not be read (connection broke) | `503` | `retryable_failure` | yes |
+| No slot within 250 ms | `429` | `rate_limited` | yes |
+
+A late body gets `429` because that is the only status below 500 LiveKit
+retries: an SFU whose body stalled once keeps its four further attempts. An
+oversized body gets `413`, since sending it again cannot help, and counts as
+`decode_failed` (the body was never decoded), which raises
+`LiveKitWebhookRejections`: a real SFU producing such bodies is losing events
+and the 64 KiB bound needs raising.
 
 A refusal carries `tenant="unknown"`, `sfu="unknown"` and `event="unknown"`,
 because nothing in the request has been verified. The server does not log
@@ -89,15 +113,22 @@ exponential backoff.
 ### How a delivery is classified, and what that trusts
 
 The Cilium Gateway's Envoy appends the address of the connection it accepted
-to `X-Forwarded-For` (`use_remote_address: true`, `skip_xff_append: false`,
-no trusted hops, in Cilium v1.19.1's
-[`envoy_http_connection_manager.go`](https://github.com/cilium/cilium/blob/v1.19.1/operator/pkg/model/translation/envoy_http_connection_manager.go)).
+to `X-Forwarded-For`. In Cilium v1.19.1 the gateway's connection manager sets
+`UseRemoteAddress: true` and `SkipXffAppend: false`
+([`envoy_http_connection_manager.go:45-46`](https://github.com/cilium/cilium/blob/v1.19.1/operator/pkg/model/translation/envoy_http_connection_manager.go#L45-L46)),
+and `XffNumTrustedHops` only when it is configured
+([`envoy_listener.go:292-293`](https://github.com/cilium/cilium/blob/v1.19.1/operator/pkg/model/translation/envoy_listener.go#L292-L293));
+this deployment does not configure it. Cilium's L7 policy proxy, which is not
+the gateway, sets `SkipXffAppend: true`
+([`xds_server.go:395-396`](https://github.com/cilium/cilium/blob/v1.19.1/pkg/envoy/xds_server.go#L395-L396)),
+so an L7 network policy on the server would not make in-cluster deliveries
+look forwarded.
 A sender that comes through the gateway cannot remove that element or choose
 it. A request sent straight to the Service has no such header. The server
 takes the last element of the last `X-Forwarded-For` header as the source, and
-ignores everything the sender wrote before it. An IPv6 source is its /64. A
-forwarded request whose last element is not an address shares one
-"unattributed" allowance.
+ignores everything the sender wrote before it, including bytes that are not
+text. An IPv6 source is its /64. A forwarded request whose last element is not
+an address shares one "unattributed" allowance.
 
 This is a limit on traffic from outside the cluster, and it trusts the cluster
 network:
@@ -117,12 +148,21 @@ network:
   gateway and counts as outside.
 - The state is per server pod. With N replicas behind the gateway a source can
   send up to N times the per-source figures. This deployment runs one replica.
-- At most 4096 sources are remembered, and a source is forgotten once its
-  allowance is full again (2 s idle). While 4096 sources are active at once, a
-  further source is not limited individually, only by the outside budget. A
-  flood from that many addresses can therefore fill the outside budget and
-  starve dedicated SFUs that deliver from outside; it still cannot touch
-  in-cluster deliveries.
+- At most 4096 sources are remembered. A source is remembered until it has
+  earned back what it spent: 20 ms after a single request, 2 s after a full
+  burst. A source's allowance is spent before its `Authorization` header is
+  looked at, so any request from a new address takes an entry. When the table
+  is full, sources that have earned everything back are evicted to make room.
+  Only while 4096 sources are all still spending is a further source not
+  limited individually, just by the outside budget. Keeping the table in that
+  state takes about 4096 x 50 = 200,000 requests per second spread over 4096
+  addresses (or IPv6 /64s). The eviction pass runs at most once per 256
+  per-source decisions, so up to 255 requests from new sources can go
+  untracked after a full table's sources have earned everything back.
+- Well before that, a flood from enough addresses to send 256 requests per
+  second with a well-formed `Authorization` header (six addresses at their
+  sustained rate) fills the outside budget and starves dedicated SFUs that
+  deliver from outside. Neither flood can touch in-cluster deliveries.
 
 ### Where the numbers come from
 
@@ -160,13 +200,15 @@ with ten-minute sessions produce about 13 per second, and a single large room
 is bounded by its one-at-a-time queue. 256 per second for all outside sources
 is five SFUs at that sustained rate.
 
-Those figures count deliveries started. Deliveries in progress are bounded
-separately at 32, and because LiveKit's retries are not jittered a recovering
-SFU's requests arrive together. An outside delivery's body is read first, so
-a slow sender holds no slot, and it then waits up to 250 ms for a slot. How
-large a simultaneous burst clears in that time depends on how long the server
-takes to apply a delivery, which has not been measured in production; a
-delivery that finds no slot gets `429` and LiveKit's next attempt.
+Those figures, and the two tests, count deliveries started. They leave out
+the wait for a slot. Deliveries in progress are bounded separately at 32, and
+because LiveKit's retries are not jittered a recovering SFU's requests arrive
+together. An outside delivery's body is read first, so a slow sender holds no
+slot, and it then waits up to 250 ms for a slot. How large a simultaneous
+burst clears in that time depends on how long the server takes to apply a
+delivery, which has not been measured in production; a delivery that finds no
+slot gets `429` and LiveKit's next attempt, which also spends one more of the
+source's allowance.
 
 Recheck the numbers against production once dedicated SFUs deliver from
 outside (issue #1556).

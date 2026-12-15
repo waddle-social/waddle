@@ -1051,14 +1051,16 @@ participant event must also carry the bound call's incarnation ID. A
 temporary binding or ledger failure after authentication returns HTTP 503
 so LiveKit can retry. The server never creates a call from a webhook.
 
-The webhook router limits deliveries before it reads a body, looks up a
-signing key or resolves a tenant. Which limits apply depends on how the
-delivery arrived:
+The webhook router limits deliveries before it looks up a signing key or
+resolves a tenant. The per-second limits are decided from request headers
+alone. A delivery from outside that passes them then has its body read (at
+most 64 KiB, within 2 seconds) and waits up to 250 ms for a slot. Which limits
+apply depends on how the delivery arrived:
 
 | Delivery | Limits | Over the limit |
 |---|---|---|
 | Sent straight to the in-cluster Service (the shared SFU, and a dedicated SFU in the cluster) | 512 started per second and 32 in progress, shared by all such deliveries | `429`, counted as `retryable_failure` |
-| Forwarded by the gateway (a dedicated SFU posting to the public hostname, and anything else from outside) | Per source address: 50 per second, burst 100. All sources together: 256 started per second and 32 in progress. The body must arrive within 2 seconds and fit in 64 KiB | `429`, counted as `rate_limited` |
+| Forwarded by the gateway (a dedicated SFU posting to the public hostname, and anything else from outside) | Per source address: 50 per second, burst 100. All sources together: 256 started per second and 32 in progress. The body must arrive within 2 seconds and fit in 64 KiB | `429`, counted as `rate_limited`, also for a late body. A body over 64 KiB gets `413`, counted as `decode_failed` |
 
 A flood from outside therefore cannot use up the budget the shared SFU's
 deliveries run on. These are capacity bounds, not authenticated tenant quotas.

@@ -485,6 +485,16 @@ pub fn livekit_webhook_router_with_limits(
     crate::server::routes::livekit_webhook::router_with_limits(state, limits)
 }
 
+/// Put the LiveKit webhook route's admission in front of a suite's own
+/// handler, so the suite decides how long a delivery stays in progress.
+#[cfg(feature = "test-support")]
+pub fn guard_with_livekit_webhook_ingress(
+    routes: axum::Router,
+    limits: WebhookIngressLimits,
+) -> axum::Router {
+    crate::server::routes::webhook_ingress::guard(routes, limits)
+}
+
 /// Export the webhook series a fresh pod zero-registers at startup.
 #[cfg(feature = "test-support")]
 pub fn register_livekit_webhook_counters() {

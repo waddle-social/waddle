@@ -31,7 +31,6 @@ use std::time::Duration as StdDuration;
 use axum::body::Bytes;
 use axum::extract::Extension;
 use axum::http::{HeaderMap, StatusCode};
-use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
@@ -55,7 +54,7 @@ use super::muc_muji_clear::{
     enqueue_muji_presence_clear_only, DepartureEvidence, WebhookEffectOutcome,
 };
 use super::webhook_delivery::{WebhookDeliveryObservation, WebhookDeliveryStore, WebhookEventId};
-use super::webhook_ingress::{admit_webhook_ingress, WebhookIngress, WebhookIngressLimits};
+use super::webhook_ingress::{self, WebhookIngressLimits};
 use super::websocket::{note_participant_left_by_call_id, WebSocketState};
 use crate::server::tenant_runtime::TenantRuntime;
 
@@ -69,13 +68,12 @@ pub(crate) fn router_with_limits(
     websocket_state: Arc<WebSocketState>,
     limits: WebhookIngressLimits,
 ) -> Router {
-    Router::new()
-        .route("/api/v1/livekit/webhook", post(livekit_webhook_handler))
-        .layer(Extension(websocket_state))
-        .layer(middleware::from_fn_with_state(
-            Arc::new(WebhookIngress::new(limits)),
-            admit_webhook_ingress,
-        ))
+    webhook_ingress::guard(
+        Router::new()
+            .route("/api/v1/livekit/webhook", post(livekit_webhook_handler))
+            .layer(Extension(websocket_state)),
+        limits,
+    )
 }
 
 /// Why a delivery has no tenant ledger to run against.
