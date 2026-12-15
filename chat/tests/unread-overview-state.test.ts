@@ -975,11 +975,13 @@ describe("useUnreadOverview", () => {
     });
 
     await flushOverviewRefresh();
-    expect(queryMamThreadPage).toHaveBeenCalledTimes(4);
+    expect(queryMamThreadPage).toHaveBeenCalledTimes(3);
 
     for (const item of pending.splice(0)) item.resolve(mamPage([]));
     await flushOverviewRefresh();
     expect(queryMamThreadPage).toHaveBeenCalledTimes(4);
+    pending.pop()!.resolve(mamPage([]));
+    await flushOverviewRefresh();
     const deferredThreads = overview.groups.value[0]!.threads.filter((thread) => thread.deferredPreview);
     expect(deferredThreads).toHaveLength(2);
     for (const thread of deferredThreads) {
@@ -993,7 +995,7 @@ describe("useUnreadOverview", () => {
     }
     expect(queryMamThreadPage).toHaveBeenCalledTimes(6);
     expect(overview.groups.value[0]!.threads.filter((thread) => thread.deferredPreview)).toHaveLength(0);
-    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBe(3);
     expect(overview.groups.value[0]?.threads).toHaveLength(6);
     scope.stop();
   });

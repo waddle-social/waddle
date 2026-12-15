@@ -1005,6 +1005,9 @@ pub struct WaddleSharedFile {
     pub width: Option<u32>,
     /// Height in pixels, when supplied.
     pub height: Option<u32>,
+    /// XEP-0264 thumbnail hints for this file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thumbnails: Vec<waddle_xmpp_core::xep0264::Thumbnail>,
     /// XEP-0446 / XEP-0300 plaintext content hashes inside `<file/>`.
     /// XEP-0448 requires at least one for encrypted sends; distinct from
     /// the ciphertext hashes nested inside `encrypted`.

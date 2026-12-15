@@ -117,6 +117,8 @@ pub struct SharedFile {
     pub width: Option<u32>,
     /// Media height in pixels.
     pub height: Option<u32>,
+    /// XEP-0264 thumbnail hints for this file.
+    pub thumbnails: Vec<waddle_xmpp_core::xep0264::Thumbnail>,
     /// XEP-0446 lang-less `<desc/>` textual fallback. Mandatory on
     /// XEP-0449 sticker files (usually an emoji); optional elsewhere.
     pub desc: Option<String>,

@@ -28,6 +28,7 @@ pub mod waddle_story_reads;
 pub mod xcal;
 pub mod xcal_expansion;
 pub mod xep0201;
+pub mod xep0264;
 pub mod xep0359;
 pub mod xep0388;
 pub mod xep0388_inline;

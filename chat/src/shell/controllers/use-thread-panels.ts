@@ -238,6 +238,15 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
     { immediate: true },
   );
 
+  watch(
+    [activeThreadStack, activeRightPanel, () => ui.activePage.value, isActiveDirectDmSurface],
+    ([stack, panel, page, direct]) => {
+      const visible = page === "chat" && panel === "thread" ? stack.slice(-2) : [];
+      messaging.cancelHiddenThreads(direct ? [] : visible);
+      dmMessaging.cancelHiddenThreads(direct ? visible : []);
+    },
+  );
+
   watch(activeThreadStack, (stack, previous) => {
     normalizeActiveRightPanel();
     // Escape and breadcrumb navigation can expose previously hidden panes.

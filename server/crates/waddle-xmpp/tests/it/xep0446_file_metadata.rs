@@ -260,3 +260,23 @@ fn xep0446_human_size_boundaries() {
         );
     }
 }
+
+#[test]
+fn xep0446_preserves_multiple_xep0264_thumbnails_separately_from_original_dimensions() {
+    let file: Element = "<file xmlns='urn:xmpp:file:metadata:0'>
+        <width>1200</width><height>800</height>
+        <thumbnail xmlns='urn:xmpp:thumbs:1' uri='https://files.example.org/s' width='120' height='80'/>
+        <thumbnail xmlns='urn:xmpp:thumbs:1' uri='https://files.example.org/m' width='240' height='160'/>
+        <thumbnail xmlns='urn:xmpp:thumbs:1' uri='javascript:alert()'/>
+        <thumbnail uri='https://files.example.org/wrong-namespace'/>
+    </file>".parse().expect("fixture");
+    let parsed = parse_file_metadata_element(&file).expect("metadata");
+    assert_eq!((parsed.width, parsed.height), (Some(1200), Some(800)));
+    assert_eq!(parsed.thumbnails.len(), 2);
+    assert_eq!(parsed.thumbnails[0].width, Some(120));
+    assert_eq!(parsed.thumbnails[1].height, Some(160));
+    assert_eq!(
+        parse_file_metadata_element(&build_file_metadata_element(&parsed)).expect("metadata"),
+        parsed
+    );
+}

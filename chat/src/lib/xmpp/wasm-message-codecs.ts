@@ -2,6 +2,7 @@ import type { ExtensionAnnotation, ExtensionLaunchDescriptor, ExtensionPayloadEl
 import type { BroadcastSpan, MarkupSpan, MessageReference } from "@/lib/rich-message";
 import type { RichInlineStyle } from "@/lib/rich-message/types";
 
+import { resolveThumbnails, thumbnailUri } from "./attachment-thumbnails";
 import type { WaddleEncryptedFile } from "./extensions/encrypted-file";
 import { accountHandle, bareJidKey, barePeerJid, jidDomain, jidLocalpart, resourceOf } from "./jid";
 import type { InboxEntry } from "./inbox-types";
@@ -175,6 +176,17 @@ function stripReplyFallback<
     ...(markup?.length ? { markup } : {}),
     ...(references?.length ? { references } : {}),
     ...(broadcastSpans?.length ? { broadcastSpans } : {}),
+  };
+}
+
+function sharedFileToWasm(file: SharedFileInfo): WasmSharedFile {
+  return {
+    url: file.url, name: file.name, media_type: file.mediaType, size: file.size,
+    width: file.width, height: file.height, disposition: file.disposition,
+    ...(file.hashes?.length
+      ? { hashes: file.hashes.map((hash) => ({ algo: hash.algo, value_b64: hash.valueB64 })) }
+      : {}),
+    ...(file.encrypted ? { encrypted: encryptedToWasm(file.encrypted, file.url) } : {}),
   };
 }
 
@@ -607,7 +619,7 @@ export function roomMessageFromArchived(
   const { linkPreviews: associatedLinkPreviews, sharedFiles: associatedSharedFiles } =
     associateDirectVideoPreviews(
       linkPreviews.map((preview) => linkPreviewFromWasm(preview, decodeOptions)),
-      sharedFiles.map(sharedFileFromWasm),
+      resolveThumbnails(sharedFiles, sharedFiles.map(sharedFileFromWasm)),
     );
   const base: LiveRoomMessage = {
     id: roomPrimaryId,
@@ -782,7 +794,7 @@ export function dmMessageFromArchived(
   const { linkPreviews: associatedLinkPreviews, sharedFiles: associatedSharedFiles } =
     associateDirectVideoPreviews(
       linkPreviews.map((preview) => linkPreviewFromWasm(preview, decodeOptions)),
-      sharedFiles.map(sharedFileFromWasm),
+      resolveThumbnails(sharedFiles, sharedFiles.map(sharedFileFromWasm)),
     );
   const base: LiveDmMessage = {
     id: dmPrimaryId,
@@ -895,21 +907,26 @@ export function buildWasmSendOptions(
     wasmOpts.muc_pm = true;
   }
   if (opts.files?.length) {
-    wasmOpts.shared_files = opts.files.map((file) => ({
-      url: file.url,
-      name: file.name,
-      media_type: file.mediaType,
-      size: file.size,
-      width: file.width,
-      height: file.height,
-      // XEP-0448 requires the plaintext content hash inside <file/> for
-      // encrypted sends; the Rust builder refuses encrypted files without one.
-      ...(file.hashes?.length
-        ? { hashes: file.hashes.map((hash) => ({ algo: hash.algo, value_b64: hash.valueB64 })) }
-        : {}),
-      disposition: file.disposition,
-      ...(file.encrypted ? { encrypted: encryptedToWasm(file.encrypted, file.url) } : {}),
-    }));
+    const shares: WasmSharedFile[] = [];
+    const previews = new Set<string>();
+    for (const file of opts.files) {
+      const original = sharedFileToWasm(file);
+      shares.push(original);
+      const preview = file.thumbnail;
+      if (!preview) continue;
+      const uri = preview.encrypted ? thumbnailUri(preview) : preview.url;
+      if (!uri || !!preview.encrypted !== !!file.encrypted || (file.encrypted &&
+          (preview.encrypted?.keyB64 === file.encrypted.keyB64 || preview.encrypted?.ivB64 === file.encrypted.ivB64))) {
+        throw new Error("Invalid thumbnail encryption metadata");
+      }
+      original.thumbnails = [{ uri, media_type: preview.mediaType, width: preview.width, height: preview.height }];
+      if (preview.encrypted && !previews.has(uri)) {
+        // XEP-0447 multiple files. The Rust builder assigns distinct IDs.
+        shares.push(sharedFileToWasm(preview));
+        previews.add(uri);
+      }
+    }
+    wasmOpts.shared_files = shares;
   }
   if (opts.markup?.length) {
     const styleToWasm: Record<RichInlineStyle, string> = { strong: "bold", emphasis: "italic", deleted: "strikethrough", code: "code" };

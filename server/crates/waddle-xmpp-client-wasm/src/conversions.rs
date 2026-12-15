@@ -624,6 +624,7 @@ pub(crate) fn shared_file_to_js(file: messaging::SharedFile) -> WaddleSharedFile
         size: file.size,
         width: file.width,
         height: file.height,
+        thumbnails: file.thumbnails,
         hashes: file
             .hashes
             .into_iter()
@@ -1832,6 +1833,46 @@ mod inbound_to_js_tests {
         assert_eq!(js.references[0].ref_type, "mention");
         assert_eq!(js.references[0].uri, "xmpp:bob@example.com");
         assert!(js.references[0].anchor.is_none());
+    }
+
+    #[test]
+    fn xep0447_thumbnail_metadata_crosses_wasm_for_live_and_archived_files() {
+        let stanza: Element = "<message xmlns='jabber:client'>
+          <result xmlns='urn:xmpp:mam:2' id='mam-1' queryid='q1'>
+            <forwarded xmlns='urn:xmpp:forward:0'>
+              <delay xmlns='urn:xmpp:delay' stamp='2026-01-01T00:00:00Z'/>
+              <message xmlns='jabber:client' type='groupchat' id='m1' from='room@muc.example.org/alice'>
+                <file-sharing xmlns='urn:xmpp:sfs:0' disposition='inline'>
+                  <file xmlns='urn:xmpp:file:metadata:0'>
+                    <media-type>image/jpeg</media-type>
+                    <thumbnail xmlns='urn:xmpp:thumbs:1' uri='https://files.example.org/preview'
+                               media-type='image/webp' width='120' height='80'/>
+                  </file>
+                  <sources><url-data xmlns='http://jabber.org/protocol/url-data' target='https://files.example.org/photo'/></sources>
+                </file-sharing>
+              </message>
+            </forwarded>
+          </result>
+        </message>".parse().expect("MAM fixture");
+        let inner = stanza
+            .get_child("result", "urn:xmpp:mam:2")
+            .expect("result")
+            .get_child("forwarded", "urn:xmpp:forward:0")
+            .expect("forwarded")
+            .get_child("message", "jabber:client")
+            .expect("message");
+        let live = inbound_to_js(parse_message_element(&String::from(inner)));
+        let archived = archived_to_js(parse_mam_archived(&String::from(&stanza))).expect("archive");
+        let expected = serde_json::json!([{
+            "uri": "https://files.example.org/preview", "media_type": "image/webp",
+            "width": 120, "height": 80,
+        }]);
+        for files in [live.shared_files, archived.shared_files] {
+            let json = serde_json::to_value(&files[0]).expect("output");
+            assert_eq!(json["thumbnails"], expected);
+            let input: WaddleSharedFile = serde_json::from_value(json).expect("input");
+            assert_eq!(input.thumbnails, files[0].thumbnails);
+        }
     }
 
     #[test]

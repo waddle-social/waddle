@@ -5,7 +5,8 @@
 // window still populate, with parity to channel thread backfill.
 
 import { describe, expect, mock, test } from "bun:test";
-import { ref } from "vue";
+import { effectScope, ref } from "vue";
+import { scheduleArchive } from "../src/lib/xmpp/archive-requests";
 import { useDmMamPaging } from "../src/dms/mam-paging";
 import type { BrowserXmppClient, LiveDmMessage } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
@@ -61,6 +62,51 @@ function harness(xmppClient: BrowserXmppClient) {
 }
 
 describe("useDmMamPaging — DM thread backfill", () => {
+  test.each(["reset", "dispose", "hide"])("%s cancels queued threads across the shared archive limit", async (action) => {
+    const pending = Promise.withResolvers<void>();
+    const slots = [1, 2].map(() => scheduleArchive(() => pending.promise));
+    const queryPersonalMamThreadPage = mock(async () => {
+      await pending.promise;
+      return { messages: [reply("late", "first", "old reply")], complete: true };
+    });
+    const scope = effectScope();
+    const { paging, messages, actionError } = scope.run(() =>
+      harness({ queryPersonalMamThreadPage } as unknown as BrowserXmppClient))!;
+    const running = paging.backfillThread("first");
+    const queued = paging.backfillThread("next");
+    if (action === "reset") paging.reset();
+    else if (action === "hide") paging.cancelHiddenThreads([]);
+    else scope.stop();
+    await queued;
+    pending.resolve();
+    await Promise.all([...slots, running]);
+    expect(queryPersonalMamThreadPage).toHaveBeenCalledTimes(1);
+    expect(messages.value).toEqual([]);
+    expect(actionError.value).toBe("");
+    scope.stop();
+  });
+
+  test("a closed thread's late page cannot finish a reopened request", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const queryPersonalMamThreadPage = mock(async () => {
+      const old = queryPersonalMamThreadPage.mock.calls.length === 1;
+      await (old ? first : second).promise;
+      return { messages: [reply(old ? "old" : "new", "root", "reply")], complete: true };
+    });
+    const { paging, messages } = harness({ queryPersonalMamThreadPage } as unknown as BrowserXmppClient);
+    const closed = paging.backfillThread("root");
+    paging.cancelHiddenThreads([]);
+    const reopened = paging.backfillThread("root");
+    first.resolve();
+    await closed;
+    expect(messages.value).toEqual([]);
+    expect(paging.loadingOlderThreadIds.value.has("root")).toBe(true);
+    second.resolve();
+    await reopened;
+    expect(messages.value.map((message) => message.id)).toEqual(["new"]);
+  });
+
   test("backfillThread fetches replies for a peer+thread and merges them", async () => {
     const queryPersonalMamThreadPage = mock(
       async (_peer: string, _thread: string, _max: number, _param: { type: string }) => ({

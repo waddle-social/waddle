@@ -6,6 +6,9 @@
 
 import { describe, expect, mock, test } from "bun:test";
 import { ref } from "vue";
+import { IDBFactory } from "fake-indexeddb";
+import { seedAccount, wireSession } from "./helpers/account-registry";
+import { writeRoomPage } from "@/channels/recent-room-pages";
 import { useChannelLiveMerge } from "../src/channels/live-merge";
 import { ChannelPendingUpdates } from "../src/channels/pending-updates";
 import { useChannelMamPaging } from "../src/channels/mam-paging";
@@ -478,12 +481,12 @@ describe("recent channel archive pages", () => {
     return { ...makeRoomMessage(id, id), archiveId: "uid-" + id, createdAt: "2026-07-01T10:00:00Z" };
   }
 
-  function harness(queryMamPage: BrowserXmppClient["queryMamPage"]) {
+  function harness(queryMamPage: BrowserXmppClient["queryMamPage"], login = session) {
     const messages = ref<TimelineMessage[]>([]);
     const activeChannelId = ref("a");
-    const auth = ref({ ...session });
+    const auth = ref({ ...login });
     const paging = useChannelMamPaging({
-      session: auth, messages, xmppClient: ref({ queryMamPage } as BrowserXmppClient),
+      session: auth, messages, xmppClient: ref({ queryMamPage, accountKey: login.account_key } as BrowserXmppClient),
       activeSpaceId: ref("space"), activeChannelId,
       currentChannel: ref(channel), firstUnseenId: ref(null), timelineEl: ref(null),
       scrollDirection: ref("bottom"), pinnedEdgeScroller: { cancelSettleLock: () => {} },
@@ -499,6 +502,29 @@ describe("recent channel archive pages", () => {
     }
     return { open, auth, paging, messages };
   }
+
+  test("a fresh timeline waits for archive access before showing a saved page", async () => {
+    const previous = globalThis.indexedDB;
+    globalThis.indexedDB = new IDBFactory();
+    try {
+      const account = await seedAccount("https://example.com", "alice@example.com", "tok");
+      const login = { ...wireSession("tok", account.bareJid), account_key: account.key };
+      await writeRoomPage(login, "a@muc.example.com", {
+        messages: [row("a")], firstArchiveId: "uid-a", lastArchiveId: "uid-a", complete: true,
+      });
+      const query = mock(async (_space, _id, _limit, cursor) => {
+        expect(messages.value).toHaveLength(0);
+        expect(cursor).toEqual({ type: "after", after: "uid-a" });
+        return { messages: [], complete: true };
+      });
+      const { messages, open } = harness(query, login);
+      expect(await open()).toBe("loaded");
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(messages.value.map(m => m.body)).toEqual(["a"]);
+    } finally {
+      globalThis.indexedDB = previous;
+    }
+  });
 
   test("returning applies only new archive events and retains the older cursor", async () => {
     const query = mock(async (_space, id, _max, param) => {

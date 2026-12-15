@@ -6,7 +6,6 @@ import { MAX_FILE_UPLOAD_BYTES } from "@/lib/xmpp/file-upload";
 import type { OutboundFileAttachment } from "@/lib/xmpp";
 import { composerLinkPreviewPayloadIsFresh, type ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
 import {
-  inferredFileDisposition,
   type DeliveryStatus,
   type MarkupSpan,
   type MessageReference,
@@ -170,16 +169,7 @@ export function useChatSend(deps: UseChatSendDeps) {
             if (thread.parent) optimistic.parentThreadId = thread.parent;
           }
           if (attachments && attachments.length > 0) {
-            optimistic.sharedFiles = attachments.map((a) => ({
-              url: a.url,
-              name: a.name,
-              mediaType: a.mediaType,
-              size: a.size,
-              ...(a.width ? { width: a.width } : {}),
-              ...(a.height ? { height: a.height } : {}),
-              disposition: inferredFileDisposition(a.mediaType, a.name ?? a.url),
-              ...(a.encrypted ? { encrypted: a.encrypted } : {}),
-            }));
+            optimistic.sharedFiles = attachments;
           }
           messages.value = [...messages.value, optimistic];
           // A thread reply lands in the thread panel; the conversation stays where it is.

@@ -34,6 +34,7 @@ export type EditableAffiliation = "member" | "admin" | "owner" | "outcast";
 export type DeliveryStatus = "queued" | "sending" | "delivered" | "failed" | "rejected";
 
 export interface TimelineSharedFile {
+  thumbnail?: TimelineSharedFile;
   name?: string;
   mediaType?: string;
   size?: number;

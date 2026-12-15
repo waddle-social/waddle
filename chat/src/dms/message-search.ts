@@ -1,4 +1,5 @@
-import { ref, type Ref } from "vue";
+import { scheduleArchive } from "@/lib/xmpp/archive-requests";
+import { getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import type { BrowserXmppClient, DmConversationScope, MessageSearchResult } from "@/lib/xmpp-client";
 
 // XEP-0313 archive query with the `query=` parameter for the DM side.
@@ -30,13 +31,16 @@ export function useDmMessageSearch(deps: UseDmMessageSearchDeps) {
   const searchResults = ref<MessageSearchResult[]>([]);
   const isSearching = ref(false);
 
-  let searchRequestId = 0;
+  let search = new AbortController();
+  if (getCurrentScope()) onScopeDispose(clearSearch);
 
   async function searchMessages(query: string) {
     const client = xmppClient.value;
     const peerJid = activePeerJid.value;
     if (!client || !peerJid) return;
-    const requestId = ++searchRequestId;
+    search.abort();
+    search = new AbortController();
+    const { signal } = search;
     const trimmed = query.trim();
     if (!trimmed) {
       searchResults.value = [];
@@ -46,39 +50,33 @@ export function useDmMessageSearch(deps: UseDmMessageSearchDeps) {
     isSearching.value = true;
     clearActionError();
     try {
-      const results = await client.searchDmMessages(
+      const results = await scheduleArchive(() => client.searchDmMessages(
         peerJid,
         trimmed,
         20,
         conversationScope?.(peerJid),
-      );
+      ), signal);
       // Race-id guard: same purpose as the channel side — drop stale
       // results from earlier queries / different peers.
       if (
-        requestId === searchRequestId &&
+        !signal.aborted &&
         xmppClient.value === client &&
         activePeerJid.value === peerJid
       ) {
         searchResults.value = results;
       }
     } catch (e) {
-      if (requestId === searchRequestId) {
+      if (!signal.aborted) {
         searchResults.value = [];
         actionError.value = normalizeError(e);
       }
     } finally {
-      if (requestId === searchRequestId) isSearching.value = false;
+      if (!signal.aborted) isSearching.value = false;
     }
   }
 
   function clearSearch() {
-    searchRequestId++;
-    searchResults.value = [];
-    isSearching.value = false;
-  }
-
-  function reset() {
-    searchRequestId++;
+    search.abort();
     searchResults.value = [];
     isSearching.value = false;
   }
@@ -88,6 +86,6 @@ export function useDmMessageSearch(deps: UseDmMessageSearchDeps) {
     isSearching,
     searchMessages,
     clearSearch,
-    reset,
+    reset: clearSearch,
   };
 }

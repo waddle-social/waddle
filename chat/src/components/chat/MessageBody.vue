@@ -83,6 +83,12 @@ const {
   attachmentKey,
   attachmentRenderKey,
   resolvedAttachmentUrl,
+  previewUrl,
+  previewError,
+  previewFailed,
+  originalUrl,
+  requestOriginal,
+  loadSelectedOriginal,
   attachmentError,
   isDecryptingAttachment,
   openLightbox,
@@ -206,6 +212,7 @@ const {
   invokeExtensionAction: invokeExtensionActionRef,
 });
 
+const compactFiles = computed(() => mediaShown.value ? [...pdfAttachments.value, ...downloadableAttachments.value] : downloadableAttachments.value);
 const isSticker = computed(() => !!props.message.isSticker && imageAttachments.value.length > 0);
 
 /** What a message from another server would fetch, named instead of loaded. */
@@ -559,13 +566,17 @@ const c = {
          not also render as a text bubble). -->
     <div v-else-if="isSticker && mediaShown">
       <img
-        v-if="mediaReady && resolvedAttachmentUrl(imageAttachments[0])"
-        :src="resolvedAttachmentUrl(imageAttachments[0])!"
+        v-if="mediaReady && previewUrl(imageAttachments[0])"
+        :src="previewUrl(imageAttachments[0])!"
         :alt="imageAttachments[0].desc ?? message.body ?? 'Sticker'"
         :class="compact ? c.stickerCompact : c.sticker"
         loading="lazy"
-        @click.stop
-        @keydown.enter.stop
+        @error="previewFailed(imageAttachments[0])"
+        @click.stop="openLightbox(imageAttachments[0])"
+        @keydown.enter.stop.prevent="openLightbox(imageAttachments[0])"
+        @keydown.space.stop.prevent="openLightbox(imageAttachments[0])"
+        role="button"
+        tabindex="0"
       />
       <div
         v-else
@@ -574,7 +585,8 @@ const c = {
         @keydown.enter.stop
       >
         <Lock />
-        <span>{{ attachmentError(imageAttachments[0]) ?? (isDecryptingAttachment(imageAttachments[0]) ? "Decrypting sticker…" : "Preparing sticker…") }}</span>
+        <span>{{ previewError(imageAttachments[0]) ?? (isDecryptingAttachment(imageAttachments[0]) ? "Decrypting sticker…" : "Preparing sticker…") }}</span>
+        <button v-if="previewError(imageAttachments[0])" type="button" :class="c.smallButton" @click.stop="downloadAttachment(imageAttachments[0])">Download</button>
       </div>
     </div>
 
@@ -855,21 +867,22 @@ const c = {
         :style="img.width && img.height ? { '--image-width': img.width, '--image-height': img.height } : undefined"
       >
         <button
-          v-if="mediaReady && resolvedAttachmentUrl(img)"
+          v-if="mediaReady && previewUrl(img)"
           type="button"
           :class="c.imageButton"
           :title="img.name ?? 'Image'"
           @click.stop="openLightbox(img)"
         >
           <img
-            :src="resolvedAttachmentUrl(img) || ''"
+            :src="previewUrl(img) || ''"
+            @error="previewFailed(img)"
             :alt="img.name ?? 'Shared image'"
             :class="compact ? c.thumb : cx(c.attachmentImage, c.contain)"
             loading="lazy"
           />
         </button>
         <div
-          v-else-if="!attachmentError(img)"
+          v-else-if="!previewError(img)"
           :class="compact ? c.size80 : c.attachmentImage"
           :aria-label="isDecryptingAttachment(img) ? 'Decrypting image…' : 'Preparing image…'"
           role="status"
@@ -881,9 +894,11 @@ const c = {
           @keydown.enter.stop
         >
           <Lock />
-          <span>{{ attachmentError(img) }}</span>
+          <span>{{ attachmentError(img) ?? previewError(img) }}</span>
+          <button v-if="img.thumbnail" type="button" :class="c.smallButton" @click.stop="openLightbox(img)">
+            Open original
+          </button>
           <button
-            v-if="!compact"
             type="button"
             :class="c.smallButton"
             @click.stop="downloadAttachment(img)"
@@ -908,6 +923,7 @@ const c = {
       v-model:open="lightboxOpen"
       v-model:index="lightboxIndex"
       :images="lightboxImages"
+      @retry="loadSelectedOriginal"
     />
 
     <!-- Inline video attachments -->
@@ -918,30 +934,36 @@ const c = {
         :class="c.card"
       >
         <video
-          v-if="mediaReady && resolvedAttachmentUrl(file)"
-          :src="resolvedAttachmentUrl(file) || ''"
+          v-if="originalUrl(file)"
+          :src="originalUrl(file)!"
           :class="c.player"
           controls
           playsinline
-          :preload="compact ? 'none' : 'metadata'"
+          autoplay
           @click.stop
           @keydown.enter.stop
           @keydown.space.stop
         />
-        <div
+        <button
           v-else
-          :class="cx(c.placeholder, c.player)"
+          type="button"
+          :class="c.media"
+          :disabled="isDecryptingAttachment(file)"
+          :aria-label="isDecryptingAttachment(file) ? 'Loading video…' : 'Play video'"
+          @click.stop="requestOriginal(file)"
         >
-          <Lock />
-          <span>{{ attachmentError(file) ?? (isDecryptingAttachment(file) ? "Decrypting video…" : "Preparing video…") }}</span>
-          <button
-            v-if="attachmentError(file)"
-            type="button"
-            :class="c.smallButton"
-            @click.stop="downloadAttachment(file)"
-          >
-            Download
-          </button>
+          <img
+            v-if="mediaReady && file.thumbnail && previewUrl(file)"
+            :src="previewUrl(file)!"
+            alt=""
+            @error="previewFailed(file)"
+          />
+          <LoaderCircle v-if="isDecryptingAttachment(file)" aria-hidden="true" />
+          <Play v-else aria-hidden="true" />
+        </button>
+        <div v-if="attachmentError(file)" :class="c.fileError">
+          {{ attachmentError(file) }}
+          <button type="button" :class="c.smallButton" @click.stop="downloadAttachment(file)">Download</button>
         </div>
         <div :class="c.fileMeta">
           {{ file.name ?? "Video" }} · {{ file.mediaType ?? "video" }}
@@ -1002,25 +1024,19 @@ const c = {
           :class="c.card"
         >
           <iframe
-            v-if="mediaReady && resolvedAttachmentUrl(file)"
-            :src="resolvedAttachmentUrl(file) || ''"
+            v-if="originalUrl(file)"
+            :src="originalUrl(file)!"
             :title="file.name ?? 'PDF document'"
             :class="c.pdf"
           />
-          <div
-            v-else
-            :class="cx(c.placeholder, c.pdf)"
-          >
-            <Lock />
-            <span>{{ attachmentError(file) ?? (isDecryptingAttachment(file) ? "Decrypting PDF…" : "Preparing PDF…") }}</span>
-            <button
-              v-if="attachmentError(file)"
-              type="button"
-              :class="c.smallButton"
-              @click="downloadAttachment(file)"
-            >
-              Download
+          <div v-else :class="c.column">
+            <button type="button" :class="c.smallButton" :disabled="isDecryptingAttachment(file)" @click.stop="requestOriginal(file)">
+              {{ isDecryptingAttachment(file) ? "Loading PDF…" : "Open PDF" }}
             </button>
+            <div v-if="attachmentError(file)" :class="c.fileError">
+              {{ attachmentError(file) }}
+              <button type="button" :class="c.smallButton" @click.stop="downloadAttachment(file)">Download</button>
+            </div>
           </div>
           <div :class="c.fileMeta">
             {{ file.name ?? "PDF" }} · {{ file.mediaType ?? "application/pdf" }}
@@ -1079,11 +1095,11 @@ const c = {
     <template v-else>
       <!-- Compact: PDF + downloadables as uniform chip row -->
       <div
-        v-if="(pdfAttachments.length + downloadableAttachments.length) > 0"
+        v-if="compactFiles.length > 0"
         :class="c.columnTight"
       >
         <template
-          v-for="file in [...pdfAttachments, ...downloadableAttachments]"
+          v-for="file in compactFiles"
           :key="attachmentKey(file)"
         >
           <a
@@ -1098,15 +1114,15 @@ const c = {
             <span>{{ file.name ?? "Attachment" }}</span>
             <span v-if="file.size" :class="c.muted">{{ formatFileSize(file.size) }}</span>
           </a>
-          <span
+          <button
             v-else
+            type="button"
             :class="c.fileChip"
-            data-muted
-            title="Decrypting…"
+            @click.stop="downloadAttachment(file)"
           >
-            <Lock aria-hidden="true" />
+            <FileDown aria-hidden="true" />
             <span>{{ file.name ?? "Encrypted attachment" }}</span>
-          </span>
+          </button>
         </template>
       </div>
     </template>

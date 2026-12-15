@@ -153,6 +153,7 @@ pub(crate) fn send_options_from_js(options: JsValue) -> Result<SendMessageOption
                 size: file.size,
                 width: file.width,
                 height: file.height,
+                thumbnails: file.thumbnails,
                 desc: None,
                 hashes,
                 disposition,

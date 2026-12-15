@@ -32,6 +32,15 @@ describe("media from other servers", () => {
     expect(remoteMediaSource(message({ authorJid: "bob@remote.test", isSelf: true }), HOME)).toBeNull();
   });
 
+  test("a thumbnail cannot silently add another host to a room message", () => {
+    const thumbnail = { url: "https://files.test/thumb", disposition: "inline" as const };
+    const sharedFiles = [{ url: "https://files.test/original", disposition: "inline" as const, thumbnail }];
+    const post = message({ authorOccupantJid: "room@home.test/bob", sharedFiles });
+    expect(remoteMediaSource(post, HOME)).toBeNull();
+    thumbnail.url = "https://other.test/thumb";
+    expect(remoteMediaSource(post, HOME)).toBe("other.test");
+  });
+
   test("a sender on a home component loads", () => {
     const home = { ...HOME, components: ["extensions.home.test"] };
     expect(remoteMediaSource(message({ authorJid: "plugin@extensions.home.test" }), home)).toBeNull();

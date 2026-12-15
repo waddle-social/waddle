@@ -1,3 +1,4 @@
+import { scheduleArchive } from "@/lib/xmpp/archive-requests";
 import { onScopeDispose, ref, watch, type Ref } from "vue";
 import type { BrowserXmppClient, DmConversation, LiveRoomMessage } from "@/lib/xmpp-client";
 import { barePeerJid } from "@/lib/xmpp-client";
@@ -262,14 +263,6 @@ function liveRoomMessagesFromArchived(
   });
 }
 
-async function loadPreviews(tasks: Array<() => Promise<void>>) {
-  let cursor = 0;
-  async function pump(): Promise<void> {
-    while (cursor < tasks.length) await tasks[cursor++]!();
-  }
-  await Promise.all(Array.from({ length: Math.min(AUTO_PREVIEWS, tasks.length) }, pump));
-}
-
 // ---------------------------------------------------------------------------
 // Composable
 // ---------------------------------------------------------------------------
@@ -324,14 +317,14 @@ export function useUnreadOverview(deps: {
 
   // Keep only current inbox revisions. Sharing the promise also handles
   // duplicate inbox updates while the first archive query is in flight.
-  const previews = new Map<string, Promise<TimelineMessage[]>>();
+  const previews = new Map<string, { task: Promise<TimelineMessage[]>; controller: AbortController }>();
   const requested = new Set<string>();
 
   async function roomPreview(
     client: UnreadOverviewClient,
     session: WaddleSession,
     { channel, roomJid }: UnreadRoomCandidate,
-    key: string,
+    signal: AbortSignal,
     unread: number,
     threadId?: string,
   ): Promise<TimelineMessage[]> {
@@ -352,7 +345,7 @@ export function useUnreadOverview(deps: {
       if (
         missingTargets.length === 0
         || deps.xmppClient.value !== client || deps.session.value !== session
-        || !previews.has(key)
+        || signal.aborted
         || !client.fetchRoomMessagesByStanzaIds
       ) {
         return timeline;
@@ -364,7 +357,7 @@ export function useUnreadOverview(deps: {
           channelId,
           missingTargets,
         );
-        if (!previews.has(key)) return timeline;
+        if (signal.aborted) return timeline;
         const targetMessages = liveRoomMessagesFromArchived(
           session,
           roomJid,
@@ -413,6 +406,7 @@ export function useUnreadOverview(deps: {
 
   function invalidatePreviews() {
     // An edit can leave the inbox count and latest stanza unchanged.
+    for (const preview of previews.values()) preview.controller.abort();
     previews.clear();
   }
 
@@ -440,7 +434,7 @@ export function useUnreadOverview(deps: {
     function plan(
       target: { deferredPreview?: string },
       key: string,
-      load: () => Promise<TimelineMessage[]>,
+      load: (signal: AbortSignal) => Promise<TimelineMessage[]>,
       apply: (rows: TimelineMessage[]) => void,
       after?: string,
     ) {
@@ -451,15 +445,21 @@ export function useUnreadOverview(deps: {
       active.add(key);
       tasks.push(async () => {
         // A room can be marked read while its channel preview loads.
-        if (after) await previews.get(after);
+        if (after) await previews.get(after)?.task;
         if (serial !== requestSerial) return;
-        let task = previews.get(key);
-        task ??= load().catch((err) => {
-          if (previews.get(key) === task) previews.delete(key);
-          throw err;
-        });
-        previews.set(key, task);
-        apply(await task);
+        let preview = previews.get(key);
+        if (!preview) {
+          const controller = new AbortController();
+          const { signal } = controller;
+          const task = scheduleArchive(() => load(signal), signal).catch((err) => {
+            if (signal.aborted) return [];
+            previews.delete(key);
+            throw err;
+          });
+          preview = { task, controller };
+          previews.set(key, preview);
+        }
+        apply(await preview.task);
       });
     }
 
@@ -487,7 +487,7 @@ export function useUnreadOverview(deps: {
         const entry = inbox.channels.get(roomJid);
         const key = JSON.stringify([...identity, channelUnread, entry?.lastUpdated, entry?.lastStanzaId]);
         channelKey = key;
-        plan(card, key, () => roomPreview(client, session, room, key, channelUnread),
+        plan(card, key, (signal) => roomPreview(client, session, room, signal, channelUnread),
           (rows) => { card.channelMessages = rows; });
       }
       for (const thread of room.threads) {
@@ -495,17 +495,21 @@ export function useUnreadOverview(deps: {
         const item: UnreadThreadGroup = { threadId, title, unreadCount: unread, messages: [] };
         card.threads.push(item);
         const key = JSON.stringify([...identity, threadId, unread, lastUpdated, lastStanzaId]);
-        plan(item, key, () => roomPreview(client, session, room, key, unread, threadId),
+        plan(item, key, (signal) => roomPreview(client, session, room, signal, unread, threadId),
           (rows) => { item.messages = rows; }, channelKey);
       }
       return card;
     });
-    for (const key of previews.keys()) if (!active.has(key)) previews.delete(key);
+    for (const [key, preview] of previews) {
+      if (active.has(key)) continue;
+      preview.controller.abort();
+      previews.delete(key);
+    }
     for (const key of requested) if (!active.has(key)) requested.delete(key);
     isLoading.value = true;
     error.value = null;
     try {
-      await loadPreviews(tasks);
+      await Promise.all(tasks.map((task) => task()));
       if (serial === requestSerial) groups.value = cards;
     } catch (err) {
       if (serial === requestSerial) error.value = err instanceof Error ? err.message : String(err);
@@ -516,7 +520,7 @@ export function useUnreadOverview(deps: {
 
   watch([deps.xmppClient, deps.session], () => {
     requestSerial += 1;
-    previews.clear();
+    invalidatePreviews();
     requested.clear();
     groups.value = [];
   }, { flush: "sync" });
@@ -529,7 +533,7 @@ export function useUnreadOverview(deps: {
   onScopeDispose(() => {
     disposed = true;
     requestSerial += 1;
-    previews.clear();
+    invalidatePreviews();
     isLoading.value = false;
   });
 

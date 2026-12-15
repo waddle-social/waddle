@@ -73,3 +73,20 @@ When Faro is configured, sum the `count` values of
 Investigate three or more failures for one release in five minutes by
 checking its asset availability and cache headers. The counter includes
 network failures and does not establish that a deployment removed a file.
+
+## Attachment previews
+
+For supported images and videos, the browser creates a static preview with a
+maximum edge of 480 pixels and a maximum size of 256 KiB. If the browser cannot
+create or upload a preview, it sends only the encrypted original.
+
+Each file has its own XEP-0447 share and XEP-0448 source with a fresh AES-GCM
+key and IV. Both uploads contain ciphertext. The original's XEP-0446 metadata
+includes an XEP-0264 thumbnail URI. Waddle uses an RFC 6920
+`ni:///sha-256;<base64url>` URI to identify the preview by its plaintext
+XEP-0300 hash. The receiver resolves this name only within the same message
+and checks the hash after decryption.
+
+This association is a Waddle convention. Other clients can show two files.
+The keys travel in the XMPP message. File encryption alone does not hide them
+from the XMPP server.

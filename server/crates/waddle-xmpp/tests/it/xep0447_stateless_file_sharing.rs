@@ -45,7 +45,17 @@ fn xep0447_namespaces_match_spec() {
 
 #[test]
 fn xep0447_full_sharing_survives_serialize_reparse_round_trip() {
-    let original = sample_sharing();
+    use waddle_xmpp_core::xep0264::Thumbnail;
+    let mut original = sample_sharing();
+    original.metadata.thumbnails.push(Thumbnail {
+        uri: "https://files.example.com/thumb.png"
+            .to_owned()
+            .try_into()
+            .expect("HTTPS"),
+        media_type: None,
+        width: Some(128),
+        height: Some(96),
+    });
     let elem = build_file_sharing_element(&original);
     let xml = String::from(&elem);
     let reparsed: Element = xml.parse().expect("built element must reparse");

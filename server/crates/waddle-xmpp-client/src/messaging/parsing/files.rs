@@ -2,6 +2,7 @@
 
 use crate::stickers::StickerHash;
 use minidom::Element;
+use waddle_xmpp_core::xep0264::Thumbnail;
 
 use super::super::namespaces::{NS_FILE_METADATA, NS_SFS, NS_URL_DATA};
 use super::super::types::{SharedFile, SharedFileDisposition};
@@ -16,6 +17,7 @@ pub(super) fn parse_shared_file(reference_el: &Element) -> Option<SharedFile> {
     let mut size: Option<u64> = None;
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
+    let mut thumbnails = Vec::new();
     let mut disposition: Option<String> = None;
 
     for child in reference_el.children() {
@@ -31,10 +33,13 @@ pub(super) fn parse_shared_file(reference_el: &Element) -> Option<SharedFile> {
             size = child
                 .get_child("size", NS_FILE_METADATA)
                 .and_then(|e| e.text().parse().ok());
-            if let Some(thumb) = child.get_child("thumbnail", NS_FILE_METADATA) {
-                width = thumb.attr("width").and_then(|v| v.parse().ok());
-                height = thumb.attr("height").and_then(|v| v.parse().ok());
-            }
+            width = child
+                .get_child("width", NS_FILE_METADATA)
+                .and_then(|e| e.text().parse().ok());
+            height = child
+                .get_child("height", NS_FILE_METADATA)
+                .and_then(|e| e.text().parse().ok());
+            thumbnails = child.children().filter_map(Thumbnail::parse).collect();
             if let Some(disp) = child.get_child("disposition", NS_FILE_METADATA) {
                 disposition = Some(disp.text());
             }
@@ -50,6 +55,7 @@ pub(super) fn parse_shared_file(reference_el: &Element) -> Option<SharedFile> {
         size,
         width,
         height,
+        thumbnails,
         desc: None,
         hashes: Vec::new(),
         disposition,
@@ -64,12 +70,14 @@ pub(super) fn parse_file_sharing_element(file_sharing_el: &Element) -> Option<Sh
     let mut size: Option<u64> = None;
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
+    let mut thumbnails = Vec::new();
     let disposition_attr = file_sharing_el.attr("disposition");
     let mut encrypted = None;
     let mut desc: Option<String> = None;
     let mut hashes: Vec<StickerHash> = Vec::new();
 
     if let Some(file_el) = file_sharing_el.get_child("file", NS_FILE_METADATA) {
+        thumbnails = file_el.children().filter_map(Thumbnail::parse).collect();
         name = file_el
             .get_child("name", NS_FILE_METADATA)
             .map(|e| e.text());
@@ -135,6 +143,7 @@ pub(super) fn parse_file_sharing_element(file_sharing_el: &Element) -> Option<Sh
         size,
         width,
         height,
+        thumbnails,
         desc,
         hashes,
         disposition,

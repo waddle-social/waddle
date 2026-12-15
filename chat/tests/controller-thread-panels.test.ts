@@ -57,10 +57,10 @@ function makeHarness() {
     channels: ref<ChannelSummary[]>([]),
   } as unknown as ReturnType<typeof useWaddleDirectory>;
   const messaging = {
-    backfillThread: channelBackfill,
+    backfillThread: channelBackfill, cancelHiddenThreads: () => {},
   } as unknown as ReturnType<typeof useChannelMessages>;
   const dmMessaging = {
-    backfillThread: dmBackfill,
+    backfillThread: dmBackfill, cancelHiddenThreads: () => {},
   } as unknown as ReturnType<typeof useDirectMessages>;
   const dmConversations = {
     activePeerJid,

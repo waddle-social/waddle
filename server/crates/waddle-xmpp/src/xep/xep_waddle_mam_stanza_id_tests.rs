@@ -270,7 +270,9 @@ async fn stanza_id_filter_preserves_rich_payload_roundtrip() {
     // minidom::Element::builder per the XML-generation hard rule.
     const CLIENT_NS: &str = "jabber:client";
     const OMEMO_AXOLOTL_NS: &str = "eu.siacs.conversations.axolotl";
-    const SFS_NS: &str = "urn:xmpp:sfs:0";
+    use crate::xep::xep0446::FileMetadata;
+    use crate::xep::xep0447::{build_file_sharing_element, FileSharing, NS_SFS};
+    use waddle_xmpp_core::xep0264::Thumbnail;
 
     let encrypted_header = Element::builder("header", OMEMO_AXOLOTL_NS)
         .attr(minidom::rxml::xml_ncname!("sid").to_owned(), "12345")
@@ -279,11 +281,19 @@ async fn stanza_id_filter_preserves_rich_payload_roundtrip() {
         .append(encrypted_header)
         .build();
 
-    let file_name = Element::builder("name", SFS_NS).append("photo.jpg").build();
-    let file = Element::builder("file", SFS_NS).append(file_name).build();
-    let file_sharing = Element::builder("file-sharing", SFS_NS)
-        .append(file)
-        .build();
+    let mut metadata = FileMetadata::new().with_name("photo.jpg");
+    metadata.thumbnails.push(Thumbnail {
+        uri: "https://files.example.com/thumb.jpg"
+            .to_owned()
+            .try_into()
+            .expect("HTTPS"),
+        media_type: None,
+        width: Some(120),
+        height: Some(80),
+    });
+    let file_sharing = build_file_sharing_element(
+        &FileSharing::new(metadata).with_url("https://files.example.com/photo.jpg"),
+    );
 
     let message = Element::builder("message", CLIENT_NS)
         .attr(
@@ -293,7 +303,7 @@ async fn stanza_id_filter_preserves_rich_payload_roundtrip() {
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "groupchat")
         .attr(minidom::rxml::xml_ncname!("id").to_owned(), "sid-rich")
         .append(encrypted)
-        .append(file_sharing)
+        .append(file_sharing.clone())
         .build();
 
     let rich_stanza_xml = String::from(&message);
@@ -366,11 +376,5 @@ async fn stanza_id_filter_preserves_rich_payload_roundtrip() {
         "<encrypted xmlns='eu.siacs.conversations.axolotl'/> must survive the round-trip"
     );
 
-    let has_file_sharing = inner
-        .children()
-        .any(|e| e.ns() == "urn:xmpp:sfs:0" && e.name() == "file-sharing");
-    assert!(
-        has_file_sharing,
-        "<file-sharing xmlns='urn:xmpp:sfs:0'/> must survive the round-trip"
-    );
+    assert_eq!(inner.get_child("file-sharing", NS_SFS), Some(&file_sharing));
 }

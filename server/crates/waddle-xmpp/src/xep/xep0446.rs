@@ -28,6 +28,7 @@
 use minidom::Element;
 use std::convert::TryFrom;
 use thiserror::Error;
+use waddle_xmpp_core::xep0264::Thumbnail;
 use xmpp_parsers::message::Message;
 
 /// Namespace for XEP-0446 File Metadata.
@@ -56,6 +57,8 @@ pub struct FileMetadata {
     pub height: Option<u32>,
     /// Human-readable description.
     pub desc: Option<String>,
+    /// XEP-0264 thumbnail hints for this file.
+    pub thumbnails: Vec<Thumbnail>,
     /// Audio/video length in milliseconds.
     pub length_ms: Option<u64>,
 }
@@ -71,6 +74,7 @@ impl FileMetadata {
             height: None,
             desc: None,
             length_ms: None,
+            thumbnails: Vec::new(),
         }
     }
 
@@ -220,6 +224,7 @@ pub fn parse_file_metadata_element(elem: &Element) -> Result<FileMetadata, FileM
         height: dimension_child("height")?,
         desc: text_child("desc"),
         length_ms: num_child("length"),
+        thumbnails: elem.children().filter_map(Thumbnail::parse).collect(),
     })
 }
 
@@ -257,6 +262,9 @@ pub fn build_file_metadata_element(meta: &FileMetadata) -> Element {
         append_text(&mut file, "length", &length_ms.to_string());
     }
 
+    for thumbnail in &meta.thumbnails {
+        file.append_child(thumbnail.to_element());
+    }
     file
 }
 

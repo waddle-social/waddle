@@ -36,6 +36,7 @@ interface WasmEncryptedFile {
 }
 
 export interface WasmSharedFile {
+  thumbnails?: Array<{ uri: string; media_type?: string; width?: number; height?: number }>;
   url: string;
   name?: string;
   media_type?: string;
@@ -590,17 +591,7 @@ export interface WasmSendOptions {
   chat_state_active?: boolean;
   /** XEP-0045 §7.5 MUC private message marker. */
   muc_pm?: boolean;
-  shared_files?: Array<{
-    url: string;
-    name?: string;
-    media_type?: string;
-    size?: number;
-    width?: number;
-    height?: number;
-    hashes?: WasmEncryptedFileHash[];
-    disposition: string;
-    encrypted?: WasmEncryptedFile;
-  }>;
+  shared_files?: WasmSharedFile[];
   markup_spans?: WasmMarkupSpan[];
   references?: WasmReference[];
   /** Room sends: resolve typed `@label` tokens to XEP-0372 mention references. */

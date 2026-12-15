@@ -2,6 +2,7 @@ import type { MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import type { EncryptedFileHash, WaddleEncryptedFile } from "./extensions/encrypted-file";
 
 export interface OutboundFileAttachment {
+  thumbnail?: OutboundFileAttachment;
   url: string;
   name: string;
   mediaType: string;

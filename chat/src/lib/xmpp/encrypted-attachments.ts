@@ -1,3 +1,5 @@
+import { readLimitedBody } from "@/lib/composer-paste/read-limited-body";
+import { MAX_THUMBNAIL_BYTES } from "./attachment-thumbnails";
 import { markSensitiveUrlForTelemetry } from "@/lib/telemetry";
 import type { EncryptedFileHash, WaddleEncryptedFile } from "./extensions/encrypted-file";
 
@@ -111,8 +113,8 @@ export function hasEncryptedAttachmentMetadata(
   return !!attachment.encrypted?.cipher && !!attachment.encrypted?.keyB64 && !!attachment.encrypted?.ivB64;
 }
 
-export function encryptedAttachmentKey(attachment: EncryptedAttachmentDescriptor): string {
-  return encryptionCacheKey(attachment);
+export function encryptedAttachmentKey(attachment: EncryptedAttachmentDescriptor, options?: { thumbnail?: boolean }): string {
+  return (options?.thumbnail ? "thumbnail:" : "") + encryptionCacheKey(attachment);
 }
 
 export async function prepareEncryptedAttachmentUpload(
@@ -252,8 +254,9 @@ function rememberBlob(key: string, blob: Blob): void {
 
 export async function decryptEncryptedAttachment(
   attachment: EncryptedAttachmentDescriptor & { encrypted: WaddleEncryptedFile },
+  options?: { thumbnail?: boolean },
 ): Promise<Blob> {
-  const cacheKey = encryptionCacheKey(attachment);
+  const cacheKey = encryptedAttachmentKey(attachment, options);
   const cached = decryptedBlobs.get(cacheKey);
   if (cached) {
     decryptedBlobs.delete(cacheKey);
@@ -272,11 +275,21 @@ export async function decryptEncryptedAttachment(
         if (!response.ok) {
           throw new Error(`Failed to fetch encrypted attachment with HTTP ${response.status}`);
         }
-        const ciphertext = await response.arrayBuffer();
+        const ciphertext = options?.thumbnail
+          ? (await readLimitedBody(response, MAX_THUMBNAIL_BYTES + 16))?.buffer
+          : await response.arrayBuffer();
+        if (!ciphertext) throw new Error("Thumbnail exceeds the size limit");
         const decrypted = await decryptCiphertext(ciphertext, attachment.encrypted);
         const plaintext = truncateToDeclaredSize(decrypted, attachment.size);
         await verifyPlaintextHashes(plaintext, attachment.hashes);
-        return new Blob([plaintext], { type: attachment.mediaType || "application/octet-stream" });
+        const blob = new Blob([plaintext], { type: attachment.mediaType || "application/octet-stream" });
+        if (options?.thumbnail) {
+          const image = await createImageBitmap(blob);
+          const valid = image.width <= 1024 && image.height <= 1024;
+          image.close();
+          if (!valid) throw new Error("Invalid thumbnail dimensions");
+        }
+        return blob;
       } catch (error) {
         lastError = error;
       }

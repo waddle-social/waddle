@@ -23,7 +23,8 @@ type ReadonlyRef<T> = Readonly<Ref<T>>;
 type LightboxImage = {
   sourceId: string;
   fingerprint: string;
-  url: string;
+  url: string | null;
+  error?: string;
   name?: string;
   width?: number;
   height?: number;
@@ -47,46 +48,25 @@ export function useMessageAttachments(
   const sharedFiles = computed(() => message.value.sharedFiles ?? []);
   const isInlineImageBodyUrl = computed(() => sharedFiles.value.length === 0 && isImageUrl(message.value.body));
 
-  const imageAttachments = computed(() =>
-    sharedFiles.value.filter((f) =>
-      f.disposition === "inline" && isImageFile(f.mediaType, f.url),
-    ),
-  );
-  const videoAttachments = computed(() =>
-    sharedFiles.value.filter((f) =>
-      f.disposition === "inline"
-      && !isImageFile(f.mediaType, f.url)
-      && isVideoFile(f.mediaType, f.url),
-    ),
-  );
-  const audioAttachments = computed(() =>
-    sharedFiles.value.filter((f) =>
-      f.disposition === "inline"
-      && !isImageFile(f.mediaType, f.url)
-      && !isVideoFile(f.mediaType, f.url)
-      && isAudioFile(f.mediaType, f.url),
-    ),
-  );
-  const pdfAttachments = computed(() =>
-    sharedFiles.value.filter((f) =>
-      f.disposition === "inline"
-      && !isImageFile(f.mediaType, f.url)
-      && !isVideoFile(f.mediaType, f.url)
-      && !isAudioFile(f.mediaType, f.url)
-      && isPdfFile(f.mediaType, f.url),
-    ),
-  );
-  const downloadableAttachments = computed(() =>
-    sharedFiles.value.filter((f) =>
-      f.disposition !== "inline"
-      || (
-        !isImageFile(f.mediaType, f.url)
-        && !isVideoFile(f.mediaType, f.url)
-        && !isAudioFile(f.mediaType, f.url)
-        && !isPdfFile(f.mediaType, f.url)
-      ),
-    ),
-  );
+  // XEP-0447: attachment disposition, missing type and unsupported type
+  // are download-only. A filename must not override a declared video/PDF.
+  function displayKind(file: TimelineSharedFile) {
+    const type = file.mediaType?.split(";")[0]?.trim().toLowerCase();
+    if (file.disposition !== "inline" || !type) return "download";
+    if (isImageFile(type)) return "image";
+    if (isVideoFile(type)) return "video";
+    if (isAudioFile(type)) return "audio";
+    if (isPdfFile(type)) return "pdf";
+    return "download";
+  }
+  function filesOfKind(kind: ReturnType<typeof displayKind>) {
+    return computed(() => sharedFiles.value.filter((file) => displayKind(file) === kind));
+  }
+  const imageAttachments = filesOfKind("image");
+  const videoAttachments = filesOfKind("video");
+  const audioAttachments = filesOfKind("audio");
+  const pdfAttachments = filesOfKind("pdf");
+  const downloadableAttachments = filesOfKind("download");
   const displayBody = computed(() => {
     const body = message.value.body;
     if (!body) return "";
@@ -154,7 +134,7 @@ export function useMessageAttachments(
     return id;
   }
 
-  function lightboxImage(sourceId: string, fingerprint: string, url: string, file?: TimelineSharedFile): LightboxImage {
+  function lightboxImage(sourceId: string, fingerprint: string, url: string | null, file?: TimelineSharedFile): LightboxImage {
     const img: LightboxImage = { sourceId, fingerprint, url };
     if (file?.name) img.name = file.name;
     if (file?.width) img.width = file.width;
@@ -210,6 +190,26 @@ export function useMessageAttachments(
     return decryptedAttachmentUrls.value[attachmentKey(file)] ?? null;
   }
 
+  function previewKey(file: TimelineSharedFile): string {
+    return file.thumbnail ? encryptedAttachmentKey(file.thumbnail, { thumbnail: true }) : attachmentKey(file);
+  }
+
+  function previewUrl(file: TimelineSharedFile): string | null {
+    if (previewError(file)) return null;
+    if (!file.thumbnail) return resolvedAttachmentUrl(file);
+    return file.thumbnail.encrypted
+      ? decryptedAttachmentUrls.value[previewKey(file)] ?? null
+      : safeAttachmentUrl(file.thumbnail.url);
+  }
+
+  function previewError(file: TimelineSharedFile): string | null {
+    return decryptedAttachmentErrors.value[previewKey(file)] ?? null;
+  }
+
+  function previewFailed(file: TimelineSharedFile) {
+    setAttachmentError(previewKey(file), "Preview unavailable.");
+  }
+
   function attachmentError(file: TimelineSharedFile): string | null {
     return decryptedAttachmentErrors.value[attachmentKey(file)] ?? null;
   }
@@ -218,11 +218,13 @@ export function useMessageAttachments(
     return !!decryptingAttachmentKeys.value[attachmentKey(file)];
   }
 
-  async function ensureAttachmentReady(file: TimelineSharedFile, persist = false): Promise<string | null> {
+  async function ensureAttachmentReady(original: TimelineSharedFile, persist = false, thumbnail = false): Promise<string | null> {
     if (disposed) return null;
+    const file = thumbnail ? original.thumbnail : original;
+    if (!file) return null;
     if (!hasEncryptedAttachmentMetadata(file)) return safeAttachmentUrl(file.url);
     if (typeof window === "undefined" || typeof URL === "undefined") return null;
-    const key = attachmentKey(file);
+    const key = thumbnail ? previewKey(original) : attachmentKey(file);
     const existing = decryptedAttachmentUrls.value[key];
     if (existing) return existing;
     // A user download can share a preview fetch but needs its own URL.
@@ -232,14 +234,14 @@ export function useMessageAttachments(
     setAttachmentFlag(flag, true);
     setAttachmentError(key);
     try {
-      const blob = await decryptEncryptedAttachment(file);
+      const blob = await decryptEncryptedAttachment(file, { thumbnail });
       const objectUrl = URL.createObjectURL(blob);
       if (disposed) {
         URL.revokeObjectURL(objectUrl);
         return null;
       }
       if (!persist) return objectUrl;
-      const stillVisible = previewableAttachments.value.some((attachment) => attachmentKey(attachment) === key);
+      const stillVisible = mediaAllowed.value && activeKeys.value.has(key);
       if (!stillVisible) {
         URL.revokeObjectURL(objectUrl);
         return null;
@@ -260,6 +262,20 @@ export function useMessageAttachments(
     ...audioAttachments.value,
     ...pdfAttachments.value,
   ]);
+
+  const activeKeys = computed(() => new Set(previewableAttachments.value.flatMap((file) =>
+    [attachmentKey(file), previewKey(file)],
+  )));
+  const requestedOriginals = ref(new Set<string>());
+  function originalUrl(file: TimelineSharedFile) {
+    return requestedOriginals.value.has(attachmentKey(file)) ? resolvedAttachmentUrl(file) : null;
+  }
+
+  function requestOriginal(file: TimelineSharedFile) {
+    if (!mediaAllowed.value) return;
+    requestedOriginals.value.add(attachmentKey(file));
+    return ensureAttachmentReady(file, true);
+  }
 
   const mediaAllowed = computed(() => options.mediaAllowed?.value ?? true);
   // Observe only rows with media. Keep playback and lightboxes alive when
@@ -297,18 +313,27 @@ export function useMessageAttachments(
   ) : undefined;
   const stopPreviewableAttachmentsWatchHandle = watch(
     [previewableAttachments, mediaReady],
-    ([attachments, allowed], _, onCleanup) => {
+    ([, allowed], _, onCleanup) => {
       if (typeof window === "undefined") return;
-      const activeKeys = new Set(attachments.map((attachment) => attachmentKey(attachment)));
+      for (const key of requestedOriginals.value) {
+        if (!allowed || !activeKeys.value.has(key)) requestedOriginals.value.delete(key);
+      }
       for (const key of Object.keys(decryptedAttachmentUrls.value)) {
-        if (!activeKeys.has(key)) revokeAttachmentUrl(key);
+        if (!allowed || !activeKeys.value.has(key)) revokeAttachmentUrl(key);
       }
       if (!allowed) return;
-      for (const attachment of attachments) {
-        if (!hasEncryptedAttachmentMetadata(attachment)) continue;
-        const key = attachmentKey(attachment);
+      // Video and PDF originals require a click. Legacy inline images
+      // and audio retain viewport loading when no thumbnail exists.
+      const automatic = [
+        ...imageAttachments.value,
+        ...audioAttachments.value,
+        ...videoAttachments.value.filter((file) => file.thumbnail),
+      ];
+      for (const attachment of automatic) {
+        if (!hasEncryptedAttachmentMetadata(attachment.thumbnail ?? attachment)) continue;
+        const key = previewKey(attachment);
         if (decryptedAttachmentUrls.value[key] || decryptingAttachmentKeys.value[key]) continue;
-        const cancel = scheduleEncryptedPreview(key, () => void ensureAttachmentReady(attachment, true));
+        const cancel = scheduleEncryptedPreview(key, () => void ensureAttachmentReady(attachment, true, !!attachment.thumbnail));
         if (cancel) onCleanup(cancel);
       }
     },
@@ -318,8 +343,10 @@ export function useMessageAttachments(
   const attachmentLightboxImages = computed(() => {
     return imageAttachments.value.flatMap((f) => {
       const resolvedUrl = resolvedAttachmentUrl(f);
-      if (!resolvedUrl) return [];
-      return [lightboxImage(attachmentInstanceId(f), attachmentFingerprint(f), resolvedUrl, f)];
+      if (!resolvedUrl && !(f.thumbnail && hasEncryptedAttachmentMetadata(f))) return [];
+      const image = lightboxImage(attachmentInstanceId(f), attachmentFingerprint(f), resolvedUrl, f);
+      if (!resolvedUrl) image.error = attachmentError(f) ?? undefined;
+      return [image];
     });
   });
 
@@ -397,9 +424,20 @@ export function useMessageAttachments(
     lightboxSelectedImage.value = null;
   }
 
+  function loadSelectedOriginal() {
+    const selected = lightboxImages.value[lightboxIndex.value];
+    if (!lightboxOpen.value || !selected || selected.url || !mediaAllowed.value) return;
+    const file = imageAttachments.value.find((image) => attachmentInstanceId(image) === selected.sourceId);
+    if (file) void ensureAttachmentReady(file, true);
+  }
+  // Arrow keys and the navigation buttons select originals one at a time.
+  const stopLoadingOriginal = watch(
+    () => lightboxOpen.value ? lightboxSelectedImage.value?.sourceId : null,
+    loadSelectedOriginal,
+  );
+
   function openLightbox(file: TimelineSharedFile) {
-    const resolvedUrl = resolvedAttachmentUrl(file);
-    if (!resolvedUrl) return;
+    if (!mediaAllowed.value) return;
     const sourceId = attachmentInstanceId(file);
     const index = lightboxImages.value.findIndex((image) => image.sourceId === sourceId);
     if (index < 0) return;
@@ -436,6 +474,7 @@ export function useMessageAttachments(
 
   function cleanup() {
     disposed = true;
+    stopLoadingOriginal();
     stopObserving?.();
     stopPreviewableAttachmentsWatchHandle();
     stopLightboxSelectionTracking();
@@ -463,6 +502,12 @@ export function useMessageAttachments(
     attachmentKey,
     attachmentRenderKey,
     resolvedAttachmentUrl,
+    previewUrl,
+    previewError,
+    previewFailed,
+    originalUrl,
+    requestOriginal,
+    loadSelectedOriginal,
     attachmentError,
     isDecryptingAttachment,
     openLightbox,

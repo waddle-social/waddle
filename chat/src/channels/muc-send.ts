@@ -9,7 +9,6 @@ import type { OutboundFileAttachment } from "@/lib/xmpp";
 import type { SendGroupMessageOptions } from "@/lib/xmpp/send-types";
 import { composerLinkPreviewPayloadIsFresh, type ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
 import {
-  inferredFileDisposition,
   type DeliveryStatus,
   type MarkupSpan,
   type MessageReference,
@@ -240,16 +239,7 @@ export function useMucSend(deps: UseMucSendDeps) {
           if (threadTitle) optimistic.forumThreadTitle = threadTitle;
         }
         if (attachments && attachments.length > 0) {
-          optimistic.sharedFiles = attachments.map((a) => ({
-            url: a.url,
-            name: a.name,
-            mediaType: a.mediaType,
-            size: a.size,
-            ...(a.width ? { width: a.width } : {}),
-            ...(a.height ? { height: a.height } : {}),
-            disposition: inferredFileDisposition(a.mediaType, a.name ?? a.url),
-            ...(a.encrypted ? { encrypted: a.encrypted } : {}),
-          }));
+          optimistic.sharedFiles = attachments;
         }
         if (result?.state !== "rejected") pendingEchoClientIds.add(msgId);
         messages.value = applyForumContext([...messages.value, optimistic]);

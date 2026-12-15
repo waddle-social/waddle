@@ -1,4 +1,5 @@
-import { ref, type Ref } from "vue";
+import { scheduleArchive } from "@/lib/xmpp/archive-requests";
+import { getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import type { BrowserXmppClient, MessageSearchResult } from "@/lib/xmpp-client";
 
 // XEP-0313 archive query with the `query=` parameter for the channel side.
@@ -30,14 +31,17 @@ export function useChannelMessageSearch(deps: UseChannelMessageSearchDeps) {
   const searchResults = ref<MessageSearchResult[]>([]);
   const isSearching = ref(false);
 
-  let searchRequestId = 0;
+  let search = new AbortController();
+  if (getCurrentScope()) onScopeDispose(clearSearch);
 
   async function searchMessages(query: string) {
     const client = xmppClient.value;
     const spaceId = activeSpaceId.value ?? "";
     const channelId = activeChannelId.value;
     if (!client || !channelId) return;
-    const requestId = ++searchRequestId;
+    search.abort();
+    search = new AbortController();
+    const { signal } = search;
     const trimmed = query.trim();
     searchQuery.value = trimmed;
     if (!trimmed) {
@@ -48,12 +52,12 @@ export function useChannelMessageSearch(deps: UseChannelMessageSearchDeps) {
     isSearching.value = true;
     clearActionError();
     try {
-      const results = await client.searchMessages(spaceId, channelId, trimmed);
+      const results = await scheduleArchive(() => client.searchMessages(spaceId, channelId, trimmed), signal);
       // Race-id guard: if the user typed again (or switched channels) while
       // this request was in flight, drop the stale result so it can't
       // overwrite the newer query's state.
       if (
-        requestId === searchRequestId &&
+        !signal.aborted &&
         xmppClient.value === client &&
         (activeSpaceId.value ?? "") === spaceId &&
         activeChannelId.value === channelId
@@ -61,31 +65,19 @@ export function useChannelMessageSearch(deps: UseChannelMessageSearchDeps) {
         searchResults.value = results;
       }
     } catch (e) {
-      if (requestId === searchRequestId) {
+      if (!signal.aborted) {
         searchResults.value = [];
         actionError.value = normalizeError(e);
       }
     } finally {
-      if (requestId === searchRequestId) {
+      if (!signal.aborted) {
         isSearching.value = false;
       }
     }
   }
 
   function clearSearch() {
-    searchRequestId++;
-    searchQuery.value = "";
-    searchResults.value = [];
-    isSearching.value = false;
-  }
-
-  /**
-   * Internal-state reset called by the orchestrator on channel-load /
-   * disconnect / clearMessages. Bumps the request token (so any in-flight
-   * search response gets dropped on arrival) and clears the public refs.
-   */
-  function reset() {
-    searchRequestId++;
+    search.abort();
     searchQuery.value = "";
     searchResults.value = [];
     isSearching.value = false;
@@ -97,6 +89,6 @@ export function useChannelMessageSearch(deps: UseChannelMessageSearchDeps) {
     isSearching,
     searchMessages,
     clearSearch,
-    reset,
+    reset: clearSearch,
   };
 }
