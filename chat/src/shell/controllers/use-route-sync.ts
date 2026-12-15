@@ -10,6 +10,11 @@ import type { ActiveRightPanel } from "@/shell/controllers/use-thread-panels";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 import type { ChannelLoadIntent } from "@/channels/room-access";
 
+// Only the active pane and its parent display replies.
+function visibleThreadIds(search: { pinned: boolean; thread: readonly string[] }) {
+  return new Set(search.pinned ? [] : search.thread.slice(-2));
+}
+
 /**
  * Single mapping from the typed route match to the page-level shell
  * state (activePage, activeCommunitySurface, sidebarMode,
@@ -330,9 +335,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
       } else {
         activeRightPanel.value = null;
       }
-      // Dedup: a nested stack can legitimately repeat a thread id (e.g.
-      // `[A,B,A]`), but each thread only needs one backfill.
-      for (const threadId of new Set(match.search.thread)) {
+      for (const threadId of visibleThreadIds(match.search)) {
         void dmMessaging.backfillThread(threadId);
       }
       return;
@@ -359,7 +362,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
         : match.search.thread.length > 0
           ? "thread"
           : null;
-      for (const threadId of new Set(match.search.thread)) {
+      for (const threadId of visibleThreadIds(match.search)) {
         void messaging.backfillThread(threadId);
       }
       return;
@@ -392,9 +395,6 @@ export function useRouteSync(deps: RouteSyncDeps) {
       activeThreadTargetMessageId.value = null;
       activeThreadStack.value = match.search.thread;
       ui.showPinnedPanel.value = match.search.pinned;
-      for (const threadId of match.search.thread) {
-        void messaging.backfillThread(threadId);
-      }
       activeExtensionRouteKey.value = nextExtensionRouteKey;
       activeRightPanel.value = "extension";
       return;
@@ -432,7 +432,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
         : match.search.thread.length > 0
           ? "thread"
           : null;
-      for (const threadId of match.search.thread) {
+      for (const threadId of visibleThreadIds(match.search)) {
         void messaging.backfillThread(threadId);
       }
       return;
@@ -462,7 +462,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
     } else {
       activeRightPanel.value = null;
     }
-    for (const threadId of match.search.thread) {
+    for (const threadId of visibleThreadIds(match.search)) {
       void messaging.backfillThread(threadId);
     }
   }

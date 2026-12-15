@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { resolveRoomMessageTarget } from "@/lib/messaging/room-message-target";
 import { timelineRowKey } from "@/lib/timeline-row-key";
-import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { css, cx } from "styled-system/css";
 import { btn } from "styled-system/recipes";
@@ -12,7 +12,9 @@ import {
 } from "@/lib/scroll-direction";
 import {
   adjustScrollForRowsAboveViewport,
+  createHistoryPagingGate,
   installVirtualTimelineMeasurementRecovery,
+  visibleTimelineRows,
 } from "@/ui/virtual-timeline-measurement";
 
 const props = withDefaults(defineProps<{
@@ -110,16 +112,40 @@ onBeforeUnmount(() => {
   disconnectMeasurementRecovery = null;
 });
 
-const virtualItems = computed(() => virtualizer.value.getVirtualItems());
+const virtualItems = computed(() => visibleTimelineRows(virtualizer.value));
 const totalSize = computed(() => virtualizer.value.getTotalSize());
 
-function maybeLoadOlder() {
-  if (!props.hasOlder || props.loadingOlder || sentinelIndex.value === -1) return;
-  const visible = virtualItems.value.some((item) => item.index === sentinelIndex.value);
-  if (visible) emit("loadOlder");
+const paging = createHistoryPagingGate();
+
+function maybeLoadOlder(directedInput = false) {
+  const el = scrollElement.value;
+  if (el && props.hasOlder && !props.loadingOlder &&
+      paging.shouldLoad(el, props.sentinelPosition === "start", directedInput)) emit("loadOlder");
 }
 
-watchEffect(maybeLoadOlder);
+function onReaderInput(delta: number, wheel = false) {
+  if (!delta || (delta < 0) !== (props.sentinelPosition === "start")) return paging.cancel();
+  paging.start(scrollElement.value!.scrollTop, wheel);
+  maybeLoadOlder(true);
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.repeat || event.altKey || event.metaKey || event.ctrlKey) return;
+  if (["ArrowUp", "PageUp", "Home"].includes(event.key)) onReaderInput(-1);
+  if (["ArrowDown", "PageDown", "End"].includes(event.key)) onReaderInput(1);
+}
+
+function beginScroll() {
+  paging.start(scrollElement.value!.scrollTop);
+}
+
+let touchStarted = false;
+function onTouchMove() {
+  if (!touchStarted) beginScroll();
+  touchStarted = true;
+}
+
+watch(() => [props.loadingOlder, props.sentinelPosition], paging.cancel);
 
 async function scrollToMessageId(messageId: string, align: "start" | "center" | "end" = "center") {
   const rowKeyMatches = props.items.filter((item) => item.rowKey === messageId);
@@ -134,6 +160,7 @@ async function scrollToMessageId(messageId: string, align: "start" | "center" | 
   }
   const index = target ? props.items.indexOf(target) : -1;
   if (index === -1) return false;
+  paging.cancel();
   virtualizer.value.scrollToIndex(virtualIndexForItemIndex(index), { align });
   await nextTick();
   return true;
@@ -167,7 +194,8 @@ function onScroll(event: Event) {
   }
   if (el) preserveTopPinnedHistory.value = props.sentinelPosition !== "start" && el.scrollTop > STICK_TOLERANCE_PX;
   emit("scroll", event);
-  maybeLoadOlder();
+  // Let the virtualizer mount rows reached by a long scroll first.
+  requestAnimationFrame(() => maybeLoadOlder());
 }
 
 let followObserver: ResizeObserver | null = null;
@@ -187,6 +215,7 @@ onBeforeUnmount(() => followObserver?.disconnect());
 /** Starts following the live edge; edge scrolls that bypass
  * `scrollToPinnedEdge` (thread panels) call this directly. */
 function followEdge(mode: ScrollDirectionMode) {
+  paging.cancel();
   bottomMode = !isTopPinnedScrollDirection(mode);
   followBottom = bottomMode;
   preserveTopPinnedHistory.value = false;
@@ -258,8 +287,15 @@ const sentinelClass = css({ display: "flex", alignItems: "center", justifyConten
 <template>
   <div
     ref="scrollElement"
+    data-timeline-scroll
+    tabindex="0"
     :class="scrollClass"
     :aria-label="ariaLabel"
+    @wheel.passive="!$event.ctrlKey && onReaderInput($event.deltaY, true)"
+    @keydown.self="onKeydown"
+    @touchstart.passive="touchStarted = false"
+    @touchmove.passive="onTouchMove"
+    @mousedown.self="beginScroll"
     @scroll="onScroll"
   >
     <div ref="listElement" :class="cx(listClass, contentClass)" :style="{ height: `${totalSize}px` }">

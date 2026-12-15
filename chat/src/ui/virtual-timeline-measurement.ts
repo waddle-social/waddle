@@ -1,5 +1,44 @@
 import type { Virtualizer, VirtualItem } from "@tanstack/vue-virtual";
 
+// A wheel burst, a touch gesture, a key press or a scrollbar drag can
+// request at most one page. A resize or a programmatic scroll cannot arm it.
+export function createHistoryPagingGate() {
+  let expires = 0;
+  let used = true;
+  let previousTop = 0;
+  let lastWheel = -Infinity;
+
+  function start(top: number, wheel = false) {
+    const now = performance.now();
+    if (!wheel || now - lastWheel > 200) used = false;
+    lastWheel = wheel ? now : -Infinity;
+    previousTop = top;
+    expires = now + 500;
+  }
+
+  function cancel() {
+    used = true;
+  }
+
+  function shouldLoad(el: HTMLElement, atStart: boolean, directedInput = false) {
+    if (used || performance.now() >= expires) return false;
+    const delta = el.scrollTop - previousTop;
+    previousTop = el.scrollTop;
+    if (!directedInput && (atStart ? delta >= 0 : delta <= 0)) return false;
+    expires = performance.now() + 500;
+    // Measure the actual sentinel. A thread can have a tall root below it.
+    const sentinel = el.querySelector("[data-older-history-sentinel]");
+    if (!sentinel) return false;
+    const bounds = sentinel.getBoundingClientRect();
+    const viewport = el.getBoundingClientRect();
+    if (bounds.bottom < viewport.top - 120 || bounds.top > viewport.bottom + 120) return false;
+    used = true;
+    return true;
+  }
+
+  return { start, cancel, shouldLoad };
+}
+
 type ListenerTarget = {
   addEventListener: (
     type: string,
@@ -186,6 +225,31 @@ export function installVirtualTimelineMeasurementRecovery(options: {
   };
 }
 
+// TanStack writes scrollTop during a resize but only updates scrollOffset on
+// the next scroll event. scrollAdjustments is private in its typings.
+function correctedOffset(instance: Virtualizer<HTMLDivElement, Element>) {
+  const { scrollAdjustments } = instance as unknown as { scrollAdjustments: number };
+  return (instance.scrollOffset ?? 0) + scrollAdjustments;
+}
+
+export function visibleTimelineRows(instance: Virtualizer<HTMLDivElement, Element>) {
+  const rows = instance.getVirtualItems();
+  const top = correctedOffset(instance);
+  if (!rows.length || top === instance.scrollOffset || !instance.scrollRect) return rows;
+
+  // A shrinking preview can otherwise evict its own row for one frame,
+  // then mount its taller placeholder again. Use the corrected viewport
+  // for both ends of this single-column timeline until the event arrives.
+  const first = instance.getVirtualItemForOffset(top);
+  if (!first) return rows;
+  const { count, overscan, rangeExtractor } = instance.options;
+  const measurements = instance.measurementsCache;
+  let endIndex = first.index;
+  while (endIndex < count - 1 && measurements[endIndex]!.end < top + instance.scrollRect.height) endIndex++;
+  return rangeExtractor({ startIndex: first.index, endIndex, count, overscan })
+    .map((index) => measurements[index]!);
+}
+
 // TanStack Virtual skips the scroll correction for rows above the viewport
 // while scrolling backward. In a chat timeline that is the common case:
 // scrolling up mounts rows at the 112px estimate, and they measure much
@@ -195,13 +259,11 @@ export function installVirtualTimelineMeasurementRecovery(options: {
 //
 // Corrections already applied in this ResizeObserver batch move the viewport
 // before the next scroll event updates `scrollOffset`, so the boundary must
-// include them, as the library's own default does. `scrollAdjustments` is
-// private in the typings.
+// include them, as the library's own default does.
 export function adjustScrollForRowsAboveViewport(
   item: VirtualItem,
   _delta: number,
   instance: Virtualizer<HTMLDivElement, Element>,
 ): boolean {
-  const { scrollAdjustments } = instance as unknown as { scrollAdjustments: number };
-  return item.start < (instance.scrollOffset ?? 0) + scrollAdjustments;
+  return item.start < correctedOffset(instance);
 }

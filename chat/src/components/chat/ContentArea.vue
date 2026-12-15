@@ -1196,6 +1196,16 @@ const cls = {
         :is-forum-channel="isForumChannel"
       />
 
+      <button
+        v-else-if="!channelAccessRequired && hasOlderMessages && feedMessages.length === 0"
+        type="button"
+        :class="btn({ size: 'sm' })"
+        :disabled="isLoadingOlderMessages"
+        @click="emit('loadOlder')"
+      >
+        {{ isLoadingOlderMessages ? "Loading older messages…" : "Load older messages" }}
+      </button>
+
       <TimelineEmptyState
         v-else-if="feedMessages.length === 0"
         variant="quiet"

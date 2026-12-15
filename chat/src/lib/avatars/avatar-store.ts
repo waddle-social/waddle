@@ -107,6 +107,11 @@ export class AvatarStore {
       if (released) return;
       released = true;
       entry.retainers = Math.max(0, entry.retainers - 1);
+      // A transient row disappeared before its first avatar request began.
+      // Keep explicit refreshes and requests shared by other surfaces.
+      if (entry.retainers || entry.settled || entry.inFlight || !entry.queued || this.entries.get(key) !== entry) return;
+      this.queue.splice(this.queue.indexOf(key), 1);
+      this.entries.delete(key);
     };
   }
 

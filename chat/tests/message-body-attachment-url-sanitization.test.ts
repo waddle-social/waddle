@@ -10,6 +10,40 @@ import ts from "typescript";
 import type { TimelineMessage, TimelineSharedFile } from "../src/lib/chat-ui";
 
 describe("MessageBody attachment URL sanitization", () => {
+  test("renders only thumbnails and waits for user action before embedding video or PDF originals", async () => {
+    const thumb = { url: "https://files.example/thumb.webp", mediaType: "image/webp", disposition: "inline" as const };
+    const html = await renderMessageBody({
+      message: messageWithSharedFiles([
+        { url: "https://files.example/original.png", mediaType: "image/png", disposition: "inline", thumbnail: thumb },
+        { url: "https://files.example/original.mp4", mediaType: "video/mp4", disposition: "inline", thumbnail: { ...thumb, url: "https://files.example/poster.webp" } },
+        { url: "https://files.example/original.pdf", mediaType: "application/pdf", disposition: "inline" },
+      ]),
+    });
+    expect(html).toContain('src="https://files.example/thumb.webp"');
+    expect(html).toContain('src="https://files.example/poster.webp"');
+    expect(html).not.toContain("https://files.example/original");
+    expect(html).not.toContain("<iframe");
+    expect(html).not.toContain("<video");
+    expect(html).toContain("Open PDF");
+    expect(html).toContain("Play video");
+  });
+
+  test("a filename cannot turn a download, PDF or video into an automatic preview", async () => {
+    const html = await renderMessageBody({
+      message: messageWithSharedFiles([
+        { url: "https://files.example/doc.png", mediaType: "application/pdf", disposition: "inline" },
+        { url: "https://files.example/movie.png", mediaType: "video/webm", disposition: "inline" },
+        { url: "https://files.example/attachment.png", mediaType: "image/png", disposition: "attachment" },
+        { url: "https://files.example/unknown.png", disposition: "inline" },
+      ]),
+    });
+    expect(html).not.toContain("<img");
+    expect(html).toContain("Open PDF");
+    expect(html).toContain("Play video");
+    expect(html).toContain('href="https://files.example/attachment.png"');
+    expect(html).toContain('href="https://files.example/unknown.png"');
+  });
+
   test("a javascript: downloadable attachment renders inert — no javascript: href anywhere", async () => {
     const html = await renderMessageBody({
       message: messageWithSharedFiles([

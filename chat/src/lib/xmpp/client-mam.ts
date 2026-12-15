@@ -32,6 +32,8 @@ import type { WasmArchivedMessage, WasmMamPage, WasmMessage } from "./wasm-types
 
 const DM_CALL_ACTIVITY_PAGE_SIZE = 100;
 const DM_CALL_ACTIVITY_MAX_PAGES = 50;
+const MAX_CALL_SCAN_SCOPES = 32;
+type CallScan = { through?: number; pending?: Promise<void> };
 
 // #1221: cap reconnect catch-up paging per conversation (≤500 msgs at
 // 100/page). Unbounded paging of a large room archive on every fresh
@@ -538,18 +540,7 @@ export class MamPager {
     ) return;
     const peer = barePeerJid(peerJid);
     if (!peer) return;
-    const sessionJid = this.deps.sessionJid();
-    const fetchDmHistoryPage = xmpp.fetch_dm_history_page.bind(xmpp);
-    const pages = await collectRecentMamPages(
-      (max, pageParam) => fetchDmHistoryPage(peer, max, pageParam),
-      options,
-      () => this.deps.isCurrentConnected(xmpp, sessionJid),
-    );
-    if (!this.deps.isCurrentConnected(xmpp, sessionJid)) return;
-    const selfBare = barePeerJid(sessionJid);
-    for (const page of [...pages].reverse()) {
-      this.applyDmCallEventsFromMamPage(page, selfBare, { publishOutcome: false });
-    }
+    return this.hydrateCallArchive(xmpp, peer, options, xmpp.fetch_dm_history_page.bind(xmpp, peer));
   }
 
   async hydrateRecentDmCallActivities(
@@ -557,17 +548,54 @@ export class MamPager {
   ): Promise<void> {
     const xmpp = await this.deps.requireConnectedXmpp();
     if (!xmpp.fetch_personal_history_page) return;
+    return this.hydrateCallArchive(xmpp, "", options, xmpp.fetch_personal_history_page.bind(xmpp));
+  }
+
+  // A new connection must recover call state independently. Keep only the
+  // scan boundary, never the archive pages or Jingle credentials.
+  private readonly callScans = new WeakMap<MamWasmClient, Map<string, CallScan>>();
+
+  private async hydrateCallArchive(
+    xmpp: MamWasmClient,
+    peer: string,
+    options: DmCallActivityHydrationOptions,
+    fetchPage: Parameters<typeof collectRecentMamPages>[0],
+  ): Promise<void> {
     const sessionJid = this.deps.sessionJid();
-    const fetchPersonalHistoryPage = xmpp.fetch_personal_history_page.bind(xmpp);
-    const pages = await collectRecentMamPages(
-      (max, pageParam) => fetchPersonalHistoryPage(max, pageParam),
-      options,
-      () => this.deps.isCurrentConnected(xmpp, sessionJid),
-    );
-    if (!this.deps.isCurrentConnected(xmpp, sessionJid)) return;
-    const selfBare = barePeerJid(sessionJid);
-    for (const page of [...pages].reverse()) {
-      this.applyDmCallEventsFromMamPage(page, selfBare, { publishOutcome: false });
+    const current = () => this.deps.isCurrentConnected(xmpp, sessionJid);
+    const scans = this.callScans.get(xmpp) ?? new Map<string, CallScan>();
+    this.callScans.set(xmpp, scans);
+    // Explicit recovery windows and budgets must run as requested.
+    const reuse = Object.keys(options).length === 0;
+    const scan: CallScan = reuse ? scans.get(peer) ?? {} : {};
+    if (scan.pending) return scan.pending;
+    if (reuse) {
+      scans.delete(peer);
+      if (scans.size >= MAX_CALL_SCAN_SCOPES) scans.delete(scans.keys().next().value!);
+      scans.set(peer, scan);
+      // The unfiltered personal archive covers every account DM. XEP-0313
+      // start is inclusive, so equal-stamp events are replayed together.
+      const since = Math.max(
+        Date.now() - DM_CALL_ACTIVITY_ACTIVE_WINDOW_MS,
+        scans.get("")?.through ?? 0,
+        scan.through ?? 0,
+      );
+      options = { since: new Date(since).toISOString() };
+    }
+    scan.pending = collectRecentMamPages(fetchPage, options, current).then((pages) => {
+      if (!current()) return;
+      const selfBare = barePeerJid(sessionJid);
+      for (const page of [...pages].reverse()) {
+        this.applyDmCallEventsFromMamPage(page, selfBare, { publishOutcome: false });
+      }
+      // A budget stop or broken cursor does not prove coverage.
+      const timestamp = Date.parse(pages[0]?.messages.at(-1)?.timestamp ?? "");
+      if (isMamPageComplete(pages.at(-1)) && Number.isFinite(timestamp)) scan.through = timestamp;
+    });
+    try {
+      await scan.pending;
+    } finally {
+      delete scan.pending;
     }
   }
 

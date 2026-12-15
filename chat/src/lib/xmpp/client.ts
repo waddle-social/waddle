@@ -126,6 +126,7 @@ import type {
 } from "./types";
 import { XMPP_STREAM_ERROR_CONDITIONS } from "./types";
 import { parseAccountServices, type AccountServices } from "./account-services";
+import { encryptedThumbnail, makeThumbnail } from "./attachment-thumbnails";
 import { prepareEncryptedAttachmentUpload } from "./encrypted-attachments";
 
 import { discoverChannels, discoverJoinedRoomFeatures, discoverTopology } from "./discovery";
@@ -2966,17 +2967,39 @@ export class BrowserXmppClient {
   async uploadAttachments(files: ReadonlyArray<File | Blob>, onProgress?: (overall: UploadProgress, index: number) => void): Promise<OutboundFileAttachment[]> {
     const xmpp = await this.requireConnectedXmpp();
     const uploadDomain = await this.resolveUploadService();
-    const preparedUploads = await Promise.all(files.map((file) => prepareEncryptedAttachmentUpload(file)));
-    const totals = preparedUploads.map((prepared) => prepared.uploadFile.size);
-    const loaded = files.map(() => 0);
-    const grandTotal = totals.reduce((a, b) => a + b, 0);
     const results: OutboundFileAttachment[] = [];
-    for (const [index, prepared] of preparedUploads.entries()) {
+    // AES-GCM adds one 16-byte tag per original. Encode and encrypt one
+    // file at a time so a batch does not buffer all originals in memory.
+    const total = files.reduce((sum, file) => sum + file.size + 16, 0);
+    let completed = 0;
+    async function upload(file: Blob, index?: number): Promise<OutboundFileAttachment> {
+      const prepared = await prepareEncryptedAttachmentUpload(file);
       const result = await uploadFile(xmpp as WasmClient, prepared.uploadFile, uploadDomain, (progress) => {
-        loaded[index] = progress.loaded;
-        onProgress?.({ loaded: loaded.reduce((a, b) => a + b, 0), total: grandTotal }, index);
+        if (index !== undefined) onProgress?.({ loaded: completed + progress.loaded, total }, index);
       });
-      results.push({ url: result.getUrl, name: prepared.originalName, mediaType: prepared.originalMediaType, size: prepared.originalSize, disposition: inferredFileDisposition(prepared.originalMediaType, prepared.originalName), hashes: prepared.plaintextHashes, encrypted: { ...prepared.encrypted, sources: [result.getUrl] } });
+      return {
+        url: result.getUrl, name: prepared.originalName, mediaType: prepared.originalMediaType,
+        size: prepared.originalSize, hashes: prepared.plaintextHashes,
+        disposition: inferredFileDisposition(prepared.originalMediaType, prepared.originalName),
+        encrypted: { ...prepared.encrypted, sources: [result.getUrl] },
+      };
+    }
+    for (const [index, file] of files.entries()) {
+      const original = await upload(file, index);
+      completed += file.size + 16;
+      // Some codecs are unavailable in the browser. A failed preview must
+      // never cause an unencrypted retry or lose the completed original.
+      const frame = await makeThumbnail(file).catch(() => undefined);
+      if (frame) {
+        original.width = frame.width;
+        original.height = frame.height;
+        const preview = await upload(frame.thumbnail).catch(() => undefined);
+        if (preview?.encrypted) {
+          original.thumbnail = encryptedThumbnail(preview.url, preview.mediaType, frame.previewWidth,
+            frame.previewHeight, preview.encrypted.keyB64, preview.encrypted.ivB64);
+        }
+      }
+      results.push(original);
     }
     return results;
   }

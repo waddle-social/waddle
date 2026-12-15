@@ -2,9 +2,11 @@ import { describe, expect, mock, test } from "bun:test";
 import { Virtualizer } from "@tanstack/vue-virtual";
 import {
   adjustScrollForRowsAboveViewport,
+  createHistoryPagingGate,
   createVirtualTimelineElementMeasureScheduler,
   createVirtualTimelineMeasureScheduler,
   installVirtualTimelineMeasurementRecovery,
+  visibleTimelineRows,
 } from "../src/ui/virtual-timeline-measurement";
 
 class ListenerHarness {
@@ -226,7 +228,90 @@ describe("virtual timeline measurement recovery", () => {
   });
 });
 
+describe("older history paging", () => {
+  function viewport() {
+    const sentinel = { top: 1000, bottom: 1044 };
+    const el = {
+      scrollTop: 200,
+      getBoundingClientRect: () => ({ top: 0, bottom: 600 }),
+      querySelector: () => ({ getBoundingClientRect: () => sentinel }),
+    } as unknown as HTMLElement;
+    return { el, sentinel };
+  }
+
+  test("mount, layout adjustments and jumps do not request history", () => {
+    const gate = createHistoryPagingGate();
+    const { el, sentinel } = viewport();
+    sentinel.top = 500;
+    expect(gate.shouldLoad(el, false)).toBe(false);
+    el.scrollTop += 100;
+    expect(gate.shouldLoad(el, false)).toBe(false);
+    gate.start(el.scrollTop);
+    gate.cancel();
+    el.scrollTop += 100;
+    expect(gate.shouldLoad(el, false)).toBe(false);
+  });
+
+  test("a wheel burst near a thread sentinel above its root requests only one page", () => {
+    const gate = createHistoryPagingGate();
+    const { el, sentinel } = viewport();
+    gate.start(el.scrollTop, true);
+    expect(gate.shouldLoad(el, false, true)).toBe(false);
+    sentinel.top = 720;
+    el.scrollTop += 280;
+    expect(gate.shouldLoad(el, false)).toBe(true);
+    gate.start(el.scrollTop, true);
+    expect(gate.shouldLoad(el, false, true)).toBe(false);
+    gate.start(el.scrollTop);
+    expect(gate.shouldLoad(el, false, true)).toBe(true);
+  });
+
+  test("a touch or scrollbar drag must move toward the older edge", () => {
+    const gate = createHistoryPagingGate();
+    const { el, sentinel } = viewport();
+    sentinel.top = -60;
+    sentinel.bottom = -16;
+    gate.start(el.scrollTop);
+    el.scrollTop += 30;
+    expect(gate.shouldLoad(el, true)).toBe(false);
+    el.scrollTop -= 60;
+    expect(gate.shouldLoad(el, true)).toBe(true);
+    el.scrollTop -= 30;
+    expect(gate.shouldLoad(el, true)).toBe(false);
+  });
+});
+
 describe("virtual timeline scroll compensation", () => {
+  test("keeps an overscan image mounted while its placeholder shrinks and the scroll event is pending", () => {
+    let applyScroll = () => {};
+    const virtualizer = new Virtualizer<HTMLDivElement, Element>({
+      count: 100,
+      overscan: 8,
+      estimateSize: (index) => index === 52 ? 192 : 56,
+      initialRect: { height: 700, width: 500 },
+      initialOffset: 59 * 56 + 192,
+      getScrollElement: () => null,
+      scrollToFn: (offset, { adjustments = 0 }) => {
+        applyScroll = () => {
+          virtualizer.scrollOffset = offset + adjustments;
+          Object.assign(virtualizer, { scrollAdjustments: 0 });
+        };
+      },
+      observeElementRect: () => {},
+      observeElementOffset: () => {},
+    });
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjustScrollForRowsAboveViewport;
+    const indexes = () => visibleTimelineRows(virtualizer).map((row) => row.index);
+    const initial = indexes();
+    expect(initial[0]).toBe(52);
+    for (const height of [100, 192]) {
+      virtualizer.resizeItem(52, height);
+      expect(indexes()).toEqual(initial);
+      applyScroll();
+      expect(indexes()).toEqual(initial);
+    }
+  });
+
   test("keeps the viewport stable when a row above it grows while scrolling up", () => {
     const scrolls: Array<[number, number | undefined]> = [];
     const virtualizer = new Virtualizer<HTMLDivElement, Element>({

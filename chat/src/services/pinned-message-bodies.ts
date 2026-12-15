@@ -1,3 +1,4 @@
+import { scheduleArchive } from "@/lib/xmpp/archive-requests";
 // Orchestrates the pinned-panel body-cache lifecycle.
 //
 // - On panel open: hydratePinnedBodiesOnPanelOpen fetches every
@@ -101,7 +102,7 @@ export async function hydratePinnedBodiesOnPanelOpen(args: HydrateOpenArgs): Pro
   if (missing.length === 0) return;
 
   const epoch = pinnedMessageBodiesEpoch();
-  const archived = await args.fetchByStanzaIds(missing);
+  const archived = await scheduleArchive(() => epoch === pinnedMessageBodiesEpoch() ? args.fetchByStanzaIds(missing) : Promise.resolve([]));
   const requestedSet = new Set(missing);
   const cached = archived.flatMap((m) => {
     const stanzaId = matchRequestedStanzaId(m, requestedSet);
@@ -131,7 +132,7 @@ export async function hydrateSinglePinnedBody(args: HydrateSingleArgs): Promise<
   if (room?.has(args.stanzaId)) return;
 
   const epoch = pinnedMessageBodiesEpoch();
-  const archived = await args.fetchByStanzaIds([args.stanzaId]);
+  const archived = await scheduleArchive(() => epoch === pinnedMessageBodiesEpoch() ? args.fetchByStanzaIds([args.stanzaId]) : Promise.resolve([]));
   const requestedSet = new Set([args.stanzaId]);
   const cached = archived.flatMap((m) => {
     const stanzaId = matchRequestedStanzaId(m, requestedSet);

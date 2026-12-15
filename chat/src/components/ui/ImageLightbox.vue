@@ -6,7 +6,8 @@ import { css, cx } from "styled-system/css";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
 
 interface LightboxImage {
-  url: string;
+  url: string | null;
+  error?: string;
   name?: string;
   width?: number;
   height?: number;
@@ -21,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   "update:open": [value: boolean];
   "update:index": [value: number];
+  retry: [];
 }>();
 
 // The stage is dark in both themes, like a video surface.
@@ -132,6 +134,10 @@ onBeforeUnmount(() => {
 
       <div :class="frameClass" @click.stop @keydown.enter.stop>
         <img v-if="currentUrl" :src="currentUrl" :alt="current.name ?? 'Image'" :class="imageClass" />
+        <div v-else :class="captionRowClass" role="status">
+          {{ current.error ?? "Loading original…" }}
+          <button v-if="current.error" type="button" @click="emit('retry')">Try again</button>
+        </div>
         <div v-if="current.name || images.length > 1" :class="captionRowClass">
           <span v-if="current.name" :class="captionClass">{{ current.name }}</span>
           <span v-if="images.length > 1">{{ index + 1 }} / {{ images.length }}</span>

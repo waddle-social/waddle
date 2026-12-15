@@ -196,6 +196,7 @@ export async function updateRegistry(
           sessions.put({ revision, activeKey: draft.activeKey, accounts: draft.accounts }, REGISTRY_KEY);
           if (draft.dropLegacy) sessions.delete(LEGACY_KEY);
           for (const [key, sessionId] of draft.credentials) {
+            sessions.delete(["room-pages", key]);
             if (sessionId) credentials.put(sessionId, key);
             else credentials.delete(key);
           }
@@ -250,4 +251,47 @@ export function subscribeRegistryChanges(callback: (scope: RegistryChangeScope) 
     channel?.close();
     window.removeEventListener("storage", onStorage);
   };
+}
+
+// Keep encrypted pages under a separate compound key. Checking the credential
+// in the same transaction prevents late writes from restoring a signed-out
+// account's history, including writes from other tabs.
+interface SealedPage {
+  iv: Uint8Array<ArrayBuffer>;
+  ciphertext: ArrayBuffer;
+}
+
+export const RECENT_ROOM_LIMIT = 12;
+
+export async function sessionRoomPage(
+  account: string,
+  credential: string,
+  room: string,
+  update?: SealedPage | null,
+): Promise<SealedPage | undefined> {
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction([SESSIONS, CREDENTIALS], update === undefined ? "readonly" : "readwrite");
+      const store = tx.objectStore(SESSIONS);
+      const key = ["room-pages", account];
+      const current = tx.objectStore(CREDENTIALS).get(account);
+      const read = store.get(key);
+      let result: SealedPage | undefined;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = tx.onerror = () => reject(tx.error);
+      read.onsuccess = () => {
+        if (current.result !== credential) return;
+        const pages: Map<string, SealedPage> = read.result instanceof Map ? read.result : new Map();
+        result = pages.get(room);
+        if (update === undefined) return;
+        pages.delete(room);
+        if (update) pages.set(room, update);
+        while (pages.size > RECENT_ROOM_LIMIT) pages.delete(pages.keys().next().value!);
+        store.put(pages, key);
+      };
+    });
+  } finally {
+    db.close();
+  }
 }

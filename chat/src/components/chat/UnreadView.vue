@@ -34,7 +34,7 @@ const emit = defineEmits<{
   markDmRead: [peerJid: string];
 }>();
 
-const { groups, isLoading, error, refresh } = useUnreadOverview({
+const { groups, isLoading, error, refresh, invalidatePreviews, showPreview } = useUnreadOverview({
   xmppClient: computed(() => connectionStore.client),
   session: computed(() => connectionStore.session),
   channels: computed(() => props.channels),
@@ -140,6 +140,7 @@ async function refreshUnread() {
   if (isRefreshBusy.value) return;
   isRefreshingInbox.value = true;
   try {
+    invalidatePreviews();
     await props.onRefreshInbox?.();
     await refresh();
   } finally {
@@ -217,6 +218,14 @@ async function refreshUnread() {
               :message="message"
             />
           </div>
+          <button
+            v-else-if="group.deferredPreview"
+            type="button"
+            :class="smallButtonClass"
+            :disabled="isRefreshBusy"
+            :aria-label="`Show preview for ${group.channelName}`"
+            @click="showPreview(group.deferredPreview)"
+          >Show preview</button>
           <p v-else-if="group.channelUnreadCount > 0" :class="previewStatusClass">Message previews unavailable.</p>
 
           <div
@@ -243,6 +252,14 @@ async function refreshUnread() {
                 :message="message"
               />
             </div>
+            <button
+              v-else-if="thread.deferredPreview"
+              type="button"
+              :class="smallButtonClass"
+              :disabled="isRefreshBusy"
+              :aria-label="`Show preview for ${thread.title}`"
+              @click="showPreview(thread.deferredPreview)"
+            >Show preview</button>
             <p v-else :class="previewStatusClass">Message previews unavailable.</p>
           </div>
         </section>

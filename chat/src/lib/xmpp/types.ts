@@ -378,6 +378,7 @@ export interface LiveDmMessage {
 }
 
 export interface SharedFileInfo {
+  thumbnail?: SharedFileInfo;
   name?: string;
   mediaType?: string;
   size?: number;

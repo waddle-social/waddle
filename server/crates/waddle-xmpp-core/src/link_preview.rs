@@ -1,19 +1,24 @@
 //! Shared link-preview protocol helpers.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
 /// Safe image MIME types Waddle accepts for cached link-preview media.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PreviewImageMediaType {
     /// PNG image data.
+    #[serde(rename = "image/png")]
     Png,
     /// JPEG image data.
+    #[serde(rename = "image/jpeg")]
     Jpeg,
     /// GIF image data.
+    #[serde(rename = "image/gif")]
     Gif,
     /// WebP image data.
+    #[serde(rename = "image/webp")]
     Webp,
 }
 

@@ -287,8 +287,22 @@ fn xep0448_build_refuses_envelope_without_sources() {
 #[test]
 fn xep0448_message_set_and_extract_round_trip() {
     let mut msg = message_with_file_sharing();
+    use waddle_xmpp_core::xep0264::NS_THUMBNAILS;
+    let thumbnail: Element = "<thumbnail xmlns='urn:xmpp:thumbs:1' uri='aesgcm://files.example.org/preview#8c3d050e9386ec173861778f68e9af38a97aaf82faa4063b4d0878a61261534410c8a84331eaac851759f587'/>"
+        .parse().expect("thumbnail metadata");
+    msg.payloads[0]
+        .get_child_mut("file", NS_FILE_METADATA)
+        .expect("file")
+        .append_child(thumbnail.clone());
     let enc = sample();
     set_encrypted_file(&mut msg, &enc).expect("has sources");
+    assert_eq!(
+        msg.payloads[0]
+            .get_child("file", NS_FILE_METADATA)
+            .expect("file")
+            .get_child("thumbnail", NS_THUMBNAILS),
+        Some(&thumbnail)
+    );
 
     assert!(
         msg.payloads

@@ -128,13 +128,13 @@ function harness(initialPath = "/r/general", discoveredTopology = topology, supp
     const activeThreadStack = ref<string[]>([]);
     const activeRightPanel = ref<string | null>(null);
     const messaging = {
-      xmppStatus, loadMessages: mock(done), clearMessages: noop, backfillThread: mock(done),
+      xmppStatus, loadMessages: mock(done), clearMessages: noop, backfillThread: mock(done), cancelHiddenThreads: noop,
       rememberChannelRoomJid: noop, clearChannelActivity: noop,
       messages: ref([]), isLoadingMessages: ref(false), isTimelineLoaded: ref(true), activeChannels: ref(new Set<string>()),
       sendMessage: mock(done), timelineEl: ref(null), timelineEdgeScroller: ref(null),
     };
     const dmMessaging = {
-      loadMessages: mock(done), clearMessages: noop, backfillThread: mock(done),
+      loadMessages: mock(done), clearMessages: noop, backfillThread: mock(done), cancelHiddenThreads: noop,
       messages: ref([]), isLoadingMessages: ref(false),
       sendMessage: mock(done), timelineEl: ref(null), timelineEdgeScroller: ref(null),
     };

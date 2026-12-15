@@ -10,7 +10,7 @@ import {
   type ThreadsStatusFilter,
 } from "@/lib/threads-view-filters";
 
-const THREADS_PAGE_SIZE = 50;
+const THREADS_PAGE_SIZE = 20;
 
 export interface ThreadsViewClient {
   fetchThreads(opts?: {
@@ -90,11 +90,6 @@ export function useThreadsListPanelState(options: {
       : "Selected room unavailable";
   });
 
-  const requestState = computed(() => ({
-    ...filterState.value,
-    channelJid: selectedChannelJid.value ?? "",
-  }));
-
   const unread = computed(() => entries.value.filter((entry) => entry.has_unread));
   const following = computed(() => entries.value.filter((entry) => !entry.has_unread));
   const sections = computed(() => {
@@ -123,8 +118,13 @@ export function useThreadsListPanelState(options: {
   }
 
   async function fetchThreadsPage(append: boolean) {
+    if (append && (!nextCursor.value || loading.value || loadingMore.value)) return;
+    const serial = ++requestSerial;
     const client = options.xmppClient.value;
     if (!client) {
+      entries.value = [];
+      total.value = unreadThreads.value = 0;
+      nextCursor.value = null;
       loading.value = false;
       loadingMore.value = false;
       return;
@@ -140,9 +140,7 @@ export function useThreadsListPanelState(options: {
       loadingMore.value = false;
       return;
     }
-    if (append && !nextCursor.value) return;
-
-    const serial = ++requestSerial;
+    const after = append ? nextCursor.value : null;
     if (append) loadingMore.value = true;
     else {
       loading.value = true;
@@ -155,7 +153,7 @@ export function useThreadsListPanelState(options: {
       const activeSince = activeSinceIso(active.value, now());
       const page = await client.fetchThreads({
         pageSize: THREADS_PAGE_SIZE,
-        ...(append && nextCursor.value ? { afterCursor: nextCursor.value } : {}),
+        ...(after ? { afterCursor: after } : {}),
         status: status.value,
         ...(activeSince ? { activeSince } : {}),
         ...(selectedChannelJid.value ? { channel: selectedChannelJid.value } : {}),
@@ -166,7 +164,7 @@ export function useThreadsListPanelState(options: {
       entries.value = append ? [...entries.value, ...page.entries] : page.entries;
       total.value = page.total;
       unreadThreads.value = page.unread_threads;
-      nextCursor.value = page.next_cursor ?? null;
+      nextCursor.value = page.next_cursor === after ? null : page.next_cursor ?? null;
     } catch (err) {
       if (serial !== requestSerial) return;
       error.value = err instanceof Error ? err.message : String(err);
@@ -192,14 +190,21 @@ export function useThreadsListPanelState(options: {
     }
   }
 
-  watch(requestState, () => {
-    updateUrl();
-    void fetchThreadsPage(false);
-  });
-
-  watch(options.xmppClient, (client) => {
-    if (client) void fetchThreadsPage(false);
-  });
+  // Watch scalar filters so a directory refresh with the same room JID
+  // cannot discard already loaded pages. Coalesce consecutive keystrokes.
+  watch([options.xmppClient, status, active, channel, selectedChannelJid, sort, () => search.value.trim()],
+    (values, previous, onCleanup) => {
+      updateUrl();
+      if (values.slice(0, -1).every((value, i) => value === previous[i])) {
+        requestSerial++;
+        loading.value = true;
+        const timer = setTimeout(() => void fetchThreadsPage(false), 250);
+        onCleanup(() => clearTimeout(timer));
+        return;
+      }
+      void fetchThreadsPage(false);
+    },
+  );
 
   return {
     active,

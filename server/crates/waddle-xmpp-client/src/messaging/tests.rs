@@ -1695,6 +1695,7 @@ fn parse_presence_with_muc_affiliation_and_role() {
 fn build_outbound_message_with_shared_files() {
     let options = SendMessageOptions {
         shared_files: vec![SharedFile {
+            thumbnails: Vec::new(),
             url: "https://files.example.com/song.ogg".to_string(),
             name: Some("song.ogg".to_string()),
             media_type: Some("audio/ogg".to_string()),
@@ -1742,6 +1743,7 @@ fn build_outbound_message_with_sticker_marker_and_file_desc_hash() {
     const NS_STICKERS: &str = "urn:xmpp:stickers:0";
     let options = SendMessageOptions {
         shared_files: vec![SharedFile {
+            thumbnails: Vec::new(),
             url: "https://download.montague.lit/sticker_marsey_kiss.png".to_string(),
             name: None,
             media_type: Some("image/png".to_string()),
@@ -1942,6 +1944,7 @@ fn build_outbound_message_emits_xep0448_when_encrypted() {
     let url = "https://files.example.com/photo.jpg.enc";
     let options = SendMessageOptions {
         shared_files: vec![SharedFile {
+            thumbnails: Vec::new(),
             url: url.to_string(),
             name: Some("photo.jpg".to_string()),
             media_type: Some("image/jpeg".to_string()),
@@ -2031,6 +2034,7 @@ fn build_outbound_message_uses_file_url_as_nested_encrypted_source_fallback() {
     let url = "https://files.example.com/photo.jpg.enc";
     let options = SendMessageOptions {
         shared_files: vec![SharedFile {
+            thumbnails: Vec::new(),
             url: url.to_string(),
             name: Some("photo.jpg".to_string()),
             media_type: Some("image/jpeg".to_string()),
@@ -2081,6 +2085,7 @@ fn build_outbound_message_uses_file_url_as_primary_nested_encrypted_source() {
     let mirror_url = "https://mirror.example.com/photo.jpg.enc";
     let options = SendMessageOptions {
         shared_files: vec![SharedFile {
+            thumbnails: Vec::new(),
             url: url.to_string(),
             name: Some("photo.jpg".to_string()),
             media_type: Some("image/jpeg".to_string()),
@@ -2127,6 +2132,7 @@ fn build_outbound_message_rejects_encrypted_file_without_usable_source() {
     use crate::xep::encrypted_file::{Cipher, EncryptedFile};
     let options = SendMessageOptions {
         shared_files: vec![SharedFile {
+            thumbnails: Vec::new(),
             url: "  ".to_string(),
             name: Some("photo.jpg".to_string()),
             media_type: Some("image/jpeg".to_string()),
@@ -2170,6 +2176,7 @@ fn build_outbound_message_rejects_encrypted_file_without_plaintext_hash() {
     let url = "https://files.example.com/photo.jpg.enc";
     let options = SendMessageOptions {
         shared_files: vec![SharedFile {
+            thumbnails: Vec::new(),
             url: url.to_string(),
             name: Some("photo.jpg".to_string()),
             media_type: Some("image/jpeg".to_string()),
@@ -2210,6 +2217,7 @@ fn encrypted_shared_file_for_size_tests(size: Option<u64>, plaintext_size: u64) 
     use crate::xep::encrypted_file::{Cipher, EncryptedFile, EncryptedHash};
     let url = "https://files.example.com/photo.jpg.enc";
     SharedFile {
+        thumbnails: Vec::new(),
         url: url.to_string(),
         name: Some("photo.jpg".to_string()),
         media_type: Some("image/jpeg".to_string()),
@@ -2442,6 +2450,7 @@ fn build_then_parse_roundtrip_preserves_encrypted_metadata() {
     use crate::xep::encrypted_file::{Cipher, EncryptedFile, EncryptedHash};
     let url = "https://files.example.com/blob.enc";
     let original = SharedFile {
+        thumbnails: Vec::new(),
         url: url.to_string(),
         name: Some("blob.bin".to_string()),
         media_type: Some("application/octet-stream".to_string()),
@@ -3133,6 +3142,7 @@ fn muc_join_presence_is_recognised_by_its_xep0045_payload() {
 
 fn plain_shared_file(url: &str) -> SharedFile {
     SharedFile {
+        thumbnails: Vec::new(),
         url: url.to_string(),
         name: None,
         media_type: Some("image/png".to_string()),
@@ -3260,4 +3270,42 @@ fn parse_message_ignores_foreign_namespace_url_data_in_data_reference() {
     };
     assert_eq!(msg.shared_files.len(), 1);
     assert_eq!(msg.shared_files[0].url, "https://files.example.com/a");
+}
+
+#[test]
+fn xep0448_encrypted_thumbnail_round_trips_in_one_xep0447_share() {
+    use waddle_xmpp_core::link_preview::PreviewImageMediaType;
+    use waddle_xmpp_core::xep0264::Thumbnail;
+
+    let mut image = encrypted_shared_file_for_size_tests(Some(8192), 8192);
+    image.thumbnails.push(Thumbnail {
+        uri: "aesgcm://files.example.org/preview#8c3d050e9386ec173861778f68e9af38a97aaf82faa4063b4d0878a61261534410c8a84331eaac851759f587"
+            .to_owned()
+            .try_into()
+            .expect("encrypted thumbnail URI"),
+        media_type: Some(PreviewImageMediaType::Jpeg),
+        width: Some(120),
+        height: Some(80),
+    });
+    let options = SendMessageOptions {
+        shared_files: vec![image],
+        ..Default::default()
+    };
+    let (_, stanza) =
+        build_outbound_message("bob@example.com", "chat", "", &options).expect("share");
+    assert_eq!(
+        stanza
+            .children()
+            .filter(|el| el.is("file-sharing", NS_SFS))
+            .count(),
+        1
+    );
+    assert!(stanza.get_child("x", super::namespaces::NS_OOB).is_none());
+    assert!(stanza
+        .get_child("fallback", crate::xep::fallback::NS_FALLBACK)
+        .is_none());
+    let MessagingEvent::Message(parsed) = parse(&stanza).expect("event") else {
+        panic!("expected message");
+    };
+    assert_eq!(parsed.shared_files, options.shared_files);
 }
