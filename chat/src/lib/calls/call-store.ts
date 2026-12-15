@@ -1075,10 +1075,9 @@ export async function tearDownActiveCall(
           });
           $pendingDmCallTerminate.set({ peer: s.peer, sid: s.sid, reason });
         } else {
-          // The cached MUC session must stop offering a resume into the
-          // supposedly-ended LiveKit room. Terminate-pending both blocks
-          // canResumeMucCallActivity and queues the mixer terminate for
-          // the next session's hydrate pass (#1621 review round 6).
+          // The cached MUC session must not be left looking live.
+          // Terminate-pending queues the mixer terminate for the next
+          // session's hydrate pass (#1621 review round 6).
           markMucCallSessionTerminatePending({
             roomJid: s.peer,
             sid: s.sid,
@@ -1568,7 +1567,6 @@ export async function beginMucCall(
       sid: attemptId,
       selfFullJid,
       media,
-      join,
     });
     $lastCallError.set(null);
   } catch (err) {

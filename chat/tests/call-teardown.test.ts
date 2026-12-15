@@ -35,7 +35,7 @@ import {
   clearAllMuted,
 } from "../src/lib/calls/call-mute";
 import { $dmCallOutcomeAnchor } from "../src/lib/calls/dm-call-anchor";
-import { canResumeMucCallActivity, leaveRetainedMucCallAction, startMucCallAction } from "../src/lib/calls/muc-call-actions";
+import { leaveRetainedMucCallAction, startMucCallAction } from "../src/lib/calls/muc-call-actions";
 import {
   $mucCallTerminatePendingSessions,
   clearAllMucCallSessionCacheForTests,
@@ -3572,13 +3572,12 @@ describe("sender-less MUC teardown", () => {
     clearAllMucCallSessionCacheForTests();
   });
 
-  test("marks the cached session terminate-pending so it cannot be resumed", async () => {
+  test("marks the cached session terminate-pending for the next session to end", async () => {
     rememberMucCallSession({
       roomJid: "chan@muc.test",
       sid: "muc-outage",
       selfFullJid: "alice@waddle.test/web",
       media: audioVideo,
-      join,
     });
     $callState.set({
       phase: "active",
@@ -3595,11 +3594,11 @@ describe("sender-less MUC teardown", () => {
     await tearDownActiveCall(null, "gone");
 
     expect(
-      canResumeMucCallActivity({
+      readMucCallSession({
         roomJid: "chan@muc.test",
         selfFullJid: "alice@waddle.test/web",
       }),
-    ).toBe(false);
+    ).toMatchObject({ sid: "muc-outage", terminatePending: true });
   });
 });
 

@@ -1380,9 +1380,9 @@ describe("CallActivityDock rendering", () => {
     const conversationBanner = readFileSync(new URL("../src/components/calls/ConversationCallBanner.vue", import.meta.url), "utf8");
 
     expect(mucCallButton).toContain("useMucCallStart");
-    expect(callStart).toContain("canResumeMucCallActivity");
-    expect(callStart).toContain("tryResumeFirst:");
-    expect(callStart).toContain("roomCall.localResourceInCall.value");
+    // A rejoin takes the full join for a fresh token, never a cached one (#2534).
+    expect(callStart).not.toContain("tryResumeFirst");
+    expect(readyShell).not.toContain("tryResumeFirst");
 
     expect(readyShell).toContain("import CallActivityDock");
     expect(readyShell).toContain("import CurrentCallPanel");
