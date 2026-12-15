@@ -65,6 +65,10 @@ impl CallTeardownPersistenceSupervisor {
         }
     }
 
+    pub(crate) fn tracker(&self) -> &TaskTracker {
+        &self.tracker
+    }
+
     pub(crate) async fn drain(&self) {
         self.tracker.close();
         self.tracker.wait().await;
@@ -230,7 +234,7 @@ pub(crate) fn teardown_outbox(
     durable_calls: bool,
 ) -> TeardownOutbox {
     let weak_state = Arc::downgrade(state);
-    let tracker = sink_persistence.tracker.clone();
+    let tracker = sink_persistence.tracker().clone();
     let persist = Arc::new(
         move |batch: Vec<waddle_sfu::CallTeardownIntentLite>,
               inline: bool|
