@@ -46,6 +46,9 @@ jobs:
         uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
         with:
           extra-conf: accept-flake-config = true
+      - name: Validate the SFU chart and its release safeguards
+        if: github.event_name == 'pull_request' && steps.sources.outputs.livekit_chart == 'true'
+        run: nix shell --inputs-from . nixpkgs#kubernetes-helm nixpkgs#go --command bash infrastructure/waddle.cloud/scripts/check_livekit_chart.sh
       # Merge groups already run rootSyncChecks. On PRs, reuse just the pinned
       # bootstrap script from that lane, without its environment or credentials.
       - name: Install pinned cuenv for workflow checks

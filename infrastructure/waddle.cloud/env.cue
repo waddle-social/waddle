@@ -77,37 +77,31 @@ schema.#Project & {
 				checks:          "write"
 				"pull-requests": "write"
 			}
-			tasks: [_t.gitopsRender, _t.rulesLint, _t.rulesTest, _t.dashboardsLint]
+			tasks: [_t.helmCheck, _t.gitopsRender, _t.rulesLint, _t.rulesTest, _t.dashboardsLint]
 		}
 	}
 
 	tasks: {
+		helmCheck: schema.#Task & {
+			hermetic: false
+			command:  "bash"
+			args: ["scripts/check_livekit_chart.sh"]
+			inputs: [
+				"charts/livekit-sfu/**", "cmd/livekit_*_test.go", "cmd/gitops_test_helpers_test.go", "cmd/testdata/livekit-sfu/**",
+				"go.mod", "go.sum", "gitops/livekit-sfu/**", "gitops/external-secrets/**", "env.cue",
+				"scripts/check_livekit_chart.sh", "scripts/publish_livekit_chart.py", "scripts/test_publish_livekit_chart.py",
+			]
+		}
 		helmPush: schema.#Task & {
+			dependsOn: [helmCheck]
 			ci: github: permissions: packages: "write"
-			command: "bash"
+			command: "python3"
 			env: {
 				CI_GITHUB_TOKEN: schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
 				CI_GITHUB_ACTOR: schema.#EnvPassthrough & {name: "GITHUB_ACTOR"}
 			}
-			args: ["-c", #"""
-					set -euo pipefail
-					GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
-					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
-					echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-					helm lint charts/livekit-sfu -f cmd/testdata/livekit-sfu/baseline.yaml \
-					  --set apiKeys.existingSecret=livekit-sfu-api-keys \
-					  --set webhook.enabled=true \
-					  --set webhook.apiKey=ci-key \
-					  --set 'webhook.urls={http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook}'
-					helm package charts/livekit-sfu -d /tmp/charts
-					chart_version="$(helm show chart charts/livekit-sfu | awk '$1 == "version:" { print $2 }')"
-					if helm show chart oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu --version "${chart_version}" >/dev/null 2>&1; then
-					  echo "LiveKit chart ${chart_version} already exists, skipping."
-					else
-					  helm push /tmp/charts/livekit-sfu-*.tgz oci://ghcr.io/waddle-social/waddle/charts
-					fi
-				"""#]
-			inputs: ["charts/livekit-sfu/**", "cmd/testdata/livekit-sfu/baseline.yaml", "env.cue"]
+			args: ["scripts/publish_livekit_chart.py"]
+			inputs: ["charts/livekit-sfu/**", "scripts/publish_livekit_chart.py", "env.cue"]
 		}
 		// Render the bootstrap bundle and the directories that the operator
 		// and server pipelines publish. waddle-next is rendered the way Flux
