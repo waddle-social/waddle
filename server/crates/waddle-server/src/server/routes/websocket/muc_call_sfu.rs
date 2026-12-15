@@ -624,9 +624,9 @@ async fn converge_moderation_deltas_inner(
             }
         }
     }
-    for receipt in commits {
-        committed_departure(receipt).await?;
-    }
+    // All removal writers have already started. Wait concurrently so a
+    // room-wide moderation action gets one five-second budget.
+    futures::future::try_join_all(commits.into_iter().map(committed_departure)).await?;
     // Room-effect rows own durable removal until the exact staged report
     // has committed. The asynchronous reporter may already have persisted
     // and acknowledged it; queued-dedupe makes overlapping persistence safe.
