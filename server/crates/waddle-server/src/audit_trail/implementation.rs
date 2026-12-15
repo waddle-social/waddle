@@ -210,6 +210,15 @@ pub enum CallAuditEvent {
         reason: ParticipantLeaveReason,
         result: AuditResult,
     },
+    /// The lock decision and reconnect snapshot commit with the audit event.
+    HostLock {
+        actor: AuditActor,
+        sfu: SfuId,
+    },
+    HostUnlock {
+        actor: AuditActor,
+        sfu: SfuId,
+    },
     /// The durable removal decision and its provider ejections commit together.
     HostRemove {
         actor: AuditActor,
@@ -231,6 +240,8 @@ impl CallAuditEvent {
             Self::Ended { .. } => "call_ended",
             Self::ParticipantJoined { .. } => "participant_joined",
             Self::ParticipantLeft { .. } => "participant_left",
+            Self::HostLock { .. } => "host_lock",
+            Self::HostUnlock { .. } => "host_unlock",
             Self::HostRemove { .. } => "host_remove",
             Self::HostMuteAll { .. } => "host_mute_all",
         }
@@ -242,6 +253,8 @@ impl CallAuditEvent {
             | Self::Ended { actor, .. }
             | Self::ParticipantJoined { actor, .. }
             | Self::ParticipantLeft { actor, .. }
+            | Self::HostLock { actor, .. }
+            | Self::HostUnlock { actor, .. }
             | Self::HostRemove { actor, .. }
             | Self::HostMuteAll { actor, .. } => actor,
         }
@@ -252,6 +265,8 @@ impl CallAuditEvent {
             Self::Started { sfu, .. }
             | Self::Ended { sfu, .. }
             | Self::ParticipantLeft { sfu, .. }
+            | Self::HostLock { sfu, .. }
+            | Self::HostUnlock { sfu, .. }
             | Self::HostRemove { sfu, .. }
             | Self::HostMuteAll { sfu, .. } => Some(*sfu),
             Self::ParticipantJoined { .. } => None,
@@ -264,7 +279,10 @@ impl CallAuditEvent {
             | Self::ParticipantJoined { subject, .. }
             | Self::ParticipantLeft { subject, .. } => (Some(subject), &[][..]),
             Self::HostMuteAll { targets, .. } => (None, targets.as_slice()),
-            Self::Started { .. } | Self::Ended { .. } => (None, &[][..]),
+            Self::Started { .. }
+            | Self::Ended { .. }
+            | Self::HostLock { .. }
+            | Self::HostUnlock { .. } => (None, &[][..]),
         };
         subject
             .into_iter()

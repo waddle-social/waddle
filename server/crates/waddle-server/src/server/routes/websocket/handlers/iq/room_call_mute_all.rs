@@ -37,6 +37,7 @@ const MUTE_CONCURRENCY: usize = 8;
 
 pub(crate) async fn register_room_host_controls(state: &Arc<WebSocketState>) {
     super::room_call_remove::register(state).await;
+    super::room_call_lock::register(state).await;
     let weak_state = Arc::downgrade(state);
     state
         .deps
@@ -90,7 +91,7 @@ pub(super) async fn authorize(
         .reply_timeout(ROOM_COMMAND_LOOKUP_TIMEOUT)
         .await
         .map_err(|error| {
-            warn!(%room, ?error, "Could not load room actor for mute-all");
+            warn!(%room, ?error, "Could not load room actor for host control");
             RoomCommandError::RoomLookup
         })?
     else {
@@ -104,7 +105,7 @@ pub(super) async fn authorize(
         .read_active_binding(&call_id)
         .await
         .map_err(|error| {
-            warn!(%room, %error, "Could not read call binding for mute-all");
+            warn!(%room, %error, "Could not read call binding for host control");
             RoomCommandError::BindingLookup
         })?
         .filter(|binding| {
@@ -163,7 +164,7 @@ async fn room_snapshot(
         .await
         .map(|snapshot| snapshot.room)
         .map_err(|error| {
-            warn!(%room, ?error, "Could not read room snapshot for mute-all");
+            warn!(%room, ?error, "Could not read room snapshot for host control");
             RoomCommandError::RoomLookup
         })
 }
@@ -306,7 +307,7 @@ pub(super) async fn require_moderator(
         .map_err(RoomCommandError::execute_error)
 }
 
-fn command_missing() -> XmppError {
+pub(super) fn command_missing() -> XmppError {
     RoomCommandError::Hidden.execute_error()
 }
 

@@ -131,6 +131,7 @@ mod permissions;
 mod pin_query;
 mod pubsub_admin;
 mod pubsub_dispatch;
+mod room_call_lock;
 mod room_call_mute_all;
 mod room_call_remove;
 pub(crate) use room_call_mute_all::register_room_host_controls;

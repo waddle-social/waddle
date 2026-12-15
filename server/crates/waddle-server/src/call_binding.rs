@@ -285,6 +285,8 @@ pub enum CallBindingError {
     TerminalCleanupPending,
     #[error("a moderator removed this account from this call")]
     ParticipantRemoved,
+    #[error("a moderator locked this call")]
+    CallLocked,
     #[error("the tenant already has {limit} calls in progress")]
     RoomLimit { limit: u32 },
 }
@@ -514,6 +516,92 @@ impl CallBindingStore {
         Ok(rows.next_row().is_some())
     }
 
+    pub(crate) async fn locked(&self, binding: BindingId) -> Result<bool, CallBindingError> {
+        let mut rows = self
+            .db
+            .guard()
+            .await?
+            .query(LOCKED_SQL, crate::db_params![binding.to_string()])
+            .await?;
+        Ok(rows.next_row().is_some())
+    }
+
+    /// A locked call admits only the accounts on its reconnect list.
+    pub(crate) fn locked_out(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding_id: BindingId,
+        identity: &Identity,
+    ) -> Result<bool, DatabaseError> {
+        let mut rows = tx.query(
+            "SELECT 1 FROM call_admission AS lock WHERE lock.binding_id=?1 AND lock.account='' \
+             AND lock.decision='locked' AND NOT EXISTS (SELECT 1 FROM call_admission AS listed \
+             WHERE listed.binding_id=?1 AND listed.account=?2 AND listed.decision='admitted')",
+            crate::db_params![binding_id.to_string(), identity.as_jid().to_bare().as_str()],
+        )?;
+        Ok(rows.next_row().is_some())
+    }
+
+    /// Put a room moderator on the reconnect list of the room's locked
+    /// call. An unlocked call needs no entry and a removal is kept.
+    pub(crate) fn admit_moderator(
+        tx: &mut WriteTransaction<'_, '_>,
+        call_id: &CallId,
+        moderator: &Identity,
+    ) -> Result<(), DatabaseError> {
+        tx.execute(
+            "INSERT INTO call_admission (binding_id, account, decision) \
+             SELECT lock.binding_id, ?, 'admitted' FROM call_admission AS lock \
+             JOIN call_sfu_bindings AS binding ON binding.binding_id=lock.binding_id \
+             WHERE binding.call_id=? AND binding.ended_at_ms IS NULL \
+             AND lock.account='' AND lock.decision='locked' \
+             ON CONFLICT(binding_id, account) DO NOTHING",
+            crate::db_params![moderator.as_jid().to_bare().as_str(), call_id.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// The empty account is reserved for the binding's lock. Keep
+    /// removal decisions across unlocks and never overwrite them when
+    /// multiple devices hold seats for the same account. `present` is
+    /// who the SFU reports in the room: the audit trail can lag it.
+    pub(crate) fn change_lock(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        locked: bool,
+        now_ms: i64,
+        present: &[Identity],
+    ) -> Result<bool, CallBindingError> {
+        let id = binding.id.to_string();
+        let changed = tx.execute(
+            if locked {
+                "INSERT INTO call_admission (binding_id, account, decision) VALUES (?, '', 'locked') \
+                 ON CONFLICT(binding_id, account) DO NOTHING"
+            } else {
+                "DELETE FROM call_admission WHERE binding_id=? AND account='' AND decision='locked'"
+            },
+            crate::db_params![id.as_str()],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        if locked {
+            let seated = AuditTrailStore::seat_holders(tx, binding, now_ms)?;
+            for participant in seated.iter().chain(present) {
+                tx.execute(
+                    "INSERT INTO call_admission (binding_id, account, decision) VALUES (?, ?, 'admitted') \
+                     ON CONFLICT(binding_id, account) DO NOTHING",
+                    crate::db_params![id.as_str(), participant.as_jid().to_bare().as_str()],
+                )?;
+            }
+        } else {
+            tx.execute(
+                "DELETE FROM call_admission WHERE binding_id=? AND decision='admitted'",
+                crate::db_params![id.as_str()],
+            )?;
+        }
+        Ok(true)
+    }
+
     /// A participant-scoped reservation excludes only identities affected by
     /// that provider request. Unknown/room-wide scopes still exclude all
     /// admission; terminal transitions are fenced separately by any token.
@@ -532,10 +620,16 @@ impl CallBindingStore {
             return Ok(None);
         };
         // Shared by initial, exact/rejoin, and final token publication.
-        // The same tenant writer serializes a concurrent removal.
+        // The tenant writer serializes these checks with host actions.
+        // Removal takes precedence over permission to reconnect.
         for identity in identities {
             if Self::removed(tx, existing.id, identity)? {
                 return Err(CallBindingError::ParticipantRemoved);
+            }
+        }
+        for identity in identities {
+            if Self::locked_out(tx, existing.id, identity)? {
+                return Err(CallBindingError::CallLocked);
             }
         }
         let blocked = operation_blocks_admission(
@@ -1063,6 +1157,8 @@ fn provider_by_id_sql() -> String {
     format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?")
 }
 
+const LOCKED_SQL: &str =
+    "SELECT 1 FROM call_admission WHERE binding_id=? AND account='' AND decision='locked'";
 const HAS_ACTIVE_BINDING_SQL: &str =
     "SELECT 1 FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NULL";
 const OPERATION_IDENTITY_SQL: &str = "SELECT provider_operation_identity FROM call_sfu_bindings WHERE binding_id=? AND provider_operation_token IS NOT NULL";

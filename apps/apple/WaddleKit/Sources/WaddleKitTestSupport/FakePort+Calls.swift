@@ -65,9 +65,13 @@ extension FakePort {
         if let named = groupCallMixers[room] { return named }
         return defaultGroupCallMixer
     }
-    func sendGroupCallSessionInitiate(in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool {
+    func sendGroupCallSessionInitiate(
+        in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool
+    ) async -> GroupCallInitiation {
         groupMixersAddressed.append(mixer)
-        return await recordCall(.groupInitiate(room, initiator, sid, video))
+        let sent = await recordCall(.groupInitiate(room, initiator, sid, video))
+        if let groupJoinRefusal { return .refused(groupJoinRefusal) }
+        return sent ? .acknowledged : .failed
     }
     func sendGroupCallSessionTerminate(in room: BareJID, mixer: BareJID, sid: String) async -> Bool {
         groupMixersAddressed.append(mixer)

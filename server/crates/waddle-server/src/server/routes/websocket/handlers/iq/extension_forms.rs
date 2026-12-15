@@ -40,6 +40,8 @@ impl CommandBoundary {
             waddle_xmpp::admin::NS_GROUP_DM_RENAME
                 | waddle_xmpp::admin::NS_CALL_MUTE_ALL
                 | waddle_xmpp::admin::NS_CALL_REMOVE
+                | waddle_xmpp::admin::NS_CALL_LOCK
+                | waddle_xmpp::admin::NS_CALL_UNLOCK
         ) {
             Self::MucRoom
         } else {

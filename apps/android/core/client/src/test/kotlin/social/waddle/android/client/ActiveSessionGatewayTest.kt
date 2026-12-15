@@ -10,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import social.waddle.android.client.calls.ClientCallSignaling
 import social.waddle.android.client.calls.LogoutCallTeardown
+import social.waddle.android.client.calls.MujiInitiation
 import social.waddle.android.client.session.ActiveSession
 import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddleMessageAudience
@@ -286,7 +287,8 @@ class ActiveSessionGatewayTest {
         publishReady(active, successor)
 
         assertFalse(connection.proceed("bob@waddle.test/phone", "parked-dm"))
-        assertFalse(
+        assertEquals(
+            MujiInitiation.Failed,
             connection.mujiSessionInitiate(
                 "room@muc.waddle.test",
                 "calls.waddle.test",

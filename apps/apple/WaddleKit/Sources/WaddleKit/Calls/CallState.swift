@@ -66,6 +66,8 @@ public struct ActiveCall: Hashable, Sendable {
 /// carries the Jingle condition of a `<finish/>` or session-terminate.
 public enum CallEndReason: Hashable, Sendable {
     case rejected, retracted, expired, timeout, missed, error
+    /// The mixer explained why a room call could not be joined.
+    case refused(String)
     case finished(JingleReason?)
 }
 

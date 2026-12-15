@@ -18,6 +18,47 @@ struct RoomHostTests {
         #expect(await session.roomHostCommands(for: call) == [])
     }
 
+    @Test func lockAndUnlockOnlyRunWhenTheRoomOffersThatAction() async throws {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        session.calls.transition(.inGroup(call))
+        port.roomCommandNodes = ["urn:waddle:call:lock:0", "urn:waddle:call:unlock:1"]
+        let commands = await session.roomHostCommands(for: call)
+        let locking = try #require(commands.first)
+        #expect(locking.rawValue == "urn:waddle:call:lock:0")
+        port.invokeResult = .success(.init(status: .completed, sessionID: nil, actions: [], form: nil, notes: []))
+        _ = try await session.startRoomHostCommand(locking, in: call)
+        port.roomCommandNodes = ["urn:waddle:call:unlock:0"]
+        await #expect(throws: PortError.rejected) {
+            _ = try await session.startRoomHostCommand(locking, in: call)
+        }
+        let updated = await session.roomHostCommands(for: call)
+        let unlocking = try #require(updated.first)
+        _ = try await session.startRoomHostCommand(unlocking, in: call)
+        #expect(port.invocations.map { $0.command.node } == ["urn:waddle:call:lock:0", "urn:waddle:call:unlock:0"])
+        #expect(port.invocations.allSatisfy { $0.command.serviceJID == groupRoom.description && $0.room == nil })
+        #expect(port.submissions.isEmpty)
+        port.roomCommandNodes = ["urn:waddle:call:lock:0", "urn:waddle:call:unlock:0"]
+        #expect(await session.roomHostCommands(for: call) == [])
+    }
+
+    @Test func refusedJoinUsesTheMixersExplanationAndClearsPresence() async throws {
+        let f = GroupFixture()
+        let text = "A moderator locked this call. You can join when it is unlocked."
+        f.port.groupJoinRefusal = text
+        let joining = await f.toInitiate()
+        #expect(await !joining.value)
+        guard case .ended("g1", let reason) = f.store.state else {
+            Issue.record("A rejected room join needs a dismissible explanation.")
+            return
+        }
+        #expect(reason.summary == text)
+        #expect(f.port.callSends.suffix(2) == [
+            .groupPresence(groupRoom, "alice", .init(state: .left)), .groupTerminate(groupRoom, "g1")
+        ])
+    }
+
     @Test func roomOffersRetryOnlyTransientFailuresAndStopAfterThreeAttempts() async {
         let port = FakePort()
         let session = SessionCoordinator(account: me, port: port)

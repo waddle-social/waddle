@@ -45,6 +45,7 @@ final class FakePort: XmppPort {
     var groupCallMixerLookupFails = false
     /// The mixer each group session IQ was addressed to, in order.
     var groupMixersAddressed: [BareJID] = []
+    var groupJoinRefusal: String?
 
     /// Device tokens offered for registration, in order.
     var pushRegistrationRequests: [String] = []

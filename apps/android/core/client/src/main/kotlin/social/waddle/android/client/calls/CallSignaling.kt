@@ -5,6 +5,7 @@ import social.waddle.android.client.session.ActiveSession
 import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddleCallSessionTerminateOutcome
 import social.waddle.client.ffi.WaddleClientInterface
+import social.waddle.client.ffi.WaddleException
 import social.waddle.client.ffi.WaddleExternalService
 import social.waddle.client.ffi.WaddleInCallPresenceFlags
 import social.waddle.client.ffi.WaddleJingleReason
@@ -46,6 +47,13 @@ internal interface LogoutCallTeardown {
     suspend fun finishTerminatedCallForLogout(peerFullJid: String, sid: String): Boolean
     suspend fun leaveMujiForLogout(roomJid: String, nick: String): Boolean
     suspend fun terminateMujiForLogout(roomJid: String, sid: String): Boolean
+}
+
+/** The mixer's IQ ack is separate from the Jingle session-accept. */
+internal sealed interface MujiInitiation {
+    data object Acknowledged : MujiInitiation
+    data object Failed : MujiInitiation
+    data class Refused(val explanation: String) : MujiInitiation
 }
 
 internal interface CallConnection {
@@ -99,7 +107,7 @@ internal interface CallConnection {
         initiatorFullJid: String,
         sid: String,
         video: Boolean,
-    ): Boolean
+    ): MujiInitiation
 
     /**
      * Terminate at the room's mixer, resolved again through the session's
@@ -189,11 +197,19 @@ private class ActiveCallConnection(
         initiatorFullJid: String,
         sid: String,
         video: Boolean,
-    ): Boolean =
-        verb {
+    ): MujiInitiation = invokeOr<MujiInitiation>(MujiInitiation.Failed) {
+        try {
             it.sendMujiSessionInitiate(roomJid, mixerJid, initiatorFullJid, sid, video)
-        true
+            MujiInitiation.Acknowledged
+        } catch (error: WaddleException.Stanza) {
+            val text = error.text
+            if (error.condition == "forbidden" && !text.isNullOrBlank()) {
+                MujiInitiation.Refused(text)
+            } else {
+                MujiInitiation.Failed
+            }
         }
+    }
     override suspend fun mujiSessionTerminate(roomJid: String, sid: String): Boolean =
         verb { client -> client.terminateAtRoomMixer(roomJid, sid) }
     override suspend fun updateMujiPresence(update: MujiPresenceUpdate): Boolean = verb {

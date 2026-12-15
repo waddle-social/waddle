@@ -176,6 +176,9 @@ sealed interface CallEndReason {
     /** Local ring / session-accept timeout elapsed. */
     data object Timeout : CallEndReason
 
+    /** The room or mixer explained why a join was denied. */
+    data class Refused(val explanation: String) : CallEndReason
+
     /** A local wire send failed mid-setup. */
     data object Error : CallEndReason
 

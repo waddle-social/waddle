@@ -1,7 +1,8 @@
 package social.waddle.android.feature.call
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -37,6 +38,16 @@ import social.waddle.android.client.selfOccupantOf
 private const val MUTE_ALL = "urn:waddle:call:mute-all:0"
 private const val REMOVE = "urn:waddle:call:remove:0"
 private const val PARTICIPANT = "participant"
+
+internal enum class RoomLockCommand(val node: String, @StringRes val label: Int) {
+    LOCK("urn:waddle:call:lock:0", R.string.call_lock),
+    UNLOCK("urn:waddle:call:unlock:0", R.string.call_unlock),
+}
+
+// Only a fresh offer tells us which operation is available. Never infer
+// the opposite operation locally after a command succeeds.
+internal fun roomLockCommand(offered: List<String>): RoomLockCommand? =
+    RoomLockCommand.entries.singleOrNull { it.node in offered }
 
 internal fun ExtensionCommandResult.removalChoices(): List<ExtensionFieldOption> {
     if (status != ExtensionCommandStatus.EXECUTING || sessionId.isNullOrBlank() ||
@@ -116,6 +127,8 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
 
     fun perform(node: String, submission: ExtensionCommandSubmission? = null) {
         if (pending || node !in offered || session.callStore.state.value !== call) return
+        val changesLock = RoomLockCommand.entries.any { it.node == node }
+        if (changesLock && node != roomLockCommand(offered)?.node) return
         pending = true
         feedback = null
         scope.launch {
@@ -123,7 +136,7 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
                 if (submission?.action != ExtensionCommandAction.CANCEL) {
                     offered = session.roomCallCommands(call.peer)
                     if (session.callStore.state.value !== call) return@launch
-                    if (node !in offered) {
+                    if (node !in offered || (changesLock && node != roomLockCommand(offered)?.node)) {
                         if (submission != null) {
                             session.submitExtensionCommandForm(
                                 submission.copy(action = ExtensionCommandAction.CANCEL, fields = emptyList()),
@@ -140,15 +153,11 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
                 }
                 if (session.callStore.state.value !== call) return@launch
                 when (result) {
-                    is ExtensionCommandCall.Failed -> {
-                        offered = emptyList()
-                        feedback = result.detail ?: failed
-                        offered = session.roomCallCommands(call.peer)
-                    }
+                    is ExtensionCommandCall.Failed -> feedback = result.detail ?: failed
                     is ExtensionCommandCall.Ok -> {
                         val stage = result.result
                         when {
-                            stage.status == ExtensionCommandStatus.CANCELED -> Unit
+                            stage.status == ExtensionCommandStatus.CANCELED && !changesLock -> Unit
                             stage.status == ExtensionCommandStatus.COMPLETED ->
                                 feedback = stage.notes.firstOrNull()?.value ?: done
                             node == REMOVE && REMOVE in offered && stage.removalChoices().isNotEmpty() ->
@@ -157,14 +166,19 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
                         }
                     }
                 }
+                if (changesLock || result is ExtensionCommandCall.Failed) {
+                    offered = emptyList()
+                    offered = session.roomCallCommands(call.peer)
+                }
             } finally {
                 pending = false
             }
         }
     }
 
-    if (MUTE_ALL in offered || REMOVE in offered) {
-        Row {
+    val lockCommand = roomLockCommand(offered)
+    if (MUTE_ALL in offered || REMOVE in offered || lockCommand != null) {
+        FlowRow {
             if (MUTE_ALL in offered) {
                 TextButton(enabled = !pending, onClick = { confirmMute = true }) {
                     Text(stringResource(R.string.call_mute_all))
@@ -173,6 +187,11 @@ private fun RoomHostActions(session: XmppSessionManager, call: CallState.Active)
             if (REMOVE in offered) {
                 TextButton(enabled = !pending, onClick = { perform(REMOVE) }) {
                     Text(stringResource(R.string.call_remove))
+                }
+            }
+            if (lockCommand != null) {
+                TextButton(enabled = !pending, onClick = { perform(lockCommand.node) }) {
+                    Text(stringResource(lockCommand.label))
                 }
             }
         }

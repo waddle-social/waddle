@@ -151,6 +151,8 @@
     <string name="safety_score_scam">Scam</string>
     <string name="composer_send">Send</string>
     <string name="conversation_more">More options</string>
+    <string name="call_lock">Lock call</string>
+    <string name="call_unlock">Unlock call</string>
     <string name="call_mute_all">Mute all</string>
     <string name="call_confirm_mute">Mute all non-moderators?</string>
     <string name="call_remove">Remove from call</string>

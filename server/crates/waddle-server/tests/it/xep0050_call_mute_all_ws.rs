@@ -1,4 +1,4 @@
-//! XEP-0050 discovery and execution of the room's host mute command.
+//! XEP-0050 discovery and execution of room call host controls.
 #![cfg(feature = "test-support")]
 
 use jid::Jid;
@@ -7,16 +7,16 @@ use waddle_server::audit_trail::AuditActor;
 use waddle_sfu::{CallId, Identity};
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::admin::{NS_CALL_MUTE_ALL, NS_CALL_REMOVE};
-use waddle_xmpp::xep::xep0004::{ToElement, NS_DATA_FORMS};
-use waddle_xmpp::xep::xep0050::{Command, NS_COMMANDS};
+use waddle_xmpp::admin::{NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_CALL_UNLOCK};
+use waddle_xmpp::xep::xep0004::{FromElement, ToElement, NS_DATA_FORMS};
+use waddle_xmpp::xep::xep0050::{Command, Status, NS_COMMANDS};
 use waddle_xmpp_core::disco::info::DISCO_INFO_NS;
 use waddle_xmpp_core::disco::items::DISCO_ITEMS_NS;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::DefinedCondition;
 
 use crate::call_binding_production::participant_notices::{
-    full_jid, join_call, join_room, room, Fixture,
+    full_jid, join_call, join_call_response, join_room, room, Fixture,
 };
 use crate::call_binding_production::{call_id, manifest, member};
 
@@ -268,4 +268,77 @@ async fn a_non_member_cannot_detect_a_live_call_in_a_members_only_room() {
             DefinedCondition::ItemNotFound,
         );
     }
+}
+
+pub(crate) async fn set_lock(client: &mut WsXmppClient, node: &str) -> Iq {
+    round_trip(
+        client,
+        Iq::Set {
+            from: None,
+            to: Some(room().into()),
+            id: "set-lock".to_owned(),
+            payload: Command::new(node).to_element(),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn live_moderators_discover_only_the_applicable_lock_command() {
+    let fixture = Fixture::with_tenant(&manifest(true)).await;
+    let mut alice = fixture.creator().await;
+    let mut bob = fixture.client("bob").await;
+    join_room(&mut bob, "bob").await;
+    assert_error(
+        set_lock(&mut alice, NS_CALL_LOCK).await,
+        DefinedCondition::ItemNotFound,
+    );
+    join_call(&mut alice, "start-room-call").await;
+
+    for (node, opposite) in [
+        (NS_CALL_LOCK, NS_CALL_UNLOCK),
+        (NS_CALL_UNLOCK, NS_CALL_LOCK),
+    ] {
+        let Iq::Result {
+            payload: Some(items),
+            ..
+        } = discover(&mut alice, room().into(), DISCO_ITEMS_NS, Some(NS_COMMANDS)).await
+        else {
+            panic!("expected command list")
+        };
+        assert!(
+            items.children().any(|item| item.attr("node") == Some(node)),
+            "{items:?}"
+        );
+        assert!(!items
+            .children()
+            .any(|item| item.attr("node") == Some(opposite)));
+        assert_error(set_lock(&mut bob, node).await, DefinedCondition::Forbidden);
+        assert_error(
+            set_lock(&mut alice, opposite).await,
+            DefinedCondition::ItemNotFound,
+        );
+        let Iq::Result {
+            payload: Some(payload),
+            ..
+        } = set_lock(&mut alice, node).await
+        else {
+            panic!("expected a single-stage result")
+        };
+        let response = Command::from_element(&payload).expect("lock command");
+        assert_eq!(response.node, node);
+        assert_eq!(response.status, Some(Status::Completed));
+        assert!(response.form.is_none());
+        if node == NS_CALL_LOCK {
+            let frames = join_call_response(&mut bob, "locked-join").await;
+            assert!(
+                frames.last().is_some_and(
+                    |frame| frame.contains("forbidden") && frame.contains("locked this call")
+                ),
+                "{frames:?}"
+            );
+            join_call(&mut alice, "host-reconnect").await;
+        }
+    }
+    join_call(&mut bob, "after-unlock").await;
 }

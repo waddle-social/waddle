@@ -354,6 +354,49 @@ A tenant that a reload removed keeps its whole trail until it is purged.
 Only tenants with their own database are swept. Every replica must run with
 the same values.
 
+## Locking a room call
+
+A current room moderator can lock the live call from the room's host controls.
+Clients discover one of `urn:waddle:call:lock:0` and `urn:waddle:call:unlock:0`
+on the bare room JID and execute it in a single XEP-0050 step. The server
+checks the moderator's role again when the command runs. Locking leaves room
+membership, chat and current media connections unchanged.
+
+The owning tenant records the lock and a reconnect list in one transaction.
+If the SFU cannot be asked who is in the room, the command fails with
+`service-unavailable` and the call stays unlocked.
+The list holds the accounts in the call at that moment: those the SFU reports
+in the room, those the audit trail shows as joined and not departed, and those
+issued a token within the SFU join grace period (120 seconds). Listed accounts
+can reconnect from any resource, also after a server restart. Someone who left
+or lost their connection before the lock is not listed, even seconds before.
+A moderator's removal still takes precedence.
+
+A current room moderator can join a locked call: the server adds a
+moderator's account to the list when they ask to join it. The entry stays
+until the call is unlocked, even if the role is revoked in the meantime. A
+moderator whose join is already under way when the call is locked can get the
+locked refusal once; the next attempt succeeds.
+Everyone else gets a `forbidden` IQ error that says the call is locked, before
+any new token is issued.
+
+**A token from before the lock does not get its holder in.** The server checks
+the list before issuing a token and again before releasing it. When the SFU
+reports a participant who is not on the list, the server removes that
+participant from the call. This also happens on the periodic occupancy pass
+(every 60 seconds) if the join report is lost. Until the removal runs, that
+participant is briefly connected. The device gets no explanation at that
+point; a new attempt to join returns the locked refusal. A moderator who
+connects with a token from before the lock is removed the same way and gets
+in on the next attempt. A removal already queued still runs if the call is
+unlocked first, and the person can then rejoin.
+
+Unlocking clears the reconnect list. Locking again takes a fresh snapshot.
+Both commands write to the tenant's audit trail. In the audit trail a removal
+caused by the lock appears as a participant removed for stale authorization.
+Ending the call clears its admission state, so the next call in the room
+starts unlocked.
+
 ## Tenant schema v16 rollout
 
 **The waddle-next release operator owns the pre-merge backup and recovery

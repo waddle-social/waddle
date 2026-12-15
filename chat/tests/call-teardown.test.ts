@@ -2711,6 +2711,37 @@ describe("MUC group call", () => {
     });
   });
 
+  test("a locked room call rolls back the join and shows the moderator's refusal", async () => {
+    const events = wireClientEvents();
+    const reason = "A moderator locked this call. You can join when it is unlocked.";
+    const started = await startMucCallAction({
+      roomJid: "chan@muc.test",
+      media: audioVideo,
+      isBusy: () => false,
+      setStarting: () => undefined,
+      getSender: () => ({
+        room_call_service: async () => "calls.waddle.test",
+        async update_muji_presence(room, nick, active, preparing) {
+          if (preparing) events.emitPresence({
+            from: `${room}/${nick}`,
+            presence_type: "available",
+            muji: { preparing, active },
+          });
+        },
+        async send_muji_session_initiate() {
+          throw Object.assign(new Error("server returned a stanza error: Auth: forbidden"), {
+            condition: "forbidden", text: reason,
+          });
+        },
+        async send_muji_session_terminate() {},
+      }),
+      getSelfNick: () => "alice",
+    });
+    expect(started).toBe(false);
+    expect($callState.get().phase).toBe("idle");
+    expect($lastCallError.get()).toBe(reason);
+  });
+
   test("group-call button reports a missing XMPP sender as one failed MUC preflight", async () => {
     const telemetryEvents: Array<{ name: string; attributes?: Record<string, string> }> = [];
     __setFaroForTesting({

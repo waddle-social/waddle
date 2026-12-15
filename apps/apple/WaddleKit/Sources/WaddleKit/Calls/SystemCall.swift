@@ -320,7 +320,7 @@ public struct SystemCallTracker {
         switch reason {
         case .missed, .timeout: return .unanswered
         case .expired: return .answeredElsewhere
-        case .error: return .failed
+        case .error, .refused: return .failed
         case .rejected, .retracted: return .remoteEnded
         case .finished(let condition):
             switch condition {

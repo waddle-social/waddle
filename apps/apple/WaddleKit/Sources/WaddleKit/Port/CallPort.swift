@@ -14,8 +14,10 @@ public protocol CallPort: AnyObject, Sendable {
     /// `nil` when that deployment advertises none; a throw is a failed
     /// lookup, to be asked again.
     func groupCallMixer(for room: BareJID) async throws -> BareJID?
-    /// Session IQs return true only when the mixer acknowledged them.
-    func sendGroupCallSessionInitiate(in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool
+    /// The mixer can explain a refused join in its IQ error.
+    func sendGroupCallSessionInitiate(
+        in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool
+    ) async -> GroupCallInitiation
     func sendGroupCallSessionTerminate(in room: BareJID, mixer: BareJID, sid: String) async -> Bool
 
     /// `urn:waddle:in-call:0`: to the device we are in a call of two with,
@@ -38,6 +40,11 @@ public protocol CallPort: AnyObject, Sendable {
     func sendCallSessionInitiate(to peer: JID, initiator: JID, sid: String, media: CallMedia) async -> Bool
     func sendCallSessionAccept(to peer: JID, responder: JID, sid: String, media: CallMedia) async -> Bool
     func sendCallSessionTerminate(to peer: JID, sid: String, reason: JingleReason?) async -> CallTerminateOutcome
+}
+
+/// Acknowledgement precedes the separate Jingle session-accept.
+public enum GroupCallInitiation: Sendable {
+    case acknowledged, refused(String), failed
 }
 
 /// The Rust core builds Muji contents; leaving drops every in-call marker.
