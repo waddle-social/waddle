@@ -3,24 +3,31 @@ name = "waddle-linux"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "Waddle for Linux: a GTK4 + libadwaita client"
+description = "Waddle for Linux: a GPUI + gpui-kit client"
 repository = "https://github.com/waddle-social/waddle"
 publish = false
 
-# Its own workspace: GTK system libraries never enter the server's builds.
+# Its own workspace: desktop UI libraries never enter the server's builds.
 # Shared client logic comes from server/crates by path (ADR-0019).
 [workspace]
 
 [dependencies]
-# Baseline: GNOME 48 (GTK 4.18, libadwaita 1.7).
-gtk = { package = "gtk4", version = "0.11", features = ["gnome_48", "blueprint"] }
-adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
-# HTTP for RFC 8628 sign-in and fetching media URLs carried in XMPP messages.
+gpui-kit = "1.0.0"
+# HTTP for RFC 8628 sign-in, media transfers, and GIF proxy.
 # rustls with aws-lc-rs (post-quantum key exchange), matching waddle-xmpp-client.
 reqwest = { version = "0.13", default-features = false, features = ["json", "charset", "http2", "rustls-no-provider"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 # Secret Service (works in and outside Flatpak through the portal).
-oo7 = "0.6"
+# Matches gpui_platform_linux's oo7/ashpd/zbus/notify-rust async-io stack.
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
+# XDG Desktop Portals (notifications, appearance, network monitor, file chooser, open URI).
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "notification", "network_monitor", "settings", "file_chooser", "open_uri"] }
+# Single-instance D-Bus activation and portal/fallback notification routing.
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+# Unsandboxed desktop notification fallback when XDG Notification Portal is absent.
+notify-rust = "4"
+# Hardened image decoding (PNG, JPEG, GIF, WebP only; no SVG/TIFF/ICO).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tokio = { version = "1.52", features = ["rt-multi-thread", "time", "sync", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,6 +53,7 @@ livekit = { version = "0.13", default-features = false, features = ["tokio", "ru
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+gpui-kit = { version = "1.0.0", features = ["test-support"] }
 tokio = { version = "1.52", features = ["rt-multi-thread", "time", "sync", "macros", "net", "io-util"] }
 
 [profile.release]

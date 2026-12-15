@@ -1,66 +1,14 @@
-//! Waddle for Linux: GTK4 + libadwaita.
-//!
-//! Device-flow sign-in, accounts in the Secret Service, and an adaptive
-//! chat shell. Timeline and judgment state use `waddle-client-session`
-//! (ADR-0019); GTK renders conversations and separately paged threads.
+//! Waddle for Linux: GPUI + gpui-kit client.
 
-mod account_files;
-mod accounts;
-mod admin;
-mod application;
-mod attachments;
-mod auth;
-mod avatars;
-mod call;
-mod call_engine;
-mod call_media;
-mod call_screen;
-mod composer;
-mod delivery;
-mod events;
-mod extension_commands;
-mod feed;
-mod gifs;
-mod inbox;
-mod judgments;
-mod jump;
-mod link_cards;
-mod markup;
-mod media_index;
-mod message_actions;
-mod message_text;
-mod nick_color;
-mod notify;
-mod people;
-mod pins;
-mod presence;
-mod profile;
-mod read_sync;
-mod reconnect;
-mod remote_names;
-mod remote_servers;
-mod rooms;
-mod runtime;
-mod session;
-mod session_calls;
-mod session_feed;
-mod session_link;
-mod session_media;
-mod session_profile;
-mod session_remote;
-mod session_rooms;
-mod session_tools;
-mod settings;
-mod shortcuts;
-mod stickers;
-mod stories;
-mod thread_updates;
-mod threads;
-mod typing;
-mod ui;
+mod theme;
 
-use gtk::glib;
-use gtk::prelude::ApplicationExtManual;
+use gpui_kit::{
+    component::{label::Label, ThemeMode},
+    div,
+    prelude::{ParentElement, Styled},
+    AppContext, Context, InteractiveElement, IntoElement, Render, Role, StatefulInteractiveElement,
+    TaskExt, TestSupportExt, Window, WindowOptions,
+};
 
 pub const APP_ID: &str = "social.waddle.Waddle";
 
@@ -70,7 +18,27 @@ pub(crate) fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-fn main() -> glib::ExitCode {
+struct WaddleShell;
+
+impl Render for WaddleShell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = theme::polar_tokens(cx);
+        div()
+            .id("waddle-shell")
+            .role(Role::Main)
+            .test_support()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(tokens.bg)
+            .text_color(tokens.fg)
+            .items_center()
+            .justify_center()
+            .child(Label::new("Waddle"))
+    }
+}
+
+fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -78,5 +46,39 @@ fn main() -> glib::ExitCode {
         )
         .init();
     install_crypto_provider();
-    application::WaddleApplication::new().run()
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            theme::register_fonts(cx);
+            theme::init_polar_theme(ThemeMode::Dark, None, cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| WaddleShell)
+            })
+            .detach_and_log_err(cx);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WaddleShell;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{px, size, AppContext, Role, TestAppContext};
+
+    #[gpui_kit::test]
+    fn shell_renders_headlessly(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+            let view = cx.new(|_| WaddleShell);
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let shell = window.find("waddle-shell");
+            assert_eq!(shell.role(), Some(Role::Main));
+            assert!(shell.visible());
+        })
+        .unwrap();
+    }
 }
