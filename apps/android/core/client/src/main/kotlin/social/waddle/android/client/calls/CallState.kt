@@ -67,8 +67,6 @@ sealed interface CallState {
          * so a rollback/teardown must also send the Jingle terminate.
          */
         val activePresencePublished: Boolean = false,
-        /** An explanatory room notice, used only if this exact attempt fails. */
-        val lockNotice: String? = null,
     ) : CallState {
         /** Exact ready attempt that owns this Muji setup. */
         internal var connection: CallConnection? = null
@@ -152,12 +150,8 @@ internal fun CallState.Outgoing.copyWithConnection(
 /** Copies retain the internal, attempt-pinned signaling capability. */
 internal fun CallState.MucPending.copyWithConnection(
     activePresencePublished: Boolean = this.activePresencePublished,
-    lockNotice: String? = this.lockNotice,
     connection: CallConnection? = this.connection,
-): CallState.MucPending = copy(
-    activePresencePublished = activePresencePublished,
-    lockNotice = lockNotice,
-).also { it.connection = connection }
+): CallState.MucPending = copy(activePresencePublished = activePresencePublished).also { it.connection = connection }
 
 /** Copies retain the internal, attempt-pinned signaling capability. */
 internal fun CallState.Active.copyWithConnection(

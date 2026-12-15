@@ -218,12 +218,6 @@ class CallStore internal constructor(
 
     internal fun onCallNotice(message: WaddleMessage): Boolean = synchronized(stateLock) {
         val current = _state.value
-        if (current is CallState.MucPending) {
-            val text = message.body?.takeIf { it.isNotBlank() } ?: return false
-            if (!current.acceptsLockNotice(message, ownFullJid())) return false
-            _state.value = current.copyWithConnection(lockNotice = text)
-            return true
-        }
         val target = when (current) {
             is CallState.Active -> CallNoticeTarget(current)
             CallState.Idle, is CallState.Ended -> closedRoom

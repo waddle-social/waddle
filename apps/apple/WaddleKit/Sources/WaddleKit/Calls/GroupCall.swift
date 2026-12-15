@@ -6,8 +6,6 @@ public struct GroupCallAttempt: Hashable, Sendable {
     public let nick: String
     /// Only a content-declaring presence makes a pending mixer session terminable.
     public var isAdvertised: Bool
-    /// The notice is explanatory only. A successful join discards it.
-    var lockNotice: String?
 
     public init(room: BareJID, sid: String, media: CallMedia, nick: String, isAdvertised: Bool = false) {
         self.room = room

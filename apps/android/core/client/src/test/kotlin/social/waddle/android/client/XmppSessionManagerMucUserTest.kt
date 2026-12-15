@@ -86,8 +86,6 @@ class XmppSessionManagerMucUserTest {
         val message = testMessage(from = ROOM, messageType = "normal").copy(callNotice = notice)
         harness.emit(WaddleClientEvent.Message(message))
         harness.emit(WaddleClientEvent.Message(message))
-        val lateLock = message.copy(id = "late", callNotice = notice.copy(code = "call-locked", sid = "old"))
-        harness.emit(WaddleClientEvent.Message(lateLock))
         assertEquals(emptyList<TimelineItem>(), harness.manager.timelineStore.timeline(ROOM).value)
         assertEquals(emptyMap<String, Int>(), harness.manager.unreadStore.counts.value)
         val peer = testMessage(from = "alice@waddle.test", id = "ordinary").copy(callNotice = notice)

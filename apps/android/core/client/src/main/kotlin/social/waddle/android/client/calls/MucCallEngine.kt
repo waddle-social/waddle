@@ -684,12 +684,7 @@ class MucCallEngine internal constructor(
     private suspend fun rollback(attempt: MucAttempt, message: String, refusal: String? = null): Boolean {
         val pending = store.updateCallSlot { current ->
             if (current is CallState.MucPending && current.roomJid == attempt.room && current.sid == attempt.sid) {
-                val explanation = refusal ?: current.lockNotice
-                val next = if (explanation != null) {
-                    CallState.Ended(attempt.sid, CallEndReason.Refused(explanation))
-                } else {
-                    CallState.Idle
-                }
+                val next = refusal?.let { CallState.Ended(attempt.sid, CallEndReason.Refused(it)) } ?: CallState.Idle
                 next to current
             } else {
                 current to null

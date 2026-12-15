@@ -25,12 +25,6 @@ impl NoticeCode {
         Self("removed-by-moderator".to_owned())
     }
 
-    /// The room refused a new participant because the call is locked.
-    #[must_use]
-    pub fn call_locked() -> Self {
-        Self("call-locked".to_owned())
-    }
-
     /// The tenant owner ended the call.
     #[must_use]
     pub fn call_ended_by_owner() -> Self {
@@ -85,7 +79,7 @@ impl NoticeValueName {
         Self("initiator".to_owned())
     }
 
-    /// The Jingle session ID of a direct call or room join request.
+    /// The Jingle session ID of a 1:1 call.
     #[must_use]
     pub fn sid() -> Self {
         Self("sid".to_owned())

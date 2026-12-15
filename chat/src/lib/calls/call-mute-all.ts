@@ -259,7 +259,7 @@ export async function runRoomCallMuteAll(
 /** Send only the advertised action. Another moderator may already have changed the lock. */
 export async function runRoomCallLock(xmpp: XmppSendIq, action: LockAction): Promise<void> {
   const offer = $callLockOffer.get();
-  if (!offer || offer.action !== action || $callLockPending.get()) return;
+  if (offer?.action !== action || $callLockPending.get()) return;
   const { room, sid, identity } = offer;
   const current = () => $callLockOffer.get() === offer && isSameActiveMucCall(room, sid, identity);
   if (!current()) return;

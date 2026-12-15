@@ -12,11 +12,9 @@ use waddle_xmpp::xep::xep0421::{
     generate_room_occupant_id, set_occupant_id_on_message, OccupantIdSecret,
 };
 use waddle_xmpp::xep::xep_waddle_call_notice::{
-    build_notice_message, NoticeCode, NoticeDelivery, NoticePayload, NoticeValue, NoticeValueName,
-    NoticeValueText,
+    build_notice_message, NoticeCode, NoticeDelivery, NoticePayload,
 };
 use waddle_xmpp::Stanza;
-use xmpp_parsers::jingle::SessionId;
 use xmpp_parsers::message::{Lang, Message};
 
 use crate::call_binding_runtime::CallBindingManagerError;
@@ -330,36 +328,6 @@ fn personal_message(
     let mut message = notice.message(room, NoticeDelivery::Personal(recipient), language);
     set_occupant_id_on_message(&mut message, &generate_room_occupant_id(room, secret));
     message
-}
-
-pub(crate) const LOCKED_JOIN_TEXT: &str =
-    "A moderator locked this call. You can join when it is unlocked.";
-
-/// Only the requesting resource should see the refusal. Echo its Jingle
-/// session ID so an old refusal cannot end an unrelated join attempt.
-pub(crate) fn locked_join_message(
-    state: &WebSocketState,
-    room: &BareJid,
-    joiner: &FullJid,
-    sid: SessionId,
-) -> Result<Message, CallNoticeError> {
-    let notice = ActiveNotice {
-        payload: NoticePayload {
-            code: NoticeCode::call_locked(),
-            values: vec![NoticeValue {
-                name: NoticeValueName::sid(),
-                value: NoticeValueText::new(sid.0),
-            }],
-        },
-        texts: NoticeTexts::new(LOCKED_JOIN_TEXT),
-    };
-    Ok(personal_message(
-        &notice,
-        room,
-        joiner,
-        &owner_language(state, room)?,
-        &state.deps.occupant_id_secret,
-    ))
 }
 
 /// Build the joiner's ordered direct response before calling the token mint.

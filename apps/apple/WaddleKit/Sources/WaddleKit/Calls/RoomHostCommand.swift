@@ -101,7 +101,7 @@ extension SessionCoordinator {
 /// still own teardown, including when the SFU closes the room first.
 public struct CallServiceNotice: Hashable, Sendable {
     var isPersonalRoomNotice: Bool {
-        !isBroadcast && (code == "removed-by-moderator" || code == "muted-by-moderator" || code == "call-locked")
+        !isBroadcast && (code == "removed-by-moderator" || code == "muted-by-moderator")
     }
 
     // A direct call ends at the initiator's domain. This remains a service

@@ -218,7 +218,7 @@ extension CallStore {
         // Nobody chose this ending, so it stays on show: tapping Join must
         // not look like nothing happened.
         cancelTimers()
-        let reason = (refusal ?? claimed.lockNotice).map(CallEndReason.refused) ?? .error
+        let reason = refusal.map(CallEndReason.refused) ?? .error
         transition(.ended(sid: attempt.sid, reason: reason))
         await teardownGroup(.joiningGroup(claimed), identity: identity, epoch: epoch)
         reportError(message, epoch: epoch)

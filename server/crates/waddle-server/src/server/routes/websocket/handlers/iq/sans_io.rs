@@ -64,32 +64,6 @@ fn fail_prepared(
     )]
 }
 
-fn locked_join_reply(
-    state: &WebSocketState,
-    reply: IqHandlerContext<'_>,
-    joiner: &FullJid,
-) -> Vec<String> {
-    let mut frames = Vec::with_capacity(2);
-    if let Some((sid, room)) = super::jingle_muji_gate::muji_initiate_session(reply.iq) {
-        match crate::call_notices::locked_join_message(
-            state,
-            &room,
-            joiner,
-            xmpp_parsers::jingle::SessionId(sid),
-        ) {
-            Ok(message) => frames.push(stanza_to_xml(&Stanza::Message(message))),
-            Err(error) => warn!(%error, "Could not prepare personal call lock notice"),
-        }
-    }
-    frames.push(build_iq_error_xml_typed(
-        reply.id,
-        reply.response_from,
-        reply.response_to,
-        forbidden_iq_error(crate::call_notices::LOCKED_JOIN_TEXT),
-    ));
-    frames
-}
-
 async fn revalidate_prepared_muji(
     state: &WebSocketState,
     iq: &xmpp_parsers::iq::Iq,
@@ -342,10 +316,6 @@ async fn publish_prepared_binding(
                     ctx.media_capabilities,
                 ));
             }
-            if error.call_locked() {
-                prepared.fail(CallSetupFailureReason::NotAuthorized);
-                return Err(locked_join_reply(state, reply, ctx.full_jid));
-            }
             if error.participant_removed() {
                 return Err(fail_prepared(
                     prepared,
@@ -580,15 +550,7 @@ async fn publish_prepared_binding(
             },
         )
         .await;
-    let refusal = |error| {
-        vec![build_iq_error_xml_typed(
-            reply.id,
-            reply.response_from,
-            reply.response_to,
-            error,
-        )]
-    };
-    let frames = match published {
+    let error = match published {
         Ok(Some(Err(refusal))) => {
             return Ok(BoundPublication::refused(refusal, ctx.media_capabilities));
         }
@@ -609,22 +571,22 @@ async fn publish_prepared_binding(
             });
         }
         Ok(None) => match notice_error_rx.try_recv() {
-            Ok(error) => refusal(error),
+            Ok(error) => error,
             Err(_) => {
-                return Err(refusal(forbidden_iq_error(
-                    "call or resource binding changed before publication",
-                )));
+                return Err(vec![build_iq_error_xml_typed(
+                    reply.id,
+                    reply.response_from,
+                    reply.response_to,
+                    forbidden_iq_error("call or resource binding changed before publication"),
+                )]);
             }
         },
-        Err(error) if error.call_locked() => locked_join_reply(state, reply, ctx.full_jid),
         Err(error) if error.participant_removed() => {
-            refusal(forbidden_iq_error("a moderator removed you from this call"))
+            forbidden_iq_error("a moderator removed you from this call")
         }
         Err(error) => {
             warn!(%error, "durable call publication refused");
-            refusal(service_unavailable_iq_error(
-                "could not publish call; please retry",
-            ))
+            service_unavailable_iq_error("could not publish call; please retry")
         }
     };
     // The held events were discarded. Roll back only this Muji attempt's
@@ -635,7 +597,12 @@ async fn publish_prepared_binding(
             .router()
             .rollback_participant_registration(&call_id, &identity, expected);
     }
-    Err(frames)
+    Err(vec![build_iq_error_xml_typed(
+        reply.id,
+        reply.response_from,
+        reply.response_to,
+        error,
+    )])
 }
 
 /// Final authorization of a held token after Muji's displaced-media outbox
@@ -649,9 +616,7 @@ async fn confirm_held_muji_binding(
     full_jid: &FullJid,
     registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
     registration: Option<ParticipantRegistrationExpectation>,
-    reply: IqHandlerContext<'_>,
-) -> Result<(), Vec<String>> {
-    let mut locked = false;
+) -> Result<(), Box<StanzaError>> {
     let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
         match manager
             .admit_exact_for_participants(
@@ -665,7 +630,6 @@ async fn confirm_held_muji_binding(
                 binding.id == binding_id && manager.router().binding_id(call_id) == Some(binding_id)
             }
             Err(error) => {
-                locked = error.call_locked();
                 warn!(%error, "held Muji token no longer has an admissible call incarnation");
                 false
             }
@@ -689,17 +653,9 @@ async fn confirm_held_muji_binding(
         let identity = Identity::from_jid(full_jid.clone());
         let _ = sfu.rollback_participant_registration(call_id, &identity, expected);
     }
-    if locked && owner_current {
-        return Err(locked_join_reply(state, reply, full_jid));
-    }
-    Err(vec![build_iq_error_xml_typed(
-        reply.id,
-        reply.response_from,
-        reply.response_to,
-        service_unavailable_iq_error(
-            "call or resource binding ended before token delivery; please retry",
-        ),
-    )])
+    Err(Box::new(service_unavailable_iq_error(
+        "call or resource binding ended before token delivery; please retry",
+    )))
 }
 
 enum FollowupResolution {
@@ -1392,20 +1348,21 @@ async fn handle_sans_io_iq_with_relay_override(
                     )]);
                 }
                 if let Some((call_id, binding_id)) = muji_binding.as_ref() {
-                    if let Err(frames) = confirm_held_muji_binding(
+                    if let Err(error) = confirm_held_muji_binding(
                         state,
                         call_id,
                         *binding_id,
                         full_jid,
                         conn_state.registry_owner,
                         participant_registration,
-                        reply_context,
                     )
                     .await
                     {
                         // The events and live completion ticket drop without
                         // exposing any credential from the ended incarnation.
-                        return Some(frames);
+                        return Some(vec![build_iq_error_xml_typed(
+                            reply_id, reply_from, reply_to, *error,
+                        )]);
                     }
                 }
                 record_initiated_session();

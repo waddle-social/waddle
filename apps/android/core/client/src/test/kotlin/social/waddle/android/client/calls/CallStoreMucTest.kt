@@ -786,27 +786,6 @@ class CallStoreMucLockTest {
         assertEquals(CallState.Ended("c-fixed", CallEndReason.Refused(reason)), f.store.state.value)
         assertEquals(listOf(leavePresenceVerb, terminateVerb), f.client.callVerbs.takeLast(2))
     }
-
-    @Test
-    fun `a lock notice only explains the current failed attempt on this device`() = runTest {
-        val f = Fixture()
-        f.store.start(backgroundScope)
-        val started = begin(f, this)
-        echoOwnPreparing(f)
-        val notice = WaddleCallNotice("call-locked", null, null, "c-fixed")
-        val message = testMessage(from = ROOM_JID, to = OWN_FULL, body = "Locked", messageType = "normal")
-            .copy(callNotice = notice)
-        assertFalse(f.store.onCallNotice(message.copy(from = PEER_BARE)))
-        assertFalse(f.store.onCallNotice(message.copy(to = PEER_FULL)))
-        assertFalse(f.store.onCallNotice(message.copy(callNotice = notice.copy(sid = "old"))))
-        assertTrue(f.store.onCallNotice(message))
-        assertTrue(f.store.state.value is CallState.MucPending)
-        advanceTimeBy(10_001)
-        runCurrent()
-        assertFalse(started.await())
-        assertEquals(CallState.Ended("c-fixed", CallEndReason.Refused("Locked")), f.store.state.value)
-        assertFalse(f.store.onCallNotice(message))
-    }
 }
 
 private val leavePresenceVerb = RecordedCallVerb.UpdateMujiPresence(

@@ -83,14 +83,8 @@ import Observation
 
     @discardableResult
     func receiveNotice(_ notice: CallServiceNotice) -> Bool {
-        guard notice.to.resource != nil, notice.to == ownJID() else { return false }
-        if case .joiningGroup(var call) = state, call.isAdvertised,
-           notice.code == "call-locked", !notice.isBroadcast, notice.sid == call.sid, notice.from == call.room {
-            call.lockNotice = notice.text
-            transition(.joiningGroup(call))
-            return true
-        }
-        guard let target = noticeTarget, notice.to == target.device else { return false }
+        guard let target = noticeTarget, notice.to.resource != nil,
+              notice.to == ownJID(), notice.to == target.device else { return false }
         if let sid = target.directSID {
             guard notice.isDirectEndNotice, notice.sid == sid, let initiator = notice.initiator,
                   target.room == "\(initiator)::\(sid)" else { return false }

@@ -59,27 +59,6 @@ struct RoomHostTests {
         ])
     }
 
-    @Test func onlyTheCurrentPersonalLockNoticeCanExplainAMissingReply() async {
-        let f = GroupFixture()
-        f.port.heldCallVerbs = ["groupInitiate"]
-        f.port.callResults["groupInitiate"] = false
-        let joining = await f.toInitiate()
-        func locked(_ sid: String, from: BareJID = groupRoom, to: JID = callOwn) -> CallServiceNotice {
-            CallServiceNotice(
-                code: "call-locked", from: from, to: to, isBroadcast: false, text: "Locked", sid: sid
-            )
-        }
-        #expect(!f.store.receiveNotice(locked("old")))
-        #expect(!f.store.receiveNotice(locked("g1", from: callPeer.bare)))
-        #expect(!f.store.receiveNotice(locked("g1", to: callPeer)))
-        #expect(f.store.receiveNotice(locked("g1")))
-        #expect(f.store.state.isLive)
-        f.port.releaseCallSends()
-        #expect(await !joining.value)
-        #expect(f.store.state == .ended(sid: "g1", reason: .refused("Locked")))
-        #expect(!f.store.receiveNotice(locked("g1")))
-    }
-
     @Test func roomOffersRetryOnlyTransientFailuresAndStopAfterThreeAttempts() async {
         let port = FakePort()
         let session = SessionCoordinator(account: me, port: port)
@@ -145,10 +124,6 @@ struct RoomHostTests {
             code: "removed-by-moderator", from: groupRoom, to: callOwn, isBroadcast: false, text: "Removed"
         )
         session.route(message)
-        session.route(message)
-        message.callNotice = CallServiceNotice(
-            code: "call-locked", from: groupRoom, to: callOwn, isBroadcast: false, text: "Locked", sid: "old"
-        )
         session.route(message)
         #expect(session.directory.directConversations.isEmpty)
         #expect(session.calls.hostNotice == nil)
