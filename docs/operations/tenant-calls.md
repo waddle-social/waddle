@@ -178,6 +178,47 @@ no participant is registered. Call-setup metrics count it as
   keep their cap until they end.
 - A dedicated SFU that ignores the claim leaves only the server's count.
 
+## Viewers
+
+A viewer is a call participant who can watch and listen but cannot publish a
+microphone, camera or screen share. The server decides this at every join
+token and again on every change of role or room configuration: a room
+occupant without voice gets a subscribe-only grant, and the SFU refuses a
+publish from a client that tries anyway. The clients show such a participant
+as "Viewer" and disable their capture controls.
+
+**Only a moderated room has viewers.** Voice follows XEP-0045:
+
+| Room | MUC role | In a call |
+| --- | --- | --- |
+| moderated | moderator, participant | publisher |
+| moderated | visitor | viewer |
+| unmoderated | moderator, participant, visitor | publisher |
+
+In an unmoderated room every occupant has voice, the MUC visitor role
+included, so everyone in its call can publish. To run a call with a
+viewer-only audience:
+
+1. Make the room moderated (`muc#roomconfig_moderatedroom`).
+2. Keep the audience in the MUC visitor role. In a moderated room an
+   occupant with no affiliation joins as a visitor. An occupant with the
+   member affiliation joins as a participant and can publish, so either leave
+   the audience unaffiliated or have a moderator revoke each member's voice
+   (set the role to `visitor`). Owners and admins join as moderators.
+3. Grant voice (the participant role) to each presenter. A moderator can
+   grant or revoke voice during the call; the SFU permission follows without
+   a rejoin, and the SFU unpublishes a revoked presenter's tracks.
+
+Turning moderation off in the room configuration gives every occupant voice
+at once, so every viewer of a call in progress becomes a publisher.
+
+The MUC visitor role is not the `visitorsEnabled` setting. That setting, and
+the `visitor` subject in the audit trail, mean an account of another tenant.
+Such an account is a publisher or a viewer by the same table, from its role
+in the room.
+
+A 1:1 call has no viewers: both parties publish.
+
 ## Deployment defaults
 
 A tenant whose manifest leaves a limit out gets the deployment's default for
