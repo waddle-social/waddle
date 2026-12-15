@@ -230,11 +230,7 @@ export function useRoomSync(deps: RoomSyncDeps) {
     }
     void waddles.reloadChannelMembers(channelId);
     messaging.clearMessages();
-    // XEP-0502: Clear activity indicator for this channel
-    const roomJid = selectedRoomJid ?? roomJidForChannelId(channelId);
-    if (roomJid) {
-      messaging.clearChannelActivity(roomJid);
-    }
+    // The read watcher clears activity once the timeline is loaded and visible.
     const unreadAtLoad = computedChannelUnreadMap.value[channelId]?.unread ?? 0;
     await messaging.loadMessages(
       waddles.currentChannel.value?.spaceId ?? "",

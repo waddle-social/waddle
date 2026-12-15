@@ -102,7 +102,8 @@ export function useChannelMessages(
   const roomPresence = ref<RoomPresence>({});
   const roomLastSeen = ref<Record<string, number>>({});
   const slowModeCooldown = ref(0);
-  const activeChannels = ref<Set<string>>(new Set());
+  const liveUnreadCounts = ref(new Map<string, number>());
+  const activeChannels = computed(() => new Set(liveUnreadCounts.value.keys()));
   const mentionedChannelCounts = ref<Record<string, number>>({});
   const lastMentionActivity = ref<RoomActivityEvent | null>(null);
   // Stanza-ids whose mention has been counted, insertion-ordered for FIFO
@@ -110,7 +111,8 @@ export function useChannelMessages(
   // outlast the window in which a live copy and its MAM catch-up
   // re-emission can both arrive.
   const recordedMentionKeys = new Set<string>();
-  const RECORDED_MENTION_STANZA_IDS_CAP = 512;
+  const recordedLiveKeys = new Set<string>();
+  const RECORDED_STANZA_IDS_CAP = 512;
   const pendingNotificationActivities = ref<RoomActivityEvent[]>([]);
   const roomAvatarHashes = ref<Record<string, string>>({});
   const roomJidOverrides = ref<Record<string, string>>({});
@@ -265,7 +267,9 @@ export function useChannelMessages(
         // even with the channel on screen and the tab focused: it alerts
         // and records like a hidden-tab arrival.
         const isHiddenThreadMention = !!isMentioned && !isFeedVisibleRoomMessage(msg);
-        if (!isOwn && (isTabHidden() || isHiddenThreadMention)) {
+        if (isTabHidden() && isRoomActivityMessage(msg)) {
+          recordRoomActivity(roomActivityEventFromMessage(msg));
+        } else if (!isOwn && isHiddenThreadMention) {
           const activity = roomActivityEventFromMessage(msg);
           // Same policy as `recordRoomActivity`: archive decodes (MAM
           // catch-up re-emissions) never notify, but a genuinely-missed
@@ -283,7 +287,7 @@ export function useChannelMessages(
           // message the user already read. Thread replies are excluded —
           // the feed hides them (mirroring the `isFeedVisible` read-marker
           // policy), so on-screen never meant seen for those.
-          accountMentionStanzaId(msg.roomJid, msg.stanzaId);
+          accountStanzaId(recordedMentionKeys, msg.roomJid, msg.stanzaId);
         }
       });
       client.setChatStateHandler((event) => {
@@ -731,9 +735,7 @@ export function useChannelMessages(
 
   function clearChannelActivity(roomJid: string) {
     const bareRoomJid = barePeerJid(roomJid);
-    const next = new Set(activeChannels.value);
-    next.delete(bareRoomJid);
-    activeChannels.value = next;
+    liveUnreadCounts.value.delete(bareRoomJid);
     if (mentionedChannelCounts.value[bareRoomJid]) {
       const remaining = { ...mentionedChannelCounts.value };
       delete remaining[bareRoomJid];
@@ -742,7 +744,8 @@ export function useChannelMessages(
   }
 
   function clearLiveActivityState() {
-    activeChannels.value = new Set();
+    liveUnreadCounts.value.clear();
+    recordedLiveKeys.clear();
     mentionedChannelCounts.value = {};
     lastMentionActivity.value = null;
     pendingNotificationActivities.value = [];
@@ -780,7 +783,10 @@ export function useChannelMessages(
     // have seen is spam, and the push pipeline covers the disconnected
     // window; the server inbox is the authority for offline unread.
     if (!event.fromArchive && !isOwnActivity(event)) {
-      activeChannels.value = new Set([...activeChannels.value, roomJid]);
+      if (!event.stanzaId || accountStanzaId(recordedLiveKeys, roomJid, event.stanzaId)) {
+        const counts = liveUnreadCounts.value;
+        counts.set(roomJid, (counts.get(roomJid) ?? 0) + 1);
+      }
       if (isTabHidden()) enqueueNotificationActivity(event);
     }
     // Mentions DO record from catch-up — the server inbox tracks unread
@@ -800,18 +806,15 @@ export function useChannelMessages(
     return !msg.threadId || msg.id === msg.threadId || !!msg.callThread;
   }
 
-  /**
-   * Marks a room-issued stanza-id as accounted (badge recorded OR read on
-   * screen). Returns false when it was already accounted, so a MAM
-   * catch-up re-emission of the same message can never badge twice.
-   */
-  function accountMentionStanzaId(roomJid: string, stanzaId: string): boolean {
+  // Keep live and mention histories separate. Archive mentions can arrive
+  // without a live copy, and plain traffic must not evict their IDs.
+  function accountStanzaId(keys: Set<string>, roomJid: string, stanzaId: string): boolean {
     const key = JSON.stringify([bareJidKey(roomJid), stanzaId]);
-    if (recordedMentionKeys.has(key)) return false;
-    recordedMentionKeys.add(key);
-    if (recordedMentionKeys.size > RECORDED_MENTION_STANZA_IDS_CAP) {
-      const oldest = recordedMentionKeys.values().next().value;
-      if (oldest !== undefined) recordedMentionKeys.delete(oldest);
+    if (keys.has(key)) return false;
+    keys.add(key);
+    if (keys.size > RECORDED_STANZA_IDS_CAP) {
+      const oldest = keys.values().next().value;
+      if (oldest !== undefined) keys.delete(oldest);
     }
     return true;
   }
@@ -826,7 +829,7 @@ export function useChannelMessages(
    */
   function shouldRecordMentionOnce(event: RoomActivityEvent): boolean {
     if (!event.stanzaId) return !event.fromArchive;
-    return accountMentionStanzaId(event.roomJid, event.stanzaId);
+    return accountStanzaId(recordedMentionKeys, event.roomJid, event.stanzaId);
   }
 
   function isTabHidden(): boolean {
@@ -927,6 +930,7 @@ export function useChannelMessages(
     disconnect,
     clearMessages,
     activeChannels,
+    liveUnreadCounts,
     mentionedChannelCounts,
     roomAvatarHashes,
     searchQuery,

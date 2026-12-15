@@ -42,7 +42,7 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       canManageChannelsIn: (id: string) => spaces.find((space) => space.id === id)?.role === "owner",
     },
     notifySettings: { getMode: () => "always" },
-    messaging: { activeChannels: ref(new Set<string>()), mentionedChannelCounts: ref({ "lobby@muc.home.test": 2 }) },
+    messaging: { liveUnreadCounts: ref(new Map<string, number>()), mentionedChannelCounts: ref({ "lobby@muc.home.test": 2 }) },
     connectionStore: { session: null },
     computedChannelUnreadMap: computed(() => ({ lobby: { unread: 5, mentions: 0 } })),
     inboxUnreadCount: ref(0),
@@ -114,11 +114,11 @@ describe("AppSidebar spaces and rooms", () => {
     expect(html).toContain('aria-label="home.test, your server, 5 unread messages, 2 mentions"');
   });
 
-  test("the remote server shows a dot for live activity only in all messages mode", async () => {
+  test("the remote server shows the live count only in all messages mode", async () => {
     const state = controller();
-    state.messaging.activeChannels.value.add("jdev@conference.example.org");
+    state.messaging.liveUnreadCounts.value.set("jdev@conference.example.org", 3);
     const sidebar = () => renderVueComponent("../src/components/community/AppSidebar.vue", { controller: state }, import.meta.url);
-    expect(await sidebar()).toContain('aria-label="example.org, another server, unread"');
+    expect(await sidebar()).toContain('aria-label="example.org, another server, 3 unread messages"');
     state.notifySettings.getMode = () => "on-mention";
     expect(await sidebar()).toContain('aria-label="example.org, another server"');
   });

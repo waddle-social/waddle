@@ -235,7 +235,7 @@ const railServers = computed<RailServer[]>(() =>
       caption: domain === selfDomain.value ? "your server" : name ? domain : "another server",
       initial: tile.initial,
       tint: tile.tint,
-      ...serverBadge(rooms, notifySettings, messaging.activeChannels.value),
+      ...serverBadge(rooms, notifySettings, messaging.liveUnreadCounts.value),
       live: rooms.some((row) => row.live),
       unreachable: unreachable.value.has(domain),
     };

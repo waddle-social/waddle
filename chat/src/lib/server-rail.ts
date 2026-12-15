@@ -104,11 +104,10 @@ export function unreachableServers(rooms: readonly RailRoomState[], domainOf: (r
 export function serverBadge(
   rooms: readonly { channel: Pick<ChannelSummary, "jid" | "features" | "remoteHost">; unread: number; mentions: number }[],
   settings: Pick<NotifySettingsStore, "getMode">,
-  active: ReadonlySet<string>,
+  liveUnreadCounts: ReadonlyMap<string, number>,
 ) {
   let unread = 0;
   let mentions = 0;
-  let hasActivity = false;
   const seen = new Set<string>();
   for (const room of rooms) {
     const { jid, features, remoteHost } = room.channel;
@@ -117,8 +116,9 @@ export function serverBadge(
     const mode = settings.getMode(jid, roomConversationKind(features));
     if (mode === "never") continue;
     mentions += room.mentions;
-    unread += mode === "always" ? Math.max(room.unread, room.mentions) : room.mentions;
-    if (mode === "always" && remoteHost && active.has(jid)) hasActivity = true;
+    // Live and inbox counts overlap. A remote host may never send an inbox row.
+    const live = remoteHost ? liveUnreadCounts.get(jid) ?? 0 : 0;
+    unread += mode === "always" ? Math.max(room.unread, room.mentions, live) : room.mentions;
   }
-  return { unread, mentions, hasActivity };
+  return { unread, mentions };
 }
