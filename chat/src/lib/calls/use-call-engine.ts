@@ -768,7 +768,7 @@ export function useCallEngine(): {
       if (!roomJid) return;
       addLiveCallParticipant(roomJid, identity);
     });
-    singletonEngine.on("participantPermissionsChanged", (change) => {
+    singletonEngine.on("participantViewerChanged", (change) => {
       // Viewer state for the roster, the tiles and the local controls.
       setCallViewer(change);
     });

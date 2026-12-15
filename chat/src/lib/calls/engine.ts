@@ -225,12 +225,12 @@ export type CallEngineEvents = {
   participantConnected: (identity: string) => void;
   participantDisconnected: (identity: string) => void;
   /**
-   * Fires when a participant's viewer state is learned or changes: seeded
-   * for the local participant from the join token before the room connects,
-   * then from LiveKit's participant permissions for everyone, live on a
-   * mid-call voice grant or revoke. A viewer may subscribe but not publish.
+   * Fires when a participant's viewer state is learned or changes: for the
+   * local participant once the room connects, then from LiveKit's
+   * participant permissions for everyone, live on a mid-call voice grant or
+   * revoke. A viewer may subscribe but not publish.
    */
-  participantPermissionsChanged: (change: CallViewerChange) => void;
+  participantViewerChanged: (change: CallViewerChange) => void;
   /**
    * Fires once `connect()` resolves and the local participant has
    * reached the `active` state in LiveKit. Surfaces the initial
@@ -396,7 +396,7 @@ export class CallEngine {
     localTrackUnpublished: new Set(),
     participantConnected: new Set(),
     participantDisconnected: new Set(),
-    participantPermissionsChanged: new Set(),
+    participantViewerChanged: new Set(),
     connected: new Set(),
     disconnected: new Set(),
     audioPlaybackStatusChanged: new Set(),
@@ -477,6 +477,7 @@ export class CallEngine {
     connectionStateChanged: RoomEventCallbacks[RoomEvent.ConnectionStateChanged];
     mediaDevicesChanged: RoomEventCallbacks[RoomEvent.MediaDevicesChanged];
     mediaDevicesError: RoomEventCallbacks[RoomEvent.MediaDevicesError];
+    participantPermissionsChanged: RoomEventCallbacks[RoomEvent.ParticipantPermissionsChanged];
   }>();
 
   constructor(opts?: {
@@ -522,14 +523,6 @@ export class CallEngine {
     return this.room?.localParticipant.isScreenShareEnabled ?? false;
   }
 
-  /**
-   * Whether this device is in the call as a viewer. Capture is never
-   * attempted while true: the SFU would refuse the publish.
-   */
-  get localViewer(): boolean {
-    return this.localIsViewer;
-  }
-
   get canPlaybackAudio(): boolean {
     return this.room?.canPlaybackAudio ?? true;
   }
@@ -558,9 +551,6 @@ export class CallEngine {
     if (!grant.ok) {
       throw new Error(`Invalid LiveKit join token: ${grant.reason}`);
     }
-    // The grant is the best answer until LiveKit reports the participant's
-    // permissions, so the controls are right while the room connects.
-    this.setLocalViewer(join.identity, liveKitGrantIsViewer(join.token));
     const prefs = $devicePrefs.get();
     // Seed the AI-filter desired model from prefs so it re-applies on this
     // call's mic publish; start each call with a clean failure guard and
@@ -645,12 +635,15 @@ export class CallEngine {
       }
       this.room = room;
       this.connecting = false;
-      if (room.localParticipant.permissions) {
-        this.setLocalViewer(
-          room.localParticipant.identity,
-          isViewerPermission(room.localParticipant.permissions),
-        );
-      }
+      // Viewer state is published only for a room that connected and is
+      // current, so a cancelled or failed connect leaves none behind. LiveKit
+      // applies the join response's permissions before `connect` resolves;
+      // the grant answers only if it sent none.
+      const { permissions } = room.localParticipant;
+      this.setLocalViewer(
+        room.localParticipant.identity,
+        permissions ? isViewerPermission(permissions) : liveKitGrantIsViewer(join.token),
+      );
       if (opts.refreshIceServers && rtcConfig) {
         const refresher = createIceCredentialRefresher({
           refresh: opts.refreshIceServers,
@@ -1257,6 +1250,12 @@ export class CallEngine {
           if (this.localIsViewer) return;
           if (this.isCurrentRoom(room, generation)) this.handleMediaDevicesError(error, kind);
         },
+        // Scoped like the rest: LiveKit reports the join response's
+        // permissions inside `room.connect`, so a cancelled room's answer can
+        // land while a newer call is live and must not release its capture.
+        participantPermissionsChanged: (previous, participant) => {
+          if (this.isCurrentRoom(room, generation)) this.handleParticipantPermissionsChanged(previous, participant);
+        },
       };
       this.scopedRoomListeners.set(room, scoped);
     }
@@ -1267,13 +1266,13 @@ export class CallEngine {
     update(RoomEvent.LocalTrackUnpublished, this.handleLocalTrackUnpublished);
     update(RoomEvent.ParticipantConnected, this.handleParticipantConnected);
     update(RoomEvent.ParticipantDisconnected, this.handleParticipantDisconnected);
-    update(RoomEvent.ParticipantPermissionsChanged, this.handleParticipantPermissionsChanged);
     update(RoomEvent.Disconnected, this.handleDisconnected);
     update(RoomEvent.AudioPlaybackStatusChanged, this.handleAudioPlaybackStatusChanged);
     if (scoped) {
       update(RoomEvent.ActiveDeviceChanged, scoped.activeDeviceChanged);
       update(RoomEvent.MediaDevicesChanged, scoped.mediaDevicesChanged);
       update(RoomEvent.MediaDevicesError, scoped.mediaDevicesError);
+      update(RoomEvent.ParticipantPermissionsChanged, scoped.participantPermissionsChanged);
     }
     update(RoomEvent.TrackMuted, this.handleTrackMuted);
     update(RoomEvent.TrackUnmuted, this.handleTrackUnmuted);
@@ -1449,7 +1448,7 @@ export class CallEngine {
   };
 
   private emitRemoteViewer(participant: Pick<RemoteParticipant, "identity" | "permissions">): void {
-    this.emit("participantPermissionsChanged", {
+    this.emit("participantViewerChanged", {
       identity: participant.identity,
       isLocal: false,
       viewer: isViewerPermission(participant.permissions),
@@ -1458,7 +1457,7 @@ export class CallEngine {
 
   private setLocalViewer(identity: string, viewer: boolean): void {
     this.localIsViewer = viewer;
-    this.emit("participantPermissionsChanged", { identity, isLocal: true, viewer });
+    this.emit("participantViewerChanged", { identity, isLocal: true, viewer });
   }
 
   /**

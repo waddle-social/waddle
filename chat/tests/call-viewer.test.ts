@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { RoomEvent, type Room, type RoomOptions } from "livekit-client";
 import { CallEngine, type CallEngineEvents } from "../src/lib/calls/engine";
+import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { videoCodecSupport } from "../src/lib/calls/video-codec/support";
 import { liveKitGrantIsViewer } from "../src/lib/calls/dm-call-activity";
 import {
@@ -48,7 +49,16 @@ function join(grant: Record<string, unknown>): LiveKitJoin {
 
 type Permissions = { canPublish: boolean; canSubscribe: boolean };
 
-function stubRoom(opts: { permissions?: Permissions; remotes?: Array<{ identity: string; permissions?: Permissions }> } = {}) {
+type StubRoomOptions = {
+  permissions?: Permissions;
+  remotes?: Array<{ identity: string; permissions?: Permissions }>;
+  /** Replaces `room.connect`; receives the room so it can fire SDK events mid-join. */
+  connect?: (room: StubRoom) => Promise<void>;
+};
+
+type StubRoom = ReturnType<typeof stubRoom>;
+
+function stubRoom(opts: StubRoomOptions = {}) {
   const handlers = new Map<RoomEvent, (...args: never[]) => void>();
   const capture: string[] = [];
   const unpublished: string[] = [];
@@ -90,7 +100,9 @@ function stubRoom(opts: { permissions?: Permissions; remotes?: Array<{ identity:
       return room;
     },
     removeAllListeners() {},
-    async connect() {},
+    async connect() {
+      await opts.connect?.(room);
+    },
     async disconnect() {},
     fire(event: RoomEvent, ...args: unknown[]) {
       (handlers.get(event) as ((...a: unknown[]) => void) | undefined)?.(...args);
@@ -99,18 +111,39 @@ function stubRoom(opts: { permissions?: Permissions; remotes?: Array<{ identity:
   return room;
 }
 
-type PermissionEvent = Parameters<CallEngineEvents["participantPermissionsChanged"]>[0];
+type ViewerEvent = Parameters<CallEngineEvents["participantViewerChanged"]>[0];
 
-function engineWith(room: ReturnType<typeof stubRoom>) {
+function engineWith(...rooms: StubRoom[]) {
+  const queue = [...rooms];
   const engine = new CallEngine({
-    makeRoom: (_options: RoomOptions) => room as unknown as Room,
+    makeRoom: (_options: RoomOptions) => {
+      const next = queue.shift();
+      if (!next) throw new Error("no stub room left");
+      return next as unknown as Room;
+    },
     videoCodecSupport: videoCodecSupport({ encode: ["video/vp8"], decode: ["video/vp8"] }),
   });
-  const permissionEvents: PermissionEvent[] = [];
+  const viewerEvents: ViewerEvent[] = [];
   const deviceErrors: unknown[] = [];
-  engine.on("participantPermissionsChanged", (event) => permissionEvents.push(event));
+  engine.on("participantViewerChanged", (event) => viewerEvents.push(event));
   engine.on("mediaDevicesError", (event) => deviceErrors.push(event));
-  return { engine, permissionEvents, deviceErrors };
+  // What the engine last said about this device; false until it says anything.
+  const localViewer = () => viewerEvents.filter((event) => event.isLocal).at(-1)?.viewer ?? false;
+  return { engine, viewerEvents, deviceErrors, localViewer };
+}
+
+const VIEWER: Permissions = { canPublish: false, canSubscribe: true };
+const PUBLISHER: Permissions = { canPublish: true, canSubscribe: true };
+
+/** A promise the test settles by hand, to hold `room.connect` open. */
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 afterEach(() => {
@@ -163,36 +196,108 @@ describe("call viewer store", () => {
 describe("call engine — viewer", () => {
   test("a receive-only grant skips capture and reports no device error", async () => {
     const room = stubRoom({ permissions: { canPublish: false, canSubscribe: true } });
-    const { engine, permissionEvents, deviceErrors } = engineWith(room);
+    const { engine, viewerEvents, deviceErrors, localViewer } = engineWith(room);
 
     await engine.connect(join({ canPublish: false, canSubscribe: true }), { audio: true, video: true });
 
     expect(room.capture).toEqual([]);
     expect(deviceErrors).toEqual([]);
-    expect(engine.localViewer).toBe(true);
-    // Seeded from the grant before the room connects.
-    expect(permissionEvents[0]).toEqual({ identity: LOCAL, isLocal: true, viewer: true });
+    expect(localViewer()).toBe(true);
+    expect(viewerEvents[0]).toEqual({ identity: LOCAL, isLocal: true, viewer: true });
   });
 
   test("the SFU's permissions win over the grant once connected", async () => {
     const room = stubRoom({ permissions: { canPublish: false, canSubscribe: true } });
-    const { engine } = engineWith(room);
+    const { engine, localViewer } = engineWith(room);
 
     await engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: true, video: false });
 
-    expect(engine.localViewer).toBe(true);
+    expect(localViewer()).toBe(true);
     expect(room.capture).toEqual([]);
+  });
+
+  test("the grant decides when LiveKit reports no permissions", async () => {
+    const room = stubRoom();
+    const { engine, localViewer } = engineWith(room);
+
+    await engine.connect(join({ canPublish: false, canSubscribe: true }), { audio: true, video: false });
+
+    expect(localViewer()).toBe(true);
+    expect(room.capture).toEqual([]);
+  });
+
+  test("a connect cancelled mid-join leaves no viewer state behind", async () => {
+    const joining = deferred();
+    const room = stubRoom({
+      permissions: VIEWER,
+      // LiveKit applies the join response's permissions inside `room.connect`.
+      connect: async (self) => {
+        self.fire(RoomEvent.ParticipantPermissionsChanged, undefined, self.localParticipant);
+        await joining.promise;
+      },
+    });
+    const { engine, viewerEvents } = engineWith(room);
+
+    const connecting = engine.connect(join({ canPublish: false, canSubscribe: true }), { audio: true, video: true });
+    await Bun.sleep(0);
+    await engine.disconnect();
+    joining.resolve();
+    await connecting;
+
+    expect(viewerEvents.filter((event) => event.viewer)).toEqual([]);
+  });
+
+  test("a failed connect leaves no viewer state behind", async () => {
+    const room = stubRoom({
+      permissions: VIEWER,
+      connect: async (self) => {
+        self.fire(RoomEvent.ParticipantPermissionsChanged, undefined, self.localParticipant);
+        throw new Error("signal connection failed");
+      },
+    });
+    const { engine, viewerEvents } = engineWith(room);
+
+    await expect(
+      engine.connect(join({ canPublish: false, canSubscribe: true }), { audio: true, video: true }),
+    ).rejects.toThrow("signal connection failed");
+
+    expect(viewerEvents.filter((event) => event.viewer)).toEqual([]);
+  });
+
+  test("a permissions change from a superseded room touches nothing in the current call", async () => {
+    const joining = deferred();
+    const stale = stubRoom({ permissions: PUBLISHER, connect: async () => joining.promise });
+    const current = stubRoom({ permissions: PUBLISHER });
+    const { engine, viewerEvents, localViewer } = engineWith(stale, current);
+
+    const cancelled = engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: false, video: false });
+    await Bun.sleep(0);
+    await engine.disconnect();
+    await engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: true, video: false });
+    current.localParticipant.trackPublications.set("TR_mic", { track: { sid: "TR_mic" } });
+    const eventsBefore = viewerEvents.length;
+
+    // The cancelled room's join response lands late and says "viewer".
+    stale.localParticipant.permissions = VIEWER;
+    stale.fire(RoomEvent.ParticipantPermissionsChanged, undefined, stale.localParticipant);
+    await Promise.resolve();
+    joining.resolve();
+    await cancelled;
+
+    expect(viewerEvents.length).toBe(eventsBefore);
+    expect(localViewer()).toBe(false);
+    expect(current.unpublished).toEqual([]);
   });
 
   test("a publisher still captures the requested media", async () => {
     const room = stubRoom({ permissions: { canPublish: true, canSubscribe: true } });
-    const { engine, permissionEvents } = engineWith(room);
+    const { engine, viewerEvents, localViewer } = engineWith(room);
 
     await engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: true, video: false });
 
     expect(room.capture).toEqual(["mic:true"]);
-    expect(engine.localViewer).toBe(false);
-    expect(permissionEvents.every((event) => !event.viewer)).toBe(true);
+    expect(localViewer()).toBe(false);
+    expect(viewerEvents.every((event) => !event.viewer)).toBe(true);
   });
 
   test("reports remote viewers already in the room and those who join", async () => {
@@ -200,30 +305,33 @@ describe("call engine — viewer", () => {
       permissions: { canPublish: true, canSubscribe: true },
       remotes: [{ identity: BOB, permissions: { canPublish: false, canSubscribe: true } }],
     });
-    const { engine, permissionEvents } = engineWith(room);
+    const { engine, viewerEvents } = engineWith(room);
 
     await engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: false, video: false });
-    expect(permissionEvents).toContainEqual({ identity: BOB, isLocal: false, viewer: true });
+    expect(viewerEvents).toContainEqual({ identity: BOB, isLocal: false, viewer: true });
 
-    const carol = "carol@waddle.test/web";
-    room.fire(RoomEvent.ParticipantConnected, {
-      identity: carol,
-      isLocal: false,
-      permissions: { canPublish: false, canSubscribe: true },
-    });
-    expect(permissionEvents).toContainEqual({ identity: carol, isLocal: false, viewer: true });
+    // As in livekit-client 2.26.3: `ParticipantConnected` fires before the
+    // participant's info is applied, so its permissions are not known yet;
+    // they arrive in the `ParticipantPermissionsChanged` that follows.
+    const carol = { identity: "carol@waddle.test/web", isLocal: false, permissions: undefined as Permissions | undefined };
+    room.fire(RoomEvent.ParticipantConnected, carol);
+    expect(viewerEvents.at(-1)).toEqual({ identity: carol.identity, isLocal: false, viewer: false });
+
+    carol.permissions = VIEWER;
+    room.fire(RoomEvent.ParticipantPermissionsChanged, undefined, carol);
+    expect(viewerEvents.at(-1)).toEqual({ identity: carol.identity, isLocal: false, viewer: true });
   });
 
   test("a voice grant mid-call enables publishing without starting capture", async () => {
     const room = stubRoom({ permissions: { canPublish: false, canSubscribe: true } });
-    const { engine, permissionEvents } = engineWith(room);
+    const { engine, viewerEvents, localViewer } = engineWith(room);
     await engine.connect(join({ canPublish: false, canSubscribe: true }), { audio: true, video: true });
 
     room.localParticipant.permissions = { canPublish: true, canSubscribe: true };
     room.fire(RoomEvent.ParticipantPermissionsChanged, undefined, room.localParticipant);
 
-    expect(engine.localViewer).toBe(false);
-    expect(permissionEvents.at(-1)).toEqual({ identity: LOCAL, isLocal: true, viewer: false });
+    expect(localViewer()).toBe(false);
+    expect(viewerEvents.at(-1)).toEqual({ identity: LOCAL, isLocal: true, viewer: false });
     expect(room.capture).toEqual([]);
 
     await engine.setMicEnabled(true);
@@ -232,7 +340,7 @@ describe("call engine — viewer", () => {
 
   test("a voice revoke mid-call releases local tracks and blocks new capture, without errors", async () => {
     const room = stubRoom({ permissions: { canPublish: true, canSubscribe: true } });
-    const { engine, permissionEvents, deviceErrors } = engineWith(room);
+    const { engine, viewerEvents, deviceErrors, localViewer } = engineWith(room);
     await engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: true, video: false });
     room.localParticipant.trackPublications.set("TR_mic", { track: { sid: "TR_mic" } });
 
@@ -240,8 +348,8 @@ describe("call engine — viewer", () => {
     room.fire(RoomEvent.ParticipantPermissionsChanged, undefined, room.localParticipant);
     await Promise.resolve();
 
-    expect(engine.localViewer).toBe(true);
-    expect(permissionEvents.at(-1)).toEqual({ identity: LOCAL, isLocal: true, viewer: true });
+    expect(localViewer()).toBe(true);
+    expect(viewerEvents.at(-1)).toEqual({ identity: LOCAL, isLocal: true, viewer: true });
     expect(room.unpublished).toEqual(["TR_mic"]);
 
     room.capture.length = 0;
@@ -257,7 +365,7 @@ describe("call engine — viewer", () => {
 
   test("a remote voice change flips that participant's viewer state", async () => {
     const room = stubRoom({ permissions: { canPublish: true, canSubscribe: true } });
-    const { engine, permissionEvents } = engineWith(room);
+    const { engine, viewerEvents } = engineWith(room);
     await engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: false, video: false });
 
     room.fire(RoomEvent.ParticipantPermissionsChanged, undefined, {
@@ -265,7 +373,23 @@ describe("call engine — viewer", () => {
       isLocal: false,
       permissions: { canPublish: false, canSubscribe: true },
     });
-    expect(permissionEvents.at(-1)).toEqual({ identity: BOB, isLocal: false, viewer: true });
+    expect(viewerEvents.at(-1)).toEqual({ identity: BOB, isLocal: false, viewer: true });
+  });
+});
+
+describe("viewer state — engine to store wiring", () => {
+  test("the call's disconnect clears every viewer", () => {
+    const engine = useCallEngine().engine;
+    const emit = (engine as unknown as { emit: (event: string, ...args: unknown[]) => void }).emit.bind(engine);
+
+    emit("participantViewerChanged", { identity: LOCAL, isLocal: true, viewer: true });
+    emit("participantViewerChanged", { identity: BOB, isLocal: false, viewer: true });
+    expect($callLocalViewer.get()).toBe(true);
+    expect($callViewerKeys.get().size).toBe(2);
+
+    emit("disconnected", { origin: "local" });
+    expect($callLocalViewer.get()).toBe(false);
+    expect($callViewerKeys.get().size).toBe(0);
   });
 });
 
@@ -337,9 +461,30 @@ describe("viewer rendering", () => {
 
     expect(html).toContain('data-call-viewer-status');
     expect(html).toContain("Viewer · Listen only");
-    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*aria-label="Microphone unavailable: you are a viewer"/);
-    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*aria-label="Camera unavailable: you are a viewer"/);
-    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*aria-label="Screen sharing unavailable: you are a viewer"/);
+    // Each accessible name starts with the control's visible label, so a
+    // speech-input user can say what they see (WCAG 2.5.3 Label in Name).
+    for (const [visible, name] of [
+      ["Mic", "Mic unavailable: you are a viewer"],
+      ["Camera", "Camera unavailable: you are a viewer"],
+      ["Share", "Share screen unavailable: you are a viewer"],
+    ]) {
+      const button = html.match(new RegExp(`<button[^>]*aria-label="${name}"[^>]*>[\\s\\S]*?</button>`))?.[0];
+      expect(button).toBeDefined();
+      expect(button).toMatch(/\saria-disabled="true"/);
+      expect(button).toContain(`>${visible}</span>`);
+    }
+  });
+
+  test("the viewer announcement is a visually hidden live region, not a display: contents box", async () => {
+    const html = await renderVueComponent(
+      "../src/components/calls/CallControls.vue",
+      { ...controlProps, viewer: true },
+      import.meta.url,
+    );
+
+    const region = html.match(/<span[^>]*role="status"[^>]*>([^<]*)<\/span>/);
+    expect(region?.[0]).toContain('class="sr_true"');
+    expect(region?.[1]).toBe("Viewer · Listen only");
   });
 
   test("a publisher's capture controls stay enabled", async () => {
@@ -351,6 +496,10 @@ describe("viewer rendering", () => {
 
     expect(html).not.toContain("data-call-viewer-status");
     expect(html).not.toContain("you are a viewer");
+    // Mic, camera and screen share are the bar's first three toggles.
+    const capture = (html.match(/<button[^>]*\saria-pressed=[^>]*>/g) ?? []).slice(0, 3);
+    expect(capture.length).toBe(3);
+    for (const button of capture) expect(button).not.toMatch(/\saria-disabled=/);
   });
 
   test("the roster tags viewers and drops their device icons", async () => {
