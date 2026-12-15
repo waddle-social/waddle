@@ -4,7 +4,7 @@ import { useUpdateNotice } from "../src/shell/update-notice";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { $callState } from "../src/lib/calls/call-store";
 import { startMucCallAction } from "../src/lib/calls/muc-call-actions";
-import { loadAppChunk } from "../src/lib/app-chunk";
+import { failedChunks, loadAppChunk } from "../src/lib/app-chunk";
 import { useServiceWorkerUpdate } from "../src/shell/service-worker-update";
 
 class FakeServiceWorker extends EventTarget {
@@ -60,6 +60,9 @@ function runScheduledUpdateCheck() {
 }
 
 beforeEach(() => {
+	// A failed lazy import in another suite also enables the refresh prompt.
+	// Start each activation scenario with a clean page.
+	failedChunks.value = new Set();
 	serviceWorker = new FakeServiceWorkerContainer();
 	serviceWorker.controller = new FakeServiceWorker(
 		"activated",
