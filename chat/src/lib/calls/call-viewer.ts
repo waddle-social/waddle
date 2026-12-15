@@ -6,9 +6,10 @@ import { fullJidIdentityKey } from "@/lib/xmpp/jid";
  *
  * LiveKit's participant permissions are the source of truth, for the local
  * participant and for everyone else, exactly as on Apple and Android. The
- * local state is seeded from the join token's grant before the room connects
- * and replaced by the SFU's answer once it arrives. A voice grant or revoke
- * mid-call changes the permissions, so the state follows it without a rejoin.
+ * local state is set once the room connects (from the join token's grant
+ * only if LiveKit reported no permissions) and cleared when the call ends. A
+ * voice grant or revoke mid-call changes the permissions, so the state
+ * follows it without a rejoin.
  */
 type ParticipantMediaPermission = { canPublish: boolean; canSubscribe: boolean };
 
@@ -21,11 +22,12 @@ export const CALL_VIEWER_LABEL = "Viewer";
 /** The viewer's own status, worded as on Apple and Android. */
 export const CALL_VIEWER_STATUS = "Viewer · Listen only";
 
-/** Accessible names of the capture controls a viewer cannot use. */
+/** Accessible names of the capture controls a viewer cannot use. Each
+ *  starts with the control's visible label (WCAG 2.5.3 Label in Name). */
 export const CALL_VIEWER_CONTROL_LABELS = {
-  mic: "Microphone unavailable: you are a viewer",
+  mic: "Mic unavailable: you are a viewer",
   cam: "Camera unavailable: you are a viewer",
-  screen: "Screen sharing unavailable: you are a viewer",
+  screen: "Share screen unavailable: you are a viewer",
 } as const;
 
 export type CallViewerChange = { identity: string; isLocal: boolean; viewer: boolean };

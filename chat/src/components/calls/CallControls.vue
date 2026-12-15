@@ -347,9 +347,6 @@ const ctlClass = cx(huddleCtl(), css({
 const ctlLabelClass = css({ _narrow: { srOnly: true }, "@container (max-width: 900px)": { srOnly: true } });
 const hangupLabelClass = css({ _narrow: { srOnly: true } });
 const srOnly = css({ srOnly: true });
-// The live region is always in the tree so a mid-call voice change is
-// announced; it takes no space of its own until it holds the viewer chip.
-const viewerStatusClass = css({ display: "contents" });
 const viewerChipClass = cx(badge({ variant: "quiet" }), css({ flex: "none", whiteSpace: "nowrap" }));
 // Dividers mark nothing once the bar wraps (400px huddle column, phones).
 const dividerClass = css({ width: "1px", height: "24px", bg: "border.soft", mx: "1", _narrow: { display: "none" }, "@container (max-width: 480px)": { display: "none" } });
@@ -418,9 +415,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="rootClass">
-    <span :class="viewerStatusClass" role="status">
-      <span v-if="viewer" :class="viewerChipClass" data-call-viewer-status>{{ CALL_VIEWER_STATUS }}</span>
-    </span>
+    <!-- The live region is always in the tree so a mid-call voice change is
+         announced; the chip shows the same words and is hidden from assistive
+         technology so they are not read twice. -->
+    <span :class="srOnly" role="status">{{ viewer ? CALL_VIEWER_STATUS : "" }}</span>
+    <span v-if="viewer" :class="viewerChipClass" aria-hidden="true" data-call-viewer-status>{{ CALL_VIEWER_STATUS }}</span>
     <!-- A viewer keeps the three capture controls in place, disabled and
          explained, so the bar does not reflow when voice is granted. They stay
          focusable (aria-disabled, not disabled) so the tooltip and the
