@@ -7,11 +7,14 @@ import type { CallTileModel } from "@/lib/calls/call-tiles";
 import { TileAttachments, type TileAttachable } from "@/lib/calls/tile-attach";
 import CallTile from "./CallTile.vue";
 import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
+import { CALL_VIEWER_CONTROL_LABELS } from "@/lib/calls/call-viewer";
 
 const props = defineProps<{
   tile: CallTileModel | null;
   micEnabled: boolean;
   camEnabled: boolean;
+  /** True when this device is a viewer: capture controls are unavailable. */
+  viewer?: boolean;
   /** True for a room huddle, which you leave; a 1:1 call is hung up. */
   huddle?: boolean;
 }>();
@@ -84,18 +87,20 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
       <button
         type="button"
         :class="buttonClass"
-        :data-off="!micEnabled"
-        :aria-label="micEnabled ? 'Mute' : 'Unmute'"
-        @click="emit('toggleMic')"
+        :data-off="!viewer && !micEnabled"
+        :aria-disabled="viewer || undefined"
+        :aria-label="viewer ? CALL_VIEWER_CONTROL_LABELS.mic : micEnabled ? 'Mute' : 'Unmute'"
+        @click="viewer || emit('toggleMic')"
       >
         <component :is="micEnabled ? Mic : MicOff" aria-hidden="true" />
       </button>
       <button
         type="button"
         :class="buttonClass"
-        :data-off="!camEnabled"
-        :aria-label="camEnabled ? 'Stop video' : 'Start video'"
-        @click="emit('toggleCam')"
+        :data-off="!viewer && !camEnabled"
+        :aria-disabled="viewer || undefined"
+        :aria-label="viewer ? CALL_VIEWER_CONTROL_LABELS.cam : camEnabled ? 'Stop video' : 'Start video'"
+        @click="viewer || emit('toggleCam')"
       >
         <component :is="camEnabled ? Video : VideoOff" aria-hidden="true" />
       </button>

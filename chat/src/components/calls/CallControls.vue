@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { css, cx } from "styled-system/css";
-import { btn, huddleCtl } from "styled-system/recipes";
+import { badge, btn, huddleCtl } from "styled-system/recipes";
 import { useStore } from "@nanostores/vue";
 import { $callLockOffer, $callLockPending, runRoomCallLock } from "@/lib/calls/call-mute-all";
 import CallRemoveControl from "./CallRemoveControl.vue";
@@ -35,6 +35,7 @@ import {
 } from "lucide-vue-next";
 import type { CallViewMode } from "@/lib/calls/view-mode";
 import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
+import { CALL_VIEWER_CONTROL_LABELS, CALL_VIEWER_STATUS } from "@/lib/calls/call-viewer";
 
 /**
  * Shared control bar for the in-call surfaces (split + expanded).
@@ -52,6 +53,9 @@ const props = defineProps<{
   camEnabled: boolean;
   screenShareEnabled: boolean;
   screenShareSupported: boolean;
+  /** True when this device is in the call as a viewer: it may watch and
+   *  listen but not publish, so the capture controls are shown disabled. */
+  viewer?: boolean;
   /** True when the parent surface is the expanded variant — flips
    *  the toggle button between "expand" and "collapse". */
   isExpanded: boolean;
@@ -335,7 +339,7 @@ const ctlClass = cx(huddleCtl(), css({
   position: "relative",
   "& svg": { width: "20px", height: "20px", flex: "none" },
   _expanded: { bg: "action.subtle", color: "action.text" },
-  "&[aria-disabled='true']": { opacity: 0.6 },
+  "&[aria-disabled='true']": { opacity: 0.6, cursor: "not-allowed" },
   _focusVisible: { outline: "focus", outlineOffset: "2px" },
   _narrow: { width: "52px", height: "52px", px: 0 },
 }));
@@ -343,6 +347,10 @@ const ctlClass = cx(huddleCtl(), css({
 const ctlLabelClass = css({ _narrow: { srOnly: true }, "@container (max-width: 900px)": { srOnly: true } });
 const hangupLabelClass = css({ _narrow: { srOnly: true } });
 const srOnly = css({ srOnly: true });
+// The live region is always in the tree so a mid-call voice change is
+// announced; it takes no space of its own until it holds the viewer chip.
+const viewerStatusClass = css({ display: "contents" });
+const viewerChipClass = cx(badge({ variant: "quiet" }), css({ flex: "none", whiteSpace: "nowrap" }));
 // Dividers mark nothing once the bar wraps (400px huddle column, phones).
 const dividerClass = css({ width: "1px", height: "24px", bg: "border.soft", mx: "1", _narrow: { display: "none" }, "@container (max-width: 480px)": { display: "none" } });
 const countClass = css({
@@ -410,6 +418,34 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="rootClass">
+    <span :class="viewerStatusClass" role="status">
+      <span v-if="viewer" :class="viewerChipClass" data-call-viewer-status>{{ CALL_VIEWER_STATUS }}</span>
+    </span>
+    <!-- A viewer keeps the three capture controls in place, disabled and
+         explained, so the bar does not reflow when voice is granted. They stay
+         focusable (aria-disabled, not disabled) so the tooltip and the
+         accessible name are reachable by keyboard. -->
+    <template v-if="viewer">
+      <AppTooltip :label="CALL_VIEWER_STATUS">
+        <button type="button" :class="ctlClass" aria-disabled="true" :aria-label="CALL_VIEWER_CONTROL_LABELS.mic">
+          <MicOff aria-hidden="true" />
+          <span v-if="isExpanded" :class="ctlLabelClass" aria-hidden="true">Mic</span>
+        </button>
+      </AppTooltip>
+      <AppTooltip :label="CALL_VIEWER_STATUS">
+        <button type="button" :class="ctlClass" aria-disabled="true" :aria-label="CALL_VIEWER_CONTROL_LABELS.cam">
+          <VideoOff aria-hidden="true" />
+          <span v-if="isExpanded" :class="ctlLabelClass" aria-hidden="true">Camera</span>
+        </button>
+      </AppTooltip>
+      <AppTooltip v-if="screenShareSupported" :label="CALL_VIEWER_STATUS">
+        <button type="button" :class="ctlClass" aria-disabled="true" :aria-label="CALL_VIEWER_CONTROL_LABELS.screen">
+          <MonitorUp aria-hidden="true" />
+          <span v-if="isExpanded" :class="ctlLabelClass" aria-hidden="true">Share</span>
+        </button>
+      </AppTooltip>
+    </template>
+    <template v-else>
     <AppTooltip :label="micEnabled ? 'Mute' : 'Unmute'" shortcut="M">
       <button
         type="button"
@@ -445,6 +481,7 @@ onBeforeUnmount(() => {
         <span :class="isExpanded ? ctlLabelClass : srOnly">{{ screenShareEnabled ? "Stop" : "Share" }}</span>
       </button>
     </AppTooltip>
+    </template>
 
     <span :class="dividerClass" aria-hidden="true" />
 

@@ -231,6 +231,18 @@ export function validateLiveKitGrant(token: string): LiveKitGrantValidation {
   return { ok: true };
 }
 
+/**
+ * Whether a join token admits its holder as a viewer: it may subscribe and
+ * may not publish. Only an explicit receive-only grant counts, so a token
+ * that omits either field is not mistaken for one. Seeds the viewer state
+ * before LiveKit reports the participant's permissions.
+ */
+export function liveKitGrantIsViewer(token: string): boolean {
+  if (!validateLiveKitGrant(token).ok) return false;
+  const video = decodeLiveKitJwtPayload(token)?.video as Record<string, unknown>;
+  return video.canPublish === false && video.canSubscribe === true;
+}
+
 function decodeBase64UrlUtf8(value: string): string {
   const binary = globalThis.atob(normalizeBase64Url(value));
   const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useStore } from "@nanostores/vue";
+import { $callLocalViewer, $callViewerKeys } from "@/lib/calls/call-viewer";
 import { PictureInPicture2 } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { btn } from "styled-system/recipes";
@@ -123,6 +124,8 @@ const selfViewHidden = useStore($callSelfViewHidden);
 const lastError = useStore($lastCallError);
 const connecting = useStore($callConnecting);
 const micEnabled = useStore($callMicEnabled);
+const localViewer = useStore($callLocalViewer);
+const viewerKeys = useStore($callViewerKeys);
 const camEnabled = useStore($callCamEnabled);
 const screenShareEnabled = useStore($callScreenShareEnabled);
 const screenShareSupported = useStore($callScreenShareSupported);
@@ -657,6 +660,7 @@ const parkingClass = css({ display: "none" });
           :active-speaker-identities="activeSpeakerIdentities"
           :promoted-speaker-identity="promotedSpeakerIdentity"
           :raised-hand-keys="raisedHandIdentityKeys"
+          :viewer-keys="viewerKeys"
           :muted-keys="mutedIdentityKeys"
           @open-participants="enterExpandedWithDock"
         />
@@ -677,6 +681,7 @@ const parkingClass = css({ display: "none" });
           :cam-enabled="camEnabled"
           :screen-share-enabled="screenShareEnabled"
           :screen-share-supported="screenShareSupported"
+          :viewer="localViewer"
           :is-expanded="false"
           :participants-open="false"
           :participant-count="participantCount"
@@ -712,6 +717,7 @@ const parkingClass = css({ display: "none" });
         <div ref="pictureInPicturePanelRef">
           <CallPictureInPicturePanel
             :tile="pictureInPictureTile"
+            :viewer="localViewer"
             :mic-enabled="micEnabled"
             :cam-enabled="camEnabled"
             @toggle-mic="toggleMic"

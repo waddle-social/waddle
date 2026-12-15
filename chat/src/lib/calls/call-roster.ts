@@ -19,6 +19,8 @@ export type CallRosterRow = {
   speaking: boolean;
   /** True when this attendee advertises a raised hand (#1029). */
   raisedHand: boolean;
+  /** True when this attendee may watch and listen but not publish. */
+  viewer: boolean;
   volumeRows: CallVolumeMixerRow[];
 };
 
@@ -45,6 +47,11 @@ export type BuildCallRosterInput = {
    * source. Defaults to empty. (Self mute comes from `localMicEnabled`.)
    */
   mutedKeys?: ReadonlySet<string>;
+  /**
+   * Identity keys (`fullJidIdentityKey`) of attendees LiveKit reports as
+   * viewers, this device included. Defaults to empty.
+   */
+  viewerKeys?: ReadonlySet<string>;
 };
 
 type MediaState = { micOn: boolean; cameraOn: boolean };
@@ -84,6 +91,7 @@ export function buildCallRoster(input: BuildCallRosterInput): CallRosterRow[] {
 
   const raisedHandKeys = input.raisedHandKeys ?? new Set<string>();
   const mutedKeys = input.mutedKeys ?? new Set<string>();
+  const viewerKeys = input.viewerKeys ?? new Set<string>();
 
   const rows: CallRosterRow[] = [];
   rows.push({
@@ -95,6 +103,7 @@ export function buildCallRoster(input: BuildCallRosterInput): CallRosterRow[] {
     cameraOn: input.localCameraEnabled,
     speaking: speakingKeys.has(selfKey),
     raisedHand: input.selfRaisedHand === true || raisedHandKeys.has(selfKey),
+    viewer: viewerKeys.has(selfKey),
     volumeRows: [],
   });
 
@@ -121,6 +130,7 @@ export function buildCallRoster(input: BuildCallRosterInput): CallRosterRow[] {
       cameraOn: media.cameraOn,
       speaking: speakingKeys.has(key),
       raisedHand: raisedHandKeys.has(key),
+      viewer: viewerKeys.has(key),
       volumeRows: volumeRowsByKey.get(key) ?? [],
     });
   }
