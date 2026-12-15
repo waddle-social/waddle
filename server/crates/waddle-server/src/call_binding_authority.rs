@@ -837,6 +837,7 @@ impl CallBindingAuthority {
         binding: &CallBinding,
         actor: AuditActor,
         locked: bool,
+        present: Vec<Identity>,
     ) -> Result<bool, CallBindingAuthorityError> {
         self.check_owner(&binding.call_id)?;
         if !matches!(
@@ -855,7 +856,7 @@ impl CallBindingAuthority {
                     return Ok(false);
                 };
                 let now = crate::time::now_ms();
-                if !CallBindingStore::change_lock(tx, &current, locked, now)? {
+                if !CallBindingStore::change_lock(tx, &current, locked, now, &present)? {
                     return Ok(false);
                 }
                 let sfu = SfuId::of(&current);
@@ -870,6 +871,22 @@ impl CallBindingAuthority {
                 )?;
                 Ok(true)
             })
+            .await
+    }
+
+    /// A room moderator may join the room's locked call. The entry is
+    /// durable so that publication and the SFU's join report agree.
+    pub(crate) async fn admit_moderator(
+        &self,
+        call_id: &CallId,
+        moderator: &Identity,
+    ) -> Result<(), CallBindingAuthorityError> {
+        self.check_owner(call_id)?;
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let (call, moderator) = (call_id.clone(), moderator.clone());
+        self.db
+            .write(move |tx| Ok(CallBindingStore::admit_moderator(tx, &call, &moderator)?))
             .await
     }
 

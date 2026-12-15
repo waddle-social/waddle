@@ -46,7 +46,7 @@ pub(crate) async fn has_entries(
         .await?
         .query(
             "SELECT 1 FROM call_revoked_tokens WHERE binding_id = ?1 \
-             UNION ALL SELECT 1 FROM call_admission WHERE binding_id = ?1 AND decision='removed' LIMIT 1",
+             UNION ALL SELECT 1 FROM call_admission WHERE binding_id = ?1 AND decision IN ('removed','locked') LIMIT 1",
             crate::db_params![binding_id.to_string()],
         )
         .await?;
@@ -114,7 +114,12 @@ pub(crate) fn enqueue_observed(
 
     // All credentials for a removed account are revoked for this binding,
     // including tokens issued on other replicas and older tokens without a JTI.
-    let revoked = if pending_match || CallBindingStore::removed(tx, binding.id, identity)? {
+    // A locked call likewise refuses a credential issued before the lock
+    // to an account that is not on its reconnect list.
+    let revoked = if pending_match
+        || CallBindingStore::removed(tx, binding.id, identity)?
+        || CallBindingStore::locked_out(tx, binding.id, identity)?
+    {
         true
     } else if let Some(jti_hash) = jti_hash {
         let mut rows = tx.query(

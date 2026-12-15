@@ -22,6 +22,8 @@ use waddle_xmpp::protocol::traits::BindingDispatchOutcome;
 use waddle_xmpp::telemetry::attributes::CallSetupFailureReason;
 use xmpp_parsers::stanza_error::StanzaError;
 
+const LOCKED_JOIN_TEXT: &str = "A moderator locked this call. You can join when it is unlocked.";
+
 struct BoundPublication {
     events: Vec<waddle_xmpp::protocol::OutboundEvent>,
     registration: Option<ParticipantRegistrationExpectation>,
@@ -100,6 +102,28 @@ async fn revalidate_prepared_muji(
         return Err(Box::new(error));
     }
     Ok(capabilities)
+}
+
+/// Whether the requester is a moderator of the room now. `None` when
+/// this node no longer holds the room, so the answer is unknown.
+async fn room_moderator(
+    state: &WebSocketState,
+    room: &jid::BareJid,
+    requester: &FullJid,
+) -> Option<bool> {
+    let actor = crate::server::routes::websocket::get_room_actor_result(state, room)
+        .await
+        .ok()??;
+    let snapshot = actor
+        .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
+        .await
+        .ok()?;
+    Some(
+        snapshot
+            .room
+            .find_occupant_by_real_jid(requester)
+            .is_some_and(|occupant| occupant.role == waddle_xmpp_core::types::Role::Moderator),
+    )
 }
 
 /// Complete the already-validated Jingle negotiation after the durable
@@ -288,17 +312,50 @@ async fn publish_prepared_binding(
         } else {
             None
         };
-        match existing_id {
-            Some(expected) => {
-                manager
-                    .admit_exact_for_participants(&call_id, expected, &admission_identities)
-                    .await
+        let admit = || async {
+            match existing_id {
+                Some(expected) => {
+                    manager
+                        .admit_exact_for_participants(&call_id, expected, &admission_identities)
+                        .await
+                }
+                None => {
+                    manager
+                        .admit_for_participants(
+                            &call_id,
+                            allow_new,
+                            &admission_identities,
+                            &starter,
+                        )
+                        .await
+                }
             }
-            None => {
-                manager
-                    .admit_for_participants(&call_id, allow_new, &admission_identities, &starter)
-                    .await
+        };
+        match (admit().await, room.as_ref()) {
+            // A room moderator may join the room's locked call.
+            (Err(error), Some(room)) if error.call_locked() => {
+                match room_moderator(state, room, ctx.full_jid).await {
+                    Some(true) => {
+                        let moderator = Identity::from_jid(ctx.full_jid.clone());
+                        match manager.admit_moderator(&call_id, &moderator).await {
+                            Ok(()) => admit().await,
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Some(false) => Err(error),
+                    None => {
+                        return Err(fail_prepared(
+                            prepared,
+                            CallSetupFailureReason::MembershipCheckFailed,
+                            reply,
+                            internal_server_error_iq_error(
+                                "room ownership changed during call authorization; please retry",
+                            ),
+                        ));
+                    }
+                }
             }
+            (admission, _) => admission,
         }
     };
     // Terminal cleanup belongs before the XEP-0272 preparing/active
@@ -314,6 +371,14 @@ async fn publish_prepared_binding(
                 return Ok(BoundPublication::refused(
                     prepared.reject_policy(CallsDenial::RoomLimit { limit }),
                     ctx.media_capabilities,
+                ));
+            }
+            if error.call_locked() {
+                return Err(fail_prepared(
+                    prepared,
+                    CallSetupFailureReason::NotAuthorized,
+                    reply,
+                    forbidden_iq_error(LOCKED_JOIN_TEXT),
                 ));
             }
             if error.participant_removed() {
@@ -581,6 +646,7 @@ async fn publish_prepared_binding(
                 )]);
             }
         },
+        Err(error) if error.call_locked() => forbidden_iq_error(LOCKED_JOIN_TEXT),
         Err(error) if error.participant_removed() => {
             forbidden_iq_error("a moderator removed you from this call")
         }
@@ -617,6 +683,7 @@ async fn confirm_held_muji_binding(
     registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
     registration: Option<ParticipantRegistrationExpectation>,
 ) -> Result<(), Box<StanzaError>> {
+    let mut locked = false;
     let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
         match manager
             .admit_exact_for_participants(
@@ -630,6 +697,7 @@ async fn confirm_held_muji_binding(
                 binding.id == binding_id && manager.router().binding_id(call_id) == Some(binding_id)
             }
             Err(error) => {
+                locked = error.call_locked();
                 warn!(%error, "held Muji token no longer has an admissible call incarnation");
                 false
             }
@@ -653,9 +721,13 @@ async fn confirm_held_muji_binding(
         let identity = Identity::from_jid(full_jid.clone());
         let _ = sfu.rollback_participant_registration(call_id, &identity, expected);
     }
-    Err(Box::new(service_unavailable_iq_error(
-        "call or resource binding ended before token delivery; please retry",
-    )))
+    Err(Box::new(if locked {
+        forbidden_iq_error(LOCKED_JOIN_TEXT)
+    } else {
+        service_unavailable_iq_error(
+            "call or resource binding ended before token delivery; please retry",
+        )
+    }))
 }
 
 enum FollowupResolution {

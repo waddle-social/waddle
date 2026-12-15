@@ -294,7 +294,8 @@ pub struct CallTeardownIntentLite {
 pub enum ParticipantRemovalCause {
     Moderation,
     AuthorizationRevoked,
-    /// The provider observed this exact SID using a revoked join credential.
+    /// The provider observed this exact SID using a join credential that
+    /// was revoked or that the call, since locked, no longer accepts.
     ObservedRevokedCredential,
 }
 

@@ -8,12 +8,10 @@ use waddle_sfu::{CallId, Identity};
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::admin::{NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_CALL_UNLOCK};
-use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0004::{FromElement, ToElement, NS_DATA_FORMS};
 use waddle_xmpp::xep::xep0050::{Command, Status, NS_COMMANDS};
 use waddle_xmpp_core::disco::info::DISCO_INFO_NS;
 use waddle_xmpp_core::disco::items::DISCO_ITEMS_NS;
-use waddle_xmpp_core::waddle_call_notice::NoticePayload;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::DefinedCondition;
 
@@ -339,22 +337,6 @@ async fn live_moderators_discover_only_the_applicable_lock_command() {
                 ),
                 "{frames:?}"
             );
-            let notice = frames
-                .iter()
-                .filter_map(|frame| frame.parse::<Element>().ok())
-                .find(|message| {
-                    message
-                        .get_child("body", JABBER_CLIENT)
-                        .is_some_and(|body| body.text().contains("locked this call"))
-                })
-                .expect("personal notice before refusal");
-            assert_eq!(notice.attr("from"), Some(room().as_str()));
-            assert_eq!(notice.attr("to"), Some(full_jid(&bob).as_str()));
-            let payload = NoticePayload::from_message(&notice).expect("structured refusal");
-            assert_eq!(payload.code.as_str(), "call-locked");
-            assert_eq!(payload.values.len(), 1);
-            assert_eq!(payload.values[0].name.as_str(), "sid");
-            assert_eq!(payload.values[0].value.as_str(), "locked-join");
             join_call(&mut alice, "host-reconnect").await;
         }
     }

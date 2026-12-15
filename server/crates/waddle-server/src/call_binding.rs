@@ -526,14 +526,50 @@ impl CallBindingStore {
         Ok(rows.next_row().is_some())
     }
 
+    /// A locked call admits only the accounts on its reconnect list.
+    pub(crate) fn locked_out(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding_id: BindingId,
+        identity: &Identity,
+    ) -> Result<bool, DatabaseError> {
+        let mut rows = tx.query(
+            "SELECT 1 FROM call_admission AS lock WHERE lock.binding_id=?1 AND lock.account='' \
+             AND lock.decision='locked' AND NOT EXISTS (SELECT 1 FROM call_admission AS listed \
+             WHERE listed.binding_id=?1 AND listed.account=?2 AND listed.decision='admitted')",
+            crate::db_params![binding_id.to_string(), identity.as_jid().to_bare().as_str()],
+        )?;
+        Ok(rows.next_row().is_some())
+    }
+
+    /// Put a room moderator on the reconnect list of the room's locked
+    /// call. An unlocked call needs no entry and a removal is kept.
+    pub(crate) fn admit_moderator(
+        tx: &mut WriteTransaction<'_, '_>,
+        call_id: &CallId,
+        moderator: &Identity,
+    ) -> Result<(), DatabaseError> {
+        tx.execute(
+            "INSERT INTO call_admission (binding_id, account, decision) \
+             SELECT lock.binding_id, ?, 'admitted' FROM call_admission AS lock \
+             JOIN call_sfu_bindings AS binding ON binding.binding_id=lock.binding_id \
+             WHERE binding.call_id=? AND binding.ended_at_ms IS NULL \
+             AND lock.account='' AND lock.decision='locked' \
+             ON CONFLICT(binding_id, account) DO NOTHING",
+            crate::db_params![moderator.as_jid().to_bare().as_str(), call_id.as_str()],
+        )?;
+        Ok(())
+    }
+
     /// The empty account is reserved for the binding's lock. Keep
     /// removal decisions across unlocks and never overwrite them when
-    /// multiple devices hold seats for the same account.
+    /// multiple devices hold seats for the same account. `present` is
+    /// who the SFU reports in the room: the audit trail can lag it.
     pub(crate) fn change_lock(
         tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
         locked: bool,
         now_ms: i64,
+        present: &[Identity],
     ) -> Result<bool, CallBindingError> {
         let id = binding.id.to_string();
         let changed = tx.execute(
@@ -549,7 +585,8 @@ impl CallBindingStore {
             return Ok(false);
         }
         if locked {
-            for participant in AuditTrailStore::seat_holders(tx, binding, now_ms)? {
+            let seated = AuditTrailStore::seat_holders(tx, binding, now_ms)?;
+            for participant in seated.iter().chain(present) {
                 tx.execute(
                     "INSERT INTO call_admission (binding_id, account, decision) VALUES (?, ?, 'admitted') \
                      ON CONFLICT(binding_id, account) DO NOTHING",
@@ -590,18 +627,9 @@ impl CallBindingStore {
                 return Err(CallBindingError::ParticipantRemoved);
             }
         }
-        if !identities.is_empty()
-            && tx
-                .query_one(LOCKED_SQL, crate::db_params![existing.id.to_string()])?
-                .is_some()
-        {
-            for identity in identities {
-                if tx.query_one(
-                    "SELECT 1 FROM call_admission WHERE binding_id=? AND account=? AND decision='admitted'",
-                    crate::db_params![existing.id.to_string(), identity.as_jid().to_bare().as_str()],
-                )?.is_none() {
-                    return Err(CallBindingError::CallLocked);
-                }
+        for identity in identities {
+            if Self::locked_out(tx, existing.id, identity)? {
+                return Err(CallBindingError::CallLocked);
             }
         }
         let blocked = operation_blocks_admission(

@@ -362,23 +362,36 @@ on the bare room JID and execute it in a single XEP-0050 step. The server
 checks the moderator's role again when the command runs. Locking leaves room
 membership, chat and current media connections unchanged.
 
-The owning tenant records the lock and the accounts holding seats in one
-transaction. This includes recent token admissions during the usual SFU
-join grace period. Those accounts can reconnect from another resource even
-after a server restart. A moderator's removal still takes precedence.
-Other accounts receive a personal `call-locked` notice naming the rejected
-Jingle session and a `forbidden` IQ error before any new token is issued.
+The owning tenant records the lock and a reconnect list in one transaction.
+The list holds the accounts in the call at that moment: those the SFU reports
+in the room, those the audit trail shows as joined and not departed, and those
+issued a token within the SFU join grace period (120 seconds). Listed accounts
+can reconnect from any resource, also after a server restart. Someone who left
+or lost their connection before the lock is not listed, even seconds before.
+A moderator's removal still takes precedence.
 
-**A lock does not revoke tokens already issued.** The server checks admission
-before issuing a new token and again before releasing it to the client.
-Someone holding a valid token from before the lock can still connect directly
-to LiveKit until that token expires, even for a first connection. The window
-depends on the token lifetime at issuance (up to 3,600 seconds). A shorter
-`calls.tokenTtlSeconds` reduces that window for future tokens.
+A current room moderator can always join: the server adds a moderator's
+account to the list when they ask to join the locked call. The entry stays
+until the call is unlocked, even if the role is revoked in the meantime.
+Everyone else gets a `forbidden` IQ error that says the call is locked, before
+any new token is issued.
+
+**A token from before the lock does not get its holder in.** The server checks
+the list before issuing a token and again before releasing it. When the SFU
+reports a participant who is not on the list, the server removes that
+participant from the call. This also happens on the periodic occupancy pass
+(every 60 seconds) if the join report is lost. Until the removal runs, that
+participant is briefly connected. The device gets no explanation at that
+point; a new attempt to join returns the locked refusal. A moderator who
+connects with a token from before the lock is removed the same way and gets
+in on the next attempt. A removal already queued still runs if the call is
+unlocked first, and the person can then rejoin.
 
 Unlocking clears the reconnect list. Locking again takes a fresh snapshot.
-Both commands write to the tenant's audit trail. Ending the call clears its
-admission state, so the next call in the room starts unlocked.
+Both commands write to the tenant's audit trail. In the audit trail a removal
+caused by the lock appears as a participant removed for stale authorization.
+Ending the call clears its admission state, so the next call in the room
+starts unlocked.
 
 ## Tenant schema v16 rollout
 

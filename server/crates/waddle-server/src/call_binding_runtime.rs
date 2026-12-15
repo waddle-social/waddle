@@ -1197,14 +1197,25 @@ impl CallBindingManager {
         moderator: &Identity,
         occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
         locked: bool,
+        present: Vec<Identity>,
     ) -> Result<bool, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
         let actor = self.host_actor(binding, moderator, occupant_secret)?;
         Ok(entry
             .authority
-            .record_host_lock(binding, actor, locked)
+            .record_host_lock(binding, actor, locked, present)
             .await?)
+    }
+
+    pub(crate) async fn admit_moderator(
+        &self,
+        call_id: &CallId,
+        moderator: &Identity,
+    ) -> Result<(), CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, call_id)?;
+        Ok(entry.authority.admit_moderator(call_id, moderator).await?)
     }
 
     pub(crate) async fn record_host_removal(
