@@ -40,6 +40,7 @@ import type { XmppSendIq } from "./extension-commands/types";
 import { clearAllLiveCallParticipants } from "@/lib/calls/muc-call-live-participants";
 import { useCallEngine } from "@/lib/calls/use-call-engine";
 import { createCallTransportRecovery } from "@/lib/calls/call-transport-recovery";
+import { $callConnectionPhase } from "@/lib/calls/connection-quality";
 import type { CallWireSender } from "@/lib/calls/outbound";
 import type { CallEvent, CallState, ExternalService } from "@/lib/calls/types";
 import { coerceExternalServices } from "@/lib/calls/ice-servers";
@@ -564,6 +565,7 @@ export class BrowserXmppClient {
   private destroying = false;
   private readonly callTransportRecovery = createCallTransportRecovery({
     isCallMediaActive: () => $callState.get().phase === "active",
+    isMediaConnected: () => $callConnectionPhase.get() === "connected",
     teardown: () => this.teardownCallAfterTransportLoss(),
   });
 
@@ -4295,12 +4297,13 @@ export class BrowserXmppClient {
     this.resumedSessionRoomKeys = new Set(this.joinedMucReady);
     this.connected = false; this.xmpp = null;
     // Established media is independent of the transient XMPP transport.
-    // Preserve its UI projections while stream recovery has a bounded
-    // chance to restore the signalling plane; setup phases still fail fast.
-    // A TERMINAL classification (auth rejection, resource conflict — the
-    // branch below that schedules no reconnect) or an already-latched
-    // terminal state makes recovery impossible: tear down now instead of
-    // leaving the room and capture alive for the full grace window.
+    // Keep the call and its UI projections for as long as LiveKit stays
+    // connected, so a server restart does not end a healthy call (#2533);
+    // setup phases still fail fast. A TERMINAL classification (auth
+    // rejection, resource conflict — the branch below that schedules no
+    // reconnect) or an already-latched terminal state makes recovery
+    // impossible: tear down now instead of leaving the room and capture
+    // alive.
     const callStateAtDisconnect = $callState.get();
     const activeCallSupersededByOwnResume = supersededByOwnResume
       && callStateAtDisconnect.phase === "active";

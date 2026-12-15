@@ -48,10 +48,12 @@ class FakeClock implements TimerClock {
 
 function setup(active = true) {
   let mediaActive = active;
+  let mediaConnected = false;
   const clock = new FakeClock();
   const teardown = mock(() => undefined);
   const recovery = createCallTransportRecovery({
     isCallMediaActive: () => mediaActive,
+    isMediaConnected: () => mediaConnected,
     teardown,
     clock,
   });
@@ -60,6 +62,9 @@ function setup(active = true) {
     recovery,
     setMediaActive: (value: boolean) => {
       mediaActive = value;
+    },
+    setMediaConnected: (value: boolean) => {
+      mediaConnected = value;
     },
     teardown,
   };
@@ -91,6 +96,42 @@ describe("call transport recovery", () => {
     clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
 
     expect(teardown).toHaveBeenCalledTimes(1);
+  });
+
+  test("keeps the call past the grace while its media is still connected (#2533)", () => {
+    const { clock, recovery, setMediaConnected, teardown } = setup();
+    setMediaConnected(true);
+    recovery.onTransportLost();
+
+    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS * 10);
+
+    expect(teardown).not.toHaveBeenCalled();
+  });
+
+  test("tears down at the next check once kept media has dropped too", () => {
+    const { clock, recovery, setMediaConnected, teardown } = setup();
+    setMediaConnected(true);
+    recovery.onTransportLost();
+    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+
+    setMediaConnected(false);
+    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+
+    expect(teardown).toHaveBeenCalledTimes(1);
+  });
+
+  test("session readiness stops the checks on a call kept for its media", () => {
+    const { clock, recovery, setMediaConnected, teardown } = setup();
+    setMediaConnected(true);
+    recovery.onTransportLost();
+    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+
+    recovery.onTransportReady();
+    setMediaConnected(false);
+    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS * 2);
+
+    expect(teardown).not.toHaveBeenCalled();
   });
 
   test("session readiness cancels deferred teardown", () => {
