@@ -511,6 +511,15 @@ export class CallEngine {
     return this.room?.localParticipant.isScreenShareEnabled ?? false;
   }
 
+  /**
+   * Whether a LiveKit room is held: from a successful connect until LiveKit
+   * or the user disconnects. It stays true while LiveKit reconnects on its
+   * own, and LiveKit reports a disconnect when it gives up.
+   */
+  get connected(): boolean {
+    return this.room !== null;
+  }
+
   get canPlaybackAudio(): boolean {
     return this.room?.canPlaybackAudio ?? true;
   }

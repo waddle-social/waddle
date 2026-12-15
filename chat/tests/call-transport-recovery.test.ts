@@ -52,7 +52,7 @@ function setup(active = true) {
   const clock = new FakeClock();
   const teardown = mock(() => undefined);
   const recovery = createCallTransportRecovery({
-    isCallMediaActive: () => mediaActive,
+    isCallActive: () => mediaActive,
     isMediaConnected: () => mediaConnected,
     teardown,
     clock,

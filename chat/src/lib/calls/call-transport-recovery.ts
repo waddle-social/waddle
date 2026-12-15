@@ -12,12 +12,12 @@ export type CallTransportRecovery = {
  * Keep an established call alive while its XMPP control plane is down.
  * Media runs over LiveKit, not the XMPP stream, so a server restart alone
  * must not end a healthy call (#2533). Each grace period the call is checked
- * again: it ends only when its media is not connected either. A call kept
- * for its media still ends as soon as LiveKit itself disconnects, and a
- * terminal stream failure never reaches this path.
+ * again: it ends only when its media is not connected either, which covers
+ * a call whose LiveKit connect never completed. A call whose media drops
+ * later is ended by the engine's own disconnect handler.
  */
 export function createCallTransportRecovery(options: {
-  isCallMediaActive(): boolean;
+  isCallActive(): boolean;
   isMediaConnected(): boolean;
   teardown(): void;
   clock?: TimerClock;
@@ -33,7 +33,7 @@ export function createCallTransportRecovery(options: {
   function check(): void {
     timer = null;
     // An obsolete timer must not tear down a call that already ended locally.
-    if (!options.isCallMediaActive()) return;
+    if (!options.isCallActive()) return;
     if (options.isMediaConnected()) arm();
     else options.teardown();
   }
@@ -44,7 +44,7 @@ export function createCallTransportRecovery(options: {
 
   return {
     onTransportLost() {
-      if (!options.isCallMediaActive()) return "not-deferred";
+      if (!options.isCallActive()) return "not-deferred";
       if (timer === null) arm();
       return "deferred";
     },

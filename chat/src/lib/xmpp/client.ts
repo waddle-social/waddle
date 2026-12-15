@@ -40,7 +40,6 @@ import type { XmppSendIq } from "./extension-commands/types";
 import { clearAllLiveCallParticipants } from "@/lib/calls/muc-call-live-participants";
 import { useCallEngine } from "@/lib/calls/use-call-engine";
 import { createCallTransportRecovery } from "@/lib/calls/call-transport-recovery";
-import { $callConnectionPhase } from "@/lib/calls/connection-quality";
 import type { CallWireSender } from "@/lib/calls/outbound";
 import type { CallEvent, CallState, ExternalService } from "@/lib/calls/types";
 import { coerceExternalServices } from "@/lib/calls/ice-servers";
@@ -564,8 +563,8 @@ export class BrowserXmppClient {
   private connected = false;
   private destroying = false;
   private readonly callTransportRecovery = createCallTransportRecovery({
-    isCallMediaActive: () => $callState.get().phase === "active",
-    isMediaConnected: () => $callConnectionPhase.get() === "connected",
+    isCallActive: () => $callState.get().phase === "active",
+    isMediaConnected: () => useCallEngine().engine.connected,
     teardown: () => this.teardownCallAfterTransportLoss(),
   });
 
