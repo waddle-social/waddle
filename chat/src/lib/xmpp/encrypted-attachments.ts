@@ -86,14 +86,14 @@ function sourceUrls(descriptor: EncryptedAttachmentDescriptor): string[] {
 function encryptionCacheKey(descriptor: EncryptedAttachmentDescriptor): string {
   const encrypted = descriptor.encrypted;
   if (!encrypted) return descriptor.url;
-  return [
+  // Both the in-flight and completed result depend on the plaintext metadata.
+  return JSON.stringify([
     descriptor.url,
-    encrypted.cipher,
-    encrypted.keyB64,
-    encrypted.ivB64,
-    ...(encrypted.hashes?.map((hash) => `${hash.algo}:${hash.valueB64}`) ?? []),
-    ...(encrypted.sources ?? []),
-  ].join("|");
+    descriptor.mediaType,
+    descriptor.size,
+    descriptor.hashes,
+    encrypted,
+  ]);
 }
 
 function validateCipherKeyLength(cipher: string, keyBytes: Uint8Array): void {
@@ -199,11 +199,39 @@ async function verifyPlaintextHashes(
 }
 
 const inFlightDecryptionCache = new Map<string, Promise<Blob>>();
+// Rows own their object URLs. Only verified bytes survive a row unmount.
+const decryptedBlobs = new Map<string, Blob>();
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 64;
+let cachedBytes = 0;
+
+export function clearEncryptedAttachmentCache(): void {
+  inFlightDecryptionCache.clear();
+  decryptedBlobs.clear();
+  cachedBytes = 0;
+}
+
+function rememberBlob(key: string, blob: Blob): void {
+  if (blob.size > MAX_CACHE_BYTES) return;
+  decryptedBlobs.set(key, blob);
+  cachedBytes += blob.size;
+  for (const [oldest, entry] of decryptedBlobs) {
+    if (cachedBytes <= MAX_CACHE_BYTES && decryptedBlobs.size <= MAX_CACHE_ENTRIES) break;
+    decryptedBlobs.delete(oldest);
+    cachedBytes -= entry.size;
+  }
+}
 
 export async function decryptEncryptedAttachment(
   attachment: EncryptedAttachmentDescriptor & { encrypted: WaddleEncryptedFile },
 ): Promise<Blob> {
   const cacheKey = encryptionCacheKey(attachment);
+  const cached = decryptedBlobs.get(cacheKey);
+  if (cached) {
+    decryptedBlobs.delete(cacheKey);
+    decryptedBlobs.set(cacheKey, cached);
+    return cached;
+  }
   const existing = inFlightDecryptionCache.get(cacheKey);
   if (existing) return existing;
 
@@ -230,7 +258,10 @@ export async function decryptEncryptedAttachment(
 
   inFlightDecryptionCache.set(cacheKey, task);
   try {
-    return await task;
+    const blob = await task;
+    // A previous account's request can finish after the cache was cleared.
+    if (inFlightDecryptionCache.get(cacheKey) === task) rememberBlob(cacheKey, blob);
+    return blob;
   } finally {
     if (inFlightDecryptionCache.get(cacheKey) === task) {
       inFlightDecryptionCache.delete(cacheKey);

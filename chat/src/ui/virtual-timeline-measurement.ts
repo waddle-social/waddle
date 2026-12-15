@@ -186,6 +186,31 @@ export function installVirtualTimelineMeasurementRecovery(options: {
   };
 }
 
+// TanStack writes scrollTop during a resize but only updates scrollOffset on
+// the next scroll event. scrollAdjustments is private in its typings.
+function correctedOffset(instance: Virtualizer<HTMLDivElement, Element>) {
+  const { scrollAdjustments } = instance as unknown as { scrollAdjustments: number };
+  return (instance.scrollOffset ?? 0) + scrollAdjustments;
+}
+
+export function visibleTimelineRows(instance: Virtualizer<HTMLDivElement, Element>) {
+  const rows = instance.getVirtualItems();
+  const top = correctedOffset(instance);
+  if (!rows.length || top === instance.scrollOffset || !instance.scrollRect) return rows;
+
+  // A shrinking preview can otherwise evict its own row for one frame,
+  // then mount its taller placeholder again. Use the corrected viewport
+  // for both ends of this single-column timeline until the event arrives.
+  const first = instance.getVirtualItemForOffset(top);
+  if (!first) return rows;
+  const { count, overscan, rangeExtractor } = instance.options;
+  const measurements = instance.measurementsCache;
+  let endIndex = first.index;
+  while (endIndex < count - 1 && measurements[endIndex]!.end < top + instance.scrollRect.height) endIndex++;
+  return rangeExtractor({ startIndex: first.index, endIndex, count, overscan })
+    .map((index) => measurements[index]!);
+}
+
 // TanStack Virtual skips the scroll correction for rows above the viewport
 // while scrolling backward. In a chat timeline that is the common case:
 // scrolling up mounts rows at the 112px estimate, and they measure much
@@ -195,13 +220,11 @@ export function installVirtualTimelineMeasurementRecovery(options: {
 //
 // Corrections already applied in this ResizeObserver batch move the viewport
 // before the next scroll event updates `scrollOffset`, so the boundary must
-// include them, as the library's own default does. `scrollAdjustments` is
-// private in the typings.
+// include them, as the library's own default does.
 export function adjustScrollForRowsAboveViewport(
   item: VirtualItem,
   _delta: number,
   instance: Virtualizer<HTMLDivElement, Element>,
 ): boolean {
-  const { scrollAdjustments } = instance as unknown as { scrollAdjustments: number };
-  return item.start < (instance.scrollOffset ?? 0) + scrollAdjustments;
+  return item.start < correctedOffset(instance);
 }

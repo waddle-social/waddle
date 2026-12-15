@@ -13,6 +13,7 @@ import {
 import {
   adjustScrollForRowsAboveViewport,
   installVirtualTimelineMeasurementRecovery,
+  visibleTimelineRows,
 } from "@/ui/virtual-timeline-measurement";
 
 const props = withDefaults(defineProps<{
@@ -110,7 +111,7 @@ onBeforeUnmount(() => {
   disconnectMeasurementRecovery = null;
 });
 
-const virtualItems = computed(() => virtualizer.value.getVirtualItems());
+const virtualItems = computed(() => visibleTimelineRows(virtualizer.value));
 const totalSize = computed(() => virtualizer.value.getTotalSize());
 
 function maybeLoadOlder() {
@@ -258,6 +259,7 @@ const sentinelClass = css({ display: "flex", alignItems: "center", justifyConten
 <template>
   <div
     ref="scrollElement"
+    data-timeline-scroll
     :class="scrollClass"
     :aria-label="ariaLabel"
     @scroll="onScroll"

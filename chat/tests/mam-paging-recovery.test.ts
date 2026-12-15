@@ -456,3 +456,90 @@ describe("room thread archive pages with unthreaded updates", () => {
     expect(messages.value[0]?.reactions).toEqual({ "👍": ["carol"] });
   });
 });
+
+describe("recent channel archive pages", () => {
+  function row(id: string): LiveRoomMessage {
+    return { ...makeRoomMessage(id, id), archiveId: "uid-" + id, createdAt: "2026-07-01T10:00:00Z" };
+  }
+
+  function harness(queryMamPage: BrowserXmppClient["queryMamPage"]) {
+    const messages = ref<TimelineMessage[]>([]);
+    const activeChannelId = ref("a");
+    const auth = ref({ ...session });
+    const paging = useChannelMamPaging({
+      session: auth, messages, xmppClient: ref({ queryMamPage } as BrowserXmppClient),
+      activeSpaceId: ref("space"), activeChannelId,
+      currentChannel: ref(channel), firstUnseenId: ref(null), timelineEl: ref(null),
+      scrollDirection: ref("bottom"), pinnedEdgeScroller: { cancelSettleLock: () => {} },
+      actionError: ref(""), clearActionError: () => {}, normalizeError: String,
+      pendingEchoClientIds: new Set(), appendQueuedMessages: (timeline) => timeline,
+      roomJidForChannel: (id) => id + "@muc.example.com", isRoomAccessRequired: () => false,
+      scrollToPinnedEdgeAndPin: async () => true, persistLastSeen: () => {},
+    });
+    function open(id = "a") {
+      paging.reset();
+      activeChannelId.value = id;
+      return paging.loadMessages("space", id);
+    }
+    return { open, auth, paging, messages };
+  }
+
+  test("returning applies only new archive events and retains the older cursor", async () => {
+    const query = mock(async (_space, id, _max, param) => {
+      if (param.type === "after") {
+        return param.after === "uid-a"
+          ? { messages: [{ ...row("edit"), replacesId: "a", body: "edited" }], lastArchiveId: "uid-edit", complete: true }
+          : { messages: [], complete: true };
+      }
+      return { messages: [row(id)], firstArchiveId: "uid-" + id, lastArchiveId: "uid-" + id, complete: false };
+    });
+    const { open, auth, paging, messages } = harness(query);
+    await open();
+    await open("b");
+    await open();
+    await open();
+    expect(messages.value.map(m => m.body)).toEqual(["edited"]);
+    expect(paging.hasOlderMessages.value).toBe(true);
+    await paging.loadOlderMessages();
+    auth.value.session_id = "new";
+    await open();
+    expect(query.mock.calls.map(call => call[3])).toEqual([
+      { type: "latest" }, { type: "latest" }, { type: "after", after: "uid-a" },
+      { type: "after", after: "uid-edit" }, { type: "before", before: "uid-a" }, { type: "latest" },
+    ]);
+  });
+
+  for (const reason of ["expired", "gap", "denied"]) {
+    test("return after " + reason, async () => {
+      const query = mock(async (_space, _id, _max, param) => {
+        if (param.type === "after") {
+          if (reason === "gap") return { messages: [row("partial")], complete: false };
+          throw new Error(reason === "expired" ? "stanza error: item-not-found" : "forbidden");
+        }
+        return { messages: [row("tail")], lastArchiveId: "uid-tail", complete: true };
+      });
+      const { open, messages } = harness(query);
+      await open();
+      expect(await open()).toBe(reason === "denied" ? "failed" : "loaded");
+      expect(query).toHaveBeenCalledTimes(reason === "denied" ? 2 : 3);
+      expect(messages.value.map(m => m.id)).toEqual(reason === "denied" ? [] : ["tail"]);
+    });
+  }
+
+  test("trimming advances the older boundary and the least recently used room expires", async () => {
+    const query = mock(async (_space, _id, _max, param) => {
+      if (param.type === "after") return { messages: [row("100")], lastArchiveId: "uid-100", complete: true };
+      return { messages: Array.from({ length: 100 }, (_, i) => row(String(i))),
+        firstArchiveId: "uid-0", lastArchiveId: "uid-99", complete: true };
+    });
+    const { open, paging, messages } = harness(query);
+    await open();
+    await open();
+    expect(messages.value).toHaveLength(100);
+    await paging.loadOlderMessages();
+    expect(query.mock.calls.at(-1)?.[3]).toEqual({ type: "before", before: "uid-1" });
+    for (let i = 0; i < 12; i++) await open(String(i));
+    await open();
+    expect(query.mock.calls.at(-1)?.[3]).toEqual({ type: "latest" });
+  });
+});

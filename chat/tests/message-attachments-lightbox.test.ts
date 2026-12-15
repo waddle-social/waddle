@@ -248,6 +248,52 @@ describe("useMessageAttachments lightbox state", () => {
   });
 });
 
+describe("message media visibility", () => {
+  it("waits for consent and intersection, then ignores callbacks for a replaced row", async () => {
+    const globals = globalThis as Record<string, unknown>;
+    const { IntersectionObserver, window, fetch } = globals;
+    const requests = mock(async () => new Response(null, { status: 404 }));
+    const callbacks: Array<(visible: boolean) => void> = [];
+    const root = {};
+    const mediaElement = ref({ closest: () => root } as unknown as HTMLElement);
+    const mediaAllowed = ref(false);
+    const file = pendingEncryptedImage("https://example.com/visible.enc", "visible.png");
+    const message = ref(messageWithFiles([file]));
+    try {
+      globals.window = globalThis;
+      globals.fetch = requests;
+      globals.IntersectionObserver = class {
+        constructor(callback: IntersectionObserverCallback, options: IntersectionObserverInit) {
+          expect(options.root).toBe(root);
+          callbacks.push((isIntersecting) => callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
+        }
+        observe() {}
+        disconnect() {}
+      };
+      const attachments = useMessageAttachments(message, { mediaElement, mediaAllowed });
+      pendingCleanups.push(attachments.cleanup);
+      expect(callbacks).toHaveLength(0);
+      mediaAllowed.value = true;
+      await nextTick();
+      callbacks[0]!(false);
+      await nextTick();
+      expect(requests).not.toHaveBeenCalled();
+      callbacks[0]!(true);
+      await nextTick();
+      expect(requests).toHaveBeenCalledTimes(1);
+
+      message.value = { ...messageWithBody("https://example.com/inline.png"), id: "msg-2" };
+      await nextTick();
+      callbacks[0]!(true);
+      expect(attachments.mediaReady.value).toBe(false);
+      callbacks[1]!(true);
+      expect(attachments.mediaReady.value).toBe(true);
+    } finally {
+      Object.assign(globals, { IntersectionObserver, window, fetch });
+    }
+  });
+});
+
 describe("useMessageAttachments encrypted video decryption", () => {
   const savedFetch = globalThis.fetch;
 

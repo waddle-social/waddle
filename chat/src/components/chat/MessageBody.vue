@@ -67,7 +67,9 @@ const remoteMediaRequested = ref(false);
 watch(() => props.message.id, () => { remoteMediaRequested.value = false; });
 const mediaShown = computed(() => !remoteMediaHost.value || remoteMediaRequested.value);
 
+const mediaElement = ref<HTMLElement | null>(null);
 const {
+  mediaReady,
   imageAttachments,
   videoAttachments,
   audioAttachments,
@@ -86,7 +88,7 @@ const {
   openLightbox,
   openInlineImageLightbox,
   downloadAttachment,
-} = useMessageAttachments(messageRef, { mediaAllowed: mediaShown });
+} = useMessageAttachments(messageRef, { mediaAllowed: mediaShown, mediaElement });
 
 const extensionAnnotations = computed(() => props.message.extensionAnnotations ?? []);
 const linkPreviews = computed(() => props.message.linkPreviews ?? []);
@@ -352,8 +354,8 @@ const c = {
   text: css({ textStyle: "message" }),
   compact: css({ textStyle: "body", lineClamp: 3 }),
   me: css({ fontStyle: "italic" }),
-  sticker: css({ borderRadius: "control", objectFit: "contain", maxWidth: "112px", maxHeight: "112px" }),
-  stickerCompact: css({ borderRadius: "control", objectFit: "contain", maxWidth: "80px", maxHeight: "80px" }),
+  sticker: css({ borderRadius: "control", objectFit: "contain", width: "112px", height: "112px" }),
+  stickerCompact: css({ borderRadius: "control", objectFit: "contain", width: "80px", height: "80px" }),
   placeholder: css({
     display: "flex",
     flexDirection: "column",
@@ -370,16 +372,14 @@ const c = {
   size112: css({ width: "112px", height: "112px" }),
   size80: css({ width: "80px", height: "80px" }),
   thumb: css({ width: "80px", height: "80px", objectFit: "cover" }),
-  imageBox: css({ width: "192px", height: "144px" }),
-  h40: css({ width: "100%", height: "160px" }),
-  h20: css({ width: "100%", minHeight: "80px" }),
   inlineImage: css({ borderRadius: "control", border: "1px solid {colors.border.soft}", cursor: "pointer", transition: "opacity {durations.fast} {easings.out}", _hover: { opacity: 0.9 } }),
-  inlineImageCompact: css({ maxHeight: "96px" }),
+  inlineImageCompact: css({ width: "128px", height: "96px" }),
   attachmentImage: css({
     maxWidth: "100%",
     maxHeight: "256px",
-    aspectRatio: "var(--image-width) / var(--image-height)",
-    width: "min(320px, var(--image-width) * 1px, 256px * var(--image-width) / var(--image-height))",
+    overflow: "hidden",
+    aspectRatio: "var(--image-width, 320) / var(--image-height, 240)",
+    width: "min(320px, var(--image-width, 320) * 1px, 256px * var(--image-width, 320) / var(--image-height, 240))",
   }),
   linkCard: css({
     display: "flex",
@@ -442,7 +442,6 @@ const c = {
   embedRatio: css({ aspectRatio: "16 / 9" }),
   strip: css({ display: "flex", flexWrap: "wrap", gap: "2" }),
   imageTile: css({ maxWidth: "min(100%, 322px)", overflow: "hidden", borderRadius: "control", border: "1px solid {colors.border.soft}", bg: "surface" }),
-  cover: css({ objectFit: "cover" }),
   contain: css({ objectFit: "contain" }),
   imageButton: css({
     display: "block",
@@ -478,8 +477,8 @@ const c = {
     border: "1px solid {colors.border.soft}",
     borderRadius: "control",
   }),
-  player: css({ width: "100%", maxHeight: "288px", borderRadius: "sm", border: "1px solid {colors.border.soft}", bg: "surface.code" }),
-  audio: css({ width: "100%" }),
+  player: css({ width: "100%", aspectRatio: "16 / 9", borderRadius: "sm", border: "1px solid {colors.border.soft}", bg: "surface.code" }),
+  audio: css({ width: "100%", height: "54px" }),
   pdf: css({ width: "100%", height: "288px", borderRadius: "sm", border: "1px solid {colors.border.soft}", bg: "bg" }),
   fileMeta: css({ textStyle: "caption", color: "fg.muted" }),
   fileMetaRow: css({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1.5", textStyle: "caption", color: "fg.muted" }),
@@ -545,7 +544,7 @@ const c = {
 </script>
 
 <template>
-  <div :class="c.stack">
+  <div ref="mediaElement" :class="c.stack">
     <!-- User text body (shown alongside attachments) -->
     <div
       v-if="shouldRenderTextBody"
@@ -560,7 +559,7 @@ const c = {
          not also render as a text bubble). -->
     <div v-else-if="isSticker && mediaShown">
       <img
-        v-if="resolvedAttachmentUrl(imageAttachments[0])"
+        v-if="mediaReady && resolvedAttachmentUrl(imageAttachments[0])"
         :src="resolvedAttachmentUrl(imageAttachments[0])!"
         :alt="imageAttachments[0].desc ?? message.body ?? 'Sticker'"
         :class="compact ? c.stickerCompact : c.sticker"
@@ -582,6 +581,7 @@ const c = {
     <!-- Inline image body URL -->
     <div v-else-if="isInlineImageBodyUrl && mediaShown">
       <img
+        v-if="mediaReady"
         :src="message.body.trim()"
         alt="Image"
         :class="cx(c.inlineImage, c.contain, compact ? c.inlineImageCompact : c.attachmentImage)"
@@ -593,6 +593,7 @@ const c = {
         @keydown.enter.stop.prevent="openInlineImageLightbox"
         @keydown.space.stop.prevent="openInlineImageLightbox"
       />
+      <div v-else :class="compact ? c.inlineImageCompact : c.attachmentImage" />
     </div>
 
     <!-- Link previews (XEP-0511): text/image/unavailable cards keep the
@@ -612,7 +613,7 @@ const c = {
       </span>
       <img
         v-if="mediaState.kind === 'image' && mediaShown"
-        :src="mediaState.image.url"
+        :src="mediaReady ? mediaState.image.url : undefined"
         :alt="mediaState.image.alt ?? preview.title ?? 'Link preview image'"
         :width="mediaState.image.width"
         :height="mediaState.image.height"
@@ -668,7 +669,7 @@ const c = {
         @click.stop.prevent="startVideoPlayback(card.preview)"
       >
         <img
-          v-if="card.poster && mediaShown"
+          v-if="card.poster && mediaReady"
           :src="card.poster.url"
           :alt="card.poster.alt ?? ''"
           loading="lazy"
@@ -717,7 +718,7 @@ const c = {
         @click.stop.prevent="startEmbedPlayback(card.preview)"
       >
         <img
-          v-if="card.poster && mediaShown"
+          v-if="card.poster && mediaReady"
           :src="card.poster.url"
           :alt="card.poster.alt ?? ''"
           loading="lazy"
@@ -851,9 +852,10 @@ const c = {
         v-for="img in imageAttachments"
         :key="attachmentRenderKey(img)"
         :class="c.imageTile"
+        :style="img.width && img.height ? { '--image-width': img.width, '--image-height': img.height } : undefined"
       >
         <button
-          v-if="resolvedAttachmentUrl(img)"
+          v-if="mediaReady && resolvedAttachmentUrl(img)"
           type="button"
           :class="c.imageButton"
           :title="img.name ?? 'Image'"
@@ -862,21 +864,26 @@ const c = {
           <img
             :src="resolvedAttachmentUrl(img) || ''"
             :alt="img.name ?? 'Shared image'"
-            :class="compact ? c.thumb : cx(c.attachmentImage, c.cover)"
-            :style="img.width && img.height ? { '--image-width': img.width, '--image-height': img.height } : undefined"
+            :class="compact ? c.thumb : cx(c.attachmentImage, c.contain)"
             loading="lazy"
           />
         </button>
         <div
+          v-else-if="!attachmentError(img)"
+          :class="compact ? c.size80 : c.attachmentImage"
+          :aria-label="isDecryptingAttachment(img) ? 'Decrypting image…' : 'Preparing image…'"
+          role="status"
+        />
+        <div
           v-else
-          :class="cx(c.placeholder, compact ? c.size80 : c.imageBox)"
+          :class="c.placeholder"
           @click.stop
           @keydown.enter.stop
         >
           <Lock />
-          <span>{{ attachmentError(img) ?? (isDecryptingAttachment(img) ? "Decrypting image…" : "Preparing image…") }}</span>
+          <span>{{ attachmentError(img) }}</span>
           <button
-            v-if="attachmentError(img) && !compact"
+            v-if="!compact"
             type="button"
             :class="c.smallButton"
             @click.stop="downloadAttachment(img)"
@@ -911,7 +918,7 @@ const c = {
         :class="c.card"
       >
         <video
-          v-if="resolvedAttachmentUrl(file)"
+          v-if="mediaReady && resolvedAttachmentUrl(file)"
           :src="resolvedAttachmentUrl(file) || ''"
           :class="c.player"
           controls
@@ -923,7 +930,7 @@ const c = {
         />
         <div
           v-else
-          :class="cx(c.placeholder, c.dashed, c.h40)"
+          :class="cx(c.placeholder, c.player)"
         >
           <Lock />
           <span>{{ attachmentError(file) ?? (isDecryptingAttachment(file) ? "Decrypting video…" : "Preparing video…") }}</span>
@@ -952,7 +959,7 @@ const c = {
         :class="c.card"
       >
         <audio
-          v-if="resolvedAttachmentUrl(file)"
+          v-if="mediaReady && resolvedAttachmentUrl(file)"
           :src="resolvedAttachmentUrl(file) || ''"
           :class="c.audio"
           controls
@@ -963,7 +970,7 @@ const c = {
         />
         <div
           v-else
-          :class="cx(c.placeholder, c.dashed, c.h20)"
+          :class="cx(c.placeholder, c.dashed, !attachmentError(file) && c.audio)"
         >
           <Lock />
           <span>{{ attachmentError(file) ?? (isDecryptingAttachment(file) ? "Decrypting audio…" : "Preparing audio…") }}</span>
@@ -995,14 +1002,14 @@ const c = {
           :class="c.card"
         >
           <iframe
-            v-if="resolvedAttachmentUrl(file)"
+            v-if="mediaReady && resolvedAttachmentUrl(file)"
             :src="resolvedAttachmentUrl(file) || ''"
             :title="file.name ?? 'PDF document'"
             :class="c.pdf"
           />
           <div
             v-else
-            :class="cx(c.placeholder, c.dashed, c.h40)"
+            :class="cx(c.placeholder, c.pdf)"
           >
             <Lock />
             <span>{{ attachmentError(file) ?? (isDecryptingAttachment(file) ? "Decrypting PDF…" : "Preparing PDF…") }}</span>

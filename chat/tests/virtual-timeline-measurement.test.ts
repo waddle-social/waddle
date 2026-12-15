@@ -5,6 +5,7 @@ import {
   createVirtualTimelineElementMeasureScheduler,
   createVirtualTimelineMeasureScheduler,
   installVirtualTimelineMeasurementRecovery,
+  visibleTimelineRows,
 } from "../src/ui/virtual-timeline-measurement";
 
 class ListenerHarness {
@@ -227,6 +228,36 @@ describe("virtual timeline measurement recovery", () => {
 });
 
 describe("virtual timeline scroll compensation", () => {
+  test("keeps an overscan image mounted while its placeholder shrinks and the scroll event is pending", () => {
+    let applyScroll = () => {};
+    const virtualizer = new Virtualizer<HTMLDivElement, Element>({
+      count: 100,
+      overscan: 8,
+      estimateSize: (index) => index === 52 ? 192 : 56,
+      initialRect: { height: 700, width: 500 },
+      initialOffset: 59 * 56 + 192,
+      getScrollElement: () => null,
+      scrollToFn: (offset, { adjustments = 0 }) => {
+        applyScroll = () => {
+          virtualizer.scrollOffset = offset + adjustments;
+          Object.assign(virtualizer, { scrollAdjustments: 0 });
+        };
+      },
+      observeElementRect: () => {},
+      observeElementOffset: () => {},
+    });
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjustScrollForRowsAboveViewport;
+    const indexes = () => visibleTimelineRows(virtualizer).map((row) => row.index);
+    const initial = indexes();
+    expect(initial[0]).toBe(52);
+    for (const height of [100, 192]) {
+      virtualizer.resizeItem(52, height);
+      expect(indexes()).toEqual(initial);
+      applyScroll();
+      expect(indexes()).toEqual(initial);
+    }
+  });
+
   test("keeps the viewport stable when a row above it grows while scrolling up", () => {
     const scrolls: Array<[number, number | undefined]> = [];
     const virtualizer = new Virtualizer<HTMLDivElement, Element>({

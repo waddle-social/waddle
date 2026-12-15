@@ -40,6 +40,7 @@ export function useMessageAttachments(
      * false no encrypted attachment is downloaded to be decrypted.
      */
     mediaAllowed?: ReadonlyRef<boolean>;
+    mediaElement?: ReadonlyRef<HTMLElement | null>;
   } = {},
 ) {
   const sharedFiles = computed(() => message.value.sharedFiles ?? []);
@@ -258,8 +259,34 @@ export function useMessageAttachments(
   ]);
 
   const mediaAllowed = computed(() => options.mediaAllowed?.value ?? true);
+  // Observe only rows with media. Keep playback and lightboxes alive when
+  // a loaded row moves into the virtualizer's overscan area.
+  const defer = !!options.mediaElement && typeof IntersectionObserver !== "undefined";
+  const nearViewport = ref(!defer);
+  const mediaReady = computed(() => mediaAllowed.value && nearViewport.value);
+  const stopObserving = defer ? watch(
+    [options.mediaElement!, () => message.value.id, () => mediaAllowed.value && (
+      previewableAttachments.value.length > 0 || isInlineImageBodyUrl.value || !!message.value.linkPreviews?.length
+    )],
+    ([element, , enabled], _, onCleanup) => {
+      nearViewport.value = false;
+      if (!element || !enabled) return;
+      let active = true;
+      const observer = new IntersectionObserver((entries) => {
+        if (!active || !entries.some((entry) => entry.isIntersecting)) return;
+        nearViewport.value = true;
+        observer.disconnect();
+      }, { root: element.closest("[data-timeline-scroll]"), rootMargin: "240px 0px" });
+      observer.observe(element);
+      onCleanup(() => {
+        active = false;
+        observer.disconnect();
+      });
+    },
+    { immediate: true },
+  ) : undefined;
   const stopPreviewableAttachmentsWatchHandle = watch(
-    [previewableAttachments, mediaAllowed],
+    [previewableAttachments, mediaReady],
     ([attachments, allowed]) => {
       if (typeof window === "undefined") return;
       const activeKeys = new Set(attachments.map((attachment) => attachmentKey(attachment)));
@@ -395,6 +422,7 @@ export function useMessageAttachments(
 
   function cleanup() {
     disposed = true;
+    stopObserving?.();
     stopPreviewableAttachmentsWatchHandle();
     stopLightboxSelectionTracking();
     if (typeof URL === "undefined") return;
@@ -406,6 +434,7 @@ export function useMessageAttachments(
   if (getCurrentScope()) onScopeDispose(cleanup);
 
   return {
+    mediaReady,
     sharedFiles,
     imageAttachments,
     videoAttachments,
