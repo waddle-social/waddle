@@ -562,6 +562,21 @@ mod webhook {
             .expect("commit");
         if refreshed.is_some() {
             assert_eq!(outcome, TeardownResolution::Superseded);
+            // Before insertion no work survives. After insertion only the
+            // independent, empty-room-guarded cleanup remains.
+            let expected = if matches!(refresh, Refresh::AfterInsert) {
+                1
+            } else {
+                0
+            };
+            assert_eq!(
+                store
+                    .queue_stats()
+                    .await
+                    .expect("superseded queue")
+                    .queued_count,
+                expected
+            );
         } else {
             assert_eq!(outcome, TeardownResolution::Applied(CallState::Ended));
             assert_eq!(

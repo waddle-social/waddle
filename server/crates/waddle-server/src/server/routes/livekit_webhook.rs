@@ -1069,9 +1069,14 @@ async fn reconcile_once(
                         _ => continue,
                     }
                 }
-                if let WebhookEffectOutcome::Retryable(reason) =
-                    clear_muji_presence_only_bound(state, &room_jid, identity.as_jid(), binding_id)
-                        .await
+                if let WebhookEffectOutcome::Retryable(reason) = clear_muji_presence_only_bound(
+                    state,
+                    &room_jid,
+                    identity.as_jid(),
+                    binding_id,
+                    None,
+                )
+                .await
                 {
                     warn!(room = %room_jid, reason, "ghost sweep owes actor-only Muji cleanup; queueing its distinct retry");
                     let _ = enqueue_muji_presence_clear_only(
@@ -1079,6 +1084,7 @@ async fn reconcile_once(
                         &room_jid,
                         identity.as_jid(),
                         binding_id,
+                        None,
                     )
                     .await;
                 }

@@ -1404,16 +1404,26 @@ async fn handle_sans_io_iq_with_relay_override(
         };
         let outcome = crate::server::routes::interpret::interpret(events, &deps).await;
         if let Some(room_jid) = muji_clear_after {
+            let terminate_session = super::jingle_muji_gate::muji_session_terminate_session(iq);
             if !durable_jingle || terminate_binding.is_some() {
-                super::jingle_hangup::clear_room(
+                crate::server::routes::muc_muji_clear::clear_muji_presence_for_departure_bound(
                     state,
                     &room_jid,
                     full_jid,
-                    *conn_state.occupancy_session,
-                    iq,
-                    terminate_binding,
+                    crate::server::routes::muc_muji_clear::DepartureEvidence {
+                        observed_sids: None,
+                        occupant: Some(*conn_state.occupancy_session),
+                        unbound: waddle_sfu::UnboundOccupantPolicy::TearDown,
+                        session: terminate_session.as_ref(),
+                        binding_id: terminate_binding,
+                    },
                 )
                 .await;
+            }
+            if let xmpp_parsers::iq::Iq::Set { payload, .. } = iq {
+                if let Some(sid) = payload.attr("sid") {
+                    state.muji_session_rooms.forget(full_jid, sid, &room_jid);
+                }
             }
         }
         if outcome.close {

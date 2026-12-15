@@ -6,10 +6,9 @@ use std::time::Duration;
 
 use jid::{BareJid, FullJid};
 use tokio::sync::oneshot;
-use waddle_sfu::{CallBindingId, TeardownResolution, UnboundOccupantPolicy};
+use waddle_sfu::{CallBindingId, TeardownResolution};
 use waddle_xmpp::protocol::handlers::jingle::PendingHangup;
 use waddle_xmpp::protocol::OutboundEvent;
-use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
 use xmpp_parsers::iq::Iq;
@@ -20,8 +19,7 @@ use super::{
 };
 use crate::server::routes::interpret::route_to_connection;
 use crate::server::routes::muc_muji_clear::{
-    clear_muji_presence_for_departure_bound, enqueue_muji_presence_clear, DepartureEvidence,
-    WebhookEffectOutcome,
+    clear_muji_presence_only_bound, enqueue_muji_presence_clear_only, WebhookEffectOutcome,
 };
 use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
 
@@ -33,7 +31,7 @@ pub(super) fn failure(result: TeardownResolution) -> StanzaError {
     })
 }
 
-pub(super) async fn clear_room(
+async fn clear_room(
     state: &WebSocketState,
     room: &BareJid,
     sender: &FullJid,
@@ -42,19 +40,13 @@ pub(super) async fn clear_room(
     binding_id: Option<CallBindingId>,
 ) {
     let session = jingle_muji_gate::muji_session_terminate_session(iq);
-    let evidence = DepartureEvidence {
-        observed_sids: None,
-        occupant: Some(occupant),
-        unbound: UnboundOccupantPolicy::TearDown,
-        session: session.as_ref(),
-        binding_id,
-    };
-    let outcome = clear_muji_presence_for_departure_bound(state, room, sender, evidence).await;
+    let outcome =
+        clear_muji_presence_only_bound(state, room, sender, binding_id, Some(occupant)).await;
     match outcome {
         WebhookEffectOutcome::Completed => {}
         WebhookEffectOutcome::Retryable(_) => {
             // A temporary failure to reach the room must not lose the leave.
-            if enqueue_muji_presence_clear(state, room, sender, evidence)
+            if enqueue_muji_presence_clear_only(state, room, sender, binding_id, Some(occupant))
                 .await
                 .is_err()
             {
@@ -64,6 +56,15 @@ pub(super) async fn clear_room(
         WebhookEffectOutcome::Stale | WebhookEffectOutcome::Permanent(_) => return,
     }
     if let Some(session) = session {
+        // A fresh publish can reuse the same SID before the actor answers.
+        if let (Some(sfu), Ok(call)) = (
+            state.deps.protocol.sfu.as_ref(),
+            waddle_sfu::CallId::try_new(room.as_str()),
+        ) {
+            if sfu.has_call_participant(&call, &waddle_sfu::Identity::from_jid(sender.clone())) {
+                return;
+            }
+        }
         state
             .muji_session_rooms
             .forget(sender, session.as_str(), room);
@@ -131,15 +132,18 @@ pub(super) async fn respond(
                 if let Some(owner) = owner {
                     // Never redirect a late local reply to a replacement socket.
                     for stanza in late {
-                        let _ = state
+                        let send = state
                             .deps
                             .protocol
                             .connection_registry
-                            .try_send_outbound_if_owner(
-                                &sender,
-                                &owner,
-                                OutboundStanza::new(stanza),
+                            .send_to_if_owner(&sender, &owner, stanza);
+                        if !matches!(tokio::time::timeout(Duration::from_secs(5), send).await,
+                            Ok(result) if result.is_sent())
+                        {
+                            tracing::warn!(
+                                "late Jingle response could not reach its original socket"
                             );
+                        }
                     }
                 }
             }

@@ -257,7 +257,7 @@ pub(crate) async fn clear_muji_presence_only(
         Ok(binding_id) => binding_id,
         Err(outcome) => return outcome,
     };
-    clear_muji_presence_only_bound(state, room_jid, full_jid, binding_id).await
+    clear_muji_presence_only_bound(state, room_jid, full_jid, binding_id, None).await
 }
 
 pub(crate) async fn clear_muji_presence_only_bound(
@@ -265,6 +265,7 @@ pub(crate) async fn clear_muji_presence_only_bound(
     room_jid: &BareJid,
     full_jid: &FullJid,
     binding_id: Option<CallBindingId>,
+    departed_occupant: Option<waddle_xmpp_core::OccupancySessionGeneration>,
 ) -> WebhookEffectOutcome {
     let Some(sfu) = state.deps.protocol.sfu.as_ref() else {
         return WebhookEffectOutcome::Retryable("sfu_unavailable");
@@ -283,40 +284,49 @@ pub(crate) async fn clear_muji_presence_only_bound(
     if registration_exists() {
         return WebhookEffectOutcome::Stale;
     }
-    let Some(executor) = state
-        .deps
-        .protocol
-        .call_teardown_executor
-        .as_ref()
-        .and_then(|executors| match binding_id {
-            Some(id) => executors.for_binding(&call_id, id),
-            None => executors.for_call(&call_id),
-        })
-    else {
-        return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
-    };
-    let connected = tokio::time::timeout(
-        waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT,
-        executor.live_room_occupancy(AdminCallSite::SignalingCleanup, &call_id),
-    )
-    .await;
-    if registration_exists() {
-        return WebhookEffectOutcome::Stale;
-    }
-    let provider_room_empty = match connected {
-        Ok(Ok(occupancy)) => {
-            if occupancy
-                .waddle
-                .iter()
-                .any(|participant| participant.identity == identity)
-            {
-                return WebhookEffectOutcome::Stale;
-            }
-            // Foreign recorders do not own XMPP call-thread participation.
-            // Other live Waddle media does, even when this owner's cache is cold.
-            occupancy.waddle.is_empty()
+    // A committed Jingle departure already removed this registration.
+    // Its LiveKit removal can still be queued. Only a ghost sweep needs
+    // remote absence evidence before repairing the advertisement.
+    let provider_room_empty = if departed_occupant.is_some() {
+        true
+    } else {
+        let Some(executor) = state
+            .deps
+            .protocol
+            .call_teardown_executor
+            .as_ref()
+            .and_then(|executors| match binding_id {
+                Some(id) => executors.for_binding(&call_id, id),
+                None => executors.for_call(&call_id),
+            })
+        else {
+            return WebhookEffectOutcome::Retryable("livekit_executor_unavailable");
+        };
+        let connected = tokio::time::timeout(
+            waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT,
+            executor.live_room_occupancy(AdminCallSite::SignalingCleanup, &call_id),
+        )
+        .await;
+        if registration_exists() {
+            return WebhookEffectOutcome::Stale;
         }
-        Ok(Err(_)) | Err(_) => return WebhookEffectOutcome::Retryable("provider_presence_unknown"),
+        match connected {
+            Ok(Ok(occupancy)) => {
+                if occupancy
+                    .waddle
+                    .iter()
+                    .any(|participant| participant.identity == identity)
+                {
+                    return WebhookEffectOutcome::Stale;
+                }
+                // Foreign recorders do not own XMPP call-thread participation.
+                // Other live Waddle media does, even when this owner's cache is cold.
+                occupancy.waddle.is_empty()
+            }
+            Ok(Err(_)) | Err(_) => {
+                return WebhookEffectOutcome::Retryable("provider_presence_unknown")
+            }
+        }
     };
     let actor = match get_room_actor_result(state, room_jid).await {
         Ok(Some(actor)) => actor,
@@ -349,10 +359,30 @@ pub(crate) async fn clear_muji_presence_only_bound(
     let Some(occupant) = snapshot.room.session_generation(full_jid) else {
         return WebhookEffectOutcome::Retryable("occupancy_generation_unavailable");
     };
+    if departed_occupant.is_some_and(|expected| expected != occupant) {
+        return WebhookEffectOutcome::Stale;
+    }
+    // Check again in the mailbox turn. A new grant can retain both the
+    // occupant and the Jingle SID, but will have a live registration.
+    let manager = state.deps.app_state.call_binding_manager().cloned();
+    let media = sfu.clone();
+    let target = call_id.clone();
+    let participant = identity.clone();
     let clear = actor
-        .ask(ClearMujiPresence {
-            sender_jid: full_jid.clone(),
-            occupant: Some(occupant),
+        .ask(ClearMujiPresenceGuardedAsync {
+            clear: ClearMujiPresence {
+                sender_jid: full_jid.clone(),
+                occupant: Some(occupant),
+            },
+            authorize: Box::new(move || {
+                Box::pin(async move {
+                    manager
+                        .as_ref()
+                        .and_then(|m| m.router().binding_id(&target))
+                        == binding_id
+                        && !media.has_call_participant(&target, &participant)
+                })
+            }),
         })
         .reply_timeout(waddle_xmpp::muc::ROOM_REGISTRY_REPLY_TIMEOUT)
         .await;
@@ -383,6 +413,7 @@ pub(crate) async fn enqueue_muji_presence_clear_only(
     room_jid: &BareJid,
     departed: &FullJid,
     binding_id: Option<CallBindingId>,
+    departed_occupant: Option<waddle_xmpp_core::OccupancySessionGeneration>,
 ) -> Result<(), CallTeardownOutboxError> {
     let call_id = waddle_sfu::CallId::try_new(room_jid.to_string())?;
     let intent = CallTeardownIntent {
@@ -393,7 +424,7 @@ pub(crate) async fn enqueue_muji_presence_clear_only(
             departed: departed.clone(),
         },
         generation: None,
-        occupant: None,
+        occupant: departed_occupant,
         unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
         room_sid: None,
         session: None,
@@ -654,7 +685,7 @@ pub(crate) async fn clear_muji_presence_for_departure_bound(
     super::call_thread_end::maybe_broadcast_call_thread_ended(state, room_jid).await
 }
 
-pub(crate) async fn enqueue_muji_presence_clear(
+async fn enqueue_muji_presence_clear(
     state: &WebSocketState,
     room_jid: &BareJid,
     full_jid: &FullJid,
@@ -900,6 +931,15 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn ghost_actor_cleanup_preserves_publication_during_a_paused_actor_lookup() {
+        publication_during_cleanup(false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn committed_hangup_preserves_a_new_grant_with_the_same_sid_and_occupant() {
+        publication_during_cleanup(true).await;
+    }
+
+    async fn publication_during_cleanup(committed: bool) {
         let mut state = create_test_websocket_state_with_calls().await;
         Arc::get_mut(&mut state)
             .expect("unique state")
@@ -927,17 +967,19 @@ mod tests {
             .expect("mint")
             .expect("publish")
         };
-        let old_token = publish(
-            waddle_xmpp_core::OccupancySessionGeneration::mint(),
-            "ghost-session",
-        );
+        let original = waddle_xmpp_core::OccupancySessionGeneration::mint();
+        let old_token = publish(original, "ghost-session");
         sfu.note_participant_left(&call, &identity, None);
         assert!(sfu.is_revoked(&old_token.jti));
         assert!(
             !sfu.has_call_participant(&call, &identity),
             "SFU cleanup precedes actor repair"
         );
-        let successor = waddle_xmpp_core::OccupancySessionGeneration::mint();
+        let successor = if committed {
+            original
+        } else {
+            waddle_xmpp_core::OccupancySessionGeneration::mint()
+        };
         handle_muc_join(
             state.as_ref(),
             "example.com",
@@ -991,16 +1033,32 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
             .await
             .expect("registry paused");
-        let mut cleanup = Box::pin(super::clear_muji_presence_only(
-            state.as_ref(),
-            &room_jid,
-            &alice,
-        ));
+        let mut cleanup = Box::pin(async {
+            if committed {
+                super::clear_muji_presence_only_bound(
+                    &state,
+                    &room_jid,
+                    &alice,
+                    None,
+                    Some(original),
+                )
+                .await
+            } else {
+                super::clear_muji_presence_only(&state, &room_jid, &alice).await
+            }
+        });
         assert!(
             futures::poll!(cleanup.as_mut()).is_pending(),
             "cleanup passes its absent-SFU check and waits for the registry"
         );
-        let token = publish(successor, "successor-session");
+        let token = publish(
+            successor,
+            if committed {
+                "ghost-session"
+            } else {
+                "successor-session"
+            },
+        );
         release.notify_one();
         assert_eq!(cleanup.await, super::WebhookEffectOutcome::Stale);
         pause.await.expect("registry resumed");

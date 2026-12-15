@@ -154,7 +154,8 @@ async fn xep0272_slow_hangup_clears_presence_after_the_socket_wait_ends() {
         frames.iter().any(|f| f.contains("session-accept")),
         "{frames:?}"
     );
-    let terminate = jingle_iq(&alice, mixer, sid, Action::SessionTerminate, None);
+    let terminate =
+        jingle_iq(&alice, mixer, sid, Action::SessionTerminate, None).with_id("leave-room".into());
     let frames = timeout(
         Duration::from_secs(10),
         connection.dispatch(terminate.into()),
@@ -170,15 +171,19 @@ async fn xep0272_slow_hangup_clears_presence_after_the_socket_wait_ends() {
         .muji_for_session("alice", &alice)
         .is_some());
     gate.add_permits(2);
-    timeout(Duration::from_secs(3), async {
-        loop {
-            let snapshot = actor.ask(GetSnapshot).await.expect("after commit");
-            if snapshot.room.muji_for_session("alice", &alice).is_none() {
-                break;
+    let reply = timeout(Duration::from_secs(3), async {
+        while let Some(stanza) = connection.recv().await {
+            if let Stanza::Iq(iq) = stanza {
+                if iq.id() == "leave-room" {
+                    return *iq;
+                }
             }
-            tokio::task::yield_now().await;
         }
+        panic!("sender socket closed before the delayed IQ result")
     })
     .await
-    .expect("committed hangup must clear Muji presence");
+    .expect("the mixer must acknowledge after commit");
+    assert!(matches!(reply, Iq::Result { payload: None, .. }));
+    let snapshot = actor.ask(GetSnapshot).await.expect("after commit");
+    assert!(snapshot.room.muji_for_session("alice", &alice).is_none());
 }

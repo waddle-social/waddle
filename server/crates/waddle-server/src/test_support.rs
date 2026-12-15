@@ -1097,7 +1097,7 @@ pub struct DurableCallTestConnection {
     bound: jid::FullJid,
     conn: crate::server::routes::websocket::WsConnState,
     lifecycle: crate::node_lifecycle::NodeLifecycle,
-    _receiver: tokio::sync::mpsc::Receiver<waddle_xmpp::registry::OutboundStanza>,
+    receiver: tokio::sync::mpsc::Receiver<waddle_xmpp::registry::OutboundStanza>,
 }
 
 #[cfg(feature = "test-support")]
@@ -1122,8 +1122,13 @@ impl DurableCallTestConnection {
             bound,
             conn,
             lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
-            _receiver: receiver,
+            receiver,
         }
+    }
+
+    /// Stanzas delivered asynchronously to this exact socket binding.
+    pub async fn recv(&mut self) -> Option<waddle_xmpp::Stanza> {
+        self.receiver.recv().await.map(|outbound| outbound.stanza)
     }
 
     pub async fn dispatch(&mut self, element: minidom::Element) -> Vec<String> {
