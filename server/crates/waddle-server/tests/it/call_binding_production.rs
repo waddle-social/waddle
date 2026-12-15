@@ -590,7 +590,7 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
     assert_eq!(records.len(), 2, "one start and one actual join");
     assert!(records.iter().any(|record| {
         record.binding_id() == Some(binding.id)
-            && matches!(record.event(), CallAuditEvent::ParticipantJoined {actor: AuditActor::Service(AuditService::SfuWebhook), subject, media_access: waddle_sfu::MediaAccess::Publisher, result: AuditResult::Succeeded} if subject == &member(&bob, None))
+            && matches!(record.event(), CallAuditEvent::ParticipantJoined {actor: AuditActor::Service(AuditService::SfuWebhook), subject, media_access: Some(waddle_sfu::MediaAccess::Publisher), result: AuditResult::Succeeded} if subject == &member(&bob, None))
     }), "missing audited provider join: {records:?}");
 
     let left = observation("participant_left", "EV_audit_leave", observed_at + 1);

@@ -53,7 +53,7 @@ async fn call_audit_records_commit_and_rollback_with_the_callers_action() {
         CallAuditEvent::ParticipantJoined {
             actor: actor.clone(),
             subject: participant("bob@visitor.example", "visitor.example", true),
-            media_access: waddle_sfu::MediaAccess::Publisher,
+            media_access: Some(waddle_sfu::MediaAccess::Publisher),
             result: AuditResult::Succeeded,
         },
         CallAuditEvent::ParticipantLeft {
@@ -199,7 +199,7 @@ fn bound_audit_events_cannot_name_another_sfu() {
         CallAuditEvent::ParticipantJoined {
             actor,
             subject,
-            media_access: waddle_sfu::MediaAccess::Publisher,
+            media_access: Some(waddle_sfu::MediaAccess::Publisher),
             result: AuditResult::Succeeded,
         },
     )
@@ -218,7 +218,7 @@ async fn visitor_audit_is_written_only_to_the_room_owners_database() {
         CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Participant(subject.clone()),
             subject,
-            media_access: waddle_sfu::MediaAccess::Publisher,
+            media_access: Some(waddle_sfu::MediaAccess::Publisher),
             result: AuditResult::Succeeded,
         },
     );
@@ -358,7 +358,7 @@ fn a_participants_room_must_match_the_calls_room() {
         CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Service(AuditService::SfuWebhook),
             subject: CallParticipant::Member(account),
-            media_access: waddle_sfu::MediaAccess::Publisher,
+            media_access: Some(waddle_sfu::MediaAccess::Publisher),
             result: AuditResult::Succeeded,
         },
     );
@@ -371,7 +371,7 @@ fn a_room_participants_occupant_identity_is_required_but_direct_calls_have_none(
     let event = CallAuditEvent::ParticipantJoined {
         actor: AuditActor::Service(AuditService::SfuWebhook),
         subject: CallParticipant::Member(account()),
-        media_access: waddle_sfu::MediaAccess::Publisher,
+        media_access: Some(waddle_sfu::MediaAccess::Publisher),
         result: AuditResult::Succeeded,
     };
     assert!(AuditRecord::new_call(1, call.clone(), None, event.clone()).is_err());
@@ -393,7 +393,7 @@ fn a_room_participants_occupant_identity_is_required_but_direct_calls_have_none(
     let mismatched = CallAuditEvent::ParticipantJoined {
         actor: AuditActor::Service(AuditService::SfuWebhook),
         subject: CallParticipant::Member(room_account),
-        media_access: waddle_sfu::MediaAccess::Publisher,
+        media_access: Some(waddle_sfu::MediaAccess::Publisher),
         result: AuditResult::Succeeded,
     };
     assert!(AuditRecord::new_call(1, direct, None, mismatched).is_err());
@@ -418,7 +418,7 @@ async fn guest_subject_persists_temporary_identity_and_invitation() {
                     occupant_id: OccupantId::new("opaque-guest-occupant"),
                 },
             }),
-            media_access: waddle_sfu::MediaAccess::Publisher,
+            media_access: Some(waddle_sfu::MediaAccess::Publisher),
             result: AuditResult::Succeeded,
         },
     )

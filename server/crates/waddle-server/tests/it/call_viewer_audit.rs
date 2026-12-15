@@ -130,7 +130,7 @@ fn joined_as(records: &[AuditRecord], seat: &Seat) -> Vec<MediaAccess> {
         .filter_map(|record| match record.event() {
             CallAuditEvent::ParticipantJoined {
                 subject,
-                media_access,
+                media_access: Some(media_access),
                 result: AuditResult::Succeeded,
                 ..
             } if subject == &seat.admission.subject => Some(*media_access),
@@ -404,4 +404,45 @@ async fn an_identity_never_admitted_has_no_media_access_to_record() {
     );
     assert!(!voice_changed(&db, &binding, &stranger, MediaAccess::Publisher, 1500).await);
     assert!(lifecycle(&db).await.is_empty());
+}
+
+/// A join recorded before tenant schema v17 has no `media_access` in its
+/// payload. It stays readable and says nothing about the access; it is not
+/// read as a publisher's.
+#[tokio::test]
+async fn a_join_recorded_before_media_access_reads_as_unknown() {
+    let db = Database::in_memory("viewer-audit-legacy")
+        .await
+        .expect("db");
+    let vera = seat(
+        "vera@owner.example",
+        "owner.example",
+        MediaAccess::Viewer,
+        "PA_vera",
+    );
+    let legacy = AuditRecord::new_call(
+        1500,
+        CallId::try_new(ROOM).expect("call"),
+        None,
+        CallAuditEvent::ParticipantJoined {
+            actor: AuditActor::Service(AuditService::SfuWebhook),
+            subject: vera.admission.subject.clone(),
+            media_access: None,
+            result: AuditResult::Succeeded,
+        },
+    )
+    .expect("record");
+    let stored = serde_json::to_value(legacy.event()).expect("payload");
+    assert!(
+        stored.get("media_access").is_none(),
+        "the stored payload is the one written before v17: {stored}"
+    );
+    {
+        let legacy = legacy.clone();
+        commit_in(&db, move |tx| {
+            AuditTrailStore::append(tx, &legacy).expect("append");
+        })
+        .await;
+    }
+    assert_eq!(lifecycle(&db).await, vec![legacy]);
 }

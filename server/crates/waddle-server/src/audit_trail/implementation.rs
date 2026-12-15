@@ -203,11 +203,14 @@ pub enum CallAuditEvent {
         result: AuditResult,
     },
     /// `media_access` is what the participant was admitted with: a viewer
-    /// could not publish media when they joined.
+    /// could not publish media when they joined. Every join written since
+    /// tenant schema v17 has it; `None` is a record from before, when the
+    /// trail did not say.
     ParticipantJoined {
         actor: AuditActor,
         subject: CallParticipant,
-        media_access: MediaAccess,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media_access: Option<MediaAccess>,
         result: AuditResult,
     },
     /// A participant in the call gained or lost the right to publish media;

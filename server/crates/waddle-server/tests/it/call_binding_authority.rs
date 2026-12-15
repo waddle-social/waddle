@@ -673,7 +673,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
         &CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Service(AuditService::SfuReconciliation),
             subject: admission.subject.clone(),
-            media_access: waddle_sfu::MediaAccess::Publisher,
+            media_access: Some(waddle_sfu::MediaAccess::Publisher),
             result: AuditResult::Succeeded,
         }
     );
@@ -937,9 +937,10 @@ async fn a_confirmed_voice_grant_is_recorded_when_its_operation_settles() {
             .iter()
             .rev()
             .filter_map(|record| match record.event() {
-                CallAuditEvent::ParticipantJoined { media_access, .. } => {
-                    Some(("joined", *media_access))
-                }
+                CallAuditEvent::ParticipantJoined {
+                    media_access: Some(media_access),
+                    ..
+                } => Some(("joined", *media_access)),
                 CallAuditEvent::ParticipantMediaAccessChanged {
                     actor: AuditActor::Service(AuditService::RoomVoice),
                     subject,

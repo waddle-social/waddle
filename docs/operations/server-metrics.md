@@ -80,8 +80,8 @@ and a deployment with a handful of tenants sees a small fraction of that.
 | `waddle.call.setup.attempted`, `waddle.call.setup.ok` | counter | none | the tenant of the connection that sent the `session-initiate`; for a rejection at a pre-dispatch gate, the tenant running the sender's account domain |
 | `waddle.call.setup.failed` | counter | `reason` | as `waddle.call.setup.attempted`; includes `calls_disabled` and `calls_quota_exceeded` |
 | `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | the tenant the LiveKit room name routes to, or `unknown` for probe rooms, deliveries that fail verification, and deliveries that name no served tenant |
-| `waddle.call.rooms.active` | gauge | none | the tenant that owns the call's room, sampled every 15 s from the SFU registry (see `docs/operations/tenant-calls.md`) |
-| `waddle.call.participants.active` | gauge | `media_access` | as `waddle.call.rooms.active`; `publisher` or `viewer`, both published on every sample (see [Viewers](tenant-calls.md#viewers)) |
+| `waddle.call.rooms.active` | gauge | none | the tenant that owns the call's room, sampled every 15 s from the SFU registry; every replica reports every room, so take the maximum across replicas, not the sum (see [Metrics](tenant-calls.md#metrics)) |
+| `waddle.call.participants.active` | gauge | `media_access` | as `waddle.call.rooms.active`, maximum across replicas included; `publisher` or `viewer`, both published on every sample (see [Viewers](tenant-calls.md#viewers)) |
 | `waddle.call.companion.ready`, `.missing`, `.failing`, `.failed_after_ready` | gauge | `sfu`, `companion` | the tenant assigned a dedicated SFU; `unknown` for the shared SFU or the dedicated tenants past the label cap (see [SFU companion probes](tenant-calls.md#sfu-companion-probes)) |
 | `waddle.call.companion.snapshot_time` | gauge | `sfu` | same as the companion status gauges |
 | `http.server.request.duration` | histogram | `route`, `status_class` | the tenant the request's `Host` resolved to; `unknown` for an unserved `Host` and for routes outside the tenant middleware (`/health`, `/metrics`, ...) |

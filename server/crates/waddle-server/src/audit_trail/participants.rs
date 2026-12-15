@@ -330,7 +330,7 @@ fn admission_params(
         CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Participant(admission.subject.clone()),
             subject: admission.subject.clone(),
-            media_access: admission.media_access,
+            media_access: Some(admission.media_access),
             result: AuditResult::Succeeded,
         },
     )?;
@@ -565,7 +565,7 @@ fn append_pending_join(
         CallAuditEvent::ParticipantJoined {
             actor: pending.actor.clone(),
             subject: state.subject.clone(),
-            media_access: state.media_access,
+            media_access: Some(state.media_access),
             result: AuditResult::Succeeded,
         },
     )?;
@@ -1002,7 +1002,7 @@ impl AuditTrailStore {
             CallAuditEvent::ParticipantJoined {
                 actor,
                 subject,
-                media_access,
+                media_access: Some(media_access),
                 result: AuditResult::Succeeded,
             },
         )?;
@@ -1472,7 +1472,7 @@ impl AuditTrailStore {
             CallAuditEvent::ParticipantJoined {
                 actor: AuditActor::Service(AuditService::SfuReconciliation),
                 subject: admission.subject.clone(),
-                media_access: admission.media_access,
+                media_access: Some(admission.media_access),
                 result: AuditResult::Succeeded,
             },
         )?;

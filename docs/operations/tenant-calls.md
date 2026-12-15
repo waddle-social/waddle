@@ -1172,10 +1172,30 @@ The two active gauges are sampled every 15 s from the in-process SFU registry,
 attributing each call to a tenant by the rule the room limit uses. Every served
 tenant is published on every sample, zeros included, so an idle tenant reads 0
 rather than no data. `waddle.call.participants.active` publishes both
-`media_access` values for every tenant on every sample, so
-`sum by (tenant) (waddle_call_participants_active)` is the total the gauge
-reported before it was split, and
-`waddle_call_participants_active{media_access="viewer"}` is the audience.
+`media_access` values for every tenant on every sample.
+
+**Take the maximum across replicas, never the sum.** Every replica reconciles
+its registry with the SFU every 60 s and registers each room and participant
+it finds there, whichever replica admitted them. After one pass each replica
+reports the whole roster, so a sum over replicas is about the true count
+times the number of replicas. A replica that has just started, or just
+admitted someone, can briefly differ from the others; the maximum is the
+fullest view. The participants of a tenant, by kind:
+
+```promql
+max by (tenant, media_access) (waddle_call_participants_active)
+```
+
+Add the two kinds for everyone in the tenant's calls:
+
+```promql
+sum by (tenant) (max by (tenant, media_access) (waddle_call_participants_active))
+```
+
+The same holds for rooms: `max by (tenant) (waddle_call_rooms_active)`. A
+registered participant is one a replica has given a token or has seen on the
+SFU, so someone with a token who has not connected yet is counted until the
+reconciliation removes them.
 
 A replica knows a participant's media access from the token it minted, from a
 grant it pushed itself, and from the SFU's own participant list, which it
@@ -1188,11 +1208,7 @@ this has not been tested against a running SFU, so confirm on your deployment
 that a known viewer moves to the `viewer` series on a replica that did not
 mint their token.
 
-The gauges exist only where an SFU is configured, and each replica reports
-its own registry. A replica also registers participants it finds in the SFU's
-list, so with several replicas the same participant can be in more than one
-registry. Compare the per-pod series before adding them up: if the pods
-agree, read the maximum across pods, not the sum.
+The gauges exist only where an SFU is configured.
 Compare `waddle.call.rooms.active` with `maxConcurrentRooms` to see roughly how
 close a tenant is to its limit; the limit itself is counted in the tenant's
 database, not from this gauge.

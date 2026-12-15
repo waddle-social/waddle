@@ -171,7 +171,7 @@ async fn filter_intersection_includes_single_and_multi_subject_records_only() {
     let join = CallAuditEvent::ParticipantJoined {
         actor: actor.clone(),
         subject: subject.clone(),
-        media_access: waddle_sfu::MediaAccess::Publisher,
+        media_access: Some(waddle_sfu::MediaAccess::Publisher),
         result: AuditResult::Succeeded,
     };
     let mute = CallAuditEvent::HostMuteAll {
