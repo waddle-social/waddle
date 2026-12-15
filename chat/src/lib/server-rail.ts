@@ -1,3 +1,6 @@
+import type { ChannelSummary } from "./chat-types";
+import { roomConversationKind, type NotifySettingsStore } from "./notify-settings";
+
 // The server rail beside the sidebar: Home, then one tile per server the
 // account has spaces or rooms on. The open tile is a per-device preference.
 
@@ -94,4 +97,28 @@ export function unreachableServers(rooms: readonly RailRoomState[], domainOf: (r
     else if (room.failure === "outage") failed.add(domain);
   }
   return new Set([...failed].filter((domain) => !reached.has(domain)));
+}
+
+/** The inbox already counts mentions as messages. A remote room may
+ * have live activity without a corresponding inbox row. */
+export function serverBadge(
+  rooms: readonly { channel: Pick<ChannelSummary, "jid" | "features" | "remoteHost">; unread: number; mentions: number }[],
+  settings: Pick<NotifySettingsStore, "getMode">,
+  active: ReadonlySet<string>,
+) {
+  let unread = 0;
+  let mentions = 0;
+  let hasActivity = false;
+  const seen = new Set<string>();
+  for (const room of rooms) {
+    const { jid, features, remoteHost } = room.channel;
+    if (!jid || seen.has(jid)) continue;
+    seen.add(jid);
+    const mode = settings.getMode(jid, roomConversationKind(features));
+    if (mode === "never") continue;
+    mentions += room.mentions;
+    unread += mode === "always" ? Math.max(room.unread, room.mentions) : room.mentions;
+    if (mode === "always" && remoteHost && active.has(jid)) hasActivity = true;
+  }
+  return { unread, mentions, hasActivity };
 }

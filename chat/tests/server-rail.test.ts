@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HOME, readStoredLastRooms, readStoredRailTile, resolveRailTile, writeStoredLastRooms, serverDomainsOf, unreachableServers, writeStoredRailTile } from "../src/lib/server-rail";
+import { HOME, readStoredLastRooms, readStoredRailTile, resolveRailTile, serverBadge, writeStoredLastRooms, serverDomainsOf, unreachableServers, writeStoredRailTile } from "../src/lib/server-rail";
 
 function memoryStorage() {
   const data = new Map<string, string>();
@@ -68,5 +68,36 @@ describe("unreachableServers", () => {
       { roomJid: "a@rooms.kelp.dev", joined: false, failure: "denial" },
       { roomJid: "b@rooms.kelp.dev", joined: false, failure: "deletion" },
     ], domainOf).size).toBe(0);
+  });
+});
+
+describe("server unread badges", () => {
+  const room = { channel: { jid: "chat@muc.remote.test", remoteHost: "muc.remote.test" }, unread: 4, mentions: 1 };
+  const active = new Set([room.channel.jid]);
+
+  test("combines room modes once per address, including rooms linked in multiple spaces", () => {
+    const rooms = [
+      room, room,
+      { ...room, channel: { jid: "other@muc.remote.test" } },
+      { ...room, channel: { jid: "quiet@muc.remote.test" } },
+    ];
+    expect(serverBadge(rooms, {
+      getMode: (jid) => jid === room.channel.jid ? "always" : jid.startsWith("quiet@") ? "never" : "on-mention",
+    }, new Set())).toEqual({ unread: 5, mentions: 2, hasActivity: false });
+  });
+
+  test("shows a dot for remote activity without a count until read or silenced", () => {
+    const rooms = [{ ...room, unread: 0, mentions: 0 }];
+    const all = { getMode: () => "always" as const };
+    expect(serverBadge(rooms, all, active)).toEqual({ unread: 0, mentions: 0, hasActivity: true });
+    expect(serverBadge(rooms, all, new Set()).hasActivity).toBe(false);
+    expect(serverBadge(rooms, { getMode: () => "on-mention" }, active).hasActivity).toBe(false);
+    expect(serverBadge([room], { getMode: () => "never" }, active)).toEqual({ unread: 0, mentions: 0, hasActivity: false });
+  });
+
+  test("keeps a mention before the inbox update and counts it once after the update", () => {
+    for (const unread of [0, 1]) {
+      expect(serverBadge([{ ...room, unread }], { getMode: () => "always" }, active).unread).toBe(1);
+    }
   });
 });

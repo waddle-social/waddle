@@ -15,6 +15,7 @@ export interface RailServer {
   tint: string;
   unread: number;
   mentions: number;
+  hasActivity: boolean;
   live: boolean;
   /** Its rooms failed to join with an outage and none is joined. */
   unreachable: boolean;
@@ -47,8 +48,9 @@ function plural(count: number, word: string): string {
 function describe(server: RailServer): string {
   const parts = [server.label, server.caption];
   if (server.unreachable) parts.push("can't be reached");
+  if (server.unread > 0) parts.push(plural(server.unread, "unread message"));
+  else if (server.hasActivity) parts.push("unread");
   if (server.mentions > 0) parts.push(plural(server.mentions, "mention"));
-  else if (server.unread > 0) parts.push("unread");
   if (server.live) parts.push("a huddle is live");
   return parts.join(", ");
 }
@@ -121,6 +123,7 @@ const tileStyles = css.raw({
 const tileClass = css(tileStyles);
 const homeClass = css(tileStyles, { bg: "belly", boxShadow: "inset 0 0 0 1px {colors.border.soft}", "& img": { width: "30px", height: "30px" } });
 const countClass = css({ position: "absolute", insetInlineEnd: "-6px", insetBlockStart: "-6px", boxShadow: "0 0 0 3px {colors.bg.rail}" });
+const dotClass = css({ width: "12px", height: "12px", borderRadius: "pill", bg: "action" });
 const liveClass = css({
   position: "absolute",
   insetInlineEnd: "-6px",
@@ -179,7 +182,7 @@ const browseClass = css(tileStyles, {
       </div>
       <span :class="ruleClass" aria-hidden="true" />
       <div v-for="server in servers" :key="server.domain" :class="slotClass">
-        <span v-if="server.domain !== current && (server.unread > 0 || server.mentions > 0)" :class="keelClass" aria-hidden="true" />
+        <span v-if="server.domain !== current && (server.unread > 0 || server.hasActivity)" :class="keelClass" aria-hidden="true" />
         <AppTooltip :label="describe(server)" placement="right">
           <button
             type="button"
@@ -190,7 +193,8 @@ const browseClass = css(tileStyles, {
             @click="emit('select', server.domain)"
           >
             <span aria-hidden="true" :style="server.unreachable ? { opacity: 0.5 } : undefined">{{ server.initial }}</span>
-            <span v-if="server.mentions > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.mentions) }}</span>
+            <span v-if="server.unread > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.unread) }}</span>
+            <span v-else-if="server.hasActivity" :class="[dotClass, countClass]" aria-hidden="true" />
             <span v-if="server.unreachable" :class="downClass" aria-hidden="true">!</span>
             <span v-else-if="server.live" :class="liveClass" aria-hidden="true"><AudioLines /></span>
           </button>
