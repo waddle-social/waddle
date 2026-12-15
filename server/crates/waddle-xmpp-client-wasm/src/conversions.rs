@@ -1845,10 +1845,19 @@ mod inbound_to_js_tests {
                 <file-sharing xmlns='urn:xmpp:sfs:0' disposition='inline'>
                   <file xmlns='urn:xmpp:file:metadata:0'>
                     <media-type>image/jpeg</media-type>
-                    <thumbnail xmlns='urn:xmpp:thumbs:1' uri='https://files.example.org/preview'
+                    <size>8192</size>
+                    <hash xmlns='urn:xmpp:hashes:2' algo='sha-256'>47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=</hash>
+                    <thumbnail xmlns='urn:xmpp:thumbs:1' uri='aesgcm://files.example.org/preview#8c3d050e9386ec173861778f68e9af38a97aaf82faa4063b4d0878a61261534410c8a84331eaac851759f587'
                                media-type='image/webp' width='120' height='80'/>
                   </file>
-                  <sources><url-data xmlns='http://jabber.org/protocol/url-data' target='https://files.example.org/photo'/></sources>
+                  <sources>
+                    <encrypted xmlns='urn:xmpp:esfs:0' cipher='urn:xmpp:ciphers:aes-256-gcm-nopadding:0'>
+                      <key>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</key><iv>AAAAAAAAAAAAAAAA</iv>
+                      <sources xmlns='urn:xmpp:sfs:0'>
+                        <url-data xmlns='http://jabber.org/protocol/url-data' target='https://files.example.org/photo'/>
+                      </sources>
+                    </encrypted>
+                  </sources>
                 </file-sharing>
               </message>
             </forwarded>
@@ -1864,10 +1873,12 @@ mod inbound_to_js_tests {
         let live = inbound_to_js(parse_message_element(&String::from(inner)));
         let archived = archived_to_js(parse_mam_archived(&String::from(&stanza))).expect("archive");
         let expected = serde_json::json!([{
-            "uri": "https://files.example.org/preview", "media_type": "image/webp",
+            "uri": "aesgcm://files.example.org/preview#8c3d050e9386ec173861778f68e9af38a97aaf82faa4063b4d0878a61261534410c8a84331eaac851759f587", "media_type": "image/webp",
             "width": 120, "height": 80,
         }]);
         for files in [live.shared_files, archived.shared_files] {
+            assert_eq!(files.len(), 1);
+            assert!(files[0].encrypted.is_some());
             let json = serde_json::to_value(&files[0]).expect("output");
             assert_eq!(json["thumbnails"], expected);
             let input: WaddleSharedFile = serde_json::from_value(json).expect("input");

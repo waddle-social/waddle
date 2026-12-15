@@ -3,7 +3,7 @@ import { buildWasmSendOptions, dmMessageFromArchived, roomMessageFromArchived } 
 import { clearEncryptedAttachmentCache, decryptEncryptedAttachment, prepareEncryptedAttachmentUpload } from "@/lib/xmpp/encrypted-attachments";
 import type { WasmArchivedMessage, WasmSharedFile } from "@/lib/xmpp/wasm-types";
 import type { OutboundFileAttachment } from "@/lib/xmpp/send-types";
-import { makeThumbnail, MAX_THUMBNAIL_BYTES } from "@/lib/xmpp/attachment-thumbnails";
+import { encryptedThumbnail, makeThumbnail, MAX_THUMBNAIL_BYTES } from "@/lib/xmpp/attachment-thumbnails";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -60,34 +60,72 @@ test("a large preview is reduced without decoding the original again", async () 
 });
 
 describe("XEP-0264 thumbnail resolution", () => {
-  test("an encrypted upload uses a content name and independent XEP-0448 sources in live and archived messages", async () => {
+  test("one encrypted share carries the preview in metadata for live and archived messages", async () => {
     const { file } = await encryptedFile("original");
-    const { file: thumbnail } = await encryptedFile("thumb");
+    const { file: preview, ciphertext } = await encryptedFile("thumb");
+    const { keyB64, ivB64 } = preview.encrypted!;
+    const url = preview.url + "?token=a%2Fb&expires=123";
+    const thumbnail = encryptedThumbnail(url, preview.mediaType, 240, 180, keyB64, ivB64)!;
     const files = buildWasmSendOptions({ files: [{ ...file, thumbnail }] }, 0).shared_files!;
-    expect(files).toHaveLength(2);
-    expect(files[0]!.thumbnails![0]!.uri).toBe("ni:///sha-256;" + Buffer.from(thumbnail.hashes![0]!.valueB64, "base64").toString("base64url"));
-    expect(files[0]!.encrypted!.key_b64).not.toBe(files[1]!.encrypted!.key_b64);
-    expect(files[0]!.encrypted!.iv_b64).not.toBe(files[1]!.encrypted!.iv_b64);
-    const message = stanza(files.reverse());
+    expect(files).toHaveLength(1);
+    expect(files[0]!.thumbnails).toHaveLength(1);
+    const secret = Buffer.concat([Buffer.from(ivB64, "base64"), Buffer.from(keyB64, "base64")]);
+    expect(files[0]!.thumbnails![0]!.uri).toBe("aesgcm://" + url.slice(8) + "#" + secret.toString("hex"));
+    expect(files[0]!.encrypted!.key_b64).not.toBe(keyB64);
+    expect(files[0]!.encrypted!.iv_b64).not.toBe(ivB64);
+    expect(files[0]!.encrypted!.sources).toEqual([file.url]);
+    const message = stanza(files);
     for (const source of ["live", "archive"] as const) {
       expect(roomMessageFromArchived(message, source)?.sharedFiles).toEqual([{ ...file, thumbnail }]);
       const dm = { ...message, message_type: "chat", from: "bob@example/desktop", is_muc: false };
       expect(dmMessageFromArchived(dm, "alice@example", source)?.sharedFiles).toEqual([{ ...file, thumbnail }]);
     }
+    const received = roomMessageFromArchived(message)!.sharedFiles![0]!.thumbnail!;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: string) => {
+      requests.push(input);
+      return new Response(ciphertext);
+    }) as typeof fetch;
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const { createImageBitmap } = globals;
+    try {
+      globals.createImageBitmap = async () => ({ width: 240, height: 180, close() {} });
+      for (const descriptor of [thumbnail, received]) {
+        const blob = await decryptEncryptedAttachment({ ...descriptor, encrypted: descriptor.encrypted! }, { thumbnail: true });
+        expect(await blob.text()).toBe("thumb");
+      }
+      expect(requests).toEqual([url]);
+    } finally {
+      globals.createImageBitmap = createImageBitmap;
+    }
+    delete files[0]!.thumbnails;
+    expect(roomMessageFromArchived(message)?.sharedFiles).toEqual([file]);
   });
 
-  test("an encrypted parent cannot name a clear preview or an ambiguous file", async () => {
+  test("multiple originals produce exactly one share each", async () => {
+    const { file } = await encryptedFile("a");
+    const { file: other } = await encryptedFile("b");
+    const { file: thumbnail } = await encryptedFile("thumb");
+    const files = buildWasmSendOptions({ files: [{ ...file, thumbnail }, { ...other, thumbnail }] }, 0).shared_files!;
+    expect(files.map(f => f.url)).toEqual([file.url, other.url]);
+    expect(files.every(f => f.thumbnails?.length === 1)).toBe(true);
+  });
+
+  test("invalid or clear previews cannot downgrade an encrypted file", async () => {
     const { file } = await encryptedFile("original");
     const { file: thumbnail } = await encryptedFile("thumb");
     const files = buildWasmSendOptions({ files: [{ ...file, thumbnail }] }, 0).shared_files!;
-    const ambiguous = roomMessageFromArchived(stanza([...files, files[1]!]))!.sharedFiles!;
-    expect(ambiguous[0]?.thumbnail).toBeUndefined();
-    expect(ambiguous.slice(1).map(f => f.disposition)).toEqual(["attachment", "attachment"]);
-    const oversized = { ...files[1]!, size: MAX_THUMBNAIL_BYTES + 1 };
-    expect(roomMessageFromArchived(stanza([files[0]!, oversized]))?.sharedFiles?.[1]?.disposition).toBe("attachment");
-    files[0]!.thumbnails = [{ uri: "https://example.com/clear.png" }];
-    expect(roomMessageFromArchived(stanza([files[0]!]))?.sharedFiles?.[0]?.thumbnail).toBeUndefined();
-    expect(() => buildWasmSendOptions({ files: [{ ...file, thumbnail: { ...thumbnail, encrypted: undefined } }] }, 0)).toThrow();
+    const hex = "ab".repeat(44);
+    for (const uri of ["https://example.com/clear.png", "aesgcm://example.com/p#123",
+      "aesgcm://user@example.com/p#" + hex, "aesgcm:///p#" + hex, "aesgcm://example.com/p##" + hex,
+      "aesgcm://example.com/p#" + hex + "00", "aesgcm://example.com/p#" + "zz".repeat(44)]) {
+      files[0]!.thumbnails = [{ uri, media_type: "image/png" }];
+      expect(roomMessageFromArchived(stanza(files))?.sharedFiles).toEqual([file]);
+    }
+    for (const invalid of [{ ...thumbnail, encrypted: undefined }, { ...thumbnail, encrypted: file.encrypted },
+      { ...thumbnail, url: "http://example.com/thumb" }, { ...thumbnail, url: thumbnail.url + "#secret" }]) {
+      expect(() => buildWasmSendOptions({ files: [{ ...file, thumbnail: invalid }] }, 0)).toThrow();
+    }
   });
 
   test("plain files accept HTTPS thumbnail metadata and ignore unsafe schemes", () => {
@@ -96,7 +134,18 @@ describe("XEP-0264 thumbnail resolution", () => {
     expect(roomMessageFromArchived(stanza([file]))?.sharedFiles?.[0]?.thumbnail?.url).toBe("https://example.org/p");
   });
 
-  test("the actual encrypted thumbnail stream is bounded and the named plaintext hash is verified", async () => {
+  test("GCM rejects a modified preview even when the thumbnail has no hash field", async () => {
+    const { file, ciphertext } = await encryptedFile("thumb");
+    const { keyB64, ivB64 } = file.encrypted!;
+    const preview = encryptedThumbnail(file.url, file.mediaType, 120, 80, keyB64, ivB64)!;
+    const damaged = new Uint8Array(await ciphertext.arrayBuffer());
+    damaged[0] = damaged[0]! ^ 1;
+    globalThis.fetch = (async () => new Response(damaged)) as typeof fetch;
+    await expect(decryptEncryptedAttachment({ ...preview, encrypted: preview.encrypted! }, { thumbnail: true }))
+      .rejects.toMatchObject({ name: "OperationError" });
+  });
+
+  test("encrypted thumbnail streams are bounded and supplied plaintext hashes are checked", async () => {
     const { file, ciphertext } = await encryptedFile("thumb");
     const descriptor = { ...file, encrypted: file.encrypted! };
     globalThis.fetch = (async () => new Response(new Uint8Array(MAX_THUMBNAIL_BYTES + 17))) as typeof fetch;

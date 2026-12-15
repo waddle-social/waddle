@@ -3273,40 +3273,37 @@ fn parse_message_ignores_foreign_namespace_url_data_in_data_reference() {
 }
 
 #[test]
-fn xep0448_encrypted_thumbnail_round_trips_as_a_distinct_xep0447_share() {
+fn xep0448_encrypted_thumbnail_round_trips_in_one_xep0447_share() {
     use waddle_xmpp_core::link_preview::PreviewImageMediaType;
     use waddle_xmpp_core::xep0264::Thumbnail;
 
     let mut image = encrypted_shared_file_for_size_tests(Some(8192), 8192);
     image.thumbnails.push(Thumbnail {
-        uri: "ni:///sha-256;47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+        uri: "aesgcm://files.example.org/preview#8c3d050e9386ec173861778f68e9af38a97aaf82faa4063b4d0878a61261534410c8a84331eaac851759f587"
             .to_owned()
             .try_into()
-            .expect("hash URI"),
+            .expect("encrypted thumbnail URI"),
         media_type: Some(PreviewImageMediaType::Jpeg),
         width: Some(120),
         height: Some(80),
     });
-    let mut preview = encrypted_shared_file_for_size_tests(Some(512), 512);
-    preview.url = "https://files.example.com/thumb.jpg.enc".to_owned();
-    preview.hashes[0].value_b64 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_owned();
-    let envelope = preview.encrypted.as_mut().expect("encrypted");
-    envelope.sources = vec![preview.url.clone()];
-    envelope.key_b64 = "a2V5Mg==".to_owned();
-    envelope.iv_b64 = "aXYy".to_owned();
     let options = SendMessageOptions {
-        shared_files: vec![image, preview],
+        shared_files: vec![image],
         ..Default::default()
     };
     let (_, stanza) =
         build_outbound_message("bob@example.com", "chat", "", &options).expect("share");
-    let ids: Vec<_> = stanza
-        .children()
-        .filter(|el| el.is("file-sharing", NS_SFS))
-        .map(|el| el.attr("id").expect("sibling ID"))
-        .collect();
-    assert_eq!(ids.len(), 2);
-    assert_ne!(ids[0], ids[1]);
+    assert_eq!(
+        stanza
+            .children()
+            .filter(|el| el.is("file-sharing", NS_SFS))
+            .count(),
+        1
+    );
+    assert!(stanza.get_child("x", super::namespaces::NS_OOB).is_none());
+    assert!(stanza
+        .get_child("fallback", crate::xep::fallback::NS_FALLBACK)
+        .is_none());
     let MessagingEvent::Message(parsed) = parse(&stanza).expect("event") else {
         panic!("expected message");
     };

@@ -80,13 +80,18 @@ For supported images and videos, the browser creates a static preview with a
 maximum edge of 480 pixels and a maximum size of 256 KiB. If the browser cannot
 create or upload a preview, it sends only the encrypted original.
 
-Each file has its own XEP-0447 share and XEP-0448 source with a fresh AES-GCM
-key and IV. Both uploads contain ciphertext. The original's XEP-0446 metadata
-includes an XEP-0264 thumbnail URI. Waddle uses an RFC 6920
-`ni:///sha-256;<base64url>` URI to identify the preview by its plaintext
-XEP-0300 hash. The receiver resolves this name only within the same message
-and checks the hash after decryption.
+The message contains one [XEP-0447](https://xmpp.org/extensions/xep-0447.html)
+file share per original. The original has an XEP-0448 encrypted source.
+Its XEP-0446 metadata can contain an [XEP-0264](https://xmpp.org/extensions/xep-0264.html)
+thumbnail. Clients that ignore this metadata see only the original.
 
-This association is a Waddle convention. Other clients can show two files.
-The keys travel in the XMPP message. File encryption alone does not hide them
-from the XMPP server.
+The browser encrypts the preview separately with a fresh AES-256-GCM key and
+IV. The thumbnail URI uses the [AESGCM URI format](https://xmpp.org/extensions/xep-0454.html#aesgcm).
+The receiver removes the fragment and restores HTTPS before it downloads the
+ciphertext. It verifies the GCM tag before display. Never link to the URI or
+log it. The fragment contains the IV and key.
+
+This use of the URI in thumbnail metadata does not require the receiver to
+support an additional file share. Support for this combination varies by
+client. Waddle uses only the URI format from XEP-0454. It does not send an
+OMEMO body. The XMPP server can read keys in unencrypted stanzas.

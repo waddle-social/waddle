@@ -76,62 +76,70 @@ export async function makeThumbnail(file: Blob) {
   }
 }
 
-// RFC 6920 names the *plaintext*. XEP-0300 uses standard base64, while
-// the ni URI uses unpadded base64url. Never use an upload URL as a key.
-export function thumbnailUri(file: SharedFileInfo): string | undefined {
-  const hashes = file.hashes?.filter((hash) => hash.algo.toLowerCase() === "sha-256");
-  if (hashes?.length !== 1) return;
-  const digest = hashes[0]!.valueB64;
-  if (!/^[a-zA-Z0-9+/]{43}=$/.test(digest)) return;
-  return "ni:///sha-256;" + digest.slice(0, -1).replaceAll("+", "-").replaceAll("/", "_");
-}
+type Thumbnail = NonNullable<WasmSharedFile["thumbnails"]>[number];
+const cipher = "urn:xmpp:ciphers:aes-256-gcm-nopadding:0";
 
 function https(uri: string) {
+  if (!/^https:\/\/[^/?#]/i.test(uri) || /[\s\\#\x00-\x1f\x7f]/.test(uri)) return false;
   try {
     const url = new URL(uri);
-    return url.protocol === "https:" && !url.username && !url.password;
+    return !url.username && !url.password && !uri.slice(8).split(/[/?]/, 1)[0]!.includes("@");
   } catch {
     return false;
   }
 }
 
-// Resolve only unambiguous sibling shares in this stanza. A thumbnail
-// cannot itself reference another file. Never downgrade an encrypted file.
-export function resolveThumbnails(wire: WasmSharedFile[], files: SharedFileInfo[]) {
-  if (!wire.some(file => file.thumbnails?.length)) return files;
-  const named = new Set(wire.flatMap(file => file.thumbnails?.map(ref => ref.uri) ?? []));
-  const candidates = new Map<string, SharedFileInfo | null>();
-  const consumed = new Set<SharedFileInfo>();
-  for (const [i, file] of files.entries()) {
-    const uri = thumbnailUri(file);
-    if (!uri || !named.has(uri)) continue;
-    const valid = !candidates.has(uri) && !wire[i]?.thumbnails?.length &&
-      file.disposition === "inline" && file.encrypted && raster.test(file.mediaType ?? "") &&
-      file.size && file.size > 0 && file.size <= MAX_THUMBNAIL_BYTES &&
-      https(file.url) && file.encrypted.sources?.every(https);
-    candidates.set(uri, valid ? file : null);
+// Keep the optimistic preview identical to the one reconstructed from XML.
+// XEP-0264 has no separate size or hash fields. GCM authenticates the bytes.
+export function encryptedThumbnail(url: string, mediaType: string, width: number | undefined,
+  height: number | undefined, keyB64: string, ivB64: string): SharedFileInfo | undefined {
+  if (!https(url)) return;
+  return {
+    url, mediaType, width, height, disposition: "inline",
+    encrypted: { cipher, keyB64, ivB64, sources: [url] },
+  };
+}
+
+function hex(base64: string, bytes: number) {
+  const binary = atob(base64);
+  if (binary.length !== bytes) throw new Error("Invalid thumbnail key or IV length");
+  return Array.from(binary, c => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+}
+
+// Use the AESGCM URI syntax from XEP-0454 §3 inside XEP-0264 metadata.
+// This is never a message body, clickable link or HTTP request target.
+export function thumbnailToWire(parent: SharedFileInfo, preview: SharedFileInfo): Thumbnail {
+  const { url, encrypted, mediaType, width, height } = preview;
+  if (!https(url) || url === parent.url || !!encrypted !== !!parent.encrypted ||
+      (encrypted && (encrypted.cipher !== cipher || encrypted.keyB64 === parent.encrypted?.keyB64 ||
+        encrypted.ivB64 === parent.encrypted?.ivB64 || !raster.test(mediaType ?? "")))) {
+    throw new Error("Invalid thumbnail encryption metadata");
   }
-  for (const [i, file] of files.entries()) {
-    if (!/^(image|video)\//i.test(file.mediaType ?? "")) continue;
-    for (const ref of wire[i]?.thumbnails ?? []) {
-      if (ref.media_type && !raster.test(ref.media_type)) continue;
-      if (file.encrypted) {
-        const match = candidates.get(ref.uri);
-        if (!match || match.url === file.url || match.encrypted?.keyB64 === file.encrypted.keyB64 ||
-            match.encrypted?.ivB64 === file.encrypted.ivB64 ||
-            (ref.media_type && ref.media_type !== match.mediaType)) continue;
-        file.thumbnail = match;
-        consumed.add(match);
-      } else if (https(ref.uri) && ref.uri !== file.url) {
-        file.thumbnail = { url: ref.uri, mediaType: ref.media_type, width: ref.width, height: ref.height, disposition: "inline" };
-      } else continue;
-      break;
+  const uri = encrypted
+    ? "aesgcm://" + url.slice(8) + "#" + hex(encrypted.ivB64, 12) + hex(encrypted.keyB64, 32)
+    : url;
+  return { uri, media_type: mediaType, width, height };
+}
+
+export function thumbnailFromWire(parent: SharedFileInfo, refs: Thumbnail[]) {
+  if (!/^(image|video)\//i.test(parent.mediaType ?? "")) return;
+  for (const { uri, media_type: mediaType, width, height } of refs) {
+    if (mediaType && !raster.test(mediaType)) continue;
+    if (!parent.encrypted) {
+      if (https(uri) && uri !== parent.url) {
+        return { url: uri, mediaType, width, height, disposition: "inline" as const };
+      }
+      continue;
     }
+    const match = /^aesgcm:\/\/([^#]+)#([a-fA-F0-9]{88})$/.exec(uri);
+    if (!match || !mediaType) continue;
+    const url = "https://" + match[1];
+    if (url === parent.url) continue;
+    const bytes = match[2]!.replace(/../g, pair => String.fromCharCode(parseInt(pair, 16)));
+    const iv = btoa(bytes.slice(0, 12));
+    const key = btoa(bytes.slice(12));
+    if (key === parent.encrypted.keyB64 || iv === parent.encrypted.ivB64) continue;
+    const preview = encryptedThumbnail(url, mediaType, width, height, key, iv);
+    if (preview) return preview;
   }
-  // Rejected or ambiguous previews must not bypass the preview byte limit
-  // by loading automatically as ordinary inline images.
-  return files.filter(file => !consumed.has(file)).map(file => {
-    const uri = thumbnailUri(file);
-    return uri && named.has(uri) ? { ...file, disposition: "attachment" as const } : file;
-  });
 }

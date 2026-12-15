@@ -1,19 +1,25 @@
 //! XEP-0264 thumbnail metadata shared by the client and server.
 
 use crate::link_preview::PreviewImageMediaType;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use minidom::Element;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use url::Url;
 
 /// Namespace for XEP-0264 thumbnail elements.
 pub const NS_THUMBNAILS: &str = "urn:xmpp:thumbs:1";
 
-/// A secure download URL or an RFC 6920 SHA-256 reference to a file in the message.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// An HTTPS thumbnail or an encrypted thumbnail using the XEP-0454 URI syntax.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ThumbnailUri(String);
+
+// A signed query or an AES-GCM fragment contains secrets.
+impl fmt::Debug for ThumbnailUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ThumbnailUri([redacted])")
+    }
+}
 
 impl ThumbnailUri {
     /// Borrow the URI as supplied in the metadata.
@@ -27,23 +33,31 @@ impl TryFrom<String> for ThumbnailUri {
     type Error = InvalidThumbnailUri;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let valid = if let Some(hash) = value.strip_prefix("ni:///sha-256;") {
-            hash.len() == 43
-                && URL_SAFE_NO_PAD
-                    .decode(hash)
-                    .is_ok_and(|digest| digest.len() == 32)
+        if value.contains(|c: char| c.is_control() || c.is_whitespace() || c == '\\') {
+            return Err(InvalidThumbnailUri);
+        }
+        let target = if let Some(rest) = value.strip_prefix("aesgcm://") {
+            let (target, secret) = rest.split_once('#').ok_or(InvalidThumbnailUri)?;
+            // 12-byte IV followed by the 32-byte key. Reject extra fragments.
+            if secret.len() != 88 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(InvalidThumbnailUri);
+            }
+            target
         } else {
             value
                 .get(..8)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-                && !value.contains(|c: char| c.is_control() || c.is_whitespace() || c == '\\')
-                && Url::parse(&value).is_ok_and(|url| {
-                    url.scheme() == "https"
-                        && url.has_host()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                })
+                .filter(|s| s.eq_ignore_ascii_case("https://"))
+                .ok_or(InvalidThumbnailUri)?;
+            &value[8..]
         };
+        // URL parsers can repair an empty authority or remove empty userinfo.
+        let authority = target
+            .split(['/', '?', '#'])
+            .next()
+            .ok_or(InvalidThumbnailUri)?;
+        let valid = !authority.is_empty()
+            && !authority.contains('@')
+            && Url::parse(&format!("https://{target}")).is_ok_and(|url| url.has_host());
         valid.then_some(Self(value)).ok_or(InvalidThumbnailUri)
     }
 }
@@ -117,14 +131,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xep0264_preserves_optional_attributes_and_hash_references() {
+    fn xep0264_preserves_optional_attributes_and_encrypted_uris() {
         for xml in [
             "<thumbnail xmlns='urn:xmpp:thumbs:1' uri='https://files.example.org/thumb'/>",
-            "<thumbnail xmlns='urn:xmpp:thumbs:1' uri='ni:///sha-256;47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU' media-type='image/webp' width='120' height='80'/>",
+            "<thumbnail xmlns='urn:xmpp:thumbs:1' uri='aesgcm://files.example.org/preview#8c3d050e9386ec173861778f68e9af38a97aaf82faa4063b4d0878a61261534410c8a84331eaac851759f587' media-type='image/webp' width='120' height='80'/>",
         ] {
             let el = xml.parse::<Element>().expect("fixture");
             let thumbnail = Thumbnail::parse(&el).expect("thumbnail");
             assert_eq!(thumbnail.to_element(), el);
+        }
+    }
+
+    #[test]
+    fn xep0264_encrypted_thumbnail_requires_a_valid_target_and_secret() {
+        let hex = "ab".repeat(44);
+        let signed = format!("aesgcm://files.example.org/t?sig=a%2Bb&n=2#{hex}");
+        let uri = ThumbnailUri::try_from(signed.clone()).expect("signed URI");
+        assert_eq!(uri.as_str(), signed);
+        assert_eq!(format!("{uri:?}"), "ThumbnailUri([redacted])");
+        for bad in [
+            format!("{signed}0"),
+            signed[..signed.len() - 1].to_owned(),
+            format!("aesgcm://files.example.org/t#{}z", &hex[1..]),
+            format!("aesgcm://files.example.org/t##{hex}"),
+            format!("aesgcm:///files.example.org/t#{hex}"),
+            format!("aesgcm://@files.example.org/t#{hex}"),
+            format!("aesgcm://x:y@files.example.org/t#{hex}"),
+            format!("aesgcm://files.example.org/t x#{hex}"),
+            format!("aesgcm://files.example.org/t\\x#{hex}"),
+            format!("AESGCM://files.example.org/t#{hex}"),
+        ] {
+            assert!(ThumbnailUri::try_from(bad).is_err());
         }
     }
 

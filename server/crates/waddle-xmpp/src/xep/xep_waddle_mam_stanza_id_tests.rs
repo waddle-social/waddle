@@ -283,10 +283,10 @@ async fn stanza_id_filter_preserves_rich_payload_roundtrip() {
 
     let mut metadata = FileMetadata::new().with_name("photo.jpg");
     metadata.thumbnails.push(Thumbnail {
-        uri: "https://files.example.com/thumb.jpg"
+        uri: "aesgcm://files.example.org/preview#8c3d050e9386ec173861778f68e9af38a97aaf82faa4063b4d0878a61261534410c8a84331eaac851759f587"
             .to_owned()
             .try_into()
-            .expect("HTTPS"),
+            .expect("encrypted preview"),
         media_type: None,
         width: Some(120),
         height: Some(80),
@@ -376,5 +376,12 @@ async fn stanza_id_filter_preserves_rich_payload_roundtrip() {
         "<encrypted xmlns='eu.siacs.conversations.axolotl'/> must survive the round-trip"
     );
 
+    assert_eq!(
+        inner
+            .children()
+            .filter(|el| el.is("file-sharing", NS_SFS))
+            .count(),
+        1
+    );
     assert_eq!(inner.get_child("file-sharing", NS_SFS), Some(&file_sharing));
 }

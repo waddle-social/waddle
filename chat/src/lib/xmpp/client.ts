@@ -126,7 +126,7 @@ import type {
 } from "./types";
 import { XMPP_STREAM_ERROR_CONDITIONS } from "./types";
 import { parseAccountServices, type AccountServices } from "./account-services";
-import { makeThumbnail } from "./attachment-thumbnails";
+import { encryptedThumbnail, makeThumbnail } from "./attachment-thumbnails";
 import { prepareEncryptedAttachmentUpload } from "./encrypted-attachments";
 
 import { discoverChannels, discoverJoinedRoomFeatures, discoverTopology } from "./discovery";
@@ -2994,7 +2994,10 @@ export class BrowserXmppClient {
         original.width = frame.width;
         original.height = frame.height;
         const preview = await upload(frame.thumbnail).catch(() => undefined);
-        if (preview) original.thumbnail = { ...preview, width: frame.previewWidth, height: frame.previewHeight };
+        if (preview?.encrypted) {
+          original.thumbnail = encryptedThumbnail(preview.url, preview.mediaType, frame.previewWidth,
+            frame.previewHeight, preview.encrypted.keyB64, preview.encrypted.ivB64);
+        }
       }
       results.push(original);
     }
