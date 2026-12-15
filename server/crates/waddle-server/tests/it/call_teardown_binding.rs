@@ -377,6 +377,14 @@ mod webhook {
             &self,
             admin: Arc<RevocationAdmin>,
         ) -> (Arc<WebSocketState>, Database, Arc<CallBindingManager>) {
+            self.start_with_outbox(admin, None).await
+        }
+
+        async fn start_with_outbox(
+            &self,
+            admin: Arc<RevocationAdmin>,
+            outbox: Option<waddle_sfu::TeardownOutbox>,
+        ) -> (Arc<WebSocketState>, Database, Arc<CallBindingManager>) {
             let config = SfuConfig {
                 api_key: ApiKey::new(KEY),
                 api_secret: ApiSecret::from_text(SECRET).expect("secret"),
@@ -405,11 +413,13 @@ mod webhook {
                     .await
                     .expect("tenant DB"),
             );
+            let mut service = LiveKitSfu::with_admin(config, admin);
+            if let Some(outbox) = outbox {
+                service = service.with_teardown_outbox(outbox);
+            }
             websocket_state_with_durable_calls_on_database(
                 descriptor,
-                Arc::new(TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
-                    config, admin,
-                )))),
+                Arc::new(TenantSfu::new(Arc::new(service))),
                 &manifest,
                 None,
                 db,
@@ -417,6 +427,195 @@ mod webhook {
             )
             .await
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Refresh {
+        None,
+        BeforeInsert,
+        AfterInsert,
+        NoPublication,
+        NewSession,
+    }
+
+    // Only the interleaving and provider transport are controlled. Both
+    // publications, SQL inserts and provider drain use the tenant authority.
+    async fn durable_hangup(refresh: Refresh) {
+        use std::sync::OnceLock;
+        use tokio::sync::Notify;
+        use waddle_server::test_support::{
+            call_teardown_outbox, publish_authorized_call_participant_with,
+        };
+        use waddle_sfu::{
+            CallState, ObservedCallSids, SessionBinding, SessionPublication, SfuReconciler,
+            TeardownDisposition, TeardownOutbox, TeardownResolution,
+        };
+
+        let fixture = RevocationFixture::new().await;
+        let admin = Arc::new(RevocationAdmin::default());
+        let bound = Arc::new(OnceLock::<TeardownOutbox>::new());
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let slot = Arc::clone(&bound);
+        let single = Arc::clone(&bound);
+        let barrier = (Arc::clone(&entered), Arc::clone(&release));
+        let writer = TeardownOutbox {
+            track: Arc::new(|| Box::new(())),
+            report: Arc::new(move |intent| (single.get().expect("outbox").report)(intent)),
+            persist: Arc::new(move |intents, request| {
+                let commit = (slot.get().expect("outbox").persist)(intents, request);
+                let (entered, release) = barrier.clone();
+                Box::pin(async move {
+                    if matches!(refresh, Refresh::AfterInsert | Refresh::NoPublication) {
+                        let result = commit.await;
+                        entered.notify_one();
+                        release.notified().await;
+                        result
+                    } else {
+                        entered.notify_one();
+                        release.notified().await;
+                        commit.await
+                    }
+                })
+            }),
+        };
+        let (state, _db, manager) = fixture.start_with_outbox(admin.clone(), Some(writer)).await;
+        assert!(bound.set(call_teardown_outbox(&state)).is_ok());
+        let call = CallId::try_new("hangup@muc.example.com").expect("call");
+        let identity = Identity::from_jid("alice@example.com/web".parse().expect("identity"));
+        let occupant = OccupancySessionGeneration::mint();
+        let router = manager.router();
+        router
+            .reconcile_active_calls(chrono::Duration::zero())
+            .await;
+        let publish = |sid: &'static str| {
+            let room = call.clone();
+            let who = identity.clone();
+            publish_authorized_call_participant_with(
+                &state,
+                &call,
+                &identity,
+                occupant,
+                move |sfu| {
+                    let expected = sfu
+                        .participant_registration_expectation(&room, &who)
+                        .expect("registration");
+                    sfu.issue_join_token_with_session(
+                        &MintGrant::unchecked(&room, &who),
+                        MediaCapabilities::direct_call_peer(),
+                        SessionPublication {
+                            session: &SessionBinding::try_new(sid).expect("sid"),
+                            occupant,
+                            expected,
+                        },
+                    )
+                    .expect("mint")
+                    .expect("publish")
+                },
+            )
+        };
+        let (binding, initial) = publish("session").await;
+        let sids = ObservedCallSids {
+            binding_id: Some(binding.id),
+            room_sid: Some(RoomSid::try_new(REVOCATION_ROOM_SID).expect("room SID")),
+            participant_sid: Some(ParticipantSid::try_new("PA_same").expect("participant SID")),
+            media_generation: Some(occupant),
+            observed_event_at: None,
+        };
+        admin.observe(&binding, &initial, "PA_same");
+        router.register_call_participant_observed(&call, &identity, &sids);
+        let store = manager.binding_outbox(&call).expect("owning outbox");
+        let TeardownDisposition::Pending(receipt) =
+            router.unregister_call_participant(&call, &identity, None)
+        else {
+            panic!("must wait for the tenant writer");
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("writer entered");
+        assert!(router.has_call_participant(&call, &identity));
+        assert!(admin.take_removals().is_empty());
+        if matches!(refresh, Refresh::AfterInsert | Refresh::NoPublication) {
+            assert_eq!(store.queue_stats().await.expect("stats").queued_count, 2);
+        }
+        if matches!(refresh, Refresh::NoPublication) {
+            // An admission callback can return an error stanza without
+            // actually issuing credentials. It must leave the hangup intact.
+            publish_authorized_call_participant(&state, &call, &identity, occupant).await;
+        }
+        let refreshed = if matches!(refresh, Refresh::None | Refresh::NoPublication) {
+            None
+        } else {
+            let sid = if matches!(refresh, Refresh::NewSession) {
+                "new"
+            } else {
+                "session"
+            };
+            let (current, token) = publish(sid).await;
+            assert_eq!(current.id, binding.id);
+            admin.observe(&current, &token, "PA_same");
+            Some(token)
+        };
+        release.notify_one();
+        let outcome = tokio::time::timeout(Duration::from_secs(10), receipt.wait())
+            .await
+            .expect("commit");
+        if refreshed.is_some() {
+            assert_eq!(outcome, TeardownResolution::Superseded);
+        } else {
+            assert_eq!(outcome, TeardownResolution::Applied(CallState::Ended));
+            assert_eq!(
+                store
+                    .queue_stats()
+                    .await
+                    .expect("both effects durable")
+                    .queued_count,
+                2
+            );
+        }
+        drain_bound_call_teardown_at(&state, &store, waddle_server::time::now_ms() + 1_000_000)
+            .await
+            .expect("drain");
+        if let Some(token) = refreshed {
+            assert!(router.has_call_participant(&call, &identity));
+            assert!(!router.is_revoked(&token.jti));
+            assert!(
+                admin.take_removals().is_empty(),
+                "stale hangup ejected refreshed media"
+            );
+        } else {
+            assert!(!router.has_call_participant(&call, &identity));
+            assert_eq!(
+                admin.take_removals().len(),
+                1,
+                "provider path must actually run"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn durable_hangup_reaches_the_tenant_outbox_and_provider() {
+        durable_hangup(Refresh::None).await;
+    }
+
+    #[tokio::test]
+    async fn token_refresh_before_hangup_insert_preserves_the_same_session() {
+        durable_hangup(Refresh::BeforeInsert).await;
+    }
+
+    #[tokio::test]
+    async fn token_refresh_after_hangup_insert_preserves_the_same_session() {
+        durable_hangup(Refresh::AfterInsert).await;
+    }
+
+    #[tokio::test]
+    async fn admission_without_publication_keeps_the_hangup_durable() {
+        durable_hangup(Refresh::NoPublication).await;
+    }
+
+    #[tokio::test]
+    async fn new_session_before_hangup_insert_survives_the_durable_drain() {
+        durable_hangup(Refresh::NewSession).await;
     }
 
     async fn revocation_count(database: &Database, binding: &CallBinding) -> i64 {

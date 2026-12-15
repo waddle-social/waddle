@@ -6,12 +6,23 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::{
-    CallId, CallTeardownIntentLite, ClearDisposition, Identity, LiveKitSfu, ObservedCallSids,
-    ParticipantRemovalCause, PendingMediaRetirement, SessionGate, SessionScopedTeardown,
-    SidGuardDisposition, SidObservationDirection, TeardownDisposition, TeardownExecution,
-    TeardownFailureSink, TeardownPersistenceOutcome, TeardownTargetLite, UnboundOccupantPolicy,
+    CallId, CallRegistry, CallTeardownIntentLite, ClearDisposition, Identity, LiveKitSfu,
+    ObservedCallSids, ParticipantRemovalCause, PendingMediaRetirement, SessionGate,
+    SessionScopedTeardown, SidGuardDisposition, SidObservationDirection, TeardownDisposition,
+    TeardownExecution, TeardownFailureSink, TeardownPersistenceOutcome, TeardownTargetLite,
+    UnboundOccupantPolicy,
 };
-use crate::{CallState, TeardownReceipt, TeardownResolution};
+use crate::{
+    CallState, OccupancySessionGeneration, SessionBinding, TeardownReceipt, TeardownResolution,
+};
+
+/// Equal across provider observations, distinct for each authorized refresh
+/// even when the client retains the same Jingle SID and occupancy.
+#[derive(PartialEq, Eq)]
+pub struct SessionRegistration {
+    pub session: SessionBinding,
+    revision: uuid::Uuid,
+}
 
 /// Only the exact unbound rows claimed by this worker can be settled.
 pub type InlineCompletion = Box<dyn FnOnce(Vec<bool>) -> BoxFuture<'static, ()> + Send>;
@@ -22,7 +33,37 @@ pub enum HangupPersistence {
     Inline(InlineCompletion),
 }
 
-type BatchSink = dyn Fn(Vec<CallTeardownIntentLite>, bool) -> BoxFuture<'static, HangupPersistence>
+/// The writer uses this snapshot *inside* its transaction. A new token
+/// can reuse every externally visible identifier of the previous registration.
+/// Checking it once before awaiting the writer would miss such a refresh.
+#[derive(Clone)]
+pub struct HangupRequest {
+    pub inline: bool,
+    registry: CallRegistry,
+    call_id: CallId,
+    identity: Identity,
+    revision: Option<uuid::Uuid>,
+}
+
+impl HangupRequest {
+    /// Registry absence is not evidence of new authority. The original
+    /// removal remains necessary if a provider or webhook cleared it.
+    pub fn superseded(&self) -> bool {
+        let Some(original) = self.revision else {
+            return false;
+        };
+        self.registry.get(&self.call_id).is_some_and(|entry| {
+            entry
+                .participants
+                .get(&self.identity)
+                .is_some_and(|current| {
+                    current.session.is_some() && original != current.signaling_revision
+                })
+        })
+    }
+}
+
+type BatchSink = dyn Fn(Vec<CallTeardownIntentLite>, HangupRequest) -> BoxFuture<'static, HangupPersistence>
     + Send
     + Sync;
 
@@ -69,6 +110,23 @@ impl Departure {
 }
 
 impl LiveKitSfu {
+    pub(crate) fn session_registration(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        occupant: OccupancySessionGeneration,
+    ) -> Option<SessionRegistration> {
+        let entry = self.calls.get(call_id)?;
+        let party = entry.participants.get(identity)?;
+        if party.occupant_session != Some(occupant) {
+            return None;
+        }
+        Some(SessionRegistration {
+            session: party.session.clone()?,
+            revision: party.signaling_revision,
+        })
+    }
+
     pub fn with_teardown_outbox(mut self, outbox: TeardownOutbox) -> Self {
         self.teardown_reporter.sink = Some(Arc::clone(&outbox.report));
         self.teardown_reporter.outbox = Some(outbox);
@@ -190,7 +248,7 @@ impl LiveKitSfu {
     async fn persist_departure(
         &self,
         intents: Vec<CallTeardownIntentLite>,
-        inline: bool,
+        request: HangupRequest,
     ) -> HangupPersistence {
         let reporter = &self.teardown_reporter;
         let receipts: Vec<_> = {
@@ -211,7 +269,7 @@ impl LiveKitSfu {
                 .collect()
         };
         let result = if let Some(outbox) = &reporter.outbox {
-            (outbox.persist)(intents, inline).await
+            (outbox.persist)(intents, request).await
         } else if let Some(sink) = &reporter.sink {
             // Embedders with individual receipts must confirm every effect.
             if join_all(intents.into_iter().map(|intent| sink(intent)))
@@ -219,7 +277,7 @@ impl LiveKitSfu {
                 .into_iter()
                 .all(|result| result == TeardownPersistenceOutcome::Persisted)
             {
-                if inline {
+                if request.inline {
                     HangupPersistence::Inline(Box::new(|_| Box::pin(async {})))
                 } else {
                     HangupPersistence::Queued
@@ -251,8 +309,24 @@ impl LiveKitSfu {
         if departure.room {
             intents.push(departure.room_intent());
         }
+        let request = HangupRequest {
+            inline: permit.is_some(),
+            registry: Arc::clone(&self.calls),
+            call_id: departure.participant.call_id.clone(),
+            identity: identity.clone(),
+            // A refresh can cancel a voluntary departure only. Keep moderator
+            // and authorization removals under their own provider fences.
+            revision: match &departure.participant.target {
+                TeardownTargetLite::Participant { .. }
+                    if departure.participant.session.is_some() =>
+                {
+                    departure.revision
+                }
+                _ => None,
+            },
+        };
         let persistence = self
-            .persist_departure(intents.clone(), permit.is_some())
+            .persist_departure(intents.clone(), request.clone())
             .await;
         if matches!(persistence, HangupPersistence::Abandoned) {
             return TeardownResolution::Abandoned;
@@ -269,8 +343,14 @@ impl LiveKitSfu {
                     // Another departure won the race. Do not remove the last
                     // registration until its extra obligation is durable.
                     if matches!(
-                        self.persist_departure(vec![departure.room_intent()], false)
-                            .await,
+                        self.persist_departure(
+                            vec![departure.room_intent()],
+                            HangupRequest {
+                                inline: false,
+                                ..request.clone()
+                            }
+                        )
+                        .await,
                         HangupPersistence::Abandoned
                     ) {
                         return TeardownResolution::Abandoned;

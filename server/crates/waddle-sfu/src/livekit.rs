@@ -51,7 +51,7 @@ use crate::turn::{mint_turn_credential, TurnCredential, TurnHost};
 use crate::SfuService;
 
 mod hangup;
-pub use self::hangup::{HangupPersistence, TeardownOutbox};
+pub use self::hangup::{HangupPersistence, HangupRequest, SessionRegistration, TeardownOutbox};
 mod revocations;
 use self::revocations::{PendingEjections, RevocationReporter};
 

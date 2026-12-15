@@ -88,6 +88,17 @@ impl TenantSfu {
             .has_pending_revoked_hash(call_id, binding_id, identity, hash)
     }
 
+    /// Compare the exact device session before and after token publication.
+    pub fn session_registration(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        occupant: OccupancySessionGeneration,
+    ) -> Option<crate::SessionRegistration> {
+        self.provider
+            .session_registration(call_id, identity, occupant)
+    }
+
     /// Operational companion observations of this provider.
     pub fn companions(&self) -> &crate::CompanionProbes {
         self.provider.companions()

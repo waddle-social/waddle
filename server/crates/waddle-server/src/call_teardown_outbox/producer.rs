@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::warn;
 use waddle_sfu::{
-    HangupPersistence, RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink, TeardownOutbox,
-    TeardownPersistenceOutcome,
+    HangupPersistence, HangupRequest, RevokedTokenBatch, RevokedTokenReceipt, RevokedTokenSink,
+    TeardownOutbox, TeardownPersistenceOutcome,
 };
 
 use crate::call_binding_runtime::CallBindingManagerError;
@@ -143,7 +143,7 @@ impl CallTeardownPersistenceSupervisor {
                     };
                     batch
                 };
-                let persisted = persist_with_retry(&store, &batch, &stop).await;
+                let persisted = persist_with_retry(&store, &batch, &stop, None).await;
                 let mut state = state
                     .lock()
                     .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
@@ -184,14 +184,16 @@ async fn persist_with_retry(
     store: &CallTeardownOutboxStore,
     batch: &PersistenceBatch,
     stop: &CancellationToken,
+    request: Option<HangupRequest>,
 ) -> bool {
     let mut retry_delay = Duration::from_secs(5);
     loop {
         let attempt = async {
             match batch {
-                PersistenceBatch::Teardown(intents) => {
-                    store.enqueue_batch(intents).await.map(|_| ())
-                }
+                PersistenceBatch::Teardown(intents) => store
+                    .enqueue_guarded_batch(intents, request.clone())
+                    .await
+                    .map(|_| ()),
                 PersistenceBatch::Revocation(batch) => {
                     crate::call_revoked_tokens::persist(&store.db, batch)
                         .await
@@ -235,24 +237,31 @@ pub(crate) fn teardown_outbox(
 ) -> TeardownOutbox {
     let weak_state = Arc::downgrade(state);
     let tracker = sink_persistence.tracker().clone();
+    let batch_state = weak_state.clone();
+    let batch_persistence = sink_persistence.clone();
     let persist = Arc::new(
         move |batch: Vec<waddle_sfu::CallTeardownIntentLite>,
-              inline: bool|
+              request: HangupRequest|
               -> BoxFuture<'static, HangupPersistence> {
             let intents = batch.into_iter().map(CallTeardownIntent::from).collect();
             Box::pin(persist_effects(
-                weak_state.clone(),
-                sink_persistence.clone(),
+                batch_state.clone(),
+                batch_persistence.clone(),
                 durable_calls,
                 intents,
-                inline,
+                Some(request),
             ))
         },
     );
-    let single = Arc::clone(&persist);
     TeardownOutbox {
         report: Arc::new(move |intent| {
-            let commit = single(vec![intent], false);
+            let commit = persist_effects(
+                weak_state.clone(),
+                sink_persistence.clone(),
+                durable_calls,
+                vec![intent.into()],
+                None,
+            );
             Box::pin(async move {
                 match commit.await {
                     HangupPersistence::Queued => TeardownPersistenceOutcome::Persisted,
@@ -270,7 +279,7 @@ async fn persist_effects(
     sink_persistence: CallTeardownPersistenceSupervisor,
     durable_calls: bool,
     intents: Vec<CallTeardownIntent>,
-    inline: bool,
+    request: Option<HangupRequest>,
 ) -> HangupPersistence {
     let Some(intent) = intents.first() else {
         return HangupPersistence::Abandoned;
@@ -282,7 +291,7 @@ async fn persist_effects(
         return HangupPersistence::Abandoned;
     }
     if !durable_calls {
-        if inline && intent.binding_id.is_none() {
+        if request.as_ref().is_some_and(|request| request.inline) && intent.binding_id.is_none() {
             if let Ok(ids) = sink_persistence.store.enqueue_batch(&intents).await {
                 return sink_persistence
                     .store
@@ -322,7 +331,21 @@ async fn persist_effects(
                 // The reporter polls independent sink futures. A
                 // batch handoff alone does not acknowledge its receipt;
                 // wait for the supervisor's actual SQL commit.
-                if supervisor.persist_batch(intents.clone()).await {
+                let persisted = if let Some(request) = &request {
+                    // The SFU reporter coalesces these by signaling revision.
+                    // Do not join the ordinary retry queue: its key contains
+                    // only wire evidence which a refresh can reuse verbatim.
+                    persist_with_retry(
+                        &supervisor.store,
+                        &PersistenceBatch::Teardown(intents.clone()),
+                        &supervisor.stop,
+                        Some(request.clone()),
+                    )
+                    .await
+                } else {
+                    supervisor.persist_batch(intents.clone()).await
+                };
+                if persisted {
                     return HangupPersistence::Queued;
                 }
             }

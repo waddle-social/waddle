@@ -112,8 +112,8 @@ async fn inline_completion_retries_when_provider_occupancy_cannot_prove_departur
         .with_teardown_outbox(TeardownOutbox {
             report: Arc::new(|_| panic!("hangups use batches")),
             track: Arc::new(|| Box::new(())),
-            persist: Arc::new(move |intents, inline| {
-                assert!(inline);
+            persist: Arc::new(move |intents, request| {
+                assert!(request.inline);
                 assert_eq!(intents.len(), 2);
                 let done = done.clone();
                 Box::pin(async move {

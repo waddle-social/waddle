@@ -62,9 +62,9 @@ pub use config::{
 pub use correlation::{CallCorrelationId, CORRELATION_ID_HEX_LEN};
 pub use error::SfuError;
 pub use livekit::{
-    HangupPersistence, LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation, TeardownExecution,
-    TeardownFailureSink, TeardownOutbox, TeardownPersistenceOutcome, RECONCILE_CONCURRENCY,
-    RECONCILE_GRACE_SECONDS,
+    HangupPersistence, HangupRequest, LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation,
+    SessionRegistration, TeardownExecution, TeardownFailureSink, TeardownOutbox,
+    TeardownPersistenceOutcome, RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
 };
 pub use publications::{ParticipantPublications, TrackKind, TrackPublication, TrackSource};
 pub use revocation::{

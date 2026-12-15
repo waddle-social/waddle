@@ -357,6 +357,21 @@ pub async fn publish_authorized_call_participant(
     identity: &waddle_sfu::Identity,
     generation: waddle_xmpp_core::OccupancySessionGeneration,
 ) -> crate::call_binding::CallBinding {
+    publish_authorized_call_participant_with(state, call, identity, generation, |_| ())
+        .await
+        .0
+}
+
+/// Run the synchronous SFU publication in the same tenant transaction as
+/// the authenticated admission, as the Jingle adapter does.
+#[cfg(feature = "test-support")]
+pub async fn publish_authorized_call_participant_with<T: Send + 'static>(
+    state: &WebSocketState,
+    call: &waddle_sfu::CallId,
+    identity: &waddle_sfu::Identity,
+    generation: waddle_xmpp_core::OccupancySessionGeneration,
+    publish: impl FnOnce(Arc<dyn waddle_sfu::SfuService>) -> T + Send + 'static,
+) -> (crate::call_binding::CallBinding, T) {
     let manager = state
         .deps
         .app_state
@@ -382,12 +397,21 @@ pub async fn publish_authorized_call_participant(
         .admit_for_participants(call, true, identities, &starter)
         .await
         .expect("admit authorized fixture participant");
-    manager
-        .publish_for_participants(call, binding.id, identities, &subjects, |_, _, _| Some(()))
+    let result = manager
+        .publish_for_participants(
+            call,
+            binding.id,
+            identities,
+            &subjects,
+            move |sfu, admitted, _| {
+                admitted.expect("fixture within admission limits");
+                Some(publish(sfu))
+            },
+        )
         .await
         .expect("publish fixture admission")
         .expect("current binding");
-    binding
+    (binding, result)
 }
 
 /// Accept a provider observation through the production tenant manager after
@@ -476,12 +500,17 @@ pub async fn enqueue_call_teardown(
 /// Construct the production SFU failure sink against a call-manager fixture.
 #[cfg(feature = "test-support")]
 pub fn call_teardown_failure_sink(state: &WebSocketState) -> waddle_sfu::TeardownFailureSink {
+    call_teardown_outbox(state).report
+}
+
+/// The production callbacks, including the atomic hangup batch writer.
+#[cfg(feature = "test-support")]
+pub fn call_teardown_outbox(state: &WebSocketState) -> waddle_sfu::TeardownOutbox {
     crate::call_teardown_outbox::teardown_outbox(
         &state.deps.app_state,
         state.deps.protocol.call_teardown_persistence.clone(),
         state.deps.app_state.default_tenant_services().is_some(),
     )
-    .report
 }
 
 /// Drain bound teardown work at an explicit time so ownership deferral
