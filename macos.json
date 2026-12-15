@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29954331,
+    "build": 29956116,
     "version": "0.1.0",
-    "length": 57131921,
-    "edSignature": "CEj8MTciOhhFnXpvZyAeVbpWEfAzN5bwYavK77U5R6qDMc9pRs4fQU0qMr5umr34fHJ/E4OUnvc1YU/sFjA+Bw==",
+    "length": 56912801,
+    "edSignature": "slUbb/ZB+Sb57tFS9Zwl65NNFr5EpSFYkZK8+7BQdtVf+nd2Oc1Gi4rKbj9ZvdzFzcbEAxXEeto2UIth99jKBQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29954331-80009b2/waddle-macos.dmg",
-    "notes": "feat(clients): keep moderation controls and call notices scoped to the active session (#3683)",
-    "publishedAt": "2026-12-14T15:02:56.010Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29956116-d169d6d/waddle-macos.dmg",
+    "notes": "feat(server): lock room calls to the people in them and room moderators (#3690)",
+    "publishedAt": "2026-12-15T20:47:22.375Z"
   }
 }
