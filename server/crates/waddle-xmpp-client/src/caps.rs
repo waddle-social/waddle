@@ -30,8 +30,8 @@ pub const NS_STORY_REACTIONS_SUMMARY_NOTIFY: &str =
 /// XEP-0300 §Discovering support: feature for the SHA-256 algorithm.
 pub const NS_HASH_FUNCTION_SHA256: &str = "urn:xmpp:hash-function-text-names:sha-256";
 
-const IDENTITY_CATEGORY: &str = "client";
-const IDENTITY_TYPE: &str = "pc";
+pub(crate) const IDENTITY_CATEGORY: &str = "client";
+pub(crate) const IDENTITY_TYPE: &str = "pc";
 const IDENTITY_NAME: &str = "Waddle";
 /// Return the protocol feature namespaces included in the client's capability advertisement.
 #[must_use]

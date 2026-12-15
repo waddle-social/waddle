@@ -1,7 +1,6 @@
 // XEP-0492 per-chat notification settings (#532), backed by the
-// user's XEP-0402 PEP bookmarks for MUCs. Account-wide entries only —
-// no identity-specific (identity-category / identity-type) entries in
-// this slice. Per-DM settings (#720) are now implemented via the
+// user's XEP-0402 PEP bookmarks for MUCs. The XMPP client selects the
+// most specific matching identity before returning a mode. Per-DM settings (#720) are now implemented via the
 // `urn:waddle:dm-bookmarks:0` PEP node — a DM has no XEP-0402 bookmark
 // (those carry room name + autojoin, which don't apply to a 1:1 chat),
 // so its XEP-0492 `<notify/>` mode and #719 rich-payload opt-in live in
@@ -16,7 +15,7 @@
 //
 // Cross-client coherence: we do NOT yet subscribe to PEP `+notify`
 // headlines on `urn:xmpp:bookmarks:1` / `urn:waddle:dm-bookmarks:0`
-// (XEP-0163 §4.4). The chat re-fetches on every fresh session-ready via
+// (XEP-0163 §4.4). The chat re-fetches on every session-ready via
 // `hydrate(client)`, so a setting changed in another tab reaches this
 // tab on the next reconnect. Wiring the conformant headline route is
 // deferred to a follow-up slice — it adds a new WASM event pipeline
@@ -110,7 +109,7 @@ export interface NotifySettingsStore {
    * Re-entrancy guarded — concurrent calls (`onConnectionReady` +
    * lifecycle handler firing together) collapse into one in-flight
    * fetch. */
-  hydrate(client: BrowserXmppClient): Promise<void>;
+  hydrate(client: BrowserXmppClient): Promise<boolean>;
   /** Publish a new notification mode for one conversation and update
    * the cached entry on success. The `kind` routes the publish to the
    * right PEP carrier: `direct-chat` → `urn:waddle:dm-bookmarks:0`
@@ -186,9 +185,18 @@ export function createNotifySettingsStore(): NotifySettingsStore {
   // different account — round-9 reviewer P1.
   let generation = 0;
 
-  function commit(items: UserBookmarkItem[]): void {
-    const next: Record<string, UserBookmarkItem> = {};
-    for (const item of items) next[item.jid] = item;
+  // One snapshot per PEP node. A failed read keeps just that node's data.
+  // Writes completed during a fetch take priority, including DM retractions.
+  let dmJids = new Set<string>();
+  let writtenDuringFetch: Set<string> | null = null;
+
+  function cacheWrite(jid: string, item: UserBookmarkItem | null, dm = false): void {
+    writtenDuringFetch?.add(jid);
+    const next = { ...bookmarks.value };
+    if (item) next[jid] = item;
+    else delete next[jid];
+    if (dm && item) dmJids.add(jid);
+    else dmJids.delete(jid);
     bookmarks.value = next;
   }
 
@@ -206,70 +214,42 @@ export function createNotifySettingsStore(): NotifySettingsStore {
     };
   }
 
-  async function hydrate(client: BrowserXmppClient): Promise<void> {
-    // Re-entrancy guard — round-8 UX reviewer P2. `onConnectionReady`
-    // and the session-lifecycle handler both fire `hydrate` on first
-    // connect; without this guard the two calls race and produce a
-    // hydrating.value true → false → true → false flicker that
-    // briefly enables the popover trigger between fetches.
-    if (hydrating.value) return;
-    // Do NOT clear the cache before the fetch resolves — clearing it
-    // would make `effectiveNotifyMode` snap back to the §3 default on
-    // every reconnect tick, producing a visible icon flicker for any
-    // chat that has a non-default mode stored. Reviewer P2 round 7.
-    // Commit happens on success only.
+  async function hydrate(client: BrowserXmppClient): Promise<boolean> {
+    if (hydrating.value) return true;
     const myGen = generation;
+    const writes = new Set<string>();
+    writtenDuringFetch = writes;
     hydrating.value = true;
     try {
-      // Defence-in-depth — both fetches are supposed to always
-      // resolve to a (possibly empty) array, but the
-      // session-lifecycle handler invokes hydrate with `void`, so
-      // any thrown rejection from a lower layer would surface as
-      // an unhandled Promise rejection on flaky networks. Catch
-      // and log, then proceed without committing. Round-14 PR
-      // review. Fetch the MUC bookmarks and the per-DM entries
-      // concurrently — they hit separate PEP nodes (#720) — then
-      // merge both into the one JID-keyed cache.
-      let mucItems: UserBookmarkItem[];
-      let dmItems: DmBookmarkItem[];
-      try {
-        [mucItems, dmItems] = await Promise.all([
-          client.fetchUserBookmarks(),
-          client.fetchDmBookmarks(),
-        ]);
-      } catch (error) {
-        console.warn("[notify-settings] bookmark fetch threw:", error);
-        return;
+      const [rooms, dms] = await Promise.allSettled([
+        client.fetchUserBookmarks("throw"),
+        client.fetchDmBookmarks("throw"),
+      ]);
+      if (myGen !== generation) return true;
+      const next = { ...bookmarks.value };
+      for (const jid of Object.keys(next)) {
+        const source = dmJids.has(jid) ? dms : rooms;
+        if (source.status === "fulfilled" && !writes.has(jid)) delete next[jid];
       }
-      if (myGen !== generation) {
-        // reset() fired while we were fetching — the user logged
-        // out (or switched accounts) and our results no longer
-        // belong in the cache. Drop them on the floor.
-        return;
+      if (rooms.status === "fulfilled") {
+        for (const item of rooms.value) if (!writes.has(item.jid)) next[item.jid] = item;
       }
-      // Waddle's MUC (service) and DM (user) bookmark JIDs occupy
-      // disjoint spaces, so the merge is a plain concatenation into the
-      // JID-keyed map (#720); see the module header on cross-carrier
-      // safety.
-      commit([...mucItems, ...dmItems.map(dmToCacheItem)]);
+      if (dms.status === "fulfilled") {
+        dmJids = new Set([...dmJids].filter((jid) => writes.has(jid)));
+        for (const item of dms.value) {
+          if (writes.has(item.jid)) continue;
+          dmJids.add(item.jid);
+          next[item.jid] = dmToCacheItem(item);
+        }
+      }
+      bookmarks.value = next;
+      return rooms.status === "fulfilled" && dms.status === "fulfilled";
     } finally {
-      // Only clear the in-flight flag if we still own it. If a
-      // reset() ran during our fetch it has already cleared the
-      // flag so a fresh sign-in hydrate can start.
       if (myGen === generation) {
+        writtenDuringFetch = null;
         hydrating.value = false;
       }
     }
-  }
-
-  // Drop one JID from the cache without disturbing the rest. Used for
-  // the DM `removed` outcome (the entry reverted to its §3 default and
-  // the PEP item was retracted server-side, #720).
-  function dropFromCache(jid: string): void {
-    if (!(jid in bookmarks.value)) return;
-    const next = { ...bookmarks.value };
-    delete next[jid];
-    bookmarks.value = next;
   }
 
   // Shared fetch-merge-publish path for both the notify mode and the
@@ -334,7 +314,7 @@ export function createNotifySettingsStore(): NotifySettingsStore {
       return "error";
     }
     if (outcome.kind === "ok") {
-      bookmarks.value = { ...bookmarks.value, [outcome.item.jid]: outcome.item };
+      cacheWrite(outcome.item.jid, outcome.item);
       return "ok";
     }
     if (outcome.kind === "node-config-mismatch") return "node-config-mismatch";
@@ -354,7 +334,7 @@ export function createNotifySettingsStore(): NotifySettingsStore {
       name: opts.name,
     });
     if (outcome.kind !== "ok") return outcome.kind;
-    if (myGen === generation) bookmarks.value = { ...bookmarks.value, [outcome.item.jid]: outcome.item };
+    if (myGen === generation) cacheWrite(outcome.item.jid, outcome.item);
     return "ok";
   }
 
@@ -385,14 +365,14 @@ export function createNotifySettingsStore(): NotifySettingsStore {
       return "error";
     }
     if (outcome.kind === "ok") {
-      bookmarks.value = { ...bookmarks.value, [outcome.item.jid]: dmToCacheItem(outcome.item) };
+      cacheWrite(outcome.item.jid, dmToCacheItem(outcome.item), true);
       return "ok";
     }
     if (outcome.kind === "removed") {
       // The DM reverted to its §3 default (`always`) → the PEP item
       // was retracted, so drop the cache entry and let the resolver
       // fall back to the default. Still an "ok" from the UI's view.
-      dropFromCache(outcome.jid);
+      cacheWrite(outcome.jid, null);
       return "ok";
     }
     if (outcome.kind === "node-config-mismatch") return "node-config-mismatch";
@@ -442,11 +422,14 @@ export function createNotifySettingsStore(): NotifySettingsStore {
   }
 
   function replaceAll(items: UserBookmarkItem[]): void {
-    commit(items);
+    dmJids.clear();
+    bookmarks.value = Object.fromEntries(items.map((item) => [item.jid, item]));
   }
 
   function reset(): void {
     generation += 1;
+    dmJids.clear();
+    writtenDuringFetch = null;
     bookmarks.value = {};
     hydrating.value = false;
   }

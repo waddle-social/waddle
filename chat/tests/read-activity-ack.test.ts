@@ -20,7 +20,7 @@ test("reading a room or thread closes only its banners, for this account", async
     channels: ref([{ id: "general", name: "General", jid: room }]),
     channelUnread: { inboxState, channelUnreadMap: () => ({}), unreadForRoomJid: () => 0, hydrateFromInbox: async () => true } as never,
     dmConversations: { totalUnreadCount: ref(0), conversations: dms, activePeerJid: ref(null), hydrateFromInbox: async () => true } as never,
-    messaging: { isPinnedAtEdge: ref(true), latestRemoteMessageId: ref(null), clearChannelActivity: () => undefined, mentionedChannelCounts: ref({}) } as never,
+    messaging: { isPinnedAtEdge: ref(true), latestRemoteMessageId: ref(null), clearChannelActivity: () => undefined, reconcileRoomActivity: () => undefined, liveUnreadCounts: ref(new Map()), mentionedChannelCounts: ref({}) } as never,
     dmMessaging: { isPinnedAtEdge: ref(true), latestRemoteMessageId: ref(null) } as never,
     activeTarget: ref(null),
     roomJidForChannelId: () => room,

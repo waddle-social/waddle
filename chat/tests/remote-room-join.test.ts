@@ -414,7 +414,7 @@ describe("sign-in joins of rooms on other servers", () => {
    * A home deployment `example.com` whose Space lists a home room and a
    * room on another server, and whose user bookmarked a third room there.
    */
-  function signedInClient(options: { federation: boolean }) {
+  function signedInClient(options: { federation: boolean; partialHome?: boolean; autojoin?: boolean }) {
     const joinRoom = mock(async () => undefined);
     const xmpp = {
       join_room: joinRoom,
@@ -429,6 +429,7 @@ describe("sign-in joins of rooms on other servers", () => {
           return discoItemsXml([]);
         }
         if (xml.includes('xmlns="http://jabber.org/protocol/disco#info"')) {
+          if (options.partialHome && xml.includes("general@muc.example.com")) throw new Error("home room unavailable");
           if (xml.includes("remote.test")) throw new Error(`no request to another server was expected: ${xml}`);
           if (xml.includes('to="example.com"')) {
             return discoInfoXml({
@@ -454,7 +455,7 @@ describe("sign-in joins of rooms on other servers", () => {
             { id: "lobby@chat.remote.test", name: "Lobby", autojoin: true },
           ]);
         }
-        return pubsubItemsXml([{ id: "dev@chat.remote.test", name: "Dev", autojoin: true }]);
+        return pubsubItemsXml([{ id: REMOTE_ROOM, name: "Dev", autojoin: options.autojoin ?? true }]);
       },
     };
     const client = new BrowserXmppClient(session());
@@ -478,6 +479,20 @@ describe("sign-in joins of rooms on other servers", () => {
     expect(joined).not.toContain("lobby@chat.remote.test");
     // This deployment's rooms are joined first.
     expect(joined).toEqual(["general@muc.example.com", "dev@chat.remote.test"]);
+  });
+
+  test.each([true, false])("a failed home lookup keeps the remote user's autojoin=%s", async (autojoin) => {
+    const { client, joinRoom } = signedInClient({ federation: true, partialHome: true, autojoin });
+    await withFakeDomParser(async () => {
+      const topology = await client.discoverTopology();
+      expect(topology.roomCatalogComplete).toBe(false);
+      expect(topology.rooms.find((room) => room.jid === REMOTE_ROOM)?.autojoin).toBe(autojoin);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const joined = joinRoom.mock.calls.map((call) => (call as unknown[])[0]);
+    expect(joined.includes(REMOTE_ROOM)).toBe(autojoin);
+    expect(joined).not.toContain("lobby@chat.remote.test");
+    expect((client as unknown as PrivateState).autoJoinRoomJids.includes(REMOTE_ROOM)).toBe(autojoin);
   });
 
   test("while the home server does not federate, not even the user's bookmark joins a room elsewhere", async () => {
@@ -516,6 +531,7 @@ function sharedStorage(initial: { joinedRooms?: string[]; missingRemoteRooms?: s
  * test can deliver room presences.
  */
 function homeDeployment(options: {
+  roomInfo?: (id: string) => string | Promise<string>;
   persistence?: ResumePersistence;
   bookmarks?: Array<{ id: string; name?: string; autojoin?: boolean }>;
   catalog?: Array<{ jid: string; name?: string }>;
@@ -551,6 +567,7 @@ function homeDeployment(options: {
         return discoItemsXml([]);
       }
       if (xml.includes('xmlns="http://jabber.org/protocol/disco#info"')) {
+        if (options.roomInfo && xml.includes(`to="${REMOTE_ROOM}"`)) return options.roomInfo(/id="([^"]+)"/.exec(xml)![1]);
         if (xml.includes("remote.test") || xml.includes("elsewhere.test")) {
           throw new Error(`no request to another server was expected: ${xml}`);
         }
@@ -950,7 +967,7 @@ async function fireTimer(timer: { callback: () => void }) {
 }
 
 /** The stream drops (no reconnect is scheduled) and a new one becomes ready. */
-async function replaceStream(state: PrivateState): Promise<unknown> {
+async function replaceStream(state: PrivateState, type: "fresh" | "resumed" = "fresh"): Promise<unknown> {
   const lost = state.xmpp;
   state.destroying = true;
   state.handleDisconnected(lost);
@@ -959,7 +976,7 @@ async function replaceStream(state: PrivateState): Promise<unknown> {
   state.xmpp = next;
   state.connected = true;
   state.wireEvents(next);
-  await state.runSessionReady(next, { type: "fresh" });
+  await state.runSessionReady(next, { type });
   return next;
 }
 
@@ -1130,6 +1147,99 @@ describe("the home services reach listeners from every discovery", () => {
     } finally {
       timers.restore();
     }
+  });
+});
+
+describe("remote channel features", () => {
+  const features = ["http://jabber.org/protocol/muc", "muc_membersonly", "urn:xmpp:sid:0"];
+  const self = { from: `${REMOTE_ROOM}/alice`, presence_type: "available", muc_status_codes: [110] };
+  const roomInfo = (id: string) => discoInfoXml({
+    identities: [{ category: "conference", type: "text" }],
+    features,
+  }).replace("<iq ", `<iq id="${id}" from="${REMOTE_ROOM}" `);
+
+  async function withDirectory(
+    answer: (id: string) => string | Promise<string>,
+    run: (fixture: ReturnType<typeof homeDeployment>, directory: ReturnType<typeof useWaddleDirectory>) => Promise<void>,
+  ) {
+    const fixture = homeDeployment({ catalog: [], bookmarks: [{ id: REMOTE_ROOM, autojoin: true }], roomInfo: answer });
+    const scope = effectScope();
+    const directory = scope.run(() => useWaddleDirectory(
+      shallowRef<BrowserXmppClient | null>(fixture.client),
+      ref<WaddleSession | null>(session()),
+      String,
+      ref(""),
+      () => undefined,
+    ))!;
+    try {
+      await withFakeDomParser(async () => {
+        await directory.loadStructure(null, { noChannelSelect: true });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(fixture.joined()).toContain(REMOTE_ROOM);
+        expect(fixture.sent.some((xml) => xml.includes(REMOTE_ROOM))).toBe(false);
+        fixture.deliver(self);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await run(fixture, directory);
+      });
+    } finally {
+      scope.stop();
+    }
+  }
+
+  test("the joined room supplies private-group and stanza ID features through rediscovery and resume until leave", async () => {
+    await withDirectory(roomInfo, async ({ client, state, sent }, directory) => {
+      expect(directory.channels.value[0]?.features).toEqual(features);
+      await replaceStream(state, "resumed");
+      await directory.loadStructure(null, { noChannelSelect: true });
+      expect(directory.channels.value[0]?.features).toEqual(features);
+      expect(sent.filter((xml) => xml.includes(REMOTE_ROOM))).toHaveLength(1);
+      await client.leaveRoom(REMOTE_ROOM);
+      expect(directory.channels.value[0]?.features).toBeUndefined();
+    });
+  });
+
+  test.each(["sender", "id", "identity", "node"])("rejects a mismatched %s in the room response", async (field) => {
+    await withDirectory((id) => {
+      const iq = roomInfo(id);
+      if (field === "sender") return iq.replace(REMOTE_ROOM, REMOTE_ROOM + "/mallory");
+      if (field === "id") return iq.replace(id, "other");
+      if (field === "identity") return iq.replace("conference", "client");
+      return iq.replace("<query ", '<query node="other" ');
+    }, async ({ sent }, directory) => {
+      expect(sent.filter((xml) => xml.includes(REMOTE_ROOM))).toHaveLength(1);
+      expect(directory.channels.value[0]?.features).toBeUndefined();
+    });
+  });
+
+  test("unsolicited self-presence cannot start discovery after leave", async () => {
+    await withDirectory(roomInfo, async ({ client, deliver, sent }, directory) => {
+      await client.leaveRoom(REMOTE_ROOM);
+      deliver(self);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(sent.filter((xml) => xml.includes(REMOTE_ROOM))).toHaveLength(1);
+      expect(directory.channels.value[0]?.features).toBeUndefined();
+    });
+  });
+
+  test("a fresh stream drops the previous room's features until the new join confirms", async () => {
+    await withDirectory(roomInfo, async ({ state, deliver }, directory) => {
+      await replaceStream(state);
+      expect(directory.channels.value[0]?.features).toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      deliver(self);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(directory.channels.value[0]?.features).toEqual(features);
+    });
+  });
+
+  test("a reply that arrives after departure cannot restore features", async () => {
+    let finish!: () => void;
+    await withDirectory((id) => new Promise((resolve) => { finish = () => resolve(roomInfo(id)); }), async ({ deliver }, directory) => {
+      deliver({ ...self, presence_type: "unavailable" });
+      finish();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(directory.channels.value[0]?.features).toBeUndefined();
+    });
   });
 });
 

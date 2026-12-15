@@ -128,7 +128,7 @@ import { XMPP_STREAM_ERROR_CONDITIONS } from "./types";
 import { parseAccountServices, type AccountServices } from "./account-services";
 import { prepareEncryptedAttachmentUpload } from "./encrypted-attachments";
 
-import { discoverChannels, discoverTopology } from "./discovery";
+import { discoverChannels, discoverJoinedRoomFeatures, discoverTopology } from "./discovery";
 import { escapeXml } from "./extension-commands/xml";
 import { discoverUploadService, uploadFile, type UploadProgress } from "./file-upload";
 import { createGroupDm, type CreateGroupDmResult } from "./group-dm";
@@ -605,6 +605,9 @@ export class BrowserXmppClient {
   private readonly joinedMucs = new Map<string, Promise<void>>();
   private readonly joinedMucJoinTokens = new Map<string, symbol>();
   private readonly joinedMucReady = new Set<string>();
+  // Only requested and confirmed joins get an entry. null means that
+  // discovery may start (or retry) for this occupancy.
+  private readonly remoteRoomFeatures = new Map<string, string[] | Promise<string[] | undefined> | null>();
   /** Entry passwords the user typed this session, by room key; never persisted. */
   private readonly roomPasswords = new Map<string, string>();
   private retainedJoinedRoomJids = new Set<string>();
@@ -884,8 +887,12 @@ export class BrowserXmppClient {
       handleMucPresenceError: (presence) => this.handleMucPresenceError(presence),
       onOwnSelfPresence: (roomJid, statusCodes) => {
         if (this.rejectCreatedRemoteRoom(roomJid, statusCodes)) return false;
-        this.timedOutJoins.delete(this.roomJoinKey(roomJid));
-        this.roomJoinWaiters.get(this.roomJoinKey(roomJid))?.resolve();
+        const key = this.roomJoinKey(roomJid);
+        const waiter = this.roomJoinWaiters.get(key);
+        const requested = waiter || (this.timedOutJoins.get(key)?.until ?? 0) >= Date.now();
+        if (requested && this.roomHostOf(key) !== "home") this.remoteRoomFeatures.set(key, null);
+        this.timedOutJoins.delete(key);
+        waiter?.resolve();
         this.markMucReadyFromSelfPresence(roomJid);
         return true;
       },
@@ -1055,6 +1062,36 @@ export class BrowserXmppClient {
     return this.roomHostOf(roomJid) === "remote";
   }
 
+  onRemoteRoomFeaturesChanged(hook: (roomJid: string, features: string[] | undefined) => void) {
+    return this.events.on("remoteRoomFeaturesChanged", hook);
+  }
+
+  /** Never block the home catalog on a remote query. Only an occupied room
+   * can supply its notification defaults and XEP-0359 capability. */
+  joinedRemoteRoomFeatures(roomJid: string): string[] | undefined {
+    const key = this.roomJoinKey(roomJid);
+    const xmpp = this.xmpp;
+    if (!xmpp || !this.joinedMucReady.has(key) || !this.isRemoteRoom(key) || this.federationAdvertised !== true) return;
+    const cached = this.remoteRoomFeatures.get(key);
+    if (cached !== null) return Array.isArray(cached) ? cached : undefined;
+    const request = discoverJoinedRoomFeatures(xmpp as WasmClient, key);
+    this.remoteRoomFeatures.set(key, request);
+    void request.catch(() => undefined).then((features) => {
+      // A late reply cannot restore features after leave or replace a new join.
+      if (this.remoteRoomFeatures.get(key) !== request) return;
+      if (!features || xmpp !== this.xmpp || !this.joinedMucReady.has(key)) {
+        this.remoteRoomFeatures.set(key, null);
+        return;
+      }
+      this.remoteRoomFeatures.set(key, features);
+      this.events.emitSafe("remoteRoomFeaturesChanged", key, features);
+    });
+  }
+
+  private clearRemoteRoomFeatures(key: string): void {
+    if (this.remoteRoomFeatures.delete(key)) this.events.emitSafe("remoteRoomFeaturesChanged", key, undefined);
+  }
+
   /** Whether a join of this room is waiting for the room's answer. */
   isJoiningRoom(roomJid: string): boolean {
     return this.roomJoinWaiters.has(this.roomJoinKey(roomJid));
@@ -1129,6 +1166,12 @@ export class BrowserXmppClient {
       if (!this.joinedMucs.has(key)) this.joinedMucs.set(key, Promise.resolve());
       this.joinedMucReady.add(key);
       this.autoJoinAttemptedRoomKeys.add(key);
+      // A pending disco IQ belonged to the old transport. A completed
+      // result still describes the same occupancy after XEP-0198 resume.
+      if (this.remoteRoomFeatures.has(key) && !Array.isArray(this.remoteRoomFeatures.get(key))) {
+        this.remoteRoomFeatures.set(key, null);
+        this.joinedRemoteRoomFeatures(key);
+      }
     }
     // One-shot: the snapshot is a handoff from the last disconnect to
     // this resume. Clear it once consumed so a later `.size` check can
@@ -1251,6 +1294,7 @@ export class BrowserXmppClient {
       this.joinedMucJoinTokens.delete(key);
     }
     this.joinedMucReady.delete(key);
+    this.clearRemoteRoomFeatures(key);
   }
 
   setMessageHandler(h: (message: LiveRoomMessage) => void) { this.events.set("message", h); }
@@ -1964,6 +2008,7 @@ export class BrowserXmppClient {
 
   private clearRoomPresenceCaches(): void {
     this.presence.clearAll();
+    for (const key of this.remoteRoomFeatures.keys()) this.clearRemoteRoomFeatures(key);
   }
 
   private memberJidsFor(roomJid: string): Record<string, string> {
@@ -3267,14 +3312,14 @@ export class BrowserXmppClient {
 
   /**
    * Fetch the user's XEP-0402 bookmarks from PEP, surfacing each one
-   * with its XEP-0492 fallback notification mode when present (#532).
+   * with its applicable XEP-0492 notification mode when present (#532).
    *
    * Returns an empty list when the user has not yet published any
    * bookmarks — that is the on-first-connect state and the chat UI
    * resolves per-conversation defaults via [[resolveDefaultNotifyMode]]
    * per XEP-0492 §3.
    */
-  async fetchUserBookmarks(): Promise<UserBookmarkItem[]> { return this.pubsub.fetchUserBookmarks(); }
+  async fetchUserBookmarks(onFailure?: "empty" | "throw"): Promise<UserBookmarkItem[]> { return this.pubsub.fetchUserBookmarks(onFailure); }
 
   async fetchEventPlanning(roomJid: string): Promise<PlanningItem[]> {
     const xmpp = await this.requireConnectedXmpp() as EventPlanningWasmClient;
@@ -3320,7 +3365,7 @@ export class BrowserXmppClient {
     name?: string;
   }): Promise<SetRoomNotificationModeOutcome> { return this.pubsub.setRoomMembership(opts); }
 
-  async fetchDmBookmarks(): Promise<DmBookmarkItem[]> { return this.pubsub.fetchDmBookmarks(); }
+  async fetchDmBookmarks(onFailure?: "empty" | "throw"): Promise<DmBookmarkItem[]> { return this.pubsub.fetchDmBookmarks(onFailure); }
 
   async setDmNotificationMode(opts: {
     dmJid: string;

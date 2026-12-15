@@ -1,4 +1,4 @@
-import { computed, ref, type ComputedRef, type Ref } from "vue";
+import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import { barePeerJid, type BrowserXmppClient } from "@/lib/xmpp-client";
 import type { ChannelSummary } from "@/lib/chat-types";
 import type { TimelineMessage } from "@/lib/chat-ui";
@@ -48,6 +48,20 @@ export function useChannelReadMarkers(deps: UseChannelReadMarkersDeps) {
     latestRemoteMessageIdFor(messages.value.filter(isFeedTimelineMessage)),
   );
 
+  // The timeline can be read before the remote room answers disco#info.
+  // Remember only the most recent read in this view. A feature update
+  // alone must never mark an unseen message or a different room as read.
+  let pendingRead: { messageId: string; stanzaId: string; sendReceipt: boolean } | null = null;
+  watch([xmppClient, activeChannelId, () => currentChannel.value?.jid], () => {
+    pendingRead = null;
+  }, { flush: "sync" });
+  watch(() => currentChannel.value?.features, (features) => {
+    if (!pendingRead || !features) return;
+    const pending = pendingRead;
+    pendingRead = null;
+    if (features.includes(NS_STANZA_ID)) dispatchDisplayed(pending.messageId, {}, pending);
+  });
+
   /**
    * Send a XEP-0333 displayed marker for the given message and — when
    * the message carries an XEP-0359 room-injected stanza-id — also
@@ -55,19 +69,29 @@ export function useChannelReadMarkers(deps: UseChannelReadMarkersDeps) {
    * the unread badge for this room. Both calls are best-effort.
    */
   function markDisplayed(messageId: string, options: MarkDisplayedOptions = {}) {
+    dispatchDisplayed(messageId, options);
+  }
+
+  function dispatchDisplayed(messageId: string, options: MarkDisplayedOptions, retry?: NonNullable<typeof pendingRead>) {
     if (!xmppClient.value || !activeChannelId.value) return;
+    if (options.syncMds !== false) pendingRead = null;
     const target = findMessageById(messages.value, messageId);
     const stanzaId = target?.stanzaId;
     const stanzaIdBy = target?.stanzaIdBy;
     const roomJid = currentChannel.value?.jid;
-    const hasStanzaIdSupport = currentChannel.value?.features?.includes(NS_STANZA_ID) === true;
     if (
       !stanzaId ||
       !stanzaIdBy ||
       !roomJid ||
-      !hasStanzaIdSupport ||
-      barePeerJid(stanzaIdBy) !== barePeerJid(roomJid)
+      (retry && retry.stanzaId !== stanzaId) ||
+      stanzaIdBy !== barePeerJid(roomJid)
     ) {
+      return;
+    }
+    if (!currentChannel.value?.features?.includes(NS_STANZA_ID)) {
+      if (currentChannel.value?.remoteHost && !currentChannel.value.features && options.syncMds !== false) {
+        pendingRead = { messageId, stanzaId, sendReceipt: sendDisplayedMarkers.value };
+      }
       return;
     }
     const client = xmppClient.value;
@@ -81,7 +105,7 @@ export function useChannelReadMarkers(deps: UseChannelReadMarkersDeps) {
         ? { id: target.threadId, parent: target.parentThreadId }
         : { id: target.threadId }
       : undefined;
-    if (sendDisplayedMarkers.value) {
+    if (retry?.sendReceipt !== false && sendDisplayedMarkers.value) {
       void client
         .sendDisplayed(spaceId, channelId, stanzaId, thread)
         .catch(() => reportDisplayedMarkerFailure({

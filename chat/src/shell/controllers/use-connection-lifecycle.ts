@@ -128,36 +128,33 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
   // disconnected — a single failed IQ on a still-flaky reconnect link
   // must not leave badges stuck at zero until the next session.
   const inboxHydrateRetryDelaysMs = deps.inboxHydrateRetryDelaysMs ?? [2_000, 8_000];
-  function hydrateInboxWithRetry(hydrate: () => Promise<boolean>) {
+  function hydrateWithRetry(hydrate: () => Promise<boolean>) {
     // Bound the chain to the session that started it: after a
     // logout→re-login inside the backoff window the new session runs its
     // own bootstrap — a stale chain firing into it would supersede that
     // hydrate and burn its retry budget.
     const ownerJid = connectionStore.session?.jid ?? null;
+    const ownerClient = viewClient;
     void (async () => {
       if (await hydrate()) return;
       for (const delayMs of inboxHydrateRetryDelaysMs) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
-        if ((connectionStore.session?.jid ?? null) !== ownerJid || !connectionStore.session) return;
+        if (viewClient !== ownerClient || connectionStore.session?.jid !== ownerJid) return;
         if (await hydrate()) return;
       }
     })();
   }
 
-  function runSessionBootstrap(client: BrowserXmppClient, lifecycle: "fresh" | "resumed") {
+  function runSessionBootstrap(client: BrowserXmppClient) {
     void rosterContacts.loadRosterContacts();
-    hydrateInboxWithRetry(() => dmConversations.hydrateFromInbox());
-    hydrateInboxWithRetry(() => channelUnread.hydrateFromInbox());
+    hydrateWithRetry(() => dmConversations.hydrateFromInbox());
+    hydrateWithRetry(() => channelUnread.hydrateFromInbox());
     void socialFeed.refresh();
     void stories.refresh();
     void communityEvents.refresh();
-    // XEP-0492 notification settings hydrate on fresh only: bookmark
-    // publishes ride the PEP queue, which a resume genuinely preserves.
-    // Belt-and-braces .catch so an unhandled rejection can't propagate
-    // out of the lifecycle handler.
-    if (lifecycle === "fresh") {
-      notifySettings.hydrate(client).catch(() => undefined);
-    }
+    // A resumed stream or an already-online account can have a new view
+    // with an empty settings store. Bookmarks have no live listener here.
+    hydrateWithRetry(() => notifySettings.hydrate(client));
   }
 
   const avatars = createAvatarBinding();
@@ -212,6 +209,11 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
         stanzaId: entry.stanzaId,
         stanzaIdBy: entry.stanzaIdBy,
       };
+      if (chatId === displayed.stanzaIdBy && waddles.channels.value.some((room) =>
+        room.jid && bareJidKey(room.jid) === chatId && room.features?.includes("urn:xmpp:sid:0")
+      )) {
+        messaging.acknowledgeRoomActivity(chatId, displayed);
+      }
       const accepted = isActiveDirectDmSurface()
         ? dmMessaging.applyMdsDisplayed(chatId, displayed)
         : messaging.applyMdsDisplayed(chatId, displayed);
@@ -279,13 +281,13 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
       // #754: one bootstrap fire per session-ready, fresh or resumed —
       // the choreographer replaces the old multi-subscriber fan-out
       // that fired 4-6 copies of each IQ per reconnect.
-      runSessionBootstrap(client, event.type);
+      runSessionBootstrap(client);
     });
     // An account that stayed connected while another was on screen raises no
     // lifecycle event for this view: run the same session-ready work now.
     if (client.statusSnapshot?.state === "online") {
       presence.onSessionReady({ type: "resumed" }, client);
-      runSessionBootstrap(client, "resumed");
+      runSessionBootstrap(client);
     }
   }, { immediate: true });
 

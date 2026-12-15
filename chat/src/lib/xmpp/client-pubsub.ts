@@ -55,7 +55,7 @@ import type { WasmPepProfile } from "./wasm-types";
 
 const NS_PUBSUB = "http://jabber.org/protocol/pubsub";
 
-/** XEP-0492 fallback notification mode — kebab-case to match the wire
+/** XEP-0492 notification mode — kebab-case to match the wire
  * name produced by the WASM bridge. The chat UI presents these as
  * "All messages", "Mentions only", "Muted" respectively.
  */
@@ -65,11 +65,8 @@ export type NotifyMode = "always" | "on-mention" | "never";
  * One XEP-0402 bookmark item surfaced from
  * `WaddleClient.fetchUserBookmarks` / `setRoomNotificationMode`.
  *
- * `notifyMode` is `null` when the bookmark exists but has no
- * `<notify/>` extension yet (a bookmark another client wrote, or a
- * Waddle bookmark we created before this slice). The chat resolves
- * `null` against the conversation-kind default per XEP-0492 §3 via
- * `resolveDefaultNotifyMode`.
+ * `notifyMode` is the most specific XEP-0492 setting for this
+ * client. If none applies, the UI uses the conversation default.
  */
 export interface UserBookmarkItem {
   jid: string;
@@ -262,27 +259,23 @@ export class PubsubManager {
     return barePeerJid(this.deps.sessionJid());
   }
 
-  async fetchUserBookmarks(): Promise<UserBookmarkItem[]> {
-    // Wrap the whole call — including `requireConnectedXmpp()` — so
-    // a reconnect/teardown race (the client instance exists but the
-    // session isn't ready) doesn't escape as an unhandled
-    // rejection. `notifySettingsStore.hydrate` is dispatched with
-    // `void` from the lifecycle handler, so a thrown rejection here
-    // becomes an unhandled Promise rejection on flaky networks
-    // exactly when hydrate fires. Round-14 PR review.
+  // The settings store must distinguish a failed read from an empty node.
+  // Existing list views still request a best-effort result.
+  async fetchUserBookmarks(onFailure: "empty" | "throw" = "empty"): Promise<UserBookmarkItem[]> {
     try {
       const xmpp = await this.deps.requireConnectedXmpp();
-      if (!xmpp.fetch_user_bookmarks) return [];
+      if (!xmpp.fetch_user_bookmarks) throw new Error("Missing fetch_user_bookmarks binding");
       const items = await xmpp.fetch_user_bookmarks();
       return items ?? [];
     } catch (error) {
+      if (onFailure === "throw") throw error;
       console.warn("[xmpp] XEP-0402 bookmark fetch failed:", error);
       return [];
     }
   }
 
   /**
-   * Set the XEP-0492 fallback notification mode for one room.
+   * Set the XEP-0492 notification mode for one room.
    *
    * The WASM bridge is fetch-merge-publish: it preserves the rest of
    * the user's bookmark for that room (name, autojoin) as well as
@@ -365,17 +358,16 @@ export class PubsubManager {
    * [[resolveDefaultNotifyMode]]. `item-not-found` (the node has never
    * been created) collapses to an empty array on the WASM side.
    *
-   * Wrapped like [[fetchUserBookmarks]] so a reconnect/teardown race
-   * never escapes as an unhandled rejection out of the lifecycle
-   * handler's `void`-dispatched hydrate.
+   * The settings store requests the same failure handling as for room bookmarks.
    */
-  async fetchDmBookmarks(): Promise<DmBookmarkItem[]> {
+  async fetchDmBookmarks(onFailure: "empty" | "throw" = "empty"): Promise<DmBookmarkItem[]> {
     try {
       const xmpp = await this.deps.requireConnectedXmpp();
-      if (!xmpp.fetch_dm_bookmarks) return [];
+      if (!xmpp.fetch_dm_bookmarks) throw new Error("Missing fetch_dm_bookmarks binding");
       const items = await xmpp.fetch_dm_bookmarks();
       return items ?? [];
     } catch (error) {
+      if (onFailure === "throw") throw error;
       console.warn("[xmpp] DM notification-settings fetch failed:", error);
       return [];
     }

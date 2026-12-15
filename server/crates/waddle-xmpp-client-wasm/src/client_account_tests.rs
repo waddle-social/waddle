@@ -182,14 +182,15 @@ fn surface_bookmark_opt_in_defaults_off_without_advanced() {
 
 #[test]
 fn surface_bookmark_scans_past_fallbackless_notify_sibling() {
-    // Malformed-but-possible state the merge code explicitly folds:
-    // multiple <notify/> siblings. The first carries only an
-    // identity-scoped setting (no fallback, no rich marker); the
-    // user's real fallback + rich opt-in live in the second. We
-    // must scan ALL notify siblings, not stop at the first.
-    let extensions: Element = "<extensions xmlns='urn:xmpp:bookmarks:1'>\
+    use waddle_xmpp_client::xep::xep0492::NotifyMode;
+
+    // XEP-0492 §3 prefers the advertised client/pc identity. The
+    // account-wide rich push preference lives on the second sibling.
+    for (identity, expected) in [("pc", NotifyMode::Never), ("phone", NotifyMode::Always)] {
+        let extensions: Element = format!(
+            "<extensions xmlns='urn:xmpp:bookmarks:1'>\
                 <notify xmlns='urn:xmpp:notification-settings:1'>\
-                    <never identity-category='client' identity-type='pc' />\
+                    <never identity-category='client' identity-type='{identity}' />\
                 </notify>\
                 <notify xmlns='urn:xmpp:notification-settings:1'>\
                     <always>\
@@ -199,22 +200,21 @@ fn surface_bookmark_scans_past_fallbackless_notify_sibling() {
                     </always>\
                 </notify>\
             </extensions>"
+        )
         .parse()
         .expect("valid extensions");
-    let item = BookmarkItem {
-        jid: "room@muc.example.com".parse().expect("valid jid"),
-        name: None,
-        autojoin: false,
-        nick: None,
-        password: None,
-        extensions: extensions.children().cloned().collect(),
-    };
-    let surfaced = surface_bookmark(item);
-    assert_eq!(
-        surfaced.notify_mode,
-        Some(waddle_xmpp_client::xep::xep0492::NotifyMode::Always)
-    );
-    assert!(surfaced.rich_payload_opt_in);
+        let item = BookmarkItem {
+            jid: "room@muc.example.com".parse().expect("valid jid"),
+            name: None,
+            autojoin: false,
+            nick: None,
+            password: None,
+            extensions: extensions.children().cloned().collect(),
+        };
+        let surfaced = surface_bookmark(item);
+        assert_eq!(surfaced.notify_mode, Some(expected));
+        assert!(surfaced.rich_payload_opt_in);
+    }
 }
 
 #[test]

@@ -5,15 +5,10 @@
 //!
 //! XEP-0492 v0.2.0 §2.1 places `<notify/>` inside the XEP-0402
 //! bookmark `<extensions/>` of the conversation it applies to. This
-//! module owns the wire ↔ typed translation for the **fallback**
-//! element only (no `identity-category`/`identity-type` attrs) —
-//! the v1 surface (#532) is account-wide.
-//!
-//! Foreign children inside `<advanced/>` and identity-scoped sibling
-//! elements are preserved verbatim by [`merge_notify_into_extensions`]
-//! so a Waddle client never destroys settings another client wrote
-//! (XEP-0492 §3 first paragraph).
+//! module handles the account fallback and the advertised client identity.
+//! The server uses the fallback for account-wide push delivery.
 
+use crate::caps::{IDENTITY_CATEGORY, IDENTITY_TYPE};
 use crate::pep::NS_BOOKMARKS;
 use minidom::Element;
 
@@ -88,6 +83,111 @@ pub fn surface_bookmark_notify(extensions: &[Element]) -> NotifySettingsSurface 
         fallback_mode: notifies().find_map(read_fallback_mode),
         rich_payload_opt_in: notifies().any(read_rich_payload_opt_in),
     }
+}
+
+fn client_setting(setting: &Element) -> Option<NotifyMode> {
+    (setting.ns() == NS_NOTIFICATION_SETTINGS
+        && setting.attr("identity-category") == Some(IDENTITY_CATEGORY))
+    .then(|| NotifyMode::from_wire_name(setting.name()))
+    .flatten()
+}
+
+fn client_override(extensions: &[Element]) -> Option<NotifyMode> {
+    let mut category = None;
+    for setting in extensions
+        .iter()
+        .filter(|e| e.is("notify", NS_NOTIFICATION_SETTINGS))
+        .flat_map(Element::children)
+    {
+        let Some(mode) = client_setting(setting) else {
+            continue;
+        };
+        match setting.attr("identity-type") {
+            Some(IDENTITY_TYPE) => return Some(mode),
+            None => {
+                category.get_or_insert(mode);
+            }
+            _ => {}
+        }
+    }
+    category
+}
+
+/// Apply XEP-0492 §3 to the identity in this client's disco response.
+/// The account fallback remains separate for membership and push.
+#[must_use]
+pub fn client_bookmark_mode(extensions: &[Element]) -> Option<NotifyMode> {
+    client_override(extensions).or_else(|| surface_bookmark_notify(extensions).fallback_mode)
+}
+
+/// When a scoped rule takes precedence, replace only our exact identity.
+/// A category-wide rule also applies to other clients and must survive.
+/// The Waddle rich payload opt-in remains an account-wide choice.
+pub(crate) fn merge_client_override(
+    extensions: &[Element],
+    autojoin: bool,
+    mode: NotifyMode,
+    rich_payload: RichPushSummary,
+) -> Option<Vec<Element>> {
+    client_override(extensions)?;
+    let previous = surface_bookmark_notify(extensions);
+    let mut result = Vec::new();
+    let mut settings = Vec::new();
+    for ext in extensions {
+        if ext.is("notify", NS_NOTIFICATION_SETTINGS) {
+            gather_notify_settings(ext, &mut settings);
+        } else if ext.ns() != NS_BOOKMARKS {
+            result.push(ext.clone());
+        }
+    }
+
+    let mut advanced = Vec::new();
+    settings.retain(|setting| {
+        if client_setting(setting).is_some() && setting.attr("identity-type") == Some(IDENTITY_TYPE)
+        {
+            advanced.extend(
+                setting
+                    .children()
+                    .filter(|c| c.is("advanced", NS_NOTIFICATION_SETTINGS))
+                    .cloned(),
+            );
+            false
+        } else {
+            true
+        }
+    });
+    let mut exact = Element::builder(mode.as_wire_name(), NS_NOTIFICATION_SETTINGS)
+        .attr(
+            minidom::rxml::xml_ncname!("identity-category").to_owned(),
+            IDENTITY_CATEGORY,
+        )
+        .attr(
+            minidom::rxml::xml_ncname!("identity-type").to_owned(),
+            IDENTITY_TYPE,
+        );
+    // Keep an existing opt-in on its original setting unless explicitly disabled.
+    let rich_on_exact = rich_payload.is_opt_in()
+        && (!previous.rich_payload_opt_in
+            || advanced
+                .iter()
+                .any(|a| a.has_child("rich-payload", NS_PUSH_RICH_PAYLOAD)));
+    for block in apply_rich_payload(advanced, rich_on_exact) {
+        exact = exact.append(block);
+    }
+    if previous.rich_payload_opt_in && !rich_payload.is_opt_in() {
+        settings = settings
+            .into_iter()
+            .map(strip_rich_payload_from_setting)
+            .collect();
+    }
+    settings.push(exact.build());
+    // §3 recommends adding a missing fallback, except that muted + no
+    // autojoin is the membership marker for a room the user has left.
+    if previous.fallback_mode.is_none() && (autojoin || mode != NotifyMode::Never) {
+        settings.push(Element::builder(mode.as_wire_name(), NS_NOTIFICATION_SETTINGS).build());
+    }
+    result.push(sorted_notify(settings));
+    Some(result)
 }
 
 /// Surface the XEP-0492 notification state from a single hosted
@@ -362,13 +462,8 @@ pub fn merge_notify(
 ///   the new fallback parent**. The `<advanced/>` content itself is
 ///   unchanged; only its enclosing setting-element name changes.
 ///   The reverse choice (drop the `<advanced/>`) is the simpler
-///   read but violates the MUST NOT delete. The third option
-///   (preserve the old fallback as an identity-scoped sibling) was
-///   rejected because Waddle has no registered Service Discovery
-///   identity, so synthesizing an identity-category attr would
-///   leak the preserved rules to any reading client that shares
-///   the synthesized identity. Moving the foreign element verbatim
-///   is the least-bad option.
+///   read but violates the MUST NOT delete. Keep these rules on
+///   the fallback, where all clients can still read them.
 ///
 /// * §3 ¶3 *"There SHALL NOT be more than one notification element
 ///   having the same name, attributes and attribute values"* — on
@@ -435,6 +530,10 @@ fn build_merged_notify_element(
     emit.extend(identity_scoped);
     emit.extend(foreign);
 
+    sorted_notify(emit)
+}
+
+fn sorted_notify(mut emit: Vec<Element>) -> Element {
     // Sort by (XSD mode rank, identity-category, identity-type).
     // Unknown element names (foreign children) sort after the spec
     // settings so the canonical XSD prefix appears first.
@@ -498,6 +597,11 @@ fn apply_rich_payload(advanced_blocks: Vec<Element>, opt_in: bool) -> Vec<Elemen
 /// wherever a (cross-client) writer may have placed it, keeping the
 /// write side symmetric with the read side. #719.
 fn strip_rich_payload_from_setting(setting: Element) -> Element {
+    if setting.ns() != NS_NOTIFICATION_SETTINGS
+        || NotifyMode::from_wire_name(setting.name()).is_none()
+    {
+        return setting;
+    }
     let mut builder = Element::builder(setting.name(), setting.ns());
     for ((ns, name), value) in setting.attrs().iter() {
         builder = builder.attr_ns(ns.clone(), name.clone(), value);

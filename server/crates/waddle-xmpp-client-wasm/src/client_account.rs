@@ -182,7 +182,7 @@ impl WaddleClient {
     }
 
     /// Fetch the user's XEP-0402 bookmark items from PEP, surfaced as
-    /// a typed array carrying the XEP-0492 fallback notification mode
+    /// a typed array carrying the applicable XEP-0492 notification mode
     /// (when present) for each room. The chat UI uses this to
     /// hydrate per-chat notification controls on connect.
     ///
@@ -193,16 +193,6 @@ impl WaddleClient {
     /// rejecting the Promise. Per XEP-0492 §3, the chat caller
     /// resolves an empty `notify_mode` against the conversation-kind
     /// default.
-    ///
-    /// **Deferred:** the conformant XEP-0163 §4.4 `+notify` self-
-    /// subscription on `urn:xmpp:bookmarks:1` would push every other
-    /// client's bookmark publish to this client as a `<message>`
-    /// headline. Without it, the chat re-fetches on every fresh
-    /// session-ready (see `notifySettingsStore.hydrate` wiring at
-    /// `chat/src/shell/chat-app-controller.ts`); a setting changed
-    /// in another tab reaches this tab only on the next reconnect.
-    /// Wiring the headline route is a meaningful slice of new WASM
-    /// plumbing and lands in a separate PR.
     pub fn fetch_user_bookmarks(&self) -> Promise {
         let inner = self.inner.clone();
         future_to_promise(async move {
@@ -222,7 +212,7 @@ impl WaddleClient {
     /// merging into the user's XEP-0402 bookmark for that room. If no
     /// bookmark exists yet for `room_jid`, one is created with
     /// `autojoin=true`: an own bookmark with `autojoin` off and
-    /// notifications off means the user left the room.
+    /// the fallback set to `never` means the user left the room.
     ///
     /// Semantics:
     /// * Fetch existing PEP bookmarks (XEP-0402 §2). A missing PEP
@@ -231,13 +221,9 @@ impl WaddleClient {
     ///   node via XEP-0060 publish-options.
     /// * Find the item whose id matches `room_jid`; if missing,
     ///   construct a fresh item with the given `name` (or `None`).
-    /// * Replace the fallback `<notify/>` child via
-    ///   `merge_notify_into_extensions` — foreign `<advanced/>`
-    ///   children and identity-scoped siblings written by other
-    ///   clients are preserved verbatim (XEP-0492 §3). The same call
-    ///   toggles the Waddle rich XEP-0357 push-summary opt-in
-    ///   (`options.richPayloadOptIn`, #719) inside the fallback's
-    ///   `<advanced/>`.
+    /// * If a matching identity rule exists, update the exact client
+    ///   setting. Otherwise update the account fallback. Keep unrelated
+    ///   settings and foreign advanced rules.
     /// * Publish the merged item back.
     ///
     /// Resolves to the new [`WaddleBookmarkItem`] so the chat UI can
@@ -280,12 +266,13 @@ impl WaddleClient {
                 mode: opts.mode,
                 rich_payload_opt_in: opts.rich_payload_opt_in,
             };
-            let outcome = waddle_xmpp_client::notification_settings::set_room_notification_mode(
-                &driver,
-                core_options,
-            )
-            .await
-            .map_err(|err| js_error(err.to_string()))?;
+            let outcome =
+                waddle_xmpp_client::notification_settings::set_client_room_notification_mode(
+                    &driver,
+                    core_options,
+                )
+                .await
+                .map_err(|err| js_error(err.to_string()))?;
             let outcome = match outcome {
                 waddle_xmpp_client::notification_settings::SetRoomNotificationModeOutcome::Ok {
                     item,
@@ -1011,25 +998,14 @@ fn push_registration_client_js_error(error: impl Into<ClientError>) -> JsValue {
     push_registration_js_error(code, error.to_string())
 }
 
-/// Build the `<extensions xmlns='urn:xmpp:bookmarks:1'>…</extensions>`
-/// wrapper around the typed bookmark's foreign children so the merge
-/// helper has a single `Element` to walk. Pure / side-effect free.
-/// Surface one parsed [`BookmarkItem`] into the JS-facing
-/// [`WaddleBookmarkItem`]. Pulls the XEP-0492 fallback `<notify/>`
-/// child out of the extensions list and returns it as the typed
-/// `notify_mode`. Used by both `fetch_user_bookmarks` (per-item map)
-/// and `set_room_notification_mode` (response shaping).
+/// Use the same identity precedence for fetched and just-published rooms.
 fn surface_bookmark(item: BookmarkItem) -> WaddleBookmarkItem {
-    // The sibling-scanning rules (multiple `<notify/>` siblings,
-    // fallbackless identity-only elements) live in the shared core
-    // helper so the WASM and UniFFI boundaries surface identical
-    // state. Round-2 PR #804 review (Codex P2).
     let surfaced = waddle_xmpp_client::xep::xep0492::surface_bookmark_notify(&item.extensions);
     WaddleBookmarkItem {
         jid: item.jid.to_string(),
         name: item.name,
         autojoin: item.autojoin,
-        notify_mode: surfaced.fallback_mode,
+        notify_mode: waddle_xmpp_client::xep::xep0492::client_bookmark_mode(&item.extensions),
         rich_payload_opt_in: surfaced.rich_payload_opt_in,
     }
 }

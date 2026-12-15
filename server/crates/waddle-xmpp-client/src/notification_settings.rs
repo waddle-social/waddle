@@ -115,6 +115,31 @@ pub async fn set_room_notification_mode<D: CommandDriver>(
     driver: &D,
     options: SetRoomNotificationMode,
 ) -> ClientResult<SetRoomNotificationModeOutcome> {
+    set_room_mode(driver, options, RoomScope::Account).await
+}
+
+enum RoomScope {
+    Account,
+    Client,
+}
+
+/// Update the mode read by the advertised client identity. Rooms without
+/// a matching scoped rule continue to use the account-wide setting.
+///
+/// # Errors
+/// Returns the same errors as [`set_room_notification_mode`].
+pub async fn set_client_room_notification_mode<D: CommandDriver>(
+    driver: &D,
+    options: SetRoomNotificationMode,
+) -> ClientResult<SetRoomNotificationModeOutcome> {
+    set_room_mode(driver, options, RoomScope::Client).await
+}
+
+async fn set_room_mode<D: CommandDriver>(
+    driver: &D,
+    options: SetRoomNotificationMode,
+    scope: RoomScope,
+) -> ClientResult<SetRoomNotificationModeOutcome> {
     let rich_payload = rich_push_summary(options.rich_payload_opt_in);
     let mode = options.mode;
     let published = publish_merged_room_bookmark(
@@ -123,6 +148,19 @@ pub async fn set_room_notification_mode<D: CommandDriver>(
         options.name,
         "set_room_notification_mode.publish",
         |existing| {
+            if let (RoomScope::Client, Some(item)) = (scope, existing) {
+                if let Some(extensions) = crate::xep::xep0492::merge_client_override(
+                    &item.extensions,
+                    item.autojoin,
+                    mode,
+                    rich_payload,
+                ) {
+                    return BookmarkChange {
+                        autojoin: item.autojoin,
+                        extensions,
+                    };
+                }
+            }
             let has_left = existing.is_some_and(|item| UserBookmark::from_item(item).has_left());
             BookmarkChange {
                 // The bookmark stays one or the other: left (autojoin
@@ -138,8 +176,7 @@ pub async fn set_room_notification_mode<D: CommandDriver>(
                         item.autojoin || mode == NotifyMode::Never
                     }
                 }),
-                mode,
-                rich_payload,
+                extensions: merge_account_mode(existing, mode, rich_payload),
             }
         },
     )
@@ -220,8 +257,7 @@ pub async fn set_room_membership<D: CommandDriver>(
                 .is_some_and(|item| surface_bookmark_notify(&item.extensions).rich_payload_opt_in);
             BookmarkChange {
                 autojoin,
-                mode,
-                rich_payload: rich_push_summary(opted_in),
+                extensions: merge_account_mode(existing, mode, rich_push_summary(opted_in)),
             }
         },
     )
@@ -236,8 +272,19 @@ pub async fn set_room_membership<D: CommandDriver>(
 /// What one write sets on a room bookmark; the rest is kept.
 struct BookmarkChange {
     autojoin: bool,
+    extensions: Vec<Element>,
+}
+
+fn merge_account_mode(
+    existing: Option<&BookmarkItem>,
     mode: NotifyMode,
     rich_payload: RichPushSummary,
+) -> Vec<Element> {
+    let wrapper = existing.map(|item| build_extensions_wrapper(&item.extensions));
+    merge_notify_into_extensions(wrapper.as_ref(), mode, rich_payload)
+        .children()
+        .cloned()
+        .collect()
 }
 
 enum PublishedRoomBookmark {
@@ -267,14 +314,8 @@ async fn publish_merged_room_bookmark<D: CommandDriver>(
     let existing = items.iter().find(|item| item.jid == room_jid);
     let BookmarkChange {
         autojoin,
-        mode,
-        rich_payload,
+        extensions,
     } = decide(existing);
-    let existing_extensions = existing.map(|item| build_extensions_wrapper(&item.extensions));
-    let merged_extensions =
-        merge_notify_into_extensions(existing_extensions.as_ref(), mode, rich_payload);
-    let extensions = merged_extensions.children().cloned().collect();
-
     let merged_item = BookmarkItem {
         jid: room_jid,
         name: existing.and_then(|item| item.name.clone()).or(name),
@@ -540,6 +581,84 @@ mod tests {
             .expect("notify extension");
         assert_eq!(read_fallback_mode(notify), Some(NotifyMode::Never));
         assert_eq!(driver.sent.borrow().len(), 2);
+    }
+
+    #[test]
+    fn client_mode_roundtrips_remote_room_without_changing_other_identities() {
+        use crate::xep::xep0492::client_bookmark_mode;
+        let notify: Element = "<notify xmlns='urn:xmpp:notification-settings:1'>
+            <always identity-category='client' identity-type='pc'>
+                <advanced><rule xmlns='urn:example:other' value='keep'/></advanced>
+            </always>
+            <on-mention identity-category='client' identity-type='phone'/>
+            <never/><never identity-category='client'/>
+        </notify>"
+            .parse()
+            .expect("notify");
+        let foreign: Element = "<pin xmlns='urn:example:pinned'/>"
+            .parse()
+            .expect("foreign");
+        let room_jid: BareJid = "general@rooms.remote.test".parse().expect("room");
+        let existing = BookmarkItem {
+            jid: room_jid.clone(),
+            name: None,
+            autojoin: true,
+            nick: None,
+            password: None,
+            extensions: vec![notify.clone(), foreign.clone()],
+        };
+        let driver = MockDriver::new(vec![Ok(bookmarks_response(vec![existing])), Ok(ok_iq())]);
+        let result = block_on(set_client_room_notification_mode(
+            &driver,
+            SetRoomNotificationMode {
+                room_jid,
+                name: None,
+                mode: NotifyMode::OnMention,
+                rich_payload_opt_in: true,
+            },
+        ))
+        .expect("publish");
+        let SetRoomNotificationModeOutcome::Ok { item } = result else {
+            panic!("expected publish")
+        };
+        let sent = driver.sent.borrow();
+        let published = sent[1]
+            .get_child("pubsub", NS_PUBSUB)
+            .and_then(|el| el.get_child("publish", NS_PUBSUB))
+            .and_then(|el| el.get_child("item", NS_PUBSUB))
+            .expect("published item");
+        let fetched = BookmarkItem::parse_item(published).expect("read back");
+        assert_eq!(fetched, item);
+        assert!(fetched.autojoin);
+        assert_eq!(
+            client_bookmark_mode(&fetched.extensions),
+            Some(NotifyMode::OnMention)
+        );
+        let account = surface_bookmark_notify(&fetched.extensions);
+        assert_eq!(account.fallback_mode, Some(NotifyMode::Never));
+        assert!(account.rich_payload_opt_in);
+        assert!(fetched.extensions.contains(&foreign));
+        let saved = fetched
+            .extensions
+            .iter()
+            .find(|e| e.is("notify", NS_NOTIFICATION_SETTINGS))
+            .expect("notify");
+        for sibling in notify.children().skip(1) {
+            assert!(saved.children().any(|e| e == sibling));
+        }
+        let pc = saved
+            .children()
+            .find(|e| e.attr("identity-type") == Some("pc"))
+            .expect("pc");
+        let advanced = pc
+            .get_child("advanced", NS_NOTIFICATION_SETTINGS)
+            .expect("advanced");
+        assert_eq!(
+            advanced
+                .get_child("rule", "urn:example:other")
+                .and_then(|e| e.attr("value")),
+            Some("keep")
+        );
     }
 
     fn published_conference(sent: &Element) -> &Element {

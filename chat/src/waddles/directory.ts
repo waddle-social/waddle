@@ -24,7 +24,7 @@ import {
 import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
 import { mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
-import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
+import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
 import { roomConversationKind, type NotifySettingsStore } from "@/lib/notify-settings";
 
@@ -345,7 +345,16 @@ export function useWaddleDirectory(
       if (services.mucService) homeMucService.value = services.mucService;
       if (services.components) homeComponents.value = [...services.components];
     });
+    const unsubscribeNick = client.addOwnOccupantNickHandler?.((roomJid, nick) => {
+      if (nick) client.joinedRemoteRoomFeatures?.(roomJid);
+    });
+    const unsubscribeFeatures = client.onRemoteRoomFeaturesChanged?.((roomJid, features) => {
+      const channel = channels.value.find((c) => c.remoteHost && c.jid && bareJidKey(c.jid) === roomJid);
+      if (channel) channel.features = features;
+    });
     onCleanup(() => {
+      unsubscribeNick?.();
+      unsubscribeFeatures?.();
       unsubscribe?.();
       unsubscribeHome?.();
     });
@@ -451,7 +460,7 @@ export function useWaddleDirectory(
         spaceId: c.spaceId,
         channel_type: c.channelType,
         position: c.position,
-        features: c.features,
+        features: c.remoteHost && c.jid ? xmppClient.value?.joinedRemoteRoomFeatures?.(c.jid) : c.features,
         isGroupDm: c.isGroupDm,
         // #422: hydrated from the room's disco-info extended form so
         // non-owners get correct Pin action visibility without owner

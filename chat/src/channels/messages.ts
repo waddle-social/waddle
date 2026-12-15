@@ -1,3 +1,4 @@
+import { retainRoomActivity } from "./activity-snapshot";
 import { sessionAccountKey } from "@/accounts/session-scope";
 import { ref, computed, nextTick, watch, type Ref } from "vue";
 import { useStore } from "@nanostores/vue";
@@ -111,6 +112,7 @@ export function useChannelMessages(
   // outlast the window in which a live copy and its MAM catch-up
   // re-emission can both arrive.
   const recordedMentionKeys = new Set<string>();
+  const latestLiveIds = new Map<string, string>();
   const recordedLiveKeys = new Set<string>();
   const RECORDED_STANZA_IDS_CAP = 512;
   const pendingNotificationActivities = ref<RoomActivityEvent[]>([]);
@@ -213,8 +215,16 @@ export function useChannelMessages(
       !onScreen && (firstUnseenId.value === null || pinnedEdgeScroller.isPinnedAtEdge.value);
   }, { flush: "sync" });
 
-  watch(xmppClient, (client) => {
+  watch(xmppClient, (client, previous, onCleanup) => {
     if (client) {
+      if (previous) clearLiveActivityState();
+      retainRoomActivity(client.accountKey, {
+        counts: liveUnreadCounts.value,
+        get mentions() { return mentionedChannelCounts.value; },
+        latest: latestLiveIds,
+        liveKeys: recordedLiveKeys,
+        mentionKeys: recordedMentionKeys,
+      }, onCleanup);
       client.setMessageHandler((msg) => {
         // Out-of-room body-bearing message: record cross-room activity
         // (channel-list unread badge, etc.) and do not route to the
@@ -699,6 +709,15 @@ export function useChannelMessages(
     firstUnseenId.value = null;
   }
 
+  // An off-screen room has no ordered timeline. Only an exact match
+  // for its newest room-issued ID proves that all live activity was read.
+  function acknowledgeRoomActivity(chatId: string, displayed: MdsDisplayedState) {
+    if (chatId.includes("/") || displayed.stanzaIdBy !== chatId) return;
+    if (displayed.stanzaId && latestLiveIds.get(chatId) === displayed.stanzaId) {
+      clearChannelActivity(chatId);
+    }
+  }
+
   function applyMdsDisplayed(chatId: string, displayed: MdsDisplayedState): boolean {
     const roomJid = currentRoomJid.value;
     // XEP-0490 scopes groupchat to the bare room and MUC PMs to a full
@@ -733,8 +752,22 @@ export function useChannelMessages(
     if (unsubscribe) onCleanup(unsubscribe);
   }, { immediate: true, flush: "sync" });
 
+  // An old inbox row can outlive a change of affiliation. Only a row
+  // covering the latest live stanza can reduce its outstanding count.
+  function reconcileRoomActivity(jid: string, lastStanzaId: string, unread: number, previouslyUnread: boolean) {
+    const latest = latestLiveIds.get(jid);
+    if (latest ? latest !== lastStanzaId : !previouslyUnread) return;
+    if (unread === 0) {
+      clearChannelActivity(jid);
+      return;
+    }
+    if ((liveUnreadCounts.value.get(jid) ?? 0) > unread) liveUnreadCounts.value.set(jid, unread);
+    if ((mentionedChannelCounts.value[jid] ?? 0) > unread) mentionedChannelCounts.value[jid] = unread;
+  }
+
   function clearChannelActivity(roomJid: string) {
     const bareRoomJid = barePeerJid(roomJid);
+    latestLiveIds.delete(bareRoomJid);
     liveUnreadCounts.value.delete(bareRoomJid);
     if (mentionedChannelCounts.value[bareRoomJid]) {
       const remaining = { ...mentionedChannelCounts.value };
@@ -744,6 +777,7 @@ export function useChannelMessages(
   }
 
   function clearLiveActivityState() {
+    latestLiveIds.clear();
     liveUnreadCounts.value.clear();
     recordedLiveKeys.clear();
     mentionedChannelCounts.value = {};
@@ -785,6 +819,8 @@ export function useChannelMessages(
     if (!event.fromArchive && !isOwnActivity(event)) {
       if (!event.stanzaId || accountStanzaId(recordedLiveKeys, roomJid, event.stanzaId)) {
         const counts = liveUnreadCounts.value;
+        if (event.stanzaId) latestLiveIds.set(roomJid, event.stanzaId);
+        else latestLiveIds.delete(roomJid);
         counts.set(roomJid, (counts.get(roomJid) ?? 0) + 1);
       }
       if (isTabHidden()) enqueueNotificationActivity(event);
@@ -926,6 +962,7 @@ export function useChannelMessages(
     toggleReaction,
     markDisplayed,
     notifyComposing,
+    acknowledgeRoomActivity,
     applyMdsDisplayed,
     disconnect,
     clearMessages,
@@ -938,6 +975,7 @@ export function useChannelMessages(
     isSearching,
     searchMessages,
     clearSearch,
+    reconcileRoomActivity,
     clearChannelActivity,
     scrollToPinnedEdge,
     isPinnedAtEdge: pinnedEdgeScroller.isShowingEdge,

@@ -272,6 +272,7 @@ export function useChannelInbox(
    */
   function channelUnreadMap(
     channels: readonly Pick<ChannelSummary, "id" | "jid">[],
+    liveUnreadCounts?: ReadonlyMap<string, number>,
   ): Record<string, ChannelUnreadSummary> {
     const map: Record<string, ChannelUnreadSummary> = {};
     for (const channel of channels) {
@@ -283,7 +284,8 @@ export function useChannelInbox(
         .filter((item): item is InboxEntry => !!item)
         .sort((a, b) => b.lastUpdated - a.lastUpdated)[0];
       map[channel.id] = {
-        unread: entry?.unread ?? 0,
+        // Live and inbox counts overlap. A guest may have a stale row.
+        unread: Math.max(entry?.unread ?? 0, liveUnreadCounts?.get(roomJid) ?? 0),
         mentions: 0,
         threadUnread: threadEntriesForRoom.reduce((total, thread) => total + thread.unread, 0),
         ...(newest?.preview || newest?.threadTitle ? { preview: newest.preview ?? newest.threadTitle } : {}),
