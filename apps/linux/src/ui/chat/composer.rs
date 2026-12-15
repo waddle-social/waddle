@@ -1,0 +1,670 @@
+//! Multi-line message composer (`Textarea`) with CJK IME submit guard, XEP-0394
+//! formatting toolbar, `@` mention & `/` / XEP-0050 Ad-Hoc autocomplete popup,
+//! XEP-0004 data-form modal, XEP-0085 typing indicator, and attachment tray.
+
+use gpui_kit::{
+    component::{
+        button::{Button, ButtonVariants},
+        input::{InputEvent, Textarea, TextareaState},
+        label::Label,
+        Sizable, Size, StyledExt,
+    },
+    div,
+    prelude::{FluentBuilder, ParentElement, Styled},
+    px, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, Role, StatefulInteractiveElement, Subscription, Window,
+};
+use std::time::Instant;
+use waddle_xmpp_client_ffi::WaddleExtensionFieldType;
+
+use crate::core::runtime;
+use crate::core::session::messaging::{
+    apply_format_edit, slash_suggestions, spans_to_markers, FormatKind, MentionCandidate,
+    SlashSuggestion,
+};
+use crate::core::session::presence::display_name_for_jid;
+use crate::core::session::ConversationKind;
+use crate::platform::portals;
+use crate::theme::polar_tokens;
+use crate::ui::app::{AppModel, OverlayModal};
+
+enum SuggestionItem {
+    Mention(MentionCandidate),
+    Slash(SlashSuggestion),
+}
+
+pub struct ChatComposerView {
+    app: Entity<AppModel>,
+    input: Entity<TextareaState>,
+    suggestions: Vec<SuggestionItem>,
+    selected_ix: usize,
+    last_synced_edit_id: Option<String>,
+    _sub: Subscription,
+}
+
+impl ChatComposerView {
+    pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 5)
+                .placeholder("Write a message… (Enter to send, Shift+Enter for newline)")
+        });
+        let app_c = app.clone();
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, state, ev: &InputEvent, window, cx| {
+                match ev {
+                    InputEvent::Change => {
+                        let val = state.read(cx).value().to_string();
+                        this.refresh_suggestions(&val, cx);
+                        if !val.is_empty() {
+                            app_c.update(cx, |app, _| app.send_local_chat_state(true));
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { shift: false, .. } => {
+                        // CJK IME guard: never submit while an IME preedit composition is active,
+                        // nor while the autocomplete popup is open and selecting a token.
+                        if state.read(cx).is_composing() {
+                            return;
+                        }
+                        if !this.suggestions.is_empty() {
+                            this.apply_selected_suggestion(window, cx);
+                            return;
+                        }
+                        let txt = state.read(cx).value().to_string();
+                        if !txt.trim().is_empty() || !app_c.read(cx).pending_attachments.is_empty()
+                        {
+                            app_c.update(cx, |app, cx| app.send_composer_text(txt, cx));
+                            state.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.suggestions.clear();
+                            this.last_synced_edit_id = None;
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+        Self {
+            app,
+            input,
+            suggestions: Vec::new(),
+            selected_ix: 0,
+            last_synced_edit_id: None,
+            _sub: sub,
+        }
+    }
+
+    pub fn input_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+
+    pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
+        self.input.focus_handle(cx).focus(window, cx);
+    }
+
+    fn sync_edit_target_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let edit_id = self.app.read(cx).editing_message_id.clone();
+        if edit_id == self.last_synced_edit_id {
+            return;
+        }
+        self.last_synced_edit_id = edit_id.clone();
+        if let Some(eid) = edit_id {
+            let prefill = {
+                let model = self.app.read(cx);
+                let acc = model.coordinator.active();
+                let conv_key = acc.and_then(|a| a.active_conversation.as_deref());
+                acc.zip(conv_key).and_then(|(a, ck)| {
+                    let tl = a.timelines.get(ck)?;
+                    let item = tl.items().iter().find(|it| {
+                        it.correction_id.as_deref() == Some(eid.as_str())
+                            || it.reference_id.as_deref() == Some(eid.as_str())
+                    })?;
+                    let spans = a.markup_index.get(ck, &eid).unwrap_or(&[]);
+                    Some(spans_to_markers(&item.body, spans))
+                })
+            };
+            if let Some(text) = prefill {
+                self.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                self.focus_input(window, cx);
+            }
+        }
+    }
+
+    fn refresh_suggestions(&mut self, text: &str, cx: &App) {
+        self.suggestions.clear();
+        self.selected_ix = 0;
+        let model = self.app.read(cx);
+        let Some(acc) = model.coordinator.active() else {
+            return;
+        };
+        let Some(conv_key) = acc.active_conversation.as_deref() else {
+            return;
+        };
+        let Some(conv) = acc.conversations.iter().find(|c| c.key() == conv_key) else {
+            return;
+        };
+        let is_muc = conv.kind == ConversationKind::Room;
+
+        if text.starts_with('/') && !text.contains(char::is_whitespace) {
+            for cmd in slash_suggestions(text, is_muc, &acc.extension_commands) {
+                self.suggestions.push(SuggestionItem::Slash(cmd));
+            }
+            return;
+        }
+
+        if let Some(word) = text.split_whitespace().last() {
+            if let Some(query) = word.strip_prefix('@') {
+                let q = query.to_ascii_lowercase();
+                if is_muc {
+                    for b in ["everyone", "here"] {
+                        if b.starts_with(&q) {
+                            self.suggestions
+                                .push(SuggestionItem::Mention(MentionCandidate {
+                                    label: b.to_owned(),
+                                    jid: conv.jid.clone(),
+                                    display_name: Some(format!("Notify @{b}")),
+                                    is_broadcast: true,
+                                }));
+                        }
+                    }
+                }
+                for contact in &acc.roster {
+                    let label = contact
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| display_name_for_jid(&contact.jid));
+                    if q.is_empty()
+                        || label.to_ascii_lowercase().contains(&q)
+                        || contact.jid.to_ascii_lowercase().contains(&q)
+                    {
+                        self.suggestions
+                            .push(SuggestionItem::Mention(MentionCandidate {
+                                label,
+                                jid: contact.jid.clone(),
+                                display_name: Some(contact.jid.clone()),
+                                is_broadcast: false,
+                            }));
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_selected_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.suggestions.get(self.selected_ix) else {
+            return;
+        };
+        let current = self.input.read(cx).value().to_string();
+        let next = match item {
+            SuggestionItem::Slash(s) => format!("/{} ", s.trigger),
+            SuggestionItem::Mention(m) => {
+                if let Some(pos) = current.rfind('@') {
+                    format!("{}@{} ", &current[..pos], m.label)
+                } else {
+                    format!("{current}@{} ", m.label)
+                }
+            }
+        };
+        self.input.update(cx, |s, cx| s.set_value(next, window, cx));
+        self.suggestions.clear();
+        cx.notify();
+    }
+
+    fn apply_markup_format(
+        &mut self,
+        kind: FormatKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.input.read(cx).value().to_string();
+        let len = current.chars().count();
+        let next = apply_format_edit(&current, 0, len, kind);
+        self.input.update(cx, |s, cx| s.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    fn try_edit_last_own_on_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.read(cx).value().is_empty() || self.suggestions.is_empty() {
+            if !self.input.read(cx).value().is_empty() {
+                return;
+            }
+            let target = {
+                let model = self.app.read(cx);
+                let acc = model.coordinator.active();
+                let conv_key = acc.and_then(|a| a.active_conversation.as_deref());
+                acc.zip(conv_key).and_then(|(a, ck)| {
+                    a.timelines.get(ck)?.items().iter().rev().find_map(|it| {
+                        if it.own && !it.retracted {
+                            it.correction_id.clone().or_else(|| it.reference_id.clone())
+                        } else {
+                            None
+                        }
+                    })
+                })
+            };
+            if let Some(id) = target {
+                self.app.update(cx, |app, cx| {
+                    app.editing_message_id = Some(id);
+                    cx.notify();
+                });
+                self.sync_edit_target_if_changed(window, cx);
+            }
+        }
+    }
+}
+
+impl gpui_kit::Render for ChatComposerView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_edit_target_if_changed(window, cx);
+        let tokens = polar_tokens(cx);
+
+        let (replying, editing, pending_files, typers_text, command_modal) = {
+            let app = self.app.update(cx, |app, _| {
+                let text = if let Some(acc) = app.coordinator.active_mut() {
+                    if let Some(ck) = acc.active_conversation.clone() {
+                        let names = acc.typing.active_typers(&ck, Instant::now());
+                        match names.as_slice() {
+                            [] => None,
+                            [one] => Some(format!("{one} is typing…")),
+                            [a, b] => Some(format!("{a} and {b} are typing…")),
+                            _ => Some(format!("{} people are typing…", names.len())),
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                (
+                    app.replying_to.clone(),
+                    app.editing_message_id.clone(),
+                    app.pending_attachments.clone(),
+                    text,
+                    app.command_modal.clone(),
+                )
+            });
+            app
+        };
+
+        let comp_self = cx.entity().clone();
+        let comp_send = cx.entity().clone();
+        let comp_bold = cx.entity().clone();
+        let comp_italic = cx.entity().clone();
+        let comp_code = cx.entity().clone();
+        let comp_quote = cx.entity().clone();
+        let app_attach = self.app.clone();
+        let app_gif = self.app.clone();
+        let app_sticker = self.app.clone();
+        let app_cancel_reply = self.app.clone();
+        let app_cancel_edit = self.app.clone();
+        let input_for_send = self.input.clone();
+        let has_suggestions = !self.suggestions.is_empty();
+
+        div()
+            .id("chat-composer")
+            .bg(tokens.surface)
+            .border_t_1()
+            .border_color(tokens.border_soft)
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "up" && !has_suggestions {
+                    comp_self.update(cx, |this, cx| {
+                        this.try_edit_last_own_on_up(window, cx);
+                    });
+                } else if has_suggestions && ev.keystroke.key == "tab" {
+                    comp_self.update(cx, |this, cx| {
+                        this.apply_selected_suggestion(window, cx);
+                    });
+                }
+            })
+            // Typing indicator
+            .when_some(typers_text, |col, txt| {
+                col.child(Label::new(txt).text_xs().text_color(tokens.fg_muted))
+            })
+            // XEP-0004 interactive command form modal inline panel
+            .when_some(command_modal, |col, modal| {
+                let app_submit = self.app.clone();
+                let app_cancel = self.app.clone();
+                let mut form_box = div()
+                    .id("adhoc-command-form")
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(tokens.surface_2)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(Label::new(modal.title).text_sm().font_semibold())
+                    .when_some(modal.instructions, |b, instr| {
+                        b.child(Label::new(instr).text_xs().text_color(tokens.fg_muted))
+                    });
+                for field in &modal.fields {
+                    if field.blocked || field.field_type == WaddleExtensionFieldType::TextPrivate {
+                        continue;
+                    }
+                    let label = field.label.clone().unwrap_or_else(|| field.var.clone());
+                    let val = modal
+                        .values
+                        .get(&field.var)
+                        .map(|v| v.join(", "))
+                        .unwrap_or_default();
+                    form_box = form_box.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_xs()
+                            .child(label)
+                            .child(Label::new(val).text_color(tokens.fg_muted)),
+                    );
+                }
+                form_box = form_box.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            Button::new("cmd-cancel")
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .label("Cancel")
+                                .on_click(move |_, _, cx| {
+                                    app_cancel.update(cx, |app, cx| {
+                                        app.submit_command_modal(true, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("cmd-run")
+                                .primary()
+                                .with_size(Size::XSmall)
+                                .label("Execute")
+                                .on_click(move |_, _, cx| {
+                                    app_submit.update(cx, |app, cx| {
+                                        app.submit_command_modal(false, cx);
+                                    });
+                                }),
+                        ),
+                );
+                col.child(form_box)
+            })
+            // Autocomplete popup for `@` mentions & `/` commands
+            .when(!self.suggestions.is_empty(), |col| {
+                let mut popup = div()
+                    .id("composer-suggestions")
+                    .role(Role::List)
+                    .bg(tokens.surface)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .rounded(px(8.))
+                    .p(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                for (ix, item) in self.suggestions.iter().take(6).enumerate() {
+                    let comp_pick = cx.entity().clone();
+                    let label = match item {
+                        SuggestionItem::Mention(m) => {
+                            format!("@{}  {}", m.label, m.display_name.as_deref().unwrap_or(""))
+                        }
+                        SuggestionItem::Slash(s) => format!("/{} — {}", s.trigger, s.description),
+                    };
+                    popup = popup.child(
+                        Button::new(("sugg", ix))
+                            .ghost()
+                            .with_size(Size::Small)
+                            .label(label)
+                            .on_click(move |_, window, cx| {
+                                comp_pick.update(cx, |this, cx| {
+                                    this.selected_ix = ix;
+                                    this.apply_selected_suggestion(window, cx);
+                                });
+                            }),
+                    );
+                }
+                col.child(popup)
+            })
+            // Reply / Edit banners
+            .when_some(replying, |col, rep| {
+                col.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(tokens.surface_2)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            Label::new(format!("Replying to {}: {}", rep.sender, rep.snippet))
+                                .text_xs()
+                                .text_color(tokens.fg_muted),
+                        )
+                        .child(
+                            Button::new("cancel-reply")
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .label("×")
+                                .accessibility_label("Cancel reply")
+                                .on_click(move |_, _, cx| {
+                                    app_cancel_reply.update(cx, |app, cx| {
+                                        app.replying_to = None;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+            })
+            .when_some(editing, |col, _| {
+                col.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(tokens.action_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(Label::new("Editing message").text_xs())
+                        .child(
+                            Button::new("cancel-edit")
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .label("Cancel")
+                                .on_click(move |_, _, cx| {
+                                    app_cancel_edit.update(cx, |app, cx| {
+                                        app.editing_message_id = None;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+            })
+            // Pending attachment chips
+            .when(!pending_files.is_empty(), |col| {
+                let mut row = div().flex().flex_wrap().gap(px(6.));
+                for (ix, p) in pending_files.iter().enumerate() {
+                    let app_rm = self.app.clone();
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    row = row.child(
+                        Button::new(("pending-att", ix))
+                            .secondary()
+                            .with_size(Size::XSmall)
+                            .label(format!("🔒 {name} ×"))
+                            .on_click(move |_, _, cx| {
+                                app_rm.update(cx, |app, cx| {
+                                    if ix < app.pending_attachments.len() {
+                                        app.pending_attachments.remove(ix);
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                col.child(row)
+            })
+            // XEP-0394 formatting & media toolbar + textarea + send button
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                Button::new("fmt-b")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("B")
+                                    .accessibility_label("Bold")
+                                    .on_click(move |_, window, cx| {
+                                        comp_bold.update(cx, |this, cx| {
+                                            this.apply_markup_format(FormatKind::Bold, window, cx);
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("fmt-i")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("I")
+                                    .accessibility_label("Italic")
+                                    .on_click(move |_, window, cx| {
+                                        comp_italic.update(cx, |this, cx| {
+                                            this.apply_markup_format(
+                                                FormatKind::Italic,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("fmt-code")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("Code")
+                                    .accessibility_label("Code span")
+                                    .on_click(move |_, window, cx| {
+                                        comp_code.update(cx, |this, cx| {
+                                            this.apply_markup_format(FormatKind::Code, window, cx);
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("fmt-quote")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("Quote")
+                                    .accessibility_label("Blockquote")
+                                    .on_click(move |_, window, cx| {
+                                        comp_quote.update(cx, |this, cx| {
+                                            this.apply_markup_format(FormatKind::Quote, window, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                Button::new("cmp-attach")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("Attach")
+                                    .accessibility_label("Attach encrypted file")
+                                    .on_click(move |_, _, cx| {
+                                        let app_c = app_attach.clone();
+                                        let (tx, rx) = async_channel::bounded(1);
+                                        runtime::spawn(async move {
+                                            let picked =
+                                                portals::pick_open_file("Choose attachment", false)
+                                                    .await;
+                                            let _ = tx.send(picked).await;
+                                        });
+                                        cx.spawn(async move |cx| {
+                                            if let Ok(Some(path)) = rx.recv().await {
+                                                app_c.update(cx, |app, cx| {
+                                                    app.pending_attachments.push(path);
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }),
+                            )
+                            .child(
+                                Button::new("cmp-gif")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("GIF")
+                                    .accessibility_label("Insert GIF")
+                                    .on_click(move |_, _, cx| {
+                                        app_gif.update(cx, |app, cx| {
+                                            app.modal = OverlayModal::GifPicker;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("cmp-sticker")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("Sticker")
+                                    .accessibility_label("Send sticker")
+                                    .on_click(move |_, _, cx| {
+                                        app_sticker.update(cx, |app, cx| {
+                                            app.modal = OverlayModal::StickerPicker;
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(Textarea::new(&self.input)))
+                    .child(
+                        Button::new("cmp-send")
+                            .primary()
+                            .label("Send")
+                            .accessibility_label("Send message")
+                            .on_click(move |_, window, cx| {
+                                let txt = input_for_send.read(cx).value().to_string();
+                                comp_send.update(cx, |this, cx| {
+                                    if !txt.trim().is_empty()
+                                        || !this.app.read(cx).pending_attachments.is_empty()
+                                    {
+                                        this.app.update(cx, |app, cx| {
+                                            app.send_composer_text(txt, cx);
+                                        });
+                                        this.input.update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.suggestions.clear();
+                                        this.last_synced_edit_id = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    ),
+            )
+    }
+}

@@ -184,6 +184,12 @@ impl CallEngine {
         ]
     }
 
+    pub fn toggle_mute(&mut self) {
+        if let Some(slot) = self.slot.as_mut() {
+            slot.muted = !slot.muted;
+        }
+    }
+
     pub fn hangup(&mut self, now: Instant) -> Vec<CallEffect> {
         let Some(slot) = self.slot.as_mut() else {
             return Vec::new();

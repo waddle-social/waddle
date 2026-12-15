@@ -5,14 +5,19 @@ mod core;
 #[expect(dead_code)]
 mod platform;
 mod theme;
+#[expect(dead_code)]
+mod ui;
 
 use gpui_kit::{
-    component::{label::Label, ThemeMode},
-    div,
-    prelude::{ParentElement, Styled},
-    AppContext, Context, InteractiveElement, IntoElement, Render, Role, StatefulInteractiveElement,
-    TaskExt, TestSupportExt, Window, WindowOptions,
+    component::{Root, ThemeMode},
+    AppContext, TaskExt, WindowOptions,
 };
+
+use crate::platform::portals;
+use crate::platform::single_instance::{claim_or_activate, InstanceRole};
+use crate::ui::app::AppModel;
+use crate::ui::shell::WaddleWindow;
+use crate::ui::shortcuts::bind_global_shortcuts;
 
 pub const APP_ID: &str = "social.waddle.Waddle";
 
@@ -20,26 +25,6 @@ pub const APP_ID: &str = "social.waddle.Waddle";
 /// `waddle-xmpp-client`. Installing twice is harmless.
 pub(crate) fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-}
-
-struct WaddleShell;
-
-impl Render for WaddleShell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = theme::polar_tokens(cx);
-        div()
-            .id("waddle-shell")
-            .role(Role::Main)
-            .test_support()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(tokens.bg)
-            .text_color(tokens.fg)
-            .items_center()
-            .justify_center()
-            .child(Label::new("Waddle"))
-    }
 }
 
 fn main() {
@@ -51,30 +36,68 @@ fn main() {
         .init();
     install_crypto_provider();
 
+    let (act_tx, act_rx) = async_channel::unbounded();
+    let _instance_guard = match claim_or_activate(act_tx) {
+        InstanceRole::SecondaryNotified => return,
+        other => other,
+    };
+
+    let (portal_tx, portal_rx) = async_channel::unbounded();
+    portals::spawn_portal_listeners(portal_tx);
+
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
             gpui_kit::init(cx);
+            bind_global_shortcuts(cx);
             theme::register_fonts(cx);
             theme::init_polar_theme(ThemeMode::Dark, None, cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| WaddleShell)
+
+            let portal_rx = portal_rx.clone();
+            let act_rx = act_rx.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let app_model =
+                    cx.new(|cx| AppModel::new(portal_rx, Some(act_rx), true, window, cx));
+                let shell = cx.new(|cx| WaddleWindow::new(app_model, window, cx));
+                cx.new(|cx| Root::new(shell, window, cx))
             })
             .detach_and_log_err(cx);
         });
+
+    core::runtime::shutdown();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::WaddleShell;
+    use super::theme;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{px, size, AppContext, Role, TestAppContext};
+    use gpui_kit::{
+        div, px, size, AppContext, Context, InteractiveElement, IntoElement, Render, Role,
+        StatefulInteractiveElement, Styled, TestAppContext, TestSupportExt, Window,
+    };
+
+    struct TestShell;
+
+    impl Render for TestShell {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let tokens = theme::polar_tokens(cx);
+            div()
+                .id("waddle-shell")
+                .role(Role::Main)
+                .test_support()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(tokens.bg)
+                .text_color(tokens.fg)
+        }
+    }
 
     #[gpui_kit::test]
     fn shell_renders_headlessly(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {
-            let view = cx.new(|_| WaddleShell);
+            let view = cx.new(|_| TestShell);
             gpui_kit::base::Root::new(view, window, cx)
         });
         cx.update_window(window.into(), |_, window, cx| {

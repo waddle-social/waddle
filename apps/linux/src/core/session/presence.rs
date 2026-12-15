@@ -78,6 +78,28 @@ impl EffectiveShow {
     }
 }
 
+pub fn display_name_for_jid(jid: &str) -> String {
+    let bare = jid.split('/').next().unwrap_or(jid);
+    bare.split('@')
+        .next()
+        .filter(|local| !local.is_empty())
+        .unwrap_or(bare)
+        .to_owned()
+}
+
+pub fn presence_from_ffi(presence_type: &str, show: Option<&str>) -> EffectiveShow {
+    if presence_type == "unavailable" {
+        EffectiveShow::Offline
+    } else {
+        match show {
+            Some("away") => EffectiveShow::Away,
+            Some("xa") => EffectiveShow::Xa,
+            Some("dnd") => EffectiveShow::Dnd,
+            _ => EffectiveShow::Online,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PresenceState {
     pub mode: PresenceMode,
