@@ -1,0 +1,49 @@
+rule_files:
+  - waddle-reliability.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: an outside flood raises the rate-limit alert and not the signature alert
+    interval: 1m
+    input_series:
+      - series: 'waddle_call_webhook_events_total{outcome="rate_limited",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x5 500+500x10 5500x60'
+      - series: 'waddle_call_webhook_events_total{outcome="signature_failed",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x80'
+      - series: 'waddle_call_webhook_events_total{outcome="retryable_failure",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x80'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 12m
+        exp_samples:
+          - labels: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing",severity="warning",team="waddle"}'
+            value: 1
+      - expr: 'ALERTS{alertname="LiveKitWebhookRejections"}'
+        eval_time: 30m
+        exp_samples: []
+      # The flood stopped at 15m; the alert clears once it leaves the window.
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 50m
+        exp_samples: []
+
+  - name: signature failures and in-cluster overload do not raise the rate-limit alert
+    interval: 1m
+    input_series:
+      - series: 'waddle_call_webhook_events_total{outcome="rate_limited",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x40'
+      - series: 'waddle_call_webhook_events_total{outcome="signature_failed",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0+5x40'
+      - series: 'waddle_call_webhook_events_total{outcome="retryable_failure",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0+5x40'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 30m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRejections",alertstate="firing"}'
+        eval_time: 30m
+        exp_samples:
+          - labels: 'ALERTS{alertname="LiveKitWebhookRejections",alertstate="firing",severity="warning",team="waddle"}'
+            value: 1

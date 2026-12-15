@@ -184,6 +184,15 @@ groups:
           annotations:
             runbook: '0 in healthy history - Check the webhook signer for the affected SFU. Confirm issuer names and bound providers for unknown_key or foreign_room. Sustained `signature_failed` means the `livekit-sfu-api-keys` Secret drifted between the SFU and waddle-server (or something unauthenticated is posting at the endpoint); `decode_failed` means LiveKit changed a payload shape we parse. Rejected deliveries are dropped, so participant-left cleanup stops and ghost Muji occupants accumulate until the 60s reconciler sweeps them.'
             summary: Inbound LiveKit webhooks are being rejected - SFU participant cleanup is not being applied.
+        - alert: LiveKitWebhookRateLimited
+          expr: sum(increase(waddle_call_webhook_events_total{outcome="rate_limited"}[30m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: waddle
+          annotations:
+            runbook: '0 in healthy history - Webhook deliveries that entered through the gateway were refused with 429 before authentication, because one source exceeded 50 deliveries/s (burst 100) or all outside sources together exceeded 256/s or 32 in progress for longer than 250 ms. The refusal happens before any key is read, so the series carries no tenant or SFU. Two readings. A flood of unauthenticated requests at /api/v1/livekit/webhook: the limit is doing its job; find the source in the gateway access logs (the server does not log refused requests) and block it there if it persists. Or a dedicated SFU that delivers through the public hostname is over its allowance: its LiveKit logs show `failed to send webhook` with status 429, and an event refused on all five attempts (0, 1, 3, 7, 15 s) is dropped, so compare with `outcome="received"` for `sfu="dedicated"` and with ghost Muji occupants until the 60s reconciler sweeps them. The shared SFU delivers over the in-cluster Service and is never counted here; if the shared SFU is throttled the series is `outcome="retryable_failure"` with `sfu="unknown"`. Limits and their derivation are in infrastructure/waddle.cloud/docs/livekit-webhooks.md. https://github.com/waddle-social/waddle/issues/1556'
+            summary: LiveKit webhook deliveries from outside the cluster are being rate-limited.
         - alert: LiveKitWebhookSilent
           expr: (sum(increase(waddle_call_webhook_events_total{outcome="received"}[6h])) or vector(0)) == 0 and sum(increase(waddle_call_setup_ok_total[6h])) > 0
           for: 1h

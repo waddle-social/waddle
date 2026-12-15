@@ -25,14 +25,14 @@ use crate::call_binding_runtime::CallBindingManagerError;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration as StdDuration, Instant};
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
 
 use axum::body::Bytes;
-use axum::extract::{Extension, Request, State};
+use axum::extract::Extension;
 use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::middleware;
+use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
 use chrono::{DateTime, Utc};
@@ -40,10 +40,10 @@ use jid::{BareJid, FullJid};
 use tracing::{debug, info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    validate_webhook_authorization_header, verify_webhook_signature, webhook_issuer, AdminCallSite,
-    CallBindingId, CallCorrelationId, CallId, CallRoomOwner, LiveKitWebhookEvent, ObservedCallSids,
-    ParticipantEnvelope, RoomEnvelope, RoomSid, SfuReconciler, SidObservationDisposition,
-    TeardownDisposition, WebhookRoom, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
+    verify_webhook_signature, webhook_issuer, AdminCallSite, CallBindingId, CallCorrelationId,
+    CallId, CallRoomOwner, LiveKitWebhookEvent, ObservedCallSids, ParticipantEnvelope,
+    RoomEnvelope, RoomSid, SfuReconciler, SidObservationDisposition, TeardownDisposition,
+    WebhookRoom, WebhookVerifyError, RECONCILE_GRACE_SECONDS,
 };
 use waddle_xmpp::telemetry::attributes::{
     MetricAttribute, SfuLabel, TenantLabel, WebhookEventType, WebhookOutcome,
@@ -55,78 +55,27 @@ use super::muc_muji_clear::{
     enqueue_muji_presence_clear_only, DepartureEvidence, WebhookEffectOutcome,
 };
 use super::webhook_delivery::{WebhookDeliveryObservation, WebhookDeliveryStore, WebhookEventId};
+use super::webhook_ingress::{admit_webhook_ingress, WebhookIngress, WebhookIngressLimits};
 use super::websocket::{note_participant_left_by_call_id, WebSocketState};
 use crate::server::tenant_runtime::TenantRuntime;
 
 /// One endpoint authenticates every SFU and routes verified deliveries
 /// to the owning tenant's ledger.
 pub fn router(websocket_state: Arc<WebSocketState>) -> Router {
+    router_with_limits(websocket_state, WebhookIngressLimits::PRODUCTION)
+}
+
+pub(crate) fn router_with_limits(
+    websocket_state: Arc<WebSocketState>,
+    limits: WebhookIngressLimits,
+) -> Router {
     Router::new()
         .route("/api/v1/livekit/webhook", post(livekit_webhook_handler))
         .layer(Extension(websocket_state))
         .layer(middleware::from_fn_with_state(
-            Arc::new(WebhookIngressBudget::new(512, 32)),
+            Arc::new(WebhookIngress::new(limits)),
             admit_webhook_ingress,
         ))
-}
-
-/// A bounded per-router ingress budget, independent of the untrusted room
-/// name or remote identity. Bound verification work before parsing claims
-/// or opening a tenant ledger.
-struct WebhookIngressBudget {
-    per_second: usize,
-    window: Mutex<(Instant, usize)>,
-    concurrent: tokio::sync::Semaphore,
-}
-
-impl WebhookIngressBudget {
-    fn new(per_second: usize, concurrent: usize) -> Self {
-        Self {
-            per_second,
-            window: Mutex::new((Instant::now(), 0)),
-            concurrent: tokio::sync::Semaphore::new(concurrent),
-        }
-    }
-
-    fn try_enter_at(&self, now: Instant) -> Option<tokio::sync::SemaphorePermit<'_>> {
-        let permit = self.concurrent.try_acquire().ok()?;
-        let mut window = self
-            .window
-            .lock()
-            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-        if now.saturating_duration_since(window.0) >= StdDuration::from_secs(1) {
-            *window = (now, 0);
-        }
-        if window.1 >= self.per_second {
-            return None;
-        }
-        window.1 += 1;
-        Some(permit)
-    }
-}
-
-async fn admit_webhook_ingress(
-    State(budget): State<Arc<WebhookIngressBudget>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let auth = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-    if validate_webhook_authorization_header(auth).is_err() {
-        return reject_unverified_webhook(WebhookOutcome::SignatureFailed).into_response();
-    }
-    let Some(_permit) = budget.try_enter_at(Instant::now()) else {
-        record_webhook_outcome(
-            TenantLabel::UNKNOWN,
-            SfuLabel::Unknown,
-            WebhookEventType::Unknown,
-            WebhookOutcome::RetryableFailure,
-        );
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    };
-    next.run(request).await
 }
 
 /// Why a delivery has no tenant ledger to run against.
@@ -739,6 +688,7 @@ pub(crate) fn register_webhook_counters() {
         WebhookOutcome::UnknownKey,
         WebhookOutcome::DecodeFailed,
         WebhookOutcome::RetryableFailure,
+        WebhookOutcome::RateLimited,
     ] {
         add_webhook_event(
             0,
@@ -1498,79 +1448,6 @@ mod tests {
     use waddle_xmpp::xep::xep0167::MediaKind;
     use waddle_xmpp::xep::xep0272::{Creator, Muji, MujiContent};
 
-    #[test]
-    fn webhook_ingress_budget_bounds_both_rate_and_concurrent_lookups() {
-        let budget = WebhookIngressBudget::new(2, 1);
-        let now = Instant::now();
-        let first = budget.try_enter_at(now).expect("first request");
-        assert!(budget.try_enter_at(now).is_none(), "in-flight bound");
-        drop(first);
-        drop(budget.try_enter_at(now).expect("second request"));
-        assert!(budget.try_enter_at(now).is_none(), "per-window bound");
-        assert!(budget
-            .try_enter_at(now + StdDuration::from_secs(1))
-            .is_some());
-    }
-
-    #[tokio::test]
-    async fn webhook_ingress_rejects_overload_before_dispatching_lookup_work() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tower::ServiceExt;
-
-        let dispatched = Arc::new(AtomicUsize::new(0));
-        let budget = Arc::new(WebhookIngressBudget::new(1, 1));
-        let calls = Arc::clone(&dispatched);
-        let app = Router::new()
-            .route(
-                "/",
-                post(move || {
-                    let calls = Arc::clone(&calls);
-                    async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        StatusCode::OK
-                    }
-                }),
-            )
-            .layer(middleware::from_fn_with_state(
-                budget,
-                admit_webhook_ingress,
-            ));
-        let request = |auth: &str| {
-            Request::builder()
-                .method("POST")
-                .uri("/")
-                .header(axum::http::header::AUTHORIZATION, auth)
-                .body(axum::body::Body::empty())
-                .expect("fixture request")
-        };
-        assert_eq!(
-            app.clone()
-                .oneshot(request("malformed"))
-                .await
-                .expect("reply")
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        // A compact, syntactically valid fixture JWT reaches the handler;
-        // this test does not authenticate it or select a real room.
-        assert_eq!(
-            app.clone()
-                .oneshot(request("Bearer a.b.c"))
-                .await
-                .expect("reply")
-                .status(),
-            StatusCode::OK
-        );
-        assert_eq!(
-            app.oneshot(request("Bearer d.e.f"))
-                .await
-                .expect("reply")
-                .status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
-        assert_eq!(dispatched.load(Ordering::SeqCst), 1);
-    }
-
     #[derive(Clone, Default)]
     struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
 
@@ -1772,6 +1649,7 @@ mod tests {
             ("unknown", "signature_failed"),
             ("unknown", "decode_failed"),
             ("unknown", "retryable_failure"),
+            ("unknown", "rate_limited"),
             ("participant_joined", "received"),
             ("participant_left", "received"),
             ("participant_connection_aborted", "received"),

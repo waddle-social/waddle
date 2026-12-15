@@ -996,6 +996,15 @@ The referenced Secret must contain the signing pair in `keys.yaml`.
 If `webhookSecretFile` is set, it must hold the secret of the key named by
 `webhook.apiKey`.
 
+Use the in-cluster Service URL whenever the SFU runs in the server's cluster.
+A delivery to the public hostname comes through the gateway and is
+rate-limited per source address, even when it is sent from inside the
+cluster. An SFU outside the cluster has to use the public hostname; give each
+such SFU its own egress address, because SFUs behind one address share one
+allowance. When it is throttled, LiveKit logs `failed to send webhook` with
+status 429 and the server counts `outcome="rate_limited"`. See
+[Webhook routing](#webhook-routing) for the limits.
+
 ## Webhook routing
 
 All SFUs deliver to `/api/v1/livekit/webhook`. The server reads the issuer
@@ -1042,13 +1051,20 @@ participant event must also carry the bound call's incarnation ID. A
 temporary binding or ledger failure after authentication returns HTTP 503
 so LiveKit can retry. The server never creates a call from a webhook.
 
-The webhook router bounds syntactically valid requests before performing any
-tenant or binding lookup: a shared per-router fixed window permits 512
-requests per second and at most 32 deliveries in progress. Excess requests
-receive `429` without tenant lookup or an acknowledgement; LiveKit can retry
-them after the overload clears. This is a capacity bound shared across all
-tenants on that router, not an authenticated tenant quota. It keeps no
-per-caller state keyed by an unverified token, room name or client address.
+The webhook router limits deliveries before it reads a body, looks up a
+signing key or resolves a tenant. Which limits apply depends on how the
+delivery arrived:
+
+| Delivery | Limits | Over the limit |
+|---|---|---|
+| Sent straight to the in-cluster Service (the shared SFU, and a dedicated SFU in the cluster) | 512 started per second and 32 in progress, shared by all such deliveries | `429`, counted as `retryable_failure` |
+| Forwarded by the gateway (a dedicated SFU posting to the public hostname, and anything else from outside) | Per source address: 50 per second, burst 100. All sources together: 256 started per second and 32 in progress. The body must arrive within 2 seconds and fit in 64 KiB | `429`, counted as `rate_limited` |
+
+A flood from outside therefore cannot use up the budget the shared SFU's
+deliveries run on. These are capacity bounds, not authenticated tenant quotas.
+LiveKit retries a `429` up to four times over 15 seconds, then drops the event.
+The classification, its trust assumption and the derivation of the numbers are
+in [LiveKit webhook delivery](../../infrastructure/waddle.cloud/docs/livekit-webhooks.md#rate-limits).
 
 Each tenant keeps its own delivery ledger (`webhook_deliveries`, in the tenant's
 own database, rows keyed by tenant). A delivery is deduplicated against its own
@@ -1075,7 +1091,7 @@ delivery or request no tenant owns are all `unknown`.
 | `waddle.call.setup.attempted` | counter | none | Jingle `session-initiate`s of the tenant. |
 | `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
 | `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
-| `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, and `unknown_tenant` use `tenant="unknown"`. |
+| `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, `rate_limited` and `unknown_tenant` use `tenant="unknown"`. |
 | `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant, as this replica sees them. |
 | `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
 | `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
@@ -1093,7 +1109,7 @@ Startup zero-registers only the `tenant="unknown"` series of the setup and
 webhook counters: the served set is published after startup and changes with
 manifest reloads, so a tenant's own series appears with its first call. The
 reliability alerts (`CallSetupFailureRate`, `LiveKitWebhookRejections`,
-`LiveKitWebhookSilent`) sum across `tenant` and remain deployment-wide; break
+`LiveKitWebhookRateLimited`, `LiveKitWebhookSilent`) sum across `tenant` and remain deployment-wide; break
 them down by `tenant` when one fires. Per-tenant quota alerting is a follow-up:
 `sum by (tenant) (increase(waddle_call_setup_failed_total{reason="calls_quota_exceeded"}[1h]))`
 is the query to build it on once an operator picks a threshold.

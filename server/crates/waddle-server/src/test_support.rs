@@ -468,6 +468,29 @@ pub fn livekit_webhook_router(state: Arc<WebSocketState>) -> axum::Router {
     crate::server::routes::livekit_webhook::router(state)
 }
 
+/// The LiveKit webhook route's pre-authentication admission.
+#[cfg(feature = "test-support")]
+pub use crate::server::routes::webhook_ingress::{
+    BudgetLimits, OutsideLimits, SourceLimits, WebhookAdmission, WebhookIngress,
+    WebhookIngressLimits, WebhookRefusal,
+};
+
+/// Mount the real LiveKit webhook route with explicit pre-authentication
+/// limits, so a suite can spend an allowance without racing its refill.
+#[cfg(feature = "test-support")]
+pub fn livekit_webhook_router_with_limits(
+    state: Arc<WebSocketState>,
+    limits: WebhookIngressLimits,
+) -> axum::Router {
+    crate::server::routes::livekit_webhook::router_with_limits(state, limits)
+}
+
+/// Export the webhook series a fresh pod zero-registers at startup.
+#[cfg(feature = "test-support")]
+pub fn register_livekit_webhook_counters() {
+    crate::server::routes::livekit_webhook::register_webhook_counters();
+}
+
 /// Mount the production application middleware around the real webhook and
 /// WebSocket routes, against a manager-enabled fixture.
 #[cfg(feature = "test-support")]

@@ -1792,6 +1792,9 @@ pub enum WebhookOutcome {
     UnknownTenant,
     /// A delivery naming an isolated probe room, bypassing call processing.
     ProbeRoom,
+    /// A delivery from outside the cluster refused over its rate limit,
+    /// before authentication.
+    RateLimited,
 }
 
 impl sealed::Sealed for WebhookOutcome {}
@@ -1812,6 +1815,7 @@ impl MetricAttribute for WebhookOutcome {
             Self::PermanentFailure => "permanent_failure",
             Self::UnknownTenant => "unknown_tenant",
             Self::ProbeRoom => "probe_room",
+            Self::RateLimited => "rate_limited",
         }
     }
 }
