@@ -1,0 +1,269 @@
+# livekit-sfu chart
+
+This chart installs one LiveKit SFU: the `livekit` container in
+`templates/deployment.yaml`, together with its Services, ConfigMap and Cilium
+policy. The chart does not include coturn, the store, the recorder or the
+captioning worker yet (see the `waddle.social/component-versions` annotation
+in `Chart.yaml`). The chart also fixes `replicaCount` at 1, so a new pod ends
+every call on the release.
+
+The [tenant install guide](../../../../docs/operations/tenant-calls.md#stand-up-a-dedicated-sfu-from-the-chart)
+covers the values that each release must set. This file covers the image,
+the probes, the rules that future components must follow, and rollback.
+
+## Image
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `image.repository` | `livekit/livekit-server` | Image name. |
+| `image.tag` | `v1.13.11@sha256:25cd902d…3d20` | Version tag followed by the digest of its multi-arch index. |
+| `image.pullPolicy` | `IfNotPresent` | Kubelet pull policy. |
+
+The container image is `<repository>:<tag>`, for example
+`livekit/livekit-server:v1.13.11@sha256:…`. When a reference has a digest,
+the runtime pulls by the digest and ignores the tag. The tag stays in the
+reference so that a person can read the version. The chart rejects an
+`image.tag` that is not a version tag followed by `@sha256:` and 64 hex
+digits. That rule covers overrides too: a release cannot run an image that
+is identified only by its tag.
+
+The digest goes in `image.tag` rather than in a separate key. Renovate reads
+the adjacent `repository` and `tag` lines of `values.yaml` and
+`gitops/livekit-sfu/helmrelease.yaml` and updates the version and the digest
+together. A separate digest key would keep the old digest after a tag bump,
+and the pod would keep running the old image.
+
+### Bump the SFU image
+
+Renovate opens these pull requests itself (see the
+[LiveKit release policy](../../docs/livekit-versions.md)). To bump by hand,
+from `infrastructure/waddle.cloud`:
+
+1. Resolve the digest of the index, not of a single-platform manifest:
+
+   ```sh
+   crane digest livekit/livekit-server:v1.13.12
+   # or: skopeo inspect --raw docker://docker.io/livekit/livekit-server:v1.13.12 | shasum -a 256
+   ```
+
+2. Set the same `tag: v1.13.12@sha256:<digest>` in `charts/livekit-sfu/values.yaml`
+   and in `spec.values.image` of `gitops/livekit-sfu/helmrelease.yaml`.
+3. From the repository root, run `bun scripts/sync-livekit-chart.ts`. It
+   sets `appVersion` and the `sfu` entry of `waddle.social/component-versions`
+   to the tag without the digest, and bumps the chart's patch version.
+4. Run `bash scripts/check_livekit_chart.sh` and the config gate in
+   [livekit-upgrade-1.13.md](../../docs/livekit-upgrade-1.13.md#config-gate-evidence-2026-12-08)
+   against the new image.
+
+`TestLivekitProductionChartAndImageVersionsAgree` fails if the tag in the
+defaults and the tag in the production release differ, if either has no
+digest, or if `appVersion` is not the tag without its digest.
+
+Merging an image change in `helmrelease.yaml` replaces the production pod,
+including when the chart pin stays the same. Merge it in a window with no
+calls.
+
+## Probes
+
+All three probes send `GET /` to the `http` port (`livekit.port`, 7880).
+livekit-server v1.13.11 does not have a separate health endpoint. `/` returns 200
+while the node-stats loop, which runs every 2 s, has run within the last 4 s.
+Otherwise it returns 406. While the process is still starting, nothing listens on
+the port, so the connection is refused. The chart's network policy already
+admits kubelet on this port.
+
+| Value | Default | Effect |
+| --- | --- | --- |
+| `probes.startup.periodSeconds` | 5 | |
+| `probes.startup.timeoutSeconds` | 3 | |
+| `probes.startup.failureThreshold` | 36 | The container has 180 s to answer before kubelet restarts it. |
+| `probes.startup.terminationGracePeriodSeconds` | 30 | A startup kill waits at most 30 s. |
+| `probes.readiness.periodSeconds` | 5 | |
+| `probes.readiness.timeoutSeconds` | 3 | |
+| `probes.readiness.failureThreshold` | 2 | About 10 s after the pod stops answering, it leaves the endpoints of every Service. |
+| `probes.readiness.successThreshold` | 1 | One answer returns it. |
+| `probes.liveness.periodSeconds` | 10 | |
+| `probes.liveness.timeoutSeconds` | 5 | |
+| `probes.liveness.failureThreshold` | 6 | After 60 s with no answer, kubelet restarts the container. |
+| `probes.liveness.terminationGracePeriodSeconds` | 60 | A liveness kill waits at most 60 s. |
+
+Each map is copied into its probe, so any other
+[probe field](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#Probe)
+except the handler can be set as well.
+
+### Startup: why 180 s
+
+With `rtc.use_external_ip: true`, livekit-server v1.13.11 resolves its
+public address while it validates its configuration, before it opens any
+listener
+([`determineIP`](https://github.com/livekit/mediatransportutil/blob/dd8e31a0adc0/pkg/rtcconfig/ip.go#L35-L60),
+called from
+[`RTC.Validate`](https://github.com/livekit/livekit/blob/v1.13.11/pkg/config/config.go#L718)):
+
+- It makes 3 attempts. Each attempt asks the 3 default STUN servers in turn
+  and waits up to 5 s for each answer, under a deadline of 30 s per attempt
+  (3 × (5 s ping + 5 s validation)). It pauses 0.5 s after each failure. The
+  bound is 3 × 30 s + 1.5 s = 91.5 s. When the servers simply do not answer,
+  the attempts take 3 × 3 × 5 s + 1.5 s = 46.5 s.
+- `NewWebRTCConfig` then maps each local address to its external address.
+  A 5 s timer caps this step. The first answer resets the timer to 1 s, so
+  the step takes at most 6 s.
+- The first node-stats update that makes `/` return 200 runs 2 s after the
+  router starts.
+
+The worst case is 99.5 s, so the chart allows 180 s. The extra time covers
+a CPU-starved start and slow DNS. Lookups for the STUN host names are not
+bound by the deadline. Before this change the pod had no startup probe.
+The default liveness timing (3 × 10 s) killed a pod after 30 s, while
+discovery could still succeed. `cmd/livekit_probes_test.go` requires a
+startup budget of at least 100 s.
+
+Observed on 2026-12-15 with the production config, the digest-pinned
+linux/amd64 image and Docker on arm64:
+
+- When STUN answered, `/` returned 200 after 9 s. This included the 5 s
+  mapping timer, because Docker NAT failed the external-address check.
+- When every STUN answer was dropped, livekit-server exited by itself
+  after 48 s with `could not resolve external IP: context deadline
+  exceeded`.
+
+Without STUN the process exits by itself, and no probe setting changes
+that. The 180 s budget only keeps kubelet from killing a start that would
+have succeeded. Keep `probes.startup` below the timeout of the Helm upgrade
+(the Flux default is 5 minutes). Otherwise Flux would roll back a start that
+is slow but healthy.
+
+### Readiness: leave the Services quickly
+
+Readiness controls the endpoints of every Service of the release, including
+the RTC and TURN NodePorts, not only signalling. Two misses 5 s apart remove
+the pod. That happens only when the stats loop has stalled for about 10 s, so
+garbage-collection pauses and short CPU bursts do not trip it.
+
+### Liveness: restart only a dead process
+
+A restart ends every call on the single pod, so liveness waits for six
+misses 10 s apart, each allowed 5 s. A process that has not answered for a
+minute is no longer carrying calls. On SIGTERM, livekit-server waits for
+every participant to leave
+([`Stop`](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/server.go#L375-L399)).
+The pod allows that for `terminationGracePeriodSeconds: 18000`. A process
+that stopped answering cannot drain, so the liveness and startup probes set
+their own short grace period. Without one, a liveness kill could wait five
+hours.
+
+## Rules for future components
+
+Coturn (#1447), the store (#1534, #1535), the recorder (#1564) and the
+captioning worker (#1524) must follow the same rules when they are added:
+
+- Each one is turned on with its own `<component>.enabled` value.
+- Its image is in `<component>.image` with adjacent `repository` and `tag`
+  keys. The tag is a version followed by `@sha256:<index digest>`. The
+  validation in `validations.yaml` must also cover the component, and the
+  component goes in the `waddle.social/component-versions` annotation.
+- It has distinct startup, readiness and liveness probes on its own health
+  endpoint, with timings under `<component>.probes` and the reasoning
+  recorded here. Use the component's real health signal, such as a coturn
+  status listener or a store `PING`, and not just an open port.
+- Startup is sized to the component's own worst case. Liveness is
+  conservative wherever a restart ends calls or recordings. A probe kill
+  has a short `terminationGracePeriodSeconds` if the pod drains for a long
+  time.
+- Render tests in `cmd/livekit_*_test.go` assert the probes and the digest,
+  as `cmd/livekit_probes_test.go` does for the SFU.
+- Rollback for the component is added below.
+
+## Rollback
+
+You can roll back three things: the chart version, the image, and the values.
+Published chart versions never change, so a chart rollback selects an
+earlier version. It does not republish one.
+
+Effect on live calls: any rollback that changes the pod template replaces
+the only pod. That includes the image, the probes, the environment, and the
+rendered `config.yaml` through `checksum/config`. Treat such a rollback as
+ending every call and do it in a window with no calls. The old pod gets
+SIGTERM and waits for its participants for up to 18000 s. Whether existing
+media still reaches a pod that is terminating depends on the Service load
+balancer, and nobody has verified it. Changes to the Services or the
+network policy alone do not replace the pod, but they can cut media. No SFU
+state is persisted, so nothing needs to migrate back.
+
+### The shared release, managed by Flux
+
+`gitops/livekit-sfu/helmrelease.yaml` describes the production release,
+`livekit-sfu` in namespace `livekit`. It ships in the `gitops-livekit-sfu`
+artifact. If an upgrade fails, Flux rolls it back by itself
+(`upgrade.remediation`: one retry, then `rollback`). For any other
+rollback, use Git:
+
+1. Revert the change, or edit `helmrelease.yaml`:
+   - chart: set `spec.chart.spec.version` to the earlier published version;
+   - image: set `spec.values.image.tag` to the earlier `tag@sha256:digest`;
+   - values: restore the earlier `spec.values`.
+2. Merge in a window with no calls. On `main`, `gitopsPush` publishes the
+   artifact, and Flux applies it within 5 minutes (the OCIRepository
+   interval). To apply it sooner:
+
+   ```sh
+   flux reconcile source oci livekit-sfu -n flux-system
+   flux reconcile kustomization infra-livekit-sfu -n flux-system
+   flux reconcile helmrelease livekit-sfu -n livekit --with-source
+   ```
+
+3. Check the result:
+
+   ```sh
+   flux get helmreleases -n livekit
+   helm history livekit-sfu -n livekit
+   kubectl -n livekit get deploy livekit-sfu \
+     -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+   kubectl -n livekit rollout status deploy/livekit-sfu
+   ```
+
+If you cannot wait for a merge, suspend Flux first. Drift detection is on,
+so Flux would undo a manual change on its next reconciliation. Then roll
+back with Helm:
+
+```sh
+flux suspend kustomization infra-livekit-sfu -n flux-system
+flux suspend helmrelease livekit-sfu -n livekit
+helm history livekit-sfu -n livekit
+helm rollback livekit-sfu <REVISION> -n livekit --wait --timeout 10m
+```
+
+Put the same state in Git, then resume Flux with
+`flux resume helmrelease livekit-sfu -n livekit` and
+`flux resume kustomization infra-livekit-sfu -n flux-system`.
+
+### A release installed by hand for a tenant
+
+For a release installed with `helm upgrade --install` (for example
+`tenant-a`, as in the tenant install guide), keep its values file under
+version control:
+
+```sh
+helm history tenant-a -n livekit
+# Return to an earlier revision: chart version, image and values together.
+helm rollback tenant-a <REVISION> -n livekit --wait --timeout 10m
+# Or move one thing: restore the earlier image.tag (with its digest) or
+# values in tenant-a-values.yaml, and give the chart version explicitly.
+helm upgrade tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
+  --version <CHART_VERSION> -n livekit -f tenant-a-values.yaml --wait --timeout 10m
+```
+
+Chart versions before 0.5.0 have no `probes` values and do not check the
+digest. They ignore the `probes` keys, and they still use a
+`tag@sha256:digest` as the image reference.
+
+For the LiveKit v1.11 to v1.13 upgrade specifically, the steps are in
+[livekit-upgrade-1.13.md](../../docs/livekit-upgrade-1.13.md#rollback).
+
+## Strict configuration
+
+The container starts without `--disable-strict-config`. #3562 removed the
+flag, and `TestLivekitPrometheusConfigAndPortsAgree` keeps it out. Use the
+config gate in
+[livekit-upgrade-1.13.md](../../docs/livekit-upgrade-1.13.md#config-gate-evidence-2026-12-08)
+to check the rendered production config against a new image.

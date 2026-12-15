@@ -87,14 +87,14 @@ func TestLivekitProductionChartAndImageVersionsAgree(t *testing.T) {
 	// Production intentionally stays on 0.2.0 until #3645; publishing
 	// the multi-release chart must not roll the shared SFU.
 	local, err := version.ParseSemantic(chart.Version)
-	if hr.Spec.Chart.Spec.Version != "0.2.0" || err != nil || local.LessThan(version.MustParseSemantic("0.4.0")) {
-		t.Fatalf("production chart version = %q, local chart version = %q; want 0.2.0 and at least 0.4.0 until #3645", hr.Spec.Chart.Spec.Version, chart.Version)
+	if hr.Spec.Chart.Spec.Version != "0.2.0" || err != nil || local.LessThan(version.MustParseSemantic("0.5.0")) {
+		t.Fatalf("production chart version = %q, local chart version = %q; want 0.2.0 and at least 0.5.0 until #3645", hr.Spec.Chart.Spec.Version, chart.Version)
 	}
-	// The deployment and defaults must agree on the whole pin. Chart
-	// metadata describes the release, independent of its optional digest.
+	// The deployment and defaults must agree on the whole pin, digest
+	// included. Chart metadata names the release without the digest.
 	tag, digest, pinned := strings.Cut(values.Image.Tag, "@")
-	if pinned && !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(digest) {
-		t.Fatalf("invalid LiveKit image digest %q", digest)
+	if !pinned || !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(digest) {
+		t.Fatalf("LiveKit image %q must be pinned by a sha256 digest", values.Image.Tag)
 	}
 	if chart.AppVersion != tag || values.Image.Tag != hr.Spec.Values.Image.Tag {
 		t.Fatalf("chart appVersion %q, default image %q, production image %q must agree", chart.AppVersion, values.Image.Tag, hr.Spec.Values.Image.Tag)

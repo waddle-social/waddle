@@ -9,6 +9,9 @@
 {{- fail "podLabels must not override the network policy's release selector" -}}
 {{- end -}}
 {{- end -}}
+{{- if not (regexMatch "^v?[0-9][a-zA-Z0-9._-]*@sha256:[a-f0-9]{64}$" (toString .Values.image.tag)) -}}
+{{- fail "image.tag must be a version tag pinned by digest, for example v1.13.11@sha256:<64 hex digits>: see the chart README" -}}
+{{- end -}}
 {{- if and .Values.serviceAccount.create .Values.serviceAccount.name -}}
 {{- fail "serviceAccount.name is only supported when serviceAccount.create=false" -}}
 {{- end -}}

@@ -37,7 +37,7 @@ spec:
   values:
     image:
       repository: livekit/livekit-server
-      tag: v1.13.11
+      tag: v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
     apiKeys:
       existingSecret: livekit-sfu-api-keys
     webhook:

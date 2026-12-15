@@ -44,8 +44,11 @@ before the required PR smoke check can run.
 
 As each companion lands, put its image in `coturn.image`, `store.image`,
 `recorder.image` or `captioning-worker.image` under the chart's values.
-Use adjacent `repository` and `tag` keys as for the SFU, with a versioned
-tag optionally followed by `@sha256:…`. Keep overrides in the same shape.
+Use adjacent `repository` and `tag` keys as for the SFU: a versioned tag
+followed by `@sha256:` and the digest of the image index. The chart rejects
+a tag without a digest. Keep overrides in the same shape. The
+[chart README](../charts/livekit-sfu/README.md#rules-for-future-components)
+lists the rest of the rules for components, probes included.
 The image name comes from the chart, so either Valkey or Redis works.
 For captions, use `livekit-agents` in `pyproject.toml` or `requirements*.txt`,
 or `@livekit/agents` in a Bun workspace. These rules stay idle until the

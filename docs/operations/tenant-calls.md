@@ -619,10 +619,10 @@ See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.4.0**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.5.0**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.4.0 | Companion ticket |
+| Component | Version in 0.5.0 | Companion ticket |
 | --- | --- | --- |
 | LiveKit SFU | v1.13.11 | included |
 | coturn | not included | #1447 |
@@ -687,8 +687,12 @@ turn:
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.4.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.5.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
+
+The [chart README](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md)
+describes the digest-pinned image, the startup, readiness and liveness probes
+and their defaults, and how to roll a release back.
 
 Configure an HTTPS listener and WebSocket route to `tenant-a:7880` and
 provision a certificate for the public host. The server also reaches the
@@ -721,7 +725,7 @@ Install the matching secret files in the tenant's server-side secret directory
 or use the operator's `spec.secretRef` as described below. Do not put secret
 contents, the TLS private key, or the SFU's pod mount paths in the manifest.
 
-**Current TURN limit:** 0.4.0 still runs LiveKit's embedded TURN service,
+**Current TURN limit:** 0.5.0 still runs LiveKit's embedded TURN service,
 which cannot authenticate the coturn REST-style credentials Waddle issues
 through XEP-0215. It does not generate a TURN REST shared secret. Until #1447,
 provision a compatible coturn service separately for a complete dedicated
