@@ -199,6 +199,33 @@ async function verifyPlaintextHashes(
 }
 
 const inFlightDecryptionCache = new Map<string, Promise<Blob>>();
+// A row can disappear before its turn. Keep waiting subscribers separate
+// from active work so unmount never aborts another row's shared download.
+const MAX_ACTIVE_PREVIEWS = 4;
+const waitingPreviews = new Map<string, Set<() => void>>();
+
+export function scheduleEncryptedPreview(key: string, start: () => void): (() => void) | undefined {
+  if (inFlightDecryptionCache.size < MAX_ACTIVE_PREVIEWS || inFlightDecryptionCache.has(key) || decryptedBlobs.has(key)) {
+    start();
+    return;
+  }
+  const subscribers = waitingPreviews.get(key) ?? new Set();
+  subscribers.add(start);
+  waitingPreviews.set(key, subscribers);
+  return () => {
+    subscribers.delete(start);
+    if (!subscribers.size && waitingPreviews.get(key) === subscribers) waitingPreviews.delete(key);
+  };
+}
+
+function resumePreviews(): void {
+  for (const [key, subscribers] of waitingPreviews) {
+    if (inFlightDecryptionCache.size >= MAX_ACTIVE_PREVIEWS) break;
+    waitingPreviews.delete(key);
+    for (const start of subscribers) start();
+  }
+}
+
 // Rows own their object URLs. Only verified bytes survive a row unmount.
 const decryptedBlobs = new Map<string, Blob>();
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
@@ -206,6 +233,7 @@ const MAX_CACHE_ENTRIES = 64;
 let cachedBytes = 0;
 
 export function clearEncryptedAttachmentCache(): void {
+  waitingPreviews.clear();
   inFlightDecryptionCache.clear();
   decryptedBlobs.clear();
   cachedBytes = 0;
@@ -257,6 +285,12 @@ export async function decryptEncryptedAttachment(
   })();
 
   inFlightDecryptionCache.set(cacheKey, task);
+  // A direct download bypassed the queue. Share it with waiting rows.
+  const waiting = waitingPreviews.get(cacheKey);
+  if (waiting) {
+    waitingPreviews.delete(cacheKey);
+    for (const start of waiting) start();
+  }
   try {
     const blob = await task;
     // A previous account's request can finish after the cache was cleared.
@@ -265,6 +299,7 @@ export async function decryptEncryptedAttachment(
   } finally {
     if (inFlightDecryptionCache.get(cacheKey) === task) {
       inFlightDecryptionCache.delete(cacheKey);
+      resumePreviews();
     }
   }
 }

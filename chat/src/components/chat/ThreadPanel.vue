@@ -3,7 +3,7 @@ import { timelineRowKey } from "@/lib/timeline-row-key";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance, type Ref } from "vue";
 import { CornerDownRight } from "lucide-vue-next";
 import { css } from "styled-system/css";
-import { separator, waddle } from "styled-system/recipes";
+import { btn, separator, waddle } from "styled-system/recipes";
 import JumpToLatestButton from "./JumpToLatestButton.vue";
 import { useJumpToLiveEdge } from "@/ui/use-jump-to-live-edge";
 import MessageCard from "@/components/chat/MessageCard.vue";
@@ -740,14 +740,22 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
       :class="loadingScrollClass"
       @scroll="onThreadScroll"
     >
-      <div :class="loadingClass" role="status">
+      <button
+        v-if="activeThreadId && hasOlderReplies && !isLoadingOlderReplies"
+        type="button"
+        :class="btn({ size: 'sm' })"
+        @click="emit('loadOlder', activeThreadId)"
+      >
+        Load older replies
+      </button>
+      <div v-else :class="loadingClass" role="status">
         <span :class="loaderClass" aria-hidden="true"><i></i><i></i><i></i></span>
         Loading thread…
       </div>
     </div>
 
     <div
-      v-if="activeEntry?.directChildren.length === 0 && !hideComposer"
+      v-if="activeEntry?.directChildren.length === 0 && !hideComposer && !hasOlderReplies && !isLoadingOlderReplies"
       :class="emptyRepliesClass"
     >
       No replies yet. Start the conversation.

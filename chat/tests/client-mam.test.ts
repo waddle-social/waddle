@@ -774,6 +774,47 @@ describe("MUC-PM classification and archive isolation (#1256, #1281)", () => {
     clearDmCallActivities();
   });
 
+  test("concurrent call scans share work and complete account coverage narrows peer history", async () => {
+    clearDmCallActivities();
+    const stamp = new Date(Date.now() - 10_000).toISOString();
+    const proposal = archivedDm("proposal", "", stamp);
+    proposal.call_event = {
+      kind: "propose", from: PEER, to: SELF, sid: "same-time", media: { audio: true, video: false },
+    };
+    let accountScans = 0;
+    const starts: Array<string | undefined> = [];
+    const { pager } = createPager({
+      fetch_personal_history_page: async () => {
+        accountScans++;
+        return page([archivedDm("latest", "hello", stamp)], { complete: true });
+      },
+      fetch_dm_history_page: async (_, __, param) => {
+        starts.push(param.start);
+        return page([proposal], { complete: true });
+      },
+    });
+    await Promise.all([pager.hydrateRecentDmCallActivities(), pager.hydrateRecentDmCallActivities()]);
+    await Promise.all([pager.hydrateRecentDmCallActivity(PEER), pager.hydrateRecentDmCallActivity(PEER)]);
+    expect(accountScans).toBe(1);
+    expect(starts).toEqual([stamp]);
+    expect(readDmCallActivity(PEER)?.sid).toBe("same-time");
+    clearDmCallActivities();
+  });
+
+  test("an incomplete scan cannot shorten the next recovery window", async () => {
+    const stamp = new Date(Date.now() - 10_000).toISOString();
+    const starts: Array<string | undefined> = [];
+    const { pager } = createPager({
+      fetch_dm_history_page: async (_, __, param) => {
+        starts.push(param.start);
+        return { messages: [archivedDm("latest", "hello", stamp)], is_complete: starts.length > 1 };
+      },
+    });
+    for (let i = 0; i < 3; i++) await pager.hydrateRecentDmCallActivity(PEER);
+    expect(starts[1]! < stamp).toBe(true);
+    expect(starts[2]).toBe(stamp);
+  });
+
   test("global personal-history call hydration preserves ordinary bare DM calls", async () => {
     clearDmCallActivities();
     const ordinaryCall = archivedDm("ordinary-hydration-call", "", new Date().toISOString(), PEER);

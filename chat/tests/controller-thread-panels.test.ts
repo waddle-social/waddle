@@ -122,6 +122,17 @@ function makeHarness() {
 }
 
 describe("useThreadPanels thread stack", () => {
+  test("Escape reveals the unloaded parent of a nested thread link", async () => {
+    const h = makeHarness();
+    h.activeThreadStack.value = ["hidden", "parent", "child"];
+    h.activeRightPanel.value = "thread";
+    await nextTick();
+    h.activeThreadStack.value = h.activeThreadStack.value.slice(0, -1);
+    await nextTick();
+    expect(h.channelBackfill).toHaveBeenCalledWith("hidden");
+    h.scope.stop();
+  });
+
   test("openThread seeds the stack and backfills from the channel archive", () => {
     const h = makeHarness();
     h.panels.openThread("t1");

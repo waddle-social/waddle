@@ -72,13 +72,15 @@ describe("useDmMamPaging — DM thread backfill", () => {
     const xmppClient = { queryPersonalMamThreadPage } as unknown as BrowserXmppClient;
     const { paging, messages } = harness(xmppClient);
 
+    await Promise.all([paging.backfillThread("root-1"), paging.backfillThread("root-1")]);
     await paging.backfillThread("root-1");
+    expect(xmppClient.queryPersonalMamThreadPage).toHaveBeenCalledTimes(1);
 
     expect(queryPersonalMamThreadPage).toHaveBeenCalledTimes(1);
     expect(queryPersonalMamThreadPage.mock.calls[0]?.slice(0, 4)).toEqual([
       PEER,
       "root-1",
-      100,
+      30,
       { type: "latest" },
     ]);
     expect(messages.value.some((m) => m.id === "r1")).toBe(true);

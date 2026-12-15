@@ -1,5 +1,44 @@
 import type { Virtualizer, VirtualItem } from "@tanstack/vue-virtual";
 
+// A wheel burst, a touch gesture, a key press or a scrollbar drag can
+// request at most one page. A resize or a programmatic scroll cannot arm it.
+export function createHistoryPagingGate() {
+  let expires = 0;
+  let used = true;
+  let previousTop = 0;
+  let lastWheel = -Infinity;
+
+  function start(top: number, wheel = false) {
+    const now = performance.now();
+    if (!wheel || now - lastWheel > 200) used = false;
+    lastWheel = wheel ? now : -Infinity;
+    previousTop = top;
+    expires = now + 500;
+  }
+
+  function cancel() {
+    used = true;
+  }
+
+  function shouldLoad(el: HTMLElement, atStart: boolean, directedInput = false) {
+    if (used || performance.now() >= expires) return false;
+    const delta = el.scrollTop - previousTop;
+    previousTop = el.scrollTop;
+    if (!directedInput && (atStart ? delta >= 0 : delta <= 0)) return false;
+    expires = performance.now() + 500;
+    // Measure the actual sentinel. A thread can have a tall root below it.
+    const sentinel = el.querySelector("[data-older-history-sentinel]");
+    if (!sentinel) return false;
+    const bounds = sentinel.getBoundingClientRect();
+    const viewport = el.getBoundingClientRect();
+    if (bounds.bottom < viewport.top - 120 || bounds.top > viewport.bottom + 120) return false;
+    used = true;
+    return true;
+  }
+
+  return { start, cancel, shouldLoad };
+}
+
 type ListenerTarget = {
   addEventListener: (
     type: string,

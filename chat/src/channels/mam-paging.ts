@@ -24,6 +24,7 @@ import {
 } from "@/lib/displayed-state";
 import { getMdsDisplayedCandidates, mdsChatKey, setMdsDisplayed } from "@/lib/last-seen-store";
 import {
+  TIMELINE_PAGE_SIZE as PAGE_SIZE,
   advanceCursorWithBeforePage,
   advanceThreadCursor,
   classifyMamError,
@@ -36,7 +37,6 @@ import { hydratePinnedRoom, pinnedRoomsEpoch } from "@/stores/pinned-messages";
 import { ChannelPendingUpdates } from "@/channels/pending-updates";
 import type { ChannelLoadIntent } from "@/channels/room-access";
 
-const PAGE_SIZE = 100;
 const MAX_RECENT_ROOMS = 12;
 type RoomPage = Awaited<ReturnType<BrowserXmppClient["queryMamPage"]>>;
 
@@ -364,6 +364,12 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
         displayed,
       );
       if (displayed) setMdsDisplayed(mdsKey, displayed);
+      // Replies or mutations can occupy the entire page. There is no
+      // visible row to pin, but the explicit older-page button must work.
+      if (!feedTimeline.length && hasOlderMessages.value) {
+        initialLatestPagePinned = true;
+        return "loaded";
+      }
       const pinned = await scrollToPinnedEdgeAndPin();
       if (
         requestId !== messageRequestId ||
@@ -536,6 +542,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
   }
 
   function backfillThread(threadId: string): Promise<void> {
+    if (Object.hasOwn(threadHasOlder.value, threadId)) return Promise.resolve();
     return fetchThreadPage(threadId);
   }
 
@@ -562,7 +569,9 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     const visited = new Set<string>();
     let before = start;
     try {
-      for (;;) {
+      // A long run of reactions must not drain the archive on open.
+      // Leave the cursor available for the next explicit request.
+      for (let attempt = 0; attempt < 3; attempt++) {
         if (before) visited.add(before);
         const page = "queryMamThreadPage" in client
           ? await client.queryMamThreadPage(spaceId, channelId, threadId, PAGE_SIZE,
@@ -594,7 +603,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
       const expired = before && isMamCursorNotFound(classifyMamError(e));
       if (!start || expired) {
         oldestThreadArchiveIds.delete(threadId);
-        threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
+        delete threadHasOlder.value[threadId];
       }
       if (!expired) actionError.value = normalizeError(e);
     } finally {

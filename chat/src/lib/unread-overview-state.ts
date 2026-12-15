@@ -1,10 +1,11 @@
-import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
+import { onScopeDispose, ref, watch, type Ref } from "vue";
 import type { BrowserXmppClient, DmConversation, LiveRoomMessage } from "@/lib/xmpp-client";
 import { barePeerJid } from "@/lib/xmpp-client";
 import type { ChannelSummary } from "@/lib/chat-types";
 import { isForumChannel } from "@/lib/channel-types";
 import type { WaddleSession } from "@/lib/server-auth";
 import type { TimelineMessage } from "@/lib/chat-ui";
+import { TIMELINE_PAGE_SIZE } from "@/lib/xmpp/mam";
 import type { WasmArchivedMessage } from "@/lib/xmpp/wasm-types";
 import { roomMessageFromArchived } from "@/lib/xmpp/wasm-message-codecs";
 import { trustedLinkPreviewMediaOrigin } from "@/lib/xmpp/link-preview";
@@ -25,18 +26,10 @@ import { dmPeerLabel } from "@/lib/display-names";
 import { resolveChannelIdForRoomJid } from "@/lib/threads-channel-resolve";
 import { threadDisplayTitle } from "@/lib/threads-view-filters";
 
-// How many rooms we fetch in parallel. Each unread room costs one channel
-// MAM page plus one page per unread thread; a flat `Promise.all` over every
-// unread room would blast dozens of IQs at once, so we cap the fan-out.
-const ROOM_FETCH_CONCURRENCY = 4;
-// Thread pages are MAM IQs too. Cap them per room so one busy room cannot
-// fan out an unbounded burst while room-level concurrency is already maxed.
-const THREAD_FETCH_CONCURRENCY = ROOM_FETCH_CONCURRENCY;
-// Headroom above the unread count so the channel page still has enough
-// feed-visible (non-threaded) messages left after filtering, capped at the
-// MAM page ceiling.
-const FETCH_HEADROOM = 20;
-const MAX_PAGE = 100;
+// A room, a thread and a DM each cost one archive page. Share the
+// initial budget across all three, even when one room has many threads.
+const AUTO_PREVIEWS = 4;
+const FETCH_HEADROOM = 5;
 
 // ---------------------------------------------------------------------------
 // Pure helpers (unit-tested without a live client)
@@ -44,6 +37,7 @@ const MAX_PAGE = 100;
 
 interface UnreadThreadCandidate {
   threadId: string;
+  lastStanzaId: string;
   unread: number;
   title: string;
   lastUpdated: number;
@@ -85,6 +79,7 @@ export function selectUnreadRoomCandidates(
       .filter((entry) => entry.kind === "muc" && entry.unread > 0 && !!entry.thread)
       .map((entry) => ({
         threadId: entry.thread!,
+        lastStanzaId: entry.lastStanzaId,
         unread: entry.unread,
         title: threadDisplayTitle({
           ...(entry.threadTitle ? { thread_title: entry.threadTitle } : {}),
@@ -237,7 +232,7 @@ function missingMamUpdateTargets(
   for (const msg of mamResults) {
     add(msg.retractsId, (id) => !!findMessageById(timeline, id));
     add(msg._reactionTarget, (id) => timeline.some((message) => message.reactionTargetId === id));
-    if (targets.length >= MAX_PAGE) break;
+    if (targets.length >= TIMELINE_PAGE_SIZE) break;
   }
   return targets;
 }
@@ -267,23 +262,12 @@ function liveRoomMessagesFromArchived(
   });
 }
 
-/** Run `worker` over `items` with at most `limit` in flight at a time. */
-async function runWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
+async function loadPreviews(tasks: Array<() => Promise<void>>) {
   let cursor = 0;
   async function pump(): Promise<void> {
-    while (cursor < items.length) {
-      const index = cursor++;
-      results[index] = await worker(items[index]!);
-    }
+    while (cursor < tasks.length) await tasks[cursor++]!();
   }
-  const runners = Array.from({ length: Math.min(limit, items.length) }, () => pump());
-  await Promise.all(runners);
-  return results;
+  await Promise.all(Array.from({ length: Math.min(AUTO_PREVIEWS, tasks.length) }, pump));
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +275,7 @@ async function runWithConcurrency<T, R>(
 // ---------------------------------------------------------------------------
 
 interface UnreadThreadGroup {
+  deferredPreview?: string;
   threadId: string;
   title: string;
   unreadCount: number;
@@ -302,6 +287,7 @@ interface UnreadThreadGroup {
  * peer JID, `channelId` is empty and it has no threads.
  */
 interface UnreadChannelGroup {
+  deferredPreview?: string;
   kind: "room" | "group-dm" | "dm";
   channelId: string;
   channelName: string;
@@ -333,20 +319,30 @@ export function useUnreadOverview(deps: {
   let disposed = false;
 
   function fetchSize(unread: number): number {
-    return Math.min(MAX_PAGE, unread + FETCH_HEADROOM);
+    return Math.min(TIMELINE_PAGE_SIZE, unread + FETCH_HEADROOM);
   }
 
-  async function buildGroup(
+  // Keep only current inbox revisions. Sharing the promise also handles
+  // duplicate inbox updates while the first archive query is in flight.
+  const previews = new Map<string, Promise<TimelineMessage[]>>();
+  const requested = new Set<string>();
+
+  async function roomPreview(
     client: UnreadOverviewClient,
     session: WaddleSession,
-    candidate: UnreadRoomCandidate,
-    serial: number,
-  ): Promise<UnreadChannelGroup | null> {
-    if (serial !== requestSerial) return null;
-    const { channel } = candidate;
+    { channel, roomJid }: UnreadRoomCandidate,
+    key: string,
+    unread: number,
+    threadId?: string,
+  ): Promise<TimelineMessage[]> {
     const spaceId = channel.spaceId ?? "";
     const channelId = channel.id;
-    const timelineFromMam = async (mamResults: LiveRoomMessage[]): Promise<TimelineMessage[]> => {
+    const page = await (threadId
+      ? client.queryMamThreadPage(spaceId, channelId, threadId, fetchSize(unread), { type: "latest" })
+      : client.queryMamPage(spaceId, channelId, fetchSize(unread), { type: "latest" })
+    ).catch(() => null);
+    if (!page) return [];
+    async function timelineFromMam(mamResults: LiveRoomMessage[]): Promise<TimelineMessage[]> {
       const timeline = buildChannelTimelineFromMamResults({
         session,
         channelIsForum: isForumChannel(channel),
@@ -355,7 +351,8 @@ export function useUnreadOverview(deps: {
       const missingTargets = missingMamUpdateTargets(mamResults, timeline);
       if (
         missingTargets.length === 0
-        || serial !== requestSerial
+        || deps.xmppClient.value !== client || deps.session.value !== session
+        || !previews.has(key)
         || !client.fetchRoomMessagesByStanzaIds
       ) {
         return timeline;
@@ -367,10 +364,10 @@ export function useUnreadOverview(deps: {
           channelId,
           missingTargets,
         );
-        if (serial !== requestSerial) return timeline;
+        if (!previews.has(key)) return timeline;
         const targetMessages = liveRoomMessagesFromArchived(
           session,
-          candidate.roomJid,
+          roomJid,
           missingTargets,
           archivedTargets,
         );
@@ -383,107 +380,43 @@ export function useUnreadOverview(deps: {
       } catch {
         return timeline;
       }
-    };
-
-    let channelMessages: TimelineMessage[] = [];
-    if (candidate.channelUnread > 0) {
-      const page = await client.queryMamPage(spaceId, channelId, fetchSize(candidate.channelUnread), {
-        type: "latest",
-      }).catch(() => null);
-      if (page) {
-        channelMessages = lastUnreadFromMamHits(
-          await timelineFromMam(page.messages),
-          page.messages,
-          candidate.channelUnread,
-          isFeedTimelineMessage,
-        );
-      }
     }
-
-    if (serial !== requestSerial) return null;
-
-    const threads = await runWithConcurrency(
-      candidate.threads,
-      THREAD_FETCH_CONCURRENCY,
-      async (thread): Promise<UnreadThreadGroup> => {
-        if (serial !== requestSerial) {
-          return {
-            threadId: thread.threadId,
-            title: thread.title,
-            unreadCount: thread.unread,
-            messages: [],
-          };
-        }
-        const page = await client.queryMamThreadPage(
-          spaceId,
-          channelId,
-          thread.threadId,
-          fetchSize(thread.unread),
-          { type: "latest" },
-        ).catch(() => null);
-        return {
-          threadId: thread.threadId,
-          title: thread.title,
-          unreadCount: thread.unread,
-          messages: page ? lastUnreadFromMamHits(
-            await timelineFromMam(page.messages),
-            page.messages,
-            thread.unread,
-            () => true,
-          ) : [],
-        };
-      },
+    return lastUnreadFromMamHits(
+      await timelineFromMam(page.messages),
+      page.messages,
+      unread,
+      threadId ? () => true : isFeedTimelineMessage,
     );
-
-    return {
-      kind: channel.isGroupDm ? "group-dm" : "room",
-      channelId,
-      channelName: channel.name || channelId,
-      roomJid: candidate.roomJid,
-      channelUnreadCount: candidate.channelUnread,
-      channelMessages,
-      threads,
-      lastUpdated: epochMs(candidate.lastUpdated),
-    };
   }
 
-  // The same latest-page archive query the conversation view makes.
-  async function buildDmGroup(
+  async function dmPreview(
     client: UnreadOverviewClient,
     session: WaddleSession,
     conversation: DmConversation,
-    serial: number,
-  ): Promise<UnreadChannelGroup | null> {
-    if (serial !== requestSerial) return null;
+  ): Promise<TimelineMessage[]> {
     const page = await client.queryPersonalMamPage?.(
       conversation.peerJid,
       fetchSize(conversation.unreadCount),
       { type: "latest" },
       conversation.mucPm ? "muc-occupant" : "account",
     ).catch(() => null);
-    return {
-      kind: "dm",
-      channelId: "",
-      channelName: dmPeerLabel(conversation),
-      roomJid: conversation.peerJid,
-      channelUnreadCount: conversation.unreadCount,
-      channelMessages: page
-        ? lastThreadUnread(
-          buildDmTimelineFromMamResults({ session, mamResults: page.messages }).filter((message) => !message.isSelf),
-          conversation.unreadCount,
-        )
-        : [],
-      threads: [],
-      lastUpdated: dmLastUpdated(conversation),
-    };
+    return page ? lastThreadUnread(
+      buildDmTimelineFromMamResults({ session, mamResults: page.messages }).filter((message) => !message.isSelf),
+      conversation.unreadCount,
+    ) : [];
   }
 
-  // Presence updates replace the conversation list; only unread changes refetch.
-  const dmCandidates = computed(() => selectUnreadDmCandidates(deps.dmConversations?.value ?? []));
-  const dmCandidatesKey = computed(() =>
-    dmCandidates.value.map((c) => `${c.peerJid}\u0000${c.unreadCount}\u0000${c.lastMessageAt ?? ""}`).join("\u0001"));
+  function showPreview(key: string) {
+    requested.add(key);
+    return rebuild();
+  }
 
-  async function refresh(): Promise<void> {
+  function invalidatePreviews() {
+    // An edit can leave the inbox count and latest stanza unchanged.
+    previews.clear();
+  }
+
+  async function rebuild(): Promise<void> {
     if (disposed) return;
     const client = deps.xmppClient.value;
     const session = deps.session.value;
@@ -494,40 +427,111 @@ export function useUnreadOverview(deps: {
       return;
     }
 
-    const candidates: (() => Promise<UnreadChannelGroup | null>)[] = [
-      ...selectUnreadRoomCandidates(deps.inboxState.value, deps.channels.value)
-        .map((candidate) => () => buildGroup(client, session, candidate, serial)),
-      ...dmCandidates.value.map((conversation) => () => buildDmGroup(client, session, conversation, serial)),
-    ];
+    const inbox = deps.inboxState.value;
+    const candidates = [
+      ...selectUnreadRoomCandidates(inbox, deps.channels.value)
+        .map((room) => ({ room, updated: epochMs(room.lastUpdated) })),
+      ...selectUnreadDmCandidates(deps.dmConversations?.value ?? [])
+        .map((dm) => ({ dm, updated: dmLastUpdated(dm) })),
+    ].sort((a, b) => b.updated - a.updated);
+
+    const active = new Set<string>();
+    const tasks: (() => Promise<void>)[] = [];
+    function plan(
+      target: { deferredPreview?: string },
+      key: string,
+      load: () => Promise<TimelineMessage[]>,
+      apply: (rows: TimelineMessage[]) => void,
+      after?: string,
+    ) {
+      if (tasks.length >= AUTO_PREVIEWS && !requested.has(key)) {
+        target.deferredPreview = key;
+        return;
+      }
+      active.add(key);
+      tasks.push(async () => {
+        // A room can be marked read while its channel preview loads.
+        if (after) await previews.get(after);
+        if (serial !== requestSerial) return;
+        let task = previews.get(key);
+        task ??= load().catch((err) => {
+          if (previews.get(key) === task) previews.delete(key);
+          throw err;
+        });
+        previews.set(key, task);
+        apply(await task);
+      });
+    }
+
+    const cards = candidates.map((candidate): UnreadChannelGroup => {
+      if ("dm" in candidate) {
+        const { dm } = candidate;
+        const card: UnreadChannelGroup = {
+          kind: "dm", channelId: "", channelName: dmPeerLabel(dm), roomJid: dm.peerJid,
+          channelUnreadCount: dm.unreadCount, channelMessages: [], threads: [], lastUpdated: candidate.updated,
+        };
+        plan(card, JSON.stringify(["dm", dm.peerJid, dm.mucPm, dm.unreadCount, dm.lastMessageAt, dm.lastMessageBody]),
+          () => dmPreview(client, session, dm), (rows) => { card.channelMessages = rows; });
+        return card;
+      }
+      const { room } = candidate;
+      const { channel, roomJid, channelUnread } = room;
+      const card: UnreadChannelGroup = {
+        kind: channel.isGroupDm ? "group-dm" : "room",
+        channelId: channel.id, channelName: channel.name || channel.id, roomJid,
+        channelUnreadCount: channelUnread, channelMessages: [], threads: [], lastUpdated: candidate.updated,
+      };
+      const identity = ["room", roomJid, channel.spaceId, channel.id, isForumChannel(channel)];
+      let channelKey: string | undefined;
+      if (channelUnread > 0) {
+        const entry = inbox.channels.get(roomJid);
+        const key = JSON.stringify([...identity, channelUnread, entry?.lastUpdated, entry?.lastStanzaId]);
+        channelKey = key;
+        plan(card, key, () => roomPreview(client, session, room, key, channelUnread),
+          (rows) => { card.channelMessages = rows; });
+      }
+      for (const thread of room.threads) {
+        const { threadId, title, unread, lastUpdated, lastStanzaId } = thread;
+        const item: UnreadThreadGroup = { threadId, title, unreadCount: unread, messages: [] };
+        card.threads.push(item);
+        const key = JSON.stringify([...identity, threadId, unread, lastUpdated, lastStanzaId]);
+        plan(item, key, () => roomPreview(client, session, room, key, unread, threadId),
+          (rows) => { item.messages = rows; }, channelKey);
+      }
+      return card;
+    });
+    for (const key of previews.keys()) if (!active.has(key)) previews.delete(key);
+    for (const key of requested) if (!active.has(key)) requested.delete(key);
     isLoading.value = true;
     error.value = null;
     try {
-      const built = await runWithConcurrency(candidates, ROOM_FETCH_CONCURRENCY, (build) => build());
-      if (serial !== requestSerial) return;
-      groups.value = built
-        .filter((group): group is UnreadChannelGroup => group !== null)
-        .sort((left, right) => right.lastUpdated - left.lastUpdated);
+      await loadPreviews(tasks);
+      if (serial === requestSerial) groups.value = cards;
     } catch (err) {
-      if (serial !== requestSerial) return;
-      error.value = err instanceof Error ? err.message : String(err);
+      if (serial === requestSerial) error.value = err instanceof Error ? err.message : String(err);
     } finally {
       if (serial === requestSerial) isLoading.value = false;
     }
   }
 
+  watch([deps.xmppClient, deps.session], () => {
+    requestSerial += 1;
+    previews.clear();
+    requested.clear();
+    groups.value = [];
+  }, { flush: "sync" });
   watch(
-    [deps.inboxState, deps.xmppClient, deps.session, deps.channels, dmCandidatesKey],
-    () => {
-      void refresh();
-    },
+    [deps.inboxState, deps.xmppClient, deps.session, deps.channels, () => deps.dmConversations?.value],
+    () => { void rebuild(); },
     { immediate: true },
   );
 
   onScopeDispose(() => {
     disposed = true;
     requestSerial += 1;
+    previews.clear();
     isLoading.value = false;
   });
 
-  return { groups, isLoading, error, refresh };
+  return { groups, isLoading, error, refresh: rebuild, invalidatePreviews, showPreview };
 }

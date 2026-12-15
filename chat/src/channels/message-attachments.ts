@@ -11,6 +11,7 @@ import {
 import {
   decryptEncryptedAttachment,
   encryptedAttachmentKey,
+  scheduleEncryptedPreview,
   hasEncryptedAttachmentMetadata,
 } from "@/lib/xmpp/encrypted-attachments";
 import { safeAttachmentUrl } from "@/lib/attachment-url";
@@ -224,9 +225,11 @@ export function useMessageAttachments(
     const key = attachmentKey(file);
     const existing = decryptedAttachmentUrls.value[key];
     if (existing) return existing;
-    if (decryptingAttachmentKeys.value[key]) return null;
+    // A user download can share a preview fetch but needs its own URL.
+    const flag = persist ? key : `download:${key}`;
+    if (decryptingAttachmentKeys.value[flag]) return null;
 
-    setAttachmentFlag(key, true);
+    setAttachmentFlag(flag, true);
     setAttachmentError(key);
     try {
       const blob = await decryptEncryptedAttachment(file);
@@ -247,7 +250,7 @@ export function useMessageAttachments(
       setAttachmentError(key, error instanceof Error ? error.message : "Couldn't decrypt attachment.");
       return null;
     } finally {
-      setAttachmentFlag(key, false);
+      setAttachmentFlag(flag, false);
     }
   }
 
@@ -272,14 +275,21 @@ export function useMessageAttachments(
       nearViewport.value = false;
       if (!element || !enabled) return;
       let active = true;
+      // During initial pinning, rows may cross the viewport for a frame.
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver((entries) => {
-        if (!active || !entries.some((entry) => entry.isIntersecting)) return;
-        nearViewport.value = true;
-        observer.disconnect();
+        if (!active) return;
+        clearTimeout(timer);
+        if (!entries.at(-1)?.isIntersecting) return;
+        timer = setTimeout(() => {
+          nearViewport.value = true;
+          observer.disconnect();
+        }, 80);
       }, { root: element.closest("[data-timeline-scroll]"), rootMargin: "240px 0px" });
       observer.observe(element);
       onCleanup(() => {
         active = false;
+        clearTimeout(timer);
         observer.disconnect();
       });
     },
@@ -287,7 +297,7 @@ export function useMessageAttachments(
   ) : undefined;
   const stopPreviewableAttachmentsWatchHandle = watch(
     [previewableAttachments, mediaReady],
-    ([attachments, allowed]) => {
+    ([attachments, allowed], _, onCleanup) => {
       if (typeof window === "undefined") return;
       const activeKeys = new Set(attachments.map((attachment) => attachmentKey(attachment)));
       for (const key of Object.keys(decryptedAttachmentUrls.value)) {
@@ -295,7 +305,11 @@ export function useMessageAttachments(
       }
       if (!allowed) return;
       for (const attachment of attachments) {
-        if (hasEncryptedAttachmentMetadata(attachment)) void ensureAttachmentReady(attachment, true);
+        if (!hasEncryptedAttachmentMetadata(attachment)) continue;
+        const key = attachmentKey(attachment);
+        if (decryptedAttachmentUrls.value[key] || decryptingAttachmentKeys.value[key]) continue;
+        const cancel = scheduleEncryptedPreview(key, () => void ensureAttachmentReady(attachment, true));
+        if (cancel) onCleanup(cancel);
       }
     },
     { immediate: true },
@@ -415,7 +429,7 @@ export function useMessageAttachments(
     document.body.appendChild(link);
     link.click();
     link.remove();
-    if (hasEncryptedAttachmentMetadata(file) && !decryptedAttachmentUrls.value[attachmentKey(file)]) {
+    if (hasEncryptedAttachmentMetadata(file) && downloadUrl !== decryptedAttachmentUrls.value[attachmentKey(file)]) {
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 60_000);
     }
   }

@@ -104,6 +104,14 @@ describe("useDirectMessageConversations", () => {
     expect(client.subscribeToPeerPresence).toHaveBeenCalledWith("bob@example.com");
   });
 
+  test("opening an occupant conversation never scans the bare room as a DM call peer", async () => {
+    const client = makeClient();
+    const { composable } = makeComposable({ client });
+    await composable.openDm("room@muc.example.com/bob", "muc-occupant");
+    await nextTick();
+    expect(client.hydrateRecentDmCallActivity).not.toHaveBeenCalled();
+  });
+
   test("restored active DM refreshes per-peer call activity when the client attaches", async () => {
     const client = makeClient();
     const { composable, client: clientRef } = makeComposable();

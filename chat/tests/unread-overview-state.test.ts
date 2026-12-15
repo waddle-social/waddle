@@ -905,7 +905,39 @@ describe("useUnreadOverview", () => {
     expect(overview.groups.value).toEqual([]);
   });
 
-  test("caps per-room thread MAM fan-out", async () => {
+  test("limits initial room pages and reuses unchanged inbox revisions", async () => {
+    const rooms = Array.from({ length: 7 }, (_, i) => ({
+      id: String(i), name: String(i), jid: i + "@muc.example",
+    }));
+    const entries = rooms.map(({ jid }, i) => muc({ partner: jid, unread: 100, lastUpdated: i + 1 }));
+    const queryMamPage = mock(async (_space: string, _channel: string, _limit: number) => mamPage([]));
+    const { inboxState, overview, scope } = createOverview({
+      state: applyEntries(createInboxState(), entries),
+      channels: rooms,
+      client: { queryMamPage, queryMamThreadPage: async () => mamPage([]) } as TestOverviewClient,
+    });
+    await flushOverviewRefresh();
+    expect(overview.groups.value).toHaveLength(7);
+    expect(queryMamPage.mock.calls.map(([, room, limit]) => [room, limit])).toEqual([
+      ["6", 30], ["5", 30], ["4", 30], ["3", 30],
+    ]);
+    inboxState.value = applyEntries(createInboxState(), entries);
+    await flushOverviewRefresh();
+    expect(queryMamPage).toHaveBeenCalledTimes(4);
+    entries[5]!.lastStanzaId = "changed";
+    inboxState.value = applyEntries(createInboxState(), entries);
+    await flushOverviewRefresh();
+    expect(queryMamPage).toHaveBeenCalledTimes(5);
+    expect(queryMamPage.mock.calls[4]?.[1]).toBe("5");
+    overview.invalidatePreviews();
+    inboxState.value = applyEntries(createInboxState(), entries);
+    await nextTick();
+    await overview.refresh();
+    expect(queryMamPage).toHaveBeenCalledTimes(9);
+    scope.stop();
+  });
+
+  test("loads four previews and fetches each additional thread only on request", async () => {
     const state = applyEntries(
       createInboxState(),
       Array.from({ length: 6 }, (_, index) =>
@@ -945,25 +977,22 @@ describe("useUnreadOverview", () => {
     await flushOverviewRefresh();
     expect(queryMamThreadPage).toHaveBeenCalledTimes(4);
 
-    let guard = 0;
-    while (queryMamThreadPage.mock.calls.length < 6 || pending.length > 0) {
-      guard += 1;
-      if (guard > 10) throw new Error("thread fan-out test did not settle");
-      if (pending.length === 0) throw new Error("thread fan-out stalled before scheduling all work");
-      const batch = pending.splice(0);
-      for (const item of batch) {
-        item.resolve(mamPage([
-          liveRoomMessage({
-            id: `${item.threadId}-message`,
-            threadId: item.threadId,
-            body: item.threadId,
-            createdAt: "2026-01-01T00:00:00.000Z",
-          }),
-        ]));
-      }
+    for (const item of pending.splice(0)) item.resolve(mamPage([]));
+    await flushOverviewRefresh();
+    expect(queryMamThreadPage).toHaveBeenCalledTimes(4);
+    const deferredThreads = overview.groups.value[0]!.threads.filter((thread) => thread.deferredPreview);
+    expect(deferredThreads).toHaveLength(2);
+    for (const thread of deferredThreads) {
+      const shown = overview.showPreview(thread.deferredPreview!);
       await flushOverviewRefresh();
+      expect(pending).toHaveLength(1);
+      const item = pending.pop()!;
+      expect(item.threadId).toBe(thread.threadId);
+      item.resolve(mamPage([liveRoomMessage({ id: item.threadId, threadId: item.threadId, body: "reply" })]));
+      await shown;
     }
-
+    expect(queryMamThreadPage).toHaveBeenCalledTimes(6);
+    expect(overview.groups.value[0]!.threads.filter((thread) => thread.deferredPreview)).toHaveLength(0);
     expect(maxInFlight).toBeLessThanOrEqual(4);
     expect(overview.groups.value[0]?.threads).toHaveLength(6);
     scope.stop();

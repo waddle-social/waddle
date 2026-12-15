@@ -399,6 +399,22 @@ describe("room thread archive pages with unthreaded updates", () => {
     expect(messages.value[0]?.reactions).toEqual({ "🎉": ["carol"] });
   });
 
+  test("a thread full of edits stops after three pages and resumes only on demand", async () => {
+    let count = 0;
+    const { paging, messages } = harness(async (_space, _channel, _thread, max, page) => {
+      expect(max).toBe(30);
+      if (++count < 4) return { messages: [edit], firstArchiveId: String(count), complete: false };
+      expect(page).toEqual({ type: "before", before: "3" });
+      return { messages: [reply], complete: true };
+    });
+    await paging.backfillThread("root");
+    await paging.backfillThread("root");
+    expect(count).toBe(3);
+    expect(paging.threadHasOlder.value.root).toBe(true);
+    await paging.loadOlderThreadMessages("root");
+    expect(messages.value[0]?.body).toBe("edited offline");
+  });
+
   test("a cyclic archive cursor stops automatic loading", async () => {
     const cursors: string[] = [];
     const { paging } = harness(async (_space, _channel, _thread, _limit, page) => {
@@ -526,16 +542,29 @@ describe("recent channel archive pages", () => {
     });
   }
 
+  test("a cold visit loads one small page and leaves an empty filtered feed pageable", async () => {
+    const query = mock(async (_space, _id, _max, param) => {
+      if (param.type === "before") return { messages: [row("root")], complete: true };
+      return { messages: [{ ...row("reply"), threadId: "root" }], firstArchiveId: "uid-reply", complete: false };
+    });
+    const { open, paging } = harness(query);
+    await open();
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith("space", "a", 30, { type: "latest" });
+    await paging.loadOlderMessages();
+    expect(query).toHaveBeenCalledWith("space", "a", 30, { type: "before", before: "uid-reply" });
+  });
+
   test("trimming advances the older boundary and the least recently used room expires", async () => {
     const query = mock(async (_space, _id, _max, param) => {
-      if (param.type === "after") return { messages: [row("100")], lastArchiveId: "uid-100", complete: true };
-      return { messages: Array.from({ length: 100 }, (_, i) => row(String(i))),
-        firstArchiveId: "uid-0", lastArchiveId: "uid-99", complete: true };
+      if (param.type === "after") return { messages: [row("30")], lastArchiveId: "uid-30", complete: true };
+      return { messages: Array.from({ length: 30 }, (_, i) => row(String(i))),
+        firstArchiveId: "uid-0", lastArchiveId: "uid-29", complete: true };
     });
     const { open, paging, messages } = harness(query);
     await open();
     await open();
-    expect(messages.value).toHaveLength(100);
+    expect(messages.value).toHaveLength(30);
     await paging.loadOlderMessages();
     expect(query.mock.calls.at(-1)?.[3]).toEqual({ type: "before", before: "uid-1" });
     for (let i = 0; i < 12; i++) await open(String(i));

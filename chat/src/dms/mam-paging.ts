@@ -16,6 +16,7 @@ import {
 } from "@/lib/displayed-state";
 import { getMdsDisplayedCandidates, mdsChatKey, setMdsDisplayed } from "@/lib/last-seen-store";
 import {
+  TIMELINE_PAGE_SIZE as PAGE_SIZE,
   advanceCursorWithBeforePage,
   advanceThreadCursor,
   classifyMamError,
@@ -25,7 +26,6 @@ import {
   threadCursorFromLatestPage,
 } from "@/lib/xmpp/mam";
 
-const PAGE_SIZE = 100;
 
 type UseDmMamPagingDeps = {
   session: Ref<WaddleSession | null>;
@@ -152,6 +152,9 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     const accountKey = xmppClient.value?.accountKey ?? "";
     const conversationId = conversationIdForPeer(peerJid, dmScope);
     const requestId = ++messageRequestId;
+    loadingOlderThreadIds.value = new Set();
+    threadHasOlder.value = {};
+    oldestThreadArchiveIds.clear();
     initialLatestPagePinned = false;
     isLoadingMessages.value = true;
     isLoadingOlderMessages.value = false;
@@ -217,6 +220,12 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
         displayed,
       );
       if (displayed) setMdsDisplayed(mdsKey, displayed);
+      // Replies or mutations can occupy the entire page. There is no
+      // visible row to pin, but the explicit older-page button must work.
+      if (!feedTimeline.length && hasOlderMessages.value) {
+        initialLatestPagePinned = true;
+        return "loaded";
+      }
       const pinned = await scrollToPinnedEdgeAndPin();
       // Superseded during the pin step: the timeline was rebuilt, but a
       // newer request owns it now — callers must not react.
@@ -382,16 +391,19 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
       requestId === messageRequestId &&
       xmppClient.value === client &&
       activePeerJid.value === peerJid;
+    if (loadingOlderThreadIds.value.has(threadId) || Object.hasOwn(threadHasOlder.value, threadId)) return;
+    loadingOlderThreadIds.value.add(threadId);
     let page: Awaited<ReturnType<typeof client.queryPersonalMamThreadPage>>;
     try {
       page = await client.queryPersonalMamThreadPage(peerJid, threadId, PAGE_SIZE, { type: "latest" }, scopeForPeer(peerJid));
     } catch (e) {
       if (isCurrentRequest()) {
-        threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
         actionError.value = dmLoadErrorMessage(peerJid);
         console.warn("Could not backfill DM thread", e);
       }
       return;
+    } finally {
+      if (isCurrentRequest()) loadingOlderThreadIds.value.delete(threadId);
     }
     if (!isCurrentRequest()) return;
     // `page` is always present here, so `hasOlder` is only set when the page
@@ -437,7 +449,7 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
         // switch can't corrupt the new conversation's thread state.
         if (isCurrentRequest()) {
           oldestThreadArchiveIds.delete(threadId);
-          threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
+          delete threadHasOlder.value[threadId];
         }
       } else if (isCurrentRequest()) {
         actionError.value = dmLoadErrorMessage(peerJid);

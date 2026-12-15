@@ -249,6 +249,39 @@ describe("useMessageAttachments lightbox state", () => {
 });
 
 describe("message media visibility", () => {
+  it("limits cold previews, shares work, and skips unmounted rows in the queue", async () => {
+    const globals = globalThis as Record<string, unknown>;
+    const { window, fetch } = globals;
+    const pending = Promise.withResolvers<void>();
+    const requests = mock(async (_url: string) => {
+      await pending.promise;
+      return new Response(null, { status: 404 });
+    });
+    try {
+      globals.window = globalThis;
+      globals.fetch = requests;
+      const row = (n: number) => messageAttachments(ref(messageWithFiles([
+        pendingEncryptedImage(`https://example.com/${n}.enc`, "preview.png"),
+      ])));
+      const rows = Array.from({ length: 6 }, (_, index) => row(index));
+      row(0);
+      row(5);
+      expect(requests).toHaveBeenCalledTimes(4);
+      rows[4]!.cleanup();
+      const direct = row(6);
+      const download = direct.downloadAttachment(direct.imageAttachments.value[0]!);
+      expect(requests.mock.calls[4]![0]).toBe("https://example.com/6.enc");
+      pending.resolve();
+      await download;
+      await Bun.sleep(0);
+      expect(requests).toHaveBeenCalledTimes(6);
+      expect(requests.mock.calls[5]![0]).toBe("https://example.com/5.enc");
+    } finally {
+      pending.resolve();
+      Object.assign(globals, { window, fetch });
+    }
+  });
+
   it("waits for consent and intersection, then ignores callbacks for a replaced row", async () => {
     const globals = globalThis as Record<string, unknown>;
     const { IntersectionObserver, window, fetch } = globals;
@@ -275,11 +308,12 @@ describe("message media visibility", () => {
       expect(callbacks).toHaveLength(0);
       mediaAllowed.value = true;
       await nextTick();
+      callbacks[0]!(true);
       callbacks[0]!(false);
-      await nextTick();
+      await Bun.sleep(100);
       expect(requests).not.toHaveBeenCalled();
       callbacks[0]!(true);
-      await nextTick();
+      await Bun.sleep(100);
       expect(requests).toHaveBeenCalledTimes(1);
 
       message.value = { ...messageWithBody("https://example.com/inline.png"), id: "msg-2" };
@@ -287,6 +321,7 @@ describe("message media visibility", () => {
       callbacks[0]!(true);
       expect(attachments.mediaReady.value).toBe(false);
       callbacks[1]!(true);
+      await Bun.sleep(100);
       expect(attachments.mediaReady.value).toBe(true);
     } finally {
       Object.assign(globals, { IntersectionObserver, window, fetch });

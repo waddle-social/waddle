@@ -8,6 +8,9 @@
 // §4.3 "Paging through results"; the §4.3.4 item-not-found gotcha is handled
 // via the dedicated error type below.
 
+// One interactive history request, independent of reconnect catch-up.
+export const TIMELINE_PAGE_SIZE = 30;
+
 type CursorState = Readonly<{
   oldestArchiveId: string | null;
   hasOlderMessages: boolean;

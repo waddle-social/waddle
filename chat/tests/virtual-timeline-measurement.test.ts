@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { Virtualizer } from "@tanstack/vue-virtual";
 import {
   adjustScrollForRowsAboveViewport,
+  createHistoryPagingGate,
   createVirtualTimelineElementMeasureScheduler,
   createVirtualTimelineMeasureScheduler,
   installVirtualTimelineMeasurementRecovery,
@@ -224,6 +225,59 @@ describe("virtual timeline measurement recovery", () => {
     expect(scrollElement.listenerCount("load")).toBe(0);
     expect(windowTarget.listenerCount("focus")).toBe(0);
     expect(documentTarget.listenerCount("visibilitychange")).toBe(0);
+  });
+});
+
+describe("older history paging", () => {
+  function viewport() {
+    const sentinel = { top: 1000, bottom: 1044 };
+    const el = {
+      scrollTop: 200,
+      getBoundingClientRect: () => ({ top: 0, bottom: 600 }),
+      querySelector: () => ({ getBoundingClientRect: () => sentinel }),
+    } as unknown as HTMLElement;
+    return { el, sentinel };
+  }
+
+  test("mount, layout adjustments and jumps do not request history", () => {
+    const gate = createHistoryPagingGate();
+    const { el, sentinel } = viewport();
+    sentinel.top = 500;
+    expect(gate.shouldLoad(el, false)).toBe(false);
+    el.scrollTop += 100;
+    expect(gate.shouldLoad(el, false)).toBe(false);
+    gate.start(el.scrollTop);
+    gate.cancel();
+    el.scrollTop += 100;
+    expect(gate.shouldLoad(el, false)).toBe(false);
+  });
+
+  test("a wheel burst near a thread sentinel above its root requests only one page", () => {
+    const gate = createHistoryPagingGate();
+    const { el, sentinel } = viewport();
+    gate.start(el.scrollTop, true);
+    expect(gate.shouldLoad(el, false, true)).toBe(false);
+    sentinel.top = 720;
+    el.scrollTop += 280;
+    expect(gate.shouldLoad(el, false)).toBe(true);
+    gate.start(el.scrollTop, true);
+    expect(gate.shouldLoad(el, false, true)).toBe(false);
+    gate.start(el.scrollTop);
+    expect(gate.shouldLoad(el, false, true)).toBe(true);
+  });
+
+  test("a touch or scrollbar drag must move toward the older edge", () => {
+    const gate = createHistoryPagingGate();
+    const { el, sentinel } = viewport();
+    sentinel.top = -60;
+    sentinel.bottom = -16;
+    gate.start(el.scrollTop);
+    el.scrollTop += 30;
+    expect(gate.shouldLoad(el, true)).toBe(false);
+    el.scrollTop -= 60;
+    expect(gate.shouldLoad(el, true)).toBe(true);
+    el.scrollTop -= 30;
+    expect(gate.shouldLoad(el, true)).toBe(false);
   });
 });
 
