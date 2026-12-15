@@ -1,5 +1,9 @@
 //! Waddle for Linux: GPUI + gpui-kit client.
 
+#[expect(dead_code)]
+mod core;
+#[expect(dead_code)]
+mod platform;
 mod theme;
 
 use gpui_kit::{
