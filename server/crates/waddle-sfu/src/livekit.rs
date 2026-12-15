@@ -50,6 +50,8 @@ use crate::token::{mint_join_token, IssuedJti, JoinToken, Jti, MintInputs};
 use crate::turn::{mint_turn_credential, TurnCredential, TurnHost};
 use crate::SfuService;
 
+mod hangup;
+pub use self::hangup::{HangupPersistence, HangupRequest, SessionRegistration, TeardownOutbox};
 mod revocations;
 use self::revocations::{PendingEjections, RevocationReporter};
 
@@ -114,6 +116,9 @@ struct ParticipantState {
     /// Changes with registration, token publication, or observed incarnation.
     /// Occupancy alone cannot distinguish absence from an unbound restoration.
     registration_revision: uuid::Uuid,
+    /// Only an authorized registration or token refresh can supersede a
+    /// pending hangup. Learning the first provider SIDs does not.
+    signaling_revision: uuid::Uuid,
     participant_sid: Option<ParticipantSid>,
     /// Provider-observed generation of the connected media, never MUC authority.
     media_generation: Option<OccupancySessionGeneration>,
@@ -173,8 +178,10 @@ impl PreparationAnchor {
 
 impl ParticipantState {
     fn new(first_registered_at: DateTime<Utc>) -> Self {
+        let revision = uuid::Uuid::new_v4();
         Self {
-            registration_revision: uuid::Uuid::new_v4(),
+            registration_revision: revision,
+            signaling_revision: revision,
             participant_sid: None,
             media_generation: None,
             participant_sid_observed_at: None,
@@ -192,8 +199,10 @@ impl ParticipantState {
         participant_sid: Option<ParticipantSid>,
         media_generation: Option<OccupancySessionGeneration>,
     ) -> Self {
+        let revision = uuid::Uuid::new_v4();
         Self {
-            registration_revision: uuid::Uuid::new_v4(),
+            registration_revision: revision,
+            signaling_revision: revision,
             participant_sid_observed_at: participant_sid.is_some().then_some(first_registered_at),
             participant_sid_event_at: None,
             participant_sid_contested_at: None,
@@ -455,6 +464,7 @@ enum SidGuardDisposition {
 #[derive(Debug, Clone)]
 enum ClearDisposition {
     Cleared(ClearOutcome),
+    NeedsRoom,
     NoCall,
     StaleSid,
     /// The stored session binding rejected the presented signaling
@@ -480,6 +490,7 @@ enum SessionGate<'a> {
     Presented(Option<&'a SessionBinding>),
     /// Roll back only the exact publication made by this authorization attempt.
     Registration(uuid::Uuid),
+    Persisted(&'a hangup::Departure),
     /// Clear only when the stored occupant generation is exactly
     /// `Some(presented)`; an UNBOUND registration is cleared only when the
     /// caller's `unbound` policy says its evidence allows it (#1703).
@@ -495,6 +506,10 @@ impl SessionGate<'_> {
     fn accepts(self, participant: Option<&ParticipantState>) -> bool {
         match self {
             Self::Any => true,
+            Self::Persisted(departure) => {
+                participant.map(|p| p.signaling_revision) == departure.revision
+                    && participant.is_none_or(|p| departure.matches_media(p))
+            }
             Self::Registration(expected) => {
                 participant.is_some_and(|state| state.registration_revision == expected)
             }
@@ -537,6 +552,7 @@ pub type TeardownFailureSink = Arc<
 struct TeardownReporter {
     runtime: Option<Handle>,
     sink: Option<TeardownFailureSink>,
+    outbox: Option<TeardownOutbox>,
     state: Arc<Mutex<TeardownReporterState>>,
     wake: Arc<Notify>,
 }
@@ -545,6 +561,8 @@ struct TeardownReporter {
 struct TeardownReporterState {
     running: bool,
     pending: HashSet<CallTeardownIntentLite>,
+    jobs: Vec<futures::future::BoxFuture<'static, ()>>,
+    departures: HashMap<(CallTeardownIntentLite, Option<uuid::Uuid>), crate::TeardownReceipt>,
     /// Keep receipts while a sink is in flight or unavailable. Draining the
     /// dispatch queue must not hide an obligation from the reply barrier.
     unpersisted: HashMap<CallTeardownIntentLite, uuid::Uuid>,
@@ -692,7 +710,7 @@ impl TeardownReporter {
                 self.wake.notify_one();
                 return;
             }
-            if state.pending.is_empty() {
+            if state.pending.is_empty() && state.jobs.is_empty() {
                 return;
             }
             state.running = true;
@@ -700,7 +718,10 @@ impl TeardownReporter {
         let state = Arc::clone(&self.state);
         let sink = Arc::clone(sink);
         let wake = Arc::clone(&self.wake);
+        let tracker = self.outbox.as_ref().map(|outbox| (outbox.track)());
         runtime.spawn(async move {
+            let _tracker = tracker;
+            let mut departures = FuturesUnordered::new();
             // Drive one future per distinct in-flight intent in a single
             // worker, not one spawned task per intent. A blocked tenant's
             // persistence supervisor cannot delay another tenant on this SFU.
@@ -711,7 +732,8 @@ impl TeardownReporter {
                     let mut state = state
                         .lock()
                         .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
-                    if state.pending.is_empty() && attempts.is_empty() {
+                    departures.extend(state.jobs.drain(..));
+                    if state.pending.is_empty() && attempts.is_empty() && departures.is_empty() {
                         state.running = false;
                         break;
                     }
@@ -743,6 +765,7 @@ impl TeardownReporter {
                             }
                         }
                     }
+                    Some(()) = departures.next(), if !departures.is_empty() => {}
                     () = wake.notified() => {}
                 }
             }
@@ -1637,8 +1660,11 @@ impl LiveKitTeardownExecutor {
     }
 }
 
+/// Handles share the live registry and its fences. A pending teardown holds a
+/// handle only until persistence completes, without retaining a router guard.
+#[derive(Clone)]
 pub struct LiveKitSfu {
-    companions: crate::CompanionProbes,
+    companions: Arc<crate::CompanionProbes>,
     tenant_scope: Option<CallTenantScope>,
     /// A rotation never changes the immutable media endpoint.
     ws_url: WebsocketUrl,
@@ -1666,13 +1692,13 @@ pub struct LiveKitSfu {
     /// advances only on absent->present transitions. Kept in lockstep
     /// with `calls`: written in `register_call_participant`, removed
     /// in `clear_local_state`.
-    registered_at: DashMap<(CallId, Identity), DateTime<Utc>>,
+    registered_at: Arc<DashMap<(CallId, Identity), DateTime<Utc>>>,
     /// Wall-clock instant the SFU last minted a join token for the
     /// current `(call, identity)` registration. Used by higher layers
     /// that need to distinguish a locally-minted rejoin from a
     /// participant that was merely observed after reconnecting through
     /// another node or an older still-valid token.
-    last_minted_at: DashMap<(CallId, Identity), DateTime<Utc>>,
+    last_minted_at: Arc<DashMap<(CallId, Identity), DateTime<Utc>>>,
     /// Consecutive reconciliation passes each `(call, identity)` has
     /// been observed absent from LiveKit's `ListParticipants` (#1127).
     /// A participant is only swept once the streak reaches
@@ -1681,7 +1707,7 @@ pub struct LiveKitSfu {
     /// fails (absence unconfirmed), and on (re-)registration. Entries
     /// are removed in `clear_local_state` so the map cannot outgrow
     /// the registry.
-    absent_streak: DashMap<(CallId, Identity), u32>,
+    absent_streak: Arc<DashMap<(CallId, Identity), u32>>,
     /// Map of revoked JWT identifiers to the `exp` of the token they
     /// belonged to. Entries are swept lazily once `Utc::now() > exp`:
     /// a revoked token past its expiry cannot be replayed regardless
@@ -1694,8 +1720,8 @@ pub struct LiveKitSfu {
     revoked: RevokedTokens,
     /// Bound revocations match exact signed hashes until binding end.
     /// Legacy unbound revocations expire or clear on authorized issuance.
-    pending_revocation_ejects: PendingEjections,
-    revocation_reporter: RevocationReporter,
+    pending_revocation_ejects: Arc<PendingEjections>,
+    revocation_reporter: Arc<RevocationReporter>,
     /// Latest media grants that SHOULD be in effect per
     /// `(call, identity)`, written before a push task is spawned and
     /// consumed by whichever task wins that key's lock. Last writer
@@ -2144,7 +2170,7 @@ impl LiveKitSfu {
         )?;
         let admin = Arc::new(admin);
         let mut sfu = Self::with_admins(config, admin.clone(), Some(admin));
-        sfu.revocation_reporter = RevocationReporter::with_observer(observer);
+        sfu.revocation_reporter = Arc::new(RevocationReporter::with_observer(observer));
         Ok(sfu)
     }
 
@@ -2164,7 +2190,7 @@ impl LiveKitSfu {
     ) -> Self {
         let runtime = Handle::try_current().ok();
         Self {
-            companions: crate::CompanionProbes::default(),
+            companions: Arc::default(),
             tenant_scope: None,
             ws_url: config.ws_url.clone(),
             credentials: Arc::new(RwLock::new(Arc::new(SfuCredentialSnapshot {
@@ -2177,12 +2203,12 @@ impl LiveKitSfu {
             binding_changes: Arc::new(Mutex::new(())),
             call_generations: Arc::new(DashMap::new()),
             issued: Arc::new(DashMap::new()),
-            registered_at: DashMap::new(),
-            last_minted_at: DashMap::new(),
-            absent_streak: DashMap::new(),
+            registered_at: Arc::default(),
+            last_minted_at: Arc::default(),
+            absent_streak: Arc::default(),
             revoked: Arc::new(DashMap::new()),
-            pending_revocation_ejects: DashMap::new(),
-            revocation_reporter: RevocationReporter::default(),
+            pending_revocation_ejects: Arc::default(),
+            revocation_reporter: Arc::default(),
             desired_grants: Arc::new(DashMap::new()),
             grant_locks: Arc::new(DashMap::new()),
             runtime: runtime.clone(),
@@ -2190,6 +2216,7 @@ impl LiveKitSfu {
             teardown_reporter: TeardownReporter {
                 runtime,
                 sink: None,
+                outbox: None,
                 state: Arc::new(Mutex::new(TeardownReporterState::default())),
                 wake: Arc::new(Notify::new()),
             },
@@ -2981,6 +3008,7 @@ impl LiveKitSfu {
                             }
                         }
                         participant.registration_revision = registration_revision;
+                        participant.signaling_revision = registration_revision;
                         participant.session = session.cloned();
                         participant.occupant_session = occupant_session;
                         if publication.is_some() {
@@ -3100,7 +3128,9 @@ impl LiveKitSfu {
     ) -> SessionScopedTeardown {
         let clear = match self.clear_local_state(call_id, identity, observed_sids, session_gate) {
             ClearDisposition::Cleared(clear) => clear,
-            ClearDisposition::SessionMismatch => return SessionScopedTeardown::SessionMismatch,
+            ClearDisposition::SessionMismatch | ClearDisposition::NeedsRoom => {
+                return SessionScopedTeardown::SessionMismatch
+            }
             ClearDisposition::StaleSid => {
                 return SessionScopedTeardown::Applied(TeardownDisposition::StaleSid);
             }
@@ -3133,6 +3163,36 @@ impl LiveKitSfu {
         session_gate: SessionGate<'_>,
         removal_cause: Option<ParticipantRemovalCause>,
     ) -> SessionScopedTeardown {
+        // A dedicated provider may have been assembled before a runtime
+        // was entered. Never bypass its durable writer on that account.
+        if self.runtime.is_none() && self.teardown_reporter.outbox.is_some() {
+            let Ok(runtime) = Handle::try_current() else {
+                let (_, wait) =
+                    tokio::sync::watch::channel(Some(crate::TeardownResolution::Abandoned));
+                return SessionScopedTeardown::Applied(TeardownDisposition::Pending(
+                    crate::TeardownReceipt(wait),
+                ));
+            };
+            let mut active = self.clone();
+            active.runtime = Some(runtime.clone());
+            active.teardown_reporter.runtime = Some(runtime);
+            return active.begin_departure(
+                call_id,
+                identity,
+                observed_sids,
+                session_gate,
+                removal_cause,
+            );
+        }
+        if self.runtime.is_some() && self.teardown_reporter.sink.is_some() {
+            return self.begin_departure(
+                call_id,
+                identity,
+                observed_sids,
+                session_gate,
+                removal_cause,
+            );
+        }
         let clear = self.clear_local_state(call_id, identity, observed_sids, session_gate);
         let (
             was_present,
@@ -3169,7 +3229,9 @@ impl LiveKitSfu {
                 unbound_occupant,
                 remaining,
             ),
-            ClearDisposition::SessionMismatch => return SessionScopedTeardown::SessionMismatch,
+            ClearDisposition::SessionMismatch | ClearDisposition::NeedsRoom => {
+                return SessionScopedTeardown::SessionMismatch
+            }
             ClearDisposition::StaleSid => {
                 return SessionScopedTeardown::Applied(TeardownDisposition::StaleSid);
             }
@@ -3232,7 +3294,10 @@ impl LiveKitSfu {
         if observed_sids.is_some_and(|observed| observed.binding_id != self.binding_id(call_id)) {
             return ClearDisposition::StaleSid;
         }
-        let now = Utc::now();
+        let now = match session_gate {
+            SessionGate::Persisted(departure) => departure.cutoff,
+            _ => Utc::now(),
+        };
         let mut entry = match self.calls.get_mut(call_id) {
             Some(entry) => entry,
             None if matches!(session_gate, SessionGate::Registration(_)) => {
@@ -3244,6 +3309,18 @@ impl LiveKitSfu {
         // mutate observation state or clear a rebound registration.
         if !session_gate.accepts(entry.participants.get(identity)) {
             return ClearDisposition::SessionMismatch;
+        }
+        if let SessionGate::Persisted(departure) = session_gate {
+            if entry.binding_id != departure.participant.binding_id
+                || Some(entry.generation) != departure.participant.generation
+                || (departure.participant.room_sid.is_some()
+                    && entry.room_sid != departure.participant.room_sid)
+            {
+                return ClearDisposition::SessionMismatch;
+            }
+            if !departure.room && departure.revision.is_some() && entry.participants.len() == 1 {
+                return ClearDisposition::NeedsRoom;
+            }
         }
         if matches!(
             Self::guard_and_learn_observed_sids(
@@ -3276,13 +3353,17 @@ impl LiveKitSfu {
             .and_then(|participant| participant.occupant_session)
             .or(match session_gate {
                 SessionGate::Occupant { presented, .. } => Some(presented),
-                SessionGate::Any | SessionGate::Presented(_) | SessionGate::Registration(_) => None,
+                SessionGate::Any
+                | SessionGate::Presented(_)
+                | SessionGate::Registration(_)
+                | SessionGate::Persisted(_) => None,
             });
         let unbound_occupant = match session_gate {
             SessionGate::Occupant { unbound, .. } => unbound,
-            SessionGate::Any | SessionGate::Presented(_) | SessionGate::Registration(_) => {
-                UnboundOccupantPolicy::Keep
-            }
+            SessionGate::Any
+            | SessionGate::Presented(_)
+            | SessionGate::Registration(_)
+            | SessionGate::Persisted(_) => UnboundOccupantPolicy::Keep,
         };
         let room_sid = entry.room_sid.clone();
         let was_present = entry.participants.remove(identity).is_some();
@@ -3409,11 +3490,8 @@ impl LiveKitSfu {
     /// `teardown_failure_sink` for durable retry. The availability gate
     /// bounds both in-flight calls and spawned tasks during a teardown burst.
     ///
-    /// The participant intent and, for the last participant, the room intent
-    /// are reported before spawning the inline admin future. That closes the
-    /// local-clear-before-spawn crash window for both effects. The residual
-    /// gap is the sink's own async enqueue; fully persisting before the side
-    /// effect would require an async `SfuService` surface.
+    /// Durable hangups take the separate `begin_departure` path. This helper
+    /// also serves token-only ejection and embedders without a durable writer.
     fn schedule_remote_teardown(
         &self,
         call_id: CallId,
@@ -4213,6 +4291,7 @@ impl SfuService for LiveKitSfu {
         if let Some(mut call_entry) = self.calls.get_mut(call_id) {
             if let Some(participant) = call_entry.participants.get_mut(identity) {
                 participant.advance_registration_revision();
+                participant.signaling_revision = participant.registration_revision;
                 protected_from_empty_bucket_eject = participant.registered_without_mint;
                 participant.registered_without_mint = false;
             }
@@ -4427,6 +4506,27 @@ impl SfuService for LiveKitSfu {
             .remove(&(call_id.clone(), identity.clone()));
         self.schedule_pending_revocation_eject_if_needed(call_id, identity);
         SidObservationDisposition::Applied
+    }
+
+    fn direct_call_parties(&self, call_id: &CallId) -> Vec<Identity> {
+        let Some(entry) = self.calls.get(call_id) else {
+            return Vec::new();
+        };
+        let reports = self
+            .teardown_reporter
+            .state
+            .lock()
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
+        entry
+            .participants
+            .iter()
+            .filter(|(_, state)| {
+                !reports.departures.keys().any(|(intent, revision)| {
+                    &intent.call_id == call_id && *revision == Some(state.signaling_revision)
+                })
+            })
+            .map(|(identity, _)| identity.clone())
+            .collect()
     }
 
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {

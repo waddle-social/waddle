@@ -41,7 +41,8 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       ]),
       canManageChannelsIn: (id: string) => spaces.find((space) => space.id === id)?.role === "owner",
     },
-    messaging: { mentionedChannelCounts: ref({ "lobby@muc.home.test": 2 }) },
+    notifySettings: { getMode: () => "always" },
+    messaging: { liveUnreadCounts: ref(new Map<string, number>()), mentionedChannelCounts: ref({ "lobby@muc.home.test": 2 }) },
     connectionStore: { session: null },
     computedChannelUnreadMap: computed(() => ({ lobby: { unread: 5, mentions: 0 } })),
     inboxUnreadCount: ref(0),
@@ -110,7 +111,16 @@ describe("AppSidebar spaces and rooms", () => {
   test("lists the own server first, then the others, each with what its rooms hold", async () => {
     const html = await render();
     expect(html.indexOf('aria-label="home.test, your server')).toBeLessThan(html.indexOf('aria-label="example.org, another server"'));
-    expect(html).toContain('aria-label="home.test, your server, 2 mentions"');
+    expect(html).toContain('aria-label="home.test, your server, 5 unread messages, 2 mentions"');
+  });
+
+  test("the remote server shows the live count only in all messages mode", async () => {
+    const state = controller();
+    state.messaging.liveUnreadCounts.value.set("jdev@conference.example.org", 3);
+    const sidebar = () => renderVueComponent("../src/components/community/AppSidebar.vue", { controller: state }, import.meta.url);
+    expect(await sidebar()).toContain('aria-label="example.org, another server, 3 unread messages"');
+    state.notifySettings.getMode = () => "on-mention";
+    expect(await sidebar()).toContain('aria-label="example.org, another server"');
   });
 
   test("a server whose rooms failed with an outage is marked and explained", async () => {
@@ -214,7 +224,7 @@ describe("AppSidebar spaces and rooms", () => {
   test("a server that advertises a name leads with it and keeps the domain beneath", async () => {
     const html = await render([], { "home.test": "Home Chat", "example.org": null });
     expect(html).toMatch(/<span>Home Chat<\/span>[\s\S]*?<\/h2><small>home\.test · your server<\/small>/);
-    expect(html).toContain('aria-label="Home Chat, your server, 2 mentions"');
+    expect(html).toContain('aria-label="Home Chat, your server, 5 unread messages, 2 mentions"');
     // One without a name shows the domain alone.
     expect(html).toContain('aria-label="example.org, another server"');
   });

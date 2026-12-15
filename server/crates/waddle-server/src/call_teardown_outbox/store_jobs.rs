@@ -173,6 +173,49 @@ impl CallTeardownOutboxStore {
             .pop())
     }
 
+    /// Claim only the unbound effects this inline attempt owns. The regular
+    /// drain may have won the race after enqueue. Never run its job twice.
+    pub(super) async fn claim_inline(
+        self: &std::sync::Arc<Self>,
+        ids: &[CallTeardownIntentId],
+    ) -> Result<waddle_sfu::HangupPersistence, CallTeardownOutboxError> {
+        let mut selected = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(job) = self.find(id).await? else {
+                return Ok(waddle_sfu::HangupPersistence::Queued);
+            };
+            if job.intent.binding_id.is_some() || job.status != CallTeardownStatus::Queued {
+                return Ok(waddle_sfu::HangupPersistence::Queued);
+            }
+            selected.push(job);
+        }
+        let now = crate::time::now_ms();
+        let jobs = self.claim_selected_at(selected, now, now).await?;
+        if jobs.len() != ids.len() {
+            for job in jobs {
+                self.release_claim(&job).await?;
+            }
+            return Ok(waddle_sfu::HangupPersistence::Queued);
+        }
+        let store = std::sync::Arc::clone(self);
+        Ok(waddle_sfu::HangupPersistence::Inline(Box::new(
+            move |results| {
+                Box::pin(async move {
+                    for (job, success) in jobs.into_iter().zip(results) {
+                        let result = if success {
+                            store.mark_done(&job).await
+                        } else {
+                            store.release_claim(&job).await
+                        };
+                        if let Err(error) = result {
+                            tracing::warn!(%error, "inline teardown settlement failed; claim will expire");
+                        }
+                    }
+                })
+            },
+        )))
+    }
+
     async fn claim_selected_at(
         &self,
         selected: Vec<CallTeardownJob>,

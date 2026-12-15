@@ -40,6 +40,21 @@ run(["git", "merge-base", "--is-ancestor", base, head]);
 run(["git", "diff", "--check", base, head]);
 const paths = run(["git", "diff", "--no-renames", "--name-only", "-z", base, head], true).split("\0").filter(Boolean);
 const affected = (...patterns: string[]) => patterns.some(pattern => paths.some(path => new Bun.Glob(pattern).match(path)));
+const cloud = "infrastructure/waddle.cloud";
+const chart = `${cloud}/charts/livekit-sfu`;
+const chartChanged = paths.some(path => path.startsWith(`${chart}/`));
+if (chartChanged) {
+  const version = (revision: string) => {
+    const value = Bun.YAML.parse(run(["git", "show", `${revision}:${chart}/Chart.yaml`], true)).version;
+    if (typeof value !== "string") throw new Error("Missing LiveKit chart version");
+    return value;
+  };
+  const before = version(base);
+  const after = version(head);
+  if (Bun.semver.order(after, before) <= 0) {
+    throw new Error(`LiveKit chart changed. Bump ${chart}/Chart.yaml above ${before} (found ${after}).`);
+  }
+}
 // Use the same candidate diff as the source checks, including deleted and renamed inputs.
 // Only the top-level smoke invocation receives the step output path.
 if (outputFile) {
@@ -49,6 +64,12 @@ if (outputFile) {
     "scripts/test_cuenv_bootstrap.py", "scripts/test_integration_ci_project.py",
   );
   appendFileSync(outputFile, `ci_drift=${drift}\n`);
+  if (chartChanged || affected(
+    `${cloud}/cmd/livekit_*.go`, `${cloud}/cmd/gitops_test_helpers_test.go`,
+    `${cloud}/cmd/testdata/livekit-sfu/**`, `${cloud}/go.mod`, `${cloud}/go.sum`,
+    `${cloud}/gitops/livekit-sfu/**`, `${cloud}/gitops/external-secrets/**`,
+    `${cloud}/scripts/*livekit_chart*`, `${cloud}/env.cue`,
+  )) appendFileSync(outputFile, "livekit_chart=true\n");
 }
 let checked = 0;
 for (const path of paths) {
@@ -96,6 +117,14 @@ if (affected("chat/scripts/build-xmpp-wasm.mjs", "chat/env.cue", "chat/package.j
 if (affected(".github/workflows/**", "scripts/integration-ci*", "scripts/pr-smoke.ts", "ci/rust-tests/**")) {
   run([process.execPath, "scripts/integration-ci.ts", "--check"]);
   run([process.execPath, "test", "scripts/integration-ci.test.ts"]);
+}
+
+if (affected(
+  "renovate.json", ".github/workflows/livekit-renovate.yml", "scripts/livekit-renovate.test.ts",
+  "scripts/sync-livekit-*.ts", "apps/apple/project.yml", "apps/apple/Waddle.xcodeproj/**/Package.resolved",
+  "infrastructure/waddle.cloud/gitops/livekit-sfu/helmrelease.yaml",
+)) {
+  run([process.execPath, "test", "scripts/livekit-renovate.test.ts"]);
 }
 
 if (affected("infrastructure/github/**")) {

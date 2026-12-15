@@ -787,7 +787,7 @@ async fn resolve_bound_followups(
         if let Ok(call) = scoped_call_id(&party, &jingle.sid.0) {
             if let Some(binding) = manager.resolve_existing(&call).await.map_err(error)? {
                 if let Some(provider) = manager.router().bound_sfu(&call, binding.id) {
-                    let participants = provider.service.participants_for_call(&call);
+                    let participants = provider.service.direct_call_parties(&call);
                     resolved.push((binding, participants));
                 }
             }
@@ -1243,6 +1243,7 @@ async fn handle_sans_io_iq_with_relay_override(
             occupant_session: Some(*conn_state.occupancy_session),
         };
         let mut terminate_binding = None;
+        let mut hangup = waddle_xmpp::protocol::handlers::jingle::PendingHangup::default();
         let mut muji_completion = None;
         let mut muji_binding = None;
         let events = if durable_jingle {
@@ -1291,11 +1292,11 @@ async fn handle_sans_io_iq_with_relay_override(
                         .router()
                         .with_binding_service(&binding.call_id, binding.id, |sfu| {
                             permit.start_if_current(|| {
-                                state.deps.protocol.dispatcher.dispatch_bound_followup(
+                                state.deps.protocol.dispatcher.dispatch_with_hangup(
                                     iq,
                                     &ctx,
-                                    &binding.call_id,
-                                    sfu,
+                                    Some((&binding.call_id, sfu)),
+                                    &mut hangup,
                                 )
                             })
                         })
@@ -1335,8 +1336,45 @@ async fn handle_sans_io_iq_with_relay_override(
                 },
             }
         } else {
-            state.deps.protocol.dispatcher.dispatch_iq(iq, &ctx)
+            state
+                .deps
+                .protocol
+                .dispatcher
+                .dispatch_with_hangup(iq, &ctx, None, &mut hangup)
         };
+        // The exact route and connection permit have both been released.
+        // Give the receipt and its protocol effects the same lifetime.
+        if hangup.is_pending() {
+            if let Some(bound) = state
+                .deps
+                .app_state
+                .bound_websocket_state()
+                .filter(|bound| std::ptr::eq(bound.as_ref(), state))
+            {
+                return Some(
+                    super::jingle_hangup::respond(
+                        &bound,
+                        conn_state,
+                        full_jid,
+                        iq,
+                        terminate_binding,
+                        hangup,
+                        events,
+                    )
+                    .await,
+                );
+            }
+        }
+        // Synchronous providers still have a mixer-session completion.
+        // Unbound in-process adapters have no background delivery endpoint.
+        if let Err(result) = hangup.complete().await {
+            return Some(vec![build_iq_error_xml_typed(
+                reply_id,
+                reply_from,
+                reply_to,
+                super::jingle_hangup::failure(result),
+            )]);
+        }
         if muji_terminate_room.is_none() && !events_contain_iq_error(&events) {
             if let Some(room) = super::jingle_muji_gate::relayed_muji_room(iq) {
                 if let Err(error) = super::jingle_muji_gate::finalize_muji_publication(
@@ -1427,7 +1465,7 @@ async fn handle_sans_io_iq_with_relay_override(
             }
             if let xmpp_parsers::iq::Iq::Set { payload, .. } = iq {
                 if let Some(sid) = payload.attr("sid") {
-                    state.muji_session_rooms.forget(full_jid, sid);
+                    state.muji_session_rooms.forget(full_jid, sid, &room_jid);
                 }
             }
         }

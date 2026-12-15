@@ -84,6 +84,7 @@ describe("graph parity", () => {
       ["waddle-android-queuechecks", "apps/android/app/src/main/AndroidManifest.xml"],
       ["waddle-apple-default", "apps/apple/WaddleKit/Package.swift"],
       ["waddle-chat-queuechecks", "server/crates/waddle-xmpp-client-wasm/src/lib.rs"],
+      ["waddle-cloud-pullrequest", "infrastructure/waddle.cloud/charts/livekit-sfu/templates/service.yaml"],
       ["waddle-linux-queuechecks", "apps/linux/src/main.rs"],
       ["waddle-operator-queuechecks", "operator/crates/waddle-operator/src/main.rs"],
       ["waddle-server-queuechecks", "server/crates/waddle-server/src/lib.rs"],
@@ -257,6 +258,8 @@ test("every ordinary PR has exactly one unfiltered read-only smoke job", () => {
   expect(readLanes().some(lane => lane.file === pullRequests[0])).toBe(false);
   const steps = smoke.jobs.smoke.steps;
   expect(steps.find((step: any) => step.id === "sources").run).toContain('"$GITHUB_OUTPUT"');
+  const chart = steps.find((step: any) => step.run?.includes("scripts/check_livekit_chart.sh"));
+  expect(chart.if).toBe("github.event_name == 'pull_request' && steps.sources.outputs.livekit_chart == 'true'");
   const gate = steps.findIndex((step: any) => step.run === "cuenv task checkAllCiDrift --skip-dependencies");
   expect(gate).toBeGreaterThan(0);
   expect(steps[gate]["working-directory"]).toBe("server");
@@ -267,7 +270,7 @@ test("every ordinary PR has exactly one unfiltered read-only smoke job", () => {
   }
 });
 
-test("the smoke checks the exact diff, filenames and strict JSON", () => {
+function smokeFixture() {
   const directory = mkdtempSync(join(tmpdir(), "waddle-smoke-"));
   const script = resolve("scripts/pr-smoke.ts");
   const run = (args: string[]) => Bun.spawnSync(args, { cwd: directory });
@@ -276,8 +279,13 @@ test("the smoke checks the exact diff, filenames and strict JSON", () => {
     expect(result.exitCode).toBe(0);
     return result.stdout.toString().trim();
   };
+  git("init", "-q");
+  return { directory, script, run, git, output: join(directory, ".git", "step-output") };
+}
+
+test("the smoke checks the exact diff, filenames and strict JSON", () => {
+  const { directory, script, run, git, output } = smokeFixture();
   try {
-    git("init", "-q");
     git("commit", "--allow-empty", "-qm", "base");
     const base = git("rev-parse", "HEAD");
     writeFileSync(join(directory, "-a\nfile.sh"), "true\n");
@@ -300,7 +308,6 @@ test("the smoke checks the exact diff, filenames and strict JSON", () => {
     git("checkout", "-q", "--detach", newerBase);
     git("merge", "--no-ff", "-qm", "synthetic candidate", contribution);
     const merged = git("rev-parse", "HEAD");
-    const output = join(directory, ".git", "step-output");
     expect(run([process.execPath, script, base, merged, contribution, output]).exitCode).toBe(0);
     expect(readFileSync(output, "utf8")).toBe("ci_drift=false\n");
     expect(run([process.execPath, script, base, merged, newerBase]).exitCode).not.toBe(0);
@@ -316,6 +323,29 @@ test("the smoke checks the exact diff, filenames and strict JSON", () => {
     expect(run([process.execPath, script, changed, git("rev-parse", "HEAD"), "", output]).exitCode).toBe(0);
     expect(readFileSync(output, "utf8")).toBe("ci_drift=false\nci_drift=true\nci_drift=true\n");
 
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("PR smoke requires a higher version for a changed LiveKit chart and schedules validation", () => {
+  const { directory, script, run, git, output } = smokeFixture();
+  try {
+    const chart = "infrastructure/waddle.cloud/charts/livekit-sfu";
+    mkdirSync(join(directory, chart), { recursive: true });
+    const updateChart = (version: string) => {
+      writeFileSync(join(directory, chart, "Chart.yaml"), `version: ${version}\n`);
+      git("add", chart);
+      git("commit", "-qm", "chart version");
+      return git("rev-parse", "HEAD");
+    };
+    const original = updateChart("0.4.0");
+    writeFileSync(join(directory, chart, "values.yaml"), "key: changed\n");
+    git("add", chart);
+    git("commit", "-qm", "chart values without bump");
+    const check = (candidate: string) => run([process.execPath, script, original, candidate, "", output]);
+    expect(check(git("rev-parse", "HEAD")).exitCode).not.toBe(0);
+    expect(check(updateChart("0.3.9")).exitCode).not.toBe(0);
+    expect(check(updateChart("0.4.1")).exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toContain("livekit_chart=true\n");
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 

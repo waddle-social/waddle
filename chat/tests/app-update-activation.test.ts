@@ -60,8 +60,8 @@ function runScheduledUpdateCheck() {
 }
 
 beforeEach(() => {
-	// Bun shares the lazy-load state with earlier suites. An old failed
-	// import would activate manual refresh before this worker is ready.
+	// A failed lazy import in another suite also enables the refresh prompt.
+	// Start each activation scenario with a clean page.
 	failedChunks.value = new Set();
 	serviceWorker = new FakeServiceWorkerContainer();
 	serviceWorker.controller = new FakeServiceWorker(

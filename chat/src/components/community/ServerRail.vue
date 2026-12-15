@@ -47,8 +47,8 @@ function plural(count: number, word: string): string {
 function describe(server: RailServer): string {
   const parts = [server.label, server.caption];
   if (server.unreachable) parts.push("can't be reached");
+  if (server.unread > 0) parts.push(plural(server.unread, "unread message"));
   if (server.mentions > 0) parts.push(plural(server.mentions, "mention"));
-  else if (server.unread > 0) parts.push("unread");
   if (server.live) parts.push("a huddle is live");
   return parts.join(", ");
 }
@@ -179,7 +179,7 @@ const browseClass = css(tileStyles, {
       </div>
       <span :class="ruleClass" aria-hidden="true" />
       <div v-for="server in servers" :key="server.domain" :class="slotClass">
-        <span v-if="server.domain !== current && (server.unread > 0 || server.mentions > 0)" :class="keelClass" aria-hidden="true" />
+        <span v-if="server.domain !== current && server.unread > 0" :class="keelClass" aria-hidden="true" />
         <AppTooltip :label="describe(server)" placement="right">
           <button
             type="button"
@@ -190,7 +190,7 @@ const browseClass = css(tileStyles, {
             @click="emit('select', server.domain)"
           >
             <span aria-hidden="true" :style="server.unreachable ? { opacity: 0.5 } : undefined">{{ server.initial }}</span>
-            <span v-if="server.mentions > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.mentions) }}</span>
+            <span v-if="server.unread > 0" :class="[badge(), countClass]" aria-hidden="true">{{ count(server.unread) }}</span>
             <span v-if="server.unreachable" :class="downClass" aria-hidden="true">!</span>
             <span v-else-if="server.live" :class="liveClass" aria-hidden="true"><AudioLines /></span>
           </button>

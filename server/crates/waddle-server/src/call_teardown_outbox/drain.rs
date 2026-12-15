@@ -786,6 +786,7 @@ async fn execute_intent(
                 room_jid,
                 departed,
                 intent.binding_id,
+                intent.occupant,
             ),
         )
         .await

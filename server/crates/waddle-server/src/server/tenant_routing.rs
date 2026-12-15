@@ -819,8 +819,8 @@ impl TenantHostResolver {
 
     /// Bind where dedicated SFUs report teardowns they could not run (the
     /// durable teardown outbox), as the shared SFU's is.
-    pub fn bind_teardown_failure_sink(&self, sink: waddle_sfu::TeardownFailureSink) {
-        self.sfu_environment.bind_teardown_failure_sink(sink);
+    pub fn bind_teardown_outbox(&self, sink: waddle_sfu::TeardownOutbox) {
+        self.sfu_environment.bind_teardown_outbox(sink);
     }
 
     pub(crate) fn build_retained_sfu(

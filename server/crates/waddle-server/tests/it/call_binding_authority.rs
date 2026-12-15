@@ -3441,3 +3441,63 @@ async fn an_unresolved_join_receipt_holds_a_seat_only_for_the_pending_window() {
         Ok(())
     );
 }
+
+#[tokio::test]
+async fn direct_identity_cannot_be_reused_while_its_unfenced_ejection_is_outstanding() {
+    let db = Database::in_memory("direct-departure-custody")
+        .await
+        .expect("db");
+    let direct = call("alice@example.test::hold");
+    let admin = Arc::new(DrainAdmin::new(direct.clone(), false));
+    let (descriptor, provider) = provider_with_admin("wss://calls.example.test/", admin);
+    let router = Arc::new(SfuRouter::new(
+        Some((*provider).clone()),
+        Arc::new(NoDedicated),
+    ));
+    let authority = authority(db.clone(), router);
+    authority
+        .select_current(Some((&descriptor, provider)), 10, 50)
+        .await
+        .expect("provider");
+    let binding = authority.bind_authorized(&direct, 11).await.expect("bind");
+    let alice = Identity::from_jid("alice@example.test/desktop".parse().expect("Alice"));
+    let intent = CallTeardownIntentLite {
+        call_id: direct.clone(),
+        binding_id: Some(binding.id),
+        target: TeardownTargetLite::Participant {
+            identity: alice.clone(),
+            participant_sid: None,
+        },
+        generation: None,
+        room_sid: None,
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let id = persist_intent(&db, &intent).await;
+    let store = CallTeardownOutboxStore::try_new(db).await.expect("store");
+    let identities = std::slice::from_ref(&alice);
+    assert!(matches!(
+        authority
+            .bind_authorized_for_participants(&direct, 12, identities)
+            .await,
+        Err(CallBindingAuthorityError::Store(
+            CallBindingError::TerminationInProgress
+        ))
+    ));
+    let claimed = store.claim_due(1).await.expect("claim").pop().expect("row");
+    assert_eq!(claimed.intent_id, id);
+    assert!(matches!(
+        authority
+            .bind_authorized_for_participants(&direct, 13, identities)
+            .await,
+        Err(CallBindingAuthorityError::Store(
+            CallBindingError::TerminationInProgress
+        ))
+    ));
+    assert!(store.mark_done(&claimed).await.expect("settle"));
+    authority
+        .bind_authorized_for_participants(&direct, 14, identities)
+        .await
+        .expect("settled");
+}

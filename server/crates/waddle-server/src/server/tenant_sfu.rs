@@ -15,10 +15,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use chrono::Duration;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{
-    ApiKey, ApiSecret, CallTenantScope, LiveKitSfu, PreparedSfuRotation, SfuConfig,
-    TeardownFailureSink, TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl,
-    DEFAULT_TOKEN_TTL_SECONDS, DEFAULT_TURN_TTL_SECONDS, MAX_TOKEN_TTL_SECONDS,
-    MAX_TURN_TTL_SECONDS, MIN_TENANT_TOKEN_TTL_SECONDS,
+    ApiKey, ApiSecret, CallTenantScope, LiveKitSfu, PreparedSfuRotation, SfuConfig, TeardownOutbox,
+    TenantSfu, TurnHost, TurnSharedSecret, WebsocketUrl, DEFAULT_TOKEN_TTL_SECONDS,
+    DEFAULT_TURN_TTL_SECONDS, MAX_TOKEN_TTL_SECONDS, MAX_TURN_TTL_SECONDS,
+    MIN_TENANT_TOKEN_TTL_SECONDS,
 };
 
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
@@ -97,7 +97,7 @@ pub struct TenantSfuEnvironment {
     /// Where an SFU reports a teardown it could not run, bound once the
     /// durable outbox exists. Dedicated SFUs are built earlier than the
     /// outbox, so they hold the slot, not the sink.
-    teardown_failure_sink: Arc<OnceLock<TeardownFailureSink>>,
+    teardown_outbox: Arc<OnceLock<TeardownOutbox>>,
 }
 
 impl std::fmt::Debug for TenantSfuEnvironment {
@@ -116,7 +116,7 @@ impl TenantSfuEnvironment {
             secrets_dir,
             reserved_keys: HashSet::new(),
             signers: Mutex::default(),
-            teardown_failure_sink: Arc::new(OnceLock::new()),
+            teardown_outbox: Arc::new(OnceLock::new()),
         }
     }
 
@@ -197,30 +197,43 @@ impl TenantSfuEnvironment {
 
     /// Bind the sink every dedicated SFU reports unrunnable teardowns to,
     /// as the shared SFU's is. Bound once; later calls are ignored.
-    pub fn bind_teardown_failure_sink(&self, sink: TeardownFailureSink) {
-        let _ = self.teardown_failure_sink.set(sink);
+    pub fn bind_teardown_outbox(&self, sink: TeardownOutbox) {
+        let _ = self.teardown_outbox.set(sink);
     }
 
-    fn failure_sink(&self) -> TeardownFailureSink {
-        let slot = Arc::clone(&self.teardown_failure_sink);
-        Arc::new(move |intent| match slot.get() {
-            Some(sink) => sink(intent),
-            None => {
-                let slot = Arc::clone(&slot);
+    fn outbox(&self) -> TeardownOutbox {
+        let tracker = Arc::clone(&self.teardown_outbox);
+        let single = Arc::clone(&tracker);
+        let batch = Arc::clone(&tracker);
+        TeardownOutbox {
+            track: Arc::new(move || match tracker.get() {
+                Some(outbox) => (outbox.track)(),
+                None => Box::new(()),
+            }),
+            report: Arc::new(move |intent| {
+                let slot = Arc::clone(&single);
                 Box::pin(async move {
-                    tracing::warn!(
-                        call_id = %intent.call_id,
-                        "a dedicated SFU reported a teardown before the outbox was bound; waiting for persistence"
-                    );
-                    loop {
-                        if let Some(sink) = slot.get() {
-                            return sink(intent).await;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    }
+                    let outbox = wait_for_outbox(&slot).await;
+                    (outbox.report)(intent).await
                 })
-            }
-        })
+            }),
+            persist: Arc::new(move |intents, inline| {
+                let slot = Arc::clone(&batch);
+                Box::pin(async move {
+                    let outbox = wait_for_outbox(&slot).await;
+                    (outbox.persist)(intents, inline).await
+                })
+            }),
+        }
+    }
+}
+
+async fn wait_for_outbox(slot: &OnceLock<TeardownOutbox>) -> &TeardownOutbox {
+    loop {
+        if let Some(outbox) = slot.get() {
+            return outbox;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 
@@ -472,7 +485,7 @@ pub fn build_dedicated_sfu(
         )
         .map_err(|error| InvalidTenantSfu::Build(error.to_string()))?
         .with_tenant_scope(tenant_scope.clone())
-        .with_teardown_failure_sink(environment.failure_sink()),
+        .with_teardown_outbox(environment.outbox()),
     );
     Ok(Arc::new(DedicatedSfu {
         config,

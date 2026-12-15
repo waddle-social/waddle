@@ -41,7 +41,7 @@ function makeHarness() {
   const rememberChannelRoomJid = mock(() => {});
   const clearMessages = mock(() => {});
   const clearChannelActivity = mock(() => {});
-  const loadMessages = mock(async () => {});
+  const loadMessages = mock(async () => "loaded");
   const reloadChannelMembers = mock(async () => {});
   const closeDm = mock(() => {});
   const updateUrl = mock(() => {});
@@ -125,6 +125,16 @@ function makeHarness() {
 }
 
 describe("useRoomSync selectChannel", () => {
+  test.each(["failed", "aborted"])("keeps activity when a remote load is %s", async (result) => {
+    const h = makeHarness();
+    const roomJid = "general@rooms.remote.test";
+    h.loadMessages.mockResolvedValue(result);
+    await h.roomSync.selectChannel(roomJid, { roomJid });
+    expect(h.loadMessages).toHaveBeenCalledTimes(1);
+    expect(h.clearChannelActivity).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+
   test("records the explicit room JID and loads with the unread count", async () => {
     const h = makeHarness();
     await h.roomSync.selectChannel("general", { roomJid: "general@muc.example.com/resource" });
@@ -142,8 +152,8 @@ describe("useRoomSync selectChannel", () => {
     expect(h.closeDm).toHaveBeenCalledTimes(1);
     expect(h.ui.activePage.value).toBe("chat");
     expect(h.ui.sidebarMode.value).toBe("channels");
-    // XEP-0502 activity indicator cleared for the selected room.
-    expect(h.clearChannelActivity).toHaveBeenCalledWith("general@muc.example.com");
+    // Navigation alone does not establish that the messages were read.
+    expect(h.clearChannelActivity).not.toHaveBeenCalled();
     expect(h.clearMessages).toHaveBeenCalledTimes(1);
     // Unread-at-load comes from the computed unread map.
     expect(h.loadMessages).toHaveBeenCalledWith(
@@ -298,7 +308,7 @@ describe("useRoomSync selectChannelByRoomJid", () => {
     expect(h.activeChannelId.value).toBe("general");
     expect(h.rememberRoomJidForChannel).toHaveBeenCalledWith("general", roomJid);
     expect(h.rememberChannelRoomJid).toHaveBeenCalledWith("general", roomJid);
-    expect(h.clearChannelActivity).toHaveBeenCalledWith(roomJid);
+    expect(h.clearChannelActivity).not.toHaveBeenCalled();
     expect(h.loadMessages).toHaveBeenCalledTimes(1);
     h.scope.stop();
   });

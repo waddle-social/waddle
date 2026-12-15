@@ -5,6 +5,7 @@ mod host_mute;
 mod host_mute_visitors;
 pub(super) mod participant_notices;
 mod shared_sfu_tenant_contracts;
+mod slow_hangup;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -164,6 +165,12 @@ impl LiveKitAdmin for CountingAdmin {
 }
 
 fn provider() -> (ProviderDescriptor, Arc<TenantSfu>, Arc<CountingAdmin>) {
+    provider_with_sink(None)
+}
+
+fn provider_with_sink(
+    sink: Option<waddle_sfu::TeardownFailureSink>,
+) -> (ProviderDescriptor, Arc<TenantSfu>, Arc<CountingAdmin>) {
     let config = SfuConfig {
         api_key: ApiKey::new("fixture-binding-key"),
         api_secret: ApiSecret::from_text(SECRET).expect("fixture secret"),
@@ -180,10 +187,11 @@ fn provider() -> (ProviderDescriptor, Arc<TenantSfu>, Arc<CountingAdmin>) {
     let descriptor =
         ProviderDescriptor::shared(config.ws_url.clone(), &config.api_key).expect("descriptor");
     let admin = Arc::new(CountingAdmin::default());
-    let provider = Arc::new(TenantSfu::new(Arc::new(LiveKitSfu::with_admin(
-        config,
-        Arc::clone(&admin) as Arc<dyn LiveKitAdmin>,
-    ))));
+    let mut livekit = LiveKitSfu::with_admin(config, Arc::clone(&admin) as Arc<dyn LiveKitAdmin>);
+    if let Some(sink) = sink {
+        livekit = livekit.with_teardown_failure_sink(sink);
+    }
+    let provider = Arc::new(TenantSfu::new(Arc::new(livekit)));
     (descriptor, provider, admin)
 }
 

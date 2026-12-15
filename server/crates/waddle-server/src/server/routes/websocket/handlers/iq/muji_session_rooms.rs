@@ -52,7 +52,11 @@ impl MujiSessionRooms {
     }
 
     /// Drop the session once its terminate has been carried out.
-    pub(crate) fn forget(&self, jid: &FullJid, sid: &str) {
-        self.lock().remove(&(jid.clone(), sid.to_owned()));
+    pub(crate) fn forget(&self, jid: &FullJid, sid: &str, room: &BareJid) {
+        let mut rooms = self.lock();
+        let key = (jid.clone(), sid.to_owned());
+        if rooms.get(&key) == Some(room) {
+            rooms.remove(&key);
+        }
     }
 }

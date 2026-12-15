@@ -114,7 +114,7 @@ export function useChatReadActivity(options: {
     if (options.activePage.value !== "chat" || !options.activeTarget.value) return null;
     if (options.conversationOnScreen?.value === false) return null;
     if (options.sidebarMode.value === "dms" && options.dmConversations.activePeerJid.value) return "dm";
-    return options.activeChannelId.value ? "channel" : null;
+    return options.activeChannelId.value && options.messaging.isTimelineLoaded.value ? "channel" : null;
   });
   const readReceiptsActiveRoomJid = computed<string | null>(() => {
     if (readReceiptsKind.value !== "channel") return null;

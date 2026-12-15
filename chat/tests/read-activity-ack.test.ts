@@ -1,20 +1,11 @@
-import { expect, mock, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { effectScope, nextTick, ref } from "vue";
 import { applyEntries, createInboxState, markReadInState } from "../src/services/inbox";
-
-type ReadContext = { to?: string; conversation: string; thread?: string };
-const predicates: Array<(context: ReadContext) => boolean> = [];
-const actual = await import("../src/shell/notifications");
-mock.module("../src/shell/notifications", () => ({
-  ...actual,
-  closeNotificationsForReadConversations: (isRead: (context: ReadContext) => boolean) => {
-    predicates.push(isRead);
-    return Promise.resolve();
-  },
-}));
-const { useChatReadActivity } = await import("../src/shell/read-activity");
+import * as notifications from "../src/shell/notifications";
+import { useChatReadActivity } from "../src/shell/read-activity";
 
 test("reading a room or thread closes only its banners, for this account", async () => {
+  using close = spyOn(notifications, "closeNotificationsForReadConversations").mockResolvedValue(undefined);
   const room = "general@conference.example.com";
   const inboxState = ref(createInboxState());
   const dms = ref([{ peerJid: "carol@example.com", unreadCount: 2 }]);
@@ -38,11 +29,11 @@ test("reading a room or thread closes only its banners, for this account", async
   const row = { kind: "muc" as const, partner: room, lastStanzaId: "s", lastUpdated: 1 };
   inboxState.value = applyEntries(inboxState.value, [{ ...row, unread: 2 }, { ...row, thread: "t1", unread: 1 }]);
   await nextTick();
-  expect(predicates).toHaveLength(0);
+  expect(close).not.toHaveBeenCalled();
 
   inboxState.value = markReadInState(inboxState.value, room);
   await nextTick();
-  const isRead = predicates.at(-1)!;
+  const isRead = close.mock.calls.at(-1)![0];
   expect(isRead({ to: "alice@example.com", conversation: room })).toBe(true);
   expect(isRead({ to: "bob@example.com", conversation: room })).toBe(false);
   expect(isRead({ to: "alice@example.com", conversation: room, thread: "t1" })).toBe(false);
@@ -50,6 +41,6 @@ test("reading a room or thread closes only its banners, for this account", async
   // A DM has one row: reading it closes its thread banners too.
   dms.value = [{ peerJid: "carol@example.com", unreadCount: 0 }];
   await nextTick();
-  expect(predicates.at(-1)!({ to: "alice@example.com", conversation: "carol@example.com", thread: "t9" })).toBe(true);
+  expect(close.mock.calls.at(-1)![0]({ to: "alice@example.com", conversation: "carol@example.com", thread: "t9" })).toBe(true);
   scope.stop();
 });

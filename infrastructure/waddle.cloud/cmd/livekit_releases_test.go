@@ -406,24 +406,27 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 	// #3645 upgrades production in place: the names must not change, or Helm
 	// replaces the resources and orphans the old ones. Helm supplies the
 	// namespace at install, so the rendered resources carry none.
+	validate := livekitSchemaValidator(t)
 	var got []livekitResourceName
 	decoder := yaml.NewDecoder(strings.NewReader(out))
 	for {
-		var resource struct {
-			Kind     string `yaml:"kind"`
-			Metadata struct {
-				Name      string `yaml:"name"`
-				Namespace string `yaml:"namespace"`
-			} `yaml:"metadata"`
-		}
+		var resource map[string]any
 		if err := decoder.Decode(&resource); err == io.EOF {
 			break
 		} else if err != nil {
 			t.Fatalf("decode production render: %v", err)
 		}
-		if resource.Kind != "" {
-			got = append(got, livekitResourceName{resource.Kind, resource.Metadata.Namespace, resource.Metadata.Name})
+		if resource == nil {
+			continue
 		}
+		if err := validate(resource); err != nil {
+			t.Fatalf("%s schema validation: %v", resource["kind"], err)
+		}
+		metadata, _ := resource["metadata"].(map[string]any)
+		kind, _ := resource["kind"].(string)
+		namespace, _ := metadata["namespace"].(string)
+		name, _ := metadata["name"].(string)
+		got = append(got, livekitResourceName{kind, namespace, name})
 	}
 	want := []livekitResourceName{
 		{"CiliumNetworkPolicy", "", "livekit-sfu-policy"},

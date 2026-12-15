@@ -1548,6 +1548,18 @@ impl CallBindingManager {
         Some((tenant_id, Arc::clone(&entry.deliveries)))
     }
 
+    /// Reporters may submit credential revocations while finishing local
+    /// cleanup. Preserve the tenant writers through those final commits.
+    pub(crate) async fn drain_teardown_writers(&self) {
+        let writers: Vec<_> = self
+            .entries
+            .iter()
+            .map(|entry| entry.persistence.clone())
+            .collect();
+        futures::future::join_all(writers.iter().map(CallTeardownPersistenceSupervisor::drain))
+            .await;
+    }
+
     pub async fn authorities(&self) -> Vec<(TenantId, Arc<CallBindingAuthority>)> {
         self.entries
             .iter()

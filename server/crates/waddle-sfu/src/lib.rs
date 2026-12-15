@@ -46,7 +46,8 @@ pub use call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
     MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantRemovalCause,
     ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown, SidObservationDirection,
-    SidObservationDisposition, TeardownDisposition, TeardownTargetLite, TrackSid,
+    SidObservationDisposition, TeardownDisposition, TeardownReceipt, TeardownResolution,
+    TeardownTargetLite, TrackSid,
 };
 pub use companions::{
     CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes,
@@ -61,9 +62,9 @@ pub use config::{
 pub use correlation::{CallCorrelationId, CORRELATION_ID_HEX_LEN};
 pub use error::SfuError;
 pub use livekit::{
-    LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation, TeardownExecution,
-    TeardownFailureSink, TeardownPersistenceOutcome, RECONCILE_CONCURRENCY,
-    RECONCILE_GRACE_SECONDS,
+    HangupPersistence, HangupRequest, LiveKitSfu, LiveKitTeardownExecutor, PreparedSfuRotation,
+    SessionRegistration, TeardownExecution, TeardownFailureSink, TeardownOutbox,
+    TeardownPersistenceOutcome, RECONCILE_CONCURRENCY, RECONCILE_GRACE_SECONDS,
 };
 pub use publications::{ParticipantPublications, TrackKind, TrackPublication, TrackSource};
 pub use revocation::{

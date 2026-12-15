@@ -3,6 +3,7 @@ import { effectScope, nextTick, ref } from "vue";
 import { useChannelMessages } from "../src/channels/messages";
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { LiveRoomMessage, RoomActivityEvent } from "../src/lib/xmpp-client";
+import { serverBadge } from "../src/lib/server-rail";
 import { handlerStubs } from "./helpers/xmpp-client-mock";
 
 function session(partial: Partial<WaddleSession> = {}): WaddleSession {
@@ -444,7 +445,7 @@ describe("channel activity", () => {
     }
   });
 
-  test("records current-room hidden plain messages as foreground notification candidates", async () => {
+  test("counts a selected remote room in a hidden tab and queues one alert", async () => {
     let onMessage: ((message: LiveRoomMessage) => void) | null = null;
     const actionError = ref("");
     const scope = effectScope();
@@ -463,7 +464,7 @@ describe("channel activity", () => {
           } as never),
           ref("team"),
           ref("general"),
-          ref({ id: "general", name: "General", jid: "general@conference.example.com" }),
+          ref({ id: "general", name: "General", jid: "general@rooms.remote.test", remoteHost: "rooms.remote.test" }),
           String,
           actionError,
           () => {
@@ -476,12 +477,15 @@ describe("channel activity", () => {
 
       onMessage?.(roomMessage({
         id: "plain-hidden",
+        roomJid: "general@rooms.remote.test",
         body: "plain update",
         stanzaId: "stanza-plain-hidden",
       }));
 
+      expect(messaging.liveUnreadCounts.value.get("general@rooms.remote.test")).toBe(1);
+      expect(messaging.pendingNotificationActivities.value).toHaveLength(1);
       expect(messaging.pendingNotificationActivities.value.at(-1)).toMatchObject({
-        roomJid: "general@conference.example.com",
+        roomJid: "general@rooms.remote.test",
         nick: "bob",
         body: "plain update",
         stanzaId: "stanza-plain-hidden",
@@ -862,6 +866,36 @@ describe("channel activity", () => {
     } finally {
       scope.stop();
       cleanupDocument?.();
+    }
+  });
+
+  test("counts remote live messages once, including mentions, until read", () => {
+    const jid = "general@rooms.remote.test";
+    let receive!: (event: RoomActivityEvent) => void;
+    const scope = effectScope();
+    const messaging = scope.run(() => useChannelMessages(
+      ref(session()), ref({ ...handlerStubs(), setActivityHandler(handler: typeof receive) { receive = handler; } } as never),
+      ref(null), ref(null), ref(null), String, ref(""), () => {},
+    ))!;
+    try {
+      const event = { roomJid: jid, nick: "bob", body: "hello" };
+      receive({ ...event, stanzaId: "1" });
+      receive({ ...event, stanzaId: "2", mentions: ["xmpp:alice@example.com"] });
+      receive({ ...event, stanzaId: "3" });
+      receive({ ...event, stanzaId: "3" });
+      receive({ ...event, stanzaId: "4", fromArchive: true });
+      receive({ ...event, stanzaId: "5", authorRealJid: session().jid });
+      const badge = (unread: number) => serverBadge([{
+        channel: { jid, remoteHost: "rooms.remote.test" }, unread,
+        mentions: messaging.mentionedChannelCounts.value[jid] ?? 0,
+      }], { getMode: () => "always" }, messaging.liveUnreadCounts.value);
+      expect(badge(0).unread).toBe(3);
+      expect(badge(3).unread).toBe(3);
+      expect(badge(5).unread).toBe(5);
+      messaging.clearChannelActivity(jid);
+      expect(badge(0).unread).toBe(0);
+    } finally {
+      scope.stop();
     }
   });
 
