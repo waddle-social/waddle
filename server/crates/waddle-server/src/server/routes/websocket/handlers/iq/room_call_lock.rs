@@ -10,6 +10,7 @@ use waddle_xmpp::xep::xep0050::{Action, AdHocCommandCondition};
 use waddle_xmpp::XmppError;
 
 use super::room_call_mute_all::{command_missing, recheck_moderator, require_moderator};
+use super::room_commands::ROOM_COMMAND_LOOKUP_TIMEOUT;
 use crate::call_binding::CallBinding;
 use crate::call_binding_runtime::CallBindingManager;
 use crate::server::routes::websocket::WebSocketState;
@@ -74,13 +75,14 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
         .call_binding_manager()
         .ok_or_else(command_missing)?;
     let seen = require_moderator(state, &room, &requester, None).await?;
-    let host = recheck_moderator(state, &room, &requester, seen.binding.id).await?;
     let locked = ctx.command.node == NS_CALL_LOCK;
     let present = if locked {
-        present(manager, &host.binding).await
+        present(manager, &seen.binding).await?
     } else {
         Vec::new()
     };
+    // The SFU read can be slow. Decide on the role as it is now.
+    let host = recheck_moderator(state, &room, &requester, seen.binding.id).await?;
     let changed = manager
         .record_host_lock(
             &host.binding,
@@ -106,30 +108,38 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<Note, Xm
 }
 
 /// Who the SFU reports in the call. The audit trail can lag a lost join
-/// report, and nobody in the call may be locked out of it. A failed
-/// read leaves the audit trail's own list.
-async fn present(manager: &CallBindingManager, binding: &CallBinding) -> Vec<Identity> {
-    let Some(executor) = manager
+/// report, and nobody in the call may be locked out of it, so a call
+/// whose occupants cannot be read is not locked.
+async fn present(
+    manager: &CallBindingManager,
+    binding: &CallBinding,
+) -> Result<Vec<Identity>, XmppError> {
+    let executor = manager
         .router()
         .teardown_executors()
         .for_binding(&binding.call_id, binding.id)
-    else {
-        return Vec::new();
-    };
-    match executor
-        .bound_room_snapshot(AdminCallSite::HostControl, &binding.call_id, binding.id)
-        .await
-    {
-        Ok(Some((_, occupancy))) => occupancy
+        .ok_or_else(|| XmppError::service_unavailable(None))?;
+    let snapshot = tokio::time::timeout(
+        ROOM_COMMAND_LOOKUP_TIMEOUT,
+        executor.bound_room_snapshot(AdminCallSite::HostControl, &binding.call_id, binding.id),
+    )
+    .await;
+    match snapshot {
+        Ok(Ok(Some((_, occupancy)))) => Ok(occupancy
             .waddle
             .into_iter()
             .filter(|participant| participant.binding_id == Some(binding.id))
             .map(|participant| participant.identity)
-            .collect(),
-        Ok(None) => Vec::new(),
-        Err(error) => {
+            .collect()),
+        // The SFU holds no room for this call, so nobody is connected.
+        Ok(Ok(None)) => Ok(Vec::new()),
+        Ok(Err(error)) => {
             warn!(call_id = %binding.call_id, %error, "Could not list call participants for lock");
-            Vec::new()
+            Err(XmppError::service_unavailable(None))
+        }
+        Err(_) => {
+            warn!(call_id = %binding.call_id, "Timed out listing call participants for lock");
+            Err(XmppError::service_unavailable(None))
         }
     }
 }
