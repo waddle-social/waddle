@@ -12,6 +12,20 @@
 {{- if not (regexMatch "^v?[0-9][a-zA-Z0-9._-]*@sha256:[a-f0-9]{64}$" (toString .Values.image.tag)) -}}
 {{- fail "image.tag must be a version tag pinned by digest, for example v1.13.11@sha256:<64 hex digits>: see the chart README" -}}
 {{- end -}}
+{{- range $name := list "startup" "readiness" "liveness" -}}
+{{- $probe := index (default dict $.Values.probes) $name -}}
+{{- if not (and (kindIs "map" $probe) (gt (len $probe) 0)) -}}
+{{- fail (printf "probes.%s must be a map of probe timings: see the chart README" $name) -}}
+{{- end -}}
+{{- range $handler := list "httpGet" "exec" "tcpSocket" "grpc" -}}
+{{- if hasKey $probe $handler -}}
+{{- fail (printf "probes.%s.%s is not supported: the chart sets the handler" $name $handler) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey (default dict .Values.probes.readiness) "terminationGracePeriodSeconds" -}}
+{{- fail "probes.readiness.terminationGracePeriodSeconds is not allowed: Kubernetes accepts it only on startup and liveness probes" -}}
+{{- end -}}
 {{- if and .Values.serviceAccount.create .Values.serviceAccount.name -}}
 {{- fail "serviceAccount.name is only supported when serviceAccount.create=false" -}}
 {{- end -}}

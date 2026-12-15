@@ -73,9 +73,17 @@ func renderLivekitContainer(t *testing.T, args ...string) livekitContainer {
 	return livekitContainer{}
 }
 
-// window is how long a probe must fail continuously before kubelet acts.
-func (p livekitProbe) window() int {
-	return p.InitialDelaySeconds + p.PeriodSeconds*p.FailureThreshold
+// minFailingSpan is the shortest time between the first failed probe and
+// the one that reaches failureThreshold, when kubelet acts. A refused
+// connection fails at once, so the timeout adds nothing to the minimum.
+func (p livekitProbe) minFailingSpan() int {
+	return p.PeriodSeconds * (p.FailureThreshold - 1)
+}
+
+// maxFailingSpan is the longest time from the process going silent to
+// kubelet acting: up to one period before the first failed probe starts.
+func (p livekitProbe) maxFailingSpan() int {
+	return p.PeriodSeconds*p.FailureThreshold + p.TimeoutSeconds
 }
 
 func assertLivekitProbes(t *testing.T, c livekitContainer) {
@@ -97,16 +105,16 @@ func assertLivekitProbes(t *testing.T, c livekitContainer) {
 	if reflect.DeepEqual(c.StartupProbe, c.ReadinessProbe) || reflect.DeepEqual(c.StartupProbe, c.LivenessProbe) || reflect.DeepEqual(c.ReadinessProbe, c.LivenessProbe) {
 		t.Errorf("startup, readiness and liveness probes must be distinct: %+v %+v %+v", *c.StartupProbe, *c.ReadinessProbe, *c.LivenessProbe)
 	}
-	if got := c.StartupProbe.window(); got < livekitWorstCaseStartupSeconds {
+	if got := c.StartupProbe.InitialDelaySeconds + c.StartupProbe.minFailingSpan(); got < livekitWorstCaseStartupSeconds {
 		t.Errorf("startup budget %ds is below the %ds external-address discovery can take", got, livekitWorstCaseStartupSeconds)
 	}
 	// A restart drops every call on the single SFU pod: only a process that
 	// has stopped answering for a minute is restarted.
-	if got := c.LivenessProbe.window(); got < 60 {
-		t.Errorf("liveness restarts after %ds of failures, want at least 60s", got)
+	if got := c.LivenessProbe.minFailingSpan(); got < 60 {
+		t.Errorf("liveness can restart after %ds of failures, want at least 60s", got)
 	}
-	if c.ReadinessProbe.window() > 15 {
-		t.Errorf("readiness takes %ds to remove a failing pod, want at most 15s", c.ReadinessProbe.window())
+	if got := c.ReadinessProbe.maxFailingSpan(); got > 15 {
+		t.Errorf("readiness can take %ds to remove a silent pod, want at most 15s", got)
 	}
 	// livekit-server answers SIGTERM by waiting for every participant to
 	// leave, for up to the pod's 18000s grace. A probe kill must not.
@@ -133,6 +141,21 @@ func TestLivekitProbeTimingsAreConfigurable(t *testing.T) {
 	}
 	if c.StartupProbe.FailureThreshold != 48 || c.ReadinessProbe.PeriodSeconds != 4 || c.LivenessProbe.TimeoutSeconds != 7 {
 		t.Fatalf("probe overrides not rendered: %+v %+v %+v", *c.StartupProbe, *c.ReadinessProbe, *c.LivenessProbe)
+	}
+}
+
+func TestLivekitRejectsInvalidProbeOverrides(t *testing.T) {
+	for _, override := range [][]string{
+		{"--set", "probes.readiness.terminationGracePeriodSeconds=20"},
+		{"--set-json", `probes={"startup":null}`},
+		{"--set-json", `probes={"readiness":null,"liveness":null,"startup":null}`},
+		{"--set-json", `probes.startup={"exec":{"command":["true"]}}`},
+	} {
+		args := append(append([]string{}, livekitBaselineArgs...), override...)
+		out, err := renderLivekitRelease(t, "livekit-sfu", args...)
+		if err == nil || !regexp.MustCompile(`execution error at .*validations\.yaml.*: probes\.`).MatchString(out) {
+			t.Errorf("%v rendered without a probe error: %v\n%s", override, err, out)
+		}
 	}
 }
 

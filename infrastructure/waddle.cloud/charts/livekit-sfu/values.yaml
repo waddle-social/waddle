@@ -13,8 +13,8 @@ image:
 # livekit-server's health check, 200 while its node-stats loop has run in
 # the last 4s and 406 otherwise. README.md explains each number.
 probes:
-  # 5s x 36 = 180s. External-address discovery over STUN runs before the
-  # HTTP listener opens and can take up to ~100s in v1.13.11.
+  # 36 probes 5s apart: at least 175s. External-address discovery over STUN
+  # runs before the HTTP listener opens and can take up to ~100s in v1.13.11.
   startup:
     periodSeconds: 5
     timeoutSeconds: 3
@@ -26,13 +26,13 @@ probes:
     timeoutSeconds: 3
     failureThreshold: 2
     successThreshold: 1
-  # Restart only after 60s without an answer: a restart ends every call.
-  # The probe grace replaces the pod's 18000s drain, which a process that
-  # stopped answering cannot use.
+  # Restart only after 7 misses 10s apart, at least 60s from the first:
+  # a restart ends every call. The probe grace replaces the pod's 18000s
+  # drain, which a process that stopped answering cannot use.
   liveness:
     periodSeconds: 10
     timeoutSeconds: 5
-    failureThreshold: 6
+    failureThreshold: 7
     terminationGracePeriodSeconds: 60
 
 imagePullSecrets: []

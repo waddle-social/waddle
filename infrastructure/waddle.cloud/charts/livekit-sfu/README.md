@@ -76,22 +76,26 @@ admits kubelet on this port.
 | --- | --- | --- |
 | `probes.startup.periodSeconds` | 5 | |
 | `probes.startup.timeoutSeconds` | 3 | |
-| `probes.startup.failureThreshold` | 36 | The container has 180 s to answer before kubelet restarts it. |
+| `probes.startup.failureThreshold` | 36 | The container has at least 175 s to answer before kubelet restarts it (35 periods after the first probe). |
 | `probes.startup.terminationGracePeriodSeconds` | 30 | A startup kill waits at most 30 s. |
 | `probes.readiness.periodSeconds` | 5 | |
 | `probes.readiness.timeoutSeconds` | 3 | |
-| `probes.readiness.failureThreshold` | 2 | About 10 s after the pod stops answering, it leaves the endpoints of every Service. |
+| `probes.readiness.failureThreshold` | 2 | At most 13 s after the pod stops answering, it leaves the endpoints of every Service. |
 | `probes.readiness.successThreshold` | 1 | One answer returns it. |
 | `probes.liveness.periodSeconds` | 10 | |
 | `probes.liveness.timeoutSeconds` | 5 | |
-| `probes.liveness.failureThreshold` | 6 | After 60 s with no answer, kubelet restarts the container. |
+| `probes.liveness.failureThreshold` | 7 | Kubelet restarts the container only after 7 misses, at least 60 s from the first miss. |
 | `probes.liveness.terminationGracePeriodSeconds` | 60 | A liveness kill waits at most 60 s. |
 
-Each map is copied into its probe, so any other
-[probe field](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#Probe)
-except the handler can be set as well.
+Each map is copied into its probe after the `httpGet` handler, so other
+timing fields of a
+[probe](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#Probe),
+such as `initialDelaySeconds`, can be set as well. The chart refuses a
+missing or empty probe map, a handler key (`httpGet`, `exec`, `tcpSocket`,
+`grpc`) and `terminationGracePeriodSeconds` on the readiness probe, which
+Kubernetes accepts only on startup and liveness probes.
 
-### Startup: why 180 s
+### Startup: the budget
 
 With `rtc.use_external_ip: true`, livekit-server v1.13.11 resolves its
 public address while it validates its configuration, before it opens any
@@ -111,7 +115,7 @@ called from
 - The first node-stats update that makes `/` return 200 runs 2 s after the
   router starts.
 
-The worst case is 99.5 s, so the chart allows 180 s. The extra time covers
+The worst case is 99.5 s, so the chart allows 175 s or more. The extra time covers
 a CPU-starved start and slow DNS. Lookups for the STUN host names are not
 bound by the deadline. Before this change the pod had no startup probe.
 The default liveness timing (3 × 10 s) killed a pod after 30 s, while
@@ -128,23 +132,27 @@ linux/amd64 image and Docker on arm64:
   exceeded`.
 
 Without STUN the process exits by itself, and no probe setting changes
-that. The 180 s budget only keeps kubelet from killing a start that would
+that. The startup budget only keeps kubelet from killing a start that would
 have succeeded. Keep `probes.startup` below the timeout of the Helm upgrade
 (the Flux default is 5 minutes). Otherwise Flux would roll back a start that
-is slow but healthy.
+is slow but healthy. `cmd/livekit_probes_test.go` counts a budget as
+`initialDelaySeconds + periodSeconds × (failureThreshold − 1)`: kubelet acts
+on the probe that reaches the threshold.
 
 ### Readiness: leave the Services quickly
 
 Readiness controls the endpoints of every Service of the release, including
 the RTC and TURN NodePorts, not only signalling. Two misses 5 s apart remove
-the pod. That happens only when the stats loop has stalled for about 10 s, so
-garbage-collection pauses and short CPU bursts do not trip it.
+the pod 5 to 13 s after it goes silent. `/` fails only once the 2 s stats
+loop has not run for more than 4 s, and two misses are needed, so a
+garbage-collection pause or a short CPU burst does not trip it.
 
 ### Liveness: restart only a dead process
 
-A restart ends every call on the single pod, so liveness waits for six
-misses 10 s apart, each allowed 5 s. A process that has not answered for a
-minute is no longer carrying calls. On SIGTERM, livekit-server waits for
+A restart ends every call on the single pod, so liveness waits for seven
+misses 10 s apart, each allowed 5 s: at least 60 s from the first miss to
+the restart. A process that has not answered for a minute is no longer
+carrying calls. On SIGTERM, livekit-server waits for
 every participant to leave
 ([`Stop`](https://github.com/livekit/livekit/blob/v1.13.11/pkg/service/server.go#L375-L399)).
 The pod allows that for `terminationGracePeriodSeconds: 18000`. A process
@@ -198,9 +206,18 @@ artifact. If an upgrade fails, Flux rolls it back by itself
 (`upgrade.remediation`: one retry, then `rollback`). For any other
 rollback, use Git:
 
-1. Revert the change, or edit `helmrelease.yaml`:
-   - chart: set `spec.chart.spec.version` to the earlier published version;
-   - image: set `spec.values.image.tag` to the earlier `tag@sha256:digest`;
+1. Prefer `git revert` of the commit that caused the problem. It restores
+   the chart defaults, `Chart.yaml`, the production values and the tests
+   together, and `helmPush` publishes nothing for a chart version whose
+   content is unchanged. When you edit by hand instead, keep the repository
+   checks passing:
+   - chart: set `spec.chart.spec.version` to the earlier published version,
+     and update the selector guard in `cmd/livekit_upgrade_test.go`
+     (`TestLivekitProductionChartAndImageVersionsAgree`) in the same change;
+   - image: the tests require the same `tag@sha256:digest` in
+     `values.yaml` and `helmrelease.yaml`, so restore it in both and run
+     `bun scripts/sync-livekit-chart.ts` from the repository root, which
+     sets `appVersion` and bumps the chart's patch version;
    - values: restore the earlier `spec.values`.
 2. Merge in a window with no calls. On `main`, `gitopsPush` publishes the
    artifact, and Flux applies it within 5 minutes (the OCIRepository
@@ -233,9 +250,20 @@ helm history livekit-sfu -n livekit
 helm rollback livekit-sfu <REVISION> -n livekit --wait --timeout 10m
 ```
 
-Put the same state in Git, then resume Flux with
-`flux resume helmrelease livekit-sfu -n livekit` and
-`flux resume kustomization infra-livekit-sfu -n flux-system`.
+Put the same state in Git and wait for `gitopsPush` to publish it. Then
+resume the Kustomization first, so that it applies the reverted HelmRelease
+before helm-controller acts again. Check the live HelmRelease, and only then
+resume it:
+
+```sh
+flux resume kustomization infra-livekit-sfu -n flux-system
+kubectl -n livekit get helmrelease livekit-sfu \
+  -o jsonpath='{.spec.chart.spec.version} {.spec.values.image.tag}{"\n"}'
+flux resume helmrelease livekit-sfu -n livekit
+```
+
+Resuming the HelmRelease while the Kustomization still holds the old spec
+would upgrade the release back to the failed state.
 
 ### A release installed by hand for a tenant
 
