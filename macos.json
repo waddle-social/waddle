@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29956127,
+    "build": 29956199,
     "version": "0.1.0",
-    "length": 56921529,
-    "edSignature": "OHwPnb8XIPir/kVFPhtSgIZSYuDmEKewRxIvzULIras454gA1xNgStEV3bPV3tEKHYSUrtRegVC/KBOan8OkAw==",
+    "length": 56936811,
+    "edSignature": "Rhdvf1daYb0m4gR7OHkgzdarBzUcPg5cYfPHM7JM4dcIBhorlmZbiZHaSexHcHTjHIOQJvsj8F0NqbVODu7vAQ==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29956127-db8b01c/waddle-macos.dmg",
-    "notes": "fix(chat): restore channel notification settings and unread counts on reload (#3699)",
-    "publishedAt": "2026-12-15T20:59:13.092Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29956199-0a5bf42/waddle-macos.dmg",
+    "notes": "feat(chat): load history on demand and keep encrypted previews inside one attachment (#3700)",
+    "publishedAt": "2026-12-15T22:11:14.779Z"
   }
 }
