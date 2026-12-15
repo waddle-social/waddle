@@ -13,6 +13,7 @@ function makeReadActivityHarness(options: {
 }) {
   const roomJid = "general@conference.example.com";
   const unread = ref(options.unread);
+  const isTimelineLoaded = ref(true);
   const groupJid = "group@conference.example.com";
   const inboxState = ref(createInboxState());
   const dmUnread = ref(0);
@@ -52,6 +53,7 @@ function makeReadActivityHarness(options: {
         markRead: mock(() => undefined),
       } as never,
       messaging: {
+        isTimelineLoaded,
         isPinnedAtEdge: ref(true),
         latestRemoteMessageId,
         clearChannelActivity,
@@ -68,6 +70,8 @@ function makeReadActivityHarness(options: {
 
   return {
     roomJid,
+    isTimelineLoaded,
+    unread,
     groupJid,
     inboxState,
     dmUnread,
@@ -151,6 +155,22 @@ describe("useChatReadActivity", () => {
       expect(h.markDisplayed).not.toHaveBeenCalled();
       expect(h.markRead).not.toHaveBeenCalled();
       expect(h.clearChannelActivity).not.toHaveBeenCalled();
+    } finally {
+      h.stop();
+    }
+  });
+
+  test("waits for loaded history before marking a channel read", async () => {
+    const h = makeReadActivityHarness({ unread: 0, latestId: null });
+    try {
+      h.isTimelineLoaded.value = false;
+      h.unread.value = 3;
+      await Promise.resolve();
+      expect(h.markRead).not.toHaveBeenCalled();
+      expect(h.clearChannelActivity).not.toHaveBeenCalled();
+      h.isTimelineLoaded.value = true;
+      await Promise.resolve();
+      expect(h.markRead).toHaveBeenCalledWith(h.roomJid);
     } finally {
       h.stop();
     }

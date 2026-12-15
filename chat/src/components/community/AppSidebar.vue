@@ -4,7 +4,7 @@ import { generatedTile } from "@/lib/generated-tile";
 import { useStore } from "@nanostores/vue";
 import { $mucCallParticipants, normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
-import { HOME, resolveRailTile, serverDomainsOf, unreachableServers } from "@/lib/server-rail";
+import { HOME, resolveRailTile, serverBadge, serverDomainsOf, unreachableServers } from "@/lib/server-rail";
 import { useRailTile } from "@/preferences/server-rail";
 import { sessionAccountKey } from "@/accounts/session-scope";
 import { roomHostDomain, serverDomainForHost } from "@/lib/xmpp/remote-address";
@@ -64,6 +64,7 @@ const {
   ui,
   waddles,
   messaging,
+  notifySettings,
   connectionStore,
   computedChannelUnreadMap,
   inboxUnreadCount,
@@ -234,8 +235,7 @@ const railServers = computed<RailServer[]>(() =>
       caption: domain === selfDomain.value ? "your server" : name ? domain : "another server",
       initial: tile.initial,
       tint: tile.tint,
-      unread: rooms.reduce((sum, row) => sum + row.unread, 0),
-      mentions: rooms.reduce((sum, row) => sum + row.mentions, 0),
+      ...serverBadge(rooms, notifySettings, messaging.liveUnreadCounts.value),
       live: rooms.some((row) => row.live),
       unreachable: unreachable.value.has(domain),
     };
