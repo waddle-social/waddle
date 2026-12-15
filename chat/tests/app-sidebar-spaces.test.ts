@@ -16,6 +16,7 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
     { id: "jdev", name: "jdev", jid: "jdev@conference.example.org", remoteHost: "conference.example.org" },
     ...(options.linked ? [{ id: "lab", name: "federation-lab", jid: "lab@rooms.kelp.dev", remoteHost: "rooms.kelp.dev" }] : []),
   ];
+  const liveUnreadCounts = ref(new Map<string, number>());
   const noop = () => {};
   return {
     ui: {
@@ -42,9 +43,12 @@ function controller(collapsed: string[] = [], serverNames: Record<string, string
       canManageChannelsIn: (id: string) => spaces.find((space) => space.id === id)?.role === "owner",
     },
     notifySettings: { getMode: () => "always" },
-    messaging: { liveUnreadCounts: ref(new Map<string, number>()), mentionedChannelCounts: ref({ "lobby@muc.home.test": 2 }) },
+    messaging: { liveUnreadCounts },
     connectionStore: { session: null },
-    computedChannelUnreadMap: computed(() => ({ lobby: { unread: 5, mentions: 0 } })),
+    computedChannelUnreadMap: computed(() => ({
+      lobby: { unread: 5, mentions: 2 },
+      jdev: { unread: liveUnreadCounts.value.get("jdev@conference.example.org") ?? 0, mentions: 0 },
+    })),
     inboxUnreadCount: ref(0),
     groupDmConversations: ref([]),
     dmConversations: { conversations: ref([]), activePeerJid: ref(null) },

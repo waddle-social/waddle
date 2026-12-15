@@ -36,7 +36,6 @@ import { menuClasses, menuItemIconClass } from "@/ui/menu-classes";
 import { isApple } from "@/shell/controllers/use-chat-keyboard";
 import ProfilePanel from "@/components/chat/ProfilePanel.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
-import { buildHomeChannelUnreadMap } from "@/home/dashboard-props";
 import { conversationPeerAvatarJid } from "@/lib/avatars/author-jid";
 import { buildSidebarEntries } from "@/lib/channel-grouping";
 import type { ChannelSummary } from "@/lib/chat-types";
@@ -63,7 +62,6 @@ const props = defineProps<{
 const {
   ui,
   waddles,
-  messaging,
   notifySettings,
   connectionStore,
   computedChannelUnreadMap,
@@ -122,16 +120,11 @@ const activeView = computed<ViewId | null>(() => {
 const onDashboard = computed(() => ui.activePage.value === "dashboard" && ui.activeCommunitySurface.value === null);
 const inConversation = computed(() => ui.activePage.value === "chat" && ui.activeCommunitySurface.value === null);
 
-const roomActivity = computed(() => {
-  const channels = waddles.sortedChannels.value.filter((channel) => !channel.isGroupDm);
-  return buildHomeChannelUnreadMap(channels, computedChannelUnreadMap.value, messaging.mentionedChannelCounts.value);
-});
-
 const callParticipants = useStore($mucCallParticipants);
 
 function roomRow(channel: ChannelSummary, origin: string | null) {
   const who = callParticipants.value[normalizeMucCallRoomJid(channel.jid)] ?? [];
-  const activity = roomActivity.value[channel.id] ?? { unread: 0, mentions: 0 };
+  const activity = computedChannelUnreadMap.value[channel.id] ?? { unread: 0, mentions: 0 };
   return {
     channel,
     href: buildHref({ id: "channel", params: { channelId: channel.id }, search: { thread: [], pinned: false } } as RouteMatch),
@@ -235,7 +228,7 @@ const railServers = computed<RailServer[]>(() =>
       caption: domain === selfDomain.value ? "your server" : name ? domain : "another server",
       initial: tile.initial,
       tint: tile.tint,
-      ...serverBadge(rooms, notifySettings, messaging.liveUnreadCounts.value),
+      ...serverBadge(rooms, notifySettings),
       live: rooms.some((row) => row.live),
       unreachable: unreachable.value.has(domain),
     };

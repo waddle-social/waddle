@@ -3,7 +3,7 @@
 // latestRemoteMessageId computed.
 
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { useChannelReadMarkers } from "../src/channels/read-markers";
 import { useDmReadMarkers } from "../src/dms/read-markers";
 import { useReadReceiptPreference } from "../src/preferences/read-receipts";
@@ -100,6 +100,69 @@ describe("useChannelReadMarkers", () => {
       "room-stanza-id",
       "general@rooms.example.com",
     );
+  });
+
+  function remoteRead() {
+    const sendDisplayed = mock(async () => undefined);
+    const publishMdsDisplayed = mock(async () => undefined);
+    const currentChannel = ref<ChannelSummary>({ ...channel(), remoteHost: "rooms.example.com", features: undefined });
+    const messages = ref(["m1", "m2", "m3"].map((id) => ({
+      id, stanzaId: "room-" + id, stanzaIdBy: currentChannel.value.jid,
+    } as TimelineMessage)));
+    const markers = useChannelReadMarkers({
+      xmppClient: ref<BrowserXmppClient | null>(makeChannelClient(sendDisplayed, publishMdsDisplayed)),
+      activeSpaceId: ref(null),
+      activeChannelId: ref("general"),
+      currentChannel,
+      messages,
+    });
+    return { ...markers, currentChannel, messages, sendDisplayed, publishMdsDisplayed };
+  }
+
+  test("late room features send only the newest displayed marker once, never the unread tail", async () => {
+    const r = remoteRead();
+    r.markDisplayed("m1");
+    r.markDisplayed("m2");
+    expect(r.sendDisplayed).not.toHaveBeenCalled();
+    expect(r.publishMdsDisplayed).not.toHaveBeenCalled();
+    r.currentChannel.value.features = [NS_STANZA_ID];
+    await nextTick();
+    r.currentChannel.value.features = [NS_STANZA_ID];
+    await nextTick();
+    expect(r.sendDisplayed).toHaveBeenCalledTimes(1);
+    expect(r.sendDisplayed).toHaveBeenCalledWith("", "general", "room-m2", undefined);
+    expect(r.publishMdsDisplayed).toHaveBeenCalledTimes(1);
+  });
+
+  test("room feature discovery cannot authorize a stanza ID from an occupant", async () => {
+    const r = remoteRead();
+    r.messages.value[0]!.stanzaIdBy = "general@rooms.example.com/alice";
+    r.markDisplayed("m1");
+    r.currentChannel.value.features = [NS_STANZA_ID];
+    await nextTick();
+    expect(r.sendDisplayed).not.toHaveBeenCalled();
+    expect(r.publishMdsDisplayed).not.toHaveBeenCalled();
+  });
+
+  test("late room features cannot disclose a read made with receipts off", async () => {
+    const r = remoteRead();
+    useReadReceiptPreference().setReadReceiptPreference("suppress");
+    r.markDisplayed("m1");
+    useReadReceiptPreference().setReadReceiptPreference("send");
+    r.currentChannel.value.features = [NS_STANZA_ID];
+    await nextTick();
+    expect(r.sendDisplayed).not.toHaveBeenCalled();
+    expect(r.publishMdsDisplayed).toHaveBeenCalledTimes(1);
+  });
+
+  test("switching rooms discards the pending displayed marker", async () => {
+    const r = remoteRead();
+    r.markDisplayed("m1");
+    r.currentChannel.value = { ...channel(), jid: "elsewhere@rooms.example.com" };
+    r.currentChannel.value = channel();
+    await nextTick();
+    expect(r.sendDisplayed).not.toHaveBeenCalled();
+    expect(r.publishMdsDisplayed).not.toHaveBeenCalled();
   });
 
   test("reports a failed room displayed-marker send without message identifiers", async () => {

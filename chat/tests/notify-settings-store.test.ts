@@ -14,6 +14,7 @@ import {
   resolveDefaultNotifyMode,
   roomConversationKind,
 } from "../src/lib/notify-settings";
+import { PubsubManager } from "../src/lib/xmpp/client-pubsub";
 import type {
   BrowserXmppClient,
   DmBookmarkItem,
@@ -344,6 +345,57 @@ describe("createNotifySettingsStore", () => {
     });
     expect(result).toBe("node-config-mismatch");
     expect(store.bookmarks.value["old-node@example.com"]).toBeUndefined();
+  });
+
+  test("keeps a failed node, applies empty results and updates the other node independently", async () => {
+    const store = createNotifySettingsStore();
+    const room = "general@rooms.remote.test";
+    const dm = "bob@example.com";
+    let failed = "";
+    const client = new PubsubManager({
+      sessionJid: () => "alice@example.com",
+      requireConnectedXmpp: async () => ({
+        fetch_user_bookmarks: async () => {
+          if (failed === "room") throw new Error("offline");
+          return failed ? [] : [{ jid: room, name: null, autojoin: true, notifyMode: "always", richPayloadOptIn: false }];
+        },
+        fetch_dm_bookmarks: async () => {
+          if (failed === "dm") throw new Error("offline");
+          return [{ jid: dm, notifyMode: failed ? "on-mention" : "never", richPayloadOptIn: false }];
+        },
+      }),
+    }) as unknown as BrowserXmppClient;
+    expect(await store.hydrate(client)).toBe(true);
+    failed = "room";
+    expect(await store.hydrate(client)).toBe(false);
+    expect(store.getMode(room, "public-group")).toBe("always");
+    expect(store.getMode(dm, "direct-chat")).toBe("on-mention");
+    failed = "dm";
+    expect(await store.hydrate(client)).toBe(false);
+    expect(store.getMode(room, "public-group")).toBe("on-mention");
+    expect(store.getMode(dm, "direct-chat")).toBe("on-mention");
+  });
+
+  test("keeps room and DM edits and a DM retraction made during an older fetch", async () => {
+    const store = createNotifySettingsStore();
+    const room = "lobby@rooms.remote.test";
+    const dm = "bob@example.com";
+    const removed = "carol@example.com";
+    const fake = new FakeXmppClient([], [], [{ jid: removed, notifyMode: "never", richPayloadOptIn: false }]);
+    let release!: (items: UserBookmarkItem[]) => void;
+    fake.fetchUserBookmarks = () => new Promise((resolve) => { release = resolve; });
+    const client = asClient(fake);
+    const fetch = store.hydrate(client);
+    await store.setMode(client, { roomJid: room, mode: "always", kind: "public-group" });
+    await store.setMode(client, { roomJid: dm, mode: "never", kind: "direct-chat" });
+    fake.setDmNotificationMode = async () => ({ kind: "removed", jid: removed });
+    await store.setMode(client, { roomJid: removed, mode: "always", kind: "direct-chat" });
+    release([{ jid: "other@rooms.remote.test", name: null, autojoin: true, notifyMode: "never", richPayloadOptIn: false }]);
+    await fetch;
+    expect(store.getMode(room, "public-group")).toBe("always");
+    expect(store.getMode(dm, "direct-chat")).toBe("never");
+    expect(store.bookmarks.value[removed]).toBeUndefined();
+    expect(store.getMode("other@rooms.remote.test", "public-group")).toBe("never");
   });
 
   test("hydrate swallows a thrown rejection (round-14 PR review)", async () => {

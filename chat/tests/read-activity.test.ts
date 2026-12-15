@@ -19,6 +19,7 @@ function makeReadActivityHarness(options: {
   const dmUnread = ref(0);
   const latestRemoteMessageId = ref<string | null>(options.latestId);
   const markRead = mock(() => undefined);
+  const reconcileRoomActivity = mock(() => undefined);
   const clearChannelActivity = mock(() => undefined);
   const mentionedChannelCounts = ref<Record<string, number>>({});
   const markDisplayed = mock(() => undefined);
@@ -57,6 +58,8 @@ function makeReadActivityHarness(options: {
         isPinnedAtEdge: ref(true),
         latestRemoteMessageId,
         clearChannelActivity,
+        reconcileRoomActivity,
+        liveUnreadCounts: ref(new Map()),
         mentionedChannelCounts,
       } as never,
       dmMessaging: {
@@ -79,6 +82,7 @@ function makeReadActivityHarness(options: {
     computedChannelUnreadMap: activity.computedChannelUnreadMap,
     mentionedChannelCounts,
     clearChannelActivity,
+    reconcileRoomActivity,
     markDisplayed,
     markRead,
     stop: () => scope.stop(),
@@ -104,10 +108,10 @@ describe("useChatReadActivity", () => {
       await Promise.resolve();
       h.inboxState.value = applyEntries(h.inboxState.value, [{ ...row, unread: 2 }]);
       await Promise.resolve();
-      expect(h.clearChannelActivity).not.toHaveBeenCalledWith(row.partner);
+      expect(h.reconcileRoomActivity).toHaveBeenNthCalledWith(1, row.partner, "s", 0, false);
       h.inboxState.value = markReadInState(h.inboxState.value, row.partner);
       await Promise.resolve();
-      expect(h.clearChannelActivity).toHaveBeenCalledWith(row.partner);
+      expect(h.reconcileRoomActivity).toHaveBeenLastCalledWith(row.partner, "s", 0, true);
     } finally {
       h.stop();
     }

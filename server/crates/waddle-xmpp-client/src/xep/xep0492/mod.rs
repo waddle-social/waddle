@@ -12,10 +12,12 @@ pub use dm_bookmark::{
     build_retract_dm_bookmark_iq, dm_notify_is_default, read_dm_bookmark_notify,
     DM_BOOKMARK_MAX_ITEMS, NS_WADDLE_DM_BOOKMARKS,
 };
+pub(crate) use notify::merge_client_override;
 pub use notify::{
-    merge_notify, merge_notify_into_extensions, read_fallback_mode, read_rich_payload_opt_in,
-    surface_bookmark_notify, surface_dm_notify, ConversationKind, NotifyMode,
-    NotifySettingsSurface, RichPushSummary, NS_NOTIFICATION_SETTINGS, NS_PUSH_RICH_PAYLOAD,
+    client_bookmark_mode, merge_notify, merge_notify_into_extensions, read_fallback_mode,
+    read_rich_payload_opt_in, surface_bookmark_notify, surface_dm_notify, ConversationKind,
+    NotifyMode, NotifySettingsSurface, RichPushSummary, NS_NOTIFICATION_SETTINGS,
+    NS_PUSH_RICH_PAYLOAD,
 };
 
 #[cfg(test)]

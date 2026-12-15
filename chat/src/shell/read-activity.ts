@@ -38,20 +38,18 @@ export function useChatReadActivity(options: {
   // so every consumer (sidebar, rail, group DMs) sees them.
   const computedChannelUnreadMap = computed(() => buildHomeChannelUnreadMap(
     options.channels.value,
-    options.channelUnread.channelUnreadMap(options.channels.value),
+    options.channelUnread.channelUnreadMap(options.channels.value, options.messaging.liveUnreadCounts.value),
     options.messaging.mentionedChannelCounts.value,
   ));
   // A room read elsewhere (another device, the Inbox) drops its unread to 0
-  // by push; clear its mention badge and "Active" mark with it. Only on the
-  // >0 → 0 transition, so a fresh mention that lands before its inbox push
-  // isn't wiped.
+  // by push. On initial load also check for the exact latest stanza.
   watch(
     () => options.channelUnread.inboxState.value.channels,
     (next, previous) => {
       for (const [jid, entry] of next) {
-        if (entry.unread === 0 && (previous?.get(jid)?.unread ?? 0) > 0) {
-          options.messaging.clearChannelActivity(jid);
-        }
+        const before = previous?.get(jid);
+        if (entry === before) continue;
+        options.messaging.reconcileRoomActivity(jid, entry.lastStanzaId, entry.unread, (before?.unread ?? 0) > 0);
       }
     },
   );

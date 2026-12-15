@@ -266,7 +266,14 @@ function logDiscoFailure(kind: "info" | "items" | "pubsub", to: string, node: st
   });
 }
 
-async function sendDiscoInfo(xmpp: HybridClient, to: string, node?: string): Promise<DiscoInfoData | null> {
+/** XEP-0359 requires the room itself to advertise stanza ID support. */
+export async function discoverJoinedRoomFeatures(xmpp: HybridClient, roomJid: string): Promise<string[] | undefined> {
+  const info = await sendDiscoInfo(xmpp, roomJid, undefined, { verifyRoom: true });
+  if (!info || !hasDiscoIdentity(info, "conference", "text") || !hasDiscoFeature(info, NS_MUC)) return;
+  return info.features;
+}
+
+async function sendDiscoInfo(xmpp: HybridClient, to: string, node?: string, options?: { verifyRoom: boolean }): Promise<DiscoInfoData | null> {
   if (!xmpp.send_raw_iq) return null;
   const id = crypto.randomUUID();
   const nodeAttr = node ? ` node="${xmlAttr(node)}"` : "";
@@ -284,8 +291,16 @@ async function sendDiscoInfo(xmpp: HybridClient, to: string, node?: string): Pro
     logDiscoFailure("info", to, node, err);
     throw err;
   }
-  const query = parseXml(responseXml).getElementsByTagNameNS(DISCO_INFO_NS, "query")[0];
+  const doc = parseXml(responseXml);
+  const query = doc.getElementsByTagNameNS(DISCO_INFO_NS, "query")[0];
   if (!query) return null;
+  if (options?.verifyRoom) {
+    const iq = doc.children[0];
+    if (iq?.localName !== "iq" || (iq.namespaceURI && iq.namespaceURI !== "jabber:client")
+      || iq.getAttribute("type") !== "result" || iq.getAttribute("id") !== id
+      || iq.getAttribute("from") !== to || iq.children.length !== 1
+      || iq.children[0] !== query || query.getAttribute("node") !== null) return null;
+  }
   const fields = new Map<string, string>();
   const forms: DiscoInfoData["forms"] = [];
   for (const form of elementChildren(query, "x", DATAFORM_NS)) {
@@ -934,6 +949,14 @@ export async function discoverTopology(
   const roomSpaceIds = new Map(rooms.flatMap((room) => room.jid ? [[barePeerJid(room.jid), room.spaceId]] as const : []));
   const authoritativeRoomFingerprints = rooms.flatMap((room) => {
     const roomJid = room.jid ? barePeerJid(room.jid) : "";
+    // Remote rooms have no home catalog entry. A user bookmark still
+    // decides autojoin when an unrelated home room could not be read.
+    if (room.remoteHost && remoteBookmarks.has(roomJid)) {
+      return [{
+        roomKey: bareJidKey(roomJid),
+        fields: ["autojoin", "isBookmarked"] satisfies RoomCatalogFingerprintField[],
+      }];
+    }
     if (!roomJid || !fingerprintCompleteRoomJids.has(roomJid)) return [];
     if (bookmarkCatalogComplete) {
       return [{

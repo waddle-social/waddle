@@ -73,7 +73,6 @@ describe("unreachableServers", () => {
 
 describe("server unread badges", () => {
   const room = { channel: { jid: "chat@muc.remote.test", remoteHost: "muc.remote.test" }, unread: 4, mentions: 1 };
-  const active = new Map([[room.channel.jid, 3]]);
 
   test("combines room modes once per address, including rooms linked in multiple spaces", () => {
     const rooms = [
@@ -83,21 +82,20 @@ describe("server unread badges", () => {
     ];
     expect(serverBadge(rooms, {
       getMode: (jid) => jid === room.channel.jid ? "always" : jid.startsWith("quiet@") ? "never" : "on-mention",
-    }, new Map())).toEqual({ unread: 5, mentions: 2 });
+    })).toEqual({ unread: 5, mentions: 2 });
   });
 
   test("counts remote activity without an inbox row until read or silenced", () => {
-    const rooms = [{ ...room, unread: 0, mentions: 0 }];
+    const rooms = [{ ...room, unread: 3, mentions: 0 }];
     const all = { getMode: () => "always" as const };
-    expect(serverBadge(rooms, all, active)).toEqual({ unread: 3, mentions: 0 });
-    expect(serverBadge(rooms, all, new Map()).unread).toBe(0);
-    expect(serverBadge(rooms, { getMode: () => "on-mention" }, active).unread).toBe(0);
-    expect(serverBadge([room], { getMode: () => "never" }, active)).toEqual({ unread: 0, mentions: 0 });
+    expect(serverBadge(rooms, all)).toEqual({ unread: 3, mentions: 0 });
+    expect(serverBadge(rooms, { getMode: () => "on-mention" }).unread).toBe(0);
+    expect(serverBadge([room], { getMode: () => "never" })).toEqual({ unread: 0, mentions: 0 });
   });
 
   test("keeps a mention before the inbox update and counts it once after the update", () => {
     for (const unread of [0, 1]) {
-      expect(serverBadge([{ ...room, unread }], { getMode: () => "always" }, new Map()).unread).toBe(1);
+      expect(serverBadge([{ ...room, unread }], { getMode: () => "always" }).unread).toBe(1);
     }
   });
 });

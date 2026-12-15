@@ -355,7 +355,7 @@ export class WaddleClient {
     fetch_threads(opts: any): Promise<any>;
     /**
      * Fetch the user's XEP-0402 bookmark items from PEP, surfaced as
-     * a typed array carrying the XEP-0492 fallback notification mode
+     * a typed array carrying the applicable XEP-0492 notification mode
      * (when present) for each room. The chat UI uses this to
      * hydrate per-chat notification controls on connect.
      *
@@ -366,16 +366,6 @@ export class WaddleClient {
      * rejecting the Promise. Per XEP-0492 §3, the chat caller
      * resolves an empty `notify_mode` against the conversation-kind
      * default.
-     *
-     * **Deferred:** the conformant XEP-0163 §4.4 `+notify` self-
-     * subscription on `urn:xmpp:bookmarks:1` would push every other
-     * client's bookmark publish to this client as a `<message>`
-     * headline. Without it, the chat re-fetches on every fresh
-     * session-ready (see `notifySettingsStore.hydrate` wiring at
-     * `chat/src/shell/chat-app-controller.ts`); a setting changed
-     * in another tab reaches this tab only on the next reconnect.
-     * Wiring the headline route is a meaningful slice of new WASM
-     * plumbing and lands in a separate PR.
      */
     fetch_user_bookmarks(): Promise<any>;
     /**
@@ -912,7 +902,7 @@ export class WaddleClient {
      * merging into the user's XEP-0402 bookmark for that room. If no
      * bookmark exists yet for `room_jid`, one is created with
      * `autojoin=true`: an own bookmark with `autojoin` off and
-     * notifications off means the user left the room.
+     * the fallback set to `never` means the user left the room.
      *
      * Semantics:
      * * Fetch existing PEP bookmarks (XEP-0402 §2). A missing PEP
@@ -921,13 +911,9 @@ export class WaddleClient {
      *   node via XEP-0060 publish-options.
      * * Find the item whose id matches `room_jid`; if missing,
      *   construct a fresh item with the given `name` (or `None`).
-     * * Replace the fallback `<notify/>` child via
-     *   `merge_notify_into_extensions` — foreign `<advanced/>`
-     *   children and identity-scoped siblings written by other
-     *   clients are preserved verbatim (XEP-0492 §3). The same call
-     *   toggles the Waddle rich XEP-0357 push-summary opt-in
-     *   (`options.richPayloadOptIn`, #719) inside the fallback's
-     *   `<advanced/>`.
+     * * If a matching identity rule exists, update the exact client
+     *   setting. Otherwise update the account fallback. Keep unrelated
+     *   settings and foreign advanced rules.
      * * Publish the merged item back.
      *
      * Resolves to the new [`WaddleBookmarkItem`] so the chat UI can

@@ -43,6 +43,26 @@ const threadEntry: InboxEntry = {
 };
 
 describe("useChannelInbox", () => {
+  test("live counts can exceed stale guest rows without counting the same message twice", async () => {
+    const jid = channelEntry.partner;
+    const remote = "space_channel@conference.rawkode.chat";
+    const live = new Map([[jid, 7], [remote, 3]]);
+    const channels = [{ id: "local", jid }, { id: "remote", jid: remote }];
+    const inbox = useChannelInbox(ref<BrowserXmppClient | null>(makeClient([channelEntry])));
+    const rows = () => inbox.channelUnreadMap(channels, live);
+    expect(rows().local.unread).toBe(7);
+    await inbox.hydrateFromInbox();
+    expect(rows().local.unread).toBe(7);
+    live.set(jid, 1);
+    expect(rows().local.unread).toBe(2);
+    expect(rows().remote.unread).toBe(3);
+    inbox.markRead(jid);
+    expect(rows().local.unread).toBe(1);
+    live.delete(jid);
+    expect(rows().local.unread).toBe(0);
+    expect(rows().remote.unread).toBe(3);
+  });
+
   test("hydrate takes thread rows from the threads listing, dropping stale pushed rows", async () => {
     // The XEP-0430 list returns channel rows only.
     const client = makeClient([channelEntry]) as MockClient & { fetchThreads: ReturnType<typeof mock> };

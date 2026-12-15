@@ -1065,3 +1065,75 @@ fn surface_dm_notify_identity_only_yields_no_fallback() {
     assert_eq!(surfaced.fallback_mode, None);
     assert!(!surfaced.rich_payload_opt_in);
 }
+
+#[test]
+fn client_selects_exact_identity_then_category_then_fallback() {
+    use super::client_bookmark_mode;
+    let fallback: Element = "<notify xmlns='urn:xmpp:notification-settings:1'><always/><never identity-category='client' identity-type='phone'/></notify>".parse().expect("fallback");
+    let category: Element = "<notify xmlns='urn:xmpp:notification-settings:1'><on-mention identity-category='client'/></notify>".parse().expect("category");
+    let exact: Element = "<notify xmlns='urn:xmpp:notification-settings:1'><never identity-category='client' identity-type='pc'/></notify>".parse().expect("exact");
+    let extensions = [fallback, category, exact];
+    assert_eq!(
+        client_bookmark_mode(&extensions[..1]),
+        Some(NotifyMode::Always)
+    );
+    assert_eq!(
+        client_bookmark_mode(&extensions[..2]),
+        Some(NotifyMode::OnMention)
+    );
+    assert_eq!(client_bookmark_mode(&extensions), Some(NotifyMode::Never));
+}
+
+#[test]
+fn client_only_mute_keeps_autojoin_off_distinct_from_leaving() {
+    let category: Element = "<notify xmlns='urn:xmpp:notification-settings:1'><always identity-category='client'/></notify>".parse().expect("category");
+    for autojoin in [true, false] {
+        let merged = super::merge_client_override(
+            std::slice::from_ref(&category),
+            autojoin,
+            NotifyMode::Never,
+            RichPushSummary::OptOut,
+        )
+        .expect("client override");
+        assert_eq!(
+            super::client_bookmark_mode(&merged),
+            Some(NotifyMode::Never)
+        );
+        assert_eq!(
+            surface_bookmark_notify(&merged).fallback_mode,
+            autojoin.then_some(NotifyMode::Never)
+        );
+        assert_eq!(merged[0].children().next(), category.children().next());
+    }
+}
+
+#[test]
+fn scoped_opt_out_preserves_foreign_settings_and_rules() {
+    let notify: Element = "<notify xmlns='urn:xmpp:notification-settings:1'>
+        <always identity-category='client' identity-type='pc'/>
+        <always identity-category='client' identity-type='phone'>
+            <advanced><rich-payload xmlns='urn:waddle:push:rich:0'/><sound xmlns='urn:example:sound'/></advanced>
+        </always>
+        <other xmlns='urn:example:custom'>keep text</other>
+    </notify>".parse().expect("notify");
+    let merged = super::merge_client_override(
+        std::slice::from_ref(&notify),
+        true,
+        NotifyMode::OnMention,
+        RichPushSummary::OptOut,
+    )
+    .expect("client override");
+    assert!(!surface_bookmark_notify(&merged).rich_payload_opt_in);
+    let phone = merged[0]
+        .get_child("always", NS_NOTIFICATION_SETTINGS)
+        .expect("phone");
+    assert_eq!(phone.attr("identity-type"), Some("phone"));
+    assert!(phone
+        .get_child("advanced", NS_NOTIFICATION_SETTINGS)
+        .expect("advanced")
+        .has_child("sound", "urn:example:sound"));
+    assert_eq!(
+        merged[0].get_child("other", "urn:example:custom"),
+        notify.get_child("other", "urn:example:custom")
+    );
+}

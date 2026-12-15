@@ -102,23 +102,20 @@ export function unreachableServers(rooms: readonly RailRoomState[], domainOf: (r
 /** The inbox already counts mentions as messages. A remote room may
  * have live activity without a corresponding inbox row. */
 export function serverBadge(
-  rooms: readonly { channel: Pick<ChannelSummary, "jid" | "features" | "remoteHost">; unread: number; mentions: number }[],
+  rooms: readonly { channel: Pick<ChannelSummary, "jid" | "features">; unread: number; mentions: number }[],
   settings: Pick<NotifySettingsStore, "getMode">,
-  liveUnreadCounts: ReadonlyMap<string, number>,
 ) {
   let unread = 0;
   let mentions = 0;
   const seen = new Set<string>();
   for (const room of rooms) {
-    const { jid, features, remoteHost } = room.channel;
+    const { jid, features } = room.channel;
     if (!jid || seen.has(jid)) continue;
     seen.add(jid);
     const mode = settings.getMode(jid, roomConversationKind(features));
     if (mode === "never") continue;
     mentions += room.mentions;
-    // Live and inbox counts overlap. A remote host may never send an inbox row.
-    const live = remoteHost ? liveUnreadCounts.get(jid) ?? 0 : 0;
-    unread += mode === "always" ? Math.max(room.unread, room.mentions, live) : room.mentions;
+    unread += mode === "always" ? Math.max(room.unread, room.mentions) : room.mentions;
   }
   return { unread, mentions };
 }

@@ -1700,8 +1700,8 @@ pub struct WaddleFetchThreadsOptions {
 /// `WaddleClient::fetch_user_bookmarks`.
 ///
 /// `jid` is the bookmarked room's bare JID as a string (JS-friendly);
-/// `notify_mode` is the XEP-0492 fallback setting (no `identity-*`
-/// attrs). `None` means the bookmark has no `<notify/>` extension
+/// `notify_mode` is the XEP-0492 mode for the advertised client identity.
+/// `None` means the bookmark has no matching setting
 /// and the chat UI should resolve against the conversation-kind
 /// default from XEP-0492 §3.
 #[derive(Debug, Clone, Serialize)]
@@ -1713,7 +1713,7 @@ pub struct WaddleBookmarkItem {
     pub name: Option<String>,
     /// Whether the client should join this bookmarked room automatically.
     pub autojoin: bool,
-    /// Optional fallback notification mode carried by the bookmark.
+    /// Most specific applicable notification mode carried by the bookmark.
     pub notify_mode: Option<waddle_xmpp_client::xep::xep0492::NotifyMode>,
     /// Waddle rich XEP-0357 push-summary opt-in carried in the
     /// XEP-0492 §2.3 `<advanced/>` block of this conversation's
@@ -1856,7 +1856,7 @@ pub struct SetRoomNotificationModeOptions {
     pub name: Option<String>,
     /// Waddle rich XEP-0357 push-summary opt-in (#719). When `true`,
     /// the publish writes `<advanced><rich-payload
-    /// xmlns='urn:waddle:push:rich:0'/></advanced>` under the fallback
+    /// xmlns='urn:waddle:push:rich:0'/></advanced>` under a
     /// `<notify/>` setting; when `false` it strips our marker while
     /// preserving any foreign `<advanced/>` children. Defaults to
     /// `false` (minimal payload) when the JS caller omits the field.

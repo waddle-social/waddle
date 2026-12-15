@@ -3,8 +3,7 @@
 // refreshes, notification-settings hydrate) from multiple subscribers —
 // the session-lifecycle handler on BOTH fresh and resumed events, plus a
 // duplicate tail in onConnectionReady. The contract under test: each
-// bootstrap action fires exactly once per fresh session, and never on a
-// XEP-0198 resume (a resume is gap-free — SM replays the push stream).
+// bootstrap action fires once per session-ready, including XEP-0198 resume.
 
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { computed, effectScope, nextTick, ref, shallowReactive, shallowRef } from "vue";
@@ -59,6 +58,7 @@ function makeHarness(options: {
   dmInbox?: () => Promise<boolean>;
   channelInbox?: () => Promise<boolean>;
   online?: boolean;
+  notify?: () => Promise<boolean>;
 } = {}) {
   const detachView = mock(() => {});
   let lifecycleHandler: ((event: SessionLifecycleEvent) => void) | null = null;
@@ -114,7 +114,7 @@ function makeHarness(options: {
   const refreshSocialFeed = mock(async () => {});
   const refreshStories = mock(async () => {});
   const refreshCommunityEvents = mock(async () => {});
-  const hydrateNotifySettings = mock(async () => {});
+  const hydrateNotifySettings = mock(options.notify ?? (async () => true));
   const loadRosterContacts = mock(async () => {});
   const presenceOnSessionReady = mock(() => {});
 
@@ -126,7 +126,7 @@ function makeHarness(options: {
     session: computed(() => session),
     waddles: {
       waddles: ref([]),
-      channels: ref([]),
+      channels: ref<{ jid: string; features: string[] }[]>([]),
       groupDms: ref([]),
       activeChannelId: ref<string | null>(null),
       isLoadingStructure: ref(false),
@@ -140,6 +140,7 @@ function makeHarness(options: {
       onMessageAck: mock(() => {}),
       onMessageDeliveryFailure: mock(() => {}),
       onMessageQueueStatus: mock(() => {}),
+      acknowledgeRoomActivity: mock(() => {}),
       applyMdsDisplayed: mock(() => true),
       xmppStatus: ref({ state: "offline" }),
       disconnect: mock(() => {}),
@@ -232,6 +233,8 @@ function makeHarness(options: {
     },
     dmApplyMdsDisplayed: deps.dmMessaging.applyMdsDisplayed,
     roomApplyMdsDisplayed: deps.messaging.applyMdsDisplayed,
+    roomActivityRead: deps.messaging.acknowledgeRoomActivity,
+    channels: deps.waddles.channels,
     counts: () => ({
       dmInbox: hydrateDmInbox.mock.calls.length,
       channelInbox: hydrateChannelInbox.mock.calls.length,
@@ -249,7 +252,7 @@ describe("a view bound to an account that stayed connected", () => {
     const h = makeHarness({ online: true });
     await nextTick();
     await flushAsync();
-    expect(h.counts()).toMatchObject({ dmInbox: 1, channelInbox: 1, socialFeed: 1, notifySettings: 0 });
+    expect(h.counts()).toMatchObject({ dmInbox: 1, channelInbox: 1, socialFeed: 1, notifySettings: 1 });
     expect(h.presenceOnSessionReady.mock.calls.length).toBe(1);
     h.scope.stop();
   });
@@ -273,6 +276,21 @@ describe("a view bound to an account that stayed connected", () => {
 });
 
 describe("session bootstrap choreography (#754)", () => {
+  test("off-screen room reads require advertised stanza IDs from the room itself", () => {
+    const h = makeHarness();
+    const jid = "room@conference.rawkode.chat";
+    const marker = { chatId: jid, stanzaId: "last", stanzaIdBy: jid };
+    h.channels.value = [{ jid, features: [] }];
+    h.dispatchMdsDisplayed(marker);
+    h.channels.value[0].features.push("urn:xmpp:sid:0");
+    h.dispatchMdsDisplayed({ ...marker, stanzaIdBy: jid + "/bob" });
+    h.dispatchMdsDisplayed({ ...marker, chatId: jid + "/bob" });
+    expect(h.roomActivityRead).not.toHaveBeenCalled();
+    h.dispatchMdsDisplayed(marker);
+    expect(h.roomActivityRead).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+
   test("cross-resource MDS keeps an unknown second occupant in one room isolated", async () => {
     const harness = makeHarness();
     harness.dispatchMdsDisplayed({
@@ -301,9 +319,8 @@ describe("session bootstrap choreography (#754)", () => {
     // fire-and-forgets inbox pushes to live resources only — a detached
     // session misses them (e.g. cross-device mark-read while detached),
     // so a resume must still re-hydrate. The #754 fix is ONE fire per
-    // session-ready, not zero on resume. XEP-0492 notification settings
-    // stay fresh-only: bookmark publishes ride the PEP queue, which a
-    // resume genuinely preserves.
+    // session-ready. A resumed connection can also have a new view
+    // whose notification settings have never loaded.
     const h = makeHarness();
     await nextTick();
 
@@ -316,7 +333,7 @@ describe("session bootstrap choreography (#754)", () => {
       socialFeed: 1,
       stories: 1,
       communityEvents: 1,
-      notifySettings: 0,
+      notifySettings: 1,
     });
     // Presence re-assertion is per-session-ready and must keep firing.
     expect(h.presenceOnSessionReady.mock.calls.length).toBe(1);
@@ -381,6 +398,14 @@ describe("session bootstrap choreography (#754)", () => {
       communityEvents: 2,
       notifySettings: 2,
     });
+    h.scope.stop();
+  });
+
+  test("an already-online view retries a failed settings fetch without repeating inbox queries", async () => {
+    let calls = 0;
+    const h = makeHarness({ online: true, inboxHydrateRetryDelaysMs: [0, 0], notify: async () => ++calls >= 2 });
+    await flushAsync();
+    expect(h.counts()).toMatchObject({ notifySettings: 2, dmInbox: 1, channelInbox: 1 });
     h.scope.stop();
   });
 

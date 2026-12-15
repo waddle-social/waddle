@@ -3,7 +3,7 @@ import { effectScope, nextTick, ref } from "vue";
 import { useChannelMessages } from "../src/channels/messages";
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { LiveRoomMessage, RoomActivityEvent } from "../src/lib/xmpp-client";
-import { serverBadge } from "../src/lib/server-rail";
+import { createStorageMock } from "./helpers/mock-browser-storage";
 import { handlerStubs } from "./helpers/xmpp-client-mock";
 
 function session(partial: Partial<WaddleSession> = {}): WaddleSession {
@@ -885,17 +885,70 @@ describe("channel activity", () => {
       receive({ ...event, stanzaId: "3" });
       receive({ ...event, stanzaId: "4", fromArchive: true });
       receive({ ...event, stanzaId: "5", authorRealJid: session().jid });
-      const badge = (unread: number) => serverBadge([{
-        channel: { jid, remoteHost: "rooms.remote.test" }, unread,
-        mentions: messaging.mentionedChannelCounts.value[jid] ?? 0,
-      }], { getMode: () => "always" }, messaging.liveUnreadCounts.value);
-      expect(badge(0).unread).toBe(3);
-      expect(badge(3).unread).toBe(3);
-      expect(badge(5).unread).toBe(5);
+      expect(messaging.liveUnreadCounts.value.get(jid)).toBe(3);
+      expect(messaging.mentionedChannelCounts.value[jid]).toBe(1);
       messaging.clearChannelActivity(jid);
-      expect(badge(0).unread).toBe(0);
+      expect(messaging.liveUnreadCounts.value.has(jid)).toBe(false);
     } finally {
       scope.stop();
+    }
+  });
+
+  test("reload and account changes preserve only this account's unread rooms and mentions", () => {
+    const original = globalThis.window;
+    const storage = createStorageMock();
+    const browser = Object.assign(new EventTarget(), { sessionStorage: storage });
+    globalThis.window = browser as unknown as Window & typeof globalThis;
+    const remote = "general@rooms.rawkode.chat";
+    const home = "general@rooms.example.com";
+    let receive!: (event: RoomActivityEvent) => void;
+    let scope = effectScope();
+    function load(accountKey = "0123456789abcdef") {
+      scope.stop();
+      scope = effectScope();
+      return scope.run(() => useChannelMessages(
+        ref(session()), ref({ ...handlerStubs(), accountKey, setActivityHandler(handler: typeof receive) { receive = handler; } } as never),
+        ref(null), ref(null), ref(null), String, ref(""), () => {},
+      ))!;
+    }
+    try {
+      load();
+      const event = { roomJid: remote, nick: "bob", body: "private text", stanzaId: "1" };
+      receive({ ...event, roomJid: home });
+      receive({ ...event, roomJid: home, stanzaId: "2" });
+      receive(event);
+      const mention = { ...event, stanzaId: "2", mentions: ["xmpp:alice@example.com"] };
+      receive(mention);
+      browser.dispatchEvent(new Event("pagehide"));
+      expect(storage.getItem(storage.key(0)!)).not.toContain("private text");
+      expect(load("fedcba9876543210").liveUnreadCounts.value.size).toBe(0);
+      const restored = load();
+      receive(event);
+      receive({ ...mention, fromArchive: true });
+      restored.reconcileRoomActivity(home, "1", 0, true);
+      expect(restored.liveUnreadCounts.value.get(home)).toBe(2);
+      restored.reconcileRoomActivity(home, "2", 1, false);
+      expect(restored.liveUnreadCounts.value.get(home)).toBe(1);
+      restored.reconcileRoomActivity(home, "2", 0, true);
+      expect(restored.liveUnreadCounts.value.has(home)).toBe(false);
+      expect(restored.mentionedChannelCounts.value[remote]).toBe(1);
+      const displayed = { stanzaId: "2", stanzaIdBy: remote };
+      restored.acknowledgeRoomActivity(remote + "/bob", displayed);
+      restored.acknowledgeRoomActivity(remote, { ...displayed, stanzaIdBy: home });
+      restored.acknowledgeRoomActivity(remote, { ...displayed, stanzaId: "1" });
+      expect(restored.liveUnreadCounts.value.get(remote)).toBe(2);
+      restored.acknowledgeRoomActivity(remote, displayed);
+      expect(restored.mentionedChannelCounts.value).toEqual({});
+      receive({ ...mention, stanzaId: "3" });
+      load("fedcba9876543210");
+      const returned = load();
+      expect(returned.mentionedChannelCounts.value[remote]).toBe(1);
+      returned.reconcileRoomActivity(remote, "3", 0, false);
+      browser.dispatchEvent(new Event("pagehide"));
+      expect(load().liveUnreadCounts.value.size).toBe(0);
+    } finally {
+      scope.stop();
+      globalThis.window = original;
     }
   });
 
