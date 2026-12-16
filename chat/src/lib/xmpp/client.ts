@@ -564,7 +564,8 @@ export class BrowserXmppClient {
   private connected = false;
   private destroying = false;
   private readonly callTransportRecovery = createCallTransportRecovery({
-    isCallMediaActive: () => $callState.get().phase === "active",
+    isCallActive: () => $callState.get().phase === "active",
+    isMediaConnected: () => useCallEngine().engine.connected,
     teardown: () => this.teardownCallAfterTransportLoss(),
   });
 
@@ -923,6 +924,12 @@ export class BrowserXmppClient {
       // never restart the loop (F1).
       onExhausted: () => {
         this.armOnlineRecovery();
+        // The signalling plane is not coming back on its own. A call kept
+        // for its healthy media (#2533) must not outlive it: the peer's
+        // hangup could no longer reach this client. This holds when the
+        // browser reports offline too: media that is still connected
+        // means that report is wrong, and then nothing would retry.
+        this.teardownCallAfterTransportLoss();
         if (browserOffline()) {
           // C2: the truthful state is offline, not a terminal error —
           // and the armed `online` listener retries when the network
@@ -4253,6 +4260,7 @@ export class BrowserXmppClient {
   }
 
   private teardownCallAfterTransportLoss(): void {
+    this.callTransportRecovery.dispose();
     // Sender-less teardown, not a bare clearCallState: an active DM call
     // gets its activity/cached-join cleanup AND retains the pending wire
     // terminate for the next session-ready — otherwise the peer dangles
@@ -4269,6 +4277,7 @@ export class BrowserXmppClient {
     // terminate-pending mark on the shared session cache would make the
     // successor's reload reject the still-running call and queue a mixer
     // terminate against it.
+    this.callTransportRecovery.dispose();
     const teardown = async (): Promise<void> => {
       const engineDisconnected = useCallEngine()
         .engine.disconnect()
@@ -4318,12 +4327,13 @@ export class BrowserXmppClient {
     this.resumedSessionRoomKeys = new Set(this.joinedMucReady);
     this.connected = false; this.xmpp = null;
     // Established media is independent of the transient XMPP transport.
-    // Preserve its UI projections while stream recovery has a bounded
-    // chance to restore the signalling plane; setup phases still fail fast.
-    // A TERMINAL classification (auth rejection, resource conflict — the
-    // branch below that schedules no reconnect) or an already-latched
-    // terminal state makes recovery impossible: tear down now instead of
-    // leaving the room and capture alive for the full grace window.
+    // Keep the call and its UI projections for as long as LiveKit stays
+    // connected, so a server restart does not end a healthy call (#2533);
+    // setup phases still fail fast. A TERMINAL classification (auth
+    // rejection, resource conflict — the branch below that schedules no
+    // reconnect) or an already-latched terminal state makes recovery
+    // impossible: tear down now instead of leaving the room and capture
+    // alive. Running out of reconnect attempts ends a kept call too.
     const callStateAtDisconnect = $callState.get();
     const activeCallSupersededByOwnResume = supersededByOwnResume
       && callStateAtDisconnect.phase === "active";
