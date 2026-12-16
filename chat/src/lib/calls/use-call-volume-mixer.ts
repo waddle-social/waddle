@@ -61,7 +61,11 @@ export function useCallVolumeMixer(
   const rememberedLevels = useStore($rememberedLevels);
   const { remoteTracks, engine } = useCallEngine();
 
-  const localIdentity = computed(() => engine.localIdentity);
+  // From the call state, not the engine's non-reactive `localIdentity`
+  // getter: a `computed` over the getter caches the pre-connect `null`.
+  const localIdentity = computed(() =>
+    state.value.phase === "active" ? state.value.join.identity : null,
+  );
 
   const remoteParticipantIdentities = computed(() =>
     remoteParticipantIdentitiesForCall({

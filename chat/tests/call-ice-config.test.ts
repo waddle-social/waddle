@@ -410,7 +410,7 @@ describe("CallEngine.connect — XEP-0215 ICE injection", () => {
     await onDisconnected?.(DisconnectReason.DUPLICATE_IDENTITY);
 
     expect((engine as unknown as { room: Room | null }).room).toBeNull();
-    expect(room.offCalls).toHaveLength(16);
+    expect(room.offCalls).toHaveLength(17);
     expect(room.handlers.size).toBe(0);
     expect(disconnected).toEqual([{
       origin: "transport",

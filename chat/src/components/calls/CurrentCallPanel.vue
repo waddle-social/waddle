@@ -23,6 +23,7 @@ import {
   toggleCam,
   toggleMic,
 } from "@/lib/calls/call-controls";
+import { $callLocalViewer, CALL_VIEWER_CONTROL_LABELS, CALL_VIEWER_STATUS } from "@/lib/calls/call-viewer";
 import { $callUiMode } from "@/lib/calls/ui-mode";
 import {
   $mucCallParticipants,
@@ -64,6 +65,7 @@ type CurrentCallPanelState = {
 const state = useStore($callState);
 const connecting = useStore($callConnecting);
 const micEnabled = useStore($callMicEnabled);
+const localViewer = useStore($callLocalViewer);
 const camEnabled = useStore($callCamEnabled);
 const mucParticipants = useStore($mucCallParticipants);
 const { selfInCall } = useActiveMucCall();
@@ -223,6 +225,14 @@ const controlClass = cx(iconbtn({ size: "sm" }), css({
   _coarse: { width: "target", height: "target" },
   "&[data-off=true]": { bg: "color-mix(in srgb, {colors.danger} 18%, transparent)", color: "danger.text" },
   _disabled: { opacity: 0.5, cursor: "not-allowed" },
+  // No hover or press feedback on a control that does nothing.
+  "&[aria-disabled='true']": {
+    opacity: 0.5,
+    cursor: "not-allowed",
+    scale: "1",
+    _hover: { bg: "surface" },
+    "& svg": { translate: "0 0" },
+  },
 }));
 const hangupClass = cx(iconbtn({ size: "sm" }), css({
   marginLeft: "auto",
@@ -257,26 +267,28 @@ const hangupClass = cx(iconbtn({ size: "sm" }), css({
     </div>
 
     <div :class="controlsClass" :aria-label="`Current ${noun} controls`">
-      <AppTooltip :label="micEnabled ? 'Mute' : 'Unmute'">
+      <AppTooltip :label="localViewer ? CALL_VIEWER_STATUS : micEnabled ? 'Mute' : 'Unmute'">
         <button
           type="button"
           :class="controlClass"
-          :data-off="!micEnabled"
+          :data-off="!localViewer && !micEnabled"
           :disabled="controlsDisabled"
-          :aria-label="micEnabled ? 'Mute microphone' : 'Unmute microphone'"
+          :aria-disabled="localViewer || undefined"
+          :aria-label="localViewer ? CALL_VIEWER_CONTROL_LABELS.mic : micEnabled ? 'Mute microphone' : 'Unmute microphone'"
           @click="toggleMic"
         >
           <Mic v-if="micEnabled" aria-hidden="true" />
           <MicOff v-else aria-hidden="true" />
         </button>
       </AppTooltip>
-      <AppTooltip :label="camEnabled ? 'Stop video' : 'Start video'">
+      <AppTooltip :label="localViewer ? CALL_VIEWER_STATUS : camEnabled ? 'Stop video' : 'Start video'">
         <button
           type="button"
           :class="controlClass"
-          :data-off="!camEnabled"
+          :data-off="!localViewer && !camEnabled"
           :disabled="controlsDisabled"
-          :aria-label="camEnabled ? 'Stop video' : 'Start video'"
+          :aria-disabled="localViewer || undefined"
+          :aria-label="localViewer ? CALL_VIEWER_CONTROL_LABELS.cam : camEnabled ? 'Stop video' : 'Start video'"
           @click="toggleCam"
         >
           <Video v-if="camEnabled" aria-hidden="true" />

@@ -81,6 +81,7 @@ import {
   setCallConnectionQuality,
 } from "./connection-quality";
 import { resetCallActiveSince, setCallActiveSince } from "./call-duration";
+import { forgetCallViewer, resetCallViewers, setCallViewer } from "./call-viewer";
 import {
   observeCallConnectionPhase,
   observeCallConnectionQuality,
@@ -767,7 +768,12 @@ export function useCallEngine(): {
       if (!roomJid) return;
       addLiveCallParticipant(roomJid, identity);
     });
+    singletonEngine.on("participantViewerChanged", (change) => {
+      // Viewer state for the roster, the tiles and the local controls.
+      setCallViewer(change);
+    });
     singletonEngine.on("participantDisconnected", (identity) => {
+      forgetCallViewer(identity);
       // Clear any active-speaker highlight + Speaker-view promotion the leaver
       // held, so neither survives their departure to re-apply on a fast rejoin.
       forgetDepartedSpeaker(identity);
@@ -842,6 +848,8 @@ export function useCallEngine(): {
       // Stop the elapsed-timer clock so the next call's header starts from
       // "Connecting…" instead of inheriting this call's start instant.
       resetCallActiveSince();
+      // Viewer state belongs to the call that just ended.
+      resetCallViewers();
       // The active call's room — if any — is no longer in our LK
       // view. Drop the LK snapshot so the room's UI reverts to the
       // Muji-derived (server-bridged) view, which the LK webhook

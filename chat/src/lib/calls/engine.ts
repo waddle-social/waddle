@@ -39,7 +39,8 @@ import {
   type ResolvedCallDevicePreference,
   resolveCallDevicePreference,
 } from "./device-prefs";
-import { validateLiveKitGrant } from "./dm-call-activity";
+import { liveKitGrantIsViewer, validateLiveKitGrant } from "./dm-call-activity";
+import { isViewerPermission, type CallViewerChange } from "./call-viewer";
 import { activeMicAudioProcessing, type MicAudioProcessing } from "./mic-audio-processing";
 import { effectiveAudioProcessing } from "./ai-noise-filter/effective-audio-processing";
 import { activeAiNoiseFilter, type AiNoiseFilterState } from "./ai-noise-filter/mic-ai-noise-filter";
@@ -224,6 +225,13 @@ export type CallEngineEvents = {
   participantConnected: (identity: string) => void;
   participantDisconnected: (identity: string) => void;
   /**
+   * Fires when a participant's viewer state is learned or changes: for the
+   * local participant once the room connects, then from LiveKit's
+   * participant permissions for everyone, live on a mid-call voice grant or
+   * revoke. A viewer may subscribe but not publish.
+   */
+  participantViewerChanged: (change: CallViewerChange) => void;
+  /**
    * Fires once `connect()` resolves and the local participant has
    * reached the `active` state in LiveKit. Surfaces the initial
    * remote-participant set so the projection can seed
@@ -377,6 +385,8 @@ export class CallEngine {
    * and the in-flight `Room` later connects with nothing left to tear it down.
    */
   private connectGeneration = 0;
+  /** Whether the local participant may subscribe but not publish. */
+  private localIsViewer = false;
   private participantAudioVolumes: ParticipantAudioVolumeStore = {};
   private subscribedAudioTracks = new Map<string, Set<VolumeAdjustableTrack>>();
   private listeners: { [K in keyof CallEngineEvents]: Set<CallEngineEvents[K]> } = {
@@ -386,6 +396,7 @@ export class CallEngine {
     localTrackUnpublished: new Set(),
     participantConnected: new Set(),
     participantDisconnected: new Set(),
+    participantViewerChanged: new Set(),
     connected: new Set(),
     disconnected: new Set(),
     audioPlaybackStatusChanged: new Set(),
@@ -466,6 +477,8 @@ export class CallEngine {
     connectionStateChanged: RoomEventCallbacks[RoomEvent.ConnectionStateChanged];
     mediaDevicesChanged: RoomEventCallbacks[RoomEvent.MediaDevicesChanged];
     mediaDevicesError: RoomEventCallbacks[RoomEvent.MediaDevicesError];
+    participantConnected: RoomEventCallbacks[RoomEvent.ParticipantConnected];
+    participantPermissionsChanged: RoomEventCallbacks[RoomEvent.ParticipantPermissionsChanged];
   }>();
 
   constructor(opts?: {
@@ -633,6 +646,15 @@ export class CallEngine {
       }
       this.room = room;
       this.connecting = false;
+      // Viewer state is published only for a room that connected and is
+      // current, so a cancelled or failed connect leaves none behind. LiveKit
+      // applies the join response's permissions before `connect` resolves;
+      // the grant answers only if it sent none.
+      const { permissions } = room.localParticipant;
+      this.setLocalViewer(
+        room.localParticipant.identity,
+        permissions ? isViewerPermission(permissions) : liveKitGrantIsViewer(join.token),
+      );
       if (opts.refreshIceServers && rtcConfig) {
         const refresher = createIceCredentialRefresher({
           refresh: opts.refreshIceServers,
@@ -655,6 +677,9 @@ export class CallEngine {
         remoteIdentities: Array.from(room.remoteParticipants.values()).map((p) => p.identity),
         roomName: room.name || join.room,
       });
+      for (const participant of room.remoteParticipants.values()) {
+        this.emitRemoteViewer(participant);
+      }
       // A stale saved device resolved to the browser default is NOT a
       // capture issue: the default may publish perfectly well, and a
       // "missing" notice here would mislabel a working call as
@@ -669,11 +694,15 @@ export class CallEngine {
       // working mic) and failures are surfaced via `mediaDevicesError` so the
       // UI can show a non-blocking "joined without mic/camera" notice and
       // offer a retry, instead of tearing the half-joined call down.
-      await enableRequestedCapture(
+      // A viewer is not asked for a microphone or camera at all: the SFU
+      // would refuse the publish, and the refusal is not a device problem.
+      if (!this.localIsViewer) await enableRequestedCapture(
         room.localParticipant,
         { audio: opts.audio, video: opts.video },
         (source, error) => {
-          if (this.isCurrentRoom(room, generation)) {
+          // Voice revoked while capture was in flight: the refused publish is
+          // not a device problem.
+          if (this.isCurrentRoom(room, generation) && !this.localIsViewer) {
             this.emit("mediaDevicesError", { source, error });
           }
         },
@@ -681,7 +710,7 @@ export class CallEngine {
           audio: audioPublishOptions(),
           camera: videoPublishPlan({ source: "camera", capability: this.codecSupport }),
         },
-        () => this.isCurrentRoom(room, generation),
+        () => this.isCurrentRoom(room, generation) && !this.localIsViewer,
       );
       if (!this.isCurrentRoom(room, generation)) return;
       // Re-apply the speaker preference now that the room has remote
@@ -701,7 +730,7 @@ export class CallEngine {
 
   async setMicEnabled(enabled: boolean): Promise<void> {
     const room = this.room;
-    if (!room) return;
+    if (!room || (enabled && this.localIsViewer)) return;
     const generation = this.connectGeneration;
     // Forward the Opus voice-clarity profile (~64k mono, RED + DTX) so a mic
     // (re)enabled mid-call publishes at the same default as the initial join,
@@ -718,7 +747,7 @@ export class CallEngine {
 
   async setCameraEnabled(enabled: boolean): Promise<void> {
     const room = this.room;
-    if (!room) return;
+    if (!room || (enabled && this.localIsViewer)) return;
     const generation = this.connectGeneration;
     // Forward the VP9+L3T3 / 720p camera plan — including the per-publish capture
     // cap — so a camera (re)enabled mid-call publishes at the same default as the
@@ -738,7 +767,7 @@ export class CallEngine {
     opts: { audio: boolean },
   ): Promise<void> {
     const room = this.room;
-    if (!room) return;
+    if (!room || (enabled && this.localIsViewer)) return;
     const generation = this.connectGeneration;
     const { capture, publish } = videoPublishPlan({
       source: "screen",
@@ -1179,6 +1208,7 @@ export class CallEngine {
     // and release the reservation so the engine can never wedge "connecting".
     this.connectGeneration++;
     this.connecting = false;
+    this.localIsViewer = false;
     this.stopIceCredentialRefresh();
     const room = this.room;
     this.room = null;
@@ -1229,7 +1259,26 @@ export class CallEngine {
           if (this.isCurrentRoom(room, generation)) this.handleMediaDevicesChanged();
         },
         mediaDevicesError: (error, kind) => {
+          // A viewer has no capture to fail; a refused publish is not a device error.
+          if (this.localIsViewer) return;
           if (this.isCurrentRoom(room, generation)) this.handleMediaDevicesError(error, kind);
+        },
+        // Scoped like the rest: LiveKit reports the join response's
+        // permissions inside `room.connect`, so a cancelled room's answer can
+        // land while a newer call is live and must not release its capture.
+        participantPermissionsChanged: (previous, participant) => {
+          if (this.isCurrentRoom(room, generation)) this.handleParticipantPermissionsChanged(previous, participant);
+        },
+        // The arrival is scoped by generation alone: participants can join
+        // while this room's `connect` is still in flight, before it becomes
+        // `this.room`, but a cancelled room's arrivals must not reach the
+        // newer call. Viewer state waits for the room to be current, because a
+        // connect that then fails or is cancelled emits no `disconnected` to
+        // clear it; the snapshot after `connect` reports those who came early.
+        participantConnected: (participant) => {
+          if (this.connectGeneration !== generation) return;
+          this.emit("participantConnected", participant.identity);
+          if (this.room === room) this.emitRemoteViewer(participant);
         },
       };
       this.scopedRoomListeners.set(room, scoped);
@@ -1239,7 +1288,6 @@ export class CallEngine {
     update(RoomEvent.TrackUnsubscribed, this.handleTrackUnsubscribed);
     update(RoomEvent.LocalTrackPublished, this.handleLocalTrackPublished);
     update(RoomEvent.LocalTrackUnpublished, this.handleLocalTrackUnpublished);
-    update(RoomEvent.ParticipantConnected, this.handleParticipantConnected);
     update(RoomEvent.ParticipantDisconnected, this.handleParticipantDisconnected);
     update(RoomEvent.Disconnected, this.handleDisconnected);
     update(RoomEvent.AudioPlaybackStatusChanged, this.handleAudioPlaybackStatusChanged);
@@ -1247,6 +1295,8 @@ export class CallEngine {
       update(RoomEvent.ActiveDeviceChanged, scoped.activeDeviceChanged);
       update(RoomEvent.MediaDevicesChanged, scoped.mediaDevicesChanged);
       update(RoomEvent.MediaDevicesError, scoped.mediaDevicesError);
+      update(RoomEvent.ParticipantConnected, scoped.participantConnected);
+      update(RoomEvent.ParticipantPermissionsChanged, scoped.participantPermissionsChanged);
     }
     update(RoomEvent.TrackMuted, this.handleTrackMuted);
     update(RoomEvent.TrackUnmuted, this.handleTrackUnmuted);
@@ -1416,9 +1466,50 @@ export class CallEngine {
     });
   };
 
-  private handleParticipantConnected = (participant: RemoteParticipant) => {
-    this.emit("participantConnected", participant.identity);
+  private emitRemoteViewer(participant: Pick<RemoteParticipant, "identity" | "permissions">): void {
+    this.emit("participantViewerChanged", {
+      identity: participant.identity,
+      isLocal: false,
+      viewer: isViewerPermission(participant.permissions),
+    });
+  }
+
+  private setLocalViewer(identity: string, viewer: boolean): void {
+    this.localIsViewer = viewer;
+    this.emit("participantViewerChanged", { identity, isLocal: true, viewer });
+  }
+
+  /**
+   * LiveKit changed a participant's permissions: a moderator granted or
+   * revoked voice. A local grant only unlocks the controls (the user chooses
+   * when to start capture); a local revoke releases whatever is published.
+   */
+  private handleParticipantPermissionsChanged: RoomEventCallbacks[RoomEvent.ParticipantPermissionsChanged] = (
+    _previous,
+    participant,
+  ) => {
+    if (!participant.isLocal) {
+      this.emitRemoteViewer(participant);
+      return;
+    }
+    const wasViewer = this.localIsViewer;
+    this.setLocalViewer(participant.identity, isViewerPermission(participant.permissions));
+    if (this.localIsViewer && !wasViewer) void this.releaseLocalCapture();
   };
+
+  /**
+   * Stop and unpublish every local track after voice was revoked. The SFU
+   * drops the publications on its side as well; doing it here releases the
+   * devices at once and can never surface an error to the user.
+   */
+  private async releaseLocalCapture(): Promise<void> {
+    const local = this.room?.localParticipant;
+    if (!local) return;
+    const tracks = Array.from(local.trackPublications.values())
+      .map((publication) => publication.track)
+      .filter((track): track is LocalTrack => track !== undefined);
+    await Promise.allSettled(tracks.map(async (track) => local.unpublishTrack(track, true)));
+  }
 
   private handleParticipantDisconnected = (participant: RemoteParticipant) => {
     this.forgetParticipantSubscribedAudioTracks(participant.identity);
@@ -1430,6 +1521,7 @@ export class CallEngine {
     if (!room) return;
     this.connectGeneration++;
     this.connecting = false;
+    this.localIsViewer = false;
     this.stopIceCredentialRefresh();
     this.room = null;
     this.updateRoomListeners(room, "off");

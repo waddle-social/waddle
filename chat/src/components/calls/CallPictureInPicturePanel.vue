@@ -7,11 +7,14 @@ import type { CallTileModel } from "@/lib/calls/call-tiles";
 import { TileAttachments, type TileAttachable } from "@/lib/calls/tile-attach";
 import CallTile from "./CallTile.vue";
 import { callEndVerb, callNoun } from "@/lib/calls/call-noun";
+import { CALL_VIEWER_CONTROL_LABELS } from "@/lib/calls/call-viewer";
 
 const props = defineProps<{
   tile: CallTileModel | null;
   micEnabled: boolean;
   camEnabled: boolean;
+  /** True when this device is a viewer: capture controls are unavailable. */
+  viewer?: boolean;
   /** True for a room huddle, which you leave; a 1:1 call is hung up. */
   huddle?: boolean;
 }>();
@@ -54,7 +57,12 @@ const rootClass = css({
 const tileClass = css({ flex: "1 1 0%", minHeight: 0 });
 const emptyClass = css({ display: "grid", placeItems: "center", width: "100%", height: "100%", borderRadius: "control", border: "1px dashed {colors.border}", color: "fg.muted", fontSize: "sm" });
 const controlsClass = css({ display: "flex", justifyContent: "center", gap: "2" });
-const buttonClass = cx(huddleCtl(), css({ px: 0, "& svg": { width: "20px", height: "20px" } }));
+const buttonClass = cx(huddleCtl(), css({
+  px: 0,
+  "& svg": { width: "20px", height: "20px" },
+  // A viewer's capture controls, disabled as in the control bar.
+  "&[aria-disabled='true']": { opacity: 0.6, cursor: "not-allowed", bgImage: "none", scale: "1" },
+}));
 const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "danger.hover" } });
 </script>
 
@@ -72,6 +80,7 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
         :shows-presenting-glyph="tile.showsPresentingGlyph"
         :mic-enabled="tile.micEnabledHint"
         :video-track="tile.videoTrack"
+        :viewer="viewer && tile.isSelf"
         :attach="attach"
         :interactive="false"
       />
@@ -84,18 +93,20 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
       <button
         type="button"
         :class="buttonClass"
-        :data-off="!micEnabled"
-        :aria-label="micEnabled ? 'Mute' : 'Unmute'"
-        @click="emit('toggleMic')"
+        :data-off="!viewer && !micEnabled"
+        :aria-disabled="viewer || undefined"
+        :aria-label="viewer ? CALL_VIEWER_CONTROL_LABELS.mic : micEnabled ? 'Mute' : 'Unmute'"
+        @click="viewer || emit('toggleMic')"
       >
         <component :is="micEnabled ? Mic : MicOff" aria-hidden="true" />
       </button>
       <button
         type="button"
         :class="buttonClass"
-        :data-off="!camEnabled"
-        :aria-label="camEnabled ? 'Stop video' : 'Start video'"
-        @click="emit('toggleCam')"
+        :data-off="!viewer && !camEnabled"
+        :aria-disabled="viewer || undefined"
+        :aria-label="viewer ? CALL_VIEWER_CONTROL_LABELS.cam : camEnabled ? 'Stop video' : 'Start video'"
+        @click="viewer || emit('toggleCam')"
       >
         <component :is="camEnabled ? Video : VideoOff" aria-hidden="true" />
       </button>
