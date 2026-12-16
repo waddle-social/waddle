@@ -2,14 +2,16 @@
 //! (25 MP cap checked before pixel allocation, PNG/JPEG/GIF/WebP only, bounded
 //! animated GIF frame budget), GIPHY proxy, XEP-0449 stickers, and link previews.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
+use std::path::Path;
 
 use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::digest::{digest, SHA256};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use gpui_kit::ImageFormat as GpuiImageFormat;
 use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder, ImageFormat, ImageReader, Limits};
 use serde::Deserialize;
@@ -223,9 +225,7 @@ pub struct DecodedImage {
     pub frames: Vec<image::RgbaImage>,
 }
 
-/// Decode only `png`, `jpeg`, `gif`, and `webp`, inspecting dimensions **before**
-/// allocating pixel buffers and bounding animated GIF memory.
-pub fn decode_image_safe(bytes: &[u8]) -> Result<DecodedImage, ImageDecodeError> {
+fn inspect_image_header(bytes: &[u8]) -> Result<(ImageFormat, u32, u32, Limits), ImageDecodeError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| ImageDecodeError::UnsupportedFormat)?;
@@ -250,6 +250,55 @@ pub fn decode_image_safe(bytes: &[u8]) -> Result<DecodedImage, ImageDecodeError>
     if pixels == 0 || pixels > MAX_IMAGE_PIXELS {
         return Err(ImageDecodeError::TooManyPixels);
     }
+
+    Ok((format, w, h, limits))
+}
+
+/// Validate raw image bytes (PNG, JPEG, GIF, WebP) and check dimensions / GIF frame
+/// budgets before handing them to `gpui_kit::Image::from_bytes`.
+pub fn validate_image_for_gpui(
+    bytes: &[u8],
+) -> Result<(GpuiImageFormat, u32, u32), ImageDecodeError> {
+    let (format, w, h, limits) = inspect_image_header(bytes)?;
+
+    if format == ImageFormat::Gif {
+        let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| ImageDecodeError::Decode)?;
+        let mut frame_count = 0usize;
+        let mut total_bytes = 0usize;
+        for frame_res in decoder.into_frames() {
+            let frame = frame_res.map_err(|_| ImageDecodeError::Decode)?;
+            frame_count += 1;
+            let byte_len = frame.into_buffer().as_raw().len();
+            total_bytes = total_bytes.saturating_add(byte_len);
+            if frame_count > MAX_GIF_FRAMES || total_bytes > MAX_GIF_DECODED_BYTES {
+                return Err(ImageDecodeError::TooManyPixels);
+            }
+        }
+        if frame_count == 0 {
+            return Err(ImageDecodeError::Decode);
+        }
+    } else {
+        let mut reader = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| ImageDecodeError::UnsupportedFormat)?;
+        reader.limits(limits);
+        let _ = reader.decode().map_err(|_| ImageDecodeError::Decode)?;
+    }
+
+    let gpui_format = match format {
+        ImageFormat::Png => GpuiImageFormat::Png,
+        ImageFormat::Jpeg => GpuiImageFormat::Jpeg,
+        ImageFormat::Gif => GpuiImageFormat::Gif,
+        ImageFormat::WebP => GpuiImageFormat::Webp,
+        _ => return Err(ImageDecodeError::UnsupportedFormat),
+    };
+    Ok((gpui_format, w, h))
+}
+
+/// Decode only `png`, `jpeg`, `gif`, and `webp`, inspecting dimensions **before**
+/// allocating pixel buffers and bounding animated GIF memory.
+pub fn decode_image_safe(bytes: &[u8]) -> Result<DecodedImage, ImageDecodeError> {
+    let (format, _, _, limits) = inspect_image_header(bytes)?;
 
     if format == ImageFormat::Gif {
         if let Ok(decoder) = GifDecoder::new(Cursor::new(bytes)) {
@@ -281,6 +330,98 @@ pub fn decode_image_safe(bytes: &[u8]) -> Result<DecodedImage, ImageDecodeError>
     let dyn_img = reader.decode().map_err(|_| ImageDecodeError::Decode)?;
     let rgba = dyn_img.to_rgba8();
     Ok(DecodedImage { frames: vec![rgba] })
+}
+
+const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+fn has_supported_image_ext(name_or_path: &str) -> bool {
+    let lower = name_or_path.to_ascii_lowercase();
+    IMAGE_EXTENSIONS
+        .iter()
+        .any(|ext| lower.ends_with(&format!(".{ext}")))
+}
+
+fn normalized_mime(mime: &str) -> &str {
+    mime.split(';').next().unwrap_or(mime).trim()
+}
+
+/// True when an attachment is a supported raster image or animated GIF (excludes SVG).
+pub fn is_image_attachment(att: &Attachment) -> bool {
+    if let Some(mime) = att.media_type.as_deref() {
+        let m = normalized_mime(mime).to_ascii_lowercase();
+        if m == "image/svg+xml" {
+            return false;
+        }
+        if matches!(
+            m.as_str(),
+            "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
+        ) {
+            return true;
+        }
+        if m.starts_with("image/") {
+            return false;
+        }
+    }
+    att.name.as_deref().is_some_and(has_supported_image_ext) || has_supported_image_ext(&att.url)
+}
+
+/// True when an attachment represents a GIF (by MIME type or filename/URL).
+pub fn is_gif_attachment(att: &Attachment) -> bool {
+    if let Some(mime) = att.media_type.as_deref() {
+        if normalized_mime(mime).eq_ignore_ascii_case("image/gif") {
+            return true;
+        }
+    }
+    att.name
+        .as_deref()
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gif"))
+        || att.url.to_ascii_lowercase().ends_with(".gif")
+}
+
+/// True when a local file path has a supported raster/GIF image extension.
+pub fn is_local_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            IMAGE_EXTENSIONS.contains(&lower.as_str())
+        })
+}
+
+/// Extract up to 4 deduplicated HTTPS image/GIF URLs embedded in a message body.
+pub fn extract_inline_image_urls(body: &str) -> Vec<String> {
+    const MAX_INLINE_URLS: usize = 4;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_token in body.split_whitespace() {
+        let trimmed = raw_token
+            .trim_start_matches(['<', '(', '"', '\'', '['])
+            .trim_end_matches(['>', ')', '"', '\'', ']', '.', ',', ';', '!', '?']);
+        if !trimmed.starts_with("https://") {
+            continue;
+        }
+        let Ok(parsed) = Url::parse(trimmed) else {
+            continue;
+        };
+        if validate_transfer_url(&parsed).is_err() {
+            continue;
+        }
+        let path_lower = parsed.path().to_ascii_lowercase();
+        let host_lower = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        let is_giphy_media = host_lower == "i.giphy.com"
+            || (host_lower.starts_with("media") && host_lower.ends_with(".giphy.com"));
+        if !has_supported_image_ext(&path_lower) && !is_giphy_media {
+            continue;
+        }
+        let url_str = parsed.to_string();
+        if seen.insert(url_str.clone()) {
+            out.push(url_str);
+            if out.len() >= MAX_INLINE_URLS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 // ── GIPHY Proxy & Per-Account Media Index ────────────────────────────────────
@@ -439,11 +580,14 @@ impl MediaIndex {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_image_safe, open, seal, AttachmentError, ImageDecodeError, MediaIndex,
-        MessageMediaMeta, AES_256_GCM,
+        decode_image_safe, extract_inline_image_urls, is_gif_attachment, is_image_attachment,
+        is_local_image_path, open, seal, validate_image_for_gpui, AttachmentError, GpuiImageFormat,
+        ImageDecodeError, MediaIndex, MessageMediaMeta, AES_256_GCM,
     };
     use image::{ImageFormat, RgbaImage};
     use std::io::Cursor;
+    use std::path::Path;
+    use waddle_client_session::Attachment;
     use waddle_xmpp_client_ffi::WaddleLinkPreview;
 
     #[test]
@@ -484,6 +628,68 @@ mod tests {
             .unwrap();
         let decoded = decode_image_safe(&png_bytes).unwrap();
         assert_eq!(decoded.frames[0].dimensions(), (4, 4));
+    }
+
+    #[test]
+    fn gpui_image_validator_rejects_svg_and_accepts_png() {
+        assert_eq!(
+            validate_image_for_gpui(b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap_err(),
+            ImageDecodeError::UnsupportedFormat
+        );
+
+        let img = RgbaImage::new(6, 4);
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .unwrap();
+        let (fmt, w, h) = validate_image_for_gpui(&png_bytes).unwrap();
+        assert_eq!(fmt, GpuiImageFormat::Png);
+        assert_eq!((w, h), (6, 4));
+    }
+
+    #[test]
+    fn attachment_and_inline_url_detection_handles_images_and_gifs() {
+        let gif_att = Attachment {
+            url: "https://cdn.example.com/party.gif".into(),
+            name: Some("party.gif".into()),
+            media_type: Some("image/gif".into()),
+            size: Some(4200),
+            inline: true,
+            encryption: None,
+        };
+        let svg_att = Attachment {
+            url: "https://cdn.example.com/icon.svg".into(),
+            name: Some("icon.svg".into()),
+            media_type: Some("image/svg+xml".into()),
+            size: Some(500),
+            inline: false,
+            encryption: None,
+        };
+        let pdf_att = Attachment {
+            url: "https://cdn.example.com/report.pdf".into(),
+            name: Some("report.pdf".into()),
+            media_type: Some("application/pdf".into()),
+            size: Some(12000),
+            inline: false,
+            encryption: None,
+        };
+
+        assert!(is_image_attachment(&gif_att));
+        assert!(is_gif_attachment(&gif_att));
+        assert!(!is_image_attachment(&svg_att));
+        assert!(!is_image_attachment(&pdf_att));
+        assert!(is_local_image_path(Path::new("/tmp/photo.WEBP")));
+        assert!(!is_local_image_path(Path::new("/tmp/vector.svg")));
+
+        let extracted = extract_inline_image_urls(
+            "check https://media.giphy.com/media/abc123/giphy.gif and https://example.com/pic.png?w=400 plus http://insecure.example.com/a.png and https://example.com/page.html",
+        );
+        assert_eq!(
+            extracted,
+            vec![
+                "https://media.giphy.com/media/abc123/giphy.gif".to_owned(),
+                "https://example.com/pic.png?w=400".to_owned(),
+            ]
+        );
     }
 
     #[test]

@@ -53,6 +53,7 @@ impl PreferencesView {
             });
         }
         let open_auth = self.app.update(cx, |app, _cx| {
+            app.clear_account_media_cache(&key);
             app.coordinator.remove_account(&key);
             if app.coordinator.accounts.is_empty() {
                 app.modal = OverlayModal::None;

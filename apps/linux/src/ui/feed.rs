@@ -14,10 +14,10 @@ use gpui_kit::{
         scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
-    div,
+    div, img,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
-    StatefulInteractiveElement, Task, TestSupportExt, Window,
+    px, AnyElement, AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement,
+    ObjectFit, Role, StatefulInteractiveElement, StyledImage, Task, TestSupportExt, Window,
 };
 use waddle_xmpp_client_ffi::{WaddleFeedPost, WaddleStoryPost, WaddleStoryRead};
 
@@ -27,7 +27,7 @@ use crate::core::session::community::feed_source_label;
 use crate::core::session::presence::display_name_for_jid;
 use crate::platform::portals;
 use crate::theme::polar_tokens;
-use crate::ui::app::AppModel;
+use crate::ui::app::{AppModel, MediaCacheEntry, MediaFetchRequest};
 use crate::ui::brand::{avatar_circle, empty_state, icon, section_header, spot_empty_image};
 
 const STORY_ADVANCE_DURATION: Duration = Duration::from_secs(6);
@@ -319,19 +319,45 @@ impl FeedView {
 }
 
 impl gpui_kit::Render for FeedView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = polar_tokens(cx);
-        let (buckets, posts) = {
+        let active_viewer_ref = self.active_viewer.clone();
+        let (buckets, posts, active_story_media, missing_media) = {
             let m = self.app.read(cx);
-            if let Some(acc) = m.coordinator.active() {
+            let (buckets, posts) = if let Some(acc) = m.coordinator.active() {
                 (
                     acc.feed_stories.buckets.clone(),
                     acc.feed_stories.posts.clone(),
                 )
             } else {
                 (Vec::new(), Vec::new())
-            }
+            };
+            let mut missing = Vec::new();
+            let active_entry = active_viewer_ref.as_ref().and_then(|(author, idx)| {
+                let story = buckets
+                    .iter()
+                    .find(|b| b.author == *author)
+                    .and_then(|b| b.stories.get(*idx))?;
+                let url = story.media_url.trim();
+                if url.is_empty() {
+                    return None;
+                }
+                let entry = m.media_cache_get(url).cloned();
+                if entry.is_none() {
+                    missing.push(MediaFetchRequest::RemoteUrl(url.to_owned()));
+                }
+                Some((url.to_owned(), entry))
+            });
+            (buckets, posts, active_entry, missing)
         };
+        if !missing_media.is_empty() {
+            let app_fetch = self.app.clone();
+            window.defer(cx, move |_window, cx| {
+                app_fetch.update(cx, |app, cx| {
+                    app.ensure_media_requests(missing_media, cx);
+                });
+            });
+        }
 
         let ent_refresh = cx.entity().clone();
         let ent_post = cx.entity().clone();
@@ -487,6 +513,79 @@ impl gpui_kit::Render for FeedView {
                             ),
                     )
                     .when_some(story.body.clone(), |c, b| c.child(Label::new(b).text_sm()))
+                    .when_some(active_story_media.clone(), |col, (story_url, entry)| {
+                        let app_lb = self.app.clone();
+                        let story_title = format!("{} story", display_name_for_jid(author));
+                        let media_box = match entry {
+                            Some(MediaCacheEntry::Ready(image, _, _)) => div()
+                                .id("story-media-stage")
+                                .role(Role::Button)
+                                .w_full()
+                                .h(px(300.))
+                                .rounded(px(14.))
+                                .overflow_hidden()
+                                .bg(tokens.surface)
+                                .border_1()
+                                .border_color(tokens.border_soft)
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(tokens.action))
+                                .on_click(move |_, _, cx| {
+                                    app_lb.update(cx, |app, cx| {
+                                        app.open_media_lightbox(
+                                            story_url.clone(),
+                                            story_title.clone(),
+                                            Some(story_url.clone()),
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .child(
+                                    img(ImageSource::Image(image))
+                                        .w_full()
+                                        .h_full()
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .into_any_element(),
+                            Some(MediaCacheEntry::Failed(err)) => div()
+                                .p(px(12.))
+                                .rounded(px(12.))
+                                .bg(tokens.surface)
+                                .border_1()
+                                .border_color(tokens.border_soft)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(IconName::Image, 15., tokens.fg_soft))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tokens.fg_muted)
+                                        .child(format!("Story media unavailable: {err}")),
+                                )
+                                .into_any_element(),
+                            Some(MediaCacheEntry::Loading) | None => div()
+                                .w_full()
+                                .h(px(180.))
+                                .rounded(px(14.))
+                                .bg(tokens.surface)
+                                .border_1()
+                                .border_color(tokens.border_soft)
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.))
+                                .child(icon(IconName::Image, 22., tokens.fg_soft))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tokens.fg_muted)
+                                        .child("Loading story media…"),
+                                )
+                                .into_any_element(),
+                        };
+                        col.child(media_box)
+                    })
                     .child(
                         div()
                             .flex()

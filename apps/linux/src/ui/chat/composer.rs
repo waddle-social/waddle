@@ -14,14 +14,16 @@ use gpui_kit::{
         switch::Switch,
         Sizable, Size, StyledExt,
     },
-    div,
+    div, img,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, Role, StatefulInteractiveElement, Subscription, Window,
+    px, App, AppContext, Context, Entity, FocusHandle, Focusable, ImageSource, InteractiveElement,
+    IntoElement, KeyDownEvent, ObjectFit, Role, StatefulInteractiveElement, StyledImage,
+    Subscription, Window,
 };
 use waddle_xmpp_client_ffi::WaddleExtensionFieldType;
 
 use crate::core::runtime;
+use crate::core::session::media::is_local_image_path;
 use crate::core::session::messaging::{
     apply_format_edit, slash_suggestions, spans_to_markers, FormatKind, MentionCandidate,
     SlashSuggestion,
@@ -29,7 +31,7 @@ use crate::core::session::messaging::{
 use crate::core::session::presence::display_name_for_jid;
 use crate::platform::portals;
 use crate::theme::{polar_tokens, MONO_FONT_FAMILY};
-use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::app::{AppModel, MediaCacheEntry, MediaFetchRequest, OverlayModal};
 use crate::ui::brand::{avatar_circle, icon};
 
 enum SuggestionItem {
@@ -317,7 +319,15 @@ impl gpui_kit::Render for ChatComposerView {
         self.sync_command_modal_inputs(window, cx);
         let tokens = polar_tokens(cx);
 
-        let (replying, editing, pending_files, typers_text, command_modal) = {
+        let (
+            replying,
+            editing,
+            pending_files,
+            typers_text,
+            command_modal,
+            pending_thumbs,
+            missing_thumbs,
+        ) = {
             let app = self.app.update(cx, |app, _| {
                 let text = if let Some(acc) = app.coordinator.active_mut() {
                     if let Some(ck) = acc.active_conversation.clone() {
@@ -334,16 +344,38 @@ impl gpui_kit::Render for ChatComposerView {
                 } else {
                     None
                 };
+                let mut thumbs = HashMap::new();
+                let mut missing = Vec::new();
+                for path in &app.pending_attachments {
+                    if is_local_image_path(path) {
+                        let key = format!("file:{}", path.display());
+                        let entry = app.media_cache_get(&key).cloned();
+                        if entry.is_none() {
+                            missing.push(MediaFetchRequest::LocalFile(path.clone()));
+                        }
+                        thumbs.insert(key, entry);
+                    }
+                }
                 (
                     app.replying_to.clone(),
                     app.editing_message_id.clone(),
                     app.pending_attachments.clone(),
                     text,
                     app.command_modal.clone(),
+                    thumbs,
+                    missing,
                 )
             });
             app
         };
+        if !missing_thumbs.is_empty() {
+            let app_fetch = self.app.clone();
+            window.defer(cx, move |_window, cx| {
+                app_fetch.update(cx, |app, cx| {
+                    app.ensure_media_requests(missing_thumbs, cx);
+                });
+            });
+        }
 
         let comp_self = cx.entity().clone();
         let comp_send = cx.entity().clone();
@@ -735,7 +767,7 @@ impl gpui_kit::Render for ChatComposerView {
                         )
                     })
                     .when(!pending_files.is_empty(), |card| {
-                        let mut row = div().flex().flex_wrap().gap(px(6.));
+                        let mut row = div().flex().flex_wrap().gap(px(8.));
                         for (ix, p) in pending_files.iter().enumerate() {
                             let app_rm = self.app.clone();
                             let name = p
@@ -743,21 +775,105 @@ impl gpui_kit::Render for ChatComposerView {
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("file")
                                 .to_owned();
-                            row = row.child(
-                                Button::new(("pending-att", ix))
-                                    .secondary()
-                                    .with_size(Size::XSmall)
-                                    .icon(IconName::Lock)
-                                    .label(format!("{name} ×"))
-                                    .on_click(move |_, _, cx| {
-                                        app_rm.update(cx, |app, cx| {
-                                            if ix < app.pending_attachments.len() {
-                                                app.pending_attachments.remove(ix);
-                                                cx.notify();
-                                            }
-                                        });
-                                    }),
-                            );
+                            if is_local_image_path(p) {
+                                let key = format!("file:{}", p.display());
+                                let entry = pending_thumbs.get(&key).and_then(|opt| opt.as_ref());
+                                let thumb = match entry {
+                                    Some(MediaCacheEntry::Ready(image, _, _)) => div()
+                                        .w(px(56.))
+                                        .h(px(56.))
+                                        .rounded(px(10.))
+                                        .overflow_hidden()
+                                        .bg(tokens.surface_2)
+                                        .child(
+                                            img(ImageSource::Image(image.clone()))
+                                                .w_full()
+                                                .h_full()
+                                                .object_fit(ObjectFit::Cover),
+                                        ),
+                                    _ => div()
+                                        .w(px(56.))
+                                        .h(px(56.))
+                                        .rounded(px(10.))
+                                        .bg(tokens.surface_2)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon(IconName::Image, 18., tokens.fg_soft)),
+                                };
+                                row = row.child(
+                                    div()
+                                        .p(px(6.))
+                                        .rounded(px(12.))
+                                        .bg(tokens.surface_2)
+                                        .border_1()
+                                        .border_color(tokens.border_soft)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(thumb)
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.))
+                                                .max_w(px(140.))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(tokens.fg)
+                                                        .truncate()
+                                                        .child(name),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(4.))
+                                                        .text_size(px(10.))
+                                                        .text_color(tokens.fg_muted)
+                                                        .child(icon(
+                                                            IconName::Lock,
+                                                            10.,
+                                                            tokens.live_text,
+                                                        ))
+                                                        .child("Encrypted"),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new(("pending-att", ix))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::X)
+                                                .accessibility_label("Remove pending attachment")
+                                                .on_click(move |_, _, cx| {
+                                                    app_rm.update(cx, |app, cx| {
+                                                        if ix < app.pending_attachments.len() {
+                                                            app.pending_attachments.remove(ix);
+                                                            cx.notify();
+                                                        }
+                                                    });
+                                                }),
+                                        ),
+                                );
+                            } else {
+                                row = row.child(
+                                    Button::new(("pending-att", ix))
+                                        .secondary()
+                                        .with_size(Size::XSmall)
+                                        .icon(IconName::Lock)
+                                        .label(format!("{name} ×"))
+                                        .on_click(move |_, _, cx| {
+                                            app_rm.update(cx, |app, cx| {
+                                                if ix < app.pending_attachments.len() {
+                                                    app.pending_attachments.remove(ix);
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }),
+                                );
+                            }
                         }
                         card.child(row)
                     })

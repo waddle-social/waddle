@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     component::{message_scroller::MessageScrollerState, ThemeMode},
-    App, AppContext, Context, Entity, ListAlignment, Subscription, Task, Window,
+    App, AppContext, Context, Entity, Image, ListAlignment, Subscription, Task, Window,
 };
 use uuid::Uuid;
 use waddle_client_session::{Attachment, Delivery, IncomingMessage, LocalEcho};
@@ -22,7 +22,7 @@ use waddle_xmpp_client_ffi::{
 };
 
 use crate::core::accounts::{AccountKey, AccountStatus, Standing};
-use crate::core::http::validate_transfer_url;
+use crate::core::http::{fetch_bytes_limited, validate_transfer_url};
 use crate::core::keyring::CredentialStore;
 use crate::core::reconnect::ReconnectAction;
 use crate::core::runtime;
@@ -87,6 +87,49 @@ pub struct CommandModalState {
     pub room_jid: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub enum MediaCacheEntry {
+    Loading,
+    Ready(Arc<Image>, u32, u32),
+    Failed(String),
+}
+
+impl MediaCacheEntry {
+    pub fn image(&self) -> Option<(Arc<Image>, u32, u32)> {
+        match self {
+            Self::Ready(img, w, h) => Some((img.clone(), *w, *h)),
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum MediaFetchRequest {
+    RemoteUrl(String),
+    Attachment(Attachment),
+    LocalFile(PathBuf),
+}
+
+impl MediaFetchRequest {
+    pub fn key(&self) -> String {
+        match self {
+            Self::RemoteUrl(url) => url.clone(),
+            Self::Attachment(att) => format!("att:{}", att.url),
+            Self::LocalFile(path) => format!("file:{}", path.display()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaLightboxState {
+    pub key: String,
+    pub title: String,
+    pub open_url: Option<String>,
+}
+
+const MAX_MEDIA_CACHE: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayModal {
     None,
     QuickSwitcher,
@@ -101,6 +144,7 @@ pub enum OverlayModal {
     Calls,
     GifPicker,
     StickerPicker,
+    MediaLightbox(MediaLightboxState),
 }
 
 pub struct AppModel {
@@ -124,6 +168,8 @@ pub struct AppModel {
     pub gif_loading: bool,
     pub decrypted_cache: HashMap<(AccountKey, String), Vec<u8>>,
     decrypted_order: VecDeque<(AccountKey, String)>,
+    pub media_cache: HashMap<(AccountKey, String), MediaCacheEntry>,
+    media_order: VecDeque<(AccountKey, String)>,
     pub last_system_theme: ThemeMode,
     pub status_banner: Option<String>,
     pub timeline_scroller: Entity<MessageScrollerState>,
@@ -145,16 +191,10 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> Self {
         let coordinator = AppCoordinator::new();
-        let timeline_scroller = cx.new(|cx| {
-            MessageScrollerState::new(0, cx)
-                .with_alignment(ListAlignment::Bottom)
-                .with_uniform_item_height(gpui_kit::px(64.))
-        });
-        let thread_scroller = cx.new(|cx| {
-            MessageScrollerState::new(0, cx)
-                .with_alignment(ListAlignment::Bottom)
-                .with_uniform_item_height(gpui_kit::px(56.))
-        });
+        let timeline_scroller =
+            cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
+        let thread_scroller =
+            cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
 
         let mut model = Self {
             coordinator,
@@ -177,6 +217,8 @@ impl AppModel {
             gif_loading: false,
             decrypted_cache: HashMap::new(),
             decrypted_order: VecDeque::new(),
+            media_cache: HashMap::new(),
+            media_order: VecDeque::new(),
             last_system_theme: ThemeMode::Dark,
             status_banner: None,
             timeline_scroller,
@@ -2312,6 +2354,161 @@ impl AppModel {
             }
         })
         .detach();
+    }
+
+    pub fn media_cache_get(&self, key: &str) -> Option<&MediaCacheEntry> {
+        let origin_key = self.coordinator.active_account.as_ref()?;
+        self.media_cache.get(&(origin_key.clone(), key.to_owned()))
+    }
+
+    pub fn open_media_lightbox(
+        &mut self,
+        key: String,
+        title: String,
+        open_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal = OverlayModal::MediaLightbox(MediaLightboxState {
+            key,
+            title,
+            open_url,
+        });
+        cx.notify();
+    }
+
+    pub fn clear_account_media_cache(&mut self, account_key: &AccountKey) {
+        self.media_cache.retain(|(k, _), _| k != account_key);
+        self.media_order.retain(|(k, _)| k != account_key);
+        self.decrypted_cache.retain(|(k, _), _| k != account_key);
+        self.decrypted_order.retain(|(k, _)| k != account_key);
+    }
+
+    fn insert_media_cache_entry(
+        &mut self,
+        scoped_key: (AccountKey, String),
+        entry: MediaCacheEntry,
+    ) {
+        if !self.media_cache.contains_key(&scoped_key) {
+            if self.media_order.len() >= MAX_MEDIA_CACHE {
+                if let Some(evicted) = self.media_order.pop_front() {
+                    self.media_cache.remove(&evicted);
+                }
+            }
+            self.media_order.push_back(scoped_key.clone());
+        }
+        self.media_cache.insert(scoped_key, entry);
+    }
+
+    pub fn ensure_media_requests(
+        &mut self,
+        requests: Vec<MediaFetchRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin_key) = self.coordinator.active_account.clone() else {
+            return;
+        };
+        let transfer_http = self.coordinator.transfer_http.clone();
+        let mut scheduled = false;
+
+        for req in requests {
+            let key = req.key();
+            let scoped_key = (origin_key.clone(), key);
+            if self.media_cache.contains_key(&scoped_key) {
+                continue;
+            }
+            self.insert_media_cache_entry(scoped_key.clone(), MediaCacheEntry::Loading);
+            scheduled = true;
+
+            let cached_plain = match &req {
+                MediaFetchRequest::Attachment(att) => self
+                    .decrypted_cache
+                    .get(&(origin_key.clone(), att.url.clone()))
+                    .cloned(),
+                MediaFetchRequest::RemoteUrl(_) | MediaFetchRequest::LocalFile(_) => None,
+            };
+
+            let http = transfer_http.clone();
+            let (tx, rx) = async_channel::bounded(1);
+            runtime::spawn(async move {
+                let decrypted_att_url = match (&req, cached_plain.as_ref()) {
+                    (MediaFetchRequest::Attachment(att), None) => Some(att.url.clone()),
+                    _ => None,
+                };
+                let raw_result: Result<Vec<u8>, String> = match (req, cached_plain) {
+                    (_, Some(bytes)) => Ok(bytes),
+                    (MediaFetchRequest::RemoteUrl(url_str), None) => {
+                        match url::Url::parse(&url_str) {
+                            Ok(parsed) => {
+                                fetch_bytes_limited(&http, &parsed, media::MAX_DOWNLOAD_BYTES)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            }
+                            Err(_) => Err("Invalid media URL".to_owned()),
+                        }
+                    }
+                    (MediaFetchRequest::Attachment(att), None) => {
+                        media::download_attachment(&http, &att).await
+                    }
+                    (MediaFetchRequest::LocalFile(path), None) => {
+                        tokio::task::spawn_blocking(move || match std::fs::metadata(&path) {
+                            Ok(meta) if meta.len() > media::MAX_UPLOAD_BYTES => {
+                                Err("Local image exceeds 10 MB limit".to_owned())
+                            }
+                            Ok(_) => std::fs::read(&path).map_err(|e| e.to_string()),
+                            Err(e) => Err(e.to_string()),
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err("Failed to read local image".to_owned()))
+                    }
+                };
+
+                let (validated, plain_cache) = match raw_result {
+                    Ok(bytes) => {
+                        let plain_for_att = decrypted_att_url.map(|u| (u, bytes.clone()));
+                        let res = tokio::task::spawn_blocking(move || {
+                            let (fmt, w, h) = media::validate_image_for_gpui(&bytes)
+                                .map_err(|e| e.to_string())?;
+                            Ok((Image::from_bytes(fmt, bytes), w, h))
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err("Image decode task panicked".to_owned()));
+                        (res, plain_for_att)
+                    }
+                    Err(err) => (Err(err), None),
+                };
+                let _ = tx.send((validated, plain_cache)).await;
+            });
+
+            cx.spawn(async move |this, cx| {
+                if let Ok((result, plain_cache)) = rx.recv().await {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some((att_url, plain)) = plain_cache {
+                            let plain_key = (scoped_key.0.clone(), att_url);
+                            if !this.decrypted_cache.contains_key(&plain_key) {
+                                if this.decrypted_order.len() >= 128 {
+                                    if let Some(evicted) = this.decrypted_order.pop_front() {
+                                        this.decrypted_cache.remove(&evicted);
+                                    }
+                                }
+                                this.decrypted_order.push_back(plain_key.clone());
+                            }
+                            this.decrypted_cache.insert(plain_key, plain);
+                        }
+                        let entry = match result {
+                            Ok((image, w, h)) => MediaCacheEntry::Ready(Arc::new(image), w, h),
+                            Err(err) => MediaCacheEntry::Failed(err),
+                        };
+                        this.insert_media_cache_entry(scoped_key, entry);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+
+        if scheduled {
+            cx.notify();
+        }
     }
 
     pub fn apply_appearance(&self, window: Option<&mut Window>, cx: &mut App) {

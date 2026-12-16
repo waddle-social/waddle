@@ -12,17 +12,17 @@ use gpui_kit::{
         scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
-    div,
+    div, img,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
-    StatefulInteractiveElement, Subscription, Window,
+    px, AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement, ObjectFit, Role,
+    StatefulInteractiveElement, StyledImage, Subscription, Window,
 };
 
 use crate::core::accounts::AccountKey;
 use crate::core::runtime;
 use crate::core::session::media::search_gifs;
 use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
-use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::app::{AppModel, MediaCacheEntry, MediaFetchRequest, OverlayModal};
 use crate::ui::brand::icon;
 
 pub struct GifPickerView {
@@ -106,7 +106,7 @@ impl GifPickerView {
 }
 
 impl gpui_kit::Render for GifPickerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_key = self.app.read(cx).coordinator.active_account.clone();
         if let Some(key) = active_key {
             if self.loaded_for.as_ref() != Some(&key) {
@@ -116,10 +116,28 @@ impl gpui_kit::Render for GifPickerView {
             }
         }
         let tokens = polar_tokens(cx);
-        let (results, loading) = {
+        let (results, loading, previews, missing) = {
             let m = self.app.read(cx);
-            (m.gif_results.clone(), m.gif_loading)
+            let mut previews = Vec::with_capacity(m.gif_results.len().min(18));
+            let mut missing = Vec::new();
+            for item in m.gif_results.iter().take(18) {
+                let preview_url = item.preview_url.to_string();
+                let entry = m.media_cache_get(&preview_url).cloned();
+                if entry.is_none() {
+                    missing.push(MediaFetchRequest::RemoteUrl(preview_url));
+                }
+                previews.push(entry);
+            }
+            (m.gif_results.clone(), m.gif_loading, previews, missing)
         };
+        if !missing.is_empty() {
+            let app_fetch = self.app.clone();
+            window.defer(cx, move |_window, cx| {
+                app_fetch.update(cx, |app, cx| {
+                    app.ensure_media_requests(missing, cx);
+                });
+            });
+        }
         let app_search = self.app.clone();
         let app_close = self.app.clone();
         let q_input = self.query_input.clone();
@@ -128,7 +146,7 @@ impl gpui_kit::Render for GifPickerView {
         div()
             .id("gif-picker")
             .role(Role::Dialog)
-            .w(px(520.))
+            .w(px(640.))
             .max_w_full()
             .p(px(20.))
             .bg(tokens.surface)
@@ -197,32 +215,123 @@ impl gpui_kit::Render for GifPickerView {
             .child({
                 let mut grid = div()
                     .id("gif-grid")
-                    .max_h(px(280.))
+                    .max_h(px(400.))
                     .overflow_y_scrollbar()
                     .flex()
                     .flex_wrap()
-                    .gap(px(6.));
-                for (ix, item) in results.into_iter().take(18).enumerate() {
-                    let app_pick = self.app.clone();
-                    let url_str = item.send_url.to_string();
-                    let label = if item.title.trim().is_empty() {
-                        format!("GIF #{}", ix + 1)
-                    } else {
-                        item.title.chars().take(24).collect()
-                    };
+                    .gap(px(8.));
+                if loading && results.is_empty() {
+                    for ix in 0usize..6 {
+                        grid = grid.child(
+                            div()
+                                .id(("gif-skeleton", ix))
+                                .w(px(188.))
+                                .h(px(136.))
+                                .rounded(px(12.))
+                                .bg(tokens.surface_2)
+                                .border_1()
+                                .border_color(tokens.border_soft)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Label::new("Loading…").text_xs().text_color(tokens.fg_muted),
+                                ),
+                        );
+                    }
+                } else if results.is_empty() {
                     grid = grid.child(
-                        Button::new(("gif-item", ix))
-                            .secondary()
-                            .with_size(Size::Small)
-                            .label(label)
+                        div().w_full().py(px(32.)).flex().justify_center().child(
+                            Label::new("No GIFs matched that search.")
+                                .text_xs()
+                                .text_color(tokens.fg_muted),
+                        ),
+                    );
+                } else {
+                    for (ix, (item, cache_entry)) in
+                        results.into_iter().take(18).zip(previews).enumerate()
+                    {
+                        let app_pick = self.app.clone();
+                        let url_str = item.send_url.to_string();
+                        let title = if item.title.trim().is_empty() {
+                            format!("GIF #{}", ix + 1)
+                        } else {
+                            item.title
+                        };
+                        let tile = div()
+                            .id(("gif-item", ix))
+                            .role(Role::Button)
+                            .relative()
+                            .w(px(188.))
+                            .h(px(136.))
+                            .rounded(px(12.))
+                            .overflow_hidden()
+                            .bg(tokens.surface_2)
+                            .border_1()
+                            .border_color(tokens.border_soft)
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(tokens.action))
                             .on_click(move |_, _, cx| {
                                 app_pick.update(cx, |app, cx| {
                                     app.send_composer_text(url_str.clone(), cx);
                                     app.modal = OverlayModal::None;
                                     cx.notify();
                                 });
-                            }),
-                    );
+                            });
+                        let tile = match cache_entry {
+                            Some(MediaCacheEntry::Ready(image, _, _)) => tile.child(
+                                img(ImageSource::Image(image))
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(ObjectFit::Cover),
+                            ),
+                            Some(MediaCacheEntry::Failed(_)) => tile.child(
+                                div()
+                                    .w_full()
+                                    .h_full()
+                                    .p(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(tokens.fg_muted)
+                                    .child(title.clone()),
+                            ),
+                            Some(MediaCacheEntry::Loading) | None => tile.child(
+                                div()
+                                    .w_full()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(4.))
+                                    .child(icon(IconName::Image, 18., tokens.fg_soft))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(tokens.fg_muted)
+                                            .child("Loading GIF…"),
+                                    ),
+                            ),
+                        };
+                        grid = grid.child(
+                            tile.child(
+                                div()
+                                    .absolute()
+                                    .left(px(6.))
+                                    .bottom(px(6.))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(tokens.scrim)
+                                    .text_size(px(10.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("GIF"),
+                            ),
+                        );
+                    }
                 }
                 grid
             })
@@ -310,22 +419,45 @@ impl StickerPickerView {
 }
 
 impl gpui_kit::Render for StickerPickerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = polar_tokens(cx);
-        let packs = self
-            .app
-            .read(cx)
-            .coordinator
-            .active()
-            .map(|a| a.sticker_packs.clone())
-            .unwrap_or_default();
+        let (packs, sticker_entries, missing) = {
+            let m = self.app.read(cx);
+            let packs = m
+                .coordinator
+                .active()
+                .map(|a| a.sticker_packs.clone())
+                .unwrap_or_default();
+            let mut entries = std::collections::HashMap::new();
+            let mut missing = Vec::new();
+            for pack in &packs {
+                for sticker in &pack.stickers {
+                    if let Some(url) = sticker.sources.first() {
+                        let cached = m.media_cache_get(url).cloned();
+                        if cached.is_none() {
+                            missing.push(MediaFetchRequest::RemoteUrl(url.clone()));
+                        }
+                        entries.insert(url.clone(), cached);
+                    }
+                }
+            }
+            (packs, entries, missing)
+        };
+        if !missing.is_empty() {
+            let app_fetch = self.app.clone();
+            window.defer(cx, move |_window, cx| {
+                app_fetch.update(cx, |app, cx| {
+                    app.ensure_media_requests(missing, cx);
+                });
+            });
+        }
         let app_close = self.app.clone();
         let self_import = cx.entity().clone();
 
         let mut root = div()
             .id("sticker-picker")
             .role(Role::Dialog)
-            .w(px(520.))
+            .w(px(560.))
             .max_w_full()
             .p(px(20.))
             .bg(tokens.surface)
@@ -377,35 +509,75 @@ impl gpui_kit::Render for StickerPickerView {
                     .text_color(tokens.fg_muted),
             );
         } else {
+            let mut packs_scroll = div()
+                .id("sticker-packs-scroll")
+                .max_h(px(340.))
+                .overflow_y_scrollbar()
+                .flex()
+                .flex_col()
+                .gap(px(12.));
             for (pix, pack) in packs.iter().enumerate() {
-                let mut pack_col = div().flex().flex_col().gap(px(4.)).child(
+                let mut pack_col = div().flex().flex_col().gap(px(6.)).child(
                     Label::new(
                         pack.name
                             .clone()
                             .unwrap_or_else(|| format!("Pack {}", pack.id)),
                     )
                     .text_xs()
-                    .font_semibold(),
+                    .font_semibold()
+                    .text_color(tokens.fg_muted),
                 );
-                let mut row = div().flex().flex_wrap().gap(px(4.));
+                let mut row = div().flex().flex_wrap().gap(px(8.));
                 for (six, sticker) in pack.stickers.iter().enumerate() {
                     let app_send = self.app.clone();
                     let p_clone = pack.clone();
-                    row = row.child(
-                        Button::new(("stk", pix * 64 + six))
-                            .secondary()
-                            .with_size(Size::Small)
-                            .label(sticker.desc.clone())
-                            .on_click(move |_, _, cx| {
-                                app_send.update(cx, |app, cx| {
-                                    app.send_sticker(&p_clone, six, cx);
-                                });
-                            }),
-                    );
+                    let cache_entry = sticker
+                        .sources
+                        .first()
+                        .and_then(|u| sticker_entries.get(u))
+                        .and_then(|opt| opt.clone());
+                    let desc = sticker.desc.clone();
+                    let tile = div()
+                        .id(("stk", pix * 64 + six))
+                        .role(Role::Button)
+                        .w(px(84.))
+                        .h(px(84.))
+                        .p(px(6.))
+                        .rounded(px(12.))
+                        .bg(tokens.surface_2)
+                        .border_1()
+                        .border_color(tokens.border_soft)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(tokens.action).bg(tokens.state_hover))
+                        .on_click(move |_, _, cx| {
+                            app_send.update(cx, |app, cx| {
+                                app.send_sticker(&p_clone, six, cx);
+                            });
+                        });
+                    let tile = match cache_entry {
+                        Some(MediaCacheEntry::Ready(image, _, _)) => tile.child(
+                            img(ImageSource::Image(image))
+                                .w_full()
+                                .h_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                        _ => tile.child(
+                            div()
+                                .text_xs()
+                                .text_color(tokens.fg_muted)
+                                .truncate()
+                                .child(desc),
+                        ),
+                    };
+                    row = row.child(tile);
                 }
                 pack_col = pack_col.child(row);
-                root = root.child(pack_col);
+                packs_scroll = packs_scroll.child(pack_col);
             }
+            root = root.child(packs_scroll);
         }
 
         root.child(

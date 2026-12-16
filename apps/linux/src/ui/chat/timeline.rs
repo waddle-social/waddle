@@ -12,14 +12,17 @@ use gpui_kit::{
         message_scroller::MessageScroller,
         ActiveTheme, Sizable, Size, StyledExt, ThemeMode,
     },
-    div,
+    div, img,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
-    StatefulInteractiveElement, Subscription, TestSupportExt, Window,
+    px, AnyElement, App, AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement,
+    ObjectFit, Role, StatefulInteractiveElement, StyledImage, Subscription, TestSupportExt, Window,
 };
 use waddle_client_session::{Delivery, TimelineItem};
 use waddle_xmpp_client_ffi::WaddleMucAffiliation;
 
+use crate::core::session::media::{
+    extract_inline_image_urls, is_gif_attachment, is_image_attachment,
+};
 use crate::core::session::messaging::{
     available_message_actions, format_display_body, MarkupSpan, MarkupSpanKind, MessageAction,
     MessageActionContext,
@@ -27,8 +30,10 @@ use crate::core::session::messaging::{
 use crate::core::session::{conversation_key, Conversation};
 use crate::core::settings::MessageOrder;
 use crate::platform::portals;
-use crate::theme::{nick_color, polar_tokens, DISPLAY_FONT_FAMILY, MONO_FONT_FAMILY};
-use crate::ui::app::{AppModel, AttachmentDecryptRequest, ReplyContext};
+use crate::theme::{nick_color, polar_tokens, PolarTokens, DISPLAY_FONT_FAMILY, MONO_FONT_FAMILY};
+use crate::ui::app::{
+    AppModel, AttachmentDecryptRequest, MediaCacheEntry, MediaFetchRequest, ReplyContext,
+};
 use crate::ui::brand::{avatar_circle, empty_state, icon, spot_conversation_image};
 
 pub struct ChatTimelineView {
@@ -192,39 +197,49 @@ impl gpui_kit::Render for ChatTimelineView {
                 ))
                 .into_any_element()
         } else {
-            MessageScroller::new("main-timeline", scroller.clone(), move |ix, _window, cx| {
-                let model = app_rows.read(cx);
-                let Some(acc) = model.coordinator.active() else {
-                    return div().into_any_element();
+            MessageScroller::new("main-timeline", scroller.clone(), move |ix, window, cx| {
+                let (elem, missing) = {
+                    let model = app_rows.read(cx);
+                    let Some(acc) = model.coordinator.active() else {
+                        return div().into_any_element();
+                    };
+                    let Some(tl) = acc.timelines.get(&main_conv_key) else {
+                        return div().into_any_element();
+                    };
+                    let items = tl.items();
+                    let mapped_ix = match order {
+                        MessageOrder::Chat => ix,
+                        MessageOrder::Social => items.len().saturating_sub(1 + ix),
+                    };
+                    let Some(item) = items.get(mapped_ix) else {
+                        return div().into_any_element();
+                    };
+                    let grouped = order == MessageOrder::Chat && tl.continues_group(mapped_ix, 0);
+                    render_message_card(
+                        RenderCardCtx {
+                            app_handle: &app_rows,
+                            conv_key: &main_conv_key,
+                            conv_jid: &main_conv_jid,
+                            is_muc,
+                            grouped,
+                            can_pin,
+                            dark,
+                            colorize,
+                        },
+                        item,
+                        mapped_ix,
+                        cx,
+                    )
                 };
-                let Some(tl) = acc.timelines.get(&main_conv_key) else {
-                    return div().into_any_element();
-                };
-                let items = tl.items();
-                let mapped_ix = match order {
-                    MessageOrder::Chat => ix,
-                    MessageOrder::Social => items.len().saturating_sub(1 + ix),
-                };
-                let Some(item) = items.get(mapped_ix) else {
-                    return div().into_any_element();
-                };
-                let grouped = order == MessageOrder::Chat && tl.continues_group(mapped_ix, 0);
-                render_message_card(
-                    RenderCardCtx {
-                        app_handle: &app_rows,
-                        conv_key: &main_conv_key,
-                        conv_jid: &main_conv_jid,
-                        is_muc,
-                        grouped,
-                        can_pin,
-                        dark,
-                        colorize,
-                    },
-                    item,
-                    mapped_ix,
-                    cx,
-                )
-                .into_any_element()
+                if !missing.is_empty() {
+                    let app_fetch = app_rows.clone();
+                    window.defer(cx, move |_window, cx| {
+                        app_fetch.update(cx, |app, cx| {
+                            app.ensure_media_requests(missing, cx);
+                        });
+                    });
+                }
+                elem
             })
             .flex_1()
             .into_any_element()
@@ -399,33 +414,43 @@ impl gpui_kit::Render for ChatTimelineView {
                             MessageScroller::new(
                                 "thread-timeline",
                                 thread_scroller.clone(),
-                                move |ix, _, cx| {
-                                    let model = app_thread.read(cx);
-                                    let Some(acc) = model.coordinator.active() else {
-                                        return div().into_any_element();
+                                move |ix, window, cx| {
+                                    let (elem, missing) = {
+                                        let model = app_thread.read(cx);
+                                        let Some(acc) = model.coordinator.active() else {
+                                            return div().into_any_element();
+                                        };
+                                        let Some(tl) = acc.timelines.get(&tk) else {
+                                            return div().into_any_element();
+                                        };
+                                        let Some(item) = tl.items().get(ix) else {
+                                            return div().into_any_element();
+                                        };
+                                        render_message_card(
+                                            RenderCardCtx {
+                                                app_handle: &app_thread,
+                                                conv_key: &tk,
+                                                conv_jid: &cjid,
+                                                is_muc,
+                                                grouped: false,
+                                                can_pin,
+                                                dark,
+                                                colorize,
+                                            },
+                                            item,
+                                            ix,
+                                            cx,
+                                        )
                                     };
-                                    let Some(tl) = acc.timelines.get(&tk) else {
-                                        return div().into_any_element();
-                                    };
-                                    let Some(item) = tl.items().get(ix) else {
-                                        return div().into_any_element();
-                                    };
-                                    render_message_card(
-                                        RenderCardCtx {
-                                            app_handle: &app_thread,
-                                            conv_key: &tk,
-                                            conv_jid: &cjid,
-                                            is_muc,
-                                            grouped: false,
-                                            can_pin,
-                                            dark,
-                                            colorize,
-                                        },
-                                        item,
-                                        ix,
-                                        cx,
-                                    )
-                                    .into_any_element()
+                                    if !missing.is_empty() {
+                                        let app_fetch = app_thread.clone();
+                                        window.defer(cx, move |_window, cx| {
+                                            app_fetch.update(cx, |app, cx| {
+                                                app.ensure_media_requests(missing, cx);
+                                            });
+                                        });
+                                    }
+                                    elem
                                 },
                             )
                             .flex_1()
@@ -459,7 +484,7 @@ fn render_message_card(
     item: &TimelineItem,
     ix: usize,
     cx: &App,
-) -> AnyElement {
+) -> (AnyElement, Vec<MediaFetchRequest>) {
     let RenderCardCtx {
         app_handle,
         conv_key,
@@ -674,129 +699,303 @@ fn render_message_card(
         content = content.child(render_markup_body(&display_body, &spans, is_action, cx));
     }
 
-    // Attachments (encrypted XEP-0448 & plain XEP-0363/0446).
-    for (att_ix, att) in item.attachments.iter().enumerate() {
-        let label = att.name.clone().unwrap_or_else(|| "Attachment".to_owned());
-        if att.encryption.is_some() {
-            let app_dec = app_handle.clone();
-            let attachment = att.clone();
-            let fname = label.clone();
-            content = content.child(
-                div()
-                    .p(px(10.))
-                    .rounded(px(12.))
-                    .bg(tokens.surface)
-                    .border_1()
-                    .border_color(tokens.border_soft)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(icon(IconName::Lock, 14., tokens.live_text))
-                            .child(Label::new(label).text_xs().font_semibold()),
-                    )
-                    .child(
-                        Button::new(("att-dec", ix * 16 + att_ix))
-                            .secondary()
-                            .with_size(Size::XSmall)
-                            .label("Decrypt & Save")
-                            .on_click(move |_, _, cx| {
-                                app_dec.update(cx, |app, cx| {
-                                    app.decrypt_and_open_attachment(
-                                        AttachmentDecryptRequest {
-                                            attachment: attachment.clone(),
-                                            filename: fname.clone(),
-                                        },
-                                        cx,
-                                    );
-                                });
-                            }),
-                    ),
-            );
-        } else {
-            let open_u = att.url.clone();
-            content = content.child(
-                Button::new(("att-open", ix * 16 + att_ix))
-                    .secondary()
-                    .with_size(Size::XSmall)
-                    .icon(IconName::Paperclip)
-                    .label(label)
-                    .on_click(move |_, _, _| {
-                        let u = open_u.clone();
-                        crate::core::runtime::spawn(async move {
-                            let _ = portals::open_external_url(&u).await;
-                        });
-                    }),
-            );
-        }
-    }
+    let mut missing_media: Vec<MediaFetchRequest> = Vec::new();
 
-    if let Some(meta) = &media_meta {
-        for (p_ix, preview) in meta.link_previews.iter().enumerate() {
-            let resolved_url = preview
-                .normalized_url
-                .clone()
-                .unwrap_or_else(|| preview.original_url.clone());
-            let title = preview
-                .title
-                .clone()
-                .unwrap_or_else(|| resolved_url.clone());
-            let open_u = resolved_url.clone();
-            content = content.child(
-                div()
-                    .id(("lp", ix.saturating_mul(1024).saturating_add(p_ix)))
-                    .max_w(px(520.))
-                    .p(px(10.))
-                    .rounded(px(12.))
+    if !item.retracted {
+        // Inline GIF / image URLs inside message text.
+        for (u_ix, media_url) in extract_inline_image_urls(&item.body)
+            .into_iter()
+            .filter(|u| !item.attachments.iter().any(|a| &a.url == u))
+            .enumerate()
+        {
+            let entry = model.media_cache_get(&media_url);
+            if entry.is_none() {
+                missing_media.push(MediaFetchRequest::RemoteUrl(media_url.clone()));
+            }
+            let lower = media_url.to_ascii_lowercase();
+            let is_gif = lower.contains(".gif") || lower.contains("giphy.com");
+            let title = if is_gif {
+                "Shared GIF".to_owned()
+            } else {
+                "Shared image".to_owned()
+            };
+            content = content.child(render_media_stage(
+                ("inline-img", ix * 16 + u_ix),
+                entry,
+                is_gif,
+                media_url.clone(),
+                title,
+                Some(media_url),
+                app_handle,
+                &tokens,
+            ));
+        }
+
+        // Attachments (encrypted XEP-0448 & plain XEP-0363/0446).
+        for (att_ix, att) in item.attachments.iter().enumerate() {
+            let label = att.name.clone().unwrap_or_else(|| "Attachment".to_owned());
+            if is_image_attachment(att) {
+                let cache_key = format!("att:{}", att.url);
+                let entry = model.media_cache_get(&cache_key);
+                if entry.is_none() {
+                    missing_media.push(MediaFetchRequest::Attachment(att.clone()));
+                }
+                let is_gif = is_gif_attachment(att);
+                let open_u = if att.encryption.is_none() {
+                    Some(att.url.clone())
+                } else {
+                    None
+                };
+                let mut att_card = div()
+                    .max_w(px(376.))
+                    .p(px(8.))
+                    .rounded(px(14.))
                     .bg(tokens.surface)
                     .border_1()
                     .border_color(tokens.border_soft)
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(tokens.border))
-                    .on_click(move |_, _, _| {
-                        let u = open_u.clone();
-                        crate::core::runtime::spawn(async move {
-                            let _ = portals::open_external_url(&u).await;
-                        });
-                    })
-                    .child(
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(render_media_stage(
+                        ("att-img", ix * 16 + att_ix),
+                        entry,
+                        is_gif,
+                        cache_key,
+                        label.clone(),
+                        open_u,
+                        app_handle,
+                        &tokens,
+                    ));
+                if att.encryption.is_some() {
+                    let app_dec = app_handle.clone();
+                    let attachment = att.clone();
+                    let fname = label.clone();
+                    att_card = att_card.child(
                         div()
+                            .px(px(4.))
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap(px(8.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .w(px(3.))
-                                    .h(px(28.))
-                                    .rounded_full()
-                                    .bg(tokens.border_strong)
-                                    .flex_shrink_0(),
-                            )
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(6.))
                                     .min_w_0()
-                                    .child(Label::new(title).text_xs().font_semibold())
-                                    .child(
-                                        Label::new(resolved_url)
-                                            .text_xs()
-                                            .text_color(tokens.fg_soft),
-                                    ),
+                                    .child(icon(IconName::Lock, 13., tokens.live_text))
+                                    .child(Label::new(label).text_xs().font_semibold()),
+                            )
+                            .child(
+                                Button::new(("att-dec", ix * 16 + att_ix))
+                                    .secondary()
+                                    .with_size(Size::XSmall)
+                                    .label("Decrypt & Save")
+                                    .on_click(move |_, _, cx| {
+                                        app_dec.update(cx, |app, cx| {
+                                            app.decrypt_and_open_attachment(
+                                                AttachmentDecryptRequest {
+                                                    attachment: attachment.clone(),
+                                                    filename: fname.clone(),
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    }),
                             ),
-                    )
-                    .child(icon(IconName::ExternalLink, 13., tokens.fg_soft)),
-            );
+                    );
+                } else {
+                    let open_btn_u = att.url.clone();
+                    att_card = att_card.child(
+                        div()
+                            .px(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .child(icon(IconName::Image, 13., tokens.fg_soft))
+                                    .child(Label::new(label).text_xs().font_semibold()),
+                            )
+                            .child(
+                                Button::new(("att-open", ix * 16 + att_ix))
+                                    .secondary()
+                                    .with_size(Size::XSmall)
+                                    .icon(IconName::ExternalLink)
+                                    .label("Open")
+                                    .on_click(move |_, _, _| {
+                                        let u = open_btn_u.clone();
+                                        crate::core::runtime::spawn(async move {
+                                            let _ = portals::open_external_url(&u).await;
+                                        });
+                                    }),
+                            ),
+                    );
+                }
+                content = content.child(att_card);
+            } else if att.encryption.is_some() {
+                let app_dec = app_handle.clone();
+                let attachment = att.clone();
+                let fname = label.clone();
+                content = content.child(
+                    div()
+                        .p(px(10.))
+                        .rounded(px(12.))
+                        .bg(tokens.surface)
+                        .border_1()
+                        .border_color(tokens.border_soft)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(IconName::Lock, 14., tokens.live_text))
+                                .child(Label::new(label).text_xs().font_semibold()),
+                        )
+                        .child(
+                            Button::new(("att-dec", ix * 16 + att_ix))
+                                .secondary()
+                                .with_size(Size::XSmall)
+                                .label("Decrypt & Save")
+                                .on_click(move |_, _, cx| {
+                                    app_dec.update(cx, |app, cx| {
+                                        app.decrypt_and_open_attachment(
+                                            AttachmentDecryptRequest {
+                                                attachment: attachment.clone(),
+                                                filename: fname.clone(),
+                                            },
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                );
+            } else {
+                let open_u = att.url.clone();
+                content = content.child(
+                    Button::new(("att-open", ix * 16 + att_ix))
+                        .secondary()
+                        .with_size(Size::XSmall)
+                        .icon(IconName::Paperclip)
+                        .label(label)
+                        .on_click(move |_, _, _| {
+                            let u = open_u.clone();
+                            crate::core::runtime::spawn(async move {
+                                let _ = portals::open_external_url(&u).await;
+                            });
+                        }),
+                );
+            }
+        }
+
+        if let Some(meta) = &media_meta {
+            for (p_ix, preview) in meta.link_previews.iter().enumerate() {
+                let resolved_url = preview
+                    .normalized_url
+                    .clone()
+                    .unwrap_or_else(|| preview.original_url.clone());
+                let title = preview
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| resolved_url.clone());
+                let thumb_url = if !preview.remote_media_unavailable {
+                    preview.image.as_ref().map(|img_meta| img_meta.url.clone())
+                } else {
+                    None
+                };
+                let thumb_img = thumb_url.as_ref().and_then(|u| {
+                    let entry = model.media_cache_get(u);
+                    if entry.is_none() {
+                        missing_media.push(MediaFetchRequest::RemoteUrl(u.clone()));
+                    }
+                    entry.and_then(|e| e.image())
+                });
+                let open_u = resolved_url.clone();
+                content = content.child(
+                    div()
+                        .id(("lp", ix.saturating_mul(1024).saturating_add(p_ix)))
+                        .max_w(px(520.))
+                        .p(px(10.))
+                        .rounded(px(12.))
+                        .bg(tokens.surface)
+                        .border_1()
+                        .border_color(tokens.border_soft)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(tokens.border))
+                        .on_click(move |_, _, _| {
+                            let u = open_u.clone();
+                            crate::core::runtime::spawn(async move {
+                                let _ = portals::open_external_url(&u).await;
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w(px(3.))
+                                        .h(px(28.))
+                                        .rounded_full()
+                                        .bg(tokens.border_strong)
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(Label::new(title).text_xs().font_semibold())
+                                        .child(
+                                            Label::new(resolved_url)
+                                                .text_xs()
+                                                .text_color(tokens.fg_soft),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .flex_shrink_0()
+                                .when_some(thumb_img, |right, (image, _, _)| {
+                                    right.child(
+                                        div()
+                                            .w(px(76.))
+                                            .h(px(56.))
+                                            .rounded(px(8.))
+                                            .overflow_hidden()
+                                            .bg(tokens.surface_2)
+                                            .border_1()
+                                            .border_color(tokens.border_soft)
+                                            .child(
+                                                img(ImageSource::Image(image))
+                                                    .w_full()
+                                                    .h_full()
+                                                    .object_fit(ObjectFit::Cover),
+                                            ),
+                                    )
+                                })
+                                .child(icon(IconName::ExternalLink, 13., tokens.fg_soft)),
+                        ),
+                );
+            }
         }
     }
 
@@ -981,7 +1180,117 @@ fn render_message_card(
         }
     }
 
-    card.child(content).into_any_element()
+    (card.child(content).into_any_element(), missing_media)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_media_stage(
+    id: (&'static str, usize),
+    entry: Option<&MediaCacheEntry>,
+    is_gif: bool,
+    open_key: String,
+    title: String,
+    open_url: Option<String>,
+    app_handle: &Entity<AppModel>,
+    tokens: &PolarTokens,
+) -> AnyElement {
+    let stage = div()
+        .id(id)
+        .role(Role::Button)
+        .relative()
+        .w(px(360.))
+        .max_w_full()
+        .h(px(220.))
+        .rounded(px(12.))
+        .overflow_hidden()
+        .bg(tokens.surface_2)
+        .border_1()
+        .border_color(tokens.border_soft);
+
+    match entry {
+        Some(MediaCacheEntry::Ready(image, _, _)) => {
+            let app_lb = app_handle.clone();
+            stage
+                .cursor_pointer()
+                .hover(|s| s.border_color(tokens.action))
+                .on_click(move |_, _, cx| {
+                    app_lb.update(cx, |app, cx| {
+                        app.open_media_lightbox(
+                            open_key.clone(),
+                            title.clone(),
+                            open_url.clone(),
+                            cx,
+                        );
+                    });
+                })
+                .child(
+                    img(ImageSource::Image(image.clone()))
+                        .w_full()
+                        .h_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .when(is_gif, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(8.))
+                            .bottom(px(8.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .bg(tokens.scrim)
+                            .text_size(px(10.))
+                            .font_bold()
+                            .text_color(tokens.fg)
+                            .child("GIF"),
+                    )
+                })
+                .into_any_element()
+        }
+        Some(MediaCacheEntry::Failed(err)) => {
+            let err_msg = format!("Preview unavailable: {err}");
+            let mut failed_box = stage
+                .h(px(64.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(icon(IconName::Image, 15., tokens.fg_soft))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(tokens.fg_muted)
+                        .truncate()
+                        .child(err_msg),
+                );
+            if let Some(u) = open_url {
+                failed_box = failed_box
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(tokens.border))
+                    .on_click(move |_, _, _| {
+                        let url = u.clone();
+                        crate::core::runtime::spawn(async move {
+                            let _ = portals::open_external_url(&url).await;
+                        });
+                    });
+            }
+            failed_box.into_any_element()
+        }
+        Some(MediaCacheEntry::Loading) | None => stage
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .child(icon(IconName::Image, 20., tokens.fg_soft))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(tokens.fg_muted)
+                    .child("Loading media…"),
+            )
+            .into_any_element(),
+    }
 }
 
 fn act_index(act: &MessageAction) -> usize {

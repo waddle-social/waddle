@@ -9,20 +9,23 @@ use gpui_kit::{
         scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
-    div,
+    div, img,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
-    MouseButton, Role, StatefulInteractiveElement, TestSupportExt, Window,
+    px, AnyElement, App, AppContext, ClickEvent, Context, Entity, ImageSource, InteractiveElement,
+    IntoElement, MouseButton, ObjectFit, Role, StatefulInteractiveElement, StyledImage,
+    TestSupportExt, Window,
 };
 
 use crate::core::accounts::AccountStatus;
+use crate::core::runtime;
 use crate::core::session::calls::CallPhase;
 use crate::core::session::presence::PresenceMode;
 use crate::core::session::{connection_banner_text, ConversationKind, Flavor};
 use crate::core::settings::ServersView;
+use crate::platform::portals;
 use crate::theme::{chrome_tokens, polar_tokens, PolarTokens, DISPLAY_FONT_FAMILY};
 use crate::ui::admin::AdminView;
-use crate::ui::app::{AppModel, OverlayModal, SurfaceTab};
+use crate::ui::app::{AppModel, MediaCacheEntry, MediaLightboxState, OverlayModal, SurfaceTab};
 use crate::ui::brand::{
     avatar_circle, icon, kbd_cap, presence_dot, unread_pill, waddle_home_tile, PresenceKind,
 };
@@ -178,6 +181,7 @@ impl gpui_kit::Render for WaddleWindow {
             call_slot,
             room_details_target,
             person_sheet_target,
+            lightbox_target,
             modal_kind_tag,
         ) = {
             let model = self.app.read(cx);
@@ -185,20 +189,24 @@ impl gpui_kit::Render for WaddleWindow {
                 connection_banner_text(acc.status(), acc.reconnect.state()).map(str::to_owned)
             });
             let slot = model.coordinator.calls.engine.slot.clone();
-            let (rd_jid, ps_jid, kind_tag) = match &model.modal {
-                OverlayModal::None => (None, None, 0),
-                OverlayModal::GifPicker => (None, None, 1),
-                OverlayModal::StickerPicker => (None, None, 2),
-                OverlayModal::Profile => (None, None, 3),
-                OverlayModal::CreateRoom => (None, None, 4),
-                OverlayModal::RemoteServers => (None, None, 5),
-                OverlayModal::RoomDetails(j) => (Some(j.clone()), None, 6),
-                OverlayModal::PersonSheet(j) => (None, Some(j.clone()), 7),
-                OverlayModal::QuickSwitcher => (None, None, 8),
-                OverlayModal::Preferences => (None, None, 9),
-                OverlayModal::Shortcuts => (None, None, 10),
-                OverlayModal::Admin => (None, None, 11),
-                OverlayModal::Calls => (None, None, 12),
+            let (rd_jid, ps_jid, lightbox_data, kind_tag) = match &model.modal {
+                OverlayModal::None => (None, None, None, 0),
+                OverlayModal::GifPicker => (None, None, None, 1),
+                OverlayModal::StickerPicker => (None, None, None, 2),
+                OverlayModal::Profile => (None, None, None, 3),
+                OverlayModal::CreateRoom => (None, None, None, 4),
+                OverlayModal::RemoteServers => (None, None, None, 5),
+                OverlayModal::RoomDetails(j) => (Some(j.clone()), None, None, 6),
+                OverlayModal::PersonSheet(j) => (None, Some(j.clone()), None, 7),
+                OverlayModal::QuickSwitcher => (None, None, None, 8),
+                OverlayModal::Preferences => (None, None, None, 9),
+                OverlayModal::Shortcuts => (None, None, None, 10),
+                OverlayModal::Admin => (None, None, None, 11),
+                OverlayModal::Calls => (None, None, None, 12),
+                OverlayModal::MediaLightbox(lb) => {
+                    let entry = model.media_cache_get(&lb.key).cloned();
+                    (None, None, Some((lb.clone(), entry)), 13)
+                }
             };
             (
                 model.coordinator.registry.order.clone(),
@@ -213,6 +221,7 @@ impl gpui_kit::Render for WaddleWindow {
                 slot,
                 rd_jid,
                 ps_jid,
+                lightbox_data,
                 kind_tag,
             )
         };
@@ -699,6 +708,9 @@ impl gpui_kit::Render for WaddleWindow {
             10 => Some(self.shortcuts.clone().into_any_element()),
             11 => Some(self.admin_view.clone().into_any_element()),
             12 => Some(self.calls_view.clone().into_any_element()),
+            13 => lightbox_target.map(|(state, entry)| {
+                render_media_lightbox(&self.app, state, entry, &tokens).into_any_element()
+            }),
             _ => None,
         };
 
@@ -1492,4 +1504,145 @@ fn chrome_menu_row(
         .child(icon(icon_name, 13., chrome.fg_muted))
         .child(label)
         .test_support()
+}
+
+fn render_media_lightbox(
+    app: &Entity<AppModel>,
+    state: MediaLightboxState,
+    entry: Option<MediaCacheEntry>,
+    tokens: &PolarTokens,
+) -> impl IntoElement {
+    let app_close = app.clone();
+    let dims_label = match &entry {
+        Some(MediaCacheEntry::Ready(_, w, h)) => Some(format!("{w}×{h}")),
+        _ => None,
+    };
+
+    let body: AnyElement = match entry {
+        Some(MediaCacheEntry::Ready(image, _, _)) => div()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(ImageSource::Image(image))
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Contain),
+            )
+            .into_any_element(),
+        Some(MediaCacheEntry::Loading) => div()
+            .text_sm()
+            .text_color(tokens.fg_muted)
+            .child("Loading media…")
+            .into_any_element(),
+        Some(MediaCacheEntry::Failed(err)) => div()
+            .text_sm()
+            .text_color(tokens.danger_text)
+            .child(format!("Unable to display media: {err}"))
+            .into_any_element(),
+        None => div()
+            .text_sm()
+            .text_color(tokens.fg_muted)
+            .child("Media unavailable")
+            .into_any_element(),
+    };
+
+    div()
+        .id("media-lightbox")
+        .w(px(880.))
+        .max_w_full()
+        .rounded(px(20.))
+        .bg(tokens.surface)
+        .border_1()
+        .border_color(tokens.border_soft)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px(px(18.))
+                .py(px(14.))
+                .border_b_1()
+                .border_color(tokens.border_soft)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .min_w_0()
+                        .child(icon(IconName::Image, 16., tokens.action))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(tokens.fg)
+                                .truncate()
+                                .child(state.title),
+                        )
+                        .when_some(dims_label, |row, dims| {
+                            row.child(
+                                div()
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded_full()
+                                    .bg(tokens.surface)
+                                    .border_1()
+                                    .border_color(tokens.border_soft)
+                                    .text_size(px(11.))
+                                    .font_semibold()
+                                    .text_color(tokens.fg_muted)
+                                    .child(dims),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when_some(state.open_url, |actions, url| {
+                            actions.child(
+                                Button::new("lightbox-open-browser")
+                                    .secondary()
+                                    .with_size(Size::Small)
+                                    .icon(IconName::ExternalLink)
+                                    .label("Open in Browser")
+                                    .on_click(move |_, _, _| {
+                                        let u = url.clone();
+                                        runtime::spawn(async move {
+                                            let _ = portals::open_external_url(&u).await;
+                                        });
+                                    }),
+                            )
+                        })
+                        .child(chrome_icon_btn(
+                            "lightbox-close",
+                            IconName::X,
+                            tokens,
+                            move |_, _, cx| {
+                                app_close.update(cx, |app, cx| {
+                                    app.modal = OverlayModal::None;
+                                    cx.notify();
+                                });
+                            },
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(580.))
+                .p(px(16.))
+                .bg(tokens.bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(body),
+        )
 }
