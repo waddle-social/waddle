@@ -163,6 +163,9 @@ class TimelineMutationTest {
         )
 
         assertEquals(listOf(ReactionGroup("👍", 2, mine = true)), dmTimeline()[0].reactions)
+        val reactors = dmTimeline()[0].reactors["👍"].orEmpty()
+        assertEquals(2, reactors.size)
+        assertEquals(1, reactors.count { it.mine })
     }
 
     @Test

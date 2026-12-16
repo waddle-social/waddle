@@ -796,6 +796,7 @@ class TimelineStore(
                 edited = state.correctedBody != null,
                 tombstone = state.tombstone,
                 reactions = aggregateReactions(state.reactionsBySender),
+                reactors = reactorsOf(state.reactionsBySender),
                 safetyScores = if (state.tombstone == null) state.safetyScores else null,
             )
         }
@@ -816,6 +817,17 @@ class TimelineStore(
             return groups.entries
                 .sortedBy { it.value.firstRank }
                 .map { (emoji, acc) -> ReactionGroup(emoji = emoji, count = acc.count, mine = acc.mine) }
+        }
+
+        fun reactorsOf(bySender: Map<String, SenderReactions>): Map<String, List<Reactor>> {
+            if (bySender.isEmpty()) return emptyMap()
+            val out = LinkedHashMap<String, MutableList<Reactor>>()
+            bySender.entries.sortedBy { it.value.rank }.forEach { (key, sender) ->
+                sender.emojis.forEach { emoji ->
+                    out.getOrPut(emoji) { mutableListOf() } += Reactor(key, sender.mine)
+                }
+            }
+            return out
         }
 
         /** XEP-0359 ids only — unique by construction, unlike `@id`. */
