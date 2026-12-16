@@ -814,6 +814,11 @@ describe("telemetry module no-op behaviour", () => {
     )).toBe("https://chat.example/dm/:user");
 
     expect(__scrubSpanUrlForTesting(
+      "https://chat.example/a/0123456789abcdef/meet/3f6c1c4e-0b0a-4a52-9a53-6f1f8f0e9d11",
+      ["https://chat.example"],
+    )).toBe("https://chat.example/meet/:event");
+
+    expect(__scrubSpanUrlForTesting(
       "https://chat.example/r/general/x/polls/results?pinned=1&thread=reply",
       ["https://chat.example"],
     )).toBe("https://chat.example/r/:room/x/:plugin/:route");

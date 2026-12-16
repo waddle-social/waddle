@@ -7,6 +7,7 @@ import type { EventsMatch } from "./routes/events";
 import type { FeedMatch } from "./routes/feed";
 import type { GroupDmRoomMatch } from "./routes/group-dm-room";
 import type { HomeMatch } from "./routes/home";
+import type { MeetMatch } from "./routes/meet";
 import type { MembersMatch } from "./routes/members";
 import type { RoomsMatch } from "./routes/rooms";
 import type { SettingsMatch } from "./routes/settings";
@@ -24,6 +25,7 @@ export type RouteMatch =
   | FeedMatch
   | StoriesMatch
   | EventsMatch
+  | MeetMatch
   | ThreadsMatch
   | UnreadMatch
   | RoomsMatch
