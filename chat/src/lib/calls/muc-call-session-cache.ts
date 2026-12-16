@@ -21,8 +21,10 @@ const MAX_CACHE_ENTRIES = 64;
 
 /**
  * The Jingle session this resource holds in a room's call, kept across a
- * reload to show which call it can rejoin and to end that session when it
- * leaves. It holds no LiveKit token: the server revokes a token once its
+ * reload so that leaving the call can end that session. A terminate-pending
+ * entry also keeps the room's leave and rejoin controls visible. The room's
+ * Muji presence, not this cache, shows which call can be rejoined. It holds
+ * no LiveKit token: the server revokes a token once its
  * holder leaves LiveKit, so a rejoin always negotiates a fresh one (#2534).
  */
 type CachedMucCallSession = {

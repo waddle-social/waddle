@@ -16,9 +16,12 @@ import {
   setLiveCallParticipants,
 } from "../src/lib/calls/muc-call-live-participants";
 import {
+  $mucCallTerminatePendingSessions,
   clearAllMucCallSessionCacheForTests,
+  markMucCallSessionTerminatePending,
   readMucCallSession,
   rememberMucCallSession,
+  unmarkMucCallSessionTerminatePending,
 } from "../src/lib/calls/muc-call-session-cache";
 import type { CallMedia, LiveKitJoin } from "../src/lib/calls/types";
 
@@ -100,11 +103,19 @@ afterEach(() => {
 });
 
 /**
- * The session cache as the page wrote it before the reload. Builds before
- * #2534 also persisted the LiveKit join, so the entry carries the token the
- * server revoked when that page left LiveKit.
+ * The state a reload leaves behind: the session cache as the page wrote it,
+ * and the room still showing this resource in the call, because its Muji
+ * presence outlives the page. Builds before #2534 also persisted the LiveKit
+ * join, so the entry carries the token the server revoked when that page left
+ * LiveKit.
  */
 function cacheSessionFromBeforeReload(sid: string): void {
+  applyMucCallPresence({
+    from: `${ROOM_JID}/${SELF_NICK}`,
+    presence_type: "available",
+    muc_jid: SELF_FULL_JID,
+    muji: { preparing: false, active: true },
+  });
   window.sessionStorage.setItem(CACHE_KEY, JSON.stringify([{
     roomJid: ROOM_JID,
     sid,
@@ -216,6 +227,32 @@ describe("rejoining a group call after a page reload (#2534)", () => {
     expect($callState.get()).toEqual({ phase: "idle" });
     expect(readMucCallSession({ roomJid: ROOM_JID, selfFullJid: SELF_FULL_JID })).toBeNull();
     expect($mucCallLiveParticipants.get()[ROOM_JID]).toBeUndefined();
+  });
+
+  test("rejoining a call whose leave is still pending clears the pending leave", async () => {
+    markMucCallSessionTerminatePending({ roomJid: ROOM_JID, sid: "sid-before-reload", selfFullJid: SELF_FULL_JID });
+    const { sender, send_muji_session_initiate } = fakeRoomAndMixer();
+
+    expect(await joinTheRoomCall(sender)).toBe(true);
+
+    const freshSid = send_muji_session_initiate.mock.calls[0]?.[2];
+    expect($mucCallTerminatePendingSessions.get()).toEqual({});
+    expect(cachedEntries()).toEqual([expect.objectContaining({ sid: freshSid })]);
+    expect(cachedEntries()[0]).not.toHaveProperty("terminatePending");
+  });
+
+  test("a pending leave that is withdrawn keeps the session and no longer shows as pending", () => {
+    rememberMucCallSession({ roomJid: ROOM_JID, sid: "sid-1", selfFullJid: SELF_FULL_JID, media: AUDIO_CALL });
+    markMucCallSessionTerminatePending({ roomJid: ROOM_JID, sid: "sid-1", selfFullJid: SELF_FULL_JID });
+    expect(Object.values($mucCallTerminatePendingSessions.get()).map((entry) => entry.sid)).toEqual(["sid-1"]);
+
+    unmarkMucCallSessionTerminatePending({ roomJid: ROOM_JID, sid: "sid-1", selfFullJid: SELF_FULL_JID });
+
+    expect($mucCallTerminatePendingSessions.get()).toEqual({});
+    const session = readMucCallSession({ roomJid: ROOM_JID, selfFullJid: SELF_FULL_JID });
+    expect(session).toMatchObject({ sid: "sid-1", media: AUDIO_CALL });
+    expect(session).not.toHaveProperty("terminatePending");
+    expect(cachedEntries()[0]).not.toHaveProperty("terminatePending");
   });
 
   test("a later session for the same room and resource replaces the earlier one", () => {
