@@ -6,7 +6,7 @@ import {
   meetingLinkOpens,
   resolveMeetingLink,
 } from "../src/lib/xmpp/meeting-link";
-import type { CalendarMaster } from "../src/lib/xmpp/event-expansion";
+import { expandInstances, type CalendarMaster } from "../src/lib/xmpp/event-expansion";
 import type { CommunityEvent } from "../src/lib/xmpp/event-types";
 
 const MIN = 60_000;
@@ -290,6 +290,59 @@ describe("resolveMeetingLink: recurring events", () => {
       });
     });
 
+    test("an occurrence moved from far ahead in the series to now is found", () => {
+      const forever = event({ rrule: { freq: "DAILY" } });
+      const moved = event({
+        recurrenceId: { kind: "date-time", ms: START + 50 * DAY },
+        dtstart: { kind: "date-time", ms: START + 2 * HOUR },
+        dtend: { kind: "date-time", ms: START + 3 * HOUR },
+      });
+      expect(resolve(forever, START + 2 * HOUR + 5 * MIN, [moved])).toMatchObject({
+        kind: "open",
+        started: true,
+        occurrence: { startMs: START + 2 * HOUR, endMs: START + 3 * HOUR },
+      });
+      // Its old date, 50 days out, is no longer an occurrence.
+      expect(resolve(forever, START + 50 * DAY + 5 * MIN, [moved])).toMatchObject({
+        kind: "upcoming",
+        occurrence: { startMs: START + 51 * DAY },
+      });
+    });
+
+    test("a moved occurrence whose date was then cancelled, or lies past the series' end, is not one", () => {
+      const moved = event({
+        recurrenceId: { kind: "date-time", ms: START + 50 * DAY },
+        dtstart: { kind: "date-time", ms: START + 2 * HOUR },
+        dtend: { kind: "date-time", ms: START + 3 * HOUR },
+      });
+      const cancelled = event({ rrule: { freq: "DAILY" }, exdates: [{ kind: "date-time", ms: START + 50 * DAY }] });
+      expect(resolve(cancelled, START + 2 * HOUR + 5 * MIN, [moved])).toMatchObject({
+        kind: "upcoming",
+        occurrence: { startMs: START + DAY },
+      });
+      const short = event({ rrule: { freq: "DAILY", untilMs: START + 3 * DAY } });
+      expect(resolve(short, START + 2 * HOUR + 5 * MIN, [moved])).toMatchObject({
+        kind: "upcoming",
+        occurrence: { startMs: START + DAY },
+      });
+    });
+
+    test("a later occurrence moved into the past can be the last one of an ended series", () => {
+      const done = event({
+        rrule: { freq: "DAILY", count: 3 },
+        exdates: [{ kind: "date-time", ms: START }, { kind: "date-time", ms: START + DAY }],
+      });
+      const moved = event({
+        recurrenceId: { kind: "date-time", ms: START + 2 * DAY },
+        dtstart: { kind: "date-time", ms: START - 5 * HOUR },
+        dtend: { kind: "date-time", ms: START - 4 * HOUR },
+      });
+      expect(resolve(done, START + HOUR, [moved])).toMatchObject({
+        kind: "ended",
+        occurrence: { startMs: START - 5 * HOUR, endMs: START - 4 * HOUR },
+      });
+    });
+
     test("another event's overrides and room do not leak in", () => {
       const other = event({ id: "retro", uid: "retro", workspaceRoom: "retro@muc.example.com" });
       const groups: CalendarMaster[] = [{ master: other, overrides: [] }, { master: daily, overrides: [] }];
@@ -320,6 +373,14 @@ describe("meetingLinkOpens", () => {
     expect(meetingLinkOpens(resolve(master, START + 5 * DAY), date(2))).toBe(false);
     expect(meetingLinkOpens(undefined, date(0))).toBe(false);
     expect(meetingLinkOpens({ kind: "not-found" }, date(0))).toBe(false);
+  });
+
+  test("a running date with no end time, as the calendar expands it, can be joined", () => {
+    const open = event({ dtend: undefined, rrule: { freq: "DAILY", count: 3 } });
+    const nowMs = START + DAY + 30 * MIN;
+    const cards = expandInstances({ master: open, overrides: [] }, { nowMs });
+    expect(cards[0]?.dtstart).toEqual({ kind: "date-time", ms: START + DAY });
+    expect(meetingLinkOpens(resolve(open, nowMs), cards[0]!)).toBe(true);
   });
 
   test("a moved date is matched at its new time", () => {

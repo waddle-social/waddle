@@ -7,20 +7,20 @@
  * here talks to the server: the answer is derived from the events the app
  * has loaded and the clock.
  */
-import { calendarDateStartMs } from "./event-calendar";
-import { expandInstances, type CalendarMaster } from "./event-expansion";
+import { calendarDateKey, calendarDateStartMs, DEFAULT_EVENT_DURATION_MS, eventRunningEndMs } from "./event-calendar";
+import { applyOverride, expandInstances, type CalendarMaster } from "./event-expansion";
 import type { CommunityEvent } from "./event-types";
 
 /** The link opens this long before an occurrence starts. */
 export const MEETING_OPENS_BEFORE_START_MS = 15 * 60_000;
-/** How long an occurrence with no end time counts as running. */
-export const MEETING_DEFAULT_DURATION_MS = 60 * 60_000;
+/** How long an occurrence with no end time counts as running: as on the calendar. */
+export const MEETING_DEFAULT_DURATION_MS = DEFAULT_EVENT_DURATION_MS;
 
 /** How far ahead the next occurrence of a series is looked for. */
 const LOOKAHEAD_MS = 5 * 366 * 86_400_000;
 /**
- * Occurrences read from now on. More than one, because an occurrence can
- * be moved ahead of those before it in the series.
+ * Occurrences read from now on. More than one, because dates can be
+ * cancelled or moved; moved dates are also read on their own (`movedDates`).
  */
 const LOOKAHEAD_COUNT = 32;
 
@@ -62,14 +62,11 @@ export function resolveMeetingLink(
   const roomJid = event.workspaceRoom;
   if (!roomJid) return { kind: "no-room", event };
 
-  // The expander keeps what has not ended by its own rule, where an
-  // occurrence with no end is over at once; asking as of one default
-  // duration ago keeps every occurrence that may still be running here.
-  const current = occurrences(group, {
-    nowMs: nowMs - MEETING_DEFAULT_DURATION_MS,
-    horizonMs: nowMs + LOOKAHEAD_MS,
-    maxCount: LOOKAHEAD_COUNT,
-  })
+  const moved = movedDates(group);
+  const current = [
+    ...occurrences(group, { nowMs, horizonMs: nowMs + LOOKAHEAD_MS, maxCount: LOOKAHEAD_COUNT }),
+    ...moved,
+  ]
     .filter((occurrence) => occurrence.endMs > nowMs)
     .sort((a, b) => a.startMs - b.startMs)[0];
 
@@ -81,8 +78,9 @@ export function resolveMeetingLink(
   }
 
   let last: MeetingOccurrence | null = null;
-  for (const occurrence of occurrences(group, { nowMs: -Infinity, horizonMs: nowMs, maxCount: Infinity })) {
-    if (!last || occurrence.endMs > last.endMs) last = occurrence;
+  const past = [...occurrences(group, { nowMs: -Infinity, horizonMs: nowMs, maxCount: Infinity }), ...moved];
+  for (const occurrence of past) {
+    if (occurrence.endMs <= nowMs && (!last || occurrence.endMs > last.endMs)) last = occurrence;
   }
   return { kind: "ended", event, roomJid, occurrence: last };
 }
@@ -121,22 +119,35 @@ function occurrences(
   return out;
 }
 
+/**
+ * The dates of a series that an override gives a time of their own. The
+ * expansion finds them only while their original date is within its reach;
+ * a date moved from further ahead (or back) is read here instead. A date
+ * also found by the expansion is the same occurrence twice, which changes
+ * nothing for "earliest" and "last".
+ */
+function movedDates(group: CalendarMaster): MeetingOccurrence[] {
+  const { master, overrides } = group;
+  if (!master.rrule || !master.dtstart) return [];
+  const cancelled = new Set((master.exdates ?? []).map(calendarDateKey));
+  const seriesStartMs = calendarDateStartMs(master.dtstart);
+  const seriesEndMs = master.rrule.untilMs ?? Infinity;
+  const out: MeetingOccurrence[] = [];
+  for (const override of overrides) {
+    const original = override.recurrenceId;
+    if (!original || !override.dtstart || cancelled.has(calendarDateKey(original))) continue;
+    const originalMs = calendarDateStartMs(original);
+    if (!(originalMs >= seriesStartMs && originalMs <= seriesEndMs)) continue;
+    const occurrence = occurrenceOf(applyOverride(master, override, original));
+    if (occurrence) out.push(occurrence);
+  }
+  return out;
+}
+
 function occurrenceOf(instance: CommunityEvent): MeetingOccurrence | null {
   if (!instance.dtstart) return null;
   const startMs = calendarDateStartMs(instance.dtstart);
-  if (!Number.isFinite(startMs)) return null;
-  const isAllDay = instance.dtstart.kind === "date";
-  const statedEndMs = instance.dtend ? calendarDateStartMs(instance.dtend) : Number.NaN;
-  const endMs = Number.isFinite(statedEndMs) && statedEndMs > startMs
-    ? statedEndMs
-    : isAllDay
-      ? nextLocalDayMs(startMs)
-      : startMs + MEETING_DEFAULT_DURATION_MS;
-  return { startMs, endMs, isAllDay, summary: instance.summary };
-}
-
-/** An all-day occurrence with no end date runs for its local day. */
-function nextLocalDayMs(dayStartMs: number): number {
-  const day = new Date(dayStartMs);
-  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
+  const endMs = eventRunningEndMs(instance);
+  if (!Number.isFinite(startMs) || endMs === null) return null;
+  return { startMs, endMs, isAllDay: instance.dtstart.kind === "date", summary: instance.summary };
 }
