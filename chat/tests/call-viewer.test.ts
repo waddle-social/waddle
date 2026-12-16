@@ -253,6 +253,23 @@ describe("call engine — viewer", () => {
     expect(viewerEvents.filter((event) => event.viewer)).toEqual([]);
   });
 
+  test("a viewer who arrives during a connect that fails leaves no viewer state behind", async () => {
+    const room = stubRoom({
+      permissions: PUBLISHER,
+      connect: async (self) => {
+        self.fire(RoomEvent.ParticipantConnected, { identity: BOB, isLocal: false, permissions: VIEWER });
+        throw new Error("signal connection failed");
+      },
+    });
+    const { engine, viewerEvents } = engineWith(room);
+
+    await expect(
+      engine.connect(join({ canPublish: true, canSubscribe: true }), { audio: false, video: false }),
+    ).rejects.toThrow("signal connection failed");
+
+    expect(viewerEvents.filter((event) => event.viewer)).toEqual([]);
+  });
+
   test("a failed connect leaves no viewer state behind", async () => {
     const room = stubRoom({
       permissions: VIEWER,
@@ -395,6 +412,17 @@ describe("viewer state — engine to store wiring", () => {
 
     emit("disconnected", { origin: "local" });
     expect($callLocalViewer.get()).toBe(false);
+    expect($callViewerKeys.get().size).toBe(0);
+  });
+
+  test("a viewer who leaves the call is forgotten", () => {
+    const engine = useCallEngine().engine;
+    const emit = (engine as unknown as { emit: (event: string, ...args: unknown[]) => void }).emit.bind(engine);
+
+    emit("participantViewerChanged", { identity: BOB, isLocal: false, viewer: true });
+    expect($callViewerKeys.get().size).toBe(1);
+
+    emit("participantDisconnected", BOB);
     expect($callViewerKeys.get().size).toBe(0);
   });
 });

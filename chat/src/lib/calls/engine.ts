@@ -1259,11 +1259,16 @@ export class CallEngine {
         participantPermissionsChanged: (previous, participant) => {
           if (this.isCurrentRoom(room, generation)) this.handleParticipantPermissionsChanged(previous, participant);
         },
-        // Scoped by generation alone: participants can join while this room's
-        // `connect` is still in flight, before it becomes `this.room`, but a
-        // cancelled room's arrivals must not reach the newer call.
+        // The arrival is scoped by generation alone: participants can join
+        // while this room's `connect` is still in flight, before it becomes
+        // `this.room`, but a cancelled room's arrivals must not reach the
+        // newer call. Viewer state waits for the room to be current, because a
+        // connect that then fails or is cancelled emits no `disconnected` to
+        // clear it; the snapshot after `connect` reports those who came early.
         participantConnected: (participant) => {
-          if (this.connectGeneration === generation) this.handleParticipantConnected(participant);
+          if (this.connectGeneration !== generation) return;
+          this.emit("participantConnected", participant.identity);
+          if (this.room === room) this.emitRemoteViewer(participant);
         },
       };
       this.scopedRoomListeners.set(room, scoped);
@@ -1449,11 +1454,6 @@ export class CallEngine {
       source: mapTrackSource(publication.source, kind),
       track,
     });
-  };
-
-  private handleParticipantConnected = (participant: RemoteParticipant) => {
-    this.emit("participantConnected", participant.identity);
-    this.emitRemoteViewer(participant);
   };
 
   private emitRemoteViewer(participant: Pick<RemoteParticipant, "identity" | "permissions">): void {
