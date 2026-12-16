@@ -477,6 +477,7 @@ export class CallEngine {
     connectionStateChanged: RoomEventCallbacks[RoomEvent.ConnectionStateChanged];
     mediaDevicesChanged: RoomEventCallbacks[RoomEvent.MediaDevicesChanged];
     mediaDevicesError: RoomEventCallbacks[RoomEvent.MediaDevicesError];
+    participantConnected: RoomEventCallbacks[RoomEvent.ParticipantConnected];
     participantPermissionsChanged: RoomEventCallbacks[RoomEvent.ParticipantPermissionsChanged];
   }>();
 
@@ -689,7 +690,9 @@ export class CallEngine {
         room.localParticipant,
         { audio: opts.audio, video: opts.video },
         (source, error) => {
-          if (this.isCurrentRoom(room, generation)) {
+          // Voice revoked while capture was in flight: the refused publish is
+          // not a device problem.
+          if (this.isCurrentRoom(room, generation) && !this.localIsViewer) {
             this.emit("mediaDevicesError", { source, error });
           }
         },
@@ -697,7 +700,7 @@ export class CallEngine {
           audio: audioPublishOptions(),
           camera: videoPublishPlan({ source: "camera", capability: this.codecSupport }),
         },
-        () => this.isCurrentRoom(room, generation),
+        () => this.isCurrentRoom(room, generation) && !this.localIsViewer,
       );
       if (!this.isCurrentRoom(room, generation)) return;
       // Re-apply the speaker preference now that the room has remote
@@ -1256,6 +1259,12 @@ export class CallEngine {
         participantPermissionsChanged: (previous, participant) => {
           if (this.isCurrentRoom(room, generation)) this.handleParticipantPermissionsChanged(previous, participant);
         },
+        // Scoped by generation alone: participants can join while this room's
+        // `connect` is still in flight, before it becomes `this.room`, but a
+        // cancelled room's arrivals must not reach the newer call.
+        participantConnected: (participant) => {
+          if (this.connectGeneration === generation) this.handleParticipantConnected(participant);
+        },
       };
       this.scopedRoomListeners.set(room, scoped);
     }
@@ -1264,7 +1273,6 @@ export class CallEngine {
     update(RoomEvent.TrackUnsubscribed, this.handleTrackUnsubscribed);
     update(RoomEvent.LocalTrackPublished, this.handleLocalTrackPublished);
     update(RoomEvent.LocalTrackUnpublished, this.handleLocalTrackUnpublished);
-    update(RoomEvent.ParticipantConnected, this.handleParticipantConnected);
     update(RoomEvent.ParticipantDisconnected, this.handleParticipantDisconnected);
     update(RoomEvent.Disconnected, this.handleDisconnected);
     update(RoomEvent.AudioPlaybackStatusChanged, this.handleAudioPlaybackStatusChanged);
@@ -1272,6 +1280,7 @@ export class CallEngine {
       update(RoomEvent.ActiveDeviceChanged, scoped.activeDeviceChanged);
       update(RoomEvent.MediaDevicesChanged, scoped.mediaDevicesChanged);
       update(RoomEvent.MediaDevicesError, scoped.mediaDevicesError);
+      update(RoomEvent.ParticipantConnected, scoped.participantConnected);
       update(RoomEvent.ParticipantPermissionsChanged, scoped.participantPermissionsChanged);
     }
     update(RoomEvent.TrackMuted, this.handleTrackMuted);

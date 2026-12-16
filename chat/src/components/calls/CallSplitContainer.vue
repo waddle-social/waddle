@@ -132,7 +132,7 @@ const screenShareSupported = useStore($callScreenShareSupported);
 const pictureInPictureSupport = useStore($callPictureInPictureSupport);
 const pictureInPictureActive = useStore($callPictureInPictureActive);
 const pictureInPictureMode = useStore($callPictureInPictureMode);
-const { remoteTracks, localTracks, engine, activeSpeakerIdentities, promotedSpeakerIdentity } =
+const { remoteTracks, localTracks, activeSpeakerIdentities, promotedSpeakerIdentity } =
   useCallEngine();
 const { activeRoomJid, selfInCall } = useActiveMucCall();
 
@@ -256,7 +256,13 @@ const callLabel = computed(() => {
   return peerLabelFromState();
 });
 
-const localIdentity = computed(() => engine.localIdentity);
+// From the active call's LiveKit join, not the engine's non-reactive
+// `localIdentity` getter: a `computed` over the getter caches the pre-connect
+// `null`, so the self tile never matches its own viewer or raised-hand key
+// (see `use-call-roster.ts`).
+const localIdentity = computed(() =>
+  state.value.phase === "active" ? state.value.join.identity : null,
+);
 
 // #1029: raised-hand identity keys for the split-view tiles, self folded
 // in optimistically (mirrors CallExpandedSurface).

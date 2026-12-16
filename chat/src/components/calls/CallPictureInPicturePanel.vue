@@ -57,7 +57,12 @@ const rootClass = css({
 const tileClass = css({ flex: "1 1 0%", minHeight: 0 });
 const emptyClass = css({ display: "grid", placeItems: "center", width: "100%", height: "100%", borderRadius: "control", border: "1px dashed {colors.border}", color: "fg.muted", fontSize: "sm" });
 const controlsClass = css({ display: "flex", justifyContent: "center", gap: "2" });
-const buttonClass = cx(huddleCtl(), css({ px: 0, "& svg": { width: "20px", height: "20px" } }));
+const buttonClass = cx(huddleCtl(), css({
+  px: 0,
+  "& svg": { width: "20px", height: "20px" },
+  // A viewer's capture controls, disabled as in the control bar.
+  "&[aria-disabled='true']": { opacity: 0.6, cursor: "not-allowed", bgImage: "none", scale: "1" },
+}));
 const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "danger.hover" } });
 </script>
 
@@ -75,6 +80,7 @@ const dangerClass = css({ bg: "danger", color: "danger.fg", _hover: { bg: "dange
         :shows-presenting-glyph="tile.showsPresentingGlyph"
         :mic-enabled="tile.micEnabledHint"
         :video-track="tile.videoTrack"
+        :viewer="viewer && tile.isSelf"
         :attach="attach"
         :interactive="false"
       />

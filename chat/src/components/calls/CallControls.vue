@@ -339,7 +339,8 @@ const ctlClass = cx(huddleCtl(), css({
   position: "relative",
   "& svg": { width: "20px", height: "20px", flex: "none" },
   _expanded: { bg: "action.subtle", color: "action.text" },
-  "&[aria-disabled='true']": { opacity: 0.6, cursor: "not-allowed" },
+  // A viewer's capture controls: dimmed, with no hover layer or press.
+  "&[aria-disabled='true']": { opacity: 0.6, cursor: "not-allowed", bgImage: "none", scale: "1" },
   _focusVisible: { outline: "focus", outlineOffset: "2px" },
   _narrow: { width: "52px", height: "52px", px: 0 },
 }));
