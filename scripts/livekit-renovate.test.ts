@@ -30,12 +30,12 @@ test("the scheduled runner allows just the generators that ship chart and Swift 
   expect(outputs).toContain("apps/apple/Waddle.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved");
 });
 
-test.each(["", "@sha256:" + "a".repeat(64)])("an SFU bump updates chart metadata without moving the deployment selector, and only with a digest (%s)", (digest) => {
+const digest = "@sha256:" + "a".repeat(64);
+test.each([["v99.0.1", ""], ["v99.0.1", digest], ["latest", digest]])("an SFU bump updates chart metadata without moving the deployment selector, and only for a version pinned by digest (%s%s)", (next, digest) => {
   const dir = mkdtempSync(join(tmpdir(), "livekit-chart-"));
   try {
     const metadata = read(chart + "/Chart.yaml");
     const original = yaml(metadata);
-    const next = "v99.0.1";
     for (const file of [chart + "/values.yaml", release]) {
       expect(manager.managerFilePatterns.some((glob: string) => new Bun.Glob(glob).match(file))).toBe(true);
       const regex = new RegExp(manager.matchStrings[0], "g");
@@ -44,15 +44,17 @@ test.each(["", "@sha256:" + "a".repeat(64)])("an SFU bump updates chart metadata
       expect(sfu?.groups?.currentValue).toBe(original.appVersion);
       mkdirSync(join(dir, dirname(file)), { recursive: true });
       const updatedPin = sfu![0].replace(/v?\d+\.\d+\.\d+(?:@sha256:[a-f0-9]{64})?$/, next + digest);
-      expect(new RegExp(manager.matchStrings[0]).exec(updatedPin)?.groups?.currentDigest)
-        .toBe(digest.slice(1) || undefined);
+      if (next !== "latest") {
+        expect(new RegExp(manager.matchStrings[0]).exec(updatedPin)?.groups?.currentDigest)
+          .toBe(digest.slice(1) || undefined);
+      }
       writeFileSync(join(dir, file), read(file).replace(sfu![0], updatedPin));
     }
     const path = join(dir, chart, "Chart.yaml");
     writeFileSync(path, metadata);
     const command = [process.execPath, resolve("scripts/sync-livekit-chart.ts")];
     const run = () => Bun.spawnSync(command, { cwd: dir, stderr: "inherit" }).exitCode;
-    if (digest === "") {
+    if (digest === "" || next === "latest") {
       expect(Bun.spawnSync(command, { cwd: dir, stderr: "ignore" }).exitCode).not.toBe(0);
       expect(read(path)).toBe(metadata);
       return;
