@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
@@ -27,8 +28,9 @@ use crate::core::session::messaging::{
 };
 use crate::core::session::presence::display_name_for_jid;
 use crate::platform::portals;
-use crate::theme::polar_tokens;
+use crate::theme::{polar_tokens, MONO_FONT_FAMILY};
 use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::{avatar_circle, icon};
 
 enum SuggestionItem {
     Mention(MentionCandidate),
@@ -357,14 +359,16 @@ impl gpui_kit::Render for ChatComposerView {
         let app_cancel_reply = self.app.clone();
         let app_cancel_edit = self.app.clone();
         let input_for_send = self.input.clone();
+        let draft_non_empty = !self.input.read(cx).value().trim().is_empty();
+        let can_send = draft_non_empty || !pending_files.is_empty();
         let has_suggestions = !self.suggestions.is_empty();
 
         div()
             .id("chat-composer")
-            .bg(tokens.surface)
-            .border_t_1()
-            .border_color(tokens.border_soft)
-            .p(px(12.))
+            .bg(tokens.bg)
+            .px(px(16.))
+            .pb(px(14.))
+            .pt(px(6.))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -553,299 +557,417 @@ impl gpui_kit::Render for ChatComposerView {
                     .bg(tokens.surface)
                     .border_1()
                     .border_color(tokens.border)
-                    .rounded(px(8.))
-                    .p(px(4.))
+                    .rounded(px(12.))
+                    .shadow(tokens.elev_2())
+                    .p(px(6.))
                     .flex()
                     .flex_col()
                     .gap(px(2.));
                 for (ix, item) in self.suggestions.iter().take(6).enumerate() {
                     let comp_pick = cx.entity().clone();
-                    let label = match item {
-                        SuggestionItem::Mention(m) => {
-                            format!("@{}  {}", m.label, m.display_name.as_deref().unwrap_or(""))
-                        }
-                        SuggestionItem::Slash(s) => format!("/{} — {}", s.trigger, s.description),
-                    };
-                    popup = popup.child(
-                        Button::new(("sugg", ix))
-                            .ghost()
-                            .with_size(Size::Small)
-                            .label(label)
-                            .on_click(move |_, window, cx| {
-                                comp_pick.update(cx, |this, cx| {
-                                    this.selected_ix = ix;
-                                    this.apply_selected_suggestion(window, cx);
-                                });
+                    let active = ix == self.selected_ix;
+                    let row = div()
+                        .id(("sugg", ix))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .cursor_pointer()
+                        .when(active, |r| r.bg(tokens.state_selected))
+                        .hover(|s| s.bg(tokens.state_hover))
+                        .on_click(move |_, window, cx| {
+                            comp_pick.update(cx, |this, cx| {
+                                this.selected_ix = ix;
+                                this.apply_selected_suggestion(window, cx);
+                            });
+                        });
+                    let row = match item {
+                        SuggestionItem::Mention(m) => row
+                            .child(avatar_circle(
+                                m.display_name.as_deref().unwrap_or(&m.label),
+                                22.,
+                                &tokens,
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(tokens.fg)
+                                    .child(format!("@{}", m.label)),
+                            )
+                            .when_some(m.display_name.clone(), |r, dn| {
+                                r.child(div().text_xs().text_color(tokens.fg_muted).child(dn))
                             }),
-                    );
+                        SuggestionItem::Slash(s) => row
+                            .child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(tokens.surface_2)
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(tokens.action_text)
+                                    .child(format!("/{}", s.trigger)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(tokens.fg_muted)
+                                    .child(s.description.clone()),
+                            ),
+                    };
+                    popup = popup.child(row);
                 }
                 col.child(popup)
             })
-            // Reply / Edit banners
-            .when_some(replying, |col, rep| {
-                col.child(
-                    div()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .bg(tokens.surface_2)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            Label::new(format!("Replying to {}: {}", rep.sender, rep.snippet))
-                                .text_xs()
-                                .text_color(tokens.fg_muted),
-                        )
-                        .child(
-                            Button::new("cancel-reply")
-                                .ghost()
-                                .with_size(Size::XSmall)
-                                .label("×")
-                                .accessibility_label("Cancel reply")
-                                .on_click(move |_, _, cx| {
-                                    app_cancel_reply.update(cx, |app, cx| {
-                                        app.replying_to = None;
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
-                )
-            })
-            .when_some(editing, |col, _| {
-                col.child(
-                    div()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .bg(tokens.action_subtle)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(Label::new("Editing message").text_xs())
-                        .child(
-                            Button::new("cancel-edit")
-                                .ghost()
-                                .with_size(Size::XSmall)
-                                .label("Cancel")
-                                .on_click(move |_, _, cx| {
-                                    app_cancel_edit.update(cx, |app, cx| {
-                                        app.editing_message_id = None;
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
-                )
-            })
-            // Pending attachment chips
-            .when(!pending_files.is_empty(), |col| {
-                let mut row = div().flex().flex_wrap().gap(px(6.));
-                for (ix, p) in pending_files.iter().enumerate() {
-                    let app_rm = self.app.clone();
-                    let name = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file")
-                        .to_owned();
-                    row = row.child(
-                        Button::new(("pending-att", ix))
-                            .secondary()
-                            .with_size(Size::XSmall)
-                            .label(format!("🔒 {name} ×"))
-                            .on_click(move |_, _, cx| {
-                                app_rm.update(cx, |app, cx| {
-                                    if ix < app.pending_attachments.len() {
-                                        app.pending_attachments.remove(ix);
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    );
-                }
-                col.child(row)
-            })
-            // XEP-0394 formatting & media toolbar + textarea + send button
+            // Polar Huddle Composer Card
             .child(
                 div()
+                    .w_full()
+                    .bg(tokens.surface)
+                    .border_1()
+                    .border_color(tokens.border_strong)
+                    .rounded(px(16.))
+                    .shadow(tokens.elev_1())
+                    .p(px(8.))
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
                     .gap(px(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                Button::new("fmt-b")
-                                    .ghost()
+                    .when_some(replying, |card, rep| {
+                        card.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .rounded(px(10.))
+                                .bg(tokens.surface_2)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .w(px(3.))
+                                                .h(px(16.))
+                                                .rounded_full()
+                                                .bg(tokens.action_text)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(icon(IconName::Reply, 13., tokens.action_text))
+                                        .child(
+                                            Label::new(format!(
+                                                "Replying to {}: {}",
+                                                rep.sender, rep.snippet
+                                            ))
+                                            .text_xs()
+                                            .text_color(tokens.fg_muted),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("cancel-reply")
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .icon(IconName::X)
+                                        .accessibility_label("Cancel reply")
+                                        .on_click(move |_, _, cx| {
+                                            app_cancel_reply.update(cx, |app, cx| {
+                                                app.replying_to = None;
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        )
+                    })
+                    .when_some(editing, |card, _| {
+                        card.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .rounded(px(10.))
+                                .bg(tokens.action_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .w(px(3.))
+                                                .h(px(16.))
+                                                .rounded_full()
+                                                .bg(tokens.action)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(icon(IconName::Pencil, 13., tokens.action_text))
+                                        .child(
+                                            Label::new("Editing message")
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(tokens.action_text),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("cancel-edit")
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .icon(IconName::X)
+                                        .accessibility_label("Cancel edit")
+                                        .on_click(move |_, _, cx| {
+                                            app_cancel_edit.update(cx, |app, cx| {
+                                                app.editing_message_id = None;
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        )
+                    })
+                    .when(!pending_files.is_empty(), |card| {
+                        let mut row = div().flex().flex_wrap().gap(px(6.));
+                        for (ix, p) in pending_files.iter().enumerate() {
+                            let app_rm = self.app.clone();
+                            let name = p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("file")
+                                .to_owned();
+                            row = row.child(
+                                Button::new(("pending-att", ix))
+                                    .secondary()
                                     .with_size(Size::XSmall)
-                                    .label("B")
-                                    .accessibility_label("Bold")
-                                    .on_click(move |_, window, cx| {
-                                        comp_bold.update(cx, |this, cx| {
-                                            this.apply_markup_format(FormatKind::Bold, window, cx);
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("fmt-i")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("I")
-                                    .accessibility_label("Italic")
-                                    .on_click(move |_, window, cx| {
-                                        comp_italic.update(cx, |this, cx| {
-                                            this.apply_markup_format(
-                                                FormatKind::Italic,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("fmt-s")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("S")
-                                    .accessibility_label("Strikethrough")
-                                    .on_click(move |_, window, cx| {
-                                        comp_strike.update(cx, |this, cx| {
-                                            this.apply_markup_format(
-                                                FormatKind::Strikethrough,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("fmt-code")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("Code")
-                                    .accessibility_label("Code span")
-                                    .on_click(move |_, window, cx| {
-                                        comp_code.update(cx, |this, cx| {
-                                            this.apply_markup_format(FormatKind::Code, window, cx);
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("fmt-block")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("Block")
-                                    .accessibility_label("Code block")
-                                    .on_click(move |_, window, cx| {
-                                        comp_codeblock.update(cx, |this, cx| {
-                                            this.apply_markup_format(
-                                                FormatKind::CodeBlock,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("fmt-quote")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("Quote")
-                                    .accessibility_label("Blockquote")
-                                    .on_click(move |_, window, cx| {
-                                        comp_quote.update(cx, |this, cx| {
-                                            this.apply_markup_format(FormatKind::Quote, window, cx);
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                Button::new("cmp-attach")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("Attach")
-                                    .accessibility_label("Attach encrypted file")
+                                    .icon(IconName::Lock)
+                                    .label(format!("{name} ×"))
                                     .on_click(move |_, _, cx| {
-                                        let app_c = app_attach.clone();
-                                        let (tx, rx) = async_channel::bounded(1);
-                                        runtime::spawn(async move {
-                                            let picked =
-                                                portals::pick_open_file("Choose attachment", false)
-                                                    .await;
-                                            let _ = tx.send(picked).await;
+                                        app_rm.update(cx, |app, cx| {
+                                            if ix < app.pending_attachments.len() {
+                                                app.pending_attachments.remove(ix);
+                                                cx.notify();
+                                            }
                                         });
-                                        cx.spawn(async move |cx| {
-                                            if let Ok(Some(path)) = rx.recv().await {
-                                                app_c.update(cx, |app, cx| {
-                                                    app.pending_attachments.push(path);
+                                    }),
+                            );
+                        }
+                        card.child(row)
+                    })
+                    .child(Textarea::new(&self.input))
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .border_t_1()
+                            .border_color(tokens.border_soft)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .child(
+                                        Button::new("fmt-b")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Bold)
+                                            .tooltip("Bold (Ctrl+B)")
+                                            .accessibility_label("Bold")
+                                            .on_click(move |_, window, cx| {
+                                                comp_bold.update(cx, |this, cx| {
+                                                    this.apply_markup_format(
+                                                        FormatKind::Bold,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("fmt-i")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Italic)
+                                            .tooltip("Italic (Ctrl+I)")
+                                            .accessibility_label("Italic")
+                                            .on_click(move |_, window, cx| {
+                                                comp_italic.update(cx, |this, cx| {
+                                                    this.apply_markup_format(
+                                                        FormatKind::Italic,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("fmt-s")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Strikethrough)
+                                            .tooltip("Strikethrough")
+                                            .accessibility_label("Strikethrough")
+                                            .on_click(move |_, window, cx| {
+                                                comp_strike.update(cx, |this, cx| {
+                                                    this.apply_markup_format(
+                                                        FormatKind::Strikethrough,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("fmt-code")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Code)
+                                            .tooltip("Inline code")
+                                            .accessibility_label("Code span")
+                                            .on_click(move |_, window, cx| {
+                                                comp_code.update(cx, |this, cx| {
+                                                    this.apply_markup_format(
+                                                        FormatKind::Code,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("fmt-block")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::FileCode)
+                                            .tooltip("Code block")
+                                            .accessibility_label("Code block")
+                                            .on_click(move |_, window, cx| {
+                                                comp_codeblock.update(cx, |this, cx| {
+                                                    this.apply_markup_format(
+                                                        FormatKind::CodeBlock,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("fmt-quote")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Quote)
+                                            .tooltip("Quote")
+                                            .accessibility_label("Blockquote")
+                                            .on_click(move |_, window, cx| {
+                                                comp_quote.update(cx, |this, cx| {
+                                                    this.apply_markup_format(
+                                                        FormatKind::Quote,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(1.))
+                                            .h(px(14.))
+                                            .mx(px(4.))
+                                            .bg(tokens.border_soft),
+                                    )
+                                    .child(
+                                        Button::new("cmp-attach")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Paperclip)
+                                            .tooltip("Attach encrypted file")
+                                            .accessibility_label("Attach encrypted file")
+                                            .on_click(move |_, _, cx| {
+                                                let app_c = app_attach.clone();
+                                                let (tx, rx) = async_channel::bounded(1);
+                                                runtime::spawn(async move {
+                                                    let picked = portals::pick_open_file(
+                                                        "Choose attachment",
+                                                        false,
+                                                    )
+                                                    .await;
+                                                    let _ = tx.send(picked).await;
+                                                });
+                                                cx.spawn(async move |cx| {
+                                                    if let Ok(Some(path)) = rx.recv().await {
+                                                        app_c.update(cx, |app, cx| {
+                                                            app.pending_attachments.push(path);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("cmp-gif")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Image)
+                                            .tooltip("Insert GIF")
+                                            .accessibility_label("Insert GIF")
+                                            .on_click(move |_, _, cx| {
+                                                app_gif.update(cx, |app, cx| {
+                                                    app.modal = OverlayModal::GifPicker;
                                                     cx.notify();
                                                 });
-                                            }
-                                        })
-                                        .detach();
-                                    }),
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("cmp-sticker")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Sticker)
+                                            .tooltip("Send sticker")
+                                            .accessibility_label("Send sticker")
+                                            .on_click(move |_, _, cx| {
+                                                app_sticker.update(cx, |app, cx| {
+                                                    app.modal = OverlayModal::StickerPicker;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    ),
                             )
-                            .child(
-                                Button::new("cmp-gif")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("GIF")
-                                    .accessibility_label("Insert GIF")
-                                    .on_click(move |_, _, cx| {
-                                        app_gif.update(cx, |app, cx| {
-                                            app.modal = OverlayModal::GifPicker;
+                            .child({
+                                let btn = Button::new("cmp-send")
+                                    .with_size(Size::Small)
+                                    .rounded(px(10.))
+                                    .icon(IconName::Send)
+                                    .tooltip("Send message (Enter)")
+                                    .accessibility_label("Send message");
+                                let btn = if can_send { btn.primary() } else { btn.ghost() };
+                                btn.on_click(move |_, window, cx| {
+                                    let txt = input_for_send.read(cx).value().to_string();
+                                    comp_send.update(cx, |this, cx| {
+                                        if !txt.trim().is_empty()
+                                            || !this.app.read(cx).pending_attachments.is_empty()
+                                        {
+                                            this.app.update(cx, |app, cx| {
+                                                app.send_composer_text(txt, cx);
+                                            });
+                                            this.input
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            this.suggestions.clear();
+                                            this.last_synced_edit_id = None;
                                             cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("cmp-sticker")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("Sticker")
-                                    .accessibility_label("Send sticker")
-                                    .on_click(move |_, _, cx| {
-                                        app_sticker.update(cx, |app, cx| {
-                                            app.modal = OverlayModal::StickerPicker;
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(px(8.))
-                    .child(div().flex_1().child(Textarea::new(&self.input)))
-                    .child(
-                        Button::new("cmp-send")
-                            .primary()
-                            .label("Send")
-                            .accessibility_label("Send message")
-                            .on_click(move |_, window, cx| {
-                                let txt = input_for_send.read(cx).value().to_string();
-                                comp_send.update(cx, |this, cx| {
-                                    if !txt.trim().is_empty()
-                                        || !this.app.read(cx).pending_attachments.is_empty()
-                                    {
-                                        this.app.update(cx, |app, cx| {
-                                            app.send_composer_text(txt, cx);
-                                        });
-                                        this.input.update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.suggestions.clear();
-                                        this.last_synced_edit_id = None;
-                                        cx.notify();
-                                    }
-                                });
+                                        }
+                                    });
+                                })
                             }),
                     ),
             )

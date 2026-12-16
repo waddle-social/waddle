@@ -5,11 +5,12 @@
 use std::sync::Arc;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
-        avatar::Avatar,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         label::Label,
+        scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
     div,
@@ -26,8 +27,11 @@ use crate::core::session::presence::{
 };
 use crate::core::session::{Conversation, ConversationKind, Flavor};
 use crate::platform::portals;
-use crate::theme::polar_tokens;
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
 use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::{
+    avatar_circle, empty_state, icon, presence_dot, section_header, spot_empty_image, PresenceKind,
+};
 
 pub struct PeopleView {
     app: Entity<AppModel>,
@@ -124,31 +128,33 @@ impl gpui_kit::Render for PeopleView {
         let search_btn = cx.entity().clone();
         let q_input = self.search_input.clone();
 
-        let mut root = div()
-            .id("people-view")
-            .role(Role::Region)
-            .test_support()
+        let mut body = div()
+            .id("people-scroll")
             .flex_1()
-            .p(px(16.))
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .p(px(20.))
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(14.))
             .child(
                 div()
+                    .p(px(12.))
+                    .rounded(px(14.))
+                    .bg(tokens.surface)
+                    .border_1()
+                    .border_color(tokens.border_soft)
+                    .shadow(tokens.elev_1())
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(Label::new("People & Directory").text_lg().font_bold()),
-            )
-            .child(
-                div()
-                    .flex()
                     .gap(px(8.))
+                    .child(icon(IconName::Search, 15., tokens.fg_soft))
                     .child(div().flex_1().child(Input::new(&self.search_input)))
                     .child(
                         Button::new("people-search-go")
                             .primary()
                             .with_size(Size::Small)
+                            .icon(IconName::Search)
                             .label(if self.searching {
                                 "Searching…"
                             } else {
@@ -165,11 +171,13 @@ impl gpui_kit::Render for PeopleView {
             });
 
         if !self.directory_hits.is_empty() {
-            let mut hits_col = div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(Label::new("DIRECTORY RESULTS").text_xs().font_semibold());
+            let mut hits_col = div().flex().flex_col().gap(px(8.)).child(
+                div()
+                    .text_size(px(11.))
+                    .font_bold()
+                    .text_color(tokens.fg_soft)
+                    .child("DIRECTORY RESULTS"),
+            );
             for (ix, hit) in self.directory_hits.iter().enumerate() {
                 hits_col = hits_col.child(person_row(
                     &self.app,
@@ -181,20 +189,23 @@ impl gpui_kit::Render for PeopleView {
                     cx,
                 ));
             }
-            root = root.child(hits_col);
+            body = body.child(hits_col);
         }
 
-        let mut roster_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(Label::new("CONTACTS").text_xs().font_semibold());
+        let mut roster_col = div().flex().flex_col().gap(px(8.)).child(
+            div()
+                .text_size(px(11.))
+                .font_bold()
+                .text_color(tokens.fg_soft)
+                .child("CONTACTS"),
+        );
         if roster.is_empty() {
-            roster_col = roster_col.child(
-                Label::new("No contacts in your roster yet.")
-                    .text_xs()
-                    .text_color(tokens.fg_muted),
-            );
+            roster_col = roster_col.child(empty_state(
+                spot_empty_image(),
+                "No contacts yet",
+                "Search the user directory above to find people and start a conversation.",
+                &tokens,
+            ));
         } else {
             for (ix, contact) in roster.iter().enumerate() {
                 roster_col = roster_col.child(person_row(
@@ -208,7 +219,25 @@ impl gpui_kit::Render for PeopleView {
                 ));
             }
         }
-        root.child(roster_col)
+        body = body.child(roster_col);
+
+        div()
+            .id("people-view")
+            .role(Role::Region)
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .bg(tokens.bg)
+            .flex()
+            .flex_col()
+            .child(section_header(
+                "People & Directory",
+                Some("Contacts, presence, and community user search".into()),
+                IconName::Users,
+                None,
+                &tokens,
+            ))
+            .child(body)
     }
 }
 
@@ -226,7 +255,14 @@ fn person_row(
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| display_name_for_jid(jid));
-    let show_label = show.unwrap_or(EffectiveShow::Offline).label();
+    let eff = show.unwrap_or(EffectiveShow::Offline);
+    let show_label = eff.label();
+    let presence_kind = match eff {
+        EffectiveShow::Online => PresenceKind::Available,
+        EffectiveShow::Away | EffectiveShow::Xa => PresenceKind::Away,
+        EffectiveShow::Dnd => PresenceKind::Dnd,
+        EffectiveShow::Offline => PresenceKind::Offline,
+    };
     let app_sheet = app.clone();
     let app_dm = app.clone();
     let app_call = app.clone();
@@ -237,26 +273,41 @@ fn person_row(
 
     div()
         .id(("person-row", ix))
-        .p(px(10.))
-        .rounded(px(8.))
+        .p(px(14.))
+        .rounded(px(14.))
         .bg(tokens.surface)
         .border_1()
         .border_color(tokens.border_soft)
+        .shadow(tokens.elev_1())
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(12.))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .child(Avatar::new().name(label.clone()).with_size(Size::Small))
+                .gap(px(12.))
+                .min_w_0()
+                .child(
+                    div()
+                        .relative()
+                        .child(avatar_circle(&label, 38., &tokens))
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(-2.))
+                                .bottom(px(-2.))
+                                .child(presence_dot(presence_kind, 10., tokens.surface, &tokens)),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .child(Label::new(label).text_sm().font_semibold())
+                        .gap(px(2.))
+                        .min_w_0()
+                        .child(Label::new(label).text_sm().font_bold())
                         .child(
                             Label::new(match status {
                                 Some(st) => format!("{jid} · {show_label} · {st}"),
@@ -270,11 +321,13 @@ fn person_row(
         .child(
             div()
                 .flex()
+                .items_center()
                 .gap(px(6.))
                 .child(
                     Button::new(("p-info", ix))
                         .ghost()
                         .with_size(Size::XSmall)
+                        .icon(IconName::User)
                         .label("Profile")
                         .on_click(move |_, _, cx| {
                             let target = jid_sheet.clone();
@@ -288,6 +341,7 @@ fn person_row(
                     Button::new(("p-dm", ix))
                         .secondary()
                         .with_size(Size::XSmall)
+                        .icon(IconName::MessageCircle)
                         .label("Message")
                         .on_click(move |_, window, cx| {
                             let target = jid_dm.clone();
@@ -323,6 +377,7 @@ fn person_row(
                     Button::new(("p-call", ix))
                         .primary()
                         .with_size(Size::XSmall)
+                        .icon(IconName::Phone)
                         .label("Call")
                         .on_click(move |_, _, cx| {
                             let target = jid_call.clone();
@@ -656,29 +711,42 @@ impl gpui_kit::Render for ProfileDialogView {
         div()
             .id("profile-dialog")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(480.))
+            .max_w_full()
+            .p(px(22.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        Label::new("My Profile (vCard4 & PEP)")
-                            .text_sm()
-                            .font_bold(),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::User, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("My Profile"),
+                            ),
                     )
                     .child(
                         Button::new("prof-close")
                             .ghost()
                             .with_size(Size::XSmall)
-                            .label("Close")
+                            .icon(IconName::X)
+                            .accessibility_label("Close profile")
                             .on_click(move |_, _, cx| {
                                 app_close.update(cx, |app, cx| {
                                     app.modal = OverlayModal::None;
@@ -860,25 +928,42 @@ impl gpui_kit::Render for PersonSheetView {
         div()
             .id("person-sheet")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(440.))
+            .max_w_full()
+            .p(px(22.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new(name).text_sm().font_bold())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(avatar_circle(&name, 40., &tokens))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child(name),
+                            ),
+                    )
                     .child(
                         Button::new("ps-close")
                             .ghost()
                             .with_size(Size::XSmall)
-                            .label("Close")
+                            .icon(IconName::X)
+                            .accessibility_label("Close profile sheet")
                             .on_click(move |_, _, cx| {
                                 app_close.update(cx, |app, cx| {
                                     app.modal = OverlayModal::None;

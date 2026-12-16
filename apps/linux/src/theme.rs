@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     component::{ActiveTheme, Theme, ThemeConfig, ThemeMode},
-    rgb, App, Hsla, SharedString, Window,
+    point, px, rgb, rgba, App, BoxShadow, Hsla, SharedString, Window,
 };
 use waddle_xmpp_core::xep0392;
 
@@ -16,11 +16,14 @@ pub const MONO_FONT_FAMILY: &str = "Atkinson Hyperlegible Mono";
 /// avatar tints, code blocks, message bubbles) alongside `gpui-component`'s `Theme`.
 #[derive(Debug, Clone, Copy)]
 pub struct PolarTokens {
+    pub is_dark: bool,
     pub bg: Hsla,
     pub bg_rail: Hsla,
     pub surface: Hsla,
     pub surface_2: Hsla,
     pub surface_code: Hsla,
+    pub sea: Hsla,
+    pub sea_shallow: Hsla,
     pub border_soft: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
@@ -28,8 +31,13 @@ pub struct PolarTokens {
     pub fg_muted: Hsla,
     pub fg_soft: Hsla,
     pub action: Hsla,
+    pub action_fg: Hsla,
     pub action_text: Hsla,
     pub action_subtle: Hsla,
+    pub gold: Hsla,
+    pub gold_fg: Hsla,
+    pub gold_text: Hsla,
+    pub gold_subtle: Hsla,
     pub live: Hsla,
     pub live_text: Hsla,
     pub live_subtle: Hsla,
@@ -37,23 +45,155 @@ pub struct PolarTokens {
     pub danger_text: Hsla,
     pub danger_subtle: Hsla,
     pub warning: Hsla,
+    pub warning_text: Hsla,
+    pub warning_subtle: Hsla,
     pub presence_available: Hsla,
-    pub gold_text: Hsla,
-    pub gold_subtle: Hsla,
+    pub presence_away: Hsla,
+    pub presence_dnd: Hsla,
+    pub presence_offline: Hsla,
+    pub state_hover: Hsla,
+    pub state_selected: Hsla,
+    pub scrim: Hsla,
+    pub edge_light: Hsla,
+    pub avatar_fg: Hsla,
     pub avatar_tints: [Hsla; 6],
+}
+
+impl PolarTokens {
+    /// Resting card & composer elevation (`elev.1`).
+    pub fn elev_1(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                BoxShadow {
+                    color: self.edge_light,
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(0.),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: hex_a(0x0000_0066),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(3.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![BoxShadow {
+                color: hex_a(0x0b0e_1312),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(3.),
+                spread_radius: px(0.),
+                inset: false,
+            }]
+        }
+    }
+
+    /// Hover toolbar & popover elevation (`elev.2`).
+    pub fn elev_2(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                BoxShadow {
+                    color: self.edge_light,
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(0.),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: hex_a(0x0000_0099),
+                    offset: point(px(0.), px(10.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(-6.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hex_a(0x0000_0059),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(6.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![
+                BoxShadow {
+                    color: hex_a(0x0b0e_1326),
+                    offset: point(px(0.), px(10.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(-6.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hex_a(0x0b0e_1310),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(6.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        }
+    }
+
+    /// Dialog, sign-in card & modal elevation (`elev.3`).
+    pub fn elev_3(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                BoxShadow {
+                    color: self.edge_light,
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(0.),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: hex_a(0x0000_00b3),
+                    offset: point(px(0.), px(24.)),
+                    blur_radius: px(56.),
+                    spread_radius: px(-12.),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![
+                BoxShadow {
+                    color: hex_a(0x0b0e_1333),
+                    offset: point(px(0.), px(24.)),
+                    blur_radius: px(52.),
+                    spread_radius: px(-14.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hex_a(0x0b0e_1314),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(8.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        }
+    }
 }
 
 fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
+fn hex_a(value: u32) -> Hsla {
+    rgba(value).into()
+}
+
 pub fn daylight_tokens() -> PolarTokens {
     PolarTokens {
+        is_dark: false,
         bg: hex(0xf8fafd),
         bg_rail: hex(0xffffff),
         surface: hex(0xffffff),
         surface_2: hex(0xedf0f4),
         surface_code: hex(0xedf0f4),
+        sea: hex(0xf1f8ff),
+        sea_shallow: hex(0xc4dfff),
         border_soft: hex(0xdbe0e6),
         border: hex(0xc8ced6),
         border_strong: hex(0x737d88),
@@ -61,8 +201,13 @@ pub fn daylight_tokens() -> PolarTokens {
         fg_muted: hex(0x38424e),
         fg_soft: hex(0x525c67),
         action: hex(0x0f4376),
+        action_fg: hex(0xffffff),
         action_text: hex(0x6b4c00),
         action_subtle: hex(0xffeed0),
+        gold: hex(0xffc139),
+        gold_fg: hex(0x060f19),
+        gold_text: hex(0x6b4c00),
+        gold_subtle: hex(0xffeed0),
         live: hex(0x007176),
         live_text: hex(0x005256),
         live_subtle: hex(0xebfafb),
@@ -70,9 +215,17 @@ pub fn daylight_tokens() -> PolarTokens {
         danger_text: hex(0xaa1d2c),
         danger_subtle: hex(0xfff4f3),
         warning: hex(0xe77412),
+        warning_text: hex(0x924500),
+        warning_subtle: hex(0xfff4ee),
         presence_available: hex(0x0a924b),
-        gold_text: hex(0x6b4c00),
-        gold_subtle: hex(0xffeed0),
+        presence_away: hex(0xbb8800),
+        presence_dnd: hex(0xd33944),
+        presence_offline: hex(0x737d88),
+        state_hover: hex_a(0x060f_190f),
+        state_selected: hex_a(0x060f_191a),
+        scrim: hex_a(0x060f_1980),
+        edge_light: hex_a(0x0000_0000),
+        avatar_fg: hex(0x060f19),
         avatar_tints: [
             hex(0xffe0a9),
             hex(0xc4dfff),
@@ -86,11 +239,14 @@ pub fn daylight_tokens() -> PolarTokens {
 
 pub fn night_tokens() -> PolarTokens {
     PolarTokens {
+        is_dark: true,
         bg: hex(0x060f19),
         bg_rail: hex(0x0a131e),
         surface: hex(0x111a25),
         surface_2: hex(0x1a242f),
         surface_code: hex(0x020912),
+        sea: hex(0x041a32),
+        sea_shallow: hex(0x062c50),
         border_soft: hex(0x28333f),
         border: hex(0x3b4653),
         border_strong: hex(0x9aa2ad),
@@ -98,8 +254,13 @@ pub fn night_tokens() -> PolarTokens {
         fg_muted: hex(0xc1c8d0),
         fg_soft: hex(0x9aa2ad),
         action: hex(0xffc139),
+        action_fg: hex(0x060f19),
         action_text: hex(0xffd27d),
         action_subtle: hex(0x2b1c00),
+        gold: hex(0xffc139),
+        gold_fg: hex(0x060f19),
+        gold_text: hex(0xffd27d),
+        gold_subtle: hex(0x2b1c00),
         live: hex(0x4ed7df),
         live_text: hex(0x85e5ea),
         live_subtle: hex(0x002021),
@@ -107,9 +268,17 @@ pub fn night_tokens() -> PolarTokens {
         danger_text: hex(0xffafac),
         danger_subtle: hex(0x360307),
         warning: hex(0xfc924b),
+        warning_text: hex(0xffb486),
+        warning_subtle: hex(0x2d1000),
         presence_available: hex(0x67c986),
-        gold_text: hex(0xffd27d),
-        gold_subtle: hex(0x2b1c00),
+        presence_away: hex(0xffc139),
+        presence_dnd: hex(0xff8987),
+        presence_offline: hex(0x9aa2ad),
+        state_hover: hex_a(0xedf0_f40f),
+        state_selected: hex_a(0xedf0_f41a),
+        scrim: hex_a(0x0209_12b8),
+        edge_light: hex_a(0xffff_ff0f),
+        avatar_fg: hex(0x060f19),
         avatar_tints: [
             hex(0xffe0a9),
             hex(0xc4dfff),
@@ -127,6 +296,12 @@ pub fn polar_tokens(cx: &App) -> PolarTokens {
     } else {
         daylight_tokens()
     }
+}
+
+/// Waddle's desktop navigation rail and channel sidebar stay Night-themed
+/// (`#0a131e`) in both Night and Daylight modes for anchored contrast.
+pub fn chrome_tokens() -> PolarTokens {
+    night_tokens()
 }
 
 fn daylight_config() -> ThemeConfig {

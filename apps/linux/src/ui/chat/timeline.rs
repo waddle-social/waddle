@@ -4,8 +4,8 @@
 //! pins drawer, and thread / sub-thread drawer.
 
 use gpui_kit::{
+    assets::IconName,
     component::{
-        avatar::Avatar,
         button::{Button, ButtonVariants},
         input::{InputEvent, Textarea, TextareaState},
         label::Label,
@@ -27,8 +27,9 @@ use crate::core::session::messaging::{
 use crate::core::session::{conversation_key, Conversation};
 use crate::core::settings::MessageOrder;
 use crate::platform::portals;
-use crate::theme::{nick_color, polar_tokens, MONO_FONT_FAMILY};
+use crate::theme::{nick_color, polar_tokens, DISPLAY_FONT_FAMILY, MONO_FONT_FAMILY};
 use crate::ui::app::{AppModel, AttachmentDecryptRequest, ReplyContext};
+use crate::ui::brand::{avatar_circle, empty_state, icon, spot_conversation_image};
 
 pub struct ChatTimelineView {
     app: Entity<AppModel>,
@@ -183,13 +184,12 @@ impl gpui_kit::Render for ChatTimelineView {
                 .id("timeline-empty")
                 .flex_1()
                 .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Label::new("No messages yet. Say hello below!")
-                        .text_sm()
-                        .text_color(tokens.fg_muted),
-                )
+                .child(empty_state(
+                    spot_conversation_image(),
+                    "Start the conversation",
+                    "Say hello below — messages, reactions, and threads stay in sync across devices.",
+                    &tokens,
+                ))
                 .into_any_element()
         } else {
             MessageScroller::new("main-timeline", scroller.clone(), move |ix, _window, cx| {
@@ -251,16 +251,45 @@ impl gpui_kit::Render for ChatTimelineView {
                     .min_w_0()
                     .min_h_0()
                     .when(pinned_open, |col| {
+                        let app_close_pins = self.app.clone();
                         let mut bar = div()
                             .id("pins-drawer")
-                            .p(px(10.))
-                            .bg(tokens.surface_2)
+                            .px(px(16.))
+                            .py(px(10.))
+                            .bg(tokens.surface)
                             .border_b_1()
                             .border_color(tokens.border_soft)
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
-                            .child(Label::new("Pinned Messages").text_xs().font_semibold());
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(icon(IconName::Pin, 13., tokens.gold_text))
+                                            .child(
+                                                Label::new("Pinned Messages").text_xs().font_bold(),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("pins-close")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::X)
+                                            .on_click(move |_, _, cx| {
+                                                app_close_pins.update(cx, |app, cx| {
+                                                    app.pinned_panel_open = false;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    ),
+                            );
                         if pins_list.is_empty() {
                             bar = bar.child(
                                 Label::new("No pinned messages in this room.")
@@ -270,12 +299,29 @@ impl gpui_kit::Render for ChatTimelineView {
                         } else {
                             for pin in pins_list.iter().take(5) {
                                 bar = bar.child(
-                                    Label::new(format!(
-                                        "• {} ({})",
-                                        pin.target_stanza_id, pin.pinner_jid
-                                    ))
-                                    .text_xs()
-                                    .text_color(tokens.fg_muted),
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(6.))
+                                        .rounded(px(8.))
+                                        .bg(tokens.surface_2)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .w(px(3.))
+                                                .h(px(14.))
+                                                .rounded_full()
+                                                .bg(tokens.gold),
+                                        )
+                                        .child(
+                                            Label::new(format!(
+                                                "{} · pinned by {}",
+                                                pin.target_stanza_id, pin.pinner_jid
+                                            ))
+                                            .text_xs()
+                                            .text_color(tokens.fg_muted),
+                                        ),
                                 );
                             }
                         }
@@ -293,7 +339,7 @@ impl gpui_kit::Render for ChatTimelineView {
                         .id("thread-drawer")
                         .role(Role::Complementary)
                         .test_support()
-                        .w(px(320.))
+                        .w(px(348.))
                         .h_full()
                         .border_l_1()
                         .border_color(tokens.border_soft)
@@ -302,18 +348,36 @@ impl gpui_kit::Render for ChatTimelineView {
                         .flex_col()
                         .child(
                             div()
-                                .p(px(10.))
+                                .h(px(56.))
+                                .px(px(14.))
                                 .border_b_1()
                                 .border_color(tokens.border_soft)
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(Label::new(title).text_sm().font_semibold())
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_w_0()
+                                        .child(icon(IconName::MessageSquare, 15., tokens.action))
+                                        .child(
+                                            div()
+                                                .font_family(DISPLAY_FONT_FAMILY)
+                                                .text_sm()
+                                                .font_bold()
+                                                .text_color(tokens.fg)
+                                                .child(title),
+                                        ),
+                                )
                                 .child(
                                     Button::new("thread-close")
                                         .ghost()
                                         .with_size(Size::XSmall)
-                                        .label("Close")
+                                        .icon(IconName::X)
+                                        .accessibility_label("Close thread")
                                         .on_click(move |_, _, cx| {
                                             app_close.update(cx, |app, cx| {
                                                 app.active_thread = None;
@@ -324,15 +388,13 @@ impl gpui_kit::Render for ChatTimelineView {
                                 ),
                         )
                         .child(if thread_count == 0 {
-                            div()
-                                .flex_1()
-                                .p(px(16.))
-                                .child(
-                                    Label::new("No replies in this thread yet.")
-                                        .text_xs()
-                                        .text_color(tokens.fg_soft),
-                                )
-                                .into_any_element()
+                            empty_state(
+                                spot_conversation_image(),
+                                "No replies yet",
+                                "Reply below to start a focused thread.",
+                                &tokens,
+                            )
+                            .into_any_element()
                         } else {
                             MessageScroller::new(
                                 "thread-timeline",
@@ -473,27 +535,41 @@ fn render_message_card(
         tokens.fg
     };
 
+    let grp = format!("msg-grp-{conv_key}-{ix}");
+    let time_hm = format_time_hm(item.timestamp_ms);
+
     let mut card = div()
         .id(("msg", ix))
+        .group(grp.clone())
+        .relative()
         .w_full()
-        .px(px(14.))
-        .py(if grouped { px(3.) } else { px(6.) })
+        .px(px(16.))
+        .py(if grouped { px(3.) } else { px(8.) })
+        .rounded(px(10.))
         .flex()
-        .gap(px(10.))
-        .hover(|s| s.bg(tokens.surface_2));
+        .gap(px(12.))
+        .hover(|s| s.bg(tokens.state_hover));
 
-    // Avatar or left indent when grouped.
+    // Avatar or hover-revealed grouped timestamp gutter.
     if !grouped {
-        card = card.child(
-            Avatar::new()
-                .name(item.sender.clone())
-                .with_size(Size::Small),
-        );
+        card = card.child(avatar_circle(&item.sender, 36., &tokens));
     } else {
-        card = card.child(div().w(px(24.)).flex_shrink_0());
+        card = card.child(
+            div()
+                .w(px(36.))
+                .pt(px(2.))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .opacity(0.)
+                .group_hover(grp.clone(), |s| s.opacity(1.))
+                .text_size(px(11.))
+                .text_color(tokens.fg_soft)
+                .child(time_hm.clone()),
+        );
     }
 
-    let mut content = div().flex().flex_col().flex_1().min_w_0().gap(px(3.));
+    let mut content = div().flex().flex_col().flex_1().min_w_0().gap(px(4.));
 
     if !grouped {
         let mut meta = div()
@@ -503,39 +579,46 @@ fn render_message_card(
             .child(
                 div()
                     .text_sm()
-                    .font_semibold()
+                    .font_bold()
                     .text_color(name_color)
                     .child(item.sender.clone()),
             )
-            .child(
-                Label::new(format_time_hm(item.timestamp_ms))
-                    .text_xs()
-                    .text_color(tokens.fg_soft),
-            );
+            .child(Label::new(time_hm).text_xs().text_color(tokens.fg_soft));
         if item.edited {
             meta = meta.child(Label::new("(edited)").text_xs().text_color(tokens.fg_soft));
         }
         if is_pinned {
             meta = meta.child(
                 div()
-                    .px(px(5.))
-                    .rounded(px(4.))
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded_full()
                     .bg(tokens.gold_subtle)
                     .text_color(tokens.gold_text)
-                    .text_xs()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .font_semibold()
+                    .child(icon(IconName::Pin, 10., tokens.gold_text))
                     .child("Pinned"),
             );
         }
         if let Some(scores) = &item.scores {
-            let jev_txt = format!("{scores:?}");
-            let _ = jev_txt;
+            let _ = scores;
             meta = meta.child(
                 div()
-                    .px(px(5.))
-                    .rounded(px(4.))
-                    .bg(tokens.surface_code)
-                    .text_color(tokens.fg_muted)
-                    .text_xs()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(tokens.live_subtle)
+                    .text_color(tokens.live_text)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .font_semibold()
+                    .child(icon(IconName::Shield, 10., tokens.live_text))
                     .child("Verified"),
             );
         }
@@ -545,16 +628,37 @@ fn render_message_card(
     if let Some(reply) = &item.reply {
         content = content.child(
             div()
-                .pl(px(8.))
-                .border_l_2()
-                .border_color(tokens.action)
-                .text_xs()
-                .text_color(tokens.fg_muted)
-                .child(format!(
-                    "Replying to {}: {}",
-                    reply.sender.as_deref().unwrap_or("message"),
-                    reply.snippet.as_deref().unwrap_or("")
-                )),
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(tokens.surface_2)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(3.))
+                        .h(px(16.))
+                        .rounded_full()
+                        .bg(tokens.action_text)
+                        .flex_shrink_0(),
+                )
+                .child(icon(IconName::Reply, 12., tokens.action_text))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(tokens.action_text)
+                        .child(reply.sender.clone().unwrap_or_else(|| "message".into())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(tokens.fg_muted)
+                        .child(reply.snippet.clone().unwrap_or_default()),
+                ),
         );
     }
 
@@ -579,16 +683,23 @@ fn render_message_card(
             let fname = label.clone();
             content = content.child(
                 div()
-                    .p(px(8.))
-                    .rounded(px(8.))
-                    .bg(tokens.surface_2)
+                    .p(px(10.))
+                    .rounded(px(12.))
+                    .bg(tokens.surface)
                     .border_1()
                     .border_color(tokens.border_soft)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
-                    .child(Label::new(format!("🔒 {label}")).text_xs())
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Lock, 14., tokens.live_text))
+                            .child(Label::new(label).text_xs().font_semibold()),
+                    )
                     .child(
                         Button::new(("att-dec", ix * 16 + att_ix))
                             .secondary()
@@ -611,9 +722,10 @@ fn render_message_card(
             let open_u = att.url.clone();
             content = content.child(
                 Button::new(("att-open", ix * 16 + att_ix))
-                    .ghost()
+                    .secondary()
                     .with_size(Size::XSmall)
-                    .label(format!("📎 {label}"))
+                    .icon(IconName::Paperclip)
+                    .label(label)
                     .on_click(move |_, _, _| {
                         let u = open_u.clone();
                         crate::core::runtime::spawn(async move {
@@ -634,53 +746,103 @@ fn render_message_card(
                 .title
                 .clone()
                 .unwrap_or_else(|| resolved_url.clone());
-            let open_u = resolved_url;
+            let open_u = resolved_url.clone();
             content = content.child(
                 div()
                     .id(("lp", ix.saturating_mul(1024).saturating_add(p_ix)))
-                    .p(px(8.))
-                    .rounded(px(8.))
+                    .max_w(px(520.))
+                    .p(px(10.))
+                    .rounded(px(12.))
                     .bg(tokens.surface)
                     .border_1()
                     .border_color(tokens.border_soft)
-                    .border_l_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
                     .cursor_pointer()
+                    .hover(|s| s.border_color(tokens.border))
                     .on_click(move |_, _, _| {
                         let u = open_u.clone();
                         crate::core::runtime::spawn(async move {
                             let _ = portals::open_external_url(&u).await;
                         });
                     })
-                    .child(Label::new(title).text_xs().font_semibold()),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .w(px(3.))
+                                    .h(px(28.))
+                                    .rounded_full()
+                                    .bg(tokens.border_strong)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(Label::new(title).text_xs().font_semibold())
+                                    .child(
+                                        Label::new(resolved_url)
+                                            .text_xs()
+                                            .text_color(tokens.fg_soft),
+                                    ),
+                            ),
+                    )
+                    .child(icon(IconName::ExternalLink, 13., tokens.fg_soft)),
             );
         }
     }
 
-    // Reactions row (XEP-0444).
+    // Reactions row (XEP-0444 capsules).
     if !item.reactions.is_empty() {
-        let mut rrow = div().flex().flex_wrap().gap(px(4.));
+        let mut rrow = div().flex().flex_wrap().gap(px(6.)).pt(px(2.));
         for (rix, reaction) in item.reactions.iter().enumerate() {
             let app_r = app_handle.clone();
             let rid = ref_id.clone();
             let emoji = reaction.emoji.clone();
-            let btn = Button::new(("react", ix * 32 + rix))
-                .with_size(Size::XSmall)
-                .label(format!("{} {}", reaction.emoji, reaction.count));
-            let btn = if reaction.own {
-                btn.primary()
-            } else {
-                btn.secondary()
-            };
-            rrow = rrow.child(btn.on_click(move |_, _, cx| {
-                app_r.update(cx, |app, cx| {
-                    app.toggle_reaction(&rid, &emoji, cx);
+            let chip = div()
+                .id(("react", ix * 32 + rix))
+                .h(px(26.))
+                .px(px(9.))
+                .rounded_full()
+                .border_1()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_xs()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    app_r.update(cx, |app, cx| {
+                        app.toggle_reaction(&rid, &emoji, cx);
+                    });
                 });
-            }));
+            let chip = if reaction.own {
+                chip.bg(tokens.action_subtle)
+                    .border_color(tokens.action_text)
+                    .text_color(tokens.fg)
+                    .font_bold()
+            } else {
+                chip.bg(tokens.surface)
+                    .border_color(tokens.border_soft)
+                    .text_color(tokens.fg_muted)
+                    .hover(|s| s.border_color(tokens.border))
+            };
+            rrow = rrow.child(
+                chip.child(reaction.emoji.clone())
+                    .child(reaction.count.to_string()),
+            );
         }
         content = content.child(rrow);
     }
 
-    // Delivery / failure bar or compact action bar.
+    // Delivery status or floating hover action bar.
     match item.delivery {
         Delivery::Sending => {
             content = content.child(Label::new("Sending…").text_xs().text_color(tokens.fg_soft));
@@ -704,6 +866,7 @@ fn render_message_card(
                         Button::new(("retry", ix))
                             .secondary()
                             .with_size(Size::XSmall)
+                            .icon(IconName::RefreshCw)
                             .label("Retry")
                             .on_click(move |_, _, cx| {
                                 app_retry.update(cx, |app, cx| {
@@ -715,6 +878,7 @@ fn render_message_card(
                         Button::new(("discard", ix))
                             .ghost()
                             .with_size(Size::XSmall)
+                            .icon(IconName::Trash)
                             .label("Discard")
                             .on_click(move |_, _, cx| {
                                 app_discard.update(cx, |app, cx| {
@@ -726,7 +890,22 @@ fn render_message_card(
         }
         _ => {
             if !actions.is_empty() {
-                let mut arow = div().flex().gap(px(4.)).pt(px(2.));
+                let mut arow = div()
+                    .id(("msg-actions", ix))
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(12.))
+                    .bg(tokens.surface)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .rounded(px(10.))
+                    .shadow(tokens.elev_2())
+                    .p(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .opacity(0.)
+                    .group_hover(grp, |s| s.opacity(1.));
                 for act in actions {
                     let app_act = app_handle.clone();
                     let rid = ref_id.clone();
@@ -737,66 +916,67 @@ fn render_message_card(
                         .unwrap_or_else(|| conv_jid.to_owned());
                     let body_copy = item.body.clone();
                     let corr_id = item.correction_id.clone().unwrap_or_else(|| ref_id.clone());
-                    let label = match act {
-                        MessageAction::React => "👍",
-                        MessageAction::Reply => "Reply",
-                        MessageAction::OpenThread => "Thread",
-                        MessageAction::Pin => "Pin",
-                        MessageAction::Unpin => "Unpin",
-                        MessageAction::Edit => "Edit",
-                        MessageAction::Delete => "Delete",
-                        MessageAction::ModeratorRemove => "Remove",
+                    let act_clone = act.clone();
+                    let btn = Button::new(("act", ix * 16 + act_index(&act)))
+                        .ghost()
+                        .with_size(Size::XSmall);
+                    let btn = match act {
+                        MessageAction::React => btn.label("👍").tooltip("React 👍"),
+                        MessageAction::Reply => btn.icon(IconName::Reply).tooltip("Reply"),
+                        MessageAction::OpenThread => {
+                            btn.icon(IconName::MessageSquare).tooltip("Open thread")
+                        }
+                        MessageAction::Pin => btn.icon(IconName::Pin).tooltip("Pin message"),
+                        MessageAction::Unpin => btn.icon(IconName::Pin).tooltip("Unpin message"),
+                        MessageAction::Edit => btn.icon(IconName::Pencil).tooltip("Edit"),
+                        MessageAction::Delete => btn.icon(IconName::Trash).tooltip("Delete"),
+                        MessageAction::ModeratorRemove => {
+                            btn.icon(IconName::X).tooltip("Remove message")
+                        }
                         MessageAction::CopyText | MessageAction::Retry | MessageAction::Discard => {
                             continue;
                         }
                     };
-                    let act_clone = act.clone();
-                    arow = arow.child(
-                        Button::new(("act", ix * 16 + act_index(&act)))
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .label(label)
-                            .on_click(move |_, _, cx| {
-                                app_act.update(cx, |app, cx| match act_clone {
-                                    MessageAction::React => {
-                                        app.toggle_reaction(&rid, "👍", cx);
-                                    }
-                                    MessageAction::Reply => {
-                                        let snippet = body_copy.chars().take(80).collect();
-                                        app.replying_to = Some(ReplyContext {
-                                            id: rid.clone(),
-                                            sender: sender_name.clone(),
-                                            sender_jid: sender_jid.clone(),
-                                            snippet,
-                                        });
-                                        cx.notify();
-                                    }
-                                    MessageAction::OpenThread => {
-                                        app.open_thread(
-                                            rid.clone(),
-                                            Some(format!("Thread · {sender_name}")),
-                                            cx,
-                                        );
-                                    }
-                                    MessageAction::Pin | MessageAction::Unpin => {
-                                        app.toggle_pin(&rid, cx);
-                                    }
-                                    MessageAction::Edit => {
-                                        app.editing_message_id = Some(corr_id.clone());
-                                        cx.notify();
-                                    }
-                                    MessageAction::Delete => {
-                                        app.retract_message(&rid, cx);
-                                    }
-                                    MessageAction::ModeratorRemove => {
-                                        app.moderate_message(&rid, cx);
-                                    }
-                                    _ => {}
+                    arow = arow.child(btn.on_click(move |_, _, cx| {
+                        app_act.update(cx, |app, cx| match act_clone {
+                            MessageAction::React => {
+                                app.toggle_reaction(&rid, "👍", cx);
+                            }
+                            MessageAction::Reply => {
+                                let snippet = body_copy.chars().take(80).collect();
+                                app.replying_to = Some(ReplyContext {
+                                    id: rid.clone(),
+                                    sender: sender_name.clone(),
+                                    sender_jid: sender_jid.clone(),
+                                    snippet,
                                 });
-                            }),
-                    );
+                                cx.notify();
+                            }
+                            MessageAction::OpenThread => {
+                                app.open_thread(
+                                    rid.clone(),
+                                    Some(format!("Thread · {sender_name}")),
+                                    cx,
+                                );
+                            }
+                            MessageAction::Pin | MessageAction::Unpin => {
+                                app.toggle_pin(&rid, cx);
+                            }
+                            MessageAction::Edit => {
+                                app.editing_message_id = Some(corr_id.clone());
+                                cx.notify();
+                            }
+                            MessageAction::Delete => {
+                                app.retract_message(&rid, cx);
+                            }
+                            MessageAction::ModeratorRemove => {
+                                app.moderate_message(&rid, cx);
+                            }
+                            _ => {}
+                        });
+                    }));
                 }
-                content = content.child(arow);
+                card = card.child(arow);
             }
         }
     }

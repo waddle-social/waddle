@@ -6,16 +6,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
-        avatar::Avatar,
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         label::Label,
+        scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
     div,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
+    px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
     StatefulInteractiveElement, Task, TestSupportExt, Window,
 };
 use waddle_xmpp_client_ffi::{WaddleFeedPost, WaddleStoryPost, WaddleStoryRead};
@@ -27,6 +28,7 @@ use crate::core::session::presence::display_name_for_jid;
 use crate::platform::portals;
 use crate::theme::polar_tokens;
 use crate::ui::app::AppModel;
+use crate::ui::brand::{avatar_circle, empty_state, icon, section_header, spot_empty_image};
 
 const STORY_ADVANCE_DURATION: Duration = Duration::from_secs(6);
 
@@ -335,31 +337,61 @@ impl gpui_kit::Render for FeedView {
         let ent_post = cx.entity().clone();
         let ent_story = cx.entity().clone();
 
-        let mut rail = div().flex().flex_wrap().gap(px(8.));
+        let mut rail = div().flex().flex_wrap().gap(px(10.));
         for (ix, bucket) in buckets.iter().enumerate() {
             let ent_b = cx.entity().clone();
             let author = bucket.author.clone();
-            let label = if bucket.is_own {
-                format!("Your Story ({})", bucket.stories.len())
+            let short_name = if bucket.is_own {
+                "Your Story".to_owned()
             } else {
-                format!(
-                    "{} ({})",
-                    display_name_for_jid(&bucket.author),
-                    bucket.stories.len()
-                )
+                display_name_for_jid(&bucket.author)
             };
-            let btn = Button::new(("story-bucket", ix))
-                .with_size(Size::Small)
-                .label(label);
-            let btn = if bucket.has_unseen {
-                btn.primary()
-            } else {
-                btn.secondary()
-            };
-            rail = rail.child(btn.on_click(move |_, _, cx| {
-                let a = author.clone();
-                ent_b.update(cx, |v, cx| v.open_story_bucket(a, cx));
-            }));
+            rail = rail.child(
+                div()
+                    .id(("story-bucket", ix))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded_full()
+                    .bg(tokens.surface)
+                    .border_1()
+                    .border_color(if bucket.has_unseen {
+                        tokens.live
+                    } else {
+                        tokens.border_soft
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(tokens.border))
+                    .on_click(move |_, _, cx| {
+                        let a = author.clone();
+                        ent_b.update(cx, |v, cx| v.open_story_bucket(a, cx));
+                    })
+                    .child(
+                        div()
+                            .p(px(2.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(if bucket.has_unseen {
+                                tokens.live
+                            } else {
+                                tokens.border_soft
+                            })
+                            .child(avatar_circle(&short_name, 26., &tokens)),
+                    )
+                    .child(Label::new(short_name).text_xs().font_semibold())
+                    .child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(tokens.surface_2)
+                            .text_xs()
+                            .text_color(tokens.fg_muted)
+                            .child(bucket.stories.len().to_string()),
+                    ),
+            );
         }
 
         let viewer_box = self.active_viewer.as_ref().and_then(|(author, idx)| {
@@ -502,13 +534,14 @@ impl gpui_kit::Render for FeedView {
             )
         });
 
-        let mut posts_col = div().flex().flex_col().gap(px(8.));
+        let mut posts_col = div().flex().flex_col().gap(px(10.));
         if posts.is_empty() {
-            posts_col = posts_col.child(
-                Label::new("No feed posts yet.")
-                    .text_xs()
-                    .text_color(tokens.fg_muted),
-            );
+            posts_col = posts_col.child(empty_state(
+                spot_empty_image(),
+                "No feed posts yet",
+                "Share an update or story above to get your community feed moving.",
+                &tokens,
+            ));
         } else {
             for (ix, post) in posts.into_iter().take(25).enumerate() {
                 let author = post
@@ -520,30 +553,37 @@ impl gpui_kit::Render for FeedView {
                 posts_col = posts_col.child(
                     div()
                         .id(("feed-post", ix))
-                        .p(px(12.))
-                        .rounded(px(8.))
+                        .p(px(14.))
+                        .rounded(px(14.))
                         .bg(tokens.surface)
                         .border_1()
                         .border_color(tokens.border_soft)
+                        .shadow(tokens.elev_1())
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
-                                .child(Avatar::new().name(author.clone()).with_size(Size::Small))
+                                .gap(px(10.))
+                                .child(avatar_circle(&author, 32., &tokens))
                                 .child(
-                                    Label::new(format!("{author} · {kind_lbl}"))
-                                        .text_xs()
-                                        .font_semibold(),
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(Label::new(author).text_sm().font_bold())
+                                        .child(
+                                            Label::new(kind_lbl)
+                                                .text_xs()
+                                                .text_color(tokens.fg_soft),
+                                        ),
                                 ),
                         )
                         .when_some(post.title, |c, t| {
                             c.child(Label::new(t).text_sm().font_bold())
                         })
-                        .child(Label::new(post.body).text_sm()),
+                        .child(Label::new(post.body).text_sm().text_color(tokens.fg)),
                 );
             }
         }
@@ -562,68 +602,121 @@ impl gpui_kit::Render for FeedView {
         } else {
             self.loaded_for = None;
         }
+        let refresh_btn: AnyElement = Button::new("feed-refresh")
+            .secondary()
+            .with_size(Size::Small)
+            .icon(IconName::RefreshCw)
+            .label("Refresh")
+            .on_click(move |_, _, cx| {
+                ent_refresh.update(cx, |v, cx| v.refresh_feed_and_stories(cx));
+            })
+            .into_any_element();
+
         div()
             .id("feed-view")
             .role(Role::Region)
             .test_support()
             .flex_1()
-            .p(px(16.))
+            .min_h_0()
+            .bg(tokens.bg)
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .child(section_header(
+                "Feed & Stories",
+                Some("24-hour community stories & XEP-0472 microblogging".into()),
+                IconName::Compass,
+                Some(refresh_btn),
+                &tokens,
+            ))
             .child(
                 div()
+                    .id("feed-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .p(px(20.))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(Label::new("Feed & Stories").text_lg().font_bold())
+                    .flex_col()
+                    .gap(px(14.))
+                    .when(!buckets.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(icon(IconName::Sparkles, 12., tokens.live_text))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .font_bold()
+                                                .text_color(tokens.fg_soft)
+                                                .child("STORIES"),
+                                        ),
+                                )
+                                .child(rail),
+                        )
+                    })
+                    .when_some(viewer_box, |c, v| c.child(v))
                     .child(
-                        Button::new("feed-refresh")
-                            .secondary()
-                            .with_size(Size::Small)
-                            .label("Refresh")
-                            .on_click(move |_, _, cx| {
-                                ent_refresh.update(cx, |v, cx| v.refresh_feed_and_stories(cx));
-                            }),
-                    ),
+                        div()
+                            .p(px(14.))
+                            .rounded(px(16.))
+                            .bg(tokens.surface)
+                            .border_1()
+                            .border_color(tokens.border_soft)
+                            .shadow(tokens.elev_1())
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(div().flex_1().child(Input::new(&self.post_input)))
+                                    .child(
+                                        Button::new("feed-post-btn")
+                                            .primary()
+                                            .with_size(Size::Small)
+                                            .icon(IconName::Send)
+                                            .label("Publish Post")
+                                            .on_click(move |_, window, cx| {
+                                                ent_post.update(cx, |v, cx| {
+                                                    v.publish_feed_post(window, cx)
+                                                });
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(6.))
+                                    .child(div().flex_1().child(Input::new(&self.story_url_input)))
+                                    .child(
+                                        div().flex_1().child(Input::new(&self.story_caption_input)),
+                                    )
+                                    .child(
+                                        Button::new("story-post")
+                                            .secondary()
+                                            .with_size(Size::Small)
+                                            .icon(IconName::Image)
+                                            .label("Post Story")
+                                            .on_click(move |_, window, cx| {
+                                                ent_story.update(cx, |v, cx| {
+                                                    v.publish_story(window, cx)
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .when_some(self.status.clone(), |c, s| {
+                        c.child(Label::new(s).text_xs().text_color(tokens.fg_muted))
+                    })
+                    .child(posts_col),
             )
-            .child(Label::new("STORIES").text_xs().font_semibold())
-            .child(rail)
-            .when_some(viewer_box, |c, v| c.child(v))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(div().flex_1().child(Input::new(&self.story_url_input)))
-                    .child(div().flex_1().child(Input::new(&self.story_caption_input)))
-                    .child(
-                        Button::new("story-post")
-                            .secondary()
-                            .with_size(Size::Small)
-                            .label("Post Story")
-                            .on_click(move |_, window, cx| {
-                                ent_story.update(cx, |v, cx| v.publish_story(window, cx));
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(div().flex_1().child(Input::new(&self.post_input)))
-                    .child(
-                        Button::new("feed-post-btn")
-                            .primary()
-                            .with_size(Size::Small)
-                            .label("Publish Post")
-                            .on_click(move |_, window, cx| {
-                                ent_post.update(cx, |v, cx| v.publish_feed_post(window, cx));
-                            }),
-                    ),
-            )
-            .when_some(self.status.clone(), |c, s| {
-                c.child(Label::new(s).text_xs().text_color(tokens.fg_muted))
-            })
-            .child(posts_col)
     }
 }

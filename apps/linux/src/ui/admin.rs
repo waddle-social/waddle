@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         label::Label,
+        scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
     div,
@@ -19,8 +21,9 @@ use waddle_xmpp_client_ffi::{WaddleAdminSpacesCreateArgs, WaddleAdminSpacesListA
 
 use crate::core::accounts::AccountKey;
 use crate::core::runtime;
-use crate::theme::polar_tokens;
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
 use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::icon;
 
 pub struct AdminView {
     app: Entity<AppModel>,
@@ -210,28 +213,48 @@ impl gpui_kit::Render for AdminView {
         div()
             .id("admin-dialog")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(580.))
+            .max_w_full()
+            .max_h(px(640.))
+            .overflow_y_scrollbar()
+            .p(px(22.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new("Admin Console").text_sm().font_bold())
                     .child(
                         div()
                             .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Shield, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Admin Console"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
                             .gap(px(6.))
                             .child(
                                 Button::new("adm-refresh")
                                     .secondary()
                                     .with_size(Size::XSmall)
+                                    .icon(IconName::RefreshCw)
                                     .label("Refresh")
                                     .on_click(move |_, _, cx| {
                                         ent_ref.update(cx, |v, cx| v.refresh(cx));
@@ -241,7 +264,8 @@ impl gpui_kit::Render for AdminView {
                                 Button::new("adm-close")
                                     .ghost()
                                     .with_size(Size::XSmall)
-                                    .label("Close")
+                                    .icon(IconName::X)
+                                    .accessibility_label("Close admin console")
                                     .on_click(move |_, _, cx| {
                                         app_close.update(cx, |app, cx| {
                                             app.modal = OverlayModal::None;

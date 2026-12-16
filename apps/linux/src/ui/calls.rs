@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         label::Label,
@@ -18,8 +19,9 @@ use gpui_kit::{
 
 use crate::core::session::calls::CallPhase;
 use crate::core::session::presence::display_name_for_jid;
-use crate::theme::polar_tokens;
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
 use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::{avatar_circle, icon};
 
 pub struct CallsView {
     app: Entity<AppModel>,
@@ -51,25 +53,42 @@ impl gpui_kit::Render for CallsView {
                 .id("calls-dialog")
                 .role(Role::Dialog)
                 .test_support()
-                .p(px(16.))
+                .w(px(440.))
+                .max_w_full()
+                .p(px(22.))
                 .bg(tokens.surface)
                 .border_1()
                 .border_color(tokens.border)
-                .rounded(px(10.))
+                .rounded(px(20.))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(px(12.))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(Label::new("Voice Call").text_sm().font_bold())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(IconName::Headphones, 16., tokens.live))
+                                .child(
+                                    div()
+                                        .font_family(DISPLAY_FONT_FAMILY)
+                                        .text_size(px(18.))
+                                        .font_bold()
+                                        .text_color(tokens.fg)
+                                        .child("Voice Call"),
+                                ),
+                        )
                         .child(
                             Button::new("call-close")
                                 .ghost()
                                 .with_size(Size::XSmall)
-                                .label("Close")
+                                .icon(IconName::X)
+                                .accessibility_label("Close call dialog")
                                 .on_click(move |_, _, cx| {
                                     app_close.update(cx, |app, cx| {
                                         app.modal = OverlayModal::None;
@@ -151,36 +170,62 @@ impl gpui_kit::Render for CallsView {
             }));
         }
 
+        let peer_name = display_name_for_jid(&slot.peer_jid);
+
         div()
             .id("calls-dialog")
             .role(Role::Dialog)
             .test_support()
-            .p(px(16.))
+            .w(px(460.))
+            .max_w_full()
+            .p(px(22.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(14.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        Label::new(format!(
-                            "Call with {}",
-                            display_name_for_jid(&slot.peer_jid)
-                        ))
-                        .text_sm()
-                        .font_bold(),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(avatar_circle(&peer_name, 38., &tokens))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .font_family(DISPLAY_FONT_FAMILY)
+                                            .text_size(px(17.))
+                                            .font_bold()
+                                            .text_color(tokens.fg)
+                                            .child(format!("Huddle with {peer_name}")),
+                                    )
+                                    .child(
+                                        Label::new(format!(
+                                            "{} · {:?} · {}",
+                                            slot.peer_jid, slot.phase, elapsed
+                                        ))
+                                        .text_xs()
+                                        .text_color(tokens.live_text),
+                                    ),
+                            ),
                     )
                     .child(
                         Button::new("call-close-btn")
                             .ghost()
                             .with_size(Size::XSmall)
-                            .label("Minimize")
+                            .icon(IconName::X)
+                            .tooltip("Minimize")
+                            .accessibility_label("Minimize call dialog")
                             .on_click(move |_, _, cx| {
                                 app_close.update(cx, |app, cx| {
                                     app.modal = OverlayModal::None;
@@ -188,14 +233,6 @@ impl gpui_kit::Render for CallsView {
                                 });
                             }),
                     ),
-            )
-            .child(
-                Label::new(format!(
-                    "{} · {:?} · {}",
-                    slot.peer_jid, slot.phase, elapsed
-                ))
-                .text_xs()
-                .text_color(tokens.fg_muted),
             )
             .when_some(slot.end_reason.clone(), |c, reason| {
                 c.child(Label::new(reason).text_xs().text_color(tokens.danger_text))
@@ -209,6 +246,7 @@ impl gpui_kit::Render for CallsView {
                             Button::new("call-answer")
                                 .primary()
                                 .with_size(Size::Small)
+                                .icon(IconName::Phone)
                                 .label("Answer")
                                 .on_click(move |_, _, cx| {
                                     let sid = sid_ans.clone();
@@ -229,6 +267,7 @@ impl gpui_kit::Render for CallsView {
                             Button::new("call-decline")
                                 .danger()
                                 .with_size(Size::Small)
+                                .icon(IconName::PhoneOff)
                                 .label("Decline")
                                 .on_click(move |_, _, cx| {
                                     let sid = sid_dec.clone();
@@ -251,7 +290,12 @@ impl gpui_kit::Render for CallsView {
                         Button::new("call-mute")
                             .secondary()
                             .with_size(Size::Small)
-                            .label(if slot.muted { "Unmute Mic" } else { "Mute Mic" })
+                            .icon(if slot.muted {
+                                IconName::MicOff
+                            } else {
+                                IconName::Mic
+                            })
+                            .label(if slot.muted { "Unmute" } else { "Mute" })
                             .on_click(move |_, _, cx| {
                                 app_mute.update(cx, |app, cx| {
                                     app.coordinator.calls.engine.toggle_mute();
@@ -273,6 +317,7 @@ impl gpui_kit::Render for CallsView {
                         Button::new("call-hangup")
                             .danger()
                             .with_size(Size::Small)
+                            .icon(IconName::PhoneOff)
                             .label("Hang Up")
                             .on_click(move |_, _, cx| {
                                 app_hang.update(cx, |app, cx| {

@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         label::Label,
+        scroll::ScrollableElement,
         switch::Switch,
         Sizable, Size, StyledExt,
     },
@@ -26,8 +28,9 @@ use crate::core::session::rooms::{
     allowed_affiliation_targets, can_kick, diff_room_config, slugify_room_localpart,
 };
 use crate::core::session::{Conversation, ConversationKind, Flavor};
-use crate::theme::polar_tokens;
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
 use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::icon;
 
 pub struct CreateRoomView {
     app: Entity<AppModel>,
@@ -168,25 +171,42 @@ impl gpui_kit::Render for CreateRoomView {
         div()
             .id("create-room-dialog")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(500.))
+            .max_w_full()
+            .p(px(22.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new("Create Room").text_sm().font_bold())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Hash, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Create Room"),
+                            ),
+                    )
                     .child(
                         Button::new("cr-close")
                             .ghost()
                             .with_size(Size::XSmall)
-                            .label("Close")
+                            .icon(IconName::X)
+                            .accessibility_label("Close create room")
                             .on_click(move |_, _, cx| {
                                 app_close.update(cx, |app, cx| {
                                     app.modal = OverlayModal::None;
@@ -576,29 +596,49 @@ impl gpui_kit::Render for RoomDetailsView {
         div()
             .id("room-details-dialog")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(580.))
+            .max_w_full()
+            .max_h(px(660.))
+            .overflow_y_scrollbar()
+            .p(px(22.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new("Room Details & Members").text_sm().font_bold())
                     .child(
                         div()
                             .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Info, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Room Details & Members"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
                             .gap(px(6.))
                             .child(
                                 Button::new("rd-admin")
-                                    .ghost()
+                                    .secondary()
                                     .with_size(Size::XSmall)
-                                    .label("Admin Console")
+                                    .icon(IconName::Shield)
+                                    .label("Admin")
                                     .on_click(move |_, _, cx| {
                                         app_admin.update(cx, |app, cx| {
                                             app.modal = OverlayModal::Admin;
@@ -610,7 +650,8 @@ impl gpui_kit::Render for RoomDetailsView {
                                 Button::new("rd-close")
                                     .ghost()
                                     .with_size(Size::XSmall)
-                                    .label("Close")
+                                    .icon(IconName::X)
+                                    .accessibility_label("Close room details")
                                     .on_click(move |_, _, cx| {
                                         app_close.update(cx, |app, cx| {
                                             app.modal = OverlayModal::None;
@@ -818,25 +859,44 @@ impl gpui_kit::Render for RemoteServersView {
         let mut root = div()
             .id("remote-servers-dialog")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(520.))
+            .max_w_full()
+            .max_h(px(620.))
+            .overflow_y_scrollbar()
+            .p(px(22.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new("Remote Servers & Spaces").text_sm().font_bold())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Globe, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Remote Servers & Spaces"),
+                            ),
+                    )
                     .child(
                         Button::new("rs-close")
                             .ghost()
                             .with_size(Size::XSmall)
-                            .label("Close")
+                            .icon(IconName::X)
+                            .accessibility_label("Close remote servers")
                             .on_click(move |_, _, cx| {
                                 app_close.update(cx, |app, cx| {
                                     app.modal = OverlayModal::None;

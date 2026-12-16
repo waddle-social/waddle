@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         label::Label,
+        scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
     div,
@@ -19,8 +21,9 @@ use gpui_kit::{
 use crate::core::accounts::AccountKey;
 use crate::core::runtime;
 use crate::core::session::media::search_gifs;
-use crate::theme::polar_tokens;
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
 use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::icon;
 
 pub struct GifPickerView {
     app: Entity<AppModel>,
@@ -125,25 +128,42 @@ impl gpui_kit::Render for GifPickerView {
         div()
             .id("gif-picker")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(520.))
+            .max_w_full()
+            .p(px(20.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new("Search GIFs").text_sm().font_bold())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Image, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Search GIFs"),
+                            ),
+                    )
                     .child(
                         Button::new("gif-close")
                             .ghost()
                             .with_size(Size::XSmall)
-                            .label("Close")
+                            .icon(IconName::X)
+                            .accessibility_label("Close GIF picker")
                             .on_click(move |_, _, cx| {
                                 app_close.update(cx, |app, cx| {
                                     app.modal = OverlayModal::None;
@@ -161,6 +181,7 @@ impl gpui_kit::Render for GifPickerView {
                         Button::new("gif-go")
                             .primary()
                             .with_size(Size::Small)
+                            .icon(IconName::Search)
                             .label(if loading { "…" } else { "Search" })
                             .on_click(move |_, _, cx| {
                                 let q = q_input.read(cx).value().to_string();
@@ -174,7 +195,13 @@ impl gpui_kit::Render for GifPickerView {
                 col.child(Label::new(err).text_xs().text_color(tokens.danger_text))
             })
             .child({
-                let mut grid = div().flex().flex_wrap().gap(px(6.));
+                let mut grid = div()
+                    .id("gif-grid")
+                    .max_h(px(280.))
+                    .overflow_y_scrollbar()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.));
                 for (ix, item) in results.into_iter().take(18).enumerate() {
                     let app_pick = self.app.clone();
                     let url_str = item.send_url.to_string();
@@ -298,25 +325,42 @@ impl gpui_kit::Render for StickerPickerView {
         let mut root = div()
             .id("sticker-picker")
             .role(Role::Dialog)
-            .p(px(16.))
+            .w(px(520.))
+            .max_w_full()
+            .p(px(20.))
             .bg(tokens.surface)
             .border_1()
             .border_color(tokens.border)
-            .rounded(px(10.))
+            .rounded(px(20.))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new("Stickers (XEP-0449)").text_sm().font_bold())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Sticker, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Stickers"),
+                            ),
+                    )
                     .child(
                         Button::new("sticker-close")
                             .ghost()
                             .with_size(Size::XSmall)
-                            .label("Close")
+                            .icon(IconName::X)
+                            .accessibility_label("Close sticker picker")
                             .on_click(move |_, _, cx| {
                                 app_close.update(cx, |app, cx| {
                                     app.modal = OverlayModal::None;

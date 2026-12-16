@@ -2,26 +2,30 @@
 //! banner, compact active-call HUD, surface switcher, and modal overlay layer.
 
 use gpui_kit::{
+    assets::IconName,
     component::{
-        avatar::Avatar,
-        badge::Badge,
         button::{Button, ButtonVariants},
         label::Label,
+        scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
     div,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
-    StatefulInteractiveElement, TestSupportExt, Window,
+    px, AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
+    MouseButton, Role, StatefulInteractiveElement, TestSupportExt, Window,
 };
 
 use crate::core::accounts::AccountStatus;
 use crate::core::session::calls::CallPhase;
-use crate::core::session::{connection_banner_text, ConversationKind};
+use crate::core::session::presence::PresenceMode;
+use crate::core::session::{connection_banner_text, ConversationKind, Flavor};
 use crate::core::settings::ServersView;
-use crate::theme::{avatar_tint_index, polar_tokens};
+use crate::theme::{chrome_tokens, polar_tokens, PolarTokens, DISPLAY_FONT_FAMILY};
 use crate::ui::admin::AdminView;
 use crate::ui::app::{AppModel, OverlayModal, SurfaceTab};
+use crate::ui::brand::{
+    avatar_circle, icon, kbd_cap, presence_dot, unread_pill, waddle_home_tile, PresenceKind,
+};
 use crate::ui::calendar::CalendarView;
 use crate::ui::calls::CallsView;
 use crate::ui::chat::ChatWorkspaceView;
@@ -239,6 +243,7 @@ impl gpui_kit::Render for WaddleWindow {
         }
 
         let _ = window;
+        let chrome = chrome_tokens();
         let show_rail = accounts_len >= 2;
         let app_for_rail = self.app.clone();
         let app_add_acc = self.app.clone();
@@ -248,6 +253,7 @@ impl gpui_kit::Render for WaddleWindow {
             .id("waddle-root")
             .role(Role::Main)
             .test_support()
+            .relative()
             .size_full()
             .flex()
             .bg(tokens.bg)
@@ -325,76 +331,134 @@ impl gpui_kit::Render for WaddleWindow {
             .on_action(cx.listener(|t, _: &SwitchAccount8, _, cx| t.switch_account_slot(7, cx)))
             .on_action(cx.listener(|t, _: &SwitchAccount9, _, cx| t.switch_account_slot(8, cx)));
 
-        // 1. Multi-account rail (shown automatically when >= 2 accounts exist).
+        // 1. Multi-account rail (shown automatically when >= 2 accounts exist; always Night).
         if show_rail {
             let model = self.app.read(cx);
             let mut rail = div()
                 .id("account-rail")
                 .role(Role::Navigation)
                 .test_support()
-                .w(px(56.))
+                .w(px(64.))
                 .h_full()
-                .py(px(10.))
-                .bg(tokens.bg_rail)
+                .py(px(12.))
+                .bg(chrome.bg)
                 .border_r_1()
-                .border_color(tokens.border_soft)
+                .border_color(chrome.border_soft)
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(8.));
+                .gap(px(10.))
+                .child(waddle_home_tile(40., &chrome))
+                .child(div().w(px(28.)).h(px(1.)).bg(chrome.border_soft));
 
             for (ix, key) in account_keys.iter().enumerate() {
                 if let Some(acc) = model.coordinator.accounts.get(key) {
                     let selected = active_key.as_ref() == Some(key);
-                    let ring_color = match acc.status() {
-                        AccountStatus::Connected => tokens.presence_available,
-                        AccountStatus::Offline => tokens.warning,
-                        AccountStatus::NeedsSignIn => tokens.danger,
-                        _ => tokens.border,
+                    let status_color = match acc.status() {
+                        AccountStatus::Connected => chrome.presence_available,
+                        AccountStatus::Offline => chrome.warning,
+                        AccountStatus::NeedsSignIn => chrome.danger,
+                        _ => chrome.border_strong,
                     };
-                    let tint = tokens.avatar_tints[avatar_tint_index(&acc.own_nick())];
+                    let nick = acc.own_nick();
                     let unread = acc.total_unread() as usize;
                     let key_c = key.clone();
                     let app_sw = app_for_rail.clone();
-                    rail =
-                        rail.child(
-                            div()
-                                .id(("acc-rail", ix))
-                                .p(px(2.))
-                                .rounded(px(999.))
-                                .border_2()
-                                .border_color(if selected { ring_color } else { tint })
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    app_sw.update(cx, |app, cx| app.select_account(&key_c, cx));
-                                })
-                                .child(Badge::new().count(unread).child(
-                                    Avatar::new().name(acc.own_nick()).with_size(Size::Small),
-                                )),
-                        );
+                    let tile = avatar_tile(&nick, 42., selected, &chrome);
+
+                    rail = rail.child(
+                        div()
+                            .id(("acc-rail", ix))
+                            .relative()
+                            .w(px(64.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                app_sw.update(cx, |app, cx| app.select_account(&key_c, cx));
+                            })
+                            .when(selected || unread > 0, |row| {
+                                row.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px(if selected { 8. } else { 14. }))
+                                        .bottom(px(if selected { 8. } else { 14. }))
+                                        .w(px(3.))
+                                        .rounded_r(px(3.))
+                                        .bg(chrome.fg),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(tile)
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .right(px(-3.))
+                                            .bottom(px(-3.))
+                                            .w(px(13.))
+                                            .h(px(13.))
+                                            .rounded_full()
+                                            .bg(chrome.bg)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .w(px(8.))
+                                                    .h(px(8.))
+                                                    .rounded_full()
+                                                    .bg(status_color),
+                                            ),
+                                    )
+                                    .when(unread > 0, |box_el| {
+                                        box_el.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(-5.))
+                                                .right(px(-6.))
+                                                .rounded_full()
+                                                .border_2()
+                                                .border_color(chrome.bg)
+                                                .child(unread_pill(unread, false, &chrome)),
+                                        )
+                                    }),
+                            ),
+                    );
                 }
             }
             rail = rail.child(
-                Button::new("rail-add-account")
-                    .ghost()
-                    .with_size(Size::Small)
-                    .label("+")
-                    .accessibility_label("Add another account")
+                div()
+                    .id("rail-add-account")
+                    .w(px(42.))
+                    .h(px(42.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(chrome.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(chrome.state_hover).border_color(chrome.border_strong))
                     .on_click(move |_, window, cx| {
                         app_add_acc.update(cx, |app, cx| {
                             app.open_auth_flow(None, true, window, cx);
                         });
-                    }),
+                    })
+                    .child(icon(IconName::Plus, 18., chrome.fg_muted)),
             );
             shell = shell.child(rail);
         }
 
-        // 2. Collapsible sidebar.
+        // 2. Collapsible sidebar (permanent Night chrome).
         if !sidebar_collapsed {
             shell = shell.child(self.render_sidebar(servers_view, active_server, surface, cx));
         }
 
-        // 3. Main workspace column (banners, active call HUD, active surface, overlay modal).
+        // 3. Main workspace column (banners, active call HUD, active surface).
         let app_retry = self.app.clone();
         let app_dismiss_err = self.app.clone();
         let sidebar_btn_app = self.app.clone();
@@ -408,15 +472,20 @@ impl gpui_kit::Render for WaddleWindow {
             .when(sidebar_collapsed, |col| {
                 col.child(
                     div()
-                        .p(px(6.))
+                        .h(px(40.))
+                        .px(px(12.))
                         .border_b_1()
                         .border_color(tokens.border_soft)
                         .bg(tokens.surface)
+                        .flex()
+                        .items_center()
                         .child(
                             Button::new("expand-sidebar")
                                 .ghost()
                                 .with_size(Size::XSmall)
-                                .label("Show Sidebar")
+                                .icon(IconName::PanelLeft)
+                                .label("Sidebar")
+                                .accessibility_label("Show sidebar")
                                 .on_click(move |_, _, cx| {
                                     sidebar_btn_app.update(cx, |app, cx| {
                                         app.sidebar_collapsed = false;
@@ -430,19 +499,28 @@ impl gpui_kit::Render for WaddleWindow {
                 col.child(
                     div()
                         .id("reconnect-banner")
-                        .px(px(14.))
+                        .px(px(16.))
                         .py(px(8.))
-                        .bg(tokens.action_subtle)
+                        .bg(tokens.warning_subtle)
                         .border_b_1()
-                        .border_color(tokens.border_soft)
+                        .border_color(tokens.warning)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(Label::new(msg).text_xs().text_color(tokens.action_text))
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(IconName::WifiOff, 14., tokens.warning_text))
+                                .child(Label::new(msg).text_xs().text_color(tokens.warning_text)),
+                        )
                         .child(
                             Button::new("banner-retry")
                                 .secondary()
                                 .with_size(Size::XSmall)
+                                .icon(IconName::RefreshCw)
                                 .label("Retry Now")
                                 .on_click(move |_, _, cx| {
                                     app_retry.update(cx, |app, cx| app.retry_active_connection(cx));
@@ -454,20 +532,29 @@ impl gpui_kit::Render for WaddleWindow {
                 col.child(
                     div()
                         .id("status-banner")
-                        .px(px(14.))
-                        .py(px(6.))
+                        .px(px(16.))
+                        .py(px(8.))
                         .bg(tokens.danger_subtle)
                         .border_b_1()
                         .border_color(tokens.danger)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(Label::new(msg).text_xs().text_color(tokens.danger_text))
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(IconName::Info, 14., tokens.danger_text))
+                                .child(Label::new(msg).text_xs().text_color(tokens.danger_text)),
+                        )
                         .child(
                             Button::new("dismiss-status-banner")
                                 .ghost()
                                 .with_size(Size::XSmall)
-                                .label("Dismiss")
+                                .icon(IconName::X)
+                                .accessibility_label("Dismiss error")
                                 .on_click(move |_, _, cx| {
                                     app_dismiss_err.update(cx, |app, cx| {
                                         app.status_banner = None;
@@ -489,7 +576,7 @@ impl gpui_kit::Render for WaddleWindow {
                     .id("active-call-hud")
                     .role(Role::Status)
                     .test_support()
-                    .px(px(14.))
+                    .px(px(16.))
                     .py(px(8.))
                     .bg(tokens.live_subtle)
                     .border_b_1()
@@ -497,20 +584,37 @@ impl gpui_kit::Render for WaddleWindow {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(10.))
                     .child(
-                        Label::new(format!("Call with {} · {:?}", slot.peer_jid, slot.phase))
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(tokens.live_text),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(tokens.live))
+                            .child(
+                                Label::new(format!(
+                                    "Huddle with {} · {:?}",
+                                    slot.peer_jid, slot.phase
+                                ))
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(tokens.live_text),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap(px(6.))
                             .child(
                                 Button::new("hud-mute")
                                     .secondary()
                                     .with_size(Size::XSmall)
+                                    .icon(if slot.muted {
+                                        IconName::MicOff
+                                    } else {
+                                        IconName::Mic
+                                    })
                                     .label(if slot.muted { "Unmute" } else { "Mute" })
                                     .on_click(move |_, _, cx| {
                                         app_mute.update(cx, |app, cx| {
@@ -533,6 +637,7 @@ impl gpui_kit::Render for WaddleWindow {
                                 Button::new("hud-expand")
                                     .ghost()
                                     .with_size(Size::XSmall)
+                                    .icon(IconName::Headphones)
                                     .label("Details")
                                     .on_click(move |_, _, cx| {
                                         app_expand.update(cx, |app, cx| {
@@ -545,6 +650,7 @@ impl gpui_kit::Render for WaddleWindow {
                                 Button::new("hud-hangup")
                                     .danger()
                                     .with_size(Size::XSmall)
+                                    .icon(IconName::PhoneOff)
                                     .label("Hang Up")
                                     .on_click(move |_, _, cx| {
                                         app_hangup.update(cx, |app, cx| {
@@ -572,32 +678,147 @@ impl gpui_kit::Render for WaddleWindow {
             SurfaceTab::People => self.people.clone().into_any_element(),
         });
 
-        match modal_kind_tag {
-            1 => main_col = main_col.child(self.gif_picker.clone()),
-            2 => main_col = main_col.child(self.sticker_picker.clone()),
-            3 => main_col = main_col.child(self.profile_dialog.clone()),
-            4 => main_col = main_col.child(self.create_room.clone()),
-            5 => main_col = main_col.child(self.remote_servers.clone()),
-            6 => {
-                if let Some((_, rd)) = &self.room_details {
-                    main_col = main_col.child(rd.clone());
-                }
-            }
-            7 => {
-                if let Some((_, ps)) = &self.person_sheet {
-                    main_col = main_col.child(ps.clone());
-                }
-            }
-            8 => main_col = main_col.child(self.quick_switcher.clone()),
-            9 => main_col = main_col.child(self.preferences.clone()),
-            10 => main_col = main_col.child(self.shortcuts.clone()),
-            11 => main_col = main_col.child(self.admin_view.clone()),
-            12 => main_col = main_col.child(self.calls_view.clone()),
-            _ => {}
+        shell = shell.child(main_col);
+
+        let modal_elem: Option<AnyElement> = match modal_kind_tag {
+            1 => Some(self.gif_picker.clone().into_any_element()),
+            2 => Some(self.sticker_picker.clone().into_any_element()),
+            3 => Some(self.profile_dialog.clone().into_any_element()),
+            4 => Some(self.create_room.clone().into_any_element()),
+            5 => Some(self.remote_servers.clone().into_any_element()),
+            6 => self
+                .room_details
+                .as_ref()
+                .map(|(_, rd)| rd.clone().into_any_element()),
+            7 => self
+                .person_sheet
+                .as_ref()
+                .map(|(_, ps)| ps.clone().into_any_element()),
+            8 => Some(self.quick_switcher.clone().into_any_element()),
+            9 => Some(self.preferences.clone().into_any_element()),
+            10 => Some(self.shortcuts.clone().into_any_element()),
+            11 => Some(self.admin_view.clone().into_any_element()),
+            12 => Some(self.calls_view.clone().into_any_element()),
+            _ => None,
+        };
+
+        if let Some(modal_view) = modal_elem {
+            let app_dismiss_modal = self.app.clone();
+            shell = shell.child(
+                div()
+                    .id("modal-scrim")
+                    .absolute()
+                    .inset_0()
+                    .bg(tokens.scrim)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        app_dismiss_modal.update(cx, |app, cx| {
+                            app.modal = OverlayModal::None;
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .max_w_full()
+                            .max_h_full()
+                            .rounded(px(20.))
+                            .shadow(tokens.elev_3())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(modal_view),
+                    ),
+            );
         }
 
-        shell.child(main_col).into_any_element()
+        shell.into_any_element()
     }
+}
+
+fn avatar_tile(name: &str, size_px: f32, selected: bool, chrome: &PolarTokens) -> gpui_kit::Div {
+    let mut tile = avatar_circle(name, size_px, chrome)
+        .rounded(px(12.))
+        .border_2()
+        .border_color(if selected {
+            chrome.action
+        } else {
+            chrome.border_soft
+        });
+    if selected {
+        tile = tile.shadow(chrome.elev_1());
+    }
+    tile
+}
+
+fn sidebar_nav_row(
+    id: &'static str,
+    icon_name: IconName,
+    label: impl Into<gpui_kit::SharedString>,
+    selected: bool,
+    badge: Option<(usize, bool)>,
+    chrome: &PolarTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let mut row = div()
+        .id(id)
+        .role(Role::Button)
+        .relative()
+        .h(px(34.))
+        .w_full()
+        .px(px(10.))
+        .rounded(px(10.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(chrome.state_hover))
+        .on_click(on_click);
+
+    if selected {
+        row = row.bg(chrome.state_selected).child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(7.))
+                .bottom(px(7.))
+                .w(px(3.))
+                .rounded_r(px(3.))
+                .bg(chrome.action),
+        );
+    }
+
+    let ink = if selected { chrome.fg } else { chrome.fg_muted };
+    let icon_ink = if selected {
+        chrome.action
+    } else {
+        chrome.fg_soft
+    };
+
+    row.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .min_w_0()
+            .child(icon(icon_name, 15., icon_ink))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(ink)
+                    .when(selected, |d| d.font_semibold())
+                    .child(label.into()),
+            ),
+    )
+    .when_some(badge, |r, (count, mention)| {
+        r.when(count > 0, |r2| {
+            r2.child(unread_pill(count, mention, chrome))
+        })
+    })
+    .test_support()
 }
 
 impl WaddleWindow {
@@ -608,20 +829,33 @@ impl WaddleWindow {
         surface: SurfaceTab,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tokens = polar_tokens(cx);
+        let chrome = chrome_tokens();
         let model = self.app.read(cx);
         let acc = model.coordinator.active();
         let header_title = acc
             .map(|a| a.own_domain())
             .unwrap_or_else(|| "Waddle".into());
+        let is_connected = acc.is_some_and(|a| a.status() == AccountStatus::Connected);
         let inbox_unread = acc.map_or(0, |a| a.inbox.total_unread as usize);
         let own_nick = acc.map(|a| a.own_nick()).unwrap_or_else(|| "Me".into());
+        let presence_kind = match acc.map(|a| a.presence.mode) {
+            Some(PresenceMode::Automatic) | Some(PresenceMode::Online) => {
+                if is_connected {
+                    PresenceKind::Available
+                } else {
+                    PresenceKind::Offline
+                }
+            }
+            Some(PresenceMode::Away) => PresenceKind::Away,
+            Some(PresenceMode::Dnd) => PresenceKind::Dnd,
+            None => PresenceKind::Offline,
+        };
         let status_label = acc
             .map(|a| match a.presence.mode {
-                crate::core::session::presence::PresenceMode::Automatic => "Online (Auto)",
-                crate::core::session::presence::PresenceMode::Online => "Online",
-                crate::core::session::presence::PresenceMode::Away => "Away",
-                crate::core::session::presence::PresenceMode::Dnd => "Do not disturb",
+                PresenceMode::Automatic => "Online (Auto)",
+                PresenceMode::Online => "Online",
+                PresenceMode::Away => "Away",
+                PresenceMode::Dnd => "Do not disturb",
             })
             .unwrap_or("Offline");
         let convs = acc.map(|a| a.conversations.clone()).unwrap_or_default();
@@ -629,6 +863,8 @@ impl WaddleWindow {
 
         let app_plus = cx.entity().clone();
         let app_collapse = self.app.clone();
+        let app_jump = self.app.clone();
+        let qs_focus = self.quick_switcher.clone();
         let app_inbox = self.app.clone();
         let app_people = self.app.clone();
         let app_feed = self.app.clone();
@@ -665,37 +901,97 @@ impl WaddleWindow {
                     continue;
                 }
             }
-            let selected = active_conv.as_deref() == Some(conv.key().as_str());
+            let selected =
+                active_conv.as_deref() == Some(conv.key().as_str()) && surface == SurfaceTab::Chat;
+            let unread = conv.unread as usize;
+            let mention = conv.mention_unread > 0;
             let app_pick = self.app.clone();
             let ckey = conv.key();
-            let prefix = if conv.kind == ConversationKind::Room {
-                "# "
-            } else {
-                "@ "
-            };
-            let btn =
-                Button::new(("conv-item", ix))
-                    .with_size(Size::Small)
-                    .label(if conv.unread > 0 {
-                        format!("{prefix}{} ({})", conv.name, conv.unread)
-                    } else {
-                        format!("{prefix}{}", conv.name)
+
+            let mut row = div()
+                .id(("conv-item", ix))
+                .relative()
+                .h(px(34.))
+                .w_full()
+                .px(px(10.))
+                .rounded(px(10.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(chrome.state_hover))
+                .on_click(move |_, window, cx| {
+                    app_pick.update(cx, |app, cx| {
+                        app.select_conversation(&ckey, Some(window), cx);
                     });
-            let btn = if selected && surface == SurfaceTab::Chat {
-                btn.secondary()
-            } else {
-                btn.ghost()
-            }
-            .on_click(move |_, window, cx| {
-                app_pick.update(cx, |app, cx| {
-                    app.select_conversation(&ckey, Some(window), cx);
                 });
-            });
+
+            if selected {
+                row = row.bg(chrome.state_selected).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(7.))
+                        .bottom(px(7.))
+                        .w(px(3.))
+                        .rounded_r(px(3.))
+                        .bg(chrome.action),
+                );
+            }
+
+            let leading: AnyElement = if conv.kind == ConversationKind::Room {
+                let icon_name = if conv.members_only == Some(true) {
+                    IconName::Lock
+                } else if conv.flavor == Flavor::Forum {
+                    IconName::MessageSquare
+                } else {
+                    IconName::Hash
+                };
+                icon(
+                    icon_name,
+                    15.,
+                    if selected {
+                        chrome.action
+                    } else {
+                        chrome.fg_soft
+                    },
+                )
+                .into_any_element()
+            } else {
+                avatar_circle(&conv.name, 22., &chrome).into_any_element()
+            };
+
+            let name_color = if selected || unread > 0 {
+                chrome.fg
+            } else {
+                chrome.fg_muted
+            };
+
+            let row = row
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .child(leading)
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(name_color)
+                                .when(selected || unread > 0, |d| d.font_semibold())
+                                .child(conv.name.clone()),
+                        ),
+                )
+                .when(unread > 0, |r| {
+                    r.child(unread_pill(unread, mention, &chrome))
+                });
 
             if conv.kind == ConversationKind::Room {
-                rooms_col = rooms_col.child(btn);
+                rooms_col = rooms_col.child(row);
             } else {
-                dms_col = dms_col.child(btn);
+                dms_col = dms_col.child(row);
             }
         }
 
@@ -703,269 +999,361 @@ impl WaddleWindow {
             .id("waddle-sidebar")
             .role(Role::Navigation)
             .test_support()
-            .w(px(264.))
+            .w(px(272.))
             .h_full()
-            .bg(tokens.surface)
+            .bg(chrome.bg_rail)
             .border_r_1()
-            .border_color(tokens.border_soft)
+            .border_color(chrome.border_soft)
+            .text_color(chrome.fg)
             .flex()
             .flex_col()
+            // Top workspace header (56px)
             .child(
                 div()
-                    .p(px(12.))
+                    .h(px(56.))
+                    .px(px(14.))
                     .border_b_1()
-                    .border_color(tokens.border_soft)
+                    .border_color(chrome.border_soft)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Label::new(header_title).font_semibold())
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
-                            .gap(px(4.))
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .child(waddle_home_tile(28., &chrome))
                             .child(
-                                Button::new("sb-plus")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("+")
-                                    .accessibility_label("Workspace menu")
-                                    .on_click(move |_, _, cx| {
-                                        app_plus.update(cx, |w, cx| {
-                                            w.show_plus_menu = !w.show_plus_menu;
-                                            cx.notify();
-                                        });
-                                    }),
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(16.))
+                                    .font_bold()
+                                    .text_color(chrome.fg)
+                                    .child(header_title),
                             )
-                            .child(
-                                Button::new("sb-collapse")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("‹")
-                                    .accessibility_label("Collapse sidebar")
-                                    .on_click(move |_, _, cx| {
-                                        app_collapse.update(cx, |app, cx| {
-                                            app.sidebar_collapsed = true;
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
+                            .when(is_connected, |r| {
+                                r.child(div().w(px(7.)).h(px(7.)).rounded_full().bg(chrome.live))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(chrome_icon_btn(
+                                "sb-plus",
+                                IconName::Plus,
+                                &chrome,
+                                move |_, _, cx| {
+                                    app_plus.update(cx, |w, cx| {
+                                        w.show_plus_menu = !w.show_plus_menu;
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                            .child(chrome_icon_btn(
+                                "sb-collapse",
+                                IconName::PanelLeft,
+                                &chrome,
+                                move |_, _, cx| {
+                                    app_collapse.update(cx, |app, cx| {
+                                        app.sidebar_collapsed = true;
+                                        cx.notify();
+                                    });
+                                },
+                            )),
                     ),
+            )
+            // Quick Jump Trigger (Ctrl+K)
+            .child(
+                div().px(px(10.)).pt(px(10.)).pb(px(4.)).child(
+                    div()
+                        .id("sb-quick-jump")
+                        .h(px(36.))
+                        .px(px(10.))
+                        .rounded(px(10.))
+                        .bg(chrome.surface)
+                        .border_1()
+                        .border_color(chrome.border_soft)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(chrome.surface_2).border_color(chrome.border))
+                        .on_click(move |_, window, cx| {
+                            app_jump.update(cx, |app, cx| {
+                                app.modal = OverlayModal::QuickSwitcher;
+                                cx.notify();
+                            });
+                            qs_focus.read(cx).focus_query(cx).focus(window, cx);
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(IconName::Search, 14., chrome.fg_soft))
+                                .child(
+                                    div().text_xs().text_color(chrome.fg_soft).child("Jump to…"),
+                                ),
+                        )
+                        .child(kbd_cap("Ctrl K", &chrome)),
+                ),
             )
             .when(self.show_plus_menu, |col| {
                 col.child(
                     div()
-                        .p(px(8.))
-                        .bg(tokens.surface_2)
-                        .border_b_1()
-                        .border_color(tokens.border_soft)
+                        .mx(px(10.))
+                        .mb(px(6.))
+                        .p(px(6.))
+                        .rounded(px(12.))
+                        .bg(chrome.surface)
+                        .border_1()
+                        .border_color(chrome.border)
+                        .shadow(chrome.elev_2())
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            Button::new("menu-new-room")
-                                .ghost()
-                                .with_size(Size::XSmall)
-                                .label("New Room")
-                                .on_click({
-                                    let sh = cx.entity().clone();
-                                    move |_, _, cx| {
-                                        sh.update(cx, |w, _| w.show_plus_menu = false);
-                                        app_new_room.update(cx, |app, cx| {
-                                            app.modal = OverlayModal::CreateRoom;
-                                            cx.notify();
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("menu-remote-servers")
-                                .ghost()
-                                .with_size(Size::XSmall)
-                                .label("Remote Servers")
-                                .on_click({
-                                    let sh = cx.entity().clone();
-                                    move |_, _, cx| {
-                                        sh.update(cx, |w, _| w.show_plus_menu = false);
-                                        app_remote.update(cx, |app, cx| {
-                                            app.modal = OverlayModal::RemoteServers;
-                                            cx.notify();
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("menu-add-account")
-                                .ghost()
-                                .with_size(Size::XSmall)
-                                .label("Add Account")
-                                .on_click({
-                                    let sh = cx.entity().clone();
-                                    move |_, window, cx| {
-                                        sh.update(cx, |w, _| w.show_plus_menu = false);
-                                        app_add_acc.update(cx, |app, cx| {
-                                            app.open_auth_flow(None, true, window, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("menu-shortcuts")
-                                .ghost()
-                                .with_size(Size::XSmall)
-                                .label("Shortcuts")
-                                .on_click({
-                                    let sh = cx.entity().clone();
-                                    move |_, _, cx| {
-                                        sh.update(cx, |w, _| w.show_plus_menu = false);
-                                        app_shortcuts.update(cx, |app, cx| {
-                                            app.modal = OverlayModal::Shortcuts;
-                                            cx.notify();
-                                        });
-                                    }
-                                }),
-                        ),
+                        .gap(px(2.))
+                        .child(chrome_menu_row(
+                            "menu-new-room",
+                            IconName::Hash,
+                            "New Room",
+                            &chrome,
+                            {
+                                let sh = cx.entity().clone();
+                                move |_, _, cx| {
+                                    sh.update(cx, |w, _| w.show_plus_menu = false);
+                                    app_new_room.update(cx, |app, cx| {
+                                        app.modal = OverlayModal::CreateRoom;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ))
+                        .child(chrome_menu_row(
+                            "menu-remote-servers",
+                            IconName::Globe,
+                            "Remote Servers",
+                            &chrome,
+                            {
+                                let sh = cx.entity().clone();
+                                move |_, _, cx| {
+                                    sh.update(cx, |w, _| w.show_plus_menu = false);
+                                    app_remote.update(cx, |app, cx| {
+                                        app.modal = OverlayModal::RemoteServers;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ))
+                        .child(chrome_menu_row(
+                            "menu-add-account",
+                            IconName::User,
+                            "Add Account",
+                            &chrome,
+                            {
+                                let sh = cx.entity().clone();
+                                move |_, window, cx| {
+                                    sh.update(cx, |w, _| w.show_plus_menu = false);
+                                    app_add_acc.update(cx, |app, cx| {
+                                        app.open_auth_flow(None, true, window, cx);
+                                    });
+                                }
+                            },
+                        ))
+                        .child(chrome_menu_row(
+                            "menu-shortcuts",
+                            IconName::Keyboard,
+                            "Keyboard Shortcuts",
+                            &chrome,
+                            {
+                                let sh = cx.entity().clone();
+                                move |_, _, cx| {
+                                    sh.update(cx, |w, _| w.show_plus_menu = false);
+                                    app_shortcuts.update(cx, |app, cx| {
+                                        app.modal = OverlayModal::Shortcuts;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        )),
                 )
             })
             // Primary navigation tabs
             .child(
                 div()
-                    .p(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
                     .border_b_1()
-                    .border_color(tokens.border_soft)
-                    .child(
-                        Button::new("nav-inbox")
-                            .with_size(Size::Small)
-                            .label(if inbox_unread > 0 {
-                                format!("Inbox ({inbox_unread})")
-                            } else {
-                                "Inbox".into()
-                            })
-                            .with_variant(if surface == SurfaceTab::Inbox {
-                                gpui_kit::component::button::ButtonVariant::Secondary
-                            } else {
-                                gpui_kit::component::button::ButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, cx| {
-                                app_inbox.update(cx, |app, cx| {
-                                    app.surface = SurfaceTab::Inbox;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("nav-people")
-                            .with_size(Size::Small)
-                            .label("People")
-                            .with_variant(if surface == SurfaceTab::People {
-                                gpui_kit::component::button::ButtonVariant::Secondary
-                            } else {
-                                gpui_kit::component::button::ButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, cx| {
-                                app_people.update(cx, |app, cx| {
-                                    app.surface = SurfaceTab::People;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("nav-feed")
-                            .with_size(Size::Small)
-                            .label("Feed & Stories")
-                            .with_variant(if surface == SurfaceTab::Feed {
-                                gpui_kit::component::button::ButtonVariant::Secondary
-                            } else {
-                                gpui_kit::component::button::ButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, cx| {
-                                app_feed.update(cx, |app, cx| {
-                                    app.surface = SurfaceTab::Feed;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("nav-calendar")
-                            .with_size(Size::Small)
-                            .label("Calendar")
-                            .with_variant(if surface == SurfaceTab::Calendar {
-                                gpui_kit::component::button::ButtonVariant::Secondary
-                            } else {
-                                gpui_kit::component::button::ButtonVariant::Ghost
-                            })
-                            .on_click(move |_, _, cx| {
-                                app_cal.update(cx, |app, cx| {
-                                    app.surface = SurfaceTab::Calendar;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("nav-servers-mode")
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .label(match servers_view {
-                                ServersView::Together => "Servers: Together",
-                                ServersView::Isolated => "Servers: Isolated",
-                            })
-                            .on_click(move |_, _, cx| {
-                                app_toggle_srv.update(cx, |app, cx| {
-                                    app.coordinator.settings.servers_view =
-                                        match app.coordinator.settings.servers_view {
-                                            ServersView::Together => ServersView::Isolated,
-                                            ServersView::Isolated => ServersView::Together,
-                                        };
-                                    let _ = app.coordinator.settings.save();
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .when(
-                        servers_view == ServersView::Isolated && !server_domains.is_empty(),
-                        |col| {
-                            let mut row = div().flex().flex_wrap().gap(px(4.));
-                            for (s_ix, domain) in server_domains.iter().enumerate() {
-                                let app_srv = self.app.clone();
-                                let d = domain.clone();
-                                let is_sel = selected_server.as_ref() == Some(domain);
-                                let b = Button::new(("srv-filter", s_ix))
-                                    .with_size(Size::XSmall)
-                                    .label(domain.clone());
-                                let b = if is_sel { b.primary() } else { b.secondary() };
-                                row = row.child(b.on_click(move |_, _, cx| {
-                                    app_srv.update(cx, |app, cx| {
-                                        app.coordinator.settings.active_server = Some(d.clone());
-                                        let _ = app.coordinator.settings.save();
-                                        cx.notify();
-                                    });
-                                }));
-                            }
-                            col.child(row)
+                    .border_color(chrome.border_soft)
+                    .child(sidebar_nav_row(
+                        "nav-inbox",
+                        IconName::Inbox,
+                        "Inbox",
+                        surface == SurfaceTab::Inbox,
+                        Some((inbox_unread, false)),
+                        &chrome,
+                        move |_, _, cx| {
+                            app_inbox.update(cx, |app, cx| {
+                                app.surface = SurfaceTab::Inbox;
+                                cx.notify();
+                            });
                         },
-                    ),
+                    ))
+                    .child(sidebar_nav_row(
+                        "nav-people",
+                        IconName::Users,
+                        "People",
+                        surface == SurfaceTab::People,
+                        None,
+                        &chrome,
+                        move |_, _, cx| {
+                            app_people.update(cx, |app, cx| {
+                                app.surface = SurfaceTab::People;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(sidebar_nav_row(
+                        "nav-feed",
+                        IconName::Compass,
+                        "Feed & Stories",
+                        surface == SurfaceTab::Feed,
+                        None,
+                        &chrome,
+                        move |_, _, cx| {
+                            app_feed.update(cx, |app, cx| {
+                                app.surface = SurfaceTab::Feed;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(sidebar_nav_row(
+                        "nav-calendar",
+                        IconName::Calendar,
+                        "Calendar",
+                        surface == SurfaceTab::Calendar,
+                        None,
+                        &chrome,
+                        move |_, _, cx| {
+                            app_cal.update(cx, |app, cx| {
+                                app.surface = SurfaceTab::Calendar;
+                                cx.notify();
+                            });
+                        },
+                    )),
             )
-            // Rooms & Direct Messages
+            // Scrollable Rooms & Direct Messages
             .child(
                 div()
+                    .id("sidebar-scroll")
                     .flex_1()
-                    .overflow_hidden()
-                    .p(px(8.))
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .p(px(10.))
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(px(14.))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(px(4.))
                             .child(
-                                Label::new("ROOMS")
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(tokens.fg_soft),
+                                div()
+                                    .px(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_bold()
+                                            .text_color(chrome.fg_soft)
+                                            .child("ROOMS"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("nav-servers-mode")
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .text_size(px(11.))
+                                            .text_color(chrome.fg_muted)
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(chrome.state_hover).text_color(chrome.fg)
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                app_toggle_srv.update(cx, |app, cx| {
+                                                    app.coordinator.settings.servers_view =
+                                                        match app.coordinator.settings.servers_view
+                                                        {
+                                                            ServersView::Together => {
+                                                                ServersView::Isolated
+                                                            }
+                                                            ServersView::Isolated => {
+                                                                ServersView::Together
+                                                            }
+                                                        };
+                                                    let _ = app.coordinator.settings.save();
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .child(icon(IconName::Server, 11., chrome.fg_soft))
+                                            .child(match servers_view {
+                                                ServersView::Together => "Together",
+                                                ServersView::Isolated => "By server",
+                                            }),
+                                    ),
+                            )
+                            .when(
+                                servers_view == ServersView::Isolated && !server_domains.is_empty(),
+                                |col| {
+                                    let mut row = div().px(px(4.)).flex().flex_wrap().gap(px(4.));
+                                    for (s_ix, domain) in server_domains.iter().enumerate() {
+                                        let app_srv = self.app.clone();
+                                        let d = domain.clone();
+                                        let is_sel = selected_server.as_ref() == Some(domain);
+                                        let chip = div()
+                                            .id(("srv-filter", s_ix))
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .text_size(px(11.))
+                                            .font_semibold()
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                app_srv.update(cx, |app, cx| {
+                                                    app.coordinator.settings.active_server =
+                                                        Some(d.clone());
+                                                    let _ = app.coordinator.settings.save();
+                                                    cx.notify();
+                                                });
+                                            });
+                                        let chip = if is_sel {
+                                            chip.bg(chrome.action)
+                                                .border_color(chrome.action)
+                                                .text_color(chrome.action_fg)
+                                        } else {
+                                            chip.bg(chrome.surface)
+                                                .border_color(chrome.border_soft)
+                                                .text_color(chrome.fg_muted)
+                                                .hover(|s| s.bg(chrome.state_hover))
+                                        };
+                                        row = row.child(chip.child(domain.clone()));
+                                    }
+                                    col.child(row)
+                                },
                             )
                             .child(rooms_col),
                     )
@@ -973,22 +1361,25 @@ impl WaddleWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(px(4.))
                             .child(
-                                Label::new("DIRECT MESSAGES")
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(tokens.fg_soft),
+                                div()
+                                    .px(px(6.))
+                                    .text_size(px(11.))
+                                    .font_bold()
+                                    .text_color(chrome.fg_soft)
+                                    .child("DIRECT MESSAGES"),
                             )
                             .child(dms_col),
                     ),
             )
-            // Bottom profile / settings footer
+            // Bottom profile / settings footer (60px)
             .child(
                 div()
-                    .p(px(10.))
+                    .h(px(60.))
+                    .px(px(10.))
                     .border_t_1()
-                    .border_color(tokens.border_soft)
+                    .border_color(chrome.border_soft)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -996,42 +1387,109 @@ impl WaddleWindow {
                     .child(
                         div()
                             .id("sb-profile")
+                            .flex_1()
+                            .min_w_0()
+                            .p(px(6.))
+                            .rounded(px(10.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(10.))
                             .cursor_pointer()
+                            .hover(|s| s.bg(chrome.state_hover))
                             .on_click(move |_, _, cx| {
                                 app_prof.update(cx, |app, cx| {
                                     app.modal = OverlayModal::Profile;
                                     cx.notify();
                                 });
                             })
-                            .child(Avatar::new().name(own_nick.clone()).with_size(Size::Small))
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(avatar_circle(&own_nick, 32., &chrome))
+                                    .child(div().absolute().right(px(-2.)).bottom(px(-2.)).child(
+                                        presence_dot(presence_kind, 9., chrome.bg_rail, &chrome),
+                                    )),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .child(Label::new(own_nick).text_xs().font_semibold())
+                                    .min_w_0()
                                     .child(
-                                        Label::new(status_label)
+                                        div()
                                             .text_xs()
-                                            .text_color(tokens.fg_soft),
+                                            .font_semibold()
+                                            .text_color(chrome.fg)
+                                            .child(own_nick),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(chrome.fg_soft)
+                                            .child(status_label),
                                     ),
                             ),
                     )
-                    .child(
-                        Button::new("sb-prefs")
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .label("Prefs")
-                            .accessibility_label("Open preferences")
-                            .on_click(move |_, _, cx| {
-                                app_prefs.update(cx, |app, cx| {
-                                    app.modal = OverlayModal::Preferences;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
+                    .child(chrome_icon_btn(
+                        "sb-prefs",
+                        IconName::Settings,
+                        &chrome,
+                        move |_, _, cx| {
+                            app_prefs.update(cx, |app, cx| {
+                                app.modal = OverlayModal::Preferences;
+                                cx.notify();
+                            });
+                        },
+                    )),
             )
     }
+}
+
+fn chrome_icon_btn(
+    id: &'static str,
+    icon_name: IconName,
+    chrome: &PolarTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .w(px(28.))
+        .h(px(28.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(chrome.state_hover))
+        .on_click(on_click)
+        .child(icon(icon_name, 15., chrome.fg_muted))
+        .test_support()
+}
+
+fn chrome_menu_row(
+    id: &'static str,
+    icon_name: IconName,
+    label: &'static str,
+    chrome: &PolarTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .h(px(30.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .text_xs()
+        .font_semibold()
+        .text_color(chrome.fg)
+        .hover(|s| s.bg(chrome.state_hover))
+        .on_click(on_click)
+        .child(icon(icon_name, 13., chrome.fg_muted))
+        .child(label)
+        .test_support()
 }

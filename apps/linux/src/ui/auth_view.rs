@@ -4,15 +4,16 @@
 //! 3. Device verification code + browser launch + background poll
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         label::Label,
         Sizable, Size, StyledExt,
     },
-    div,
+    div, img, linear_color_stop, linear_gradient,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    px, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, ImageSource,
     InteractiveElement, IntoElement, Role, StatefulInteractiveElement, Subscription,
     TestSupportExt, Window,
 };
@@ -24,6 +25,7 @@ use crate::core::keyring::{CredentialStore, StoredAccount};
 use crate::core::runtime;
 use crate::platform::portals;
 use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY, MONO_FONT_FAMILY};
+use crate::ui::brand::{icon, spot_conversation_image, spot_error_image, waddle_wordmark};
 
 #[derive(Clone)]
 pub enum AuthStep {
@@ -47,6 +49,7 @@ pub struct AuthView {
     domain_input: Entity<InputState>,
     step: AuthStep,
     busy: bool,
+    copied: bool,
     status_note: Option<String>,
     error: Option<String>,
     allow_cancel: bool,
@@ -81,6 +84,7 @@ impl AuthView {
             domain_input,
             step: AuthStep::Domain,
             busy: false,
+            copied: false,
             status_note: None,
             error: None,
             allow_cancel,
@@ -105,6 +109,7 @@ impl AuthView {
             return;
         }
         self.busy = true;
+        self.copied = false;
         self.error = None;
         self.status_note = Some("Discovering server endpoints…".into());
         let http = self.api_http.clone();
@@ -157,6 +162,7 @@ impl AuthView {
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
+        self.copied = false;
         self.error = None;
         self.status_note = Some(format!("Starting sign-in with {}…", provider.display_name));
         let server = client.server().clone();
@@ -277,6 +283,7 @@ impl AuthView {
     fn cancel_or_back(&mut self, cx: &mut Context<Self>) {
         self.poll_generation = self.poll_generation.saturating_add(1);
         self.busy = false;
+        self.copied = false;
         self.status_note = None;
         self.error = None;
         match self.step {
@@ -297,6 +304,72 @@ impl gpui_kit::Render for AuthView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = polar_tokens(cx);
         let entity = cx.entity().clone();
+        let spot_image = if self.error.is_some() {
+            spot_error_image()
+        } else {
+            spot_conversation_image()
+        };
+        let active_step_ix = match &self.step {
+            AuthStep::Domain => 0usize,
+            AuthStep::ChooseProvider { .. } => 1,
+            AuthStep::VerifyCode { .. } => 2,
+        };
+        let backdrop = if tokens.is_dark {
+            linear_gradient(
+                180.,
+                linear_color_stop(tokens.sea_shallow, 0.),
+                linear_color_stop(tokens.bg, 0.55),
+            )
+        } else {
+            linear_gradient(
+                180.,
+                linear_color_stop(tokens.sea, 0.),
+                linear_color_stop(tokens.bg, 0.55),
+            )
+        };
+
+        let mut step_pills = div().flex().items_center().gap(px(8.));
+        for (ix, label) in ["1  Server", "2  Provider", "3  Approve"]
+            .into_iter()
+            .enumerate()
+        {
+            let active = ix == active_step_ix;
+            let done = ix < active_step_ix;
+            let (pill_bg, pill_border, pill_fg) = if active {
+                (tokens.action_subtle, tokens.action, tokens.action_text)
+            } else if done {
+                (tokens.live_subtle, tokens.live, tokens.live_text)
+            } else {
+                (tokens.surface_2, tokens.border_soft, tokens.fg_soft)
+            };
+            step_pills = step_pills.child(
+                div()
+                    .flex_1()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.))
+                    .when(done, |r| {
+                        r.child(icon(IconName::Check, 12., tokens.live_text))
+                    })
+                    .when(active, |r| {
+                        r.child(div().w(px(6.)).h(px(6.)).rounded_full().bg(tokens.action))
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(pill_fg)
+                            .child(label),
+                    ),
+            );
+        }
 
         div()
             .id("auth-screen")
@@ -305,212 +378,459 @@ impl gpui_kit::Render for AuthView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(tokens.bg)
+            .bg(backdrop)
             .text_color(tokens.fg)
             .items_center()
             .justify_center()
             .p(px(24.))
             .child(
                 div()
-                    .w(px(440.))
+                    .w(px(420.))
                     .max_w_full()
-                    .bg(tokens.surface)
-                    .border_1()
-                    .border_color(tokens.border)
-                    .rounded(px(12.))
-                    .p(px(24.))
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
+                    .items_center()
+                    .gap(px(20.))
+                    // 1. Brand mark + wordmark + headline
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
+                            .items_center()
+                            .gap(px(8.))
+                            .child(img(ImageSource::Image(spot_image)).w(px(120.)).h(px(120.)))
+                            .child(waddle_wordmark(28., &tokens))
                             .child(
-                                Label::new("Sign in to Waddle")
+                                div()
                                     .font_family(DISPLAY_FONT_FAMILY)
-                                    .text_xl()
-                                    .font_bold(),
+                                    .text_size(px(24.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Sign in to Waddle"),
                             )
                             .child(
-                                Label::new("Connect to your Waddle or XMPP home server")
+                                div()
                                     .text_sm()
-                                    .text_color(tokens.fg_muted),
+                                    .text_center()
+                                    .text_color(tokens.fg_muted)
+                                    .child("Rooms, threads, and the people in them."),
                             ),
                     )
-                    .when_some(self.error.clone(), |this, err| {
-                        this.child(
-                            div()
-                                .id("auth-error")
-                                .role(Role::Status)
-                                .test_support()
-                                .p(px(10.))
-                                .rounded(px(8.))
-                                .bg(tokens.danger_subtle)
-                                .border_1()
-                                .border_color(tokens.danger)
-                                .text_color(tokens.danger_text)
-                                .text_sm()
-                                .child(err),
-                        )
-                    })
-                    .when_some(self.status_note.clone(), |this, note| {
-                        this.child(
-                            div()
-                                .id("auth-status")
-                                .text_sm()
-                                .text_color(tokens.fg_muted)
-                                .child(note),
-                        )
-                    })
-                    .child(match &self.step {
-                        AuthStep::Domain => {
-                            let submit_ent = entity.clone();
-                            let cancel_ent = entity.clone();
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.))
-                                .child(Input::new(&self.domain_input).with_size(Size::Large))
-                                .child(
+                    // 2. Elevated Polar Huddle sign-in card
+                    .child(
+                        div()
+                            .w_full()
+                            .bg(tokens.surface)
+                            .border_1()
+                            .border_color(tokens.border)
+                            .rounded(px(20.))
+                            .shadow(tokens.elev_3())
+                            .p(px(24.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(16.))
+                            .child(step_pills)
+                            .when_some(self.error.clone(), |this, err| {
+                                this.child(
                                     div()
+                                        .id("auth-error")
+                                        .role(Role::Status)
+                                        .test_support()
+                                        .p(px(12.))
+                                        .rounded(px(12.))
+                                        .bg(tokens.danger_subtle)
+                                        .border_1()
+                                        .border_color(tokens.danger)
                                         .flex()
+                                        .items_center()
                                         .gap(px(8.))
-                                        .justify_end()
-                                        .when(self.allow_cancel, |row| {
-                                            row.child(
-                                                Button::new("auth-cancel")
-                                                    .secondary()
-                                                    .label("Cancel")
-                                                    .on_click(move |_, _, cx| {
-                                                        cancel_ent.update(cx, |v, cx| {
-                                                            v.cancel_or_back(cx);
-                                                        });
-                                                    }),
-                                            )
-                                        })
+                                        .child(icon(IconName::Info, 15., tokens.danger_text))
                                         .child(
-                                            Button::new("auth-continue")
-                                                .primary()
-                                                .label(if self.busy {
-                                                    "Connecting…"
-                                                } else {
-                                                    "Continue"
-                                                })
-                                                .accessibility_label("Continue sign-in")
-                                                .on_click(move |_, _, cx| {
-                                                    submit_ent.update(cx, |v, cx| {
-                                                        v.submit_domain(cx);
-                                                    });
-                                                }),
+                                            div()
+                                                .flex_1()
+                                                .text_sm()
+                                                .text_color(tokens.danger_text)
+                                                .child(err),
                                         ),
                                 )
-                        }
-                        AuthStep::ChooseProvider { client, providers } => {
-                            let client = client.clone();
-                            let back_ent = entity.clone();
-                            let mut col = div().flex().flex_col().gap(px(8.)).child(
-                                Label::new("Choose an identity provider")
-                                    .text_sm()
-                                    .text_color(tokens.fg_muted),
-                            );
-                            for (idx, provider) in providers.iter().cloned().enumerate() {
-                                let pick_ent = entity.clone();
-                                let c = client.clone();
-                                let p = provider.clone();
-                                col = col.child(
-                                    Button::new(("provider", idx))
-                                        .primary()
-                                        .label(provider.display_name)
-                                        .on_click(move |_, _, cx| {
+                            })
+                            .when_some(self.status_note.clone(), |this, note| {
+                                this.child(
+                                    div()
+                                        .id("auth-status")
+                                        .px(px(12.))
+                                        .py(px(8.))
+                                        .rounded(px(10.))
+                                        .bg(tokens.live_subtle)
+                                        .border_1()
+                                        .border_color(tokens.live)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .w(px(8.))
+                                                .h(px(8.))
+                                                .rounded_full()
+                                                .bg(tokens.live),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(tokens.live_text)
+                                                .child(note),
+                                        ),
+                                )
+                            })
+                            .child(match &self.step {
+                                AuthStep::Domain => {
+                                    let submit_ent = entity.clone();
+                                    let cancel_ent = entity.clone();
+                                    let input_for_preset = self.domain_input.clone();
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(14.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(6.))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_bold()
+                                                                .text_color(tokens.fg_soft)
+                                                                .child("HOMESERVER"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(5.))
+                                                                .child(
+                                                                    div()
+                                                                        .w(px(7.))
+                                                                        .h(px(7.))
+                                                                        .rounded_full()
+                                                                        .bg(tokens.live),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(tokens.fg_muted)
+                                                                        .child("XEP-0156"),
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    Input::new(&self.domain_input)
+                                                        .with_size(Size::Large),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tokens.fg_soft)
+                                                        .child("Try:"),
+                                                )
+                                                .child(
+                                                    Button::new("auth-preset-waddle")
+                                                        .outline()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(IconName::Globe)
+                                                        .label("waddle.social")
+                                                        .on_click(move |_, window, cx| {
+                                                            input_for_preset.update(cx, |s, cx| {
+                                                                s.set_value(
+                                                                    "waddle.social",
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                ),
+                                        )
+                                        .child(div().h(px(1.)).w_full().bg(tokens.border_soft))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap(px(8.))
+                                                .when(self.allow_cancel, |row| {
+                                                    row.child(
+                                                        Button::new("auth-cancel")
+                                                            .secondary()
+                                                            .with_size(Size::Large)
+                                                            .label("Cancel")
+                                                            .on_click(move |_, _, cx| {
+                                                                cancel_ent.update(cx, |v, cx| {
+                                                                    v.cancel_or_back(cx);
+                                                                });
+                                                            }),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new("auth-continue")
+                                                        .primary()
+                                                        .with_size(Size::Large)
+                                                        .flex_1()
+                                                        .icon(IconName::ArrowRight)
+                                                        .label(if self.busy {
+                                                            "Connecting…"
+                                                        } else {
+                                                            "Continue"
+                                                        })
+                                                        .accessibility_label("Continue sign-in")
+                                                        .on_click(move |_, _, cx| {
+                                                            submit_ent.update(cx, |v, cx| {
+                                                                v.submit_domain(cx);
+                                                            });
+                                                        }),
+                                                ),
+                                        )
+                                }
+                                AuthStep::ChooseProvider { client, providers } => {
+                                    let client = client.clone();
+                                    let server_host = client.server().to_string();
+                                    let back_ent = entity.clone();
+                                    let mut col = div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(12.))
+                                        .child(
+                                            div()
+                                                .px(px(12.))
+                                                .py(px(10.))
+                                                .rounded(px(12.))
+                                                .bg(tokens.surface_2)
+                                                .border_1()
+                                                .border_color(tokens.border_soft)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(8.))
+                                                        .child(
+                                                            div()
+                                                                .w(px(8.))
+                                                                .h(px(8.))
+                                                                .rounded_full()
+                                                                .bg(tokens.live),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_family(MONO_FONT_FAMILY)
+                                                                .text_xs()
+                                                                .font_semibold()
+                                                                .text_color(tokens.fg)
+                                                                .child(server_host),
+                                                        ),
+                                                )
+                                                .child(
+                                                    Button::new("auth-back-provider")
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(IconName::ArrowLeft)
+                                                        .label("Change")
+                                                        .on_click(move |_, _, cx| {
+                                                            back_ent.update(cx, |v, cx| {
+                                                                v.cancel_or_back(cx)
+                                                            });
+                                                        }),
+                                                ),
+                                        )
+                                        .child(div().h(px(1.)).w_full().bg(tokens.border_soft))
+                                        .child(
+                                            Label::new("Choose an identity provider")
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(tokens.fg_muted),
+                                        );
+                                    for (idx, provider) in providers.iter().cloned().enumerate() {
+                                        let pick_ent = entity.clone();
+                                        let c = client.clone();
+                                        let p = provider.clone();
+                                        let btn = Button::new(("provider", idx))
+                                            .with_size(Size::Large)
+                                            .icon(IconName::ArrowRight)
+                                            .label(provider.display_name);
+                                        let btn = if idx == 0 {
+                                            btn.primary()
+                                        } else {
+                                            btn.secondary()
+                                        };
+                                        col = col.child(btn.on_click(move |_, _, cx| {
                                             pick_ent.update(cx, |v, cx| {
                                                 v.start_device_flow(c.clone(), p.clone(), cx);
                                             });
-                                        }),
-                                );
-                            }
-                            col.child(
-                                Button::new("auth-back-provider")
-                                    .ghost()
-                                    .label("Back")
-                                    .on_click(move |_, _, cx| {
-                                        back_ent.update(cx, |v, cx| v.cancel_or_back(cx));
-                                    }),
-                            )
-                        }
-                        AuthStep::VerifyCode { server, grant } => {
-                            let user_code = grant.user_code.clone();
-                            let copy_code = user_code.clone();
-                            let open_url = grant.verification_url.clone();
-                            let back_ent = entity.clone();
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.))
-                                .child(
-                                    Label::new(format!(
-                                        "Approve sign-in on {} using this code:",
-                                        server
-                                    ))
-                                    .text_sm()
-                                    .text_color(tokens.fg_muted),
-                                )
-                                .child(
-                                    div()
-                                        .id("auth-device-code")
-                                        .p(px(14.))
-                                        .rounded(px(8.))
-                                        .bg(tokens.surface_code)
-                                        .border_1()
-                                        .border_color(tokens.border_soft)
-                                        .font_family(MONO_FONT_FAMILY)
-                                        .text_xl()
-                                        .font_bold()
-                                        .flex()
-                                        .justify_center()
-                                        .child(user_code),
-                                )
-                                .child(
+                                        }));
+                                    }
+                                    col
+                                }
+                                AuthStep::VerifyCode { server, grant } => {
+                                    let user_code = grant.user_code.clone();
+                                    let copy_code = user_code.clone();
+                                    let open_url = grant.verification_url.clone();
+                                    let back_ent = entity.clone();
+                                    let copy_ent = entity.clone();
+                                    let copied = self.copied;
                                     div()
                                         .flex()
-                                        .gap(px(8.))
+                                        .flex_col()
+                                        .gap(px(14.))
                                         .child(
-                                            Button::new("auth-copy-code")
-                                                .secondary()
-                                                .label("Copy Code")
-                                                .on_click(move |_, _, cx| {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(
-                                                            copy_code.clone(),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    Label::new("Approve this device code")
+                                                        .text_sm()
+                                                        .font_semibold(),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(8.))
+                                                        .py(px(3.))
+                                                        .rounded(px(6.))
+                                                        .bg(tokens.surface_2)
+                                                        .font_family(MONO_FONT_FAMILY)
+                                                        .text_xs()
+                                                        .text_color(tokens.fg_muted)
+                                                        .child(server.to_string()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("auth-device-code")
+                                                .py(px(18.))
+                                                .px(px(16.))
+                                                .rounded(px(16.))
+                                                .bg(tokens.surface_2)
+                                                .border_1()
+                                                .border_color(tokens.border)
+                                                .font_family(MONO_FONT_FAMILY)
+                                                .text_size(px(28.))
+                                                .font_bold()
+                                                .text_color(tokens.fg)
+                                                .flex()
+                                                .justify_center()
+                                                .child(user_code),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(8.))
+                                                .child(
+                                                    div()
+                                                        .w(px(8.))
+                                                        .h(px(8.))
+                                                        .rounded_full()
+                                                        .bg(tokens.live),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tokens.live_text)
+                                                        .child("Waiting for approval in browser…"),
+                                                ),
+                                        )
+                                        .child(div().h(px(1.)).w_full().bg(tokens.border_soft))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(8.))
+                                                .child(
+                                                    Button::new("auth-open-browser")
+                                                        .primary()
+                                                        .with_size(Size::Large)
+                                                        .icon(IconName::ExternalLink)
+                                                        .label("Open Browser")
+                                                        .on_click(move |_, _, _| {
+                                                            let u = open_url.clone();
+                                                            runtime::spawn(async move {
+                                                                let _ =
+                                                                    portals::open_validated_url(&u)
+                                                                        .await;
+                                                            });
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .gap(px(8.))
+                                                        .child(
+                                                            Button::new("auth-copy-code")
+                                                                .secondary()
+                                                                .flex_1()
+                                                                .icon(if copied {
+                                                                    IconName::Check
+                                                                } else {
+                                                                    IconName::Copy
+                                                                })
+                                                                .label(if copied {
+                                                                    "Copied"
+                                                                } else {
+                                                                    "Copy Code"
+                                                                })
+                                                                .on_click(move |_, _, cx| {
+                                                                    cx.write_to_clipboard(
+                                                                        ClipboardItem::new_string(
+                                                                            copy_code.clone(),
+                                                                        ),
+                                                                    );
+                                                                    copy_ent.update(cx, |v, cx| {
+                                                                        v.copied = true;
+                                                                        cx.notify();
+                                                                    });
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            Button::new("auth-cancel-verify")
+                                                                .ghost()
+                                                                .label("Back")
+                                                                .on_click(move |_, _, cx| {
+                                                                    back_ent.update(cx, |v, cx| {
+                                                                        v.cancel_or_back(cx);
+                                                                    });
+                                                                }),
                                                         ),
-                                                    );
-                                                }),
+                                                ),
                                         )
-                                        .child(
-                                            Button::new("auth-open-browser")
-                                                .primary()
-                                                .label("Open Browser")
-                                                .on_click(move |_, _, _| {
-                                                    let u = open_url.clone();
-                                                    runtime::spawn(async move {
-                                                        let _ =
-                                                            portals::open_validated_url(&u).await;
-                                                    });
-                                                }),
-                                        )
-                                        .child(
-                                            Button::new("auth-cancel-verify")
-                                                .ghost()
-                                                .label("Cancel")
-                                                .on_click(move |_, _, cx| {
-                                                    back_ent
-                                                        .update(cx, |v, cx| v.cancel_or_back(cx));
-                                                }),
-                                        ),
-                                )
-                        }
-                    }),
+                                }
+                            }),
+                    )
+                    // 3. Subtle federation footer
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon(IconName::Shield, 13., tokens.fg_soft))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(tokens.fg_soft)
+                                    .child("XMPP-native federation via XEP-0156 & RFC 8628"),
+                            ),
+                    ),
             )
     }
 }

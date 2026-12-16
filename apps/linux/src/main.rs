@@ -7,7 +7,7 @@ mod ui;
 
 use gpui_kit::{
     component::{Root, ThemeMode},
-    AppContext, TaskExt, WindowOptions,
+    px, size, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions,
 };
 
 use crate::platform::portals;
@@ -52,7 +52,22 @@ fn main() {
 
             let portal_rx = portal_rx.clone();
             let act_rx = act_rx.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let options = WindowOptions {
+                app_id: Some(APP_ID.into()),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1240.), px(820.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(760.), px(520.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Waddle".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                ..WindowOptions::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let app_model =
                     cx.new(|cx| AppModel::new(portal_rx, Some(act_rx), true, window, cx));
                 let shell = cx.new(|cx| WaddleWindow::new(app_model, window, cx));

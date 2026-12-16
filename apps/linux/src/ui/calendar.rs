@@ -6,15 +6,17 @@ use std::sync::Arc;
 
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         label::Label,
+        scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
     div,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
+    px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
     StatefulInteractiveElement, TestSupportExt, Window,
 };
 use waddle_xmpp_client_ffi::{WaddleCalendarDate, WaddleEvent, WaddleEventParticipation};
@@ -24,6 +26,7 @@ use crate::core::runtime;
 use crate::core::session::community::{expand_agenda_90_days, midnight_utc_ms, rsvp_counts};
 use crate::theme::polar_tokens;
 use crate::ui::app::AppModel;
+use crate::ui::brand::{empty_state, section_header, spot_empty_image};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CalTab {
@@ -297,89 +300,109 @@ impl gpui_kit::Render for CalendarView {
             CalTab::Month => render_month_summary(&by_day, cx),
         };
 
+        let header_controls: AnyElement = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                Button::new("cal-agenda-tab")
+                    .with_size(Size::Small)
+                    .label("90-Day Agenda")
+                    .with_variant(if self.tab == CalTab::Agenda {
+                        gpui_kit::component::button::ButtonVariant::Primary
+                    } else {
+                        gpui_kit::component::button::ButtonVariant::Secondary
+                    })
+                    .on_click(move |_, _, cx| {
+                        ent_tab_ag.update(cx, |v, cx| {
+                            v.tab = CalTab::Agenda;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                Button::new("cal-month-tab")
+                    .with_size(Size::Small)
+                    .label("Month Grid")
+                    .with_variant(if self.tab == CalTab::Month {
+                        gpui_kit::component::button::ButtonVariant::Primary
+                    } else {
+                        gpui_kit::component::button::ButtonVariant::Secondary
+                    })
+                    .on_click(move |_, _, cx| {
+                        ent_tab_mo.update(cx, |v, cx| {
+                            v.tab = CalTab::Month;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                Button::new("cal-refresh")
+                    .ghost()
+                    .with_size(Size::Small)
+                    .icon(IconName::RefreshCw)
+                    .tooltip("Refresh events")
+                    .on_click(move |_, _, cx| {
+                        ent_ref.update(cx, |v, cx| v.refresh_events(cx));
+                    }),
+            )
+            .into_any_element();
+
         div()
             .id("calendar-view")
             .role(Role::Region)
             .test_support()
             .flex_1()
-            .p(px(16.))
+            .min_h_0()
+            .bg(tokens.bg)
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .child(section_header(
+                "Calendar",
+                Some("Upcoming 90-day community schedule & RSVPs".into()),
+                IconName::Calendar,
+                Some(header_controls),
+                &tokens,
+            ))
             .child(
                 div()
+                    .id("cal-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .p(px(20.))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(Label::new("Community Calendar").text_lg().font_bold())
+                    .flex_col()
+                    .gap(px(14.))
                     .child(
                         div()
+                            .p(px(14.))
+                            .rounded(px(16.))
+                            .bg(tokens.surface)
+                            .border_1()
+                            .border_color(tokens.border_soft)
+                            .shadow(tokens.elev_1())
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(8.))
+                            .child(div().flex_1().child(Input::new(&self.summary_input)))
+                            .child(div().w(px(130.)).child(Input::new(&self.date_input)))
+                            .child(div().flex_1().child(Input::new(&self.location_input)))
                             .child(
-                                Button::new("cal-agenda-tab")
+                                Button::new("cal-create")
+                                    .primary()
                                     .with_size(Size::Small)
-                                    .label("90-Day Agenda")
-                                    .with_variant(if self.tab == CalTab::Agenda {
-                                        gpui_kit::component::button::ButtonVariant::Primary
-                                    } else {
-                                        gpui_kit::component::button::ButtonVariant::Secondary
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        ent_tab_ag.update(cx, |v, cx| {
-                                            v.tab = CalTab::Agenda;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("cal-month-tab")
-                                    .with_size(Size::Small)
-                                    .label("Month Grid")
-                                    .with_variant(if self.tab == CalTab::Month {
-                                        gpui_kit::component::button::ButtonVariant::Primary
-                                    } else {
-                                        gpui_kit::component::button::ButtonVariant::Secondary
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        ent_tab_mo.update(cx, |v, cx| {
-                                            v.tab = CalTab::Month;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("cal-refresh")
-                                    .ghost()
-                                    .with_size(Size::Small)
-                                    .label("Refresh")
-                                    .on_click(move |_, _, cx| {
-                                        ent_ref.update(cx, |v, cx| v.refresh_events(cx));
+                                    .icon(IconName::Plus)
+                                    .label("Add Event")
+                                    .on_click(move |_, window, cx| {
+                                        ent_add.update(cx, |v, cx| v.create_event(window, cx));
                                     }),
                             ),
-                    ),
+                    )
+                    .when_some(self.status.clone(), |c, s| {
+                        c.child(Label::new(s).text_xs().text_color(tokens.fg_muted))
+                    })
+                    .child(body),
             )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(div().flex_1().child(Input::new(&self.summary_input)))
-                    .child(div().w(px(130.)).child(Input::new(&self.date_input)))
-                    .child(div().flex_1().child(Input::new(&self.location_input)))
-                    .child(
-                        Button::new("cal-create")
-                            .primary()
-                            .with_size(Size::Small)
-                            .label("Add Event")
-                            .on_click(move |_, window, cx| {
-                                ent_add.update(cx, |v, cx| v.create_event(window, cx));
-                            }),
-                    ),
-            )
-            .when_some(self.status.clone(), |c, s| {
-                c.child(Label::new(s).text_xs().text_color(tokens.fg_muted))
-            })
-            .child(body)
     }
 }
 
@@ -389,18 +412,21 @@ fn render_agenda(
 ) -> gpui_kit::AnyElement {
     let tokens = polar_tokens(cx);
     if by_day.is_empty() {
-        return Label::new("No upcoming events in the next 90 days.")
-            .text_sm()
-            .text_color(tokens.fg_muted)
-            .into_any_element();
+        return empty_state(
+            spot_empty_image(),
+            "No upcoming events",
+            "Nothing scheduled in the next 90 days. Add an event above.",
+            &tokens,
+        )
+        .into_any_element();
     }
-    let mut col = div().flex().flex_col().gap(px(10.));
+    let mut col = div().flex().flex_col().gap(px(12.));
     let mut card_ix = 0usize;
     for (day, occs) in by_day {
         let mut day_col = div().flex().flex_col().gap(px(6.)).child(
             Label::new(day.format("%A, %b %d, %Y").to_string())
                 .text_xs()
-                .font_semibold()
+                .font_bold()
                 .text_color(tokens.fg_muted),
         );
         for item in occs {
@@ -418,31 +444,48 @@ fn render_agenda(
             day_col = day_col.child(
                 div()
                     .id(("cal-ev", card_ix))
-                    .p(px(10.))
-                    .rounded(px(8.))
+                    .p(px(14.))
+                    .rounded(px(14.))
                     .bg(tokens.surface)
                     .border_1()
                     .border_color(tokens.border_soft)
+                    .shadow(tokens.elev_1())
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(Label::new(item.event.summary.clone()).text_sm().font_bold())
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
                             .child(
-                                Label::new(format!(
-                                    "{}Going: {going} · Maybe: {maybe} · Declined: {declined}",
-                                    item.event
-                                        .location
-                                        .as_deref()
-                                        .map(|l| format!("{l} · "))
-                                        .unwrap_or_default()
-                                ))
-                                .text_xs()
-                                .text_color(tokens.fg_soft),
+                                div()
+                                    .w(px(3.))
+                                    .h(px(32.))
+                                    .rounded_full()
+                                    .bg(tokens.action)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(Label::new(item.event.summary.clone()).text_sm().font_bold())
+                                    .child(
+                                        Label::new(format!(
+                                            "{}Going: {going} · Maybe: {maybe} · Declined: {declined}",
+                                            item.event
+                                                .location
+                                                .as_deref()
+                                                .map(|l| format!("{l} · "))
+                                                .unwrap_or_default()
+                                        ))
+                                        .text_xs()
+                                        .text_color(tokens.fg_soft),
+                                    ),
                             ),
                     )
                     .child(

@@ -4,21 +4,24 @@
 use std::sync::Arc;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         label::Label,
+        scroll::ScrollableElement,
         Sizable, Size, StyledExt,
     },
     div,
     prelude::{ParentElement, Styled},
-    px, Context, Entity, InteractiveElement, IntoElement, Role, StatefulInteractiveElement,
-    TestSupportExt, Window,
+    px, AnyElement, Context, Entity, InteractiveElement, IntoElement, Role,
+    StatefulInteractiveElement, TestSupportExt, Window,
 };
 
 use crate::core::runtime;
 use crate::core::session::presence::display_name_for_jid;
 use crate::theme::polar_tokens;
 use crate::ui::app::AppModel;
+use crate::ui::brand::{avatar_circle, empty_state, section_header, spot_empty_image, unread_pill};
 
 pub struct InboxView {
     app: Entity<AppModel>,
@@ -65,43 +68,53 @@ impl gpui_kit::Render for InboxView {
             .unwrap_or_default();
         let ent_all = cx.entity().clone();
 
-        let mut root = div()
+        let mark_all_btn: Option<AnyElement> = (!entries.is_empty()).then(|| {
+            Button::new("inbox-mark-all")
+                .secondary()
+                .with_size(Size::Small)
+                .icon(IconName::CheckCheck)
+                .label("Mark All Read")
+                .on_click(move |_, _, cx| {
+                    ent_all.update(cx, |v, cx| v.mark_all_read(cx));
+                })
+                .into_any_element()
+        });
+
+        let root = div()
             .id("inbox-view")
             .role(Role::Region)
             .test_support()
             .flex_1()
-            .p(px(16.))
+            .min_h_0()
+            .bg(tokens.bg)
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(Label::new("Inbox").text_lg().font_bold())
-                    .child(
-                        Button::new("inbox-mark-all")
-                            .secondary()
-                            .with_size(Size::Small)
-                            .label("Mark All Read")
-                            .on_click(move |_, _, cx| {
-                                ent_all.update(cx, |v, cx| v.mark_all_read(cx));
-                            }),
-                    ),
-            );
+            .child(section_header(
+                "Inbox",
+                Some("Unread rooms, threads, and direct messages".into()),
+                IconName::Inbox,
+                mark_all_btn,
+                &tokens,
+            ));
 
         if entries.is_empty() {
-            return root.child(
-                div().flex_1().flex().items_center().justify_center().child(
-                    Label::new("All caught up! No unread conversations.")
-                        .text_sm()
-                        .text_color(tokens.fg_muted),
-                ),
-            );
+            return root.child(empty_state(
+                spot_empty_image(),
+                "All caught up!",
+                "You have no unread rooms, threads, or direct messages right now.",
+                &tokens,
+            ));
         }
 
-        let mut list = div().flex().flex_col().gap(px(6.));
+        let mut list = div()
+            .id("inbox-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .p(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(10.));
         for (ix, entry) in entries.into_iter().enumerate() {
             let app_open = self.app.clone();
             let app_read = self.app.clone();
@@ -116,35 +129,57 @@ impl gpui_kit::Render for InboxView {
             list = list.child(
                 div()
                     .id(("inbox-row", ix))
-                    .p(px(10.))
-                    .rounded(px(8.))
+                    .p(px(14.))
+                    .rounded(px(14.))
                     .bg(tokens.surface)
                     .border_1()
                     .border_color(tokens.border_soft)
+                    .shadow(tokens.elev_1())
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(px(12.))
+                    .hover(|s| s.border_color(tokens.border))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
+                            .gap(px(12.))
                             .min_w_0()
+                            .child(avatar_circle(&label, 38., &tokens))
                             .child(
-                                Label::new(format!("{label} ({} unread)", entry.unread))
-                                    .text_sm()
-                                    .font_semibold(),
-                            )
-                            .child(Label::new(preview).text_xs().text_color(tokens.fg_muted)),
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(Label::new(label).text_sm().font_bold())
+                                            .child(unread_pill(
+                                                entry.unread as usize,
+                                                false,
+                                                &tokens,
+                                            )),
+                                    )
+                                    .child(
+                                        Label::new(preview).text_xs().text_color(tokens.fg_muted),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap(px(6.))
                             .child(
                                 Button::new(("inbox-open", ix))
                                     .primary()
                                     .with_size(Size::XSmall)
+                                    .icon(IconName::ArrowRight)
                                     .label("Open")
                                     .on_click(move |_, window, cx| {
                                         let target = partner_open.clone();
@@ -157,7 +192,8 @@ impl gpui_kit::Render for InboxView {
                                 Button::new(("inbox-read", ix))
                                     .ghost()
                                     .with_size(Size::XSmall)
-                                    .label("Mark Read")
+                                    .icon(IconName::Check)
+                                    .label("Read")
                                     .on_click(move |_, _, cx| {
                                         let p = partner_read.clone();
                                         let t = tid_read.clone();
@@ -180,7 +216,6 @@ impl gpui_kit::Render for InboxView {
                     ),
             );
         }
-        root = root.child(list);
-        root
+        root.child(list)
     }
 }

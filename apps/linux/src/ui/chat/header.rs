@@ -2,6 +2,7 @@
 //! mode switcher, 1:1 Call trigger, and Room Details trigger.
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
@@ -10,14 +11,15 @@ use gpui_kit::{
     },
     div,
     prelude::{FluentBuilder, ParentElement, Styled},
-    px, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, Role,
+    px, AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, Role,
     StatefulInteractiveElement, Subscription, Window,
 };
 use waddle_xmpp_client_ffi::WaddleNotifyMode;
 
 use crate::core::session::Flavor;
-use crate::theme::polar_tokens;
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
 use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::{avatar_circle, icon};
 
 pub struct ChatHeaderView {
     app: Entity<AppModel>,
@@ -81,13 +83,25 @@ impl gpui_kit::Render for ChatHeaderView {
         let Some(conv) = conv_opt else {
             return div()
                 .id("chat-header-empty")
-                .h(px(52.))
-                .px(px(16.))
+                .h(px(56.))
+                .px(px(20.))
                 .flex()
                 .items_center()
+                .gap(px(10.))
                 .border_b_1()
                 .border_color(tokens.border_soft)
                 .bg(tokens.surface)
+                .child(
+                    div()
+                        .w(px(32.))
+                        .h(px(32.))
+                        .rounded(px(10.))
+                        .bg(tokens.surface_2)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(IconName::Hash, 15., tokens.fg_soft)),
+                )
                 .child(
                     Label::new("Select a room or direct message")
                         .text_sm()
@@ -101,9 +115,39 @@ impl gpui_kit::Render for ChatHeaderView {
             Some(WaddleNotifyMode::Never) => "Muted",
             _ => "Mentions",
         };
+        let notify_icon = match notify_mode {
+            Some(WaddleNotifyMode::Never) => IconName::BellOff,
+            _ => IconName::Bell,
+        };
+        let leading_badge: AnyElement = if is_dm {
+            avatar_circle(&conv.name, 34., &tokens).into_any_element()
+        } else {
+            let room_icon = if conv.members_only == Some(true) {
+                IconName::Lock
+            } else if conv.flavor == Flavor::Forum {
+                IconName::MessageSquare
+            } else {
+                IconName::Hash
+            };
+            div()
+                .w(px(34.))
+                .h(px(34.))
+                .rounded(px(10.))
+                .bg(tokens.surface_2)
+                .border_1()
+                .border_color(tokens.border_soft)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .child(icon(room_icon, 16., tokens.fg_muted))
+                .into_any_element()
+        };
+
         let app_notify = self.app.clone();
         let app_pins = self.app.clone();
         let app_search = self.app.clone();
+        let app_search_close = self.app.clone();
         let app_details = self.app.clone();
         let app_call = self.app.clone();
         let app_thread = self.app.clone();
@@ -123,52 +167,68 @@ impl gpui_kit::Render for ChatHeaderView {
             .border_color(tokens.border_soft)
             .child(
                 div()
-                    .h(px(52.))
-                    .px(px(16.))
+                    .h(px(56.))
+                    .px(px(20.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .child(
-                        div().flex().items_center().gap(px(8.)).min_w_0().child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(Label::new(conv.name.clone()).font_semibold())
-                                        .when(conv.flavor == Flavor::Forum, |r| {
-                                            r.child(pill(
-                                                "Forum",
-                                                tokens.surface_2,
-                                                tokens.fg_muted,
-                                            ))
-                                        })
-                                        .when(conv.members_only == Some(true), |r| {
-                                            r.child(pill(
-                                                "Private",
-                                                tokens.action_subtle,
-                                                tokens.action_text,
-                                            ))
-                                        }),
-                                )
-                                .child(Label::new(conv.jid).text_xs().text_color(tokens.fg_soft)),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .child(leading_badge)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .font_family(DISPLAY_FONT_FAMILY)
+                                                    .text_size(px(17.))
+                                                    .font_bold()
+                                                    .text_color(tokens.fg)
+                                                    .child(conv.name.clone()),
+                                            )
+                                            .when(conv.flavor == Flavor::Forum, |r| {
+                                                r.child(pill(
+                                                    "Forum",
+                                                    tokens.surface_2,
+                                                    tokens.fg_muted,
+                                                ))
+                                            })
+                                            .when(conv.members_only == Some(true), |r| {
+                                                r.child(pill(
+                                                    "Private",
+                                                    tokens.gold_subtle,
+                                                    tokens.gold_text,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        Label::new(conv.jid).text_xs().text_color(tokens.fg_soft),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(4.))
                             .when(is_dm, |row| {
                                 row.child(
                                     Button::new("hdr-call")
                                         .primary()
                                         .with_size(Size::Small)
+                                        .icon(IconName::Phone)
                                         .label("Call")
                                         .accessibility_label("Start voice call")
                                         .on_click(move |_, _, cx| {
@@ -183,7 +243,11 @@ impl gpui_kit::Render for ChatHeaderView {
                                 Button::new("hdr-notify")
                                     .ghost()
                                     .with_size(Size::Small)
-                                    .label(format!("Notify: {mode_label}"))
+                                    .icon(notify_icon)
+                                    .label(mode_label)
+                                    .tooltip(format!(
+                                        "Notifications: {mode_label} (click to cycle)"
+                                    ))
                                     .accessibility_label("Cycle notification preference")
                                     .on_click(move |_, _, cx| {
                                         app_notify.update(cx, |app, cx| {
@@ -191,46 +255,61 @@ impl gpui_kit::Render for ChatHeaderView {
                                         });
                                     }),
                             )
-                            .child(
-                                Button::new("hdr-pins")
-                                    .ghost()
+                            .child({
+                                let b = Button::new("hdr-pins")
                                     .with_size(Size::Small)
-                                    .label(if pinned_open { "Pins (On)" } else { "Pins" })
-                                    .accessibility_label("Toggle pinned messages")
-                                    .on_click(move |_, _, cx| {
-                                        app_pins.update(cx, |app, cx| {
-                                            app.pinned_panel_open = !app.pinned_panel_open;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("hdr-search")
-                                    .ghost()
+                                    .icon(IconName::Pin)
+                                    .tooltip(if pinned_open {
+                                        "Hide pinned messages"
+                                    } else {
+                                        "Pinned messages"
+                                    })
+                                    .accessibility_label("Toggle pinned messages");
+                                let b = if pinned_open {
+                                    b.secondary()
+                                } else {
+                                    b.ghost()
+                                };
+                                b.on_click(move |_, _, cx| {
+                                    app_pins.update(cx, |app, cx| {
+                                        app.pinned_panel_open = !app.pinned_panel_open;
+                                        cx.notify();
+                                    });
+                                })
+                            })
+                            .child({
+                                let b = Button::new("hdr-search")
                                     .with_size(Size::Small)
-                                    .label("Search")
-                                    .accessibility_label("Search conversation")
-                                    .on_click(move |_, window, cx| {
-                                        let opening = !app_search.read(cx).search_active;
-                                        app_search.update(cx, |app, cx| {
-                                            app.search_active = opening;
-                                            if !opening {
-                                                app.search_results.clear();
-                                                app.search_query.clear();
-                                            }
-                                            cx.notify();
-                                        });
-                                        if opening {
-                                            search_input.focus_handle(cx).focus(window, cx);
+                                    .icon(IconName::Search)
+                                    .tooltip("Search conversation (Ctrl+F)")
+                                    .accessibility_label("Search conversation");
+                                let b = if search_active {
+                                    b.secondary()
+                                } else {
+                                    b.ghost()
+                                };
+                                b.on_click(move |_, window, cx| {
+                                    let opening = !app_search.read(cx).search_active;
+                                    app_search.update(cx, |app, cx| {
+                                        app.search_active = opening;
+                                        if !opening {
+                                            app.search_results.clear();
+                                            app.search_query.clear();
                                         }
-                                    }),
-                            )
+                                        cx.notify();
+                                    });
+                                    if opening {
+                                        search_input.focus_handle(cx).focus(window, cx);
+                                    }
+                                })
+                            })
                             .when(!is_dm, |row| {
                                 row.child(
                                     Button::new("hdr-details")
                                         .ghost()
                                         .with_size(Size::Small)
-                                        .label("Details")
+                                        .icon(IconName::Info)
+                                        .tooltip("Room details & members")
                                         .accessibility_label("Room details and members")
                                         .on_click(move |_, _, cx| {
                                             let jid = details_jid.clone();
@@ -246,7 +325,8 @@ impl gpui_kit::Render for ChatHeaderView {
                                     Button::new("hdr-close-thread")
                                         .secondary()
                                         .with_size(Size::Small)
-                                        .label("Close Thread")
+                                        .icon(IconName::X)
+                                        .label("Thread")
                                         .on_click(move |_, _, cx| {
                                             app_thread.update(cx, |app, cx| {
                                                 app.active_thread = None;
@@ -262,7 +342,7 @@ impl gpui_kit::Render for ChatHeaderView {
                 col.child(
                     div()
                         .id("chat-search-bar")
-                        .px(px(16.))
+                        .px(px(20.))
                         .py(px(8.))
                         .bg(tokens.surface_2)
                         .border_t_1()
@@ -270,11 +350,34 @@ impl gpui_kit::Render for ChatHeaderView {
                         .flex()
                         .items_center()
                         .gap(px(10.))
+                        .child(icon(IconName::Search, 14., tokens.fg_soft))
                         .child(div().flex_1().child(Input::new(&self.search_input)))
                         .child(
-                            Label::new(format!("{search_count} matches"))
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(tokens.surface)
+                                .border_1()
+                                .border_color(tokens.border_soft)
                                 .text_xs()
-                                .text_color(tokens.fg_muted),
+                                .text_color(tokens.fg_muted)
+                                .child(format!("{search_count} matches")),
+                        )
+                        .child(
+                            Button::new("hdr-search-close")
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .icon(IconName::X)
+                                .accessibility_label("Close search")
+                                .on_click(move |_, _, cx| {
+                                    app_search_close.update(cx, |app, cx| {
+                                        app.search_active = false;
+                                        app.search_results.clear();
+                                        app.search_query.clear();
+                                        cx.notify();
+                                    });
+                                }),
                         ),
                 )
             })
@@ -283,11 +386,12 @@ impl gpui_kit::Render for ChatHeaderView {
 
 fn pill(text: &'static str, bg: gpui_kit::Hsla, fg: gpui_kit::Hsla) -> impl IntoElement {
     div()
-        .px(px(6.))
+        .px(px(7.))
         .py(px(2.))
-        .rounded(px(999.))
+        .rounded_full()
         .bg(bg)
         .text_color(fg)
-        .text_xs()
+        .text_size(px(11.))
+        .font_semibold()
         .child(text)
 }
