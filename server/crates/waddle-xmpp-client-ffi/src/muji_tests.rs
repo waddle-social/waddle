@@ -358,7 +358,7 @@ async fn room_call_service_needs_a_session() {
 }
 
 #[test]
-fn a_muji_terminate_for_a_session_the_server_lost_is_a_successful_leave() {
+fn a_terminate_for_a_session_the_server_lost_succeeds() {
     use waddle_xmpp_client::{ClientError, StanzaError, StanzaErrorType};
 
     let stanza_error = |condition: &str, unknown_session: bool| StanzaError {
@@ -373,9 +373,9 @@ fn a_muji_terminate_for_a_session_the_server_lost_is_a_successful_leave() {
         }),
     };
     let ack = minidom::Element::builder("iq", "jabber:client").build();
-    assert!(crate::muji::muji_terminate_result(Ok(ack)).is_ok());
+    assert!(crate::calls::terminate_result(Ok(ack)).is_ok());
     assert!(
-        crate::muji::muji_terminate_result(Err(ClientError::StanzaError(stanza_error(
+        crate::calls::terminate_result(Err(ClientError::StanzaError(stanza_error(
             "item-not-found",
             true
         ))))
@@ -386,6 +386,6 @@ fn a_muji_terminate_for_a_session_the_server_lost_is_a_successful_leave() {
         ClientError::StanzaError(stanza_error("service-unavailable", false)),
         ClientError::Disconnected,
     ] {
-        assert!(crate::muji::muji_terminate_result(Err(failure)).is_err());
+        assert!(crate::calls::terminate_result(Err(failure)).is_err());
     }
 }

@@ -784,7 +784,8 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func sendCallSessionInitiate(peerFullJid: String, initiatorFullJid: String, sid: String, audio: Bool, video: Bool) async  -> Bool
 
     /**
-     * Send a XEP-0166 §7.4 `session-terminate` IQ.
+     * Send a XEP-0166 §7.4 `session-terminate` IQ. A session the
+     * server no longer holds is a successful terminate.
      */
     func sendCallSessionTerminate(peerFullJid: String, sid: String, reason: WaddleJingleReason?) async  -> Bool
 
@@ -2404,7 +2405,8 @@ open func sendCallSessionInitiate(peerFullJid: String, initiatorFullJid: String,
 }
 
     /**
-     * Send a XEP-0166 §7.4 `session-terminate` IQ.
+     * Send a XEP-0166 §7.4 `session-terminate` IQ. A session the
+     * server no longer holds is a successful terminate.
      */
 open func sendCallSessionTerminate(peerFullJid: String, sid: String, reason: WaddleJingleReason?)async  -> Bool  {
     return
@@ -27237,7 +27239,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_initiate() != 54516) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_terminate() != 27703) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_terminate() != 4323) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_terminate_with_outcome() != 22694) {

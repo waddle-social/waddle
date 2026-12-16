@@ -819,3 +819,30 @@ fn other_terminate_errors_are_real_failures() {
         assert!(!super::terminate_found_no_session(&err), "{err}");
     }
 }
+
+/// The reply as the Waddle server sends it (XEP-0166 §10), parsed the
+/// way the client parses every IQ error.
+#[test]
+fn the_servers_unknown_session_reply_parses_as_no_session() {
+    let reply = |application: &str| -> minidom::Element {
+        format!(
+            "<iq xmlns='jabber:client' type='error' id='t1'>\
+               <error type='cancel'>\
+                 <item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>\
+                 <text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas' xml:lang='en'>unknown Jingle session</text>\
+                 {application}\
+               </error>\
+             </iq>"
+        )
+        .parse()
+        .expect("iq error")
+    };
+    let unknown_session = reply("<unknown-session xmlns='urn:xmpp:jingle:errors:1'/>");
+    assert!(super::terminate_found_no_session(
+        &crate::error::parse_stanza_error(&unknown_session)
+    ));
+    // A bare item-not-found, as for an unknown mixer or room.
+    assert!(!super::terminate_found_no_session(
+        &crate::error::parse_stanza_error(&reply(""))
+    ));
+}

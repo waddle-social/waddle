@@ -185,12 +185,9 @@ extension FFIXmppPort {
         do {
             try await client.sendMujiSessionTerminate(roomJid: room.description, mixerJid: mixer.description, sid: sid)
             return true
-        } catch WaddleError.Stanza(condition: "item-not-found", text: _) {
-            // XEP-0166 unknown-session: the mixer has already dropped the
-            // session. The leave presence that precedes a terminate does
-            // exactly that, so this is the usual answer, not a failure.
-            return true
         } catch {
+            // The client core already treats XEP-0166 unknown-session, the
+            // usual answer after the leave presence, as a successful leave.
             BridgeLog.debug("muji session terminate failed: \(error)")
             return false
         }

@@ -1670,7 +1670,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_initiate() != 54516) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_terminate() != 27703) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_terminate() != 4323) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_session_terminate_with_outcome() != 22694) {
@@ -2874,7 +2874,8 @@ public interface WaddleClientInterface {
     suspend fun `sendCallSessionInitiate`(`peerFullJid`: kotlin.String, `initiatorFullJid`: kotlin.String, `sid`: kotlin.String, `audio`: kotlin.Boolean, `video`: kotlin.Boolean): kotlin.Boolean
 
     /**
-     * Send a XEP-0166 §7.4 `session-terminate` IQ.
+     * Send a XEP-0166 §7.4 `session-terminate` IQ. A session the
+     * server no longer holds is a successful terminate.
      */
     suspend fun `sendCallSessionTerminate`(`peerFullJid`: kotlin.String, `sid`: kotlin.String, `reason`: WaddleJingleReason?): kotlin.Boolean
 
@@ -4620,7 +4621,8 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
-     * Send a XEP-0166 §7.4 `session-terminate` IQ.
+     * Send a XEP-0166 §7.4 `session-terminate` IQ. A session the
+     * server no longer holds is a successful terminate.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `sendCallSessionTerminate`(`peerFullJid`: kotlin.String, `sid`: kotlin.String, `reason`: WaddleJingleReason?) : kotlin.Boolean {

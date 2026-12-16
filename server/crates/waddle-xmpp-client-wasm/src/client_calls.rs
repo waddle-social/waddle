@@ -452,14 +452,14 @@ impl WaddleClient {
                 .attr(minidom::rxml::xml_ncname!("to").to_owned(), mixer.as_str())
                 .append(jingle)
                 .build();
-            muji_terminate_reply(send_iq_command_stanza_aware(inner, stanza).await?)
+            terminate_reply(send_iq_command_stanza_aware(inner, stanza).await?)
                 .map_err(|err| iq_rejection(err.into()))?;
             Ok(JsValue::UNDEFINED)
         })
     }
 
     /// Terminate a DM Jingle session; rejects unknown reason tokens, invalid full JIDs,
-    /// or failed IQs.
+    /// or failed IQs. A session the server no longer holds is a successful terminate.
     pub fn send_call_session_terminate(
         &self,
         peer_full_jid: String,
@@ -480,7 +480,8 @@ impl WaddleClient {
                 &peer_full_jid,
                 build_session_terminate(&sid(sid_str), typed_reason),
             );
-            send_iq_command(inner, stanza).await?;
+            terminate_reply(send_iq_command_stanza_aware(inner, stanza).await?)
+                .map_err(|err| iq_rejection(err.into()))?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -519,10 +520,10 @@ impl WaddleClient {
     }
 }
 
-/// Outcome of a Muji `session-terminate` round-trip. A session the
+/// Outcome of a `session-terminate` round-trip, Muji or 1:1. A session the
 /// server no longer holds is already ended, so that reply is a
-/// successful leave; every other stanza error is a failure.
-fn muji_terminate_reply(
+/// success; every other stanza error is a failure.
+fn terminate_reply(
     reply: Result<Element, waddle_xmpp_client::StanzaError>,
 ) -> Result<(), waddle_xmpp_client::StanzaError> {
     match reply {
@@ -555,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_muji_terminate_for_a_session_the_server_lost_is_a_successful_leave() {
+    fn a_terminate_for_a_session_the_server_lost_succeeds() {
         let stanza_error =
             |condition: &str, unknown_session: bool| waddle_xmpp_client::StanzaError {
                 error_type: waddle_xmpp_client::StanzaErrorType::Cancel,
@@ -569,18 +570,18 @@ mod tests {
                 }),
             };
         let ack = Element::builder("iq", NS_JABBER_CLIENT).build();
-        assert_eq!(muji_terminate_reply(Ok(ack)), Ok(()));
+        assert_eq!(terminate_reply(Ok(ack)), Ok(()));
         assert_eq!(
-            muji_terminate_reply(Err(stanza_error("item-not-found", true))),
+            terminate_reply(Err(stanza_error("item-not-found", true))),
             Ok(())
         );
         let unknown_mixer = stanza_error("item-not-found", false);
         assert_eq!(
-            muji_terminate_reply(Err(unknown_mixer.clone())),
+            terminate_reply(Err(unknown_mixer.clone())),
             Err(unknown_mixer)
         );
         let refused = stanza_error("service-unavailable", false);
-        assert_eq!(muji_terminate_reply(Err(refused.clone())), Err(refused));
+        assert_eq!(terminate_reply(Err(refused.clone())), Err(refused));
     }
 
     /// `parse_full_jid` itself returns `Result<FullJid, JsValue>`,

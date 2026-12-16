@@ -50,6 +50,18 @@ pub(crate) fn session_terminate_iq(
     iq_set(&peer.clone().into(), build_session_terminate(sid, reason))
 }
 
+/// Outcome of a `session-terminate` round-trip, Muji or 1:1, for
+/// callers that only need success or failure. A session the server no
+/// longer holds is already ended, so that reply is a success; every
+/// other failure stands.
+pub(crate) fn terminate_result(reply: Result<Element, ClientError>) -> Result<(), ClientError> {
+    match reply {
+        Ok(_) => Ok(()),
+        Err(ClientError::StanzaError(err)) if terminate_found_no_session(&err) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// Collapse a terminate IQ round-trip into the typed three-way
 /// outcome. A reply saying the server no longer holds the session
 /// ([`terminate_found_no_session`]) maps to `Orphaned`, so stale-call
@@ -369,7 +381,8 @@ impl WaddleClient {
         self.send_iq_or_error(iq, "send_call_session_accept").await
     }
 
-    /// Send a XEP-0166 §7.4 `session-terminate` IQ.
+    /// Send a XEP-0166 §7.4 `session-terminate` IQ. A session the
+    /// server no longer holds is a successful terminate.
     pub async fn send_call_session_terminate(
         &self,
         peer_full_jid: String,
@@ -383,8 +396,16 @@ impl WaddleClient {
             return false;
         };
         let iq = session_terminate_iq(&peer, &sid, reason.map(jingle_reason_from_ffi));
-        self.send_iq_or_error(iq, "send_call_session_terminate")
-            .await
+        let Some(handle) = self.clone_handle().await else {
+            return false;
+        };
+        match terminate_result(send_iq_with_timeout(&handle, iq).await) {
+            Ok(()) => true,
+            Err(e) => {
+                self.emit_error(format!("send_call_session_terminate failed: {e}"));
+                false
+            }
+        }
     }
 
     /// Send a XEP-0166 §7.4 `session-terminate` IQ and report the
