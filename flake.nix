@@ -481,9 +481,14 @@
           # GPUI loads Wayland/X11/Vulkan and libwebrtc loads PulseAudio/ALSA
           # via dlopen at run time; `--set-default FONTCONFIG_FILE` adds the
           # Polar Huddle fonts if the user has not set FONTCONFIG_FILE.
+          # Appending the flake's Mesa Vulkan ICDs via VK_ADD_DRIVER_FILES
+          # keeps `nix run .#linux` working when the host's /run/opengl-driver
+          # Mesa links a newer glibc than the flake, while still allowing host
+          # proprietary ICDs (e.g. NVIDIA) and explicit VK_DRIVER_FILES overrides.
           preFixup = ''
             wrapProgram "$out/bin/waddle-linux" \
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
+              --suffix VK_ADD_DRIVER_FILES : ${pkgs.mesa}/share/vulkan/icd.d \
               --set-default FONTCONFIG_FILE ${waddleFontsConf pkgs}
           '';
           postInstall = ''
@@ -1991,6 +1996,9 @@
               # The Polar Huddle fonts, added to the system's. Outside nix,
               # embedded fonts are still registered with GPUI's text system.
               env.FONTCONFIG_FILE = waddleFontsConf pkgs;
+              # Keep Vulkan ICD discovery compatible with the shell's glibc when
+              # the host's /run/opengl-driver Mesa links a newer glibc.
+              env.VK_ADD_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d";
               # The toolchain's linker leaves no runtime path to GPUI/libwebrtc
               # dlopen'd libraries, so `cargo run` and tests need LD_LIBRARY_PATH.
               env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
