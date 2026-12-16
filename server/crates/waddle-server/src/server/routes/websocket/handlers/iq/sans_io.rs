@@ -546,6 +546,21 @@ async fn publish_prepared_binding(
         ctx.media_capabilities,
         ctx.tenant,
     );
+    // The admission records what this token lets its holder do. The room's
+    // voice was last derived just above for the requester, the only subject
+    // of a room call; a direct call has no viewers.
+    let subjects: Vec<_> = subjects
+        .into_iter()
+        .map(|subject| {
+            let media_access = match media_capabilities {
+                Some(capabilities) if subject.identity.as_jid() == &full_jid => {
+                    capabilities.media_access()
+                }
+                _ => waddle_sfu::MediaAccess::Publisher,
+            };
+            subject.admit(media_access)
+        })
+        .collect();
     let binding_id = binding.id;
     let notice_context = room.map(|room| {
         let language = crate::call_notices::owner_language(state, &room);
@@ -2084,6 +2099,10 @@ mod tests {
 
         fn participants_for_call(&self, _: &CallId) -> Vec<Identity> {
             Vec::new()
+        }
+
+        fn media_access_counts(&self, _: &CallId) -> waddle_sfu::MediaAccessCounts {
+            waddle_sfu::MediaAccessCounts::default()
         }
     }
 

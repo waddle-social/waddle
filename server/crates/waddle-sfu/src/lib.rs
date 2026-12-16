@@ -44,10 +44,10 @@ pub use admin::{
 };
 pub use call::{
     CallBindingId, CallGeneration, CallId, CallState, CallTeardownIntentLite, Identity,
-    MediaCapabilities, ObservedCallSids, ParticipantAttributes, ParticipantRemovalCause,
-    ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown, SidObservationDirection,
-    SidObservationDisposition, TeardownDisposition, TeardownReceipt, TeardownResolution,
-    TeardownTargetLite, TrackSid,
+    MediaAccess, MediaAccessCounts, MediaCapabilities, ObservedCallSids, ParticipantAttributes,
+    ParticipantRemovalCause, ParticipantSid, RoomSid, SessionBinding, SessionScopedTeardown,
+    SidObservationDirection, SidObservationDisposition, TeardownDisposition, TeardownReceipt,
+    TeardownResolution, TeardownTargetLite, TrackSid,
 };
 pub use companions::{
     CaptionWorkerName, Companion, CompanionProbeApi, CompanionProbeFuture, CompanionProbes,

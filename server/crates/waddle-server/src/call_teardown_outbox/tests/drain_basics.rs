@@ -317,6 +317,7 @@ async fn occupied_room_intent_is_requeued_not_consumed() {
                 identity: alice,
                 participant_sid: None,
                 media_generation: None,
+                media_access: None,
             }],
             foreign: 0,
         }),

@@ -1398,6 +1398,7 @@ mod tests {
                 participant_sid: None,
                 media_generation: None,
                 binding_id: Some(binding.id),
+                media_access: None,
             })
             .collect();
         drop(manager);
@@ -1539,6 +1540,7 @@ mod tests {
                 participant_sid: None,
                 media_generation: None,
                 binding_id: Some(binding.id),
+                media_access: None,
             });
         drop(manager);
         drop(state);

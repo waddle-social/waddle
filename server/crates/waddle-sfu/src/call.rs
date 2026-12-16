@@ -496,6 +496,46 @@ impl MediaCapabilities {
     pub fn is_listen_only(&self) -> bool {
         !self.can_publish
     }
+
+    pub fn media_access(&self) -> MediaAccess {
+        if self.can_publish {
+            MediaAccess::Publisher
+        } else {
+            MediaAccess::Viewer
+        }
+    }
+}
+
+/// Whether a call participant may publish media or only receive it.
+///
+/// This is the participant's media grant, not who they are: a `Viewer` is
+/// unrelated to the XEP-0045 visitor role as such (a visitor of an
+/// unmoderated room publishes) and to an account visiting from another
+/// tenant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAccess {
+    Publisher,
+    Viewer,
+}
+
+impl MediaAccess {
+    pub const ALL: [Self; 2] = [Self::Publisher, Self::Viewer];
+
+    /// The stable name used in audit records, storage and metric labels.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Publisher => "publisher",
+            Self::Viewer => "viewer",
+        }
+    }
+}
+
+/// The registered participants of one call, by [`MediaAccess`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MediaAccessCounts {
+    pub publishers: usize,
+    pub viewers: usize,
 }
 
 /// Result of [`crate::SfuService::unregister_call_participant`].
@@ -599,6 +639,14 @@ mod tests {
         assert!(muted.can_subscribe, "an occupant without voice may listen");
         assert!(muted.is_listen_only());
         assert_eq!(muted, MediaCapabilities::listen_only());
+        assert_eq!(voiced.media_access(), MediaAccess::Publisher);
+        assert_eq!(muted.media_access(), MediaAccess::Viewer);
+        for access in MediaAccess::ALL {
+            assert_eq!(
+                serde_json::to_value(access).expect("serialize"),
+                serde_json::Value::from(access.as_str())
+            );
+        }
     }
 
     #[test]

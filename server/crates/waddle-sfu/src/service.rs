@@ -7,9 +7,9 @@ use super::OccupancySessionGeneration;
 use super::Pin;
 use super::SfuError;
 use super::{
-    CallBindingId, CallId, CallTeardownIntentLite, Identity, MediaCapabilities, ObservedCallSids,
-    ParticipantRemovalCause, SessionBinding, SessionScopedTeardown, SidObservationDirection,
-    SidObservationDisposition, TeardownDisposition,
+    CallBindingId, CallId, CallTeardownIntentLite, Identity, MediaAccessCounts, MediaCapabilities,
+    ObservedCallSids, ParticipantRemovalCause, SessionBinding, SessionScopedTeardown,
+    SidObservationDirection, SidObservationDisposition, TeardownDisposition,
 };
 use super::{JoinToken, Jti, MintGrant};
 use super::{TurnCredential, TurnEndpoint};
@@ -684,6 +684,14 @@ pub trait SfuService: Send + Sync + 'static {
     /// Returns an empty vec when the call has no recorded participants
     /// (either never registered or already drained).
     fn participants_for_call(&self, call_id: &CallId) -> Vec<Identity>;
+
+    /// How many of [`Self::participants_for_call`] may publish media and how
+    /// many only receive it, as this process last knew: from the token it
+    /// minted, a grant the SFU accepted from it, or the SFU's own roster at
+    /// reconciliation.
+    /// A participant about whom it knows none of these counts as a
+    /// publisher, the kind that costs the SFU more.
+    fn media_access_counts(&self, call_id: &CallId) -> MediaAccessCounts;
 }
 
 /// Preparation is the asynchronous adapter seam; authorization and publication

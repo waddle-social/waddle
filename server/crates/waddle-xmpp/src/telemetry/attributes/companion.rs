@@ -2,7 +2,7 @@
 //! API key or probe reason.
 
 use serde::Serialize;
-use waddle_sfu::Companion;
+use waddle_sfu::{Companion, MediaAccess};
 
 use super::sealed;
 use super::MetricAttribute;
@@ -45,5 +45,19 @@ impl MetricAttribute for Companion {
             Self::Recorder => "recorder",
             Self::Captions => "captions",
         }
+    }
+}
+
+// `media_access` — whether a call participant may publish media or only
+// receive it. Two values, so it may sit beside `tenant`.
+impl sealed::Sealed for MediaAccess {}
+
+impl MetricAttribute for MediaAccess {
+    fn key(&self) -> &'static str {
+        "media_access"
+    }
+
+    fn value(&self) -> &'static str {
+        self.as_str()
     }
 }

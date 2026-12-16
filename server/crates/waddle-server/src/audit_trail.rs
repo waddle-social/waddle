@@ -20,6 +20,7 @@ pub use implementation::{
     GuestInvitationId, GuestSubject, HostMuteTarget, ModerationActor, ModerationAuditEvent,
     ModerationAuditRecord, ParticipantLeaveReason, RoomOccupant, SfuId,
 };
+pub(crate) use participants::ResolvedParticipant;
 pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
 pub(crate) use reader::{AuditCursor, AuditFilters, CallAuditRow};
 pub use settings::CallSettingChangeRecord;

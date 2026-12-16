@@ -108,6 +108,79 @@ same subject types as participant joins. The transaction verifies that the
 binding is still active before recording the intent. The command sends
 track mute RPCs after the commit. The IQ response reports provider outcomes.
 
+## Media access
+
+A participant either may publish media (`publisher`) or only receives it
+(`viewer`). The value is the participant's grant on the SFU, typed as
+`media_access`. It is not the subject kind: `visitor` there means an account
+of another tenant, and it is not the XEP-0045 visitor role either, which is a
+viewer only in a moderated room (see
+[Viewers](../../../docs/operations/tenant-calls.md#viewers)). A direct call's
+parties are always publishers.
+
+Signaling stores the media access of the token it is about to release with
+the admission, in the binding's owning database. A `participant_joined`
+record carries the access its admission held when the join was accepted. The
+observed participant keeps its own copy from that moment: a join receipt that
+could not be ordered is recorded later with the receipt's time, and still
+says what held then.
+
+The join record therefore states the access the room had decided for that
+participant, which is not always the grant the SFU held at the instant of the
+join. A voice change settled while the identity holds a token but is not
+connected is stored without a push, since there is nobody on the SFU to
+update. A revoke also invalidates the tokens already issued. A grant does
+not: the holder of an earlier viewer token then joins as a viewer on the SFU
+while the join record says `publisher`, until the re-assertion on the
+`participant_joined` webhook pushes the grant. In the other direction, a
+token minted from a voice read just before a change settled is admitted with
+the value it was minted with; the record then matches that token, and the
+periodic voice reconciliation corrects the SFU without a record (see below).
+
+A voice grant or revoke for a participant in the call appends
+`participant_media_access_changed` with the new value. Every voice change in
+a room with a bound call leaves a durable authorization recheck, whose drain
+derives the occupant's current voice under the identity's provider-operation
+claim and confirms the grant on the bound SFU. The transaction that releases
+that claim also stores the access and appends the record, so a change record
+is written only after the grant update succeeded. That update pushes the
+grant when the SFU lists the participant. A participant the audit trail still
+holds as joined but the SFU no longer lists, because their departure has not
+been observed yet, gets the record without a push. It is a compare-and-set on
+the stored access: a repeated
+confirmation, a retry after a crash, and a recheck that changed nothing (a
+participant made moderator) write nothing. If the audit write fails, the
+claim is still released and the obligation stays queued, so the idempotent
+grant is confirmed and recorded again.
+
+- The actor is the service `room_voice`. The moderator or configuration
+  change behind the decision is not carried to the call, so the record names
+  no person.
+- A change confirmed before the participant joined writes no record. It is
+  stored, and the join record carries it.
+- A token refresh never changes the stored access of an identity that has
+  media in the call. From the join on only a confirmed grant does, so a
+  refresh that races a voice change can neither hide the change nor put an
+  older value back.
+- A change confirmed while a join receipt is unordered is held back and
+  recorded when that receipt is accepted as a join. A receipt settled by its
+  own departure records the join and the leave only.
+- A departure does not repeat the media access: it is the last value recorded
+  for that subject in the call.
+
+Two paths push a grant to the SFU without a durable recheck and write no
+change record: the periodic voice reconciliation and the re-assertion on a
+`participant_joined` webhook. Both repeat a decision that normally already
+went through the recheck. They are the only writers when a voice changes
+without a moderation action or configuration change, for example when an
+occupant's XMPP session is rebuilt and its role is derived again while its
+media stays connected. Then the SFU grant is corrected and the trail keeps
+the earlier value. A reconnect does not correct it: while the identity has
+media in the call a token refresh keeps the stored access, and the
+reconnect's join record copies it. Only a confirmed change does, or a
+departure followed by a new admission. A deployment
+without durable call bindings has no call audit trail at all.
+
 ## Storage contract
 
 Schema version 7 introduces `audit_records` and transient call admission and
@@ -156,6 +229,15 @@ the original actor, and reason `tenant_owner` or `deployment_operator`.
 Schema v15 preserves pending owner requests and adds operator attribution
 to the termination fence. Removing a grant cannot change the attribution
 of an accepted request.
+
+Schema version 17 adds `media_access` (`publisher` or `viewer`) to
+`call_audit_admissions` and `call_audit_participants`. Rows written before it
+read `publisher`, the only access the trail could express. A
+`participant_joined` payload written before v17 has no `media_access` field.
+The typed reader returns such a record with no media access: an absent field
+means the record predates v17, not that the participant was a publisher.
+Every join written since carries the field. The lifecycle reader also returns
+`participant_media_access_changed`.
 
 Like the other tenant migrations, the v6→v7 step and schema version stamp
 commit in one transaction. A failed migration leaves v6 intact. This is a

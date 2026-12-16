@@ -1076,6 +1076,11 @@ impl SfuService for SfuRouter {
         self.with_service(call_id, |sfu| sfu.participants_for_call(call_id))
             .unwrap_or_default()
     }
+
+    fn media_access_counts(&self, call_id: &CallId) -> crate::MediaAccessCounts {
+        self.with_service(call_id, |sfu| sfu.media_access_counts(call_id))
+            .unwrap_or_default()
+    }
 }
 
 impl SfuReconciler for SfuRouter {

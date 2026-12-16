@@ -1617,7 +1617,7 @@ impl JingleHandler {
             },
         ) {
             Ok(Some(token)) => {
-                record_sfu_token_minted(call_id, &correlation, &identity);
+                record_sfu_token_minted(call_id, &correlation, &identity, capabilities);
                 apply_issued_transport(&mut jingle.contents, token);
             }
             Ok(None) => {
@@ -2400,7 +2400,7 @@ pub(in crate::protocol::handlers::jingle) fn rewrite_contents_transport(
         })?;
     let token = match sfu.issue_join_token(&grant, capabilities) {
         Ok(token) => {
-            record_sfu_token_minted(call_id, correlation, peer_identity);
+            record_sfu_token_minted(call_id, correlation, peer_identity, capabilities);
             token
         }
         Err(error) => {
@@ -2484,15 +2484,18 @@ pub(in crate::protocol::handlers::jingle) fn record_sfu_token_minted(
     call_id: &CallId,
     correlation: &CallCorrelationId,
     identity: &Identity,
+    capabilities: MediaCapabilities,
 ) {
     let user = identity.as_jid().to_bare();
+    let media_access = capabilities.media_access();
     tracing::info!(
         room = %call_id.as_str(),
         call.id = %correlation,
         user = %user,
+        media_access = media_access.as_str(),
         "LiveKit SFU token minted"
     );
-    crate::telemetry::call::increment_sfu_token_minted();
+    crate::telemetry::call::increment_sfu_token_minted(media_access);
 }
 
 pub(in crate::protocol::handlers::jingle) fn record_sfu_token_mint_failure(

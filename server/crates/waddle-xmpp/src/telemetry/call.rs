@@ -7,7 +7,7 @@ use super::attributes::{
     ClientCallPlatform, ClientCallSetupOutcome, MessageKind, SfuDenialReason, SfuLabel,
     TenantLabel, WebhookEventType, WebhookOutcome,
 };
-use waddle_sfu::{Companion, CompanionState};
+use waddle_sfu::{Companion, CompanionState, MediaAccess};
 use waddle_xmpp_core::waddle_call_lifecycle::{
     CallLifecycleKind, CallLifecycleReport, CallSetupOutcome,
 };
@@ -100,13 +100,14 @@ pub(super) fn register_call_client_counters() {
     }
 }
 
-/// Count a minted LiveKit SFU token.
-pub fn increment_sfu_token_minted() {
+/// Count a minted LiveKit SFU token by the media access it grants.
+pub fn increment_sfu_token_minted(media_access: MediaAccess) {
     crate::counter_add!(
         "waddle.call.sfu_token.minted",
         "1",
-        "LiveKit SFU tokens minted.",
+        "LiveKit SFU tokens minted, by the media access granted.",
         1,
+        media_access,
     );
 }
 
@@ -388,14 +389,24 @@ pub fn record_call_setup_rejected(reason: CallSetupFailureReason, tenant: Tenant
     increment_call_setup_failed(reason, tenant);
 }
 
+/// Participants of one tenant's active calls, by what they may do.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveParticipants {
+    pub publishers: u64,
+    pub viewers: u64,
+}
+
 /// Publish one tenant's slice of a successful call-registry snapshot: the
-/// rooms with a registered participant and the participants in them.
+/// rooms with a registered participant and the participants in them, split
+/// into those who may publish media and those who only receive it.
 ///
 /// Callers publish every served tenant, zeros included, then
 /// [`record_active_calls_snapshot_time`] last (see the telemetry module
-/// docs on current-state gauges). `tenant` is bounded to the served set plus
-/// `unknown`, so the series count never grows with traffic.
-pub fn record_active_calls(tenant: TenantLabel, rooms: u64, participants: u64) {
+/// docs on current-state gauges). Both `media_access` series are written on
+/// every call, so a viewer who gains voice leaves the `viewer` series in the
+/// same snapshot that adds them to `publisher`. `tenant` is bounded to the
+/// served set plus `unknown`, so the series count never grows with traffic.
+pub fn record_active_calls(tenant: TenantLabel, rooms: u64, participants: ActiveParticipants) {
     crate::gauge_record!(
         "waddle.call.rooms.active",
         "1",
@@ -403,13 +414,19 @@ pub fn record_active_calls(tenant: TenantLabel, rooms: u64, participants: u64) {
         rooms,
         tenant,
     );
-    crate::gauge_record!(
-        "waddle.call.participants.active",
-        "1",
-        "Participants registered in active LiveKit call rooms, by tenant.",
-        participants,
-        tenant,
-    );
+    for (media_access, count) in [
+        (MediaAccess::Publisher, participants.publishers),
+        (MediaAccess::Viewer, participants.viewers),
+    ] {
+        crate::gauge_record!(
+            "waddle.call.participants.active",
+            "1",
+            "Participants registered in active LiveKit call rooms, by tenant and media access.",
+            count,
+            tenant,
+            media_access,
+        );
+    }
 }
 
 /// Record when the last complete active-call snapshot was published, as

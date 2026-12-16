@@ -65,6 +65,7 @@ pub mod call_binding;
 pub mod call_binding_authority;
 pub mod call_binding_production;
 pub mod call_teardown_binding;
+pub mod call_viewer_audit;
 pub mod calls_e2e_ws;
 pub mod calls_without_shared_sfu_ws;
 pub mod carbon_effect_writer;
