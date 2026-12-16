@@ -1913,3 +1913,63 @@ async fn conflicting_admission_schema_rolls_back_the_whole_migration() {
     assert_eq!(schema_shape(&reopened).await, before);
     reopened.close().await.expect("close");
 }
+
+/// #1585: rows written before v17 read as publishers, the only access the
+/// trail could express, and the column takes nothing but the two values.
+#[tokio::test]
+async fn call_participants_recorded_before_media_access_read_as_publishers() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("v16.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let old = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(16),
+    )
+    .await
+    .expect("open v16");
+    for sql in [
+        INSERT_NOTICE_PROVIDER,
+        INSERT_NOTICE_BINDING,
+        "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES ('binding', 'alice@example/web', '', '{}', 11)",
+        "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, accepted_at_ms, departed) VALUES ('binding', 'alice@example/web', '', 'room', 'participant', 11, 0)",
+    ] {
+        old.execute(sql, tenant_params![]).await.expect("seed v16");
+    }
+    old.close().await.expect("close");
+
+    let db = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("migrate");
+    for table in ["call_audit_admissions", "call_audit_participants"] {
+        let rows = db
+            .query(
+                format!("SELECT media_access FROM {table}"),
+                tenant_params![],
+            )
+            .await
+            .expect("read");
+        assert_eq!(rows.len(), 1, "{table}");
+        assert_eq!(rows[0].text(0).expect("text"), "publisher", "{table}");
+        db.execute(
+            format!("UPDATE {table} SET media_access='viewer'"),
+            tenant_params![],
+        )
+        .await
+        .expect("viewer");
+        assert!(
+            db.execute(
+                format!("UPDATE {table} SET media_access='visitor'"),
+                tenant_params![]
+            )
+            .await
+            .is_err(),
+            "{table} takes only publisher or viewer"
+        );
+    }
+    db.close().await.expect("close");
+}

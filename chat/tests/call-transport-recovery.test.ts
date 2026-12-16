@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
-  CALL_TRANSPORT_RECOVERY_GRACE_MS,
+  CALL_MEDIA_CONNECT_GRACE_MS,
   createCallTransportRecovery,
 } from "../src/lib/calls/call-transport-recovery";
 import type { TimerClock } from "../src/lib/calls/timer-clock";
@@ -48,10 +48,12 @@ class FakeClock implements TimerClock {
 
 function setup(active = true) {
   let mediaActive = active;
+  let mediaConnected = false;
   const clock = new FakeClock();
   const teardown = mock(() => undefined);
   const recovery = createCallTransportRecovery({
-    isCallMediaActive: () => mediaActive,
+    isCallActive: () => mediaActive,
+    isMediaConnected: () => mediaConnected,
     teardown,
     clock,
   });
@@ -60,6 +62,9 @@ function setup(active = true) {
     recovery,
     setMediaActive: (value: boolean) => {
       mediaActive = value;
+    },
+    setMediaConnected: (value: boolean) => {
+      mediaConnected = value;
     },
     teardown,
   };
@@ -70,7 +75,7 @@ describe("call transport recovery", () => {
     const { clock, recovery, teardown } = setup();
 
     expect(recovery.onTransportLost()).toBe("deferred");
-    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS - 1);
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS - 1);
 
     expect(teardown).not.toHaveBeenCalled();
   });
@@ -87,8 +92,44 @@ describe("call transport recovery", () => {
     const { clock, recovery, teardown } = setup();
     recovery.onTransportLost();
 
-    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
-    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
+
+    expect(teardown).toHaveBeenCalledTimes(1);
+  });
+
+  test("keeps the call past the grace while its media is still connected (#2533)", () => {
+    const { clock, recovery, setMediaConnected, teardown } = setup();
+    setMediaConnected(true);
+    recovery.onTransportLost();
+
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS * 10);
+
+    expect(teardown).not.toHaveBeenCalled();
+  });
+
+  test("a grace that found media connected does not check again by itself", () => {
+    const { clock, recovery, setMediaConnected, teardown } = setup();
+    setMediaConnected(true);
+    recovery.onTransportLost();
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
+
+    setMediaConnected(false);
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS * 10);
+
+    expect(teardown).not.toHaveBeenCalled();
+  });
+
+  test("a later loss of the stream starts a new grace", () => {
+    const { clock, recovery, setMediaConnected, teardown } = setup();
+    setMediaConnected(true);
+    recovery.onTransportLost();
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
+
+    // A failed reconnect attempt reports the stream lost again.
+    setMediaConnected(false);
+    recovery.onTransportLost();
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
 
     expect(teardown).toHaveBeenCalledTimes(1);
   });
@@ -98,7 +139,7 @@ describe("call transport recovery", () => {
     recovery.onTransportLost();
 
     recovery.onTransportReady();
-    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
 
     expect(teardown).not.toHaveBeenCalled();
   });
@@ -108,7 +149,7 @@ describe("call transport recovery", () => {
     recovery.onTransportLost();
 
     recovery.dispose();
-    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
 
     expect(teardown).not.toHaveBeenCalled();
   });
@@ -118,7 +159,7 @@ describe("call transport recovery", () => {
     recovery.onTransportLost();
 
     setMediaActive(false);
-    clock.advanceBy(CALL_TRANSPORT_RECOVERY_GRACE_MS);
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
 
     expect(teardown).not.toHaveBeenCalled();
   });

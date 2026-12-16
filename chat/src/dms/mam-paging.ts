@@ -1,4 +1,5 @@
-import { ref, type Ref } from "vue";
+import { createThreadRequests, scheduleArchive } from "@/lib/xmpp/archive-requests";
+import { getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import type { BrowserXmppClient, DmConversationScope, LiveDmMessage } from "@/lib/xmpp-client";
 import { dmConversationIdentityKey } from "@/lib/xmpp-client";
 import type { WaddleSession } from "@/lib/server-auth";
@@ -16,6 +17,7 @@ import {
 } from "@/lib/displayed-state";
 import { getMdsDisplayedCandidates, mdsChatKey, setMdsDisplayed } from "@/lib/last-seen-store";
 import {
+  TIMELINE_PAGE_SIZE as PAGE_SIZE,
   advanceCursorWithBeforePage,
   advanceThreadCursor,
   classifyMamError,
@@ -25,7 +27,6 @@ import {
   threadCursorFromLatestPage,
 } from "@/lib/xmpp/mam";
 
-const PAGE_SIZE = 100;
 
 type UseDmMamPagingDeps = {
   session: Ref<WaddleSession | null>;
@@ -85,10 +86,13 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
   const isLoadingMessages = ref(false);
   const isLoadingOlderMessages = ref(false);
   const hasOlderMessages = ref(true);
-  const loadingOlderThreadIds = ref<Set<string>>(new Set());
+  const { loadingOlderThreadIds, cancelHiddenThreads, beginThread } = createThreadRequests();
   const threadHasOlder = ref<Record<string, boolean>>({});
 
   let messageRequestId = 0;
+  let archive = new AbortController();
+  const query = <T>(run: () => Promise<T>) => scheduleArchive(run, archive.signal);
+  if (getCurrentScope()) onScopeDispose(reset);
   let oldestArchiveId: string | null = null;
   let initialLatestPagePinned = false;
   const oldestThreadArchiveIds = new Map<string, string>();
@@ -127,7 +131,7 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     // be cancelled by it.
     const requestId = messageRequestId;
     try {
-      const page = await client.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "latest" }, scopeForPeer(peerJid));
+      const page = await query(() => client.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "latest" }, scopeForPeer(peerJid)));
       if (requestId !== messageRequestId || activePeerJid.value !== peerJid) return "aborted";
       if (!page.complete && !page.messages.some((message) => knownIds.has(message.id))) return "reload";
       messages.value = appendQueuedMessages(
@@ -151,7 +155,12 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     // Read before any await: a client that clears mid-load keeps its identity.
     const accountKey = xmppClient.value?.accountKey ?? "";
     const conversationId = conversationIdForPeer(peerJid, dmScope);
+    archive.abort();
+    archive = new AbortController();
     const requestId = ++messageRequestId;
+    cancelHiddenThreads([]);
+    threadHasOlder.value = {};
+    oldestThreadArchiveIds.clear();
     initialLatestPagePinned = false;
     isLoadingMessages.value = true;
     isLoadingOlderMessages.value = false;
@@ -166,13 +175,14 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     messages.value = appendQueuedMessages([], peerJid);
 
     try {
-      const page = xmppClient.value && "queryPersonalMamPage" in xmppClient.value
-        ? await xmppClient.value.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "latest" }, dmScope)
+      const client = xmppClient.value;
+      const page = client && "queryPersonalMamPage" in client
+        ? await query(() => client.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "latest" }, dmScope))
         : null;
       const mamResults = page
         ? page.messages
-        : xmppClient.value
-          ? await xmppClient.value.queryPersonalMam(peerJid, PAGE_SIZE, dmScope)
+        : client
+          ? await query(() => client.queryPersonalMam(peerJid, PAGE_SIZE, dmScope))
           : [];
       if (requestId !== messageRequestId || activePeerJid.value !== peerJid) return "aborted";
       loadErrorPeerJid.value = null;
@@ -217,6 +227,12 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
         displayed,
       );
       if (displayed) setMdsDisplayed(mdsKey, displayed);
+      // Replies or mutations can occupy the entire page. There is no
+      // visible row to pin, but the explicit older-page button must work.
+      if (!feedTimeline.length && hasOlderMessages.value) {
+        initialLatestPagePinned = true;
+        return "loaded";
+      }
       const pinned = await scrollToPinnedEdgeAndPin();
       // Superseded during the pin step: the timeline was rebuilt, but a
       // newer request owns it now — callers must not react.
@@ -269,7 +285,7 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
       activePeerJid.value === peerJid;
     isLoadingOlderMessages.value = true;
     try {
-      const page = await client.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "before", before }, scopeForPeer(peerJid));
+      const page = await query(() => client.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "before", before }, scopeForPeer(peerJid)));
       if (!isCurrentRequest()) return;
       const advanced = advanceCursorWithBeforePage({
         prior: { oldestArchiveId, hasOlderMessages: hasOlderMessages.value },
@@ -322,8 +338,9 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
       const previousBefore = before;
       let page: Awaited<ReturnType<typeof client.queryPersonalMamPage>>;
       try {
-        page = await client.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "before", before }, scopeForPeer(peerJid));
+        page = await query(() => client.queryPersonalMamPage(peerJid, PAGE_SIZE, { type: "before", before: previousBefore }, scopeForPeer(peerJid)));
       } catch (e) {
+        if (requestId !== messageRequestId || xmppClient.value !== client) return false;
         const classified = classifyMamError(e);
         if (isMamCursorNotFound(classified)) {
           // §4.3.4 — drop the cursor AND collapse hasOlderMessages so the
@@ -377,21 +394,25 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     const peerJid = activePeerJid.value;
     if (!client || !peerJid || !threadId || !session.value) return;
     if (!("queryPersonalMamThreadPage" in client)) return;
+    if (loadingOlderThreadIds.value.has(threadId) || Object.hasOwn(threadHasOlder.value, threadId)) return;
+    const thread = beginThread(threadId);
     const requestId = messageRequestId;
     const isCurrentRequest = () =>
+      !thread.signal.aborted &&
       requestId === messageRequestId &&
       xmppClient.value === client &&
       activePeerJid.value === peerJid;
     let page: Awaited<ReturnType<typeof client.queryPersonalMamThreadPage>>;
     try {
-      page = await client.queryPersonalMamThreadPage(peerJid, threadId, PAGE_SIZE, { type: "latest" }, scopeForPeer(peerJid));
+      page = await thread.query(() => client.queryPersonalMamThreadPage(peerJid, threadId, PAGE_SIZE, { type: "latest" }, scopeForPeer(peerJid)));
     } catch (e) {
       if (isCurrentRequest()) {
-        threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
         actionError.value = dmLoadErrorMessage(peerJid);
         console.warn("Could not backfill DM thread", e);
       }
       return;
+    } finally {
+      thread.finish();
     }
     if (!isCurrentRequest()) return;
     // `page` is always present here, so `hasOlder` is only set when the page
@@ -416,14 +437,15 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     const before = oldestThreadArchiveIds.get(threadId);
     if (!client || !peerJid || !threadId || !before || loadingOlderThreadIds.value.has(threadId)) return;
     if (!("queryPersonalMamThreadPage" in client)) return;
+    const thread = beginThread(threadId);
     const requestId = messageRequestId;
     const isCurrentRequest = () =>
+      !thread.signal.aborted &&
       requestId === messageRequestId &&
       xmppClient.value === client &&
       activePeerJid.value === peerJid;
-    loadingOlderThreadIds.value = new Set([...loadingOlderThreadIds.value, threadId]);
     try {
-      const page = await client.queryPersonalMamThreadPage(peerJid, threadId, PAGE_SIZE, { type: "before", before }, scopeForPeer(peerJid));
+      const page = await thread.query(() => client.queryPersonalMamThreadPage(peerJid, threadId, PAGE_SIZE, { type: "before", before }, scopeForPeer(peerJid)));
       if (!isCurrentRequest()) return;
       const advanced = advanceThreadCursor({ prior: { oldestId: before }, page });
       if (advanced.oldestId !== undefined) oldestThreadArchiveIds.set(threadId, advanced.oldestId);
@@ -437,28 +459,26 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
         // switch can't corrupt the new conversation's thread state.
         if (isCurrentRequest()) {
           oldestThreadArchiveIds.delete(threadId);
-          threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
+          delete threadHasOlder.value[threadId];
         }
       } else if (isCurrentRequest()) {
         actionError.value = dmLoadErrorMessage(peerJid);
       }
     } finally {
-      if (isCurrentRequest()) {
-        const next = new Set(loadingOlderThreadIds.value);
-        next.delete(threadId);
-        loadingOlderThreadIds.value = next;
-      }
+      thread.finish();
     }
   }
 
   function reset() {
+    archive.abort();
+    archive = new AbortController();
     messageRequestId++;
     initialLatestPagePinned = false;
     oldestArchiveId = null;
     hasOlderMessages.value = true;
     isLoadingOlderMessages.value = false;
     isLoadingMessages.value = false;
-    loadingOlderThreadIds.value = new Set();
+    cancelHiddenThreads([]);
     threadHasOlder.value = {};
     oldestThreadArchiveIds.clear();
   }
@@ -476,6 +496,7 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     isLoadingOlderMessages,
     hasOlderMessages,
     loadingOlderThreadIds,
+    cancelHiddenThreads,
     threadHasOlder,
     loadMessages,
     refreshLatestPage,

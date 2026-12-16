@@ -175,6 +175,7 @@ async fn a_lock_that_wins_after_initial_admission_prevents_token_publication() {
                 occupant_id: OccupantId::new("bob"),
             }),
         ),
+        media_access: waddle_sfu::MediaAccess::Publisher,
     };
     let result = authority
         .publish_for_participants_with_subjects(
@@ -201,6 +202,7 @@ fn in_sfu(client: &WsXmppClient, binding: &CallBinding, sid: &str) -> LivePartic
         media_generation: None,
         binding_id: Some(binding.id),
         jti_hash: None,
+        media_access: None,
     }
 }
 

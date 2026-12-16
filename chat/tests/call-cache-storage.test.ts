@@ -66,7 +66,7 @@ describe("call cache storage", () => {
     expect(g.window?.localStorage.getItem(MUC_CACHE_KEY)).toBeNull();
   });
 
-  test("writes cached join tokens to sessionStorage, not localStorage", () => {
+  test("writes call caches to sessionStorage, not localStorage", () => {
     rememberDmCallJoin({
       selfBareJid: SELF_BARE_JID,
       entry: {
@@ -84,11 +84,12 @@ describe("call cache storage", () => {
       sid: "muc-sid",
       selfFullJid: SELF_FULL_JID,
       media: MEDIA,
-      join: JOIN,
     });
 
     expect(window.sessionStorage.getItem(DM_CACHE_KEY)).toContain("\"token\":\"header.payload.sig\"");
-    expect(window.sessionStorage.getItem(MUC_CACHE_KEY)).toContain("\"token\":\"header.payload.sig\"");
+    // A group-call rejoin negotiates a fresh token, so none is cached (#2534).
+    expect(window.sessionStorage.getItem(MUC_CACHE_KEY)).toContain("\"sid\":\"muc-sid\"");
+    expect(window.sessionStorage.getItem(MUC_CACHE_KEY)).not.toContain("token");
     expect(window.localStorage.getItem(DM_CACHE_KEY)).toBeNull();
     expect(window.localStorage.getItem(MUC_CACHE_KEY)).toBeNull();
   });
@@ -151,17 +152,12 @@ describe("call cache storage", () => {
       sid: "muc-alice",
       selfFullJid: SELF_FULL_JID,
       media: MEDIA,
-      join: JOIN,
     });
     rememberMucCallSession({
       roomJid: ROOM_JID,
       sid: "muc-bob",
       selfFullJid: "bob@example.com/web",
       media: MEDIA,
-      join: {
-        ...JOIN,
-        identity: "bob@example.com/web",
-      },
     });
 
     const client = new BrowserXmppClient(session());

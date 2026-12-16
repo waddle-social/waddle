@@ -1224,6 +1224,7 @@ pub(super) fn send_options_from_ffi(opts: WaddleSendOptions) -> Result<SendMessa
                 size: file.size,
                 width: file.width,
                 height: file.height,
+                thumbnails: Vec::new(),
                 desc: file.desc,
                 hashes,
                 disposition,

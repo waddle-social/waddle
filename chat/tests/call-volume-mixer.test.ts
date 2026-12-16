@@ -10,6 +10,7 @@ import {
 import { useCallVolumeMixer } from "../src/lib/calls/use-call-volume-mixer";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { $callState, clearCallState } from "../src/lib/calls/call-store";
+import { clearAllLiveCallParticipants, setLiveCallParticipants } from "../src/lib/calls/muc-call-live-participants";
 
 const fakeTrack = {} as never;
 
@@ -332,6 +333,25 @@ describe("call volume mixer controller apply path", () => {
       splitScope.stop();
       expandedScope.stop();
       captured.restore();
+    }
+  });
+
+  test("the local participant is left out by the call's own identity, not the engine's", () => {
+    const scope = effectScope();
+    try {
+      // The engine in this test never connects, so its `localIdentity` stays
+      // null, as it does for a `computed` that read it before the connect.
+      activateMucCall("c1");
+      setLiveCallParticipants("room@muc.waddle.test", ["me@waddle.test/browser", "bob@waddle.test/desktop"]);
+      let controller!: ReturnType<typeof useCallVolumeMixer>;
+      scope.run(() => {
+        controller = useCallVolumeMixer(computed(() => "room@muc.waddle.test"));
+      });
+
+      expect(controller.rows.value.map((row) => row.participantIdentity)).toEqual(["bob@waddle.test/desktop"]);
+    } finally {
+      scope.stop();
+      clearAllLiveCallParticipants();
     }
   });
 

@@ -126,6 +126,7 @@ import type {
 } from "./types";
 import { XMPP_STREAM_ERROR_CONDITIONS } from "./types";
 import { parseAccountServices, type AccountServices } from "./account-services";
+import { encryptedThumbnail, makeThumbnail } from "./attachment-thumbnails";
 import { prepareEncryptedAttachmentUpload } from "./encrypted-attachments";
 
 import { discoverChannels, discoverJoinedRoomFeatures, discoverTopology } from "./discovery";
@@ -563,7 +564,8 @@ export class BrowserXmppClient {
   private connected = false;
   private destroying = false;
   private readonly callTransportRecovery = createCallTransportRecovery({
-    isCallMediaActive: () => $callState.get().phase === "active",
+    isCallActive: () => $callState.get().phase === "active",
+    isMediaConnected: () => useCallEngine().engine.connected,
     teardown: () => this.teardownCallAfterTransportLoss(),
   });
 
@@ -922,6 +924,12 @@ export class BrowserXmppClient {
       // never restart the loop (F1).
       onExhausted: () => {
         this.armOnlineRecovery();
+        // The signalling plane is not coming back on its own. A call kept
+        // for its healthy media (#2533) must not outlive it: the peer's
+        // hangup could no longer reach this client. This holds when the
+        // browser reports offline too: media that is still connected
+        // means that report is wrong, and then nothing would retry.
+        this.teardownCallAfterTransportLoss();
         if (browserOffline()) {
           // C2: the truthful state is offline, not a terminal error —
           // and the armed `online` listener retries when the network
@@ -2966,17 +2974,39 @@ export class BrowserXmppClient {
   async uploadAttachments(files: ReadonlyArray<File | Blob>, onProgress?: (overall: UploadProgress, index: number) => void): Promise<OutboundFileAttachment[]> {
     const xmpp = await this.requireConnectedXmpp();
     const uploadDomain = await this.resolveUploadService();
-    const preparedUploads = await Promise.all(files.map((file) => prepareEncryptedAttachmentUpload(file)));
-    const totals = preparedUploads.map((prepared) => prepared.uploadFile.size);
-    const loaded = files.map(() => 0);
-    const grandTotal = totals.reduce((a, b) => a + b, 0);
     const results: OutboundFileAttachment[] = [];
-    for (const [index, prepared] of preparedUploads.entries()) {
+    // AES-GCM adds one 16-byte tag per original. Encode and encrypt one
+    // file at a time so a batch does not buffer all originals in memory.
+    const total = files.reduce((sum, file) => sum + file.size + 16, 0);
+    let completed = 0;
+    async function upload(file: Blob, index?: number): Promise<OutboundFileAttachment> {
+      const prepared = await prepareEncryptedAttachmentUpload(file);
       const result = await uploadFile(xmpp as WasmClient, prepared.uploadFile, uploadDomain, (progress) => {
-        loaded[index] = progress.loaded;
-        onProgress?.({ loaded: loaded.reduce((a, b) => a + b, 0), total: grandTotal }, index);
+        if (index !== undefined) onProgress?.({ loaded: completed + progress.loaded, total }, index);
       });
-      results.push({ url: result.getUrl, name: prepared.originalName, mediaType: prepared.originalMediaType, size: prepared.originalSize, disposition: inferredFileDisposition(prepared.originalMediaType, prepared.originalName), hashes: prepared.plaintextHashes, encrypted: { ...prepared.encrypted, sources: [result.getUrl] } });
+      return {
+        url: result.getUrl, name: prepared.originalName, mediaType: prepared.originalMediaType,
+        size: prepared.originalSize, hashes: prepared.plaintextHashes,
+        disposition: inferredFileDisposition(prepared.originalMediaType, prepared.originalName),
+        encrypted: { ...prepared.encrypted, sources: [result.getUrl] },
+      };
+    }
+    for (const [index, file] of files.entries()) {
+      const original = await upload(file, index);
+      completed += file.size + 16;
+      // Some codecs are unavailable in the browser. A failed preview must
+      // never cause an unencrypted retry or lose the completed original.
+      const frame = await makeThumbnail(file).catch(() => undefined);
+      if (frame) {
+        original.width = frame.width;
+        original.height = frame.height;
+        const preview = await upload(frame.thumbnail).catch(() => undefined);
+        if (preview?.encrypted) {
+          original.thumbnail = encryptedThumbnail(preview.url, preview.mediaType, frame.previewWidth,
+            frame.previewHeight, preview.encrypted.keyB64, preview.encrypted.ivB64);
+        }
+      }
+      results.push(original);
     }
     return results;
   }
@@ -4230,6 +4260,7 @@ export class BrowserXmppClient {
   }
 
   private teardownCallAfterTransportLoss(): void {
+    this.callTransportRecovery.dispose();
     // Sender-less teardown, not a bare clearCallState: an active DM call
     // gets its activity/cached-join cleanup AND retains the pending wire
     // terminate for the next session-ready — otherwise the peer dangles
@@ -4246,6 +4277,7 @@ export class BrowserXmppClient {
     // terminate-pending mark on the shared session cache would make the
     // successor's reload reject the still-running call and queue a mixer
     // terminate against it.
+    this.callTransportRecovery.dispose();
     const teardown = async (): Promise<void> => {
       const engineDisconnected = useCallEngine()
         .engine.disconnect()
@@ -4295,12 +4327,13 @@ export class BrowserXmppClient {
     this.resumedSessionRoomKeys = new Set(this.joinedMucReady);
     this.connected = false; this.xmpp = null;
     // Established media is independent of the transient XMPP transport.
-    // Preserve its UI projections while stream recovery has a bounded
-    // chance to restore the signalling plane; setup phases still fail fast.
-    // A TERMINAL classification (auth rejection, resource conflict — the
-    // branch below that schedules no reconnect) or an already-latched
-    // terminal state makes recovery impossible: tear down now instead of
-    // leaving the room and capture alive for the full grace window.
+    // Keep the call and its UI projections for as long as LiveKit stays
+    // connected, so a server restart does not end a healthy call (#2533);
+    // setup phases still fail fast. A TERMINAL classification (auth
+    // rejection, resource conflict — the branch below that schedules no
+    // reconnect) or an already-latched terminal state makes recovery
+    // impossible: tear down now instead of leaving the room and capture
+    // alive. Running out of reconnect attempts ends a kept call too.
     const callStateAtDisconnect = $callState.get();
     const activeCallSupersededByOwnResume = supersededByOwnResume
       && callStateAtDisconnect.phase === "active";

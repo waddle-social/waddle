@@ -6,6 +6,9 @@
 
 import { describe, expect, mock, test } from "bun:test";
 import { ref } from "vue";
+import { IDBFactory } from "fake-indexeddb";
+import { seedAccount, wireSession } from "./helpers/account-registry";
+import { writeRoomPage } from "@/channels/recent-room-pages";
 import { useChannelLiveMerge } from "../src/channels/live-merge";
 import { ChannelPendingUpdates } from "../src/channels/pending-updates";
 import { useChannelMamPaging } from "../src/channels/mam-paging";
@@ -399,6 +402,22 @@ describe("room thread archive pages with unthreaded updates", () => {
     expect(messages.value[0]?.reactions).toEqual({ "🎉": ["carol"] });
   });
 
+  test("a thread full of edits stops after three pages and resumes only on demand", async () => {
+    let count = 0;
+    const { paging, messages } = harness(async (_space, _channel, _thread, max, page) => {
+      expect(max).toBe(30);
+      if (++count < 4) return { messages: [edit], firstArchiveId: String(count), complete: false };
+      expect(page).toEqual({ type: "before", before: "3" });
+      return { messages: [reply], complete: true };
+    });
+    await paging.backfillThread("root");
+    await paging.backfillThread("root");
+    expect(count).toBe(3);
+    expect(paging.threadHasOlder.value.root).toBe(true);
+    await paging.loadOlderThreadMessages("root");
+    expect(messages.value[0]?.body).toBe("edited offline");
+  });
+
   test("a cyclic archive cursor stops automatic loading", async () => {
     const cursors: string[] = [];
     const { paging } = harness(async (_space, _channel, _thread, _limit, page) => {
@@ -454,5 +473,128 @@ describe("room thread archive pages with unthreaded updates", () => {
     live.handleRoomMessage(reply);
     await paging.backfillThread("root");
     expect(messages.value[0]?.reactions).toEqual({ "👍": ["carol"] });
+  });
+});
+
+describe("recent channel archive pages", () => {
+  function row(id: string): LiveRoomMessage {
+    return { ...makeRoomMessage(id, id), archiveId: "uid-" + id, createdAt: "2026-07-01T10:00:00Z" };
+  }
+
+  function harness(queryMamPage: BrowserXmppClient["queryMamPage"], login = session) {
+    const messages = ref<TimelineMessage[]>([]);
+    const activeChannelId = ref("a");
+    const auth = ref({ ...login });
+    const paging = useChannelMamPaging({
+      session: auth, messages, xmppClient: ref({ queryMamPage, accountKey: login.account_key } as BrowserXmppClient),
+      activeSpaceId: ref("space"), activeChannelId,
+      currentChannel: ref(channel), firstUnseenId: ref(null), timelineEl: ref(null),
+      scrollDirection: ref("bottom"), pinnedEdgeScroller: { cancelSettleLock: () => {} },
+      actionError: ref(""), clearActionError: () => {}, normalizeError: String,
+      pendingEchoClientIds: new Set(), appendQueuedMessages: (timeline) => timeline,
+      roomJidForChannel: (id) => id + "@muc.example.com", isRoomAccessRequired: () => false,
+      scrollToPinnedEdgeAndPin: async () => true, persistLastSeen: () => {},
+    });
+    function open(id = "a") {
+      paging.reset();
+      activeChannelId.value = id;
+      return paging.loadMessages("space", id);
+    }
+    return { open, auth, paging, messages };
+  }
+
+  test("a fresh timeline waits for archive access before showing a saved page", async () => {
+    const previous = globalThis.indexedDB;
+    globalThis.indexedDB = new IDBFactory();
+    try {
+      const account = await seedAccount("https://example.com", "alice@example.com", "tok");
+      const login = { ...wireSession("tok", account.bareJid), account_key: account.key };
+      await writeRoomPage(login, "a@muc.example.com", {
+        messages: [row("a")], firstArchiveId: "uid-a", lastArchiveId: "uid-a", complete: true,
+      });
+      const query = mock(async (_space, _id, _limit, cursor) => {
+        expect(messages.value).toHaveLength(0);
+        expect(cursor).toEqual({ type: "after", after: "uid-a" });
+        return { messages: [], complete: true };
+      });
+      const { messages, open } = harness(query, login);
+      expect(await open()).toBe("loaded");
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(messages.value.map(m => m.body)).toEqual(["a"]);
+    } finally {
+      globalThis.indexedDB = previous;
+    }
+  });
+
+  test("returning applies only new archive events and retains the older cursor", async () => {
+    const query = mock(async (_space, id, _max, param) => {
+      if (param.type === "after") {
+        return param.after === "uid-a"
+          ? { messages: [{ ...row("edit"), replacesId: "a", body: "edited" }], lastArchiveId: "uid-edit", complete: true }
+          : { messages: [], complete: true };
+      }
+      return { messages: [row(id)], firstArchiveId: "uid-" + id, lastArchiveId: "uid-" + id, complete: false };
+    });
+    const { open, auth, paging, messages } = harness(query);
+    await open();
+    await open("b");
+    await open();
+    await open();
+    expect(messages.value.map(m => m.body)).toEqual(["edited"]);
+    expect(paging.hasOlderMessages.value).toBe(true);
+    await paging.loadOlderMessages();
+    auth.value.session_id = "new";
+    await open();
+    expect(query.mock.calls.map(call => call[3])).toEqual([
+      { type: "latest" }, { type: "latest" }, { type: "after", after: "uid-a" },
+      { type: "after", after: "uid-edit" }, { type: "before", before: "uid-a" }, { type: "latest" },
+    ]);
+  });
+
+  for (const reason of ["expired", "gap", "denied"]) {
+    test("return after " + reason, async () => {
+      const query = mock(async (_space, _id, _max, param) => {
+        if (param.type === "after") {
+          if (reason === "gap") return { messages: [row("partial")], complete: false };
+          throw new Error(reason === "expired" ? "stanza error: item-not-found" : "forbidden");
+        }
+        return { messages: [row("tail")], lastArchiveId: "uid-tail", complete: true };
+      });
+      const { open, messages } = harness(query);
+      await open();
+      expect(await open()).toBe(reason === "denied" ? "failed" : "loaded");
+      expect(query).toHaveBeenCalledTimes(reason === "denied" ? 2 : 3);
+      expect(messages.value.map(m => m.id)).toEqual(reason === "denied" ? [] : ["tail"]);
+    });
+  }
+
+  test("a cold visit loads one small page and leaves an empty filtered feed pageable", async () => {
+    const query = mock(async (_space, _id, _max, param) => {
+      if (param.type === "before") return { messages: [row("root")], complete: true };
+      return { messages: [{ ...row("reply"), threadId: "root" }], firstArchiveId: "uid-reply", complete: false };
+    });
+    const { open, paging } = harness(query);
+    await open();
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith("space", "a", 30, { type: "latest" });
+    await paging.loadOlderMessages();
+    expect(query).toHaveBeenCalledWith("space", "a", 30, { type: "before", before: "uid-reply" });
+  });
+
+  test("trimming advances the older boundary and the least recently used room expires", async () => {
+    const query = mock(async (_space, _id, _max, param) => {
+      if (param.type === "after") return { messages: [row("30")], lastArchiveId: "uid-30", complete: true };
+      return { messages: Array.from({ length: 30 }, (_, i) => row(String(i))),
+        firstArchiveId: "uid-0", lastArchiveId: "uid-29", complete: true };
+    });
+    const { open, paging, messages } = harness(query);
+    await open();
+    await open();
+    expect(messages.value).toHaveLength(30);
+    await paging.loadOlderMessages();
+    expect(query.mock.calls.at(-1)?.[3]).toEqual({ type: "before", before: "uid-1" });
+    for (let i = 0; i < 12; i++) await open(String(i));
+    await open();
+    expect(query.mock.calls.at(-1)?.[3]).toEqual({ type: "latest" });
   });
 });

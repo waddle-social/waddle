@@ -1,4 +1,7 @@
-import { ref, type Ref } from "vue";
+import { RECENT_ROOM_LIMIT } from "@/accounts/registry-store";
+import { readRoomPage, writeRoomPage } from "./recent-room-pages";
+import { createThreadRequests, scheduleArchive } from "@/lib/xmpp/archive-requests";
+import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from "vue";
 import type { ChannelSummary } from "@/lib/chat-types";
 import { isForumChannel } from "@/lib/channel-types";
 import type { WaddleSession } from "@/lib/server-auth";
@@ -24,6 +27,7 @@ import {
 } from "@/lib/displayed-state";
 import { getMdsDisplayedCandidates, mdsChatKey, setMdsDisplayed } from "@/lib/last-seen-store";
 import {
+  TIMELINE_PAGE_SIZE as PAGE_SIZE,
   advanceCursorWithBeforePage,
   advanceThreadCursor,
   classifyMamError,
@@ -36,7 +40,24 @@ import { hydratePinnedRoom, pinnedRoomsEpoch } from "@/stores/pinned-messages";
 import { ChannelPendingUpdates } from "@/channels/pending-updates";
 import type { ChannelLoadIntent } from "@/channels/room-access";
 
-const PAGE_SIZE = 100;
+type RoomPage = Awaited<ReturnType<BrowserXmppClient["queryMamPage"]>>;
+
+// XEP-0313: "complete" on an after page describes the newer end only.
+// Keep the older boundary until we actually drop rows from that end.
+function extendRecentPage(previous: RoomPage, newer: RoomPage): RoomPage | null {
+  if (!newer.complete || (newer.messages.length && !newer.lastArchiveId)) return null;
+  const messages = [...previous.messages, ...newer.messages];
+  const trimmed = messages.length > PAGE_SIZE;
+  const tail = trimmed ? messages.slice(-PAGE_SIZE) : messages;
+  const firstArchiveId = trimmed ? tail[0]?.archiveId : previous.firstArchiveId;
+  if (trimmed && !firstArchiveId) return null;
+  return {
+    messages: tail,
+    firstArchiveId,
+    lastArchiveId: newer.lastArchiveId ?? previous.lastArchiveId,
+    complete: !trimmed && previous.complete,
+  };
+}
 
 type UseChannelMamPagingDeps = {
   pendingUpdates?: ChannelPendingUpdates;
@@ -90,13 +111,39 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
   const isTimelineLoaded = ref(false);
   const isLoadingOlderMessages = ref(false);
   const hasOlderMessages = ref(true);
-  const loadingOlderThreadIds = ref<Set<string>>(new Set());
+  const { loadingOlderThreadIds, cancelHiddenThreads, beginThread } = createThreadRequests();
   const threadHasOlder = ref<Record<string, boolean>>({});
 
   let messageRequestId = 0;
+  let archive = new AbortController();
+  const query = <T>(run: () => Promise<T>) => scheduleArchive(run, archive.signal);
+  if (getCurrentScope()) onScopeDispose(reset);
   let oldestArchiveId: string | null = null;
   let initialLatestPagePinned = false;
   const oldestThreadArchiveIds = new Map<string, string>();
+
+  // Keep raw archive rows only. Replay edits and retractions through the
+  // normal timeline builder, without caching queued sends or live echoes.
+  const recentPages = new Map<string, RoomPage>();
+  watch([xmppClient, () => session.value?.session_id, () => xmppClient.value?.accountKey], () => {
+    recentPages.clear();
+    reset();
+  }, { flush: "sync" });
+
+  let writes = Promise.resolve();
+  function rememberPage(room: string, page: RoomPage | null) {
+    const auth = session.value;
+    if (!page?.lastArchiveId || page.messages.length > PAGE_SIZE) page = null;
+    if (auth?.account_key && auth.account_key === xmppClient.value?.accountKey) {
+      writes = writes.then(() => writeRoomPage(auth, room, page));
+    }
+    recentPages.delete(room);
+    if (!page) return;
+    if (recentPages.size >= RECENT_ROOM_LIMIT) {
+      recentPages.delete(recentPages.keys().next().value!);
+    }
+    recentPages.set(room, page);
+  }
 
   function buildTimelineFromMamResults(
     mamResults: LiveRoomMessage[],
@@ -164,7 +211,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     const requestId = messageRequestId;
     hydratePins(spaceId, channelId, roomJid);
     try {
-      const page = await client.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "latest" });
+      const page = await query(() => client.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "latest" }));
       if (
         requestId !== messageRequestId ||
         (activeSpaceId.value ?? "") !== spaceId ||
@@ -172,6 +219,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
       ) {
         return "aborted";
       }
+      rememberPage(roomJid, page);
       if (!page.complete && !page.messages.some((message) => knownIds.has(message.id))) return "reload";
       messages.value = appendQueuedMessages(
         buildTimelineFromMamResults(page.messages, stripQueuedSelfMessages(messages.value)),
@@ -190,10 +238,12 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     channelId: string,
     unreadAtLoad = 0,
     metadataSeed: TimelineMessage[] = [],
-    options: { intent?: ChannelLoadIntent } = {},
+    options: { intent?: ChannelLoadIntent; forceLatest?: boolean } = {},
   ): Promise<TimelineLoadResult> {
     if (!session.value) return "aborted";
 
+    archive.abort();
+    archive = new AbortController();
     const requestId = ++messageRequestId;
     // Read before any await: a client that clears mid-load keeps its identity.
     const accountKey = xmppClient.value?.accountKey ?? "";
@@ -206,7 +256,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     isLoadingOlderMessages.value = false;
     hasOlderMessages.value = true;
     oldestArchiveId = null;
-    loadingOlderThreadIds.value = new Set();
+    cancelHiddenThreads([]);
     threadHasOlder.value = {};
     oldestThreadArchiveIds.clear();
     pinnedEdgeScroller.cancelSettleLock();
@@ -218,10 +268,10 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     pendingEchoClientIds.clear();
     messages.value = appendQueuedMessages([], roomJid);
 
-    if (
-      options.intent !== "explicit-navigation"
-      && isRoomAccessRequired(roomJid)
-    ) {
+    const accessRequired = isRoomAccessRequired(roomJid);
+    const forceLatest = options.forceLatest || accessRequired || metadataSeed.length > 0;
+    if (forceLatest) rememberPage(roomJid, null);
+    if (options.intent !== "explicit-navigation" && accessRequired) {
       isLoadingMessages.value = false;
       hasOlderMessages.value = false;
       hydratePinnedRoom(roomJid, []);
@@ -237,16 +287,37 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
         await xmppClient.value.retryRoomAccess(spaceId, channelId);
       }
 
+      if (requestId !== messageRequestId) return "aborted";
       hydratePins(spaceId, channelId, roomJid);
 
-      // XEP-0313: Load message history via MAM.
-      const page = xmppClient.value && "queryMamPage" in xmppClient.value
-        ? await xmppClient.value.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "latest" })
-        : null;
+      const client = xmppClient.value;
+      let page: RoomPage | null = null;
+      if (client && "queryMamPage" in client) {
+        let previous = recentPages.get(roomJid);
+        if (!forceLatest && !previous && session.value?.account_key === accountKey && accountKey) {
+          await writes;
+          if (requestId !== messageRequestId) return "aborted";
+          previous = await readRoomPage(session.value, roomJid);
+          if (requestId !== messageRequestId) return "aborted";
+        }
+        const after = previous?.lastArchiveId;
+        if (previous && after) {
+          try {
+            const newer = await query(() => client.queryMamPage(spaceId, channelId, PAGE_SIZE, {
+              type: "after", after,
+            }));
+            page = extendRecentPage(previous, newer);
+          } catch (error) {
+            if (!isMamCursorNotFound(classifyMamError(error))) throw error;
+          }
+          if (requestId !== messageRequestId) return "aborted";
+        }
+        page ??= await query(() => client.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "latest" }));
+      }
       const mamResults = page
         ? page.messages
-        : xmppClient.value
-          ? await xmppClient.value.queryMam(spaceId, channelId, PAGE_SIZE)
+        : client
+          ? await query(() => client.queryMam(spaceId, channelId, PAGE_SIZE))
           : [];
 
       if (
@@ -257,6 +328,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
         return "aborted";
       }
 
+      if (page) rememberPage(roomJid, page);
       const cursor = cursorFromLatestPage({
         page,
         pageSize: PAGE_SIZE,
@@ -313,6 +385,12 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
         displayed,
       );
       if (displayed) setMdsDisplayed(mdsKey, displayed);
+      // Replies or mutations can occupy the entire page. There is no
+      // visible row to pin, but the explicit older-page button must work.
+      if (!feedTimeline.length && hasOlderMessages.value) {
+        initialLatestPagePinned = true;
+        return "loaded";
+      }
       const pinned = await scrollToPinnedEdgeAndPin();
       if (
         requestId !== messageRequestId ||
@@ -332,6 +410,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
       return "loaded";
     } catch (e) {
       if (requestId !== messageRequestId) return "aborted";
+      rememberPage(roomJid, null);
       // #675: messages.value already holds the queued rows plus any
       // live message merged during the failed await — keep them
       // instead of resetting to queued-only. The error stays suppressed
@@ -371,7 +450,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
 
     isLoadingOlderMessages.value = true;
     try {
-      const page = await client.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "before", before });
+      const page = await query(() => client.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "before", before }));
       if (!isCurrentRequest()) return;
       const advanced = advanceCursorWithBeforePage({
         prior: { oldestArchiveId, hasOlderMessages: hasOlderMessages.value },
@@ -404,7 +483,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
           oldestArchiveId = null;
           isLoadingOlderMessages.value = false;
           try {
-            await loadMessages(spaceId, channelId);
+            await loadMessages(spaceId, channelId, 0, [], { forceLatest: true });
           } catch (recoveryError) {
             console.warn("MAM §4.3.4 recovery failed", recoveryError);
           }
@@ -432,8 +511,9 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
       const previousBefore = before;
       let page: Awaited<ReturnType<typeof client.queryMamPage>>;
       try {
-        page = await client.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "before", before });
+        page = await query(() => client.queryMamPage(spaceId, channelId, PAGE_SIZE, { type: "before", before: previousBefore }));
       } catch (e) {
+        if (requestId !== messageRequestId || xmppClient.value !== client) return false;
         const classified = classifyMamError(e);
         if (isMamCursorNotFound(classified)) {
           // §4.3.4 — stale cursor; the message we were chasing is no longer
@@ -482,6 +562,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
   }
 
   function backfillThread(threadId: string): Promise<void> {
+    if (Object.hasOwn(threadHasOlder.value, threadId)) return Promise.resolve();
     return fetchThreadPage(threadId);
   }
 
@@ -498,23 +579,26 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     const spaceId = activeSpaceId.value ?? "";
     const channelId = activeChannelId.value;
     if (!client || !channelId || !threadId || !session.value || loadingOlderThreadIds.value.has(threadId)) return;
+    const thread = beginThread(threadId);
     const requestId = messageRequestId;
     const isCurrentRequest = () =>
+      !thread.signal.aborted &&
       requestId === messageRequestId &&
       xmppClient.value === client &&
       (activeSpaceId.value ?? "") === spaceId &&
       activeChannelId.value === channelId;
-    loadingOlderThreadIds.value = new Set([...loadingOlderThreadIds.value, threadId]);
     const visited = new Set<string>();
     let before = start;
     try {
-      for (;;) {
+      // A long run of reactions must not drain the archive on open.
+      // Leave the cursor available for the next explicit request.
+      for (let attempt = 0; attempt < 3; attempt++) {
         if (before) visited.add(before);
         const page = "queryMamThreadPage" in client
-          ? await client.queryMamThreadPage(spaceId, channelId, threadId, PAGE_SIZE,
-              before ? { type: "before", before } : { type: "latest" })
+          ? await thread.query(() => client.queryMamThreadPage(spaceId, channelId, threadId, PAGE_SIZE,
+              before ? { type: "before", before } : { type: "latest" }))
           : null;
-        const results = page ? page.messages : await client.queryMamByThread(spaceId, channelId, threadId, PAGE_SIZE);
+        const results = page ? page.messages : await thread.query(() => client.queryMamByThread(spaceId, channelId, threadId, PAGE_SIZE));
         if (!isCurrentRequest()) return;
         const cursor = before && page
           ? advanceThreadCursor({ prior: { oldestId: before }, page })
@@ -540,20 +624,18 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
       const expired = before && isMamCursorNotFound(classifyMamError(e));
       if (!start || expired) {
         oldestThreadArchiveIds.delete(threadId);
-        threadHasOlder.value = { ...threadHasOlder.value, [threadId]: false };
+        delete threadHasOlder.value[threadId];
       }
       if (!expired) actionError.value = normalizeError(e);
     } finally {
-      if (isCurrentRequest()) {
-        const next = new Set(loadingOlderThreadIds.value);
-        next.delete(threadId);
-        loadingOlderThreadIds.value = next;
-      }
+      thread.finish();
     }
   }
 
   function reset() {
     pendingUpdates.clear();
+    archive.abort();
+    archive = new AbortController();
     messageRequestId++;
     initialLatestPagePinned = false;
     oldestArchiveId = null;
@@ -561,7 +643,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     isLoadingOlderMessages.value = false;
     isLoadingMessages.value = false;
     isTimelineLoaded.value = false;
-    loadingOlderThreadIds.value = new Set();
+    cancelHiddenThreads([]);
     threadHasOlder.value = {};
     oldestThreadArchiveIds.clear();
   }
@@ -580,6 +662,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     isLoadingOlderMessages,
     hasOlderMessages,
     loadingOlderThreadIds,
+    cancelHiddenThreads,
     threadHasOlder,
     loadMessages,
     refreshLatestPage,

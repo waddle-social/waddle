@@ -178,6 +178,80 @@ no participant is registered. Call-setup metrics count it as
   keep their cap until they end.
 - A dedicated SFU that ignores the claim leaves only the server's count.
 
+## Viewers
+
+A viewer is a call participant who can watch and listen but cannot publish a
+microphone, camera or screen share. The server decides this at every join
+token and again on every change of role or room configuration: a room
+occupant without voice gets a subscribe-only grant, and the SFU refuses a
+publish from a client that tries anyway. That grant is the enforcement; a
+client may also label such a participant "Viewer" and disable its capture
+controls, but whether it does depends on the client and its version.
+
+**Only a moderated room has viewers.** Voice follows XEP-0045:
+
+| Room | MUC role | In a call |
+| --- | --- | --- |
+| moderated | moderator, participant | publisher |
+| moderated | visitor | viewer |
+| unmoderated | moderator, participant, visitor | publisher |
+
+In an unmoderated room every occupant has voice, the MUC visitor role
+included, so everyone in its call can publish. To run a call with a
+viewer-only audience:
+
+1. Make the room moderated (`muc#roomconfig_moderatedroom`).
+2. Keep the audience in the MUC visitor role. In a moderated room an
+   occupant with no affiliation joins as a visitor. An occupant with the
+   member affiliation joins as a participant and can publish, so either leave
+   the audience unaffiliated or have a moderator revoke each member's voice
+   (set the role to `visitor`). Owners and admins join as moderators.
+3. Grant voice (the participant role) to each presenter. A moderator can
+   grant or revoke voice during the call; the SFU permission follows without
+   a rejoin, and the SFU unpublishes a revoked presenter's tracks.
+
+Turning moderation off in the room configuration gives every occupant voice
+at once, so every viewer of a call in progress becomes a publisher.
+
+The MUC visitor role is not the `visitorsEnabled` setting. That setting, and
+the `visitor` subject in the audit trail, mean an account of another tenant.
+Such an account is a publisher or a viewer by the same table, from its role
+in the room.
+
+A 1:1 call has no viewers: both parties publish.
+
+A members-only room cannot have a viewer-only audience by affiliation alone,
+since every occupant is at least a member and joins with voice. A revoked
+voice lasts for that occupant's session in the room: a member who leaves and
+rejoins gets the participant role again.
+
+### Viewers and capacity
+
+**A viewer takes a seat.** `maxParticipantsPerRoom` counts everyone in the
+call, and the cap each join token carries to the SFU does too. A room limited
+to 25 holds 25 people in total, whether 2 or 20 of them publish. There is no
+separate limit on publishers.
+
+A viewer costs the SFU less than a publisher but not nothing: the SFU still
+forwards every subscribed track to them. Do not plan capacity on the
+assumption that viewers are free; measure it.
+`waddle.call.participants.active` reports the two kinds apart, and
+`waddle.call.sfu_token.minted` counts the join tokens of each kind (see
+[Metrics](#metrics)). Read them beside the SFU's own CPU and egress bandwidth
+for the same period to learn what a viewer costs on your hardware.
+
+### Viewers in the audit trail
+
+Every `participant_joined` record carries `media_access`, `publisher` or
+`viewer`: what the participant could do when they joined. A voice grant or
+revoke for someone in the call adds a `participant_media_access_changed`
+record with the new value, once the SFU has confirmed it. The record names
+the room's voice decision as its actor, not the moderator. The
+[call audit specification](../../server/docs/specs/call-audit.md#media-access)
+has the exact rules and their limits. `media_access` is independent of the
+record's subject kind: a `visitor` subject (an account of another tenant) can
+be a publisher, and a `member` can be a viewer.
+
 ## Deployment defaults
 
 A tenant whose manifest leaves a limit out gets the deployment's default for
@@ -477,6 +551,21 @@ any writes since the backup and restoring the complete verified backup with
 the prior image, configuration and deployment UUID. Verify every tenant
 before reopening. Never edit `schema_version`, mix restored and upgraded
 files or bypass a lineage failure.
+
+## Tenant schema v17
+
+The v16 to v17 migration adds one `media_access` column to each of
+`call_audit_admissions` and `call_audit_participants` (see
+[Viewers in the audit trail](#viewers-in-the-audit-trail)). Existing rows
+read `publisher`. It creates no table, index or trigger and rewrites no row.
+
+It is applied like every tenant migration: opening a tenant database with the
+new binary upgrades that tenant in one transaction with its version stamp.
+A binary that expects v16 does not open a v17 database, so rolling the image
+back after any tenant has opened needs the same full restore as the
+[v16 rollout](#tenant-schema-v16-rollout) describes. Take the backup that
+section requires before the release that carries v17 reaches a server with
+tenant data.
 
 ## Upgrade to durable call bindings (tenant schema v6)
 
@@ -1000,6 +1089,15 @@ The referenced Secret must contain the signing pair in `keys.yaml`.
 If `webhookSecretFile` is set, it must hold the secret of the key named by
 `webhook.apiKey`.
 
+Use the in-cluster Service URL whenever the SFU runs in the server's cluster.
+A delivery to the public hostname comes through the gateway and is
+rate-limited per source address, even when it is sent from inside the
+cluster. An SFU outside the cluster has to use the public hostname; give each
+such SFU its own egress address, because SFUs behind one address share one
+allowance. When it is throttled, LiveKit logs `failed to send webhook` with
+status 429 and the server counts `outcome="rate_limited"`. See
+[Webhook routing](#webhook-routing) for the limits.
+
 ## Webhook routing
 
 All SFUs deliver to `/api/v1/livekit/webhook`. The server reads the issuer
@@ -1046,13 +1144,22 @@ participant event must also carry the bound call's incarnation ID. A
 temporary binding or ledger failure after authentication returns HTTP 503
 so LiveKit can retry. The server never creates a call from a webhook.
 
-The webhook router bounds syntactically valid requests before performing any
-tenant or binding lookup: a shared per-router fixed window permits 512
-requests per second and at most 32 deliveries in progress. Excess requests
-receive `429` without tenant lookup or an acknowledgement; LiveKit can retry
-them after the overload clears. This is a capacity bound shared across all
-tenants on that router, not an authenticated tenant quota. It keeps no
-per-caller state keyed by an unverified token, room name or client address.
+The webhook router limits deliveries before it looks up a signing key or
+resolves a tenant. The per-second limits are decided from request headers
+alone. A delivery from outside that passes them then has its body read (at
+most 64 KiB, within 2 seconds) and waits up to 250 ms for a slot. Which limits
+apply depends on how the delivery arrived:
+
+| Delivery | Limits | Over the limit |
+|---|---|---|
+| Sent straight to the in-cluster Service (the shared SFU, and a dedicated SFU in the cluster) | 512 started per second and 32 in progress, shared by all such deliveries | `429`, counted as `retryable_failure` |
+| Forwarded by the gateway (a dedicated SFU posting to the public hostname, and anything else from outside) | Per source address: 50 per second, burst 100. All sources together: 256 started per second and 32 in progress. The body must arrive within 2 seconds and fit in 64 KiB | `429`, counted as `rate_limited`, also for a late body. A body over 64 KiB gets `413`, counted as `decode_failed` |
+
+A flood from outside therefore cannot use up the budget the shared SFU's
+deliveries run on. These are capacity bounds, not authenticated tenant quotas.
+LiveKit retries a `429` up to four times over 15 seconds, then drops the event.
+The classification, its trust assumption and the derivation of the numbers are
+in [LiveKit webhook delivery](../../infrastructure/waddle.cloud/docs/livekit-webhooks.md#rate-limits).
 
 Each tenant keeps its own delivery ledger (`webhook_deliveries`, in the tenant's
 own database, rows keyed by tenant). A delivery is deduplicated against its own
@@ -1079,16 +1186,52 @@ delivery or request no tenant owns are all `unknown`.
 | `waddle.call.setup.attempted` | counter | none | Jingle `session-initiate`s of the tenant. |
 | `waddle.call.setup.ok` | counter | none | Setups that produced a usable session. |
 | `waddle.call.setup.failed` | counter | `reason` | Setups that failed. A tenant with calls off counts `calls_disabled`; a room or participant limit counts `calls_quota_exceeded`. |
-| `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, and `unknown_tenant` use `tenant="unknown"`. |
+| `waddle.call.webhook.events` | counter | `event`, `outcome`, `sfu` | LiveKit deliveries by routed tenant. Probe rooms, verification failures, `rate_limited` and `unknown_tenant` use `tenant="unknown"`. |
 | `waddle.call.rooms.active` | gauge | none | Rooms of the tenant with a registered participant, as this replica sees them. |
-| `waddle.call.participants.active` | gauge | none | Participants in those rooms. |
+| `waddle.call.participants.active` | gauge | `media_access` | Participants in those rooms: `publisher` may publish media, `viewer` only receives it. |
 | `waddle.call.active.snapshot_time` | gauge | none | Unix time of the last complete active-call snapshot; no `tenant`. |
 
 The two active gauges are sampled every 15 s from the in-process SFU registry,
 attributing each call to a tenant by the rule the room limit uses. Every served
 tenant is published on every sample, zeros included, so an idle tenant reads 0
-rather than no data. They exist only where an SFU is configured, and each
-replica reports its own registry, so sum across pods for a deployment total.
+rather than no data. `waddle.call.participants.active` publishes both
+`media_access` values for every tenant on every sample.
+
+**Take the maximum across replicas, never the sum.** Every replica reconciles
+its registry with the SFU every 60 s and registers each room and participant
+it finds there, whichever replica admitted them. After one pass each replica
+reports the whole roster, so a sum over replicas is about the true count
+times the number of replicas. A replica that has just started, or just
+admitted someone, can briefly differ from the others; the maximum is the
+fullest view. The participants of a tenant, by kind:
+
+```promql
+max by (tenant, media_access) (waddle_call_participants_active)
+```
+
+Add the two kinds for everyone in the tenant's calls:
+
+```promql
+sum by (tenant) (max by (tenant, media_access) (waddle_call_participants_active))
+```
+
+The same holds for rooms: `max by (tenant) (waddle_call_rooms_active)`. A
+registered participant is one a replica has given a token or has seen on the
+SFU, so someone with a token who has not connected yet is counted until the
+reconciliation removes them.
+
+A replica knows a participant's media access from the token it minted, from a
+grant it pushed itself once the SFU accepted it, and from the SFU's own
+participant list, which it reads at each reconciliation pass. A voice change made through another
+replica therefore shows on this one after its next pass, not at once. A
+participant the replica has registered but knows none of these about counts
+as `publisher`, the kind that costs the SFU more. Reading the SFU's list
+relies on the `permission` object LiveKit returns from `ListParticipants`;
+this has not been tested against a running SFU, so confirm on your deployment
+that a known viewer moves to the `viewer` series on a replica that did not
+mint their token.
+
+The gauges exist only where an SFU is configured.
 Compare `waddle.call.rooms.active` with `maxConcurrentRooms` to see roughly how
 close a tenant is to its limit; the limit itself is counted in the tenant's
 database, not from this gauge.
@@ -1097,7 +1240,7 @@ Startup zero-registers only the `tenant="unknown"` series of the setup and
 webhook counters: the served set is published after startup and changes with
 manifest reloads, so a tenant's own series appears with its first call. The
 reliability alerts (`CallSetupFailureRate`, `LiveKitWebhookRejections`,
-`LiveKitWebhookSilent`) sum across `tenant` and remain deployment-wide; break
+`LiveKitWebhookRateLimited`, `LiveKitWebhookSilent`) sum across `tenant` and remain deployment-wide; break
 them down by `tenant` when one fires. Per-tenant quota alerting is a follow-up:
 `sum by (tenant) (increase(waddle_call_setup_failed_total{reason="calls_quota_exceeded"}[1h]))`
 is the query to build it on once an operator picks a threshold.

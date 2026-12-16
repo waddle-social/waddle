@@ -6,7 +6,7 @@
 use jid::FullJid;
 use opentelemetry::trace::TraceId;
 use uuid::Uuid;
-use waddle_sfu::{Identity, ObservedCallSids, ParticipantSid, RoomOccupancy, RoomSid};
+use waddle_sfu::{Identity, MediaAccess, ObservedCallSids, ParticipantSid, RoomOccupancy, RoomSid};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use super::{
@@ -23,6 +23,29 @@ pub struct AuthorizedParticipant {
     pub identity: Identity,
     pub generation: Option<OccupancySessionGeneration>,
     pub subject: CallParticipant,
+    /// What the token released for this admission lets the participant do.
+    pub media_access: MediaAccess,
+}
+
+/// A subject resolved from signaling before any credential says what it may
+/// do. Only the publication that mints the credential knows that, so only
+/// it turns this into an admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedParticipant {
+    pub(crate) identity: Identity,
+    pub(crate) generation: Option<OccupancySessionGeneration>,
+    pub(crate) subject: CallParticipant,
+}
+
+impl ResolvedParticipant {
+    pub(crate) fn admit(self, media_access: MediaAccess) -> AuthorizedParticipant {
+        AuthorizedParticipant {
+            identity: self.identity,
+            generation: self.generation,
+            subject: self.subject,
+            media_access,
+        }
+    }
 }
 
 /// Distinguish accepted observations from retransmissions, stale evidence and
@@ -74,6 +97,7 @@ struct ParticipantState {
     accepted_at_ms: i64,
     departed: bool,
     subject: CallParticipant,
+    media_access: MediaAccess,
     removal_intent_id: Option<CallTeardownIntentId>,
     removal_reason: Option<ParticipantLeaveReason>,
     removal_operation_token: Option<Uuid>,
@@ -163,12 +187,20 @@ fn decode_participant(row: &Row) -> Result<ParticipantState, AuditTrailError> {
         accepted_at_ms: row.get(4)?,
         departed: row.get::<i64>(5)? != 0,
         subject: serde_json::from_str(&row.get::<String>(6)?)?,
+        media_access: decode_media_access(&row.get::<String>(14)?)?,
         identity: decode_identity(row.get::<String>(7)?)?,
         removal_intent_id,
         removal_reason,
         removal_operation_token,
         pending,
     })
+}
+
+fn decode_media_access(value: &str) -> Result<MediaAccess, AuditTrailError> {
+    MediaAccess::ALL
+        .into_iter()
+        .find(|access| access.as_str() == value)
+        .ok_or(AuditTrailError::InvalidRecord)
 }
 
 fn decode_generation(value: String) -> Result<Option<OccupancySessionGeneration>, AuditTrailError> {
@@ -204,6 +236,7 @@ struct AdmissionState {
     identity: Identity,
     generation: Option<OccupancySessionGeneration>,
     subject: CallParticipant,
+    media_access: MediaAccess,
     revision: i64,
 }
 
@@ -269,9 +302,32 @@ const SEATS_TAKEN_SQL: &str =
      AND seen.identity=admission.identity AND seen.generation=admission.generation \
      AND seen.accepted_at_ms >= admission.admission_revision)";
 
-const ADMISSION_INSERT_SQL: &str = "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES (?, ?, ?, ?, ?) \
+const ADMISSION_INSERT_SQL: &str = "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision, media_access) VALUES (?, ?, ?, ?, ?, ?) \
+     ON CONFLICT(binding_id, identity, generation) DO UPDATE SET admission_revision=excluded.admission_revision, media_access=excluded.media_access \
+     WHERE subject_json=excluded.subject_json AND admission_revision <= excluded.admission_revision";
+
+/// A refresh of the same generation keeps the stored media access while that
+/// identity has media in the call, unordered receipts included: from the
+/// join on, only a confirmed grant ([`AuditTrailStore::record_media_access`])
+/// may change it, so a refresh racing a voice change can neither hide the
+/// change nor put an older value back.
+const ADMISSION_REFRESH_IN_CALL_SQL: &str = "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision, media_access) VALUES (?, ?, ?, ?, ?, ?) \
      ON CONFLICT(binding_id, identity, generation) DO UPDATE SET admission_revision=excluded.admission_revision \
      WHERE subject_json=excluded.subject_json AND admission_revision <= excluded.admission_revision";
+
+fn has_media_in_call(
+    tx: &mut WriteTransaction<'_, '_>,
+    binding: &CallBinding,
+    identity: &Identity,
+) -> Result<bool, AuditTrailError> {
+    Ok(tx
+        .query(
+            "SELECT 1 FROM call_audit_participants WHERE binding_id=? AND identity=? AND departed=0 LIMIT 1",
+            crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
+        )?
+        .next_row()
+        .is_some())
+}
 
 fn admission_identity_matches(admission: &AuthorizedParticipant) -> bool {
     match &admission.subject {
@@ -295,6 +351,7 @@ fn admission_params(
         CallAuditEvent::ParticipantJoined {
             actor: AuditActor::Participant(admission.subject.clone()),
             subject: admission.subject.clone(),
+            media_access: Some(admission.media_access),
             result: AuditResult::Succeeded,
         },
     )?;
@@ -303,12 +360,13 @@ fn admission_params(
         admission.identity.as_jid().as_str(),
         generation_key(admission.generation),
         serde_json::to_string(&admission.subject)?,
-        binding.last_admitted_at_ms
+        binding.last_admitted_at_ms,
+        admission.media_access.as_str()
     ])
 }
 
 enum SubjectResolution {
-    Current(CallParticipant),
+    Current(CallParticipant, MediaAccess),
     Superseded,
     Untracked,
 }
@@ -334,7 +392,7 @@ fn latest_admission(
     identity: &Identity,
 ) -> Result<Option<Row>, AuditTrailError> {
     let mut rows = tx.query(
-        "SELECT generation, subject_json FROM call_audit_admissions \
+        "SELECT generation, subject_json, media_access FROM call_audit_admissions \
          WHERE binding_id=? AND identity=? ORDER BY admission_revision DESC LIMIT 1",
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str()],
     )?;
@@ -353,12 +411,13 @@ fn current_subject(
     if row.get::<String>(0)? != generation_key(evidence.generation) {
         return Ok(SubjectResolution::Superseded);
     }
-    Ok(SubjectResolution::Current(serde_json::from_str(
-        &row.get::<String>(1)?,
-    )?))
+    Ok(SubjectResolution::Current(
+        serde_json::from_str(&row.get::<String>(1)?)?,
+        decode_media_access(&row.get::<String>(2)?)?,
+    ))
 }
 
-const PARTICIPANT_SELECT: &str = "SELECT participant.generation, participant.room_sid, participant.participant_sid, participant.event_at_ms, participant.accepted_at_ms, participant.departed, admission.subject_json, participant.identity, participant.removal_intent_id, participant.removal_reason, participant.pending_join, participant.pending_actor_json, participant.pending_trace_id, participant.removal_operation_token \
+const PARTICIPANT_SELECT: &str = "SELECT participant.generation, participant.room_sid, participant.participant_sid, participant.event_at_ms, participant.accepted_at_ms, participant.departed, admission.subject_json, participant.identity, participant.removal_intent_id, participant.removal_reason, participant.pending_join, participant.pending_actor_json, participant.pending_trace_id, participant.removal_operation_token, participant.media_access \
     FROM call_audit_participants AS participant JOIN call_audit_admissions AS admission \
     ON participant.binding_id=admission.binding_id AND participant.identity=admission.identity AND participant.generation=admission.generation";
 
@@ -368,7 +427,7 @@ const SNAPSHOT_PARTICIPANTS_ORDER: &str =
 static SNAPSHOT_PARTICIPANTS_SQL: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("{PARTICIPANT_SELECT}{SNAPSHOT_PARTICIPANTS_ORDER}"));
 
-const SNAPSHOT_ADMISSIONS_SQL: &str = "SELECT identity, generation, subject_json, admission_revision FROM call_audit_admissions WHERE binding_id=? ORDER BY identity, generation";
+const SNAPSHOT_ADMISSIONS_SQL: &str = "SELECT identity, generation, subject_json, admission_revision, media_access FROM call_audit_admissions WHERE binding_id=? ORDER BY identity, generation";
 
 fn snapshot_params(binding: &CallBinding) -> Vec<crate::db::Value> {
     crate::db_params![binding.id.to_string()]
@@ -379,6 +438,7 @@ fn decode_admission(row: &Row) -> Result<AdmissionState, AuditTrailError> {
         identity: decode_identity(row.get::<String>(0)?)?,
         generation: decode_generation(row.get::<String>(1)?)?,
         subject: serde_json::from_str(&row.get::<String>(2)?)?,
+        media_access: decode_media_access(&row.get::<String>(4)?)?,
         revision: row.get(3)?,
     })
 }
@@ -464,6 +524,12 @@ fn observation_order(
     Ok(ObservationOrder::Ambiguous)
 }
 
+/// A participant row starts with the media access of its own admission and
+/// keeps its own copy: the join record of an unordered receipt is written
+/// later with the receipt's time, and must say what held then.
+const ADMITTED_MEDIA_ACCESS_SQL: &str = "SELECT media_access FROM call_audit_admissions \
+     WHERE binding_id=? AND identity=? AND generation=?";
+
 fn insert_observation(
     tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
@@ -473,10 +539,11 @@ fn insert_observation(
     occurred_at_ms: i64,
 ) -> Result<(), AuditTrailError> {
     tx.execute(
-        "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, event_at_ms, departed, accepted_at_ms) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        &format!("INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, event_at_ms, departed, accepted_at_ms, media_access) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ({ADMITTED_MEDIA_ACCESS_SQL}))"),
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation),
-            evidence.room.as_str(), evidence.participant.as_str(), evidence.event_at_ms, i64::from(departed), occurred_at_ms],
+            evidence.room.as_str(), evidence.participant.as_str(), evidence.event_at_ms, i64::from(departed), occurred_at_ms,
+            binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation)],
     )?;
     Ok(())
 }
@@ -493,11 +560,12 @@ fn insert_pending_join(
     actor: &AuditActor,
 ) -> Result<(), AuditTrailError> {
     tx.execute(
-        "INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, event_at_ms, departed, accepted_at_ms, pending_join, pending_actor_json, pending_trace_id) \
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)",
+        &format!("INSERT INTO call_audit_participants (binding_id, identity, generation, room_sid, participant_sid, event_at_ms, departed, accepted_at_ms, pending_join, pending_actor_json, pending_trace_id, media_access) \
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?, ({ADMITTED_MEDIA_ACCESS_SQL}))"),
         crate::db_params![binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation),
             evidence.room.as_str(), evidence.participant.as_str(), evidence.event_at_ms, occurred_at_ms,
-            serde_json::to_string(actor)?, current_trace_id().map(|id| id.to_string())],
+            serde_json::to_string(actor)?, current_trace_id().map(|id| id.to_string()),
+            binding.id.to_string(), identity.as_jid().as_str(), generation_key(evidence.generation)],
     )?;
     Ok(())
 }
@@ -518,6 +586,7 @@ fn append_pending_join(
         CallAuditEvent::ParticipantJoined {
             actor: pending.actor.clone(),
             subject: state.subject.clone(),
+            media_access: Some(state.media_access),
             result: AuditResult::Succeeded,
         },
     )?;
@@ -540,7 +609,58 @@ fn promote_pending_join(
     if changed != 1 {
         return Err(AuditTrailError::InvalidRecord);
     }
-    append_pending_join(tx, binding, state)
+    append_pending_join(tx, binding, state)?;
+    // A voice change confirmed while the receipt was unordered was held
+    // back; it follows the join it belongs to.
+    let mut rows = tx.query(
+        ADMITTED_MEDIA_ACCESS_SQL,
+        crate::db_params![
+            binding.id.to_string(),
+            state.identity.as_jid().as_str(),
+            generation_key(state.generation)
+        ],
+    )?;
+    let admitted = rows
+        .next_row()
+        .map(|row| decode_media_access(&row.get::<String>(0)?))
+        .transpose()?;
+    drop(rows);
+    match admitted {
+        Some(media_access) if media_access != state.media_access => {
+            change_joined_media_access(tx, binding, state, media_access, accepted_at_ms)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Move one joined participant row to `media_access` and record the change.
+fn change_joined_media_access(
+    tx: &mut WriteTransaction<'_, '_>,
+    binding: &CallBinding,
+    state: &ParticipantState,
+    media_access: MediaAccess,
+    now_ms: i64,
+) -> Result<(), AuditTrailError> {
+    let changed = tx.execute(
+        "UPDATE call_audit_participants SET media_access=? \
+         WHERE binding_id=? AND identity=? AND room_sid=? AND participant_sid=? AND departed=0 AND pending_join=0",
+        crate::db_params![media_access.as_str(), binding.id.to_string(), state.identity.as_jid().as_str(),
+            state.room.as_str(), state.participant.as_str()],
+    )?;
+    if changed != 1 {
+        return Err(AuditTrailError::InvalidRecord);
+    }
+    append_event(
+        tx,
+        binding,
+        now_ms,
+        CallAuditEvent::ParticipantMediaAccessChanged {
+            actor: AuditActor::Service(AuditService::RoomVoice),
+            subject: state.subject.clone(),
+            media_access,
+            result: AuditResult::Succeeded,
+        },
+    )
 }
 
 /// A matching actual leave establishes that this admitted media session
@@ -715,10 +835,47 @@ impl AuditTrailStore {
             return Err(AuditTrailError::InvalidRecord);
         }
         let params = admission_params(binding, admission)?;
-        if tx.execute(ADMISSION_INSERT_SQL, params)? != 1 {
+        let sql = if has_media_in_call(tx, binding, &admission.identity)? {
+            ADMISSION_REFRESH_IN_CALL_SQL
+        } else {
+            ADMISSION_INSERT_SQL
+        };
+        if tx.execute(sql, params)? != 1 {
             return Err(AuditTrailError::InvalidRecord);
         }
         Ok(())
+    }
+
+    /// Record the media access the SFU has confirmed for `identity`, and
+    /// return whether the trail gained a change record.
+    ///
+    /// The stored access is the state every replica shares, so this is a
+    /// compare-and-set: a repeated confirmation writes nothing. Every
+    /// admitted generation of the identity is updated, so a join accepted
+    /// later starts with the confirmed value. A change is recorded only for
+    /// a participant who has joined. An unordered join receipt is left as
+    /// it was received; its change follows when the receipt is promoted.
+    pub fn record_media_access(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        identity: &Identity,
+        media_access: MediaAccess,
+        now_ms: i64,
+    ) -> Result<bool, AuditTrailError> {
+        if !active_binding(tx, binding, true)? {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE call_audit_admissions SET media_access=? WHERE binding_id=? AND identity=? AND media_access<>?",
+            crate::db_params![media_access.as_str(), binding.id.to_string(), identity.as_jid().as_str(), media_access.as_str()],
+        )?;
+        match joined_participant(tx, binding, identity)? {
+            Some(joined) if joined.media_access != media_access => {
+                change_joined_media_access(tx, binding, &joined, media_access, now_ms)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Use the same join grace for room limits and the moderator's
@@ -801,7 +958,7 @@ impl AuditTrailStore {
                 || exact.departed
                 || !matches!(
                     current_subject(tx, binding, identity, &evidence)?,
-                    SubjectResolution::Current(_)
+                    SubjectResolution::Current(..)
                 )
             {
                 return Ok(ParticipantObservation::Stale);
@@ -816,8 +973,8 @@ impl AuditTrailStore {
         } else {
             None
         };
-        let subject = match current_subject(tx, binding, identity, &evidence)? {
-            SubjectResolution::Current(subject) => subject,
+        let (subject, media_access) = match current_subject(tx, binding, identity, &evidence)? {
+            SubjectResolution::Current(subject, media_access) => (subject, media_access),
             SubjectResolution::Superseded => return Ok(ParticipantObservation::Stale),
             SubjectResolution::Untracked => return Ok(ParticipantObservation::MissingAdmission),
         };
@@ -866,6 +1023,7 @@ impl AuditTrailStore {
             CallAuditEvent::ParticipantJoined {
                 actor,
                 subject,
+                media_access: Some(media_access),
                 result: AuditResult::Succeeded,
             },
         )?;
@@ -903,7 +1061,7 @@ impl AuditTrailStore {
                     if joined_participant(tx, binding, identity)?.is_some()
                         || !matches!(
                             current_subject(tx, binding, identity, &evidence)?,
-                            SubjectResolution::Current(_)
+                            SubjectResolution::Current(..)
                         )
                     {
                         ParticipantObservation::Stale
@@ -959,7 +1117,7 @@ impl AuditTrailStore {
             }
         } else {
             let subject = match current_subject(tx, binding, identity, &evidence)? {
-                SubjectResolution::Current(subject) => subject,
+                SubjectResolution::Current(subject, _) => subject,
                 SubjectResolution::Superseded => return Ok(ParticipantObservation::Stale),
                 SubjectResolution::Untracked => {
                     return Ok(ParticipantObservation::MissingAdmission)
@@ -1020,7 +1178,7 @@ impl AuditTrailStore {
             // cleanup to definitive provider reconciliation.
             return Ok(match current_subject(tx, binding, identity, &evidence)? {
                 SubjectResolution::Untracked => true,
-                SubjectResolution::Current(_) => signed_generation.is_some(),
+                SubjectResolution::Current(..) => signed_generation.is_some(),
                 SubjectResolution::Superseded => false,
             });
         };
@@ -1028,7 +1186,7 @@ impl AuditTrailStore {
         Ok(exact.departed
             && matches!(
                 current_subject(tx, binding, identity, &evidence)?,
-                SubjectResolution::Current(_)
+                SubjectResolution::Current(..)
             ))
     }
 
@@ -1335,6 +1493,7 @@ impl AuditTrailStore {
             CallAuditEvent::ParticipantJoined {
                 actor: AuditActor::Service(AuditService::SfuReconciliation),
                 subject: admission.subject.clone(),
+                media_access: Some(admission.media_access),
                 result: AuditResult::Succeeded,
             },
         )?;

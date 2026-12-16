@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import {
+  clearEncryptedAttachmentCache,
   decryptEncryptedAttachment,
   prepareEncryptedAttachmentUpload,
 } from "../src/lib/xmpp/encrypted-attachments";
@@ -7,10 +8,59 @@ import {
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {
+  clearEncryptedAttachmentCache();
   globalThis.fetch = originalFetch;
 });
 
+async function previewFixture(size = 16) {
+  const prepared = await prepareEncryptedAttachmentUpload(new Blob([new Uint8Array(size)]));
+  const ciphertext = await prepared.uploadFile.arrayBuffer();
+  globalThis.fetch = mock(async () => new Response(ciphertext)) as typeof fetch;
+  return { url: "https://files.example.com/photo.enc", encrypted: prepared.encrypted };
+}
+
 describe("encrypted attachment runtime", () => {
+  test("shares pending and completed downloads until the account changes", async () => {
+    const file = await previewFixture();
+    const [first, second] = await Promise.all([decryptEncryptedAttachment(file), decryptEncryptedAttachment(file)]);
+    expect(second).toBe(first);
+    expect(await decryptEncryptedAttachment(file)).toBe(first);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    clearEncryptedAttachmentCache();
+    expect(await decryptEncryptedAttachment(file)).not.toBe(first);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test("an old session cannot repopulate the cache after logout", async () => {
+    const file = await previewFixture();
+    const old = decryptEncryptedAttachment(file);
+    clearEncryptedAttachmentCache();
+    await old;
+    await decryptEncryptedAttachment(file);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test("keeps the most recently viewed 64 previews", async () => {
+    const file = await previewFixture();
+    const load = (index: number) => decryptEncryptedAttachment({ ...file, url: file.url + index });
+    const first = await load(0);
+    const second = await load(1);
+    for (let i = 2; i < 64; i++) await load(i);
+    expect(await load(0)).toBe(first);
+    await load(64);
+    expect(await load(0)).toBe(first);
+    expect(await load(1)).not.toBe(second);
+  });
+
+  test("evicts old previews when decrypted bytes exceed 32 MiB", async () => {
+    const file = await previewFixture(8 * 1024 * 1024);
+    await decryptEncryptedAttachment(file);
+    for (let i = 1; i < 4; i++) await decryptEncryptedAttachment({ ...file, url: file.url + i });
+    await decryptEncryptedAttachment({ ...file, url: file.url + 4, size: 1 });
+    await decryptEncryptedAttachment(file);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(6);
+  });
+
   test("encrypts uploads and decrypts them back into the original bytes", async () => {
     const original = new File(["hello encrypted world"], "note.txt", { type: "text/plain" });
     const prepared = await prepareEncryptedAttachmentUpload(original);
@@ -104,11 +154,13 @@ describe("encrypted attachment runtime", () => {
     const ok = await decryptEncryptedAttachment({ ...descriptor, hashes: prepared.plaintextHashes });
     expect(await ok.text()).toBe("hello encrypted world");
 
-    // Distinct key so the in-flight cache does not reuse the first result.
+    // The same URL can have different advertised metadata.
+    await decryptEncryptedAttachment(descriptor);
+    expect((await decryptEncryptedAttachment({ ...descriptor, size: 3 })).size).toBe(3);
+    expect((await decryptEncryptedAttachment({ ...descriptor, size: 3, mediaType: "image/png" })).type).toBe("image/png");
     await expect(
       decryptEncryptedAttachment({
         ...descriptor,
-        url: `${encryptedUrl}?bad`,
         hashes: [{ algo: "sha-256", valueB64: "ZmFrZQ==" }],
       }),
     ).rejects.toThrow("integrity check failed");

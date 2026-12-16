@@ -6,8 +6,9 @@ import {
   type CallVolumeMixerRow,
 } from "@/lib/calls/call-volume-mixer";
 import type { CallRosterRow } from "@/lib/calls/call-roster";
-import { css } from "styled-system/css";
-import { btn, liveDot } from "styled-system/recipes";
+import { css, cx } from "styled-system/css";
+import { badge, btn, liveDot } from "styled-system/recipes";
+import { CALL_VIEWER_LABEL } from "@/lib/calls/call-viewer";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { barePeerJid } from "@/lib/xmpp/jid";
 
@@ -86,6 +87,7 @@ const rowClass = css({
 });
 const nameCellClass = css({ display: "flex", alignItems: "center", gap: "1.5", minWidth: 0 });
 const nameClass = css({ minWidth: 0, font: "700 {fontSizes.sm}/{lineHeights.sm} {fonts.body}", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const viewerClass = cx(badge({ variant: "quiet" }), css({ flex: "none" }));
 const mediaClass = css({ display: "inline-flex", alignItems: "center", gap: "1.5", color: "fg.muted", "& svg": { width: "16px", height: "16px", flex: "none" } });
 const handClass = css({ color: "gold.text" });
 const offClass = css({ color: "danger.text" });
@@ -119,6 +121,7 @@ const footerClass = css({ flex: "none", borderTop: "1px solid {colors.border.sof
         <UserAvatar :name="row.label" :jid="avatarJid(row.identity)" size="sm" :speaking="row.speaking" :in-call="false" />
         <span :class="nameCellClass">
           <span :class="nameClass">{{ row.label }}</span>
+          <span v-if="row.viewer" :class="viewerClass" data-call-viewer-tag>{{ CALL_VIEWER_LABEL }}</span>
           <span v-if="row.speaking" :class="liveDot()" aria-label="Speaking" />
         </span>
         <span :class="mediaClass">
@@ -127,15 +130,18 @@ const footerClass = css({ flex: "none", borderTop: "1px solid {colors.border.sof
             :class="handClass"
             aria-label="Hand raised"
           />
-          <component
-            :is="row.micOn ? Mic : MicOff"
-            :class="row.micOn ? undefined : offClass"
-            :aria-label="row.micOn ? 'Microphone on' : 'Microphone off'"
-          />
-          <component
-            :is="row.cameraOn ? Video : VideoOff"
-            :aria-label="row.cameraOn ? 'Camera on' : 'Camera off'"
-          />
+          <!-- A viewer has no microphone or camera to report; the tag says why. -->
+          <template v-if="!row.viewer">
+            <component
+              :is="row.micOn ? Mic : MicOff"
+              :class="row.micOn ? undefined : offClass"
+              :aria-label="row.micOn ? 'Microphone on' : 'Microphone off'"
+            />
+            <component
+              :is="row.cameraOn ? Video : VideoOff"
+              :aria-label="row.cameraOn ? 'Camera on' : 'Camera off'"
+            />
+          </template>
         </span>
 
         <div

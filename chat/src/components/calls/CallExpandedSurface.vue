@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useStore } from "@nanostores/vue";
+import { $callLocalViewer, $callViewerKeys } from "@/lib/calls/call-viewer";
 import { PictureInPicture2 } from "lucide-vue-next";
 import { css } from "styled-system/css";
 import { btn } from "styled-system/recipes";
@@ -173,13 +174,15 @@ const selfViewHidden = useStore($callSelfViewHidden);
 const lastError = useStore($lastCallError);
 const connecting = useStore($callConnecting);
 const micEnabled = useStore($callMicEnabled);
+const localViewer = useStore($callLocalViewer);
+const viewerKeys = useStore($callViewerKeys);
 const camEnabled = useStore($callCamEnabled);
 const screenShareEnabled = useStore($callScreenShareEnabled);
 const screenShareSupported = useStore($callScreenShareSupported);
 const pictureInPictureSupport = useStore($callPictureInPictureSupport);
 const pictureInPictureActive = useStore($callPictureInPictureActive);
 const pictureInPictureMode = useStore($callPictureInPictureMode);
-const { remoteTracks, localTracks, engine, activeSpeakerIdentities, promotedSpeakerIdentity } =
+const { remoteTracks, localTracks, activeSpeakerIdentities, promotedSpeakerIdentity } =
   useCallEngine();
 const { activeRoomJid, selfInCall } = useActiveMucCall();
 
@@ -280,7 +283,13 @@ const isMucCall = computed(
   () => state.value.phase === "active" && state.value.kind === "muc",
 );
 
-const localIdentity = computed(() => engine.localIdentity);
+// From the active call's LiveKit join, not the engine's non-reactive
+// `localIdentity` getter: a `computed` over the getter caches the pre-connect
+// `null`, so the self tile never matches its own viewer or raised-hand key
+// (see `use-call-roster.ts`).
+const localIdentity = computed(() =>
+  state.value.phase === "active" ? state.value.join.identity : null,
+);
 
 // #1029: raised-hand call presence state. The store is the inbound view
 // (other occupants); self is folded in optimistically so the local tile
@@ -871,6 +880,7 @@ const parkingClass = css({ display: "none" });
           :active-speaker-identities="activeSpeakerIdentities"
           :promoted-speaker-identity="promotedSpeakerIdentity"
           :raised-hand-keys="raisedHandIdentityKeys"
+          :viewer-keys="viewerKeys"
           :muted-keys="mutedIdentityKeys"
           @open-participants="openCallParticipants"
         />
@@ -932,6 +942,7 @@ const parkingClass = css({ display: "none" });
         :cam-enabled="camEnabled"
         :screen-share-enabled="screenShareEnabled"
         :screen-share-supported="screenShareSupported"
+        :viewer="localViewer"
         :is-expanded="true"
         :is-immersive="isImmersive"
         :participants-open="participantsOpen"
@@ -970,6 +981,7 @@ const parkingClass = css({ display: "none" });
       <div ref="pictureInPicturePanelRef">
         <CallPictureInPicturePanel
           :tile="pictureInPictureTile"
+          :viewer="localViewer"
           :mic-enabled="micEnabled"
           :cam-enabled="camEnabled"
           @toggle-mic="toggleMic"

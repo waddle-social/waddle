@@ -293,18 +293,29 @@ describe("useRouteSync applyRouteTarget", () => {
     kept.scope.stop();
   });
 
+  test("a pinned panel defers the hidden thread stack", async () => {
+    const h = makeHarness();
+    await h.routeSync.applyRouteTarget({
+      id: "dm", params: { peerJid: "bob@example.com" },
+      search: { thread: ["hidden"], pinned: true },
+    } as RouteMatch, h.routeSync.beginRouteRequest());
+    expect(h.activeThreadStack.value).toEqual(["hidden"]);
+    expect(h.dmBackfill).not.toHaveBeenCalled();
+    h.scope.stop();
+  });
+
   test("dm route opens the exact peer and restores panels", async () => {
     const h = makeHarness();
     await h.routeSync.applyRouteTarget({
       id: "dm",
       params: { peerJid: "bob@example.com" },
-      search: { thread: ["t1", "t2", "t1"], pinned: false },
+      search: { thread: ["hidden", "t2", "t1"], pinned: false },
     } as RouteMatch, h.routeSync.beginRouteRequest());
 
     expect(h.openDm).toHaveBeenCalledWith("bob@example.com", { intent: "automatic", keepIfOpen: false });
-    expect(h.activeThreadStack.value).toEqual(["t1", "t2", "t1"]);
+    expect(h.activeThreadStack.value).toEqual(["hidden", "t2", "t1"]);
     expect(h.activeRightPanel.value).toBe("thread");
-    // Dedup: the stack repeats t1 but each thread backfills once.
+    expect(h.dmBackfill).not.toHaveBeenCalledWith("hidden");
     expect(h.dmBackfill).toHaveBeenCalledTimes(2);
     h.scope.stop();
   });

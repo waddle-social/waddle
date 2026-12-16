@@ -3,7 +3,7 @@ import { useStore } from "@nanostores/vue";
 import { $callState, resolveRoomCallService, type RawIqSender } from "./call-store";
 import { startDmCallAction } from "./dm-call-actions";
 import { useDmCallActivity } from "./dm-call-activity";
-import { canResumeMucCallActivity, startMucCallAction } from "./muc-call-actions";
+import { startMucCallAction } from "./muc-call-actions";
 import type { CallWireSender } from "./outbound";
 import type { CallMedia } from "./types";
 import { useRoomHasActiveCall } from "./use-active-muc-call";
@@ -121,12 +121,6 @@ export function useMucCallStart(
         } | null;
         await client?.ensureJoined?.(room);
       },
-      tryResumeFirst:
-        roomCall.localResourceInCall.value ||
-        canResumeMucCallActivity({
-          roomJid: room,
-          selfFullJid: selfFullJid() ?? null,
-        }),
     });
   }
 

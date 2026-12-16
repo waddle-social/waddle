@@ -853,6 +853,8 @@
     <!-- Huddle: conversation -->
     <string name="message_actions_label">Message actions</string>
     <string name="action_more_reactions">More reactions</string>
+    <string name="action_who_reacted">Who reacted</string>
+    <string name="reactor_you">You</string>
     <string name="reply_chip_author">↳ @%1$s</string>
     <string name="thread_more_faces">+%1$d</string>
     <plurals name="reaction_description">

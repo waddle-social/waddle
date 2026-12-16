@@ -69,6 +69,9 @@ const props = defineProps<{
   /** Identity keys (`fullJidIdentityKey`) of remote participants muted via
    *  `urn:waddle:in-call:0` presence (#1030); their tile mic hint is off. */
   mutedKeys?: ReadonlySet<string>;
+  /** Identity keys (`fullJidIdentityKey`) of viewers, this device included;
+   *  their tile carries the Viewer tag in place of the mic state. */
+  viewerKeys?: ReadonlySet<string>;
 }>();
 
 const emit = defineEmits<{
@@ -211,6 +214,19 @@ const raisedHandTileKeys = computed<ReadonlySet<string>>(() => {
   return keys;
 });
 
+// Tile keys that carry the Viewer tag. Like the raised hand, it rides the
+// person's camera tile; a viewer has no screen-share tile.
+const viewerTileKeys = computed<ReadonlySet<string>>(() => {
+  const viewers = props.viewerKeys ?? EMPTY_ACTIVE_SPEAKERS;
+  if (viewers.size === 0) return EMPTY_ACTIVE_SPEAKERS;
+  const keys = new Set<string>();
+  for (const tile of tiles.value) {
+    if (tile.source !== "camera") continue;
+    if (viewers.has(fullJidIdentityKey(tile.identity))) keys.add(tile.key);
+  }
+  return keys;
+});
+
 // When the tile count exceeds the layout's capacity, the last cell becomes a
 // "+N more" Overflow tile instead of silently dropping people. `+N` counts the
 // participants who have no tile on the Stage; audio for them stays subscribed
@@ -275,6 +291,7 @@ const gridStyle = computed(() => ({
           :mic-enabled="focusedTile.micEnabledHint"
           :video-track="focusedTile.videoTrack"
           :raised-hand="raisedHandTileKeys.has(focusedTile.key)"
+          :viewer="viewerTileKeys.has(focusedTile.key)"
           :attach="attach"
           @activate="toggleFocus(focusedTile)"
         />
@@ -291,6 +308,7 @@ const gridStyle = computed(() => ({
           :mic-enabled="tile.micEnabledHint"
           :video-track="tile.videoTrack"
           :raised-hand="raisedHandTileKeys.has(tile.key)"
+          :viewer="viewerTileKeys.has(tile.key)"
           :attach="attach"
           @activate="toggleFocus(tile)"
         />
@@ -321,6 +339,7 @@ const gridStyle = computed(() => ({
         :video-track="tile.videoTrack"
         :speaking="speakingTileKeys.has(tile.key)"
         :raised-hand="raisedHandTileKeys.has(tile.key)"
+          :viewer="viewerTileKeys.has(tile.key)"
         :attach="attach"
         @activate="toggleFocus(tile)"
       />

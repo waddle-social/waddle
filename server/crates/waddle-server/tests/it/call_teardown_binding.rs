@@ -237,6 +237,7 @@ mod webhook {
                     participant_sid: Some(ParticipantSid::try_new(sid).expect("participant SID")),
                     media_generation: None,
                     binding_id: Some(binding.id),
+                    media_access: None,
                 },
             ));
         }

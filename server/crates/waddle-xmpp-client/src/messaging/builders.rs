@@ -651,6 +651,9 @@ pub fn build_file_sharing_element(file: &SharedFile) -> ClientResult<Element> {
     for hash in &file.hashes {
         metadata.append_child(crate::stickers::build_hash_element(hash));
     }
+    for thumbnail in &file.thumbnails {
+        metadata.append_child(thumbnail.to_element());
+    }
     file_sharing.append_child(metadata);
 
     let mut sources = Element::builder("sources", NS_SFS).build();

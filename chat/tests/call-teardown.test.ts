@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, jest, mock, test } from "bun:test";
+import { CALL_MEDIA_CONNECT_GRACE_MS } from "../src/lib/calls/call-transport-recovery";
 import {
   $callState,
   clearPendingDmCallTerminate,
@@ -35,7 +36,7 @@ import {
   clearAllMuted,
 } from "../src/lib/calls/call-mute";
 import { $dmCallOutcomeAnchor } from "../src/lib/calls/dm-call-anchor";
-import { canResumeMucCallActivity, leaveRetainedMucCallAction, startMucCallAction } from "../src/lib/calls/muc-call-actions";
+import { leaveRetainedMucCallAction, startMucCallAction } from "../src/lib/calls/muc-call-actions";
 import {
   $mucCallTerminatePendingSessions,
   clearAllMucCallSessionCacheForTests,
@@ -50,7 +51,7 @@ import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { connectionStore } from "../src/lib/connection-store";
 import { occupantJidDirectory } from "../src/lib/avatars/author-jid";
-import { DisconnectReason } from "./helpers/connected-livekit";
+import { ConnectionState, DisconnectReason } from "./helpers/connected-livekit";
 import type { WaddleSession } from "../src/lib/server-auth";
 import { __resetCallLifecycleTelemetryForTesting } from "../src/lib/calls/call-lifecycle-telemetry";
 import { __setFaroForTesting } from "../src/lib/telemetry";
@@ -1178,6 +1179,43 @@ describe("tearDownActiveCall", () => {
     expect($lastCallError.get()).not.toBeNull();
   });
 
+  test("MUC teardown calls leave presence and terminate on the WASM client itself (#1712)", async () => {
+    // wasm-bindgen methods read the client handle from `this`; a mock that
+    // depends on its receiver fails the way the real client does when a
+    // method is detached from it.
+    const sender: CallWireSender & RawIqSender & { sent: unknown[][]; mixer: string } = {
+      sent: [],
+      mixer: "calls.waddle.test",
+      async room_call_service() {
+        return this.mixer;
+      },
+      async update_muji_presence(...args) {
+        this.sent.push(["presence", ...args]);
+      },
+      async send_muji_session_terminate(...args) {
+        this.sent.push(["terminate", ...args]);
+      },
+    };
+    $callState.set({
+      phase: "active",
+      peer: "room@muc.waddle.test",
+      sid: "muc-receiver",
+      media: audioVideo,
+      join: { ...join, room: "room@muc.waddle.test" },
+      kind: "muc",
+      selfNick: "alice",
+      selfFullJid: "alice@waddle.test/web",
+    });
+
+    await tearDownActiveCall(sender, "success");
+
+    expect(sender.sent).toEqual([
+      ["presence", "room@muc.waddle.test", "alice", false, false, false, { handRaised: false, muted: false }],
+      ["terminate", "room@muc.waddle.test", "calls.waddle.test", "muc-receiver", expect.any(String)],
+    ]);
+    expect($lastCallError.get()).toBeNull();
+  });
+
   test("MUC terminate timeout cancels the underlying IQ inside the wasm driver (#1606 review)", async () => {
     // A stale room-scoped terminate must not linger in the driver's
     // pending/deferred queues once the JS deadline gives up on it: the
@@ -2248,6 +2286,162 @@ describe("MUC group call", () => {
       ],
     });
 
+    await client.disconnect();
+  });
+
+  function activeGroupCallDuringOutage(sid: string): void {
+    $callState.set({
+      phase: "active",
+      peer: "chan@muc.test",
+      sid,
+      media: audioVideo,
+      join: {
+        url: "wss://livekit.test",
+        room: "chan@muc.test",
+        identity: "alice@waddle.test/web",
+        token: "jwt.payload.sig",
+      },
+      kind: "muc",
+      selfNick: "alice",
+      selfFullJid: "alice@waddle.test/web",
+    });
+  }
+
+  /** The real client, with reconnect attempts parked so only the call grace runs. */
+  function clientWithParkedReconnect() {
+    const events = wireClientEvents();
+    const client = events.client as unknown as {
+      reconnect: { schedule(): void; deps: { onExhausted(): void } };
+      armOnlineRecovery(): void;
+      disconnect: () => Promise<void>;
+    };
+    client.reconnect.schedule = () => undefined;
+    // The test window has no event listeners to arm.
+    client.armOnlineRecovery = () => undefined;
+    return { events, client };
+  }
+
+  /**
+   * Run `body` under fake timers with the shared call engine holding a
+   * LiveKit room in `state` (or no room), and always put both back.
+   */
+  async function duringOutage(
+    state: ConnectionState | null,
+    body: (room: { disconnect: ReturnType<typeof mock> }) => Promise<void> | void,
+  ): Promise<void> {
+    const engine = useCallEngine().engine as unknown as { room: object | null };
+    const room = {
+      state,
+      disconnect: mock(async () => undefined),
+      off: () => room,
+      localParticipant: { getTrackPublication: () => undefined },
+    };
+    engine.room = state === null ? null : room;
+    jest.useFakeTimers();
+    try {
+      await body(room);
+    } finally {
+      jest.useRealTimers();
+      engine.room = null;
+      $callState.set({ phase: "idle" });
+    }
+  }
+
+  test("a call whose LiveKit room is connected outlives the grace of an XMPP outage (#2533)", async () => {
+    const { events, client } = clientWithParkedReconnect();
+    await duringOutage(ConnectionState.Connected, (room) => {
+      activeGroupCallDuringOutage("held-through-restart");
+
+      events.emitDisconnected();
+      jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS * 3);
+
+      expect($callState.get()).toMatchObject({ phase: "active", sid: "held-through-restart" });
+      expect(room.disconnect).not.toHaveBeenCalled();
+    });
+    await client.disconnect();
+  });
+
+  test.each([
+    ["no LiveKit room", null],
+    ["a LiveKit room that has disconnected", ConnectionState.Disconnected],
+  ])("a call with %s is ended when the grace of an XMPP outage runs out", async (_name, state) => {
+    const { events, client } = clientWithParkedReconnect();
+    await duringOutage(state, async () => {
+      activeGroupCallDuringOutage("media-not-connected");
+
+      events.emitDisconnected();
+      expect($callState.get().phase).toBe("active");
+      jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS);
+      await flushCallSideEffects();
+
+      expect($callState.get().phase).not.toBe("active");
+    });
+    await client.disconnect();
+  });
+
+  test.each([
+    ["online", true],
+    ["offline", false],
+  ])(
+    "giving up on reconnecting ends a kept call and leaves its LiveKit room (browser reports %s)",
+    async (_name, onLine) => {
+      const { events, client } = clientWithParkedReconnect();
+      // Other suites replace or remove the global, so own it for this test.
+      const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine } });
+      try {
+        await duringOutage(ConnectionState.Connected, async (room) => {
+          activeGroupCallDuringOutage("xmpp-gone-for-good");
+          events.emitDisconnected();
+          jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS);
+          expect($callState.get().phase).toBe("active");
+
+          client.reconnect.deps.onExhausted();
+          await flushCallSideEffects();
+
+          expect($callState.get().phase).not.toBe("active");
+          expect(room.disconnect).toHaveBeenCalledTimes(1);
+        });
+      } finally {
+        if (before) Object.defineProperty(globalThis, "navigator", before);
+        else Reflect.deleteProperty(globalThis, "navigator");
+      }
+      await client.disconnect();
+    },
+  );
+
+  test("giving up on reconnecting keeps a 1:1 call's terminate for the next session", async () => {
+    const { events, client } = clientWithParkedReconnect();
+    await duringOutage(ConnectionState.Connected, async (room) => {
+      $callState.set({
+        phase: "active",
+        peer: "bob@waddle.test/desktop",
+        sid: "dm-xmpp-gone",
+        media: audioVideo,
+        join: {
+          url: "wss://livekit.test",
+          room: "dm-room",
+          identity: "alice@waddle.test/web",
+          token: "jwt.payload.sig",
+        },
+        kind: "dm",
+        initiator: "alice@waddle.test/web",
+      });
+      events.emitDisconnected();
+
+      client.reconnect.deps.onExhausted();
+      await flushCallSideEffects();
+
+      expect($callState.get()).toEqual({ phase: "idle" });
+      expect(room.disconnect).toHaveBeenCalledTimes(1);
+    });
+    const sender = mockSender();
+    await flushPendingDmCallTerminate(sender);
+    expect(sender.send_call_session_terminate).toHaveBeenCalledWith(
+      "bob@waddle.test/desktop",
+      "dm-xmpp-gone",
+      "gone",
+    );
     await client.disconnect();
   });
 
@@ -3572,13 +3766,12 @@ describe("sender-less MUC teardown", () => {
     clearAllMucCallSessionCacheForTests();
   });
 
-  test("marks the cached session terminate-pending so it cannot be resumed", async () => {
+  test("marks the cached session terminate-pending for the next session to end", async () => {
     rememberMucCallSession({
       roomJid: "chan@muc.test",
       sid: "muc-outage",
       selfFullJid: "alice@waddle.test/web",
       media: audioVideo,
-      join,
     });
     $callState.set({
       phase: "active",
@@ -3595,11 +3788,11 @@ describe("sender-less MUC teardown", () => {
     await tearDownActiveCall(null, "gone");
 
     expect(
-      canResumeMucCallActivity({
+      readMucCallSession({
         roomJid: "chan@muc.test",
         selfFullJid: "alice@waddle.test/web",
       }),
-    ).toBe(false);
+    ).toMatchObject({ sid: "muc-outage", terminatePending: true });
   });
 });
 

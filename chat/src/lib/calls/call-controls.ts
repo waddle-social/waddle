@@ -27,6 +27,7 @@ import {
   $callScreenShareSupported,
   refreshScreenShareSupported,
 } from "./screen-share-state";
+import { $callLocalViewer } from "./call-viewer";
 
 /**
  * Shared mic / cam / connecting state for the in-call surfaces.
@@ -90,6 +91,8 @@ let screenShareRequestGen = 0;
  * have settled (or it was superseded).
  */
 function setCallMic(next: boolean): Promise<void> {
+  // A viewer cannot publish: never flip the toggle or prompt for a device.
+  if (next && $callLocalViewer.get()) return Promise.resolve();
   const gen = ++micRequestGen;
   const finishLocalMicOp = beginLocalMicOp();
   $callMicEnabled.set(next); // optimistic
@@ -150,6 +153,7 @@ export function setPushToTalkActive(active: boolean): void {
  *  camera once a device is attached or access is granted. */
 export async function toggleCam(): Promise<void> {
   const next = !$callCamEnabled.get();
+  if (next && $callLocalViewer.get()) return;
   const gen = ++camRequestGen;
   $callCamEnabled.set(next);
   const op = camOpChain.then(async () => {
@@ -171,6 +175,7 @@ export async function toggleCam(): Promise<void> {
 
 export async function toggleScreenShare(): Promise<void> {
   const next = !$callScreenShareEnabled.get();
+  if (next && $callLocalViewer.get()) return;
   const gen = ++screenShareRequestGen;
   $callScreenShareEnabled.set(next);
   const op = screenShareOpChain.then(async () => {
@@ -290,6 +295,14 @@ export function seedCallControlsFromEngine(engine: {
   const sender = asRawIqSender(getSender());
   if (sender) void broadcastMucCallSelfMute(sender, !engine.micEnabled);
 }
+
+// Becoming a viewer (joining as one, or losing voice mid-call) ends local
+// capture: turn the toggles off, cancel any capture still in flight and drop
+// device notices, which no longer describe anything the user can act on.
+// Regaining voice changes nothing here; the user chooses when to unmute.
+$callLocalViewer.listen((viewer) => {
+  if (viewer) resetCallControls(false, false);
+});
 
 /** Read the live call's peer label (`#room` for MUC, localpart for DM). */
 export function peerLabelFromState(): string {

@@ -1,3 +1,5 @@
+import { readLimitedBody } from "@/lib/composer-paste/read-limited-body";
+import { MAX_THUMBNAIL_BYTES } from "./attachment-thumbnails";
 import { markSensitiveUrlForTelemetry } from "@/lib/telemetry";
 import type { EncryptedFileHash, WaddleEncryptedFile } from "./extensions/encrypted-file";
 
@@ -86,14 +88,14 @@ function sourceUrls(descriptor: EncryptedAttachmentDescriptor): string[] {
 function encryptionCacheKey(descriptor: EncryptedAttachmentDescriptor): string {
   const encrypted = descriptor.encrypted;
   if (!encrypted) return descriptor.url;
-  return [
+  // Both the in-flight and completed result depend on the plaintext metadata.
+  return JSON.stringify([
     descriptor.url,
-    encrypted.cipher,
-    encrypted.keyB64,
-    encrypted.ivB64,
-    ...(encrypted.hashes?.map((hash) => `${hash.algo}:${hash.valueB64}`) ?? []),
-    ...(encrypted.sources ?? []),
-  ].join("|");
+    descriptor.mediaType,
+    descriptor.size,
+    descriptor.hashes,
+    encrypted,
+  ]);
 }
 
 function validateCipherKeyLength(cipher: string, keyBytes: Uint8Array): void {
@@ -111,8 +113,8 @@ export function hasEncryptedAttachmentMetadata(
   return !!attachment.encrypted?.cipher && !!attachment.encrypted?.keyB64 && !!attachment.encrypted?.ivB64;
 }
 
-export function encryptedAttachmentKey(attachment: EncryptedAttachmentDescriptor): string {
-  return encryptionCacheKey(attachment);
+export function encryptedAttachmentKey(attachment: EncryptedAttachmentDescriptor, options?: { thumbnail?: boolean }): string {
+  return (options?.thumbnail ? "thumbnail:" : "") + encryptionCacheKey(attachment);
 }
 
 export async function prepareEncryptedAttachmentUpload(
@@ -199,11 +201,68 @@ async function verifyPlaintextHashes(
 }
 
 const inFlightDecryptionCache = new Map<string, Promise<Blob>>();
+// A row can disappear before its turn. Keep waiting subscribers separate
+// from active work so unmount never aborts another row's shared download.
+const MAX_ACTIVE_PREVIEWS = 4;
+const waitingPreviews = new Map<string, Set<() => void>>();
+
+export function scheduleEncryptedPreview(key: string, start: () => void): (() => void) | undefined {
+  if (inFlightDecryptionCache.size < MAX_ACTIVE_PREVIEWS || inFlightDecryptionCache.has(key) || decryptedBlobs.has(key)) {
+    start();
+    return;
+  }
+  const subscribers = waitingPreviews.get(key) ?? new Set();
+  subscribers.add(start);
+  waitingPreviews.set(key, subscribers);
+  return () => {
+    subscribers.delete(start);
+    if (!subscribers.size && waitingPreviews.get(key) === subscribers) waitingPreviews.delete(key);
+  };
+}
+
+function resumePreviews(): void {
+  for (const [key, subscribers] of waitingPreviews) {
+    if (inFlightDecryptionCache.size >= MAX_ACTIVE_PREVIEWS) break;
+    waitingPreviews.delete(key);
+    for (const start of subscribers) start();
+  }
+}
+
+// Rows own their object URLs. Only verified bytes survive a row unmount.
+const decryptedBlobs = new Map<string, Blob>();
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 64;
+let cachedBytes = 0;
+
+export function clearEncryptedAttachmentCache(): void {
+  waitingPreviews.clear();
+  inFlightDecryptionCache.clear();
+  decryptedBlobs.clear();
+  cachedBytes = 0;
+}
+
+function rememberBlob(key: string, blob: Blob): void {
+  if (blob.size > MAX_CACHE_BYTES) return;
+  decryptedBlobs.set(key, blob);
+  cachedBytes += blob.size;
+  for (const [oldest, entry] of decryptedBlobs) {
+    if (cachedBytes <= MAX_CACHE_BYTES && decryptedBlobs.size <= MAX_CACHE_ENTRIES) break;
+    decryptedBlobs.delete(oldest);
+    cachedBytes -= entry.size;
+  }
+}
 
 export async function decryptEncryptedAttachment(
   attachment: EncryptedAttachmentDescriptor & { encrypted: WaddleEncryptedFile },
+  options?: { thumbnail?: boolean },
 ): Promise<Blob> {
-  const cacheKey = encryptionCacheKey(attachment);
+  const cacheKey = encryptedAttachmentKey(attachment, options);
+  const cached = decryptedBlobs.get(cacheKey);
+  if (cached) {
+    decryptedBlobs.delete(cacheKey);
+    decryptedBlobs.set(cacheKey, cached);
+    return cached;
+  }
   const existing = inFlightDecryptionCache.get(cacheKey);
   if (existing) return existing;
 
@@ -216,11 +275,21 @@ export async function decryptEncryptedAttachment(
         if (!response.ok) {
           throw new Error(`Failed to fetch encrypted attachment with HTTP ${response.status}`);
         }
-        const ciphertext = await response.arrayBuffer();
+        const ciphertext = options?.thumbnail
+          ? (await readLimitedBody(response, MAX_THUMBNAIL_BYTES + 16))?.buffer
+          : await response.arrayBuffer();
+        if (!ciphertext) throw new Error("Thumbnail exceeds the size limit");
         const decrypted = await decryptCiphertext(ciphertext, attachment.encrypted);
         const plaintext = truncateToDeclaredSize(decrypted, attachment.size);
         await verifyPlaintextHashes(plaintext, attachment.hashes);
-        return new Blob([plaintext], { type: attachment.mediaType || "application/octet-stream" });
+        const blob = new Blob([plaintext], { type: attachment.mediaType || "application/octet-stream" });
+        if (options?.thumbnail) {
+          const image = await createImageBitmap(blob);
+          const valid = image.width <= 1024 && image.height <= 1024;
+          image.close();
+          if (!valid) throw new Error("Invalid thumbnail dimensions");
+        }
+        return blob;
       } catch (error) {
         lastError = error;
       }
@@ -229,11 +298,21 @@ export async function decryptEncryptedAttachment(
   })();
 
   inFlightDecryptionCache.set(cacheKey, task);
+  // A direct download bypassed the queue. Share it with waiting rows.
+  const waiting = waitingPreviews.get(cacheKey);
+  if (waiting) {
+    waitingPreviews.delete(cacheKey);
+    for (const start of waiting) start();
+  }
   try {
-    return await task;
+    const blob = await task;
+    // A previous account's request can finish after the cache was cleared.
+    if (inFlightDecryptionCache.get(cacheKey) === task) rememberBlob(cacheKey, blob);
+    return blob;
   } finally {
     if (inFlightDecryptionCache.get(cacheKey) === task) {
       inFlightDecryptionCache.delete(cacheKey);
+      resumePreviews();
     }
   }
 }

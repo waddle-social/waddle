@@ -7,6 +7,7 @@ import { readCredential, readRegistry, subscribeRegistryChanges } from "@/accoun
 import { navigate } from "@/router";
 import { BrowserXmppClient } from "@/lib/xmpp-client";
 import { connectionStore } from "@/lib/connection-store";
+import { clearEncryptedAttachmentCache } from "@/lib/xmpp/encrypted-attachments";
 import { $xmppStatus, OFFLINE_SNAPSHOT } from "@/stores/xmpp-status";
 import { installInstrumentation } from "@/lib/xmpp/xmpp-instrumentation";
 import { installXmppPagehideLifecycle } from "@/lib/xmpp/pagehide-lifecycle";
@@ -51,6 +52,13 @@ const runtimes = createAccountRuntimes<BrowserXmppClient>({
 
 const tiles = computed(() => auth.accounts.value.map((account) => runtimes.tileFor(account)));
 watch(tiles, (value) => { connectionStore.accountTiles = value; }, { immediate: true });
+
+// Drop plaintext before the next account can render any message previews.
+watch(
+  [() => connectionStore.client, () => connectionStore.activeAccountKey, () => connectionStore.session?.session_id],
+  clearEncryptedAttachmentCache,
+  { flush: "sync" },
+);
 
 function syncStoreFromAuth() {
   connectionStore.appState = auth.appState.value;
@@ -287,6 +295,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  clearEncryptedAttachmentCache();
   generation += 1;
   disposePageLifecycle?.();
   disposePageLifecycle = null;

@@ -2,6 +2,7 @@ import type { ExtensionAnnotation, ExtensionLaunchDescriptor, ExtensionPayloadEl
 import type { BroadcastSpan, MarkupSpan, MessageReference } from "@/lib/rich-message";
 import type { RichInlineStyle } from "@/lib/rich-message/types";
 
+import { thumbnailFromWire, thumbnailToWire } from "./attachment-thumbnails";
 import type { WaddleEncryptedFile } from "./extensions/encrypted-file";
 import { accountHandle, bareJidKey, barePeerJid, jidDomain, jidLocalpart, resourceOf } from "./jid";
 import type { InboxEntry } from "./inbox-types";
@@ -178,8 +179,20 @@ function stripReplyFallback<
   };
 }
 
-function sharedFileFromWasm(file: WasmSharedFile): SharedFileInfo {
+function sharedFileToWasm(file: SharedFileInfo): WasmSharedFile {
   return {
+    url: file.url, name: file.name, media_type: file.mediaType, size: file.size,
+    ...(file.thumbnail ? { thumbnails: [thumbnailToWire(file, file.thumbnail)] } : {}),
+    width: file.width, height: file.height, disposition: file.disposition,
+    ...(file.hashes?.length
+      ? { hashes: file.hashes.map((hash) => ({ algo: hash.algo, value_b64: hash.valueB64 })) }
+      : {}),
+    ...(file.encrypted ? { encrypted: encryptedToWasm(file.encrypted, file.url) } : {}),
+  };
+}
+
+function sharedFileFromWasm(file: WasmSharedFile): SharedFileInfo {
+  const shared: SharedFileInfo = {
     url: file.url,
     disposition: file.disposition === "attachment" ? "attachment" : "inline",
     ...(file.name ? { name: file.name } : {}),
@@ -192,6 +205,11 @@ function sharedFileFromWasm(file: WasmSharedFile): SharedFileInfo {
       : {}),
     ...(file.encrypted ? { encrypted: encryptedFromWasm(file.encrypted) } : {}),
   };
+  if (file.thumbnails?.length) {
+    const thumbnail = thumbnailFromWire(shared, file.thumbnails);
+    if (thumbnail) shared.thumbnail = thumbnail;
+  }
+  return shared;
 }
 
 interface LinkPreviewDecodeOptions {
@@ -895,21 +913,7 @@ export function buildWasmSendOptions(
     wasmOpts.muc_pm = true;
   }
   if (opts.files?.length) {
-    wasmOpts.shared_files = opts.files.map((file) => ({
-      url: file.url,
-      name: file.name,
-      media_type: file.mediaType,
-      size: file.size,
-      width: file.width,
-      height: file.height,
-      // XEP-0448 requires the plaintext content hash inside <file/> for
-      // encrypted sends; the Rust builder refuses encrypted files without one.
-      ...(file.hashes?.length
-        ? { hashes: file.hashes.map((hash) => ({ algo: hash.algo, value_b64: hash.valueB64 })) }
-        : {}),
-      disposition: file.disposition,
-      ...(file.encrypted ? { encrypted: encryptedToWasm(file.encrypted, file.url) } : {}),
-    }));
+    wasmOpts.shared_files = opts.files.map(sharedFileToWasm);
   }
   if (opts.markup?.length) {
     const styleToWasm: Record<RichInlineStyle, string> = { strong: "bold", emphasis: "italic", deleted: "strikethrough", code: "code" };

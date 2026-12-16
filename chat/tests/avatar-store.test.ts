@@ -121,6 +121,23 @@ describe("AvatarStore", () => {
     ]);
   });
 
+  test("drops queued first loads only when the last surface releases them", async () => {
+    const { store, remote } = setup();
+    for (let i = 0; i < MAX_CONCURRENT_FETCHES; i++) store.retain(`user${i}@example.com`);
+    const releaseGone = store.retain("gone@example.com");
+    const releaseShared = store.retain("shared@example.com");
+    store.retain("shared@example.com");
+    releaseGone();
+    releaseShared();
+    remote.calls[0]!.resolve(null);
+    await flush();
+    expect(remote.calls.at(-1)?.jid).toBe("shared@example.com");
+    store.retain("gone@example.com");
+    remote.calls[1]!.resolve(null);
+    await flush();
+    expect(remote.calls.at(-1)?.jid).toBe("gone@example.com");
+  });
+
   test("does not fetch before a transport is bound, then drains", async () => {
     const time = fakeClock();
     const store = new AvatarStore(time.clock);

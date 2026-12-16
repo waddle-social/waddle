@@ -5,6 +5,7 @@ import { css, cx } from "styled-system/css";
 import { avatar, plate } from "styled-system/recipes";
 import { useAvatarUrl } from "@/lib/avatars/use-avatar-url";
 import type { TileAttachable } from "@/lib/calls/tile-attach";
+import { CALL_VIEWER_LABEL } from "@/lib/calls/call-viewer";
 
 /**
  * One participant tile inside the call grid.
@@ -54,10 +55,14 @@ const props = withDefaults(defineProps<{
   /** Whether this participant advertises a raised hand (#1029). Drives
    *  the nameplate hand badge. */
   raisedHand?: boolean;
+  /** Whether this participant is a viewer: the plate carries a tag in
+   *  place of the mic state, which a viewer does not have. */
+  viewer?: boolean;
 }>(), {
   interactive: true,
   speaking: false,
   raisedHand: false,
+  viewer: false,
 });
 
 const avatarUrl = useAvatarUrl(() => props.avatarJid);
@@ -139,6 +144,7 @@ const videoClass = css({ position: "absolute", inset: 0, width: "100%", height: 
 const mirroredClass = css({ transform: "scaleX(-1)" });
 const plateClass = cx(plate(), css({ position: "absolute", left: "2", bottom: "2", pointerEvents: "none", "& svg": { width: "14px", height: "14px", flex: "none" } }));
 const nameClass = css({ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+const viewerClass = css({ flex: "none", fontWeight: 500, opacity: 0.78 });
 const mutedClass = css({ display: "inline-flex", color: "danger.text" });
 const handClass = css({
   position: "absolute",
@@ -200,8 +206,9 @@ const handClass = css({
     <span :class="plateClass">
       <ScreenShare v-if="showsPresentingGlyph" aria-hidden="true" />
       <span :class="nameClass">{{ label }}</span>
+      <span v-if="viewer" :class="viewerClass" data-call-viewer-tag>{{ CALL_VIEWER_LABEL }}</span>
       <span
-        v-if="!micEnabled"
+        v-else-if="!micEnabled"
         :class="mutedClass"
         :aria-label="isSelf ? 'Your mic is muted' : 'Muted'"
       >

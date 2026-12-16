@@ -49,7 +49,7 @@ roborazzi = "1.76.0"
 # LiveKit media plane for A/V calls; 2.31.0 is the latest stable of the
 # 2.x line (Maven Central, 2026-12-09). Bundles libwebrtc and Rust FFI — release
 # builds stay arm64-only via the existing abiFilters.
-livekit = "2.31.0"
+livekit = "2.32.0"
 
 [libraries]
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "annotation" }

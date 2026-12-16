@@ -230,7 +230,7 @@ describe("XEP-0198 session lifecycle catch-up (group chat)", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     const clientAny = client as unknown as { value: { queryMam: ReturnType<typeof mock> } };
-    expect(clientAny.value.queryMam).toHaveBeenCalledWith("w1", "c1", 100);
+    expect(clientAny.value.queryMam).toHaveBeenCalledWith("w1", "c1", 30);
   });
 
   test("a failed fallback reload restores the pre-reload timeline instead of wiping it", async () => {
@@ -305,7 +305,7 @@ describe("XEP-0198 session lifecycle catch-up (group chat)", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     const clientAny = client as unknown as { value: { queryMam: ReturnType<typeof mock> } };
-    expect(clientAny.value.queryMam).toHaveBeenCalledWith("w1", "c1", 100);
+    expect(clientAny.value.queryMam).toHaveBeenCalledWith("w1", "c1", 30);
   });
 
   test("fresh session merges an overlapping latest page without unmounting the timeline", async () => {
@@ -783,7 +783,7 @@ describe("XEP-0198 delivery status (DM)", () => {
     };
     expect(clientAny.value.queryPersonalMam).toHaveBeenCalledWith(
       "room@muc.example.com/bob",
-      100,
+      30,
       "muc-occupant",
     );
   });
@@ -820,7 +820,7 @@ describe("XEP-0198 delivery status (DM)", () => {
     };
     expect(clientAny.value.queryPersonalMam).toHaveBeenCalledWith(
       "room@rooms.waddle.example/bob",
-      100,
+      30,
       "muc-occupant",
     );
   });
@@ -865,7 +865,7 @@ describe("XEP-0198 delivery status (DM)", () => {
     const clientAny = client as unknown as {
       value: { queryPersonalMam: ReturnType<typeof mock> };
     };
-    expect(clientAny.value.queryPersonalMam).toHaveBeenCalledWith("bob@example.com", 100, "account");
+    expect(clientAny.value.queryPersonalMam).toHaveBeenCalledWith("bob@example.com", 30, "account");
   });
 
   test("a failed DM fallback reload restores the pre-reload timeline instead of wiping it", async () => {
@@ -987,7 +987,7 @@ describe("XEP-0198 delivery status (DM)", () => {
     const clientAny = client as unknown as {
       value: { queryPersonalMam: ReturnType<typeof mock> };
     };
-    expect(clientAny.value.queryPersonalMam).toHaveBeenCalledWith("bob@example.com", 100, "account");
+    expect(clientAny.value.queryPersonalMam).toHaveBeenCalledWith("bob@example.com", 30, "account");
   });
 
   test("fresh DM session merges an overlapping latest page without unmounting the timeline", async () => {

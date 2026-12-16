@@ -770,9 +770,8 @@ async function leaveMujiCallPresence(
   s: { sid: string; selfNick?: string; selfFullJid?: string | null },
   policy: TeardownSendPolicy,
 ): Promise<void> {
-  const updateMujiPresence = raw.update_muji_presence;
   const selfNick = s.selfNick;
-  if (!selfNick || !updateMujiPresence) return;
+  if (!selfNick || !raw.update_muji_presence) return;
   try {
     // Guard the WIRE too, not just the local wipes: the server's Muji
     // handlers key on room + occupant, not sid, so a stale leave/
@@ -783,8 +782,10 @@ async function leaveMujiCallPresence(
     // ordering-safe.)
     if (roomReoccupiedByNewerCall(roomJid, s.sid)) return;
     await boundedTeardownSend(
-      () =>
-        updateMujiPresence(roomJid, selfNick, false, false, false, {
+      // Called on `raw`: a wasm-bindgen method reads its client handle
+      // from `this`, so a detached copy throws (#1712).
+      async () =>
+        raw.update_muji_presence?.(roomJid, selfNick, false, false, false, {
           handRaised: false,
           muted: false, // leaving clears all in-call state
         }),
@@ -1075,10 +1076,9 @@ export async function tearDownActiveCall(
           });
           $pendingDmCallTerminate.set({ peer: s.peer, sid: s.sid, reason });
         } else {
-          // The cached MUC session must stop offering a resume into the
-          // supposedly-ended LiveKit room. Terminate-pending both blocks
-          // canResumeMucCallActivity and queues the mixer terminate for
-          // the next session's hydrate pass (#1621 review round 6).
+          // The cached MUC session must not be left looking live.
+          // Terminate-pending keeps its sid so leaving the retained call
+          // can still send the mixer terminate (#1621 review round 6).
           markMucCallSessionTerminatePending({
             roomJid: s.peer,
             sid: s.sid,
@@ -1568,7 +1568,6 @@ export async function beginMucCall(
       sid: attemptId,
       selfFullJid,
       media,
-      join,
     });
     $lastCallError.set(null);
   } catch (err) {

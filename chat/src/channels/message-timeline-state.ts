@@ -1,9 +1,6 @@
 import type { WaddleSession } from "@/lib/server-auth";
 import { barePeerJid, type LiveRoomMessage } from "@/lib/xmpp-client";
-import {
-  inferredFileDisposition,
-  type TimelineMessage,
-} from "@/lib/chat-ui";
+import type { TimelineMessage } from "@/lib/chat-ui";
 import type { PersistedQueuedRoomMessage } from "@/lib/outbound-queue-store";
 import {
   findMessageById,
@@ -172,16 +169,7 @@ export function queuedRoomMessageToTimeline(
     message.forumPostKind = "reply";
   }
   if (queued.files && queued.files.length > 0) {
-    message.sharedFiles = queued.files.map((file) => ({
-      url: file.url,
-      name: file.name,
-      mediaType: file.mediaType,
-      size: file.size,
-      ...(file.width ? { width: file.width } : {}),
-      ...(file.height ? { height: file.height } : {}),
-      disposition: inferredFileDisposition(file.mediaType, file.name ?? file.url),
-      ...(file.encrypted ? { encrypted: file.encrypted } : {}),
-    }));
+    message.sharedFiles = queued.files;
   }
   return message;
 }

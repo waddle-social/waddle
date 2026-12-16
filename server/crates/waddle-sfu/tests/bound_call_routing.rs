@@ -144,6 +144,7 @@ impl LiveKitAdmin for ListingAdmin {
                             .expect("binding fixture lock")
                             .get(room)
                             .copied(),
+                        media_access: None,
                     })
                     .collect(),
                 foreign: 0,

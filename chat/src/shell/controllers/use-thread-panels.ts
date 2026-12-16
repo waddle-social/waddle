@@ -238,8 +238,21 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
     { immediate: true },
   );
 
-  watch(activeThreadStack, () => {
+  watch(
+    [activeThreadStack, activeRightPanel, () => ui.activePage.value, isActiveDirectDmSurface],
+    ([stack, panel, page, direct]) => {
+      const visible = page === "chat" && panel === "thread" ? stack.slice(-2) : [];
+      messaging.cancelHiddenThreads(direct ? [] : visible);
+      dmMessaging.cancelHiddenThreads(direct ? visible : []);
+    },
+  );
+
+  watch(activeThreadStack, (stack, previous) => {
     normalizeActiveRightPanel();
+    // Escape and breadcrumb navigation can expose previously hidden panes.
+    if (activeRightPanel.value === "thread" && stack.length < previous.length) {
+      for (const id of new Set(stack.slice(-2))) backfillActiveThread(id);
+    }
     exitReactionMode();
     updateUrl();
   }, { deep: true });
@@ -253,7 +266,11 @@ export function useThreadPanels(deps: ThreadPanelsDeps) {
   watch(activeExtensionRouteKey, () => {
     normalizeActiveRightPanel();
   }, { deep: true });
-  watch(activeRightPanel, () => {
+  watch(activeRightPanel, (panel, previous) => {
+    // A deep link can open with replies hidden behind another panel.
+    if (panel === "thread" && (previous === "pinned" || previous === "extension")) {
+      for (const id of new Set(activeThreadStack.value.slice(-2))) backfillActiveThread(id);
+    }
     updateUrl();
   });
   watch(() => ui.activePage.value, () => {

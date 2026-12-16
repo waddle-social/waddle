@@ -332,6 +332,8 @@ export function useDirectMessageConversations(
   }
 
   function hydratePeerDmCallActivity(peerJid: string) {
+    // Account conversations are stored bare. An occupant has no DM call archive.
+    if (peerJid.includes("/")) return;
     const bare = barePeerJid(peerJid);
     const currentClient = xmppClient.value;
     const currentSessionJid = session.value?.jid ?? null;

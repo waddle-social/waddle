@@ -1,7 +1,9 @@
+import type { SharedFileInfo } from "./types";
 import type { MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import type { EncryptedFileHash, WaddleEncryptedFile } from "./extensions/encrypted-file";
 
 export interface OutboundFileAttachment {
+  thumbnail?: SharedFileInfo;
   url: string;
   name: string;
   mediaType: string;

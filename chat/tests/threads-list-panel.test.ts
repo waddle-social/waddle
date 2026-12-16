@@ -71,7 +71,7 @@ describe("ThreadsListPanel state", () => {
     expect(client.fetchThreads).toHaveBeenCalledTimes(1);
     // Default view is Unread over all time (no activeSince).
     expect(client.fetchThreads.mock.calls[0]?.[0]).toEqual({
-      pageSize: 50,
+      pageSize: 20,
       status: "unread",
       sort: "recent",
     });
@@ -105,7 +105,7 @@ describe("ThreadsListPanel state", () => {
       afterCursor: "cursor-1",
     });
     expect(client.fetchThreads.mock.calls.at(-1)?.[0]).toEqual({
-      pageSize: 50,
+      pageSize: 20,
       status: "unread",
       activeSince: "2026-05-19T00:00:00.000Z",
       channel: "chat@muc.waddle.chat",
@@ -222,10 +222,30 @@ describe("ThreadsListPanel state", () => {
     expect(client.markInboxRead).toHaveBeenCalledWith("chat@muc.waddle.chat", "thread-1");
     expect(client.fetchThreads).toHaveBeenCalledTimes(2);
     expect(client.fetchThreads.mock.calls[1]?.[0]).toEqual({
-      pageSize: 50,
+      pageSize: 20,
       status: "unread",
       sort: "recent",
     });
+    scope.stop();
+  });
+
+  test("coalesces searches and blocks duplicate or stalled next pages", async () => {
+    const client: ThreadsViewClient = {
+      fetchThreads: mock(async () => page([makeEntry()], "cursor")),
+      markInboxRead: mock(async () => {}),
+    };
+    const { panel, scope } = createPanel({ client });
+    panel.search.value = "a";
+    await nextTick();
+    panel.search.value = "abc";
+    await nextTick();
+    expect(client.fetchThreads).not.toHaveBeenCalled();
+    await Bun.sleep(300);
+    expect(client.fetchThreads).toHaveBeenCalledTimes(1);
+    expect(client.fetchThreads).toHaveBeenCalledWith(expect.objectContaining({ search: "abc" }));
+    await Promise.all([panel.fetchThreadsPage(true), panel.fetchThreadsPage(true)]);
+    expect(client.fetchThreads).toHaveBeenCalledTimes(2);
+    expect(panel.nextCursor.value).toBeNull();
     scope.stop();
   });
 

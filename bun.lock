@@ -17,7 +17,7 @@
         "@fontsource-variable/bricolage-grotesque": "5.3.0",
         "@grafana/faro-web-sdk": "^2.7.0",
         "@grafana/faro-web-tracing": "^2.7.0",
-        "@livekit/track-processors": "^0.9.0",
+        "@livekit/track-processors": "^0.9.1",
         "@nanostores/vue": "^1.1.0",
         "@opentelemetry/api": "^1.9.1",
         "@sapphi-red/web-noise-suppressor": "0.3.5",
@@ -478,7 +478,7 @@
 
     "@livekit/protocol": ["@livekit/protocol@1.56.0", "", { "dependencies": { "@bufbuild/protobuf": "^1.10.0" } }, "sha512-HpC/MAyqfKLXZvQFjrtnQAOl809RUfAARxyThyrgACOvo4hh3oONOidHcwSqCT1MlyHtfWGqK7OnxnFVm93QAg=="],
 
-    "@livekit/track-processors": ["@livekit/track-processors@0.9.0", "", { "dependencies": { "@mediapipe/tasks-vision": "0.10.14" }, "peerDependencies": { "@types/dom-mediacapture-transform": "^0.1.9", "livekit-client": "^1.12.0 || ^2.1.0" } }, "sha512-FGDuoQ9w2yNwPNsiWTBJ1JvlWnWC3zsZAIUmFjW4NQmzrkwKYa6PQeywPb1dM3nr1n5yLLsKh4H35A3fGPo+hg=="],
+    "@livekit/track-processors": ["@livekit/track-processors@0.9.1", "", { "dependencies": { "@mediapipe/tasks-vision": "0.10.14" }, "peerDependencies": { "@types/dom-mediacapture-transform": "^0.1.9", "livekit-client": "^1.12.0 || ^2.1.0" } }, "sha512-rhvuS07PFt33MbhiaqTRY23cY2EcbnBFM6XfHpV3LScpFdnu1Kq0NSKFJBaZ+tB/Rlz7nHbXhuWrYUE9Afc1yg=="],
 
     "@mediapipe/tasks-vision": ["@mediapipe/tasks-vision@0.10.14", "", {}, "sha512-vOifgZhkndgybdvoRITzRkIueWWSiCKuEUXXK6Q4FaJsFvRJuwgg++vqFUMlL0Uox62U5aEXFhHxlhV7Ja5e3Q=="],
 
