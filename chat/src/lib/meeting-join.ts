@@ -3,7 +3,9 @@
  * event that names a room; joining it is the ordinary room join and room
  * call, so admission is whatever the room and the call already enforce.
  */
+import type { CallState } from "@/lib/calls/types";
 import { meetRoute } from "@/router/routes/meet";
+import { bareJidKey } from "@/lib/xmpp/jid";
 import { RoomJoinError } from "@/lib/xmpp/room-join-error";
 
 /**
@@ -20,10 +22,20 @@ export type MeetingRoomOpenResult =
   | "opened"
   /** A members-only room the user is not a member of. */
   | "not-invited"
-  /** The room refuses this user outright (banned). */
+  /**
+   * The room wants a password. The room is on screen, where its password
+   * prompt is; its call is not joined.
+   */
+  | "needs-password"
+  /** The room refuses this user: banned, or any other answer but the ones above. */
   | "refused"
+  /** The room no longer exists. */
+  | "gone"
+  /** The user moved on while the room was opening; nothing was shown or called. */
+  | "superseded"
   /** Joined, but the room list does not hold the room, so nothing can show it. */
   | "unlisted"
+  /** No answer from the room: a timeout or a lost connection. */
   | "failed";
 
 interface MeetingRoomOpenDeps {
@@ -37,6 +49,12 @@ interface MeetingRoomOpenDeps {
   showRoom: (roomJid: string) => Promise<boolean>;
   /** Start or join the room's call. */
   joinCall: (roomJid: string) => void;
+  /**
+   * Whether the user is still where they asked from. A join can take
+   * seconds; one that finishes after they went elsewhere must not pull
+   * them into the room and a live call.
+   */
+  isCurrent: () => boolean;
 }
 
 /**
@@ -49,32 +67,77 @@ export async function openMeetingRoom(
   roomJid: string,
   options: { joinCall: boolean },
 ): Promise<MeetingRoomOpenResult> {
+  const show = async (shown: MeetingRoomOpenResult): Promise<MeetingRoomOpenResult> => {
+    if (!deps.isCurrent()) return "superseded";
+    return (await deps.showRoom(roomJid)) ? shown : "unlisted";
+  };
   try {
     await deps.reloadRooms(roomJid);
-    if (deps.hasLeftRoom(roomJid)) {
-      // Showing it leads to Browse rooms, where Join brings the room back.
-      return (await deps.showRoom(roomJid)) ? "opened" : "unlisted";
+    if (!deps.isCurrent()) return "superseded";
+    // A room the user left is not joined: showing it leads to Browse
+    // rooms, where Join brings the room back.
+    if (deps.hasLeftRoom(roomJid)) return await show("opened");
+    try {
+      await deps.joinRoom(roomJid);
+    } catch (error) {
+      if (!deps.isCurrent()) return "superseded";
+      if (!(error instanceof RoomJoinError) || !error.condition) return "failed";
+      switch (error.condition) {
+        case "registration-required":
+          return "not-invited";
+        case "not-authorized":
+          return await show("needs-password");
+        case "item-not-found":
+          return "gone";
+        default:
+          return "refused";
+      }
     }
-    await deps.joinRoom(roomJid);
-    if (!(await deps.showRoom(roomJid))) return "unlisted";
-  } catch (error) {
-    if (error instanceof RoomJoinError && error.condition === "registration-required") return "not-invited";
-    if (error instanceof RoomJoinError && error.condition === "forbidden") return "refused";
+    const shown = await show("opened");
+    if (shown !== "opened") return shown;
+  } catch {
     return "failed";
   }
-  if (options.joinCall) deps.joinCall(roomJid);
+  if (!options.joinCall) return "opened";
+  if (!deps.isCurrent()) return "superseded";
+  deps.joinCall(roomJid);
   return "opened";
+}
+
+/**
+ * One run per key at a time: a request for a key already in flight gets
+ * that run's promise instead of starting another.
+ */
+export function singleFlight<Key, Result>(run: (key: Key) => Promise<Result>): (key: Key) => Promise<Result> {
+  const inFlight = new Map<Key, Promise<Result>>();
+  return (key) => {
+    const running = inFlight.get(key);
+    if (running) return running;
+    const started = run(key).finally(() => inFlight.delete(key));
+    inFlight.set(key, started);
+    return started;
+  };
+}
+
+/** Whether `call` is the group call of `roomJid`, starting or running. */
+export function callIsInRoom(call: CallState, roomJid: string): boolean {
+  const inRoomCall = call.phase === "muc-pending" || (call.phase === "active" && call.kind === "muc");
+  return inRoomCall && bareJidKey(call.peer) === bareJidKey(roomJid);
 }
 
 /** What to tell the user when the room did not open; `null` when it did. */
 export function meetingRoomOpenProblem(result: MeetingRoomOpenResult): string | null {
   switch (result) {
     case "opened":
+    case "needs-password":
+    case "superseded":
       return null;
     case "not-invited":
       return "You're not invited to this meeting's room. The organiser can add you.";
     case "refused":
       return "You don't have access to this meeting's room.";
+    case "gone":
+      return "This meeting's room no longer exists.";
     case "unlisted":
       return "The room isn't in your room list yet. Try again in a moment.";
     case "failed":

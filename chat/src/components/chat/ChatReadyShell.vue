@@ -2,7 +2,7 @@
 import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
 import { isTrustedManagedRoomJid, knownChannelIdForRoomJid } from "@/lib/channel-room";
-import { meetingRoomOpenProblem, openMeetingRoom, type MeetingRoomOpenResult } from "@/lib/meeting-join";
+import { callIsInRoom, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
@@ -69,7 +69,7 @@ import CallAudioPlaybackPrompt from "@/components/calls/CallAudioPlaybackPrompt.
 import CurrentCallPanel from "@/components/calls/CurrentCallPanel.vue";
 import { buildHref, navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
 import { buildHomeDashboardProps } from "@/home/dashboard-props";
-import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
+import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
 import { selfRoomNick } from "@/lib/avatars/author-jid";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
@@ -237,6 +237,8 @@ const mucCallTerminatePendingStore = useStore($mucCallTerminatePendingSessions);
 const mucCallMediaStore = useStore($mucCallMedia);
 const dmCallActivitiesStore = useStore($dmCallActivities);
 const activityGroupCallStarting = ref(false);
+/** The room whose call is being started, while `activityGroupCallStarting`. */
+let activityGroupCallStartingRoom: string | null = null;
 const callParticipantCounts = computed<Record<string, number>>(() => {
   return mucCallParticipantCounts(retainedMucCallParticipantsStore.value);
 });
@@ -556,6 +558,7 @@ function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?
     isBusy: isGroupCallBusy,
     setStarting: (next) => {
       activityGroupCallStarting.value = next;
+      activityGroupCallStartingRoom = next ? roomJid : null;
     },
     getSender: getMucCallSender,
     getSelfNick: () => selfNickIn(roomJid),
@@ -591,10 +594,22 @@ const adminPanelFromUrl = computed<AdminPanel>(() =>
 const meetingEventId = computed(() =>
   routeMatch.value.id === "meet" ? routeMatch.value.params.eventId : null,
 );
+let meetingOpenRequests = 0;
 /** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
 function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
   const listedChannelId = () => knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  // The join can take seconds. It goes on to the room and the call only
+  // if this is still the latest request and the user is still where they
+  // asked from; once the room is shown, being there is the point.
+  const request = ++meetingOpenRequests;
+  const from = { page: ui.activePage.value, surface: ui.activeCommunitySurface.value, eventId: meetingEventId.value };
+  let shown = false;
   return openMeetingRoom({
+    isCurrent: () => request === meetingOpenRequests && (shown || (
+      ui.activePage.value === from.page
+      && ui.activeCommunitySurface.value === from.surface
+      && meetingEventId.value === from.eventId
+    )),
     // A room the user was just added to shows up through their bookmarks.
     reloadRooms: () => waddles.loadStructure(jidLocalpart(roomJid)),
     hasLeftRoom: () => {
@@ -607,25 +622,34 @@ function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<M
       await client.ensureJoined(roomJid, { userInitiated: true });
     },
     showRoom: async () => {
+      // A managed room missing from the list is shown once the list has it.
+      if (listedChannelId() === null && !isTrustedManagedRoomJid(roomJid, managedMucDomain.value)) return false;
       // The room is on screen at once; its history loads behind the call.
       void selectChannelByRoomJid(roomJid);
-      // A managed room missing from the list is shown once the list has it.
-      return listedChannelId() !== null || isTrustedManagedRoomJid(roomJid, managedMucDomain.value);
+      shown = true;
+      return true;
     },
     joinCall: () => {
-      if (isGroupCallBusy()) {
-        toast({ id: "meeting-call-busy", title: "You're already in a call", description: "Leave it to join this meeting." });
+      if (!isGroupCallBusy()) {
+        joinRoomCallFromActivity(roomJid, { audio: true, video: false });
         return;
       }
-      joinRoomCallFromActivity(roomJid, { audio: true, video: false });
+      // Already in, or on the way into, this meeting's call: nothing to say.
+      const starting = activityGroupCallStartingRoom;
+      if (callIsInRoom($callState.get(), roomJid) || (starting !== null && bareJidKey(starting) === bareJidKey(roomJid))) return;
+      toast({ id: "meeting-call-busy", title: "You're already in a call", description: "Leave it to join this meeting." });
     },
   }, roomJid, options);
 }
-/** Join from an event card, which has no place of its own for a refusal. */
-async function joinMeetingFromCalendar(roomJid: string) {
+/**
+ * Join from an event card, which has no place of its own for a refusal.
+ * One join per room at a time: a second press while the first is on its
+ * way joins that one.
+ */
+const joinMeetingFromCalendar = singleFlight(async (roomJid: string) => {
   const problem = meetingRoomOpenProblem(await openMeeting(roomJid, { joinCall: true }));
   if (problem) toast({ id: "meeting-join-problem", tone: "danger", title: problem });
-}
+});
 
 function onAdminNavigate(match: AdminMatch) {
   navigate(match);

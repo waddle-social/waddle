@@ -1,5 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
-import { meetingLinkUrl, meetingRoomOpenProblem, openMeetingRoom } from "../src/lib/meeting-join";
+import {
+  callIsInRoom,
+  meetingLinkUrl,
+  meetingRoomOpenProblem,
+  openMeetingRoom,
+  singleFlight,
+} from "../src/lib/meeting-join";
+import type { CallState } from "../src/lib/calls/types";
 import { RoomJoinError } from "../src/lib/xmpp/room-join-error";
 import { buildHref, matchLocation } from "../src/router";
 
@@ -15,6 +22,7 @@ function deps(overrides: Partial<Parameters<typeof openMeetingRoom>[0]> = {}) {
       joinRoom: mock(async () => { calls.push("join"); }),
       showRoom: mock(async () => { calls.push("show"); return true; }),
       joinCall: mock(() => { calls.push("call"); }),
+      isCurrent: mock(() => true),
       ...overrides,
     },
   };
@@ -78,6 +86,81 @@ describe("openMeetingRoom", () => {
     expect(d.joinCall).not.toHaveBeenCalled();
   });
 
+  test("a password-protected room is shown, where its password prompt is, and its call is not joined", async () => {
+    const { deps: d, calls } = deps({ joinRoom: mock(async () => { throw refusal("not-authorized"); }) });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("needs-password");
+    expect(calls).toEqual(["reload", "show"]);
+    expect(meetingRoomOpenProblem("needs-password")).toBeNull();
+  });
+
+  test("a password-protected room nothing can show is reported", async () => {
+    const { deps: d } = deps({
+      joinRoom: mock(async () => { throw refusal("not-authorized"); }),
+      showRoom: mock(async () => false),
+    });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("unlisted");
+  });
+
+  test("a room that no longer exists is 'gone'", async () => {
+    const gone = new RoomJoinError("No such room.", { roomJid: ROOM, condition: "item-not-found", errorType: "cancel" });
+    const { deps: d, calls } = deps({ joinRoom: mock(async () => { throw gone; }) });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("gone");
+    expect(calls).toEqual(["reload"]);
+    expect(meetingRoomOpenProblem("gone")).toBe("This meeting's room no longer exists.");
+  });
+
+  test("any other answer from the room is a refusal, not a connection problem", async () => {
+    for (const condition of ["not-allowed", "service-unavailable", "conflict"]) {
+      const { deps: d } = deps({ joinRoom: mock(async () => { throw refusal(condition); }) });
+      expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("refused");
+      expect(d.joinCall).not.toHaveBeenCalled();
+    }
+    expect(meetingRoomOpenProblem("refused")).not.toContain("connection");
+  });
+
+  test("a join that finishes after the user moved on shows nothing and joins no call", async () => {
+    let current = true;
+    const { deps: d, calls } = deps({
+      joinRoom: mock(async () => { calls.push("join"); current = false; }),
+      isCurrent: mock(() => current),
+    });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("superseded");
+    expect(calls).toEqual(["reload", "join"]);
+    expect(meetingRoomOpenProblem("superseded")).toBeNull();
+  });
+
+  test("moving on while the room list reloads stops before the join", async () => {
+    let current = true;
+    const { deps: d, calls } = deps({
+      reloadRooms: mock(async () => { calls.push("reload"); current = false; }),
+      isCurrent: mock(() => current),
+    });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("superseded");
+    expect(calls).toEqual(["reload"]);
+  });
+
+  test("moving on while the room is being shown stops before the call", async () => {
+    let current = true;
+    const { deps: d, calls } = deps({
+      showRoom: mock(async () => { calls.push("show"); current = false; return true; }),
+      isCurrent: mock(() => current),
+    });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("superseded");
+    expect(calls).toEqual(["reload", "join", "show"]);
+  });
+
+  test("a refusal that arrives after the user moved on is not reported, and a password room is not shown", async () => {
+    for (const condition of ["registration-required", "not-authorized"]) {
+      let current = true;
+      const { deps: d, calls } = deps({
+        joinRoom: mock(async () => { current = false; throw refusal(condition); }),
+        isCurrent: mock(() => current),
+      });
+      expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("superseded");
+      expect(calls).toEqual(["reload"]);
+    }
+  });
+
   test("a timeout or any other failure ends as failed, not as a hang", async () => {
     const timedOut = new RoomJoinError("timed out", { roomJid: ROOM, timedOut: true });
     for (const error of [timedOut, new Error("offline")]) {
@@ -111,8 +194,61 @@ describe("meetingRoomOpenProblem", () => {
 
   test("has words for every failure and none for success", () => {
     expect(meetingRoomOpenProblem("opened")).toBeNull();
-    for (const result of ["refused", "unlisted", "failed"] as const) {
+    for (const result of ["refused", "gone", "unlisted", "failed"] as const) {
       expect(meetingRoomOpenProblem(result)).toBeTruthy();
     }
+  });
+});
+
+describe("singleFlight", () => {
+  test("a second request for the same key joins the one in flight", async () => {
+    let release: (value: string) => void = () => {};
+    const run = mock((_key: string) => new Promise<string>((resolve) => { release = resolve; }));
+    const once = singleFlight(run);
+    const first = once(ROOM);
+    const second = once(ROOM);
+    expect(second).toBe(first);
+    expect(run).toHaveBeenCalledTimes(1);
+    release("done");
+    expect(await second).toBe("done");
+  });
+
+  test("another key, or the same key once it settled, runs again", async () => {
+    const run = mock(async (key: string) => key);
+    const once = singleFlight(run);
+    await Promise.all([once(ROOM), once("other@muc.example.com")]);
+    expect(run).toHaveBeenCalledTimes(2);
+    await once(ROOM);
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  test("a failure frees the key", async () => {
+    let fail = true;
+    const once = singleFlight(async (key: string) => {
+      if (fail) throw new Error("offline");
+      return key;
+    });
+    await expect(once(ROOM)).rejects.toThrow("offline");
+    fail = false;
+    expect(await once(ROOM)).toBe(ROOM);
+  });
+});
+
+describe("callIsInRoom", () => {
+  const media = { audio: true, video: false };
+  const pending: CallState = { phase: "muc-pending", peer: ROOM, sid: "s", media, kind: "muc", selfNick: "me", attemptId: "a" };
+  const join = { url: "wss://sfu.example.com", token: "t" } as Extract<CallState, { phase: "active" }>["join"];
+
+  test("a pending or active call in the room is this room's", () => {
+    expect(callIsInRoom(pending, ROOM)).toBe(true);
+    expect(callIsInRoom({ phase: "active", peer: ROOM, sid: "s", media, join, kind: "muc" }, ROOM)).toBe(true);
+    expect(callIsInRoom(pending, "Standup@MUC.example.com/nick")).toBe(true);
+  });
+
+  test("another room's call, a 1:1 call, or no call is not", () => {
+    expect(callIsInRoom(pending, "other@muc.example.com")).toBe(false);
+    expect(callIsInRoom({ phase: "active", peer: `${ROOM}/someone`, sid: "s", media, join, kind: "dm" }, ROOM)).toBe(false);
+    expect(callIsInRoom({ phase: "outgoing", to: ROOM, sid: "s", media }, ROOM)).toBe(false);
+    expect(callIsInRoom({ phase: "idle" }, ROOM)).toBe(false);
   });
 });
