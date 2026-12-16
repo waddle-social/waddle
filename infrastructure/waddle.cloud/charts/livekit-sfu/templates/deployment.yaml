@@ -104,14 +104,21 @@ spec:
               containerPort: {{ .Values.livekit.turn.udp_port }}
               protocol: UDP
             {{- end }}
-          livenessProbe:
+          startupProbe:
             httpGet:
               path: /
               port: http
+            {{- toYaml .Values.probes.startup | nindent 12 }}
           readinessProbe:
             httpGet:
               path: /
               port: http
+            {{- toYaml .Values.probes.readiness | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            {{- toYaml .Values.probes.liveness | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled }}

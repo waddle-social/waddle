@@ -132,8 +132,11 @@ spec:
     # LiveKit external-IP auto-detection (`rtc.use_external_ip: true`)
     # performs a STUN binding to public STUN servers at startup — BEFORE it
     # logs anything or binds :7880. Without this allow a fresh pod blocks on
-    # external-IP resolution, is liveness-killed at ~30s, and CrashLoops with
-    # empty logs (a running pod survives only until its next restart). STUN
+    # external-IP resolution and CrashLoops (a running pod survives only
+    # until its next restart): on chart 0.2.0 liveness kills it at ~30s with
+    # empty logs; from chart 0.5.0 the startup probe waits at least 175s and
+    # livekit-server exits by itself after ~47s with "could not resolve
+    # external IP". STUN
     # is UDP/3478 (e.g. Twilio) and UDP/19302 (Google), to arbitrary public
     # servers, hence `world`.
     - toEntities:

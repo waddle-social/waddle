@@ -2,9 +2,38 @@ replicaCount: 1
 revisionHistoryLimit: 3
 
 image:
+  # `tag` is a version tag pinned by the multi-arch index digest; the chart
+  # rejects a tag without one. Keep `repository` and `tag` on adjacent lines:
+  # Renovate reads them together. See README.md for how to bump.
   repository: livekit/livekit-server
-  tag: v1.13.11
+  tag: v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
   pullPolicy: IfNotPresent
+
+# Kubernetes probes for the livekit container, all on `/` of the HTTP port:
+# livekit-server's health check, 200 while its node-stats loop has run in
+# the last 4s and 406 otherwise. README.md explains each number.
+probes:
+  # 36 probes 5s apart: at least 175s. External-address discovery over STUN
+  # runs before the HTTP listener opens and can take up to ~100s in v1.13.11.
+  startup:
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 36
+    terminationGracePeriodSeconds: 30
+  # Out of the Services, including the media NodePorts, after ~10s.
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 2
+    successThreshold: 1
+  # Restart only after 7 misses 10s apart, at least 60s from the first:
+  # a restart ends every call. The probe grace replaces the pod's 18000s
+  # drain, which a process that stopped answering cannot use.
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 7
+    terminationGracePeriodSeconds: 60
 
 imagePullSecrets: []
 nameOverride: ""

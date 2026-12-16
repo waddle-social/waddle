@@ -68,6 +68,11 @@ LiveKit pod to become ready; confirm the running image version.
 
 ## Rollback
 
+The [chart README](../charts/livekit-sfu/README.md#rollback) has the
+general steps for rolling back a chart version, an image or values, through
+Flux or by hand, and their effect on live calls. The steps below are specific
+to this upgrade.
+
 Trigger rollback if the pod crash-loops or calls fail to connect for 10 minutes
 after rollout. Restore the v1.11.0 image **and** its compatible chart configuration
 (including `prometheus_port` and the previous permissive config flag). Bump the
