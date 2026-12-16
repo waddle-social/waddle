@@ -512,12 +512,13 @@ export class CallEngine {
   }
 
   /**
-   * Whether a LiveKit room is held: from a successful connect until LiveKit
-   * or the user disconnects. It stays true while LiveKit reconnects on its
-   * own, and LiveKit reports a disconnect when it gives up.
+   * Whether a LiveKit room is held and has not disconnected: from a
+   * successful connect until LiveKit or the user disconnects. It stays true
+   * while LiveKit reconnects on its own, and LiveKit reports a disconnect
+   * when it gives up.
    */
   get connected(): boolean {
-    return this.room !== null;
+    return this.room !== null && this.room.state !== liveKit().ConnectionState.Disconnected;
   }
 
   get canPlaybackAudio(): boolean {

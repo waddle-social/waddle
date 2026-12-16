@@ -474,3 +474,84 @@ describe("CallEngine.connect — XEP-0215 ICE injection", () => {
     expect(screenCalls).toBe(1);
   });
 });
+
+describe("CallEngine.connected (#2533)", () => {
+  test("is false until the LiveKit connect completes, and true after it", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const room = stubRoom();
+    room.connect = async () => gate;
+    const engine = engineWith(room);
+    expect(engine.connected).toBe(false);
+
+    const connecting = engine.connect(join(), { audio: false, video: false });
+    await Promise.resolve();
+    expect(engine.connected).toBe(false);
+
+    release();
+    await connecting;
+    expect(engine.connected).toBe(true);
+  });
+
+  test("stays true while LiveKit reconnects on its own", async () => {
+    const room = stubRoom();
+    const engine = engineWith(room);
+    await engine.connect(join(), { audio: false, video: false });
+    const onConnectionStateChanged = room.handlers.get(RoomEvent.ConnectionStateChanged) as
+      | ((state: ConnectionState) => void)
+      | undefined;
+
+    onConnectionStateChanged?.(ConnectionState.Reconnecting);
+
+    expect(engine.connected).toBe(true);
+  });
+
+  test("is false once LiveKit reports the disconnect", async () => {
+    const room = stubRoom();
+    const engine = engineWith(room);
+    await engine.connect(join(), { audio: false, video: false });
+    const onDisconnected = room.handlers.get(RoomEvent.Disconnected) as
+      | ((reason?: DisconnectReason) => Promise<void>)
+      | undefined;
+
+    await onDisconnected?.(DisconnectReason.SERVER_SHUTDOWN);
+
+    expect(engine.connected).toBe(false);
+  });
+
+  test("is false after the user disconnects", async () => {
+    const engine = engineWith(stubRoom());
+    await engine.connect(join(), { audio: false, video: false });
+
+    await engine.disconnect();
+
+    expect(engine.connected).toBe(false);
+  });
+
+  test("is false after a failed connect", async () => {
+    const room = stubRoom();
+    room.connect = async () => {
+      throw new Error("signal connection failed");
+    };
+    const engine = engineWith(room);
+
+    await expect(engine.connect(join(), { audio: false, video: false })).rejects.toThrow();
+
+    expect(engine.connected).toBe(false);
+  });
+
+  test("is false for a held room that has already disconnected", async () => {
+    // A disconnect that lands before the engine has taken the room is not
+    // delivered to it; the room's own state still says it is dead.
+    const room = Object.assign(stubRoom(), { state: ConnectionState.Connected });
+    const engine = engineWith(room);
+    await engine.connect(join(), { audio: false, video: false });
+    expect(engine.connected).toBe(true);
+
+    room.state = ConnectionState.Disconnected;
+
+    expect(engine.connected).toBe(false);
+  });
+});

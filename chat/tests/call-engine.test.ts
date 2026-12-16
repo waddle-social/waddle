@@ -195,21 +195,6 @@ describe("call-engine module", () => {
     expect(typeof engine.on("activeSpeakersChanged", () => {})).toBe("function");
   });
 
-  test("connected is true only while the engine holds a LiveKit room (#2533)", async () => {
-    const { CallEngine } = await import("../src/lib/calls/engine");
-    const engine = new CallEngine();
-    expect(engine.connected).toBe(false);
-
-    // The room is held from a successful connect until LiveKit or the user
-    // disconnects, including across LiveKit's own reconnect attempts.
-    const held = engine as unknown as { room: object | null };
-    held.room = {};
-    expect(engine.connected).toBe(true);
-
-    held.room = null;
-    expect(engine.connected).toBe(false);
-  });
-
   test("audio playback status exposes blocked state and resume calls LiveKit startAudio", async () => {
     const { CallEngine } = await import("../src/lib/calls/engine");
     const engine = new CallEngine();

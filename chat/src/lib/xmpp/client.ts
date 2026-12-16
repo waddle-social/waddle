@@ -933,6 +933,13 @@ export class BrowserXmppClient {
           });
           return;
         }
+        // The signalling plane is not coming back on its own. A call kept
+        // for its healthy media (#2533) must not outlive it: the peer's
+        // hangup could no longer reach this client, and the banner below
+        // asks for a reload that would drop the call anyway. Offline is
+        // left alone above: LiveKit drops by itself there, and the network
+        // returning reconnects with a fresh budget.
+        this.teardownCallAfterTransportLoss();
         this.emitStatus({
           state: "error",
           detail: "We couldn't reconnect after several attempts. Check your connection, then reload to try again.",
@@ -4231,6 +4238,7 @@ export class BrowserXmppClient {
   }
 
   private teardownCallAfterTransportLoss(): void {
+    this.callTransportRecovery.dispose();
     // Sender-less teardown, not a bare clearCallState: an active DM call
     // gets its activity/cached-join cleanup AND retains the pending wire
     // terminate for the next session-ready — otherwise the peer dangles
@@ -4247,6 +4255,7 @@ export class BrowserXmppClient {
     // terminate-pending mark on the shared session cache would make the
     // successor's reload reject the still-running call and queue a mixer
     // terminate against it.
+    this.callTransportRecovery.dispose();
     const teardown = async (): Promise<void> => {
       const engineDisconnected = useCallEngine()
         .engine.disconnect()
@@ -4302,7 +4311,7 @@ export class BrowserXmppClient {
     // rejection, resource conflict — the branch below that schedules no
     // reconnect) or an already-latched terminal state makes recovery
     // impossible: tear down now instead of leaving the room and capture
-    // alive.
+    // alive. Running out of reconnect attempts ends a kept call too.
     const callStateAtDisconnect = $callState.get();
     const activeCallSupersededByOwnResume = supersededByOwnResume
       && callStateAtDisconnect.phase === "active";

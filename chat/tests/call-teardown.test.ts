@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, jest, mock, test } from "bun:test";
+import { CALL_MEDIA_CONNECT_GRACE_MS } from "../src/lib/calls/call-transport-recovery";
 import {
   $callState,
   clearPendingDmCallTerminate,
@@ -2248,6 +2249,92 @@ describe("MUC group call", () => {
       ],
     });
 
+    await client.disconnect();
+  });
+
+  function activeGroupCallDuringOutage(sid: string): void {
+    $callState.set({
+      phase: "active",
+      peer: "chan@muc.test",
+      sid,
+      media: audioVideo,
+      join: {
+        url: "wss://livekit.test",
+        room: "chan@muc.test",
+        identity: "alice@waddle.test/web",
+        token: "jwt.payload.sig",
+      },
+      kind: "muc",
+      selfNick: "alice",
+      selfFullJid: "alice@waddle.test/web",
+    });
+  }
+
+  /** The real client, with reconnect attempts parked so only the call grace runs. */
+  function clientWithParkedReconnect() {
+    const events = wireClientEvents();
+    const client = events.client as unknown as {
+      reconnect: { schedule(): void; deps: { onExhausted(): void } };
+      armOnlineRecovery(): void;
+      disconnect: () => Promise<void>;
+    };
+    client.reconnect.schedule = () => undefined;
+    // The test window has no event listeners to arm.
+    client.armOnlineRecovery = () => undefined;
+    return { events, client };
+  }
+
+  test("a call whose LiveKit room is held outlives the grace of an XMPP outage (#2533)", async () => {
+    const { events, client } = clientWithParkedReconnect();
+    const engine = useCallEngine().engine as unknown as { room: object | null };
+    activeGroupCallDuringOutage("held-through-restart");
+    engine.room = {};
+    jest.useFakeTimers();
+    try {
+      events.emitDisconnected();
+      jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS * 3);
+
+      expect($callState.get()).toMatchObject({ phase: "active", sid: "held-through-restart" });
+    } finally {
+      jest.useRealTimers();
+      engine.room = null;
+      $callState.set({ phase: "idle" });
+    }
+    await client.disconnect();
+  });
+
+  test("a call with no LiveKit room is ended when the grace of an XMPP outage runs out", async () => {
+    const { events, client } = clientWithParkedReconnect();
+    activeGroupCallDuringOutage("never-connected");
+    jest.useFakeTimers();
+    try {
+      events.emitDisconnected();
+      expect($callState.get().phase).toBe("active");
+      jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS);
+    } finally {
+      jest.useRealTimers();
+    }
+    await flushCallSideEffects();
+
+    expect($callState.get().phase).not.toBe("active");
+    await client.disconnect();
+  });
+
+  test("giving up on reconnecting ends a call kept through the outage", async () => {
+    const { events, client } = clientWithParkedReconnect();
+    const engine = useCallEngine().engine as unknown as { room: object | null };
+    activeGroupCallDuringOutage("xmpp-gone-for-good");
+    engine.room = {};
+    events.emitDisconnected();
+    expect($callState.get().phase).toBe("active");
+    // The stub room has no disconnect(); the engine's own teardown is not
+    // what this test is about.
+    engine.room = null;
+
+    client.reconnect.deps.onExhausted();
+    await flushCallSideEffects();
+
+    expect($callState.get().phase).not.toBe("active");
     await client.disconnect();
   });
 
