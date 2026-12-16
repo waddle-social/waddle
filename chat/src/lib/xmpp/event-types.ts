@@ -46,7 +46,10 @@ export interface CommunityEvent {
   description?: string;
   location?: string;
   organizer?: string;
-  /** Access-controlled event planning MUC, independent of the public calendar. */
+  /**
+   * The event's room: the room the meeting is held in. For a private event
+   * room it is also the event's access-controlled planning workspace.
+   */
   workspaceRoom?: string;
   /** Epoch ms. */
   dtstampMs?: number;
@@ -77,7 +80,10 @@ export interface CommunityEventInput {
   description?: string;
   location?: string;
   organizer?: string;
-  /** Access-controlled event planning MUC, independent of the public calendar. */
+  /**
+   * The event's room: the room the meeting is held in. For a private event
+   * room it is also the event's access-controlled planning workspace.
+   */
   workspaceRoom?: string;
   dtstart?: CalendarDateValue;
   dtend?: CalendarDateValue;

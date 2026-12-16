@@ -79,9 +79,15 @@ interface EventsPaneProps {
    * link resolves against, so a card offers Join exactly when its link does.
    */
   calendar?: readonly CalendarMaster[];
+  /**
+   * Whether the viewer can already get into this room: it is in their room
+   * list. A card offers Join only then, since a private event room admits
+   * its members alone; the meeting link is for everyone who sees the event.
+   */
+  canJoinRoom?: (roomJid: string) => boolean;
 }
 
-const props = withDefaults(defineProps<EventsPaneProps>(), { calendar: () => [] });
+const props = withDefaults(defineProps<EventsPaneProps>(), { calendar: () => [], canJoinRoom: () => false });
 const emit = defineEmits<{
   refresh: [];
   post: [input: CommunityEventInput];
@@ -420,8 +426,12 @@ const meetingStates = computed(() => {
   return states;
 });
 
-/** Whether `event`, a card's occurrence, is the one its meeting link opens now. */
+/**
+ * Whether `event`, a card's occurrence, is the one its meeting link opens
+ * now, in a room the viewer can get into from here.
+ */
 function canJoinMeeting(event: CommunityEvent): boolean {
+  if (!event.workspaceRoom || !props.canJoinRoom(event.workspaceRoom)) return false;
   const master = props.findMaster(event.uid);
   return !!master && meetingLinkOpens(meetingStates.value.get(master.id), event);
 }

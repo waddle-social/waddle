@@ -594,6 +594,11 @@ const adminPanelFromUrl = computed<AdminPanel>(() =>
 const meetingEventId = computed(() =>
   routeMatch.value.id === "meet" ? routeMatch.value.params.eventId : null,
 );
+/** Whether `roomJid` is in the room list and not one the user left. */
+function isRoomInMyList(roomJid: string): boolean {
+  const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  return waddles.channels.value.some((channel) => channel.id === channelId && !channel.hasLeft);
+}
 let meetingOpenRequests = 0;
 /** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
 function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
@@ -927,6 +932,7 @@ async function joinActiveRoomWithPassword(password: string) {
         @post="(input) => communityEvents.post(input)"
         @edit="(id, input) => communityEvents.edit(id, input)"
         @open-event-conversation="openEventConversation"
+        :can-join-room="isRoomInMyList"
         @join-meeting="joinMeetingFromCalendar"
         @cancel-series="(id) => communityEvents.cancel(id)"
         @cancel-instance="(uid, dtstart) => communityEvents.cancelInstance(uid, dtstart)"
