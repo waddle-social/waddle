@@ -27,8 +27,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -194,7 +194,7 @@ internal fun MessageActionList(
 @Composable
 private fun WhoReacted(item: TimelineItem) {
     var open by remember { mutableStateOf(false) }
-    SheetAction(Icons.Outlined.AddReaction, stringResource(R.string.action_who_reacted)) { open = !open }
+    SheetAction(Icons.Outlined.AddReaction, stringResource(R.string.action_who_reacted), onClick = { open = !open })
     if (!open) return
     val names = LocalDisplayNames.current
     val you = stringResource(R.string.reactor_you)
