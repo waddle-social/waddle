@@ -3,7 +3,6 @@ import { formatMeetingInstant, formatMeetingStartsIn, formatMeetingTime } from "
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
 const START = Date.UTC(2026, 2, 2, 10, 0);
 const oslo = { locale: "en-US", timeZone: "Europe/Oslo" };
 
@@ -39,7 +38,9 @@ describe("formatMeetingInstant", () => {
 });
 
 describe("formatMeetingStartsIn", () => {
-  const en = { locale: "en-US" };
+  const en = { locale: "en-US", timeZone: "Europe/Oslo" };
+  // Oslo is UTC+1 in March.
+  const oslo = (day: number, hour: number, minute = 0) => Date.UTC(2026, 2, day, hour - 1, minute);
 
   test("minutes round up and never reach zero", () => {
     expect(formatMeetingStartsIn(START, START - 44 * MIN - 1, en)).toBe("in 45 minutes");
@@ -47,9 +48,36 @@ describe("formatMeetingStartsIn", () => {
     expect(formatMeetingStartsIn(START, START + MIN, en)).toBe("in 1 minute");
   });
 
-  test("hours within a day, days beyond", () => {
-    expect(formatMeetingStartsIn(START, START - 3 * HOUR, en)).toBe("in 3 hours");
-    expect(formatMeetingStartsIn(START, START - DAY, en)).toBe("tomorrow");
-    expect(formatMeetingStartsIn(START, START - 5 * DAY, en)).toBe("in 5 days");
+  test("never reads as sooner than it is", () => {
+    expect(formatMeetingStartsIn(START, START - 89 * MIN, en)).toBe("in 89 minutes");
+    expect(formatMeetingStartsIn(START, START - 90 * MIN, en)).toBe("in 90 minutes");
+    expect(formatMeetingStartsIn(START, START - 91 * MIN, en)).toBe("in 2 hours");
+    expect(formatMeetingStartsIn(START, START - 2 * HOUR, en)).toBe("in 2 hours");
+    expect(formatMeetingStartsIn(START, START - 2 * HOUR - MIN, en)).toBe("in 3 hours");
+    expect(formatMeetingStartsIn(START, START - 11 * HOUR, en)).toBe("in 11 hours");
+  });
+
+  test("days are calendar days where the viewer is", () => {
+    // Monday 23:00 to Wednesday 10:00 is two days on, not "tomorrow".
+    expect(formatMeetingStartsIn(oslo(4, 10), oslo(2, 23), en)).toBe("in 2 days");
+    // Monday 10:00 to Tuesday 09:00 is tomorrow, though under 24 hours.
+    expect(formatMeetingStartsIn(oslo(3, 9), oslo(2, 10), en)).toBe("tomorrow");
+    // Monday 01:00 to Tuesday 23:00 is still tomorrow, though nearly two days.
+    expect(formatMeetingStartsIn(oslo(3, 23), oslo(2, 1), en)).toBe("tomorrow");
+    expect(formatMeetingStartsIn(oslo(7, 10), oslo(2, 10), en)).toBe("in 5 days");
+    // Later the same day.
+    expect(formatMeetingStartsIn(oslo(2, 21), oslo(2, 8), en)).toBe("today");
+  });
+
+  test("a few hours across midnight stay hours", () => {
+    expect(formatMeetingStartsIn(oslo(3, 1), oslo(2, 23), en)).toBe("in 2 hours");
+  });
+
+  test("the day follows the viewer's zone, not UTC", () => {
+    // 2 March 20:00 UTC to 3 March 08:30 UTC: tomorrow in Oslo, today in Honolulu (10:00 to 22:30).
+    const from = Date.UTC(2026, 2, 2, 20, 0);
+    const to = Date.UTC(2026, 2, 3, 8, 30);
+    expect(formatMeetingStartsIn(to, from, en)).toBe("tomorrow");
+    expect(formatMeetingStartsIn(to, from, { locale: "en-US", timeZone: "Pacific/Honolulu" })).toBe("today");
   });
 });

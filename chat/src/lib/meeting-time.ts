@@ -36,17 +36,36 @@ export function formatMeetingInstant(ms: number, options: MeetingTimeOptions = {
   return timeFormat(options).format(ms);
 }
 
+/** Up to here a wait reads in minutes; beyond it, in hours. */
+const MINUTES_UP_TO_MS = 90 * MINUTE_MS;
+/** Up to here a wait reads in hours; beyond it, in calendar days. */
+const HOURS_UP_TO_MS = 12 * HOUR_MS;
+
 /**
  * "in 45 minutes", "in 3 hours", "tomorrow", "in 5 days": how far off a
- * start is. Minutes round up, so a meeting never reads as starting sooner
- * than it does.
+ * start is. Minutes and hours round up, so a meeting never reads as
+ * starting sooner than it does. Days are calendar days where the viewer
+ * is: Monday night to Wednesday morning is "in 2 days", and later the same
+ * day is "today".
  */
 export function formatMeetingStartsIn(startMs: number, nowMs: number, options: MeetingTimeOptions = {}): string {
   const relative = new Intl.RelativeTimeFormat(options.locale, { numeric: "auto" });
   const awayMs = Math.max(0, startMs - nowMs);
-  if (awayMs < HOUR_MS) return relative.format(Math.max(1, Math.ceil(awayMs / MINUTE_MS)), "minute");
-  if (awayMs < DAY_MS) return relative.format(Math.round(awayMs / HOUR_MS), "hour");
-  return relative.format(Math.round(awayMs / DAY_MS), "day");
+  if (awayMs <= MINUTES_UP_TO_MS) return relative.format(Math.max(1, Math.ceil(awayMs / MINUTE_MS)), "minute");
+  if (awayMs <= HOURS_UP_TO_MS) return relative.format(Math.ceil(awayMs / HOUR_MS), "hour");
+  return relative.format(calendarDay(startMs, options.timeZone) - calendarDay(nowMs, options.timeZone), "day");
+}
+
+/** The calendar day `ms` falls on in `timeZone` (the browser's when left out), as a day count. */
+function calendarDay(ms: number, timeZone: string | undefined): number {
+  if (!timeZone) {
+    const local = new Date(ms);
+    return Math.round(Date.UTC(local.getFullYear(), local.getMonth(), local.getDate()) / DAY_MS);
+  }
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" })
+    .formatToParts(ms);
+  const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((entry) => entry.type === type)?.value);
+  return Math.round(Date.UTC(part("year"), part("month") - 1, part("day")) / DAY_MS);
 }
 
 function timeFormat(options: MeetingTimeOptions): Intl.DateTimeFormat {
