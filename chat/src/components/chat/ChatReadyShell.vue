@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
-import { knownChannelIdForRoomJid } from "@/lib/channel-room";
+import { isTrustedManagedRoomJid, knownChannelIdForRoomJid } from "@/lib/channel-room";
+import { openMeetingRoom, type MeetingRoomOpenResult } from "@/lib/meeting-join";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
@@ -40,6 +41,7 @@ import ThreadsView from "@/components/chat/ThreadsView.vue";
 import UnreadView from "@/components/chat/UnreadView.vue";
 import FeedPane from "@/components/community/FeedPane.vue";
 import EventsPane from "@/components/community/EventsPane.vue";
+import MeetingLinkPage from "@/components/community/MeetingLinkPage.vue";
 import ChatAppModals from "@/components/chat/ChatAppModals.vue";
 import ChatMobileDrawers from "@/components/chat/ChatMobileDrawers.vue";
 import ContentArea from "@/components/chat/ContentArea.vue";
@@ -582,6 +584,44 @@ const routeMatch = useRouteMatch();
 const adminPanelFromUrl = computed<AdminPanel>(() =>
   routeMatch.value.id === "admin" ? routeMatch.value.params.panel : "users",
 );
+
+// ── Meeting links ───────────────────────────────────────────────────
+// `/meet/<event id>` lands on the event's meeting page; like the admin
+// panel, the event id is read straight from the route match.
+const meetingEventId = computed(() =>
+  routeMatch.value.id === "meet" ? routeMatch.value.params.eventId : null,
+);
+/** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
+function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
+  const listedChannelId = () => knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  return openMeetingRoom({
+    // A room the user was just added to shows up through their bookmarks.
+    reloadRooms: () => waddles.loadStructure(jidLocalpart(roomJid)),
+    hasLeftRoom: () => {
+      const channelId = listedChannelId();
+      return waddles.channels.value.some((channel) => channel.id === channelId && channel.hasLeft);
+    },
+    joinRoom: async () => {
+      const client = xmppClient.value;
+      if (!client) throw new Error("Not connected");
+      await client.ensureJoined(roomJid, { userInitiated: true });
+    },
+    showRoom: async () => {
+      // The room is on screen at once; its history loads behind the call.
+      void selectChannelByRoomJid(roomJid);
+      // A managed room missing from the list is shown once the list has it.
+      return listedChannelId() !== null || isTrustedManagedRoomJid(roomJid, managedMucDomain.value);
+    },
+    joinCall: () => {
+      if (isGroupCallBusy()) {
+        toast({ id: "meeting-call-busy", title: "You're already in a call", description: "Leave it to join this meeting." });
+        return;
+      }
+      joinRoomCallFromActivity(roomJid, { audio: true, video: false });
+    },
+  }, roomJid, options);
+}
+
 function onAdminNavigate(match: AdminMatch) {
   navigate(match);
 }
@@ -805,6 +845,17 @@ async function joinActiveRoomWithPassword(password: string) {
           />
         </div>
       </template>
+      <MeetingLinkPage
+        v-else-if="ui.activePage.value === 'meeting' && meetingEventId"
+        :event-id="meetingEventId"
+        :calendar="communityEvents.calendarItems.value"
+        :has-loaded="communityEvents.hasLoaded.value"
+        :error="communityEvents.error.value"
+        :open-room="openMeeting"
+        @refresh="communityEvents.refresh()"
+        @open-events="openCommunitySurface('events')"
+        @open-nav="goBack()"
+      />
       <FeedPane
         v-else-if="ui.activeCommunitySurface.value === 'feed'"
         :entries="socialFeed.entries.value"

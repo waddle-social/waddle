@@ -4,6 +4,7 @@ import { createStorageMock } from "./helpers/mock-browser-storage";
 import { seedAccount, wireSession } from "./helpers/account-registry";
 import { beginLoginRedirect, consumeRedirectSession, takeSignedInAccountKey } from "../src/auth/redirect-session";
 import { accountKey } from "../src/accounts/account";
+import { matchLocation } from "../src/router";
 import { readCredential, readRegistry, updateRegistry } from "../src/accounts/registry-store";
 
 const originalWindow = globalThis.window;
@@ -133,6 +134,20 @@ describe("redirect session", () => {
     currentUrl.hash = "waddle_session_id=replay";
     await consumeRedirectSession();
     expect(await readCredential(key)).toBe("token");
+  });
+
+  test("a sign-in started on a meeting link comes back to the link", async () => {
+    sessionJids["https://home.example|token"] = "david@home.example";
+    currentUrl = new URL("https://chat.example/meet/standup-42");
+    const next = new URL(currentUrl);
+    expect(await beginLoginRedirect("https://home.example", next)).toBe(true);
+    expect(next.pathname).toBe("/meet/standup-42");
+    currentUrl = next;
+    currentUrl.hash = "waddle_session_id=token";
+    await consumeRedirectSession();
+    expect(currentUrl.href).toBe("https://chat.example/meet/standup-42");
+    expect(matchLocation(currentUrl.pathname, currentUrl.search)).toEqual({ id: "meet", params: { eventId: "standup-42" } });
+    expect(takeSignedInAccountKey()).toBe(accountKey("https://home.example", "david@home.example"));
   });
 
   test("ignores unsolicited and mismatched fragments", async () => {

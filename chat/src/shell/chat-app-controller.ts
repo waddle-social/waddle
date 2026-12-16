@@ -249,6 +249,7 @@ export function useChatAppController() {
       case "rooms": return "Browse rooms";
       case "settings": return "Settings";
       case "admin": return "Server admin";
+      case "meeting": return "Meeting";
       case "dashboard": return null;
     }
     if (conversation.isActiveDirectDmSurface()) {
