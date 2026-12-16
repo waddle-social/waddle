@@ -26,6 +26,7 @@ use waddle_xmpp_client::messaging::{
     SessionId, NS_CLIENT,
 };
 
+use crate::calls::terminate_result;
 use crate::error::client_error_to_waddle;
 use crate::messaging_verbs::send_iq_with_timeout;
 use crate::stanza::iq_set;
@@ -162,7 +163,8 @@ impl WaddleClient {
     /// `<reason><success/></reason>` to `mixer_jid`, the mixer the
     /// session was initiated with. The
     /// server unregisters the participant and revokes every LiveKit
-    /// token it minted for `(room, identity)`; the call is idempotent.
+    /// token it minted for `(room, identity)`; the call is idempotent:
+    /// a session the server no longer holds is a successful leave.
     /// Per XEP-0272 §Leaving, the bare MUC presence
     /// ([`Self::update_muji_presence`] with neither flag) MUST go out
     /// first.
@@ -177,10 +179,8 @@ impl WaddleClient {
         let mixer = muji_mixer_target(&mixer_jid)?;
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
         let iq = muji_session_terminate_iq(&mixer, room.as_str(), &sid);
-        send_iq_with_timeout(&handle, iq)
-            .await
-            .map_err(|e| client_error_to_waddle(&e))?;
-        Ok(())
+        terminate_result(send_iq_with_timeout(&handle, iq).await)
+            .map_err(|e| client_error_to_waddle(&e))
     }
 
     /// Publish this occupant's Muji call presence to the room

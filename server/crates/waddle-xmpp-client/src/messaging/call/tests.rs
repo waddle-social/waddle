@@ -740,3 +740,109 @@ fn rejects_jingle_session_initiate_without_livekit_transport() {
     // surfaced call event (the chat UI has nothing actionable).
     assert!(parse_call_event(&elem).is_none());
 }
+
+fn terminate_error(
+    condition: &str,
+    text: Option<&str>,
+    application: Option<(&str, &str)>,
+) -> crate::StanzaError {
+    crate::StanzaError {
+        error_type: crate::StanzaErrorType::Cancel,
+        condition: condition.to_string(),
+        text: text.map(str::to_string),
+        application_condition: application.map(|(namespace, name)| {
+            crate::error::ApplicationCondition {
+                namespace: namespace.to_string(),
+                name: name.to_string(),
+            }
+        }),
+    }
+}
+
+/// XEP-0166 §10: `<item-not-found/>` + `<unknown-session/>` means the
+/// server holds no session for the `sid`, so a terminate has nothing
+/// left to end.
+#[test]
+fn a_terminate_answered_with_unknown_session_found_no_session() {
+    let jingle_errors = "urn:xmpp:jingle:errors:1";
+    assert!(super::terminate_found_no_session(&terminate_error(
+        "item-not-found",
+        Some("unknown Jingle session"),
+        Some((jingle_errors, "unknown-session")),
+    )));
+    // The text is not part of the contract.
+    assert!(super::terminate_found_no_session(&terminate_error(
+        "item-not-found",
+        None,
+        Some((jingle_errors, "unknown-session")),
+    )));
+}
+
+#[test]
+fn a_terminate_from_a_former_participant_found_no_session() {
+    assert!(super::terminate_found_no_session(&terminate_error(
+        "forbidden",
+        Some("Jingle terminator is not a participant in this call"),
+        None,
+    )));
+}
+
+#[test]
+fn other_terminate_errors_are_real_failures() {
+    let jingle_errors = "urn:xmpp:jingle:errors:1";
+    for err in [
+        // A bare item-not-found can be an unknown mixer or room.
+        terminate_error("item-not-found", Some("unknown Jingle session"), None),
+        terminate_error(
+            "item-not-found",
+            None,
+            Some((jingle_errors, "out-of-order")),
+        ),
+        terminate_error(
+            "item-not-found",
+            None,
+            Some(("urn:example", "unknown-session")),
+        ),
+        terminate_error(
+            "bad-request",
+            None,
+            Some((jingle_errors, "unknown-session")),
+        ),
+        terminate_error(
+            "forbidden",
+            Some("Jingle responder was not invited to this call party"),
+            None,
+        ),
+        terminate_error("forbidden", None, None),
+        terminate_error("remote-server-timeout", None, None),
+    ] {
+        assert!(!super::terminate_found_no_session(&err), "{err}");
+    }
+}
+
+/// The reply as the Waddle server sends it (XEP-0166 §10), parsed the
+/// way the client parses every IQ error.
+#[test]
+fn the_servers_unknown_session_reply_parses_as_no_session() {
+    let reply = |application: &str| -> minidom::Element {
+        format!(
+            "<iq xmlns='jabber:client' type='error' id='t1'>\
+               <error type='cancel'>\
+                 <item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>\
+                 <text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas' xml:lang='en'>unknown Jingle session</text>\
+                 {application}\
+               </error>\
+             </iq>"
+        )
+        .parse()
+        .expect("iq error")
+    };
+    let unknown_session = reply("<unknown-session xmlns='urn:xmpp:jingle:errors:1'/>");
+    assert!(super::terminate_found_no_session(
+        &crate::error::parse_stanza_error(&unknown_session)
+    ));
+    // A bare item-not-found, as for an unknown mixer or room.
+    assert!(!super::terminate_found_no_session(
+        &crate::error::parse_stanza_error(&reply(""))
+    ));
+}

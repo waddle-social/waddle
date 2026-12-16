@@ -3,14 +3,14 @@ use waddle_xmpp_client::messaging::{
     build_finish, build_finish_migrated, build_finish_with_reason, build_in_call_reaction_message,
     build_proceed, build_propose, build_reject, build_reject_with_options, build_retract,
     build_retract_with_options, build_ringing, build_session_accept, build_session_initiate,
-    build_session_terminate, CallMedia, InCallReactionEmoji, InCallReactionRecipient,
-    InCallSessionId, JingleReason, SessionId, TieBreak,
+    build_session_terminate, terminate_found_no_session, CallMedia, InCallReactionEmoji,
+    InCallReactionRecipient, InCallSessionId, JingleReason, SessionId, TieBreak,
 };
 use waddle_xmpp_client::xep::xep0215::{
     build_extdisco_services_iq, parse_external_services, ExternalService, ExternalServiceTransport,
     ExternalServiceType,
 };
-use waddle_xmpp_client::{ClientError, StanzaError};
+use waddle_xmpp_client::ClientError;
 
 use crate::boundary_convert::jid_domain;
 use crate::convert::jingle_reason_from_ffi;
@@ -50,25 +50,29 @@ pub(crate) fn session_terminate_iq(
     iq_set(&peer.clone().into(), build_session_terminate(sid, reason))
 }
 
-/// The Waddle server's Jingle handler answers a `session-terminate`
-/// for a call it no longer tracks with `forbidden` plus this exact
-/// text (see `waddle_xmpp::protocol::handlers::jingle`). Ported from
-/// the wasm client's `is_orphaned_dm_call_terminate` so recovered /
-/// stale-call cleanup can still send the JMI `<finish/>` bookend.
-pub(crate) fn is_orphaned_dm_call_terminate(err: &StanzaError) -> bool {
-    err.condition == "forbidden"
-        && err.text.as_deref() == Some("Jingle terminator is not a participant in this call")
+/// Outcome of a `session-terminate` round-trip, Muji or 1:1, for
+/// callers that only need success or failure. A session the server no
+/// longer holds is already ended, so that reply is a success; every
+/// other failure stands.
+pub(crate) fn terminate_result(reply: Result<Element, ClientError>) -> Result<(), ClientError> {
+    match reply {
+        Ok(_) => Ok(()),
+        Err(ClientError::StanzaError(err)) if terminate_found_no_session(&err) => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Collapse a terminate IQ round-trip into the typed three-way
-/// outcome. Only the classified orphaned stanza error maps to
-/// `Orphaned`; every other failure is `Error`.
+/// outcome. A reply saying the server no longer holds the session
+/// ([`terminate_found_no_session`]) maps to `Orphaned`, so stale-call
+/// cleanup can still send the JMI `<finish/>` bookend; every other
+/// failure is `Error`.
 pub(crate) fn classify_terminate_result(
     result: &Result<Element, ClientError>,
 ) -> WaddleCallSessionTerminateOutcome {
     match result {
         Ok(_) => WaddleCallSessionTerminateOutcome::Ok,
-        Err(ClientError::StanzaError(err)) if is_orphaned_dm_call_terminate(err) => {
+        Err(ClientError::StanzaError(err)) if terminate_found_no_session(err) => {
             WaddleCallSessionTerminateOutcome::Orphaned
         }
         Err(_) => WaddleCallSessionTerminateOutcome::Error,
@@ -377,7 +381,8 @@ impl WaddleClient {
         self.send_iq_or_error(iq, "send_call_session_accept").await
     }
 
-    /// Send a XEP-0166 §7.4 `session-terminate` IQ.
+    /// Send a XEP-0166 §7.4 `session-terminate` IQ. A session the
+    /// server no longer holds is a successful terminate.
     pub async fn send_call_session_terminate(
         &self,
         peer_full_jid: String,
@@ -391,8 +396,16 @@ impl WaddleClient {
             return false;
         };
         let iq = session_terminate_iq(&peer, &sid, reason.map(jingle_reason_from_ffi));
-        self.send_iq_or_error(iq, "send_call_session_terminate")
-            .await
+        let Some(handle) = self.clone_handle().await else {
+            return false;
+        };
+        match terminate_result(send_iq_with_timeout(&handle, iq).await) {
+            Ok(()) => true,
+            Err(e) => {
+                self.emit_error(format!("send_call_session_terminate failed: {e}"));
+                false
+            }
+        }
     }
 
     /// Send a XEP-0166 §7.4 `session-terminate` IQ and report the

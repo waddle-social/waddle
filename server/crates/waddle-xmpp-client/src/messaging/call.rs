@@ -22,6 +22,8 @@ use minidom::Element;
 use xmpp_parsers::jingle::{Reason as JingleReason, SessionId};
 use xmpp_parsers::message::{Message, MessageType};
 
+use crate::StanzaError;
+
 /// Media kinds offered or accepted on a call. Inferred from the
 /// JMI `<description media='…'/>` child or from the Jingle content
 /// list.
@@ -162,6 +164,8 @@ pub struct InboundCallEvent {
 }
 
 const NS_JINGLE: &str = "urn:xmpp:jingle:1";
+/// XEP-0166 §10: namespace of the Jingle-specific error conditions.
+const NS_JINGLE_ERRORS: &str = "urn:xmpp:jingle:errors:1";
 const NS_JINGLE_MESSAGE: &str = "urn:xmpp:jingle-message:0";
 const NS_JINGLE_RTP: &str = "urn:xmpp:jingle:apps:rtp:1";
 const NS_MUJI: &str = "urn:xmpp:jingle:muji:0";
@@ -813,6 +817,29 @@ pub fn build_muji_session_terminate(room_jid: &str, sid: &SessionId) -> Element 
         .append(muji)
         .append(reason)
         .build()
+}
+
+/// Whether the server's error reply to a `session-terminate` says the
+/// session was already gone, which is the state the terminate asked
+/// for. Two replies of the Waddle server mean that:
+///
+/// - `<item-not-found/>` with XEP-0166 `<unknown-session/>`: the server
+///   holds no session for this `sid`, for example after it restarted
+///   while the call kept running on its media connection;
+/// - `<forbidden/>` with the fixed text below: the server still tracks
+///   the call for others, but the sender is no longer a participant.
+///
+/// Any other error is a real failure.
+#[must_use]
+pub fn terminate_found_no_session(err: &StanzaError) -> bool {
+    let unknown_session = err.condition == "item-not-found"
+        && err
+            .application_condition
+            .as_ref()
+            .is_some_and(|app| app.namespace == NS_JINGLE_ERRORS && app.name == "unknown-session");
+    unknown_session
+        || (err.condition == "forbidden"
+            && err.text.as_deref() == Some("Jingle terminator is not a participant in this call"))
 }
 
 #[cfg(test)]
