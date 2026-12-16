@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use waddle_server::call_binding::ProviderDescriptor;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
-    guard_with_livekit_webhook_ingress, livekit_webhook_router_with_limits,
+    guard_with_livekit_webhook_ingress, livekit_webhook_router, livekit_webhook_router_with_limits,
     register_livekit_webhook_counters, websocket_state, websocket_state_with_durable_calls,
     BudgetLimits, OutsideLimits, SourceLimits, WebhookAdmission, WebhookIngress,
     WebhookIngressLimits, WebhookRefusal,
@@ -462,7 +462,7 @@ fn a_table_full_of_spent_sources_still_tracks_a_new_one() {
         source: SourceLimits {
             burst: 2,
             refill: Duration::from_millis(20),
-            max_sources: 8,
+            max_sources: 64,
         },
         ..WebhookIngressLimits::PRODUCTION
     });
@@ -478,15 +478,15 @@ fn a_table_full_of_spent_sources_still_tracks_a_new_one() {
     };
     let start = Instant::now();
 
-    // Nine one-shot sources: eight fill the table, and the ninth finds it
-    // full of sources that are all still spending.
-    for last_octet in 1..=9 {
+    // Sixty-five one-shot sources: sixty-four fill the table, and the last
+    // finds it full of sources that are all still spending.
+    for last_octet in 1..=65 {
         assert!(ingress.admit_at(&source(last_octet), start).is_ok());
     }
     // Half a second later every one of them has its allowance back. Sources
     // arriving now are tracked and held to their own allowance.
     let later = start + Duration::from_millis(500);
-    for last_octet in 20..28 {
+    for last_octet in 100..108 {
         let refusals: Vec<_> = (0..4)
             .filter_map(|_| ingress.admit_at(&source(last_octet), later).err())
             .collect();
@@ -496,6 +496,45 @@ fn a_table_full_of_spent_sources_still_tracks_a_new_one() {
             "source {last_octet} was not held to its allowance of two"
         );
     }
+}
+
+#[test]
+fn a_stale_full_table_holds_a_new_source_to_its_allowance() {
+    let limits = WebhookIngressLimits::PRODUCTION;
+    let ingress = WebhookIngress::new(limits);
+    let source = |address: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_str(address).expect("address header"),
+        );
+        headers.insert("authorization", HeaderValue::from_static("Bearer a.b.c"));
+        headers
+    };
+    let start = Instant::now();
+
+    // One request each from as many sources as the table holds, then one
+    // more just after: the sweep it triggers finds every source still
+    // spending and evicts none.
+    for index in 0..limits.source.max_sources {
+        let address = format!("2001:db8:{:x}::1", index + 1);
+        let _ = ingress.admit_at(&source(&address), start);
+    }
+    let _ = ingress.admit_at(&source("198.51.100.1"), start + Duration::from_millis(1));
+    assert_eq!(ingress.tracked_sources(), limits.source.max_sources);
+
+    // An hour later every one of them has its allowance back. A new source
+    // sending far more than its burst at once is held to that burst.
+    let later = start + Duration::from_secs(3600);
+    let attacker = source("203.0.113.66");
+    let refused = (0..255)
+        .filter(|_| {
+            ingress.admit_at(&attacker, later).err() == Some(WebhookRefusal::SourceRateLimited)
+        })
+        .count();
+    let burst = usize::try_from(limits.source.burst).expect("burst fits usize");
+    assert_eq!(refused, 255 - burst);
+    assert_eq!(ingress.tracked_sources(), 1);
 }
 
 #[tokio::test]
@@ -542,8 +581,12 @@ fn held_handler(limits: WebhookIngressLimits) -> (Router, Arc<Notify>, Arc<Notif
         move || {
             let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
             async move {
+                // Wait for the release before saying so, so a release that
+                // follows the entry is never missed.
+                let mut released = std::pin::pin!(release.notified());
+                released.as_mut().enable();
                 entered.notify_one();
-                release.notified().await;
+                released.await;
                 StatusCode::OK
             }
         }
@@ -905,8 +948,7 @@ async fn a_fresh_pod_exports_the_rate_limited_series_at_zero() {
 #[tokio::test]
 async fn production_limits_refuse_an_outside_flood_through_the_router() {
     let _metrics = test_support::acquire().await;
-    let app = router(WebhookIngressLimits::PRODUCTION).await;
-    let app = Arc::new(app);
+    let app = Arc::new(livekit_webhook_router(websocket_state().await));
 
     // Far more than a source can earn back while the loop runs.
     let mut refused = 0;

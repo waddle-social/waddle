@@ -411,12 +411,15 @@ struct SourceAllowances {
 struct SourceState {
     replenished_at: HashMap<Source, Instant>,
     takes_since_sweep: usize,
+    swept_at: Option<Instant>,
 }
 
 impl SourceAllowances {
-    /// A full table is swept at most once in this many takes per entry it
-    /// holds, so a take costs a bounded number of entry visits on average
-    /// however a flood arranges its sources.
+    /// A full table is swept once in this many takes per entry it holds, so
+    /// a take costs a bounded number of entry visits on average however a
+    /// flood arranges its sources. It is also swept once a refill has passed
+    /// since the last sweep, so a table left full by sources that have since
+    /// earned everything back admits no new source untracked.
     const TAKES_PER_SWEPT_ENTRY: usize = 16;
 
     fn new(limits: SourceLimits) -> Self {
@@ -426,6 +429,7 @@ impl SourceAllowances {
             state: Mutex::new(SourceState {
                 replenished_at: HashMap::new(),
                 takes_since_sweep: 0,
+                swept_at: None,
             }),
         }
     }
@@ -449,10 +453,14 @@ impl SourceAllowances {
             && state.replenished_at.len() >= self.limits.max_sources
         {
             let sweep_due = state.takes_since_sweep
-                >= (self.limits.max_sources / Self::TAKES_PER_SWEPT_ENTRY).max(1);
+                >= (self.limits.max_sources / Self::TAKES_PER_SWEPT_ENTRY).max(1)
+                || state
+                    .swept_at
+                    .is_none_or(|at| now.saturating_duration_since(at) >= self.limits.refill);
             if sweep_due {
                 state.replenished_at.retain(|_, at| *at > now);
                 state.takes_since_sweep = 0;
+                state.swept_at = Some(now);
             }
             if state.replenished_at.len() >= self.limits.max_sources {
                 return true;

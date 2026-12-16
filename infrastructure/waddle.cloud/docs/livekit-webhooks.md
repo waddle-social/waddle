@@ -106,7 +106,9 @@ and the 64 KiB bound needs raising.
 A refusal carries `tenant="unknown"`, `sfu="unknown"` and `event="unknown"`,
 because nothing in the request has been verified. The server does not log
 refused requests; use the gateway's access logs to find a source. The
-`LiveKitWebhookRateLimited` alert fires on any `rate_limited` refusal. No
+`LiveKitWebhookRateLimited` alert fires once `rate_limited` refusals have
+continued for five minutes. A single refusal, or one burst that the sender
+retried, ages out of its five-minute window first. No
 `Retry-After` header is sent: LiveKit's client would use it in place of its
 exponential backoff.
 
@@ -156,9 +158,12 @@ network:
   Only while 4096 sources are all still spending is a further source not
   limited individually, just by the outside budget. Keeping the table in that
   state takes about 4096 x 50 = 200,000 requests per second spread over 4096
-  addresses (or IPv6 /64s). The eviction pass runs at most once per 256
-  per-source decisions, so up to 255 requests from new sources can go
-  untracked after a full table's sources have earned everything back.
+  addresses (or IPv6 /64s). The eviction pass runs once per 256 per-source
+  decisions, and also on the first new source once 20 ms (one refill) have
+  passed since the last pass, so a table whose sources have all earned
+  everything back is cleared before a new source is admitted. After a pass
+  that found every source still spending, new sources go untracked until the
+  next pass: at most 20 ms or 255 decisions later.
 - Well before that, a flood from enough addresses to send 256 requests per
   second with a well-formed `Authorization` header (six addresses at their
   sustained rate) fills the outside budget and starves dedicated SFUs that
