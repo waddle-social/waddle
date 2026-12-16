@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 use waddle_xmpp_client_ffi::{WaddleAdminSpacesCreateArgs, WaddleAdminSpacesListArgs};
 
+use crate::core::accounts::AccountKey;
 use crate::core::runtime;
 use crate::theme::polar_tokens;
 use crate::ui::app::{AppModel, OverlayModal};
@@ -26,30 +27,34 @@ pub struct AdminView {
     new_space_name: Entity<InputState>,
     tenants: Vec<String>,
     selected_tenant: Option<String>,
+    loaded_for: Option<AccountKey>,
     status: Option<String>,
 }
 
 impl AdminView {
     pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut me = Self {
+        Self {
             app,
             new_space_name: cx.new(|cx| InputState::new(window, cx).placeholder("New Space name")),
             tenants: Vec::new(),
             selected_tenant: None,
+            loaded_for: None,
             status: None,
-        };
-        me.refresh(cx);
-        me
+        }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let client_opt = self
-            .app
-            .read(cx)
-            .coordinator
-            .active()
-            .and_then(|a| a.session.as_ref())
-            .map(|s| Arc::clone(&s.client));
+        let (origin_key, client_opt) = {
+            let m = self.app.read(cx);
+            let Some(acc) = m.coordinator.active() else {
+                return;
+            };
+            (
+                acc.key.clone(),
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+            )
+        };
+        self.loaded_for = Some(origin_key.clone());
         let Some(client) = client_opt else {
             return;
         };
@@ -88,7 +93,7 @@ impl AdminView {
                 let _ = this.update(cx, |this, cx| {
                     this.tenants = tenants;
                     app_h.update(cx, |app, cx| {
-                        if let Some(acc) = app.coordinator.active_mut() {
+                        if let Some(acc) = app.coordinator.accounts.get_mut(&origin_key) {
                             acc.admin.is_owner = is_owner;
                             acc.admin.spaces = spaces;
                             acc.admin.users = users;
@@ -152,6 +157,20 @@ impl AdminView {
 
 impl gpui_kit::Render for AdminView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_connected = {
+            let m = self.app.read(cx);
+            m.coordinator
+                .active()
+                .filter(|a| a.session.is_some())
+                .map(|a| a.key.clone())
+        };
+        if let Some(key) = active_connected {
+            if self.loaded_for.as_ref() != Some(&key) {
+                self.refresh(cx);
+            }
+        } else {
+            self.loaded_for = None;
+        }
         let tokens = polar_tokens(cx);
         let (is_owner, spaces, users) = {
             let m = self.app.read(cx);

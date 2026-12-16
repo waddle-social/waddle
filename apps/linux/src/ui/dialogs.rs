@@ -185,7 +185,10 @@ impl gpui_kit::Render for PreferencesView {
                                     let _ = cx.update_window(win, |_, w, cx| {
                                         init_polar_theme(mode, Some(w), cx);
                                     });
-                                    app_c.update(cx, |_, cx| cx.notify());
+                                    app_c.update(cx, |app, cx| {
+                                        app.last_system_theme = mode;
+                                        cx.notify();
+                                    });
                                 })
                                 .detach();
                             }),

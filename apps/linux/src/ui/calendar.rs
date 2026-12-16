@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 use waddle_xmpp_client_ffi::{WaddleCalendarDate, WaddleEvent, WaddleEventParticipation};
 
+use crate::core::accounts::AccountKey;
 use crate::core::runtime;
 use crate::core::session::community::{expand_agenda_90_days, midnight_utc_ms, rsvp_counts};
 use crate::theme::polar_tokens;
@@ -36,37 +37,41 @@ pub struct CalendarView {
     summary_input: Entity<InputState>,
     date_input: Entity<InputState>,
     location_input: Entity<InputState>,
+    loaded_for: Option<AccountKey>,
     status: Option<String>,
 }
 
 impl CalendarView {
     pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut me = Self {
+        let me = Self {
             app,
             tab: CalTab::Agenda,
             summary_input: cx.new(|cx| InputState::new(window, cx).placeholder("New event title")),
             date_input: cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD")),
             location_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("Location or room link")),
+            loaded_for: None,
             status: None,
         };
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
         me.date_input
             .update(cx, |s, cx| s.set_value(today, window, cx));
-        me.refresh_events(cx);
         me
     }
 
     pub fn refresh_events(&mut self, cx: &mut Context<Self>) {
-        let (client_opt, community_jid) = {
+        let (origin_key, client_opt, community_jid) = {
             let m = self.app.read(cx);
-            let acc = m.coordinator.active();
+            let Some(acc) = m.coordinator.active() else {
+                return;
+            };
             (
-                acc.and_then(|a| a.session.as_ref())
-                    .map(|s| Arc::clone(&s.client)),
-                acc.and_then(|a| a.services.as_ref()?.community.clone()),
+                acc.key.clone(),
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+                acc.services.as_ref().and_then(|s| s.community.clone()),
             )
         };
+        self.loaded_for = Some(origin_key.clone());
         let (Some(client), Some(cjid)) = (client_opt, community_jid) else {
             return;
         };
@@ -80,7 +85,7 @@ impl CalendarView {
         cx.spawn(async move |_, cx| {
             if let Ok(Ok(events)) = rx.recv().await {
                 app_h.update(cx, |app, cx| {
-                    if let Some(acc) = app.coordinator.active_mut() {
+                    if let Some(acc) = app.coordinator.accounts.get_mut(&origin_key) {
                         acc.calendar.events = events;
                     }
                     cx.notify();
@@ -110,13 +115,15 @@ impl CalendarView {
         let Some(start_ms) = midnight_utc_ms(date) else {
             return;
         };
-        let (client_opt, community_jid) = {
+        let (origin_key, client_opt, community_jid) = {
             let m = self.app.read(cx);
-            let acc = m.coordinator.active();
+            let Some(acc) = m.coordinator.active() else {
+                return;
+            };
             (
-                acc.and_then(|a| a.session.as_ref())
-                    .map(|s| Arc::clone(&s.client)),
-                acc.and_then(|a| a.services.as_ref()?.community.clone()),
+                acc.key.clone(),
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+                acc.services.as_ref().and_then(|s| s.community.clone()),
             )
         };
         let (Some(client), Some(cjid)) = (client_opt, community_jid) else {
@@ -160,7 +167,7 @@ impl CalendarView {
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                             this.status = Some("Event published.".into());
                             app_h.update(cx, |app, cx| {
-                                if let Some(acc) = app.coordinator.active_mut() {
+                                if let Some(acc) = app.coordinator.accounts.get_mut(&origin_key) {
                                     acc.calendar.events.push(created);
                                 }
                                 cx.notify();
@@ -215,13 +222,15 @@ impl CalendarView {
     }
 
     fn delete_event(&mut self, id: String, cx: &mut Context<Self>) {
-        let (client_opt, community_jid) = {
+        let (origin_key, client_opt, community_jid) = {
             let m = self.app.read(cx);
-            let acc = m.coordinator.active();
+            let Some(acc) = m.coordinator.active() else {
+                return;
+            };
             (
-                acc.and_then(|a| a.session.as_ref())
-                    .map(|s| Arc::clone(&s.client)),
-                acc.and_then(|a| a.services.as_ref()?.community.clone()),
+                acc.key.clone(),
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+                acc.services.as_ref().and_then(|s| s.community.clone()),
             )
         };
         let (Some(client), Some(cjid)) = (client_opt, community_jid) else {
@@ -237,7 +246,7 @@ impl CalendarView {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(())) = rx.recv().await {
                 app_h.update(cx, |app, cx| {
-                    if let Some(acc) = app.coordinator.active_mut() {
+                    if let Some(acc) = app.coordinator.accounts.get_mut(&origin_key) {
                         acc.calendar.events.retain(|e| e.id != id);
                     }
                     cx.notify();
@@ -254,6 +263,20 @@ impl CalendarView {
 
 impl gpui_kit::Render for CalendarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_connected = {
+            let m = self.app.read(cx);
+            m.coordinator
+                .active()
+                .filter(|a| a.session.is_some() && a.services.is_some())
+                .map(|a| a.key.clone())
+        };
+        if let Some(key) = active_connected {
+            if self.loaded_for.as_ref() != Some(&key) {
+                self.refresh_events(cx);
+            }
+        } else {
+            self.loaded_for = None;
+        }
         let tokens = polar_tokens(cx);
         let events = self
             .app

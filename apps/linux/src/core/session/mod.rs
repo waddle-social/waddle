@@ -20,8 +20,8 @@ use jid::BareJid;
 use waddle_client_session::{HistoryPage as SessionHistoryPage, Timeline};
 use waddle_xmpp_client_ffi::{
     WaddleAccountServices, WaddleClient, WaddleClientEvent, WaddleConfig, WaddleExtensionCommand,
-    WaddleNotifyMode, WaddleRemoteSpaceEvent, WaddleRemoteSpaceListener, WaddleRosterContact,
-    WaddleStickerPack,
+    WaddleMucAffiliation, WaddleNotifyMode, WaddleRemoteSpaceEvent, WaddleRemoteSpaceListener,
+    WaddleRosterContact, WaddleStickerPack,
 };
 
 use crate::core::accounts::{
@@ -29,7 +29,7 @@ use crate::core::accounts::{
     Standing, LIVE_CAP,
 };
 use crate::core::auth::ServerUrl;
-use crate::core::http::{api_client, transfer_client};
+use crate::core::http::{api_client, slot_upload_client, transfer_client};
 use crate::core::keyring::StoredAccount;
 use crate::core::reconnect::{LinkState, ReconnectAction, ReconnectController};
 use crate::core::runtime;
@@ -74,6 +74,7 @@ pub struct Conversation {
     pub jid: String,
     pub name: String,
     pub kind: ConversationKind,
+    pub is_group_dm: bool,
     pub autojoin: bool,
     pub flavor: Flavor,
     pub members_only: Option<bool>,
@@ -88,6 +89,10 @@ pub struct Conversation {
 impl Conversation {
     pub fn key(&self) -> String {
         conversation_key(&self.jid, self.thread.as_ref())
+    }
+
+    pub fn is_muc(&self) -> bool {
+        self.kind == ConversationKind::Room || self.is_group_dm
     }
 }
 
@@ -188,6 +193,7 @@ pub struct AccountState {
     pub calendar: CalendarState,
     pub admin: AdminState,
     pub pins: PinsState,
+    pub room_affiliations: HashMap<String, WaddleMucAffiliation>,
     pub typing: TypingState,
     pub notify_modes: HashMap<String, WaddleNotifyMode>,
     pub extension_commands: Vec<WaddleExtensionCommand>,
@@ -225,6 +231,7 @@ impl AccountState {
             calendar: CalendarState::default(),
             admin: AdminState::default(),
             pins: PinsState::default(),
+            room_affiliations: HashMap::new(),
             typing: TypingState::default(),
             notify_modes: HashMap::new(),
             extension_commands: Vec::new(),
@@ -288,6 +295,7 @@ impl AccountState {
                 if let Some(old) = self.session.take() {
                     old.disconnect();
                 }
+                self.loading_history.clear();
                 self.connect_epoch = self.connect_epoch.saturating_add(1);
                 self.session = Some(SessionHandle::connect(
                     &self.stored,
@@ -301,6 +309,7 @@ impl AccountState {
 
     pub fn park_session(&mut self) {
         self.standing = Standing::Paused;
+        self.loading_history.clear();
         self.reconnect.reset();
         if let Some(old) = self.session.take() {
             old.disconnect();
@@ -309,6 +318,7 @@ impl AccountState {
 
     pub fn mark_needs_sign_in(&mut self) {
         self.standing = Standing::NeedsSignIn;
+        self.loading_history.clear();
         self.reconnect.reset();
         if let Some(old) = self.session.take() {
             old.disconnect();
@@ -457,6 +467,9 @@ impl CallCoordinator {
                     }
                 }
                 CallEffect::StartMedia { sid, join } => {
+                    if let Some(prev) = self.media.take() {
+                        prev.close();
+                    }
                     let muted = self.engine.slot.as_ref().is_some_and(|s| s.muted);
                     let client_opt = self.slot_account(accounts).map(|s| Arc::clone(&s.client));
                     let (tx, rx) = async_channel::unbounded();
@@ -523,6 +536,7 @@ pub struct AppCoordinator {
     pub calls: CallCoordinator,
     pub api_http: reqwest::Client,
     pub transfer_http: reqwest::Client,
+    pub slot_upload_http: reqwest::Client,
     pub window_focused: bool,
     pub network_available: bool,
     seq_counter: u64,
@@ -548,6 +562,7 @@ impl AppCoordinator {
             calls: CallCoordinator::default(),
             api_http: api_client(),
             transfer_http: transfer_client(),
+            slot_upload_http: slot_upload_client(),
             window_focused: true,
             network_available: true,
             seq_counter: 1,
@@ -573,9 +588,8 @@ impl AppCoordinator {
     pub fn add_or_replace_account(&mut self, stored: StoredAccount) -> AccountKey {
         let key = AccountKey::of(&stored);
         if let Some(existing) = self.accounts.get_mut(&key) {
+            existing.park_session();
             existing.stored = stored;
-            existing.standing = Standing::Paused;
-            existing.reconnect.reset();
         } else {
             self.accounts.insert(key.clone(), AccountState::new(stored));
         }

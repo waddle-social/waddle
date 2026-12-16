@@ -16,6 +16,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Subscription, Window,
 };
 
+use crate::core::accounts::AccountKey;
 use crate::core::runtime;
 use crate::core::session::media::search_gifs;
 use crate::theme::polar_tokens;
@@ -24,6 +25,7 @@ use crate::ui::app::{AppModel, OverlayModal};
 pub struct GifPickerView {
     app: Entity<AppModel>,
     query_input: Entity<InputState>,
+    loaded_for: Option<AccountKey>,
     error: Option<String>,
     _sub: Subscription,
 }
@@ -45,18 +47,17 @@ impl GifPickerView {
                 }
             },
         );
-        let mut me = Self {
-            app: app.clone(),
+        Self {
+            app,
             query_input,
+            loaded_for: None,
             error: None,
             _sub: sub,
-        };
-        me.run_search(&app, String::new(), cx);
-        me
+        }
     }
 
     fn run_search(&mut self, app_h: &Entity<AppModel>, query: String, cx: &mut Context<Self>) {
-        let (http, origin, token) = {
+        let (origin_key, http, origin, token) = {
             let model = app_h.read(cx);
             let Some(acc) = model.coordinator.active() else {
                 self.error = Some("No active account.".into());
@@ -64,11 +65,13 @@ impl GifPickerView {
                 return;
             };
             (
+                acc.key.clone(),
                 model.coordinator.api_http.clone(),
                 acc.gif_proxy_origin.clone(),
                 acc.stored.session.session_id.expose().to_owned(),
             )
         };
+        self.loaded_for = Some(origin_key);
         self.error = None;
         app_h.update(cx, |app, cx| {
             app.gif_loading = true;
@@ -101,6 +104,14 @@ impl GifPickerView {
 
 impl gpui_kit::Render for GifPickerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_key = self.app.read(cx).coordinator.active_account.clone();
+        if let Some(key) = active_key {
+            if self.loaded_for.as_ref() != Some(&key) {
+                let app_h = self.app.clone();
+                let q = self.query_input.read(cx).value().to_string();
+                self.run_search(&app_h, q, cx);
+            }
+        }
         let tokens = polar_tokens(cx);
         let (results, loading) = {
             let m = self.app.read(cx);
@@ -220,13 +231,18 @@ impl StickerPickerView {
             cx.notify();
             return;
         }
-        let client_opt = self
-            .app
-            .read(cx)
-            .coordinator
-            .active()
-            .and_then(|a| a.session.as_ref())
-            .map(|s| Arc::clone(&s.client));
+        let (origin_key, client_opt) = {
+            let m = self.app.read(cx);
+            let Some(acc) = m.coordinator.active() else {
+                self.status = Some("Connect first before importing packs.".into());
+                cx.notify();
+                return;
+            };
+            (
+                acc.key.clone(),
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+            )
+        };
         let Some(client) = client_opt else {
             self.status = Some("Connect first before importing packs.".into());
             cx.notify();
@@ -248,7 +264,8 @@ impl StickerPickerView {
                             this.status = Some(format!("Imported pack {id}."));
                             if let Some(packs) = packs_opt {
                                 app_h.update(cx, |app, cx| {
-                                    if let Some(acc) = app.coordinator.active_mut() {
+                                    if let Some(acc) = app.coordinator.accounts.get_mut(&origin_key)
+                                    {
                                         acc.sticker_packs = packs;
                                     }
                                     cx.notify();

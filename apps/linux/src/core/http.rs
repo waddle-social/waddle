@@ -41,8 +41,8 @@ pub enum HttpError {
     TooLarge,
 }
 
-/// Build the shared `reqwest::Client` for auth/API calls (redirects disabled,
-/// `rustls` with `aws-lc-rs`, post-quantum key exchange).
+/// Build a `reqwest::Client` that never follows redirects (used for auth APIs and
+/// XEP-0363 slot uploads so headers like `Authorization`/`Cookie` are never leaked cross-origin).
 pub fn api_client() -> reqwest::Client {
     crate::install_crypto_provider();
     reqwest::Client::builder()
@@ -52,6 +52,11 @@ pub fn api_client() -> reqwest::Client {
         .redirect(Policy::none())
         .build()
         .unwrap_or_else(|error| panic!("failed to build API HTTP client: {error}"))
+}
+
+/// Dedicated no-redirect `reqwest::Client` for XEP-0363 HTTP Upload PUTs.
+pub fn slot_upload_client() -> reqwest::Client {
+    api_client()
 }
 
 /// Build the shared `reqwest::Client` for remote media transfers, re-checking
@@ -102,6 +107,29 @@ pub fn validate_server_url(url: &Url) -> Result<(), UrlError> {
         "http" if loopback => Ok(()),
         _ => Err(UrlError::InsecureScheme),
     }
+}
+
+/// Validate a LiveKit SFU WebSocket join URL (`wss`, or `ws` strictly on
+/// loopback for local development), blocking credentials and private/local IPs.
+pub fn validate_livekit_url(raw: &str) -> Result<Url, UrlError> {
+    let url = Url::parse(raw).map_err(|_| UrlError::InvalidUrl)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(UrlError::HasCredentials);
+    }
+    let Some(host) = url.host() else {
+        return Err(UrlError::InvalidUrl);
+    };
+    let loopback = is_loopback_host(&host);
+    match url.scheme() {
+        "wss" if loopback => return Ok(url),
+        "ws" if loopback => return Ok(url),
+        "wss" => {}
+        _ => return Err(UrlError::InsecureScheme),
+    }
+    if is_blocked_host(&host) {
+        return Err(UrlError::PrivateAddress);
+    }
+    Ok(url)
 }
 
 /// Validate a URL before opening it in an external browser (`http` or `https`,
@@ -235,7 +263,8 @@ pub(crate) fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_blocked_ip, validate_browser_url, validate_server_url, validate_transfer_url, UrlError,
+        is_blocked_ip, validate_browser_url, validate_livekit_url, validate_server_url,
+        validate_transfer_url, UrlError,
     };
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use url::Url;
@@ -291,6 +320,25 @@ mod tests {
         assert!(validate_browser_url("javascript:alert(1)").is_none());
         assert!(validate_browser_url("file:///etc/passwd").is_none());
         assert!(validate_browser_url("https://user:pw@example.com").is_none());
+    }
+
+    #[test]
+    fn livekit_url_requires_wss_and_blocks_private_addresses() {
+        assert!(validate_livekit_url("wss://livekit.waddle.social").is_ok());
+        assert!(validate_livekit_url("ws://localhost:7880").is_ok());
+        assert!(validate_livekit_url("wss://127.0.0.1:7443").is_ok());
+        assert_eq!(
+            validate_livekit_url("ws://livekit.waddle.social"),
+            Err(UrlError::InsecureScheme)
+        );
+        assert_eq!(
+            validate_livekit_url("wss://10.0.0.5:7443"),
+            Err(UrlError::PrivateAddress)
+        );
+        assert_eq!(
+            validate_livekit_url("wss://user:pw@livekit.waddle.social"),
+            Err(UrlError::HasCredentials)
+        );
     }
 
     #[test]

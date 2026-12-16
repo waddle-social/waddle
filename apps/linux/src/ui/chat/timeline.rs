@@ -18,12 +18,13 @@ use gpui_kit::{
     StatefulInteractiveElement, Subscription, TestSupportExt, Window,
 };
 use waddle_client_session::{Delivery, TimelineItem};
+use waddle_xmpp_client_ffi::WaddleMucAffiliation;
 
-use crate::core::session::conversation_key;
 use crate::core::session::messaging::{
     available_message_actions, format_display_body, MarkupSpan, MarkupSpanKind, MessageAction,
     MessageActionContext,
 };
+use crate::core::session::{conversation_key, Conversation};
 use crate::core::settings::MessageOrder;
 use crate::platform::portals;
 use crate::theme::{nick_color, polar_tokens, MONO_FONT_FAMILY};
@@ -100,9 +101,7 @@ impl gpui_kit::Render for ChatTimelineView {
             });
             let cjid = conv_opt.as_ref().map(|c| c.jid.clone()).unwrap_or_default();
             let ckey = conv_opt.as_ref().map(|c| c.key()).unwrap_or_default();
-            let is_muc = conv_opt
-                .as_ref()
-                .is_some_and(|c| c.kind == crate::core::session::ConversationKind::Room);
+            let is_muc = conv_opt.as_ref().is_some_and(Conversation::is_muc);
             let count = acc
                 .and_then(|a| a.timelines.get(&ckey))
                 .map_or(0, |tl| tl.items().len());
@@ -117,7 +116,8 @@ impl gpui_kit::Render for ChatTimelineView {
             let pins = acc
                 .and_then(|a| a.pins.by_room.get(&cjid).cloned())
                 .unwrap_or_default();
-            let can_pin = acc.is_some_and(|a| a.pins.can_pin(&cjid, None));
+            let aff = acc.and_then(|a| a.room_affiliations.get(&cjid).copied());
+            let can_pin = acc.is_some_and(|a| a.pins.can_pin(&cjid, aff));
             (
                 model.timeline_scroller.clone(),
                 model.thread_scroller.clone(),
@@ -417,16 +417,42 @@ fn render_message_card(
         .clone()
         .unwrap_or_else(|| item.key.as_str().to_owned());
     let spans: Vec<MarkupSpan> = acc
-        .and_then(|a| a.markup_index.get(conv_key, &ref_id))
+        .and_then(|a| {
+            item.correction_id
+                .as_deref()
+                .and_then(|cid| a.markup_index.get(conv_key, cid))
+                .or_else(|| {
+                    item.reference_id
+                        .as_deref()
+                        .and_then(|rid| a.markup_index.get(conv_key, rid))
+                })
+                .or_else(|| a.markup_index.get(conv_key, item.key.as_str()))
+        })
         .map(|s| s.to_vec())
         .unwrap_or_default();
     let media_meta = acc
-        .and_then(|a| a.media_index.get(conv_key, &ref_id))
+        .and_then(|a| {
+            item.reference_id
+                .as_deref()
+                .and_then(|rid| a.media_index.get(conv_key, rid))
+                .or_else(|| {
+                    item.correction_id
+                        .as_deref()
+                        .and_then(|cid| a.media_index.get(conv_key, cid))
+                })
+                .or_else(|| a.media_index.get(conv_key, item.key.as_str()))
+        })
         .cloned();
     let is_pinned = acc.is_some_and(|a| a.pins.is_pinned(conv_jid, &ref_id));
 
     let failed = item.delivery == Delivery::Failed;
     let can_retry = failed && !acc.is_some_and(|a| a.outbox.is_ephemeral_failed(item.key.as_str()));
+    let is_moderator = acc.is_some_and(|a| {
+        matches!(
+            a.room_affiliations.get(conv_jid).copied(),
+            Some(WaddleMucAffiliation::Owner | WaddleMucAffiliation::Admin)
+        )
+    });
     let actions = available_message_actions(MessageActionContext {
         own: item.own,
         retracted: item.retracted,
@@ -435,7 +461,7 @@ fn render_message_card(
         has_correction_id: item.correction_id.is_some(),
         can_pin,
         is_pinned,
-        is_moderator: false,
+        is_moderator,
         failed,
         can_retry,
     });
@@ -599,7 +625,7 @@ fn render_message_card(
     }
 
     if let Some(meta) = &media_meta {
-        for preview in &meta.link_previews {
+        for (p_ix, preview) in meta.link_previews.iter().enumerate() {
             let resolved_url = preview
                 .normalized_url
                 .clone()
@@ -611,7 +637,7 @@ fn render_message_card(
             let open_u = resolved_url;
             content = content.child(
                 div()
-                    .id(("lp", ix))
+                    .id(("lp", ix.saturating_mul(1024).saturating_add(p_ix)))
                     .p(px(8.))
                     .rounded(px(8.))
                     .bg(tokens.surface)

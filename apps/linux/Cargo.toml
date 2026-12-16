@@ -36,6 +36,7 @@ jid = { version = "0.12", features = ["serde"] }
 url = { version = "2.5", features = ["serde"] }
 tracing = "0.1"
 async-channel = "2.5"
+futures-util = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 uuid = { version = "1", features = ["v4"] }
 # Attachment encryption (XEP-0448 AES-GCM) and hashes; aws-lc-rs is already

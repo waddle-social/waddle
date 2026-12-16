@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 use waddle_xmpp_client_ffi::{WaddleFeedPost, WaddleStoryPost, WaddleStoryRead};
 
+use crate::core::accounts::AccountKey;
 use crate::core::runtime;
 use crate::core::session::community::feed_source_label;
 use crate::core::session::presence::display_name_for_jid;
@@ -36,13 +37,14 @@ pub struct FeedView {
     story_url_input: Entity<InputState>,
     active_viewer: Option<(String, usize)>,
     viewer_paused: bool,
+    loaded_for: Option<AccountKey>,
     status: Option<String>,
     _story_timer: Option<Task<()>>,
 }
 
 impl FeedView {
     pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = Self {
+        Self {
             app,
             post_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("Share a community update…")),
@@ -52,15 +54,14 @@ impl FeedView {
                 .new(|cx| InputState::new(window, cx).placeholder("Story image URL (https://…)")),
             active_viewer: None,
             viewer_paused: false,
+            loaded_for: None,
             status: None,
             _story_timer: None,
-        };
-        view.refresh_feed_and_stories(cx);
-        view
+        }
     }
 
     pub fn refresh_feed_and_stories(&mut self, cx: &mut Context<Self>) {
-        let (client_opt, community_jid, authors, own_jid) = {
+        let (origin_key, client_opt, community_jid, authors, own_jid) = {
             let m = self.app.read(cx);
             let Some(acc) = m.coordinator.active() else {
                 return;
@@ -72,12 +73,14 @@ impl FeedView {
                 authors.push(own.clone());
             }
             (
+                acc.key.clone(),
                 acc.session.as_ref().map(|s| Arc::clone(&s.client)),
                 community,
                 authors,
                 own,
             )
         };
+        self.loaded_for = Some(origin_key.clone());
         let Some(client) = client_opt else {
             return;
         };
@@ -105,7 +108,7 @@ impl FeedView {
         cx.spawn(async move |_, cx| {
             if let Ok((feed, stories, reads)) = rx.recv().await {
                 app_h.update(cx, |app, cx| {
-                    if let Some(acc) = app.coordinator.active_mut() {
+                    if let Some(acc) = app.coordinator.accounts.get_mut(&origin_key) {
                         acc.feed_stories.posts = feed;
                         acc.feed_stories.last_fetched_ms =
                             Some(chrono::Utc::now().timestamp_millis());
@@ -126,13 +129,15 @@ impl FeedView {
         if body.is_empty() {
             return;
         }
-        let (client_opt, community_jid) = {
+        let (origin_key, client_opt, community_jid) = {
             let m = self.app.read(cx);
-            let acc = m.coordinator.active();
+            let Some(acc) = m.coordinator.active() else {
+                return;
+            };
             (
-                acc.and_then(|a| a.session.as_ref())
-                    .map(|s| Arc::clone(&s.client)),
-                acc.and_then(|a| a.services.as_ref()?.community.clone()),
+                acc.key.clone(),
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+                acc.services.as_ref().and_then(|s| s.community.clone()),
             )
         };
         let (Some(client), Some(cjid)) = (client_opt, community_jid) else {
@@ -164,7 +169,7 @@ impl FeedView {
                             this.post_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                             app_h.update(cx, |app, cx| {
-                                if let Some(acc) = app.coordinator.active_mut() {
+                                if let Some(acc) = app.coordinator.accounts.get_mut(&origin_key) {
                                     acc.feed_stories.posts.insert(0, entry);
                                 }
                                 cx.notify();
@@ -543,6 +548,20 @@ impl gpui_kit::Render for FeedView {
             }
         }
 
+        let active_connected = {
+            let m = self.app.read(cx);
+            m.coordinator
+                .active()
+                .filter(|a| a.session.is_some() && a.services.is_some())
+                .map(|a| a.key.clone())
+        };
+        if let Some(key) = active_connected {
+            if self.loaded_for.as_ref() != Some(&key) {
+                self.refresh_feed_and_stories(cx);
+            }
+        } else {
+            self.loaded_for = None;
+        }
         div()
             .id("feed-view")
             .role(Role::Region)

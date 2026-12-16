@@ -1,7 +1,7 @@
 //! Root GPUI application state entity (`AppModel`) bridging `AppCoordinator`,
 //! portal/D-Bus signals, LiveKit `MediaSession` events, and XMPP event streams.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,12 +13,12 @@ use gpui_kit::{
 use uuid::Uuid;
 use waddle_client_session::{Attachment, Delivery, IncomingMessage, LocalEcho};
 use waddle_xmpp_client_ffi::{
-    WaddleAdhocAction, WaddleClient, WaddleClientEvent, WaddleEncryptedFile,
+    WaddleAdhocAction, WaddleCallEventKind, WaddleClient, WaddleClientEvent, WaddleEncryptedFile,
     WaddleEncryptedFileHash, WaddleExtensionCommand, WaddleExtensionCommandFormField,
-    WaddleFallbackRange, WaddleInboxMessageContent, WaddleInboxReadFilter, WaddleMessageAudience,
-    WaddleNotifyMode, WaddleRemoteSpaceEvent, WaddleReplyTarget, WaddleSendMessageOutcome,
-    WaddleSendOptions, WaddleSharedFile, WaddleStickerPack, WaddleStickerRef, WaddleThreadTarget,
-    WaddleUploadSlot,
+    WaddleFallbackRange, WaddleInboxMessageContent, WaddleInboxReadFilter, WaddleMentionDirectory,
+    WaddleMentionTarget, WaddleMessageAudience, WaddleNotifyMode, WaddlePinAction, WaddlePinEntry,
+    WaddleRemoteSpaceEvent, WaddleReplyTarget, WaddleSendMessageOutcome, WaddleSendOptions,
+    WaddleSharedFile, WaddleStickerPack, WaddleStickerRef, WaddleThreadTarget, WaddleUploadSlot,
 };
 
 use crate::core::accounts::{AccountKey, AccountStatus, Standing};
@@ -26,7 +26,7 @@ use crate::core::http::validate_transfer_url;
 use crate::core::keyring::CredentialStore;
 use crate::core::reconnect::ReconnectAction;
 use crate::core::runtime;
-use crate::core::session::calls::{CallEffect, MediaEvent};
+use crate::core::session::calls::MediaEvent;
 use crate::core::session::media::{self, fetch_gif_proxy_origin, GifResult, MessageMediaMeta};
 use crate::core::session::messaging::{
     adapt_archived_message, adapt_live_message, bare_jid_str, parse_composer_markup,
@@ -122,7 +122,9 @@ pub struct AppModel {
     pub command_modal: Option<CommandModalState>,
     pub gif_results: Vec<GifResult>,
     pub gif_loading: bool,
-    pub decrypted_cache: HashMap<String, Vec<u8>>,
+    pub decrypted_cache: HashMap<(AccountKey, String), Vec<u8>>,
+    decrypted_order: VecDeque<(AccountKey, String)>,
+    pub last_system_theme: ThemeMode,
     pub status_banner: Option<String>,
     pub timeline_scroller: Entity<MessageScrollerState>,
     pub thread_scroller: Entity<MessageScrollerState>,
@@ -174,6 +176,8 @@ impl AppModel {
             gif_results: Vec::new(),
             gif_loading: false,
             decrypted_cache: HashMap::new(),
+            decrypted_order: VecDeque::new(),
+            last_system_theme: ThemeMode::Dark,
             status_banner: None,
             timeline_scroller,
             thread_scroller,
@@ -185,6 +189,7 @@ impl AppModel {
             _event_task: None,
         };
 
+        model.apply_appearance(Some(window), cx);
         if start_background {
             model.start_keyring_load(window, cx);
             model.start_event_pump(window, cx);
@@ -270,6 +275,7 @@ impl AppModel {
             changed = true;
             match ev {
                 PortalEvent::ColorSchemeChanged(mode) => {
+                    self.last_system_theme = mode;
                     if self.coordinator.settings.appearance == Appearance::System {
                         init_polar_theme(mode, Some(window), cx);
                     }
@@ -480,6 +486,7 @@ impl AppModel {
                         jid: room_jid.clone(),
                         name: name.unwrap_or_else(|| display_name_for_jid(&room_jid)),
                         kind: ConversationKind::Room,
+                        is_group_dm: false,
                         autojoin: joined,
                         flavor: Flavor::Plain,
                         members_only: Some(false),
@@ -522,21 +529,25 @@ impl AppModel {
                 self.bootstrap_connected_account(key, cx);
             }
             WaddleClientEvent::Disconnected => {
-                let needs_timer = if let Some(acc) = self.coordinator.accounts.get_mut(key) {
+                let timer_info = if let Some(acc) = self.coordinator.accounts.get_mut(key) {
                     match acc.reconnect.on_disconnected(acc.connect_epoch) {
-                        ReconnectAction::ScheduleTimer { delay, .. } => Some(delay),
+                        ReconnectAction::ScheduleTimer { delay, .. } => {
+                            Some((delay, acc.connect_epoch))
+                        }
                         _ => None,
                     }
                 } else {
                     None
                 };
-                if let Some(delay) = needs_timer {
+                if let Some((delay, expected_epoch)) = timer_info {
                     let key_c = key.clone();
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(delay).await;
                         let _ = this.update(cx, |this, cx| {
                             if let Some(acc) = this.coordinator.accounts.get_mut(&key_c) {
-                                if acc.standing == Standing::Running {
+                                if acc.standing == Standing::Running
+                                    && acc.connect_epoch == expected_epoch
+                                {
                                     acc.start_session();
                                     cx.notify();
                                 }
@@ -558,15 +569,26 @@ impl AppModel {
                 }
             }
             WaddleClientEvent::Message { message } => {
-                self.on_live_message(key, &message);
+                self.on_live_message(key, &message, cx);
             }
-            WaddleClientEvent::MamResult { message } => {
-                self.on_archived_message(key, &message);
-            }
+            WaddleClientEvent::MamResult { .. } => {}
             WaddleClientEvent::Presence { presence } => {
                 if let Some(acc) = self.coordinator.accounts.get_mut(key) {
                     let own_bare = acc.own_bare_jid().to_string();
                     acc.presence.observe_presence(&presence, &own_bare);
+                    let is_self_muc = presence.muc_status_codes.contains(&110)
+                        || presence
+                            .muc_jid
+                            .as_deref()
+                            .is_some_and(|j| bare_jid_str(j).eq_ignore_ascii_case(&own_bare));
+                    if is_self_muc {
+                        if let (Some(room), Some(aff)) = (
+                            presence.from.as_deref().map(bare_jid_str),
+                            presence.muc_affiliation,
+                        ) {
+                            acc.room_affiliations.insert(room.to_owned(), aff);
+                        }
+                    }
                 }
             }
             WaddleClientEvent::DeliveryAcked { stanza_id } => {
@@ -613,14 +635,14 @@ impl AppModel {
                         .iter()
                         .any(|r| r.jid.eq_ignore_ascii_case(sender_bare) && r.receives_our_presence)
                 });
-                let mut effects =
+                if !is_trusted && matches!(event.kind, WaddleCallEventKind::Propose { .. }) {
+                    return;
+                }
+                let effects =
                     self.coordinator
                         .calls
                         .engine
                         .on_xmpp_event(key, &event, Instant::now());
-                if !is_trusted {
-                    effects.retain(|fx| !matches!(fx, CallEffect::SendRinging { .. }));
-                }
                 self.coordinator
                     .calls
                     .execute_effects(effects, &self.coordinator.accounts);
@@ -657,14 +679,20 @@ impl AppModel {
         }
     }
 
-    fn on_live_message(&mut self, key: &AccountKey, msg: &waddle_xmpp_client_ffi::WaddleMessage) {
+    fn on_live_message(
+        &mut self,
+        key: &AccountKey,
+        msg: &waddle_xmpp_client_ffi::WaddleMessage,
+        cx: &mut Context<Self>,
+    ) {
         let Some(acc) = self.coordinator.accounts.get_mut(key) else {
             return;
         };
         let own_bare = acc.own_bare_jid().to_string();
         let own_nick = acc.own_nick();
         let from_raw = msg.from.as_deref().unwrap_or("");
-        let conv_jid = if msg.is_muc || msg.muc_user {
+        let is_muc_msg = msg.is_muc || msg.muc_user;
+        let conv_jid = if is_muc_msg {
             bare_jid_str(from_raw).to_owned()
         } else {
             let from_bare = bare_jid_str(from_raw);
@@ -696,11 +724,12 @@ impl AppModel {
             acc.conversations.push(Conversation {
                 jid: conv_jid.clone(),
                 name: display_name_for_jid(&conv_jid),
-                kind: if msg.is_muc {
+                kind: if is_muc_msg {
                     ConversationKind::Room
                 } else {
                     ConversationKind::Direct
                 },
+                is_group_dm: false,
                 autojoin: false,
                 flavor: Flavor::Plain,
                 members_only: None,
@@ -715,7 +744,7 @@ impl AppModel {
 
         // Handle typing indicators (XEP-0085).
         if let Some(cs) = msg.chat_state {
-            let sender_label = if msg.is_muc {
+            let sender_label = if is_muc_msg {
                 from_raw
                     .split_once('/')
                     .map(|(_, r)| r.to_owned())
@@ -732,29 +761,89 @@ impl AppModel {
             }
         }
 
-        let adapted = adapt_live_message(msg, &conv_jid, msg.is_muc, &own_bare, Some(&own_nick));
-        let ref_id = adapted
-            .stanza_id
-            .clone()
-            .or_else(|| msg.origin_id.clone())
-            .or_else(|| msg.id.clone());
+        let adapted = adapt_live_message(msg, &conv_jid, is_muc_msg, &own_bare, Some(&own_nick));
+        index_incoming_meta(
+            acc,
+            &conv_key,
+            &[
+                adapted.reference_id.as_deref(),
+                adapted.stanza_id.as_deref(),
+                msg.origin_id.as_deref(),
+                msg.id.as_deref(),
+                msg.replaces_id.as_deref(),
+            ],
+            &msg.markup_spans,
+            &msg.link_previews,
+        );
 
-        if let Some(ref_key) = ref_id.as_deref() {
-            if !msg.markup_spans.is_empty() {
-                acc.markup_index.insert(
-                    &conv_key,
-                    ref_key,
-                    msg.markup_spans.iter().map(MarkupSpan::from).collect(),
-                );
+        // Apply `urn:waddle:pin:0` pin/unpin events from the bare room JID only.
+        if is_muc_msg && from_raw.eq_ignore_ascii_case(&conv_jid) {
+            if let Some(pin) = &msg.pin_event {
+                let entries = acc.pins.by_room.entry(conv_jid.clone()).or_default();
+                match pin.action {
+                    WaddlePinAction::Pinned => {
+                        if let Some(preview) = &pin.preview {
+                            if !entries
+                                .iter()
+                                .any(|e| e.target_stanza_id == pin.target_stanza_id)
+                            {
+                                entries.push(WaddlePinEntry {
+                                    target_stanza_id: pin.target_stanza_id.clone(),
+                                    pinner_jid: pin.by.clone(),
+                                    pinned_at: preview.message_timestamp.clone(),
+                                    preview: preview.clone(),
+                                });
+                            }
+                        }
+                    }
+                    WaddlePinAction::Unpinned => {
+                        entries.retain(|e| e.target_stanza_id != pin.target_stanza_id);
+                    }
+                }
             }
-            if !msg.link_previews.is_empty() {
-                acc.media_index.insert(
-                    &conv_key,
-                    ref_key,
-                    MessageMediaMeta {
-                        link_previews: msg.link_previews.clone(),
-                    },
-                );
+        }
+
+        // XEP-0045 §10.2.1 status code 104: room config changed -> re-check pin permission.
+        if is_muc_msg && msg.muc_status_codes.contains(&104) {
+            if let Some(sess) = &acc.session {
+                let client = Arc::clone(&sess.client);
+                let room_c = conv_jid.clone();
+                let key_c = key.clone();
+                let (tx, rx) = async_channel::bounded(1);
+                runtime::spawn(async move {
+                    let res = client.room_pin_permission(room_c.clone()).await;
+                    let _ = tx.send((room_c, res)).await;
+                });
+                cx.spawn(async move |this, cx| {
+                    if let Ok((room_c, Ok(perm))) = rx.recv().await {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(acc) = this.coordinator.accounts.get_mut(&key_c) {
+                                if let Some(p) = perm {
+                                    acc.pins.policy_by_room.insert(room_c, p);
+                                } else {
+                                    acc.pins.policy_by_room.remove(&room_c);
+                                }
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+
+        // XEP-0490 cross-device read cursor sync.
+        if let Some(mds_entries) = &msg.mds_displayed {
+            for entry in mds_entries {
+                if let Some(conv) = acc
+                    .conversations
+                    .iter_mut()
+                    .find(|c| c.jid.eq_ignore_ascii_case(&entry.chat_id))
+                {
+                    conv.unread = 0;
+                    conv.mention_unread = 0;
+                }
+                acc.inbox.mark_read_local(&entry.chat_id, None);
             }
         }
 
@@ -769,7 +858,7 @@ impl AppModel {
             b.contains(&format!("@{own_nick}")) || b.contains("@everyone") || b.contains("@here")
         });
 
-        let tl = acc.timeline_for_mut(&conv_key, &conv_jid, msg.is_muc);
+        let tl = acc.timeline_for_mut(&conv_key, &conv_jid, is_muc_msg);
         let _ = tl.apply_live(adapted);
 
         // Update unread & desktop notification rules.
@@ -793,7 +882,7 @@ impl AppModel {
             let explicit_mode = acc.notify_modes.get(&conv_jid).copied();
             if should_notify(
                 &self.coordinator.settings,
-                msg.is_muc,
+                is_muc_msg,
                 members_only,
                 explicit_mode,
                 mentioned,
@@ -817,36 +906,6 @@ impl AppModel {
                 });
             }
         }
-    }
-
-    fn on_archived_message(
-        &mut self,
-        key: &AccountKey,
-        msg: &waddle_xmpp_client_ffi::WaddleArchivedMessage,
-    ) {
-        let Some(acc) = self.coordinator.accounts.get_mut(key) else {
-            return;
-        };
-        let own_bare = acc.own_bare_jid().to_string();
-        let own_nick = acc.own_nick();
-        let from_raw = msg.from.as_deref().unwrap_or("");
-        let is_muc = msg.message_type == "groupchat";
-        let conv_jid = if is_muc {
-            bare_jid_str(from_raw).to_owned()
-        } else {
-            let from_bare = bare_jid_str(from_raw);
-            if from_bare.eq_ignore_ascii_case(&own_bare) {
-                msg.to
-                    .as_deref()
-                    .map(bare_jid_str)
-                    .unwrap_or(&own_bare)
-                    .to_owned()
-            } else {
-                from_bare.to_owned()
-            }
-        };
-        let adapted = adapt_archived_message(msg, &conv_jid, is_muc, &own_bare, Some(&own_nick));
-        acc.apply_history_page(&conv_jid, &conv_jid, is_muc, vec![adapted], None, false);
     }
 
     fn bootstrap_connected_account(&mut self, key: &AccountKey, cx: &mut Context<Self>) {
@@ -898,11 +957,18 @@ impl AppModel {
                         .await;
                 }
             }
+            let channel_jids: HashSet<&str> =
+                topo.channels.iter().map(|c| c.room_jid.as_str()).collect();
+            for bm in &bookmarks {
+                if bm.autojoin && !channel_jids.contains(bm.jid.as_str()) {
+                    client
+                        .join_room(bm.jid.clone(), own_nick.clone(), None)
+                        .await;
+                }
+            }
+            let mds_catchup = client.fetch_mds_displayed().await.ok().unwrap_or_default();
             for entry in &outbox_entries {
-                let opts = WaddleSendOptions {
-                    stanza_id: Some(entry.origin_id.clone()),
-                    ..Default::default()
-                };
+                let opts = outbox_entry_send_options(entry);
                 if entry.is_muc {
                     let _ = client
                         .send_groupchat_message(
@@ -934,6 +1000,7 @@ impl AppModel {
                     inbox,
                     stickers,
                     ext_cmds,
+                    mds_catchup,
                 ))
                 .await;
         });
@@ -949,6 +1016,7 @@ impl AppModel {
                 inbox,
                 stickers,
                 ext_cmds,
+                mds_catchup,
             )) = rx.recv().await
             {
                 let _ = this.update(cx, |this, cx| {
@@ -969,6 +1037,9 @@ impl AppModel {
                     let mut seen_jids = HashSet::new();
                     for ch in topo.channels {
                         seen_jids.insert(ch.room_jid.clone());
+                        if let Some(perm) = ch.pin_permission {
+                            acc.pins.policy_by_room.insert(ch.room_jid.clone(), perm);
+                        }
                         let space_name = space_names.get(&ch.space_id).cloned();
                         let flavor = if ch.channel_type.eq_ignore_ascii_case("forum") {
                             Flavor::Forum
@@ -978,10 +1049,15 @@ impl AppModel {
                         convs.push(Conversation {
                             jid: ch.room_jid.clone(),
                             name: ch.name,
-                            kind: ConversationKind::Room,
+                            kind: if ch.is_group_dm {
+                                ConversationKind::Direct
+                            } else {
+                                ConversationKind::Room
+                            },
+                            is_group_dm: ch.is_group_dm,
                             autojoin: ch.autojoin && !ch.has_left,
                             flavor,
-                            members_only: None,
+                            members_only: ch.members_only,
                             thread: None,
                             unread: 0,
                             mention_unread: 0,
@@ -999,6 +1075,7 @@ impl AppModel {
                                 jid: bm.jid.clone(),
                                 name: bm.name.unwrap_or_else(|| display_name_for_jid(&bm.jid)),
                                 kind: ConversationKind::Room,
+                                is_group_dm: false,
                                 autojoin: true,
                                 flavor: Flavor::Plain,
                                 members_only: None,
@@ -1020,6 +1097,7 @@ impl AppModel {
                                 jid: dm.jid.clone(),
                                 name: display_name_for_jid(&dm.jid),
                                 kind: ConversationKind::Direct,
+                                is_group_dm: false,
                                 autojoin: false,
                                 flavor: Flavor::Plain,
                                 members_only: None,
@@ -1038,6 +1116,17 @@ impl AppModel {
                         acc.inbox.entries = inbox_resp.conversations;
                         acc.inbox.loaded = true;
                         acc.inbox.sort_and_recompute();
+                    }
+                    for entry in mds_catchup {
+                        if let Some(conv) = acc
+                            .conversations
+                            .iter_mut()
+                            .find(|c| c.jid.eq_ignore_ascii_case(&entry.chat_id))
+                        {
+                            conv.unread = 0;
+                            conv.mention_unread = 0;
+                        }
+                        acc.inbox.mark_read_local(&entry.chat_id, None);
                     }
                     if acc.active_conversation.is_none() {
                         if let Some(first_key) = acc.conversations.first().map(Conversation::key) {
@@ -1088,7 +1177,7 @@ impl AppModel {
         let own_nick = acc.own_nick();
         let (tx, rx) = async_channel::bounded(1);
         let conv_jid = conv.jid.clone();
-        let is_muc = conv.kind == ConversationKind::Room;
+        let is_muc = conv.is_muc();
         let thread_id = conv.thread.as_ref().map(|t| t.id.clone());
 
         runtime::spawn(async move {
@@ -1102,16 +1191,25 @@ impl AppModel {
             } else {
                 Some(client.fetch_dm_history(conv_jid.clone(), 50, None).await)
             };
-            let _ = tx.send(page).await;
+            let pins = if is_muc {
+                client.fetch_room_pins(conv_jid).await.ok()
+            } else {
+                None
+            };
+            let _ = tx.send((page, pins)).await;
         });
 
         cx.spawn(async move |this, cx| {
-            if let Ok(page_opt) = rx.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    let Some(acc) = this.coordinator.accounts.get_mut(&key_c) else {
-                        return;
-                    };
-                    acc.loading_history.remove(&conv_key);
+            let received = rx.recv().await.ok();
+            let _ = this.update(cx, |this, cx| {
+                let Some(acc) = this.coordinator.accounts.get_mut(&key_c) else {
+                    return;
+                };
+                acc.loading_history.remove(&conv_key);
+                if let Some((page_opt, pins_opt)) = received {
+                    if let Some(pins) = pins_opt {
+                        acc.pins.by_room.insert(conv.jid.clone(), pins);
+                    }
                     if let Some(page) = page_opt {
                         let adapted: Vec<IncomingMessage> = page
                             .messages
@@ -1127,24 +1225,19 @@ impl AppModel {
                             })
                             .collect();
                         for (msg, raw) in adapted.iter().zip(page.messages.iter()) {
-                            if let Some(sid) = msg.stanza_id.as_deref() {
-                                if !raw.markup_spans.is_empty() {
-                                    acc.markup_index.insert(
-                                        &conv_key,
-                                        sid,
-                                        raw.markup_spans.iter().map(MarkupSpan::from).collect(),
-                                    );
-                                }
-                                if !raw.link_previews.is_empty() {
-                                    acc.media_index.insert(
-                                        &conv_key,
-                                        sid,
-                                        MessageMediaMeta {
-                                            link_previews: raw.link_previews.clone(),
-                                        },
-                                    );
-                                }
-                            }
+                            index_incoming_meta(
+                                acc,
+                                &conv_key,
+                                &[
+                                    msg.reference_id.as_deref(),
+                                    msg.stanza_id.as_deref(),
+                                    raw.origin_id.as_deref(),
+                                    raw.id.as_deref(),
+                                    raw.replaces_id.as_deref(),
+                                ],
+                                &raw.markup_spans,
+                                &raw.link_previews,
+                            );
                         }
                         acc.apply_history_page(
                             &conv_key,
@@ -1155,10 +1248,10 @@ impl AppModel {
                             page.is_complete,
                         );
                     }
-                    this.sync_scroller_counts(cx);
-                    cx.notify();
-                });
-            }
+                }
+                this.sync_scroller_counts(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -1228,24 +1321,8 @@ impl AppModel {
         };
         if let Some(acc) = self.coordinator.accounts.get_mut(&active_key) {
             acc.active_conversation = Some(conv_key.to_owned());
-            if let Some(conv) = acc.conversations.iter_mut().find(|c| c.key() == conv_key) {
-                conv.unread = 0;
-                conv.mention_unread = 0;
-            }
-            if let Some(notif_id) = acc.active_notification_ids.remove(conv_key) {
-                runtime::spawn(async move {
-                    portals::withdraw_notification(&notif_id).await;
-                });
-            }
-            acc.inbox.mark_read_local(conv_key, None);
-            if let Some(sess) = &acc.session {
-                let client = Arc::clone(&sess.client);
-                let target = conv_key.to_owned();
-                runtime::spawn(async move {
-                    let _ = client.mark_inbox_read(target, None).await;
-                });
-            }
         }
+        self.mark_conversation_read_for(&active_key, conv_key);
         self.surface = SurfaceTab::Chat;
         self.active_thread = None;
         self.replying_to = None;
@@ -1280,11 +1357,51 @@ impl AppModel {
         else {
             return;
         };
-        let is_muc = conv.kind == ConversationKind::Room;
+        let is_muc = conv.is_muc();
 
         // 1. Editing existing message (XEP-0308).
         if let Some(target_id) = self.editing_message_id.take() {
             let (plain, spans) = parse_composer_markup(&trimmed);
+            let local_spans: Vec<MarkupSpan> = spans.iter().map(MarkupSpan::from).collect();
+            let linked_ref_id = acc.timelines.get(&conv_key).and_then(|tl| {
+                tl.items()
+                    .iter()
+                    .find(|it| {
+                        it.correction_id.as_deref() == Some(target_id.as_str())
+                            || it.reference_id.as_deref() == Some(target_id.as_str())
+                    })
+                    .and_then(|it| it.reference_id.clone())
+            });
+            acc.markup_index
+                .insert(&conv_key, &target_id, local_spans.clone());
+            if let Some(rid) = linked_ref_id.as_deref() {
+                acc.markup_index.insert(&conv_key, rid, local_spans);
+            }
+            if !is_muc {
+                let own_nick = acc.own_nick();
+                let own_bare = acc.own_bare_jid().to_string();
+                let tl = acc.timeline_for_mut(&conv_key, &conv.jid, is_muc);
+                let _ = tl.apply_live(IncomingMessage {
+                    stanza_id: None,
+                    origin_id: None,
+                    message_id: Some(Uuid::new_v4().to_string()),
+                    reference_id: None,
+                    sender: own_nick,
+                    author_id: Some(own_bare),
+                    own: true,
+                    body: Some(plain.clone()),
+                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                    replaces_id: Some(target_id.clone()),
+                    retracts_id: None,
+                    moderates_id: None,
+                    tombstone: false,
+                    reply_to: None,
+                    reaction: None,
+                    score_target: None,
+                    safety_scores: None,
+                    attachments: Vec::new(),
+                });
+            }
             let opts = WaddleSendOptions {
                 markup_spans: spans,
                 ..Default::default()
@@ -1473,7 +1590,8 @@ impl AppModel {
         let (plain, spans) = parse_composer_markup(&raw_text);
         let origin_id = Uuid::new_v4().to_string();
         let conv_key = conversation_key(&conv.jid, thread.as_ref());
-        let is_muc = conv.kind == ConversationKind::Room;
+        let is_muc = conv.is_muc();
+        let has_attachments = !attachments.is_empty();
 
         let Some(acc) = self.coordinator.accounts.get_mut(key) else {
             return;
@@ -1481,8 +1599,28 @@ impl AppModel {
         let own_nick = acc.own_nick();
         let own_jid = acc.own_bare_jid().to_string();
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let mention_directory = is_muc.then(|| WaddleMentionDirectory {
+            targets: acc
+                .roster
+                .iter()
+                .map(|c| {
+                    let label = c
+                        .name
+                        .clone()
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| display_name_for_jid(&c.jid));
+                    WaddleMentionTarget {
+                        label,
+                        jid: c.jid.clone(),
+                        display_name: c.name.clone(),
+                    }
+                })
+                .collect(),
+            broadcasts: true,
+        });
 
-        // Add optimistic LocalEcho + Outbox persistence.
+        // Add optimistic LocalEcho; persist text-only messages in Outbox (never
+        // persist un-uploaded local paths or XEP-0448 attachment keys on disk).
         let tl = acc.timeline_for_mut(&conv_key, &conv.jid, is_muc);
         let _ = tl.add_local_echo(LocalEcho {
             origin_id: origin_id.clone(),
@@ -1496,27 +1634,37 @@ impl AppModel {
             }),
             attachments: Vec::new(),
         });
-        acc.outbox.enqueue(OutboxEntry {
-            origin_id: origin_id.clone(),
-            conversation_jid: conv.jid.clone(),
-            is_muc,
-            thread_id: thread.as_ref().map(|t| t.id.clone()),
-            parent_thread_id: thread.as_ref().and_then(|t| t.parent_id.clone()),
-            body: plain.clone(),
-            reply_to_id: reply.as_ref().map(|r| r.id.clone()),
-            reply_to_sender: reply.as_ref().map(|r| r.sender.clone()),
-            created_ms: now_ms,
-        });
-        acc.outbox.save_for(key);
+        if !has_attachments {
+            acc.outbox.enqueue(OutboxEntry {
+                origin_id: origin_id.clone(),
+                conversation_jid: conv.jid.clone(),
+                is_muc,
+                thread_id: thread.as_ref().map(|t| t.id.clone()),
+                parent_thread_id: thread.as_ref().and_then(|t| t.parent_id.clone()),
+                body: plain.clone(),
+                reply_to_id: reply.as_ref().map(|r| r.id.clone()),
+                reply_to_sender: reply.as_ref().map(|r| r.sender_jid.clone()),
+                created_ms: now_ms,
+            });
+            acc.outbox.save_for(key);
+        }
         let client_opt = acc.session.as_ref().map(|s| Arc::clone(&s.client));
         self.last_local_typing_sent = None;
         self.sync_scroller_counts(cx);
 
         let Some(client) = client_opt else {
+            if has_attachments {
+                if let Some(acc) = self.coordinator.accounts.get_mut(key) {
+                    acc.outbox.mark_ephemeral_failed(origin_id.clone());
+                    if let Some(tl) = acc.timelines.get_mut(&conv_key) {
+                        let _ = tl.set_delivery(&origin_id, Delivery::Failed);
+                    }
+                }
+            }
             cx.notify();
             return;
         };
-        let transfer_http = self.coordinator.transfer_http.clone();
+        let slot_upload_http = self.coordinator.slot_upload_http.clone();
         let conv_jid = conv.jid.clone();
         let key_c = key.clone();
         let origin_c = origin_id.clone();
@@ -1525,15 +1673,19 @@ impl AppModel {
         runtime::spawn(async move {
             let mut shared_files = Vec::new();
             for path in attachments {
-                if let Ok(file_part) = upload_encrypted_file(&client, &transfer_http, &path).await {
-                    shared_files.push(file_part);
-                }
+                let Ok(file_part) = upload_encrypted_file(&client, &slot_upload_http, &path).await
+                else {
+                    let _ = tx.send(None).await;
+                    return;
+                };
+                shared_files.push(file_part);
             }
             let opts = WaddleSendOptions {
                 stanza_id: Some(origin_id.clone()),
                 chat_state_active: true,
                 markup_spans: spans,
                 shared_files,
+                mention_directory,
                 fallback: reply
                     .as_ref()
                     .map(|_| WaddleFallbackRange { start: 0, end: 0 }),
@@ -1554,16 +1706,16 @@ impl AppModel {
             } else {
                 client.send_chat_message(conv_jid, plain, Some(opts)).await
             };
-            let _ = tx.send(outcome).await;
+            let _ = tx.send(Some(outcome)).await;
         });
 
         let _ = own_jid;
         cx.spawn(async move |this, cx| {
-            if let Ok(outcome) = rx.recv().await {
+            if let Ok(outcome_opt) = rx.recv().await {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(acc) = this.coordinator.accounts.get_mut(&key_c) {
-                        match outcome {
-                            WaddleSendMessageOutcome::Sent { .. } => {
+                        match outcome_opt {
+                            Some(WaddleSendMessageOutcome::Sent { .. }) => {
                                 if acc.outbox.acknowledge(&origin_c) {
                                     acc.outbox.save_for(&key_c);
                                 }
@@ -1573,6 +1725,9 @@ impl AppModel {
                             }
                             _ => {
                                 acc.outbox.mark_ephemeral_failed(origin_c.clone());
+                                if has_attachments && acc.outbox.acknowledge(&origin_c) {
+                                    acc.outbox.save_for(&key_c);
+                                }
                                 if let Some(tl) = acc.timelines.get_mut(&conv_key) {
                                     let _ = tl.set_delivery(&origin_c, Delivery::Failed);
                                 }
@@ -1643,7 +1798,7 @@ impl AppModel {
                 encrypted: None,
             });
         }
-        let is_muc = conv.kind == ConversationKind::Room;
+        let is_muc = conv.is_muc();
         let conv_jid = conv.jid;
         runtime::spawn(async move {
             if is_muc {
@@ -1691,9 +1846,9 @@ impl AppModel {
         );
         if let Some(sess) = &acc.session {
             let client = Arc::clone(&sess.client);
-            let target_jid = conv.jid;
+            let target_jid = conv.jid.clone();
             let sid = target_id.to_owned();
-            let audience = if conv.kind == ConversationKind::Room {
+            let audience = if conv.is_muc() {
                 WaddleMessageAudience::Muc
             } else {
                 WaddleMessageAudience::Direct
@@ -1726,7 +1881,7 @@ impl AppModel {
             return;
         };
         let client = Arc::clone(&sess.client);
-        let audience = if conv.kind == ConversationKind::Room {
+        let audience = if conv.is_muc() {
             WaddleMessageAudience::Muc
         } else {
             WaddleMessageAudience::Direct
@@ -1753,7 +1908,7 @@ impl AppModel {
         else {
             return;
         };
-        if conv.kind != ConversationKind::Room {
+        if !conv.is_muc() {
             return;
         }
         let Some(sess) = &acc.session else {
@@ -1790,7 +1945,7 @@ impl AppModel {
         };
         let client = Arc::clone(&sess.client);
         let tid = target_id.to_owned();
-        let is_muc = conv.kind == ConversationKind::Room;
+        let is_muc = conv.is_muc();
         runtime::spawn(async move {
             if is_muc {
                 if pinned {
@@ -1831,10 +1986,7 @@ impl AppModel {
         };
         let client = Arc::clone(&sess.client);
         runtime::spawn(async move {
-            let opts = WaddleSendOptions {
-                stanza_id: Some(entry.origin_id),
-                ..Default::default()
-            };
+            let opts = outbox_entry_send_options(&entry);
             if entry.is_muc {
                 let _ = client
                     .send_groupchat_message(entry.conversation_jid, entry.body, Some(opts))
@@ -1919,7 +2071,7 @@ impl AppModel {
             return;
         };
         let client = Arc::clone(&sess.client);
-        let is_muc = conv.kind == ConversationKind::Room;
+        let is_muc = conv.is_muc();
         let (tx, rx) = async_channel::bounded(1);
         runtime::spawn(async move {
             let page = if is_muc {
@@ -1987,8 +2139,8 @@ impl AppModel {
         acc.notify_modes.insert(conv.jid.clone(), next);
         if let Some(sess) = &acc.session {
             let client = Arc::clone(&sess.client);
+            let is_muc = conv.is_muc();
             let jid = conv.jid;
-            let is_muc = conv.kind == ConversationKind::Room;
             runtime::spawn(async move {
                 if is_muc {
                     let _ = client
@@ -2032,7 +2184,7 @@ impl AppModel {
         } else {
             waddle_xmpp_client_ffi::WaddleChatState::Paused
         };
-        let audience = if conv.kind == ConversationKind::Room {
+        let audience = if conv.is_muc() {
             WaddleMessageAudience::Muc
         } else {
             WaddleMessageAudience::Direct
@@ -2103,12 +2255,25 @@ impl AppModel {
         req: AttachmentDecryptRequest,
         cx: &mut Context<Self>,
     ) {
+        let Some(origin_key) = self.coordinator.active_account.clone() else {
+            return;
+        };
         let AttachmentDecryptRequest {
             attachment,
             filename,
         } = req;
+        let scoped_key = (origin_key.clone(), attachment.url.clone());
+        if let Some(cached) = self.decrypted_cache.get(&scoped_key).cloned() {
+            cx.spawn(async move |_, _| {
+                if let Some(save_path) = portals::pick_save_file("Save attachment", &filename).await
+                {
+                    let _ = crate::core::storage::write_atomic(&save_path, &cached, 0o600);
+                }
+            })
+            .detach();
+            return;
+        }
         let transfer_http = self.coordinator.transfer_http.clone();
-        let cache_key = attachment.url.clone();
         let (tx, rx) = async_channel::bounded(1);
         runtime::spawn(async move {
             let res = media::download_attachment(&transfer_http, &attachment).await;
@@ -2120,7 +2285,15 @@ impl AppModel {
                 match result {
                     Ok(plain) => {
                         let _ = this.update(cx, |this, cx| {
-                            this.decrypted_cache.insert(cache_key, plain.clone());
+                            if !this.decrypted_cache.contains_key(&scoped_key) {
+                                if this.decrypted_order.len() >= 128 {
+                                    if let Some(evicted) = this.decrypted_order.pop_front() {
+                                        this.decrypted_cache.remove(&evicted);
+                                    }
+                                }
+                                this.decrypted_order.push_back(scoped_key.clone());
+                            }
+                            this.decrypted_cache.insert(scoped_key, plain.clone());
                             cx.notify();
                         });
                         if let Some(save_path) =
@@ -2145,7 +2318,7 @@ impl AppModel {
         let mode = match self.coordinator.settings.appearance {
             Appearance::Light => ThemeMode::Light,
             Appearance::Dark => ThemeMode::Dark,
-            Appearance::System => ThemeMode::Dark,
+            Appearance::System => self.last_system_theme,
         };
         init_polar_theme(mode, window, cx);
     }
@@ -2197,20 +2370,113 @@ impl AppModel {
                 conv.unread = 0;
                 conv.mention_unread = 0;
             }
-            acc.inbox.mark_read_local(conv_key, None);
+            let (partner_jid, thread_id) = match conv_key.split_once("#thread:") {
+                Some((partner, tid)) => (partner.to_owned(), Some(tid.to_owned())),
+                None => (conv_key.to_owned(), None),
+            };
+            acc.inbox
+                .mark_read_local(&partner_jid, thread_id.as_deref());
             if let Some(notif_id) = acc.active_notification_ids.remove(conv_key) {
                 runtime::spawn(async move {
                     portals::withdraw_notification(&notif_id).await;
                 });
             }
+            let conv_info = acc
+                .conversations
+                .iter()
+                .find(|c| c.key() == conv_key || c.jid == partner_jid);
+            let is_muc = conv_info.is_some_and(Conversation::is_muc);
+            let own_bare = acc.own_bare_jid().to_string();
+            let latest_sid = acc.timelines.get(conv_key).and_then(|tl| {
+                tl.items()
+                    .iter()
+                    .rev()
+                    .find_map(|it| it.reference_id.clone())
+            });
             if let Some(sess) = &acc.session {
                 let client = Arc::clone(&sess.client);
-                let ck = conv_key.to_owned();
+                let partner_c = partner_jid.clone();
+                let thread_c = thread_id.clone();
+                let authority = if is_muc { partner_jid } else { own_bare };
                 runtime::spawn(async move {
-                    let _ = client.mark_inbox_read(ck, None).await;
+                    let _ = client
+                        .mark_inbox_read(partner_c.clone(), thread_c.clone())
+                        .await;
+                    if thread_c.is_none() {
+                        if let Some(sid) = latest_sid {
+                            let audience = if is_muc {
+                                WaddleMessageAudience::Muc
+                            } else {
+                                WaddleMessageAudience::Direct
+                            };
+                            let _ = client
+                                .send_displayed(partner_c.clone(), sid.clone(), audience)
+                                .await;
+                            let _ = client
+                                .publish_mds_displayed(partner_c, sid, authority)
+                                .await;
+                        }
+                    }
                 });
             }
         }
+    }
+}
+
+fn index_incoming_meta(
+    acc: &mut crate::core::session::AccountState,
+    conv_key: &str,
+    keys: &[Option<&str>],
+    markup_spans: &[waddle_xmpp_client_ffi::WaddleMarkupSpan],
+    link_previews: &[waddle_xmpp_client_ffi::WaddleLinkPreview],
+) {
+    let spans: Vec<MarkupSpan> = if markup_spans.is_empty() {
+        Vec::new()
+    } else {
+        markup_spans.iter().map(MarkupSpan::from).collect()
+    };
+    for key in keys.iter().flatten().filter(|s| !s.is_empty()) {
+        if !spans.is_empty() {
+            acc.markup_index.insert(conv_key, key, spans.clone());
+        }
+        if !link_previews.is_empty() {
+            acc.media_index.insert(
+                conv_key,
+                key,
+                MessageMediaMeta {
+                    link_previews: link_previews.to_vec(),
+                },
+            );
+        }
+    }
+}
+
+fn outbox_entry_send_options(entry: &OutboxEntry) -> WaddleSendOptions {
+    let reply = entry
+        .reply_to_id
+        .as_ref()
+        .zip(
+            entry
+                .reply_to_sender
+                .as_deref()
+                .filter(|s| s.contains('@') && s.parse::<jid::Jid>().is_ok()),
+        )
+        .map(|(id, author_jid)| WaddleReplyTarget {
+            author_jid: author_jid.to_owned(),
+            message_id: id.clone(),
+        });
+    let fallback = reply
+        .as_ref()
+        .map(|_| WaddleFallbackRange { start: 0, end: 0 });
+    WaddleSendOptions {
+        stanza_id: Some(entry.origin_id.clone()),
+        thread: entry.thread_id.as_ref().map(|tid| WaddleThreadTarget {
+            id: tid.clone(),
+            parent: entry.parent_thread_id.clone(),
+        }),
+        reply,
+        fallback,
+        ..Default::default()
     }
 }
 

@@ -72,6 +72,7 @@ fn open_test_shell(
                         jid: "general@muc.example.com".into(),
                         name: "General".into(),
                         kind: ConversationKind::Room,
+                        is_group_dm: false,
                         autojoin: true,
                         flavor: Flavor::Plain,
                         members_only: Some(false),

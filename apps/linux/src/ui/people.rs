@@ -299,6 +299,7 @@ fn person_row(
                                             jid: target.clone(),
                                             name: dname,
                                             kind: ConversationKind::Direct,
+                                            is_group_dm: false,
                                             autojoin: false,
                                             flavor: Flavor::Plain,
                                             members_only: None,
@@ -342,6 +343,7 @@ pub struct ProfileDialogView {
     tune_title: Entity<InputState>,
     selected_mood: Option<String>,
     selected_activity: Option<String>,
+    loaded_for: Option<crate::core::accounts::AccountKey>,
     status_msg: Option<String>,
 }
 
@@ -355,7 +357,7 @@ impl ProfileDialogView {
         let tune_artist = cx.new(|cx| InputState::new(window, cx).placeholder("Tune artist"));
         let tune_title = cx.new(|cx| InputState::new(window, cx).placeholder("Tune track title"));
 
-        let mut view = Self {
+        Self {
             app,
             full_name,
             nickname,
@@ -366,20 +368,23 @@ impl ProfileDialogView {
             tune_title,
             selected_mood: None,
             selected_activity: None,
+            loaded_for: None,
             status_msg: None,
-        };
-        view.load_own_profile(window, cx);
-        view
+        }
     }
 
     fn load_own_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let client_opt = self
-            .app
-            .read(cx)
-            .coordinator
-            .active()
-            .and_then(|a| a.session.as_ref())
-            .map(|s| Arc::clone(&s.client));
+        let (origin_key, client_opt) = {
+            let m = self.app.read(cx);
+            let Some(acc) = m.coordinator.active() else {
+                return;
+            };
+            (
+                acc.key.clone(),
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+            )
+        };
+        self.loaded_for = Some(origin_key);
         let Some(client) = client_opt else {
             return;
         };
@@ -553,7 +558,21 @@ impl ProfileDialogView {
 }
 
 impl gpui_kit::Render for ProfileDialogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_connected = {
+            let m = self.app.read(cx);
+            m.coordinator
+                .active()
+                .filter(|a| a.session.is_some())
+                .map(|a| a.key.clone())
+        };
+        if let Some(key) = active_connected {
+            if self.loaded_for.as_ref() != Some(&key) {
+                self.load_own_profile(window, cx);
+            }
+        } else {
+            self.loaded_for = None;
+        }
         let tokens = polar_tokens(cx);
         let mode = self
             .app

@@ -32,9 +32,10 @@ use crate::ui::media::{GifPickerView, StickerPickerView};
 use crate::ui::people::{PeopleView, PersonSheetView, ProfileDialogView};
 use crate::ui::rooms::{CreateRoomView, RemoteServersView, RoomDetailsView};
 use crate::ui::shortcuts::{
-    EscapeOverlay, FocusComposer, QuickSwitcher, ShowShortcuts, SwitchAccount1, SwitchAccount2,
-    SwitchAccount3, SwitchAccount4, SwitchAccount5, SwitchAccount6, SwitchAccount7, SwitchAccount8,
-    SwitchAccount9, ToggleSidebar,
+    EscapeOverlay, FocusComposer, NextAccount, NextConversation, OpenPreferences, PrevAccount,
+    PrevConversation, QuickSwitcher, ShowShortcuts, SwitchAccount1, SwitchAccount2, SwitchAccount3,
+    SwitchAccount4, SwitchAccount5, SwitchAccount6, SwitchAccount7, SwitchAccount8, SwitchAccount9,
+    ToggleSearch, ToggleSidebar,
 };
 
 pub struct WaddleWindow {
@@ -102,6 +103,45 @@ impl WaddleWindow {
     fn switch_account_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
             app.select_account_by_index(slot, cx);
+        });
+    }
+
+    fn step_account(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            let order = &app.coordinator.registry.order;
+            if order.is_empty() {
+                return;
+            }
+            let cur = app
+                .coordinator
+                .active_account
+                .as_ref()
+                .and_then(|k| order.iter().position(|x| x == k))
+                .unwrap_or(0);
+            let len = order.len() as isize;
+            let next = ((cur as isize + delta).rem_euclid(len)) as usize;
+            let next_key = order[next].clone();
+            app.select_account(&next_key, cx);
+        });
+    }
+
+    fn step_conversation(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            let Some(acc) = app.coordinator.active() else {
+                return;
+            };
+            if acc.conversations.is_empty() {
+                return;
+            }
+            let cur = acc
+                .active_conversation
+                .as_deref()
+                .and_then(|k| acc.conversations.iter().position(|c| c.key() == k))
+                .unwrap_or(0);
+            let len = acc.conversations.len() as isize;
+            let next = ((cur as isize + delta).rem_euclid(len)) as usize;
+            let next_key = acc.conversations[next].key();
+            app.select_conversation(&next_key, Some(window), cx);
         });
     }
 }
@@ -252,6 +292,29 @@ impl gpui_kit::Render for WaddleWindow {
                 let handle = chat_focus.read(cx).composer_focus_handle(cx);
                 handle.focus(window, cx);
             }))
+            .on_action(cx.listener(|t, _: &ToggleSearch, _, cx| {
+                t.app.update(cx, |app, cx| {
+                    app.search_active = !app.search_active;
+                    if !app.search_active {
+                        app.search_results.clear();
+                    }
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|t, _: &OpenPreferences, _, cx| {
+                t.app.update(cx, |app, cx| {
+                    app.modal = OverlayModal::Preferences;
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|t, _: &PrevConversation, window, cx| {
+                t.step_conversation(-1, window, cx);
+            }))
+            .on_action(cx.listener(|t, _: &NextConversation, window, cx| {
+                t.step_conversation(1, window, cx);
+            }))
+            .on_action(cx.listener(|t, _: &PrevAccount, _, cx| t.step_account(-1, cx)))
+            .on_action(cx.listener(|t, _: &NextAccount, _, cx| t.step_account(1, cx)))
             .on_action(cx.listener(|t, _: &SwitchAccount1, _, cx| t.switch_account_slot(0, cx)))
             .on_action(cx.listener(|t, _: &SwitchAccount2, _, cx| t.switch_account_slot(1, cx)))
             .on_action(cx.listener(|t, _: &SwitchAccount3, _, cx| t.switch_account_slot(2, cx)))
@@ -578,15 +641,28 @@ impl WaddleWindow {
         let app_shortcuts = self.app.clone();
         let app_add_acc = self.app.clone();
 
+        let mut server_domains: Vec<String> = convs
+            .iter()
+            .filter_map(|c| c.server_domain.clone())
+            .collect();
+        server_domains.sort();
+        server_domains.dedup();
+        let selected_server = if servers_view == ServersView::Isolated {
+            active_server
+                .clone()
+                .filter(|s| server_domains.contains(s))
+                .or_else(|| server_domains.first().cloned())
+        } else {
+            None
+        };
+
         let mut rooms_col = div().flex().flex_col().gap(px(2.));
         let mut dms_col = div().flex().flex_col().gap(px(2.));
 
         for (ix, conv) in convs.iter().enumerate() {
-            if servers_view == ServersView::Isolated {
-                if let Some(target_srv) = &active_server {
-                    if conv.server_domain.as_ref() != Some(target_srv) {
-                        continue;
-                    }
+            if let Some(target_srv) = &selected_server {
+                if conv.server_domain.as_ref() != Some(target_srv) {
+                    continue;
                 }
             }
             let selected = active_conv.as_deref() == Some(conv.key().as_str());
@@ -690,11 +766,15 @@ impl WaddleWindow {
                                 .ghost()
                                 .with_size(Size::XSmall)
                                 .label("New Room")
-                                .on_click(move |_, _, cx| {
-                                    app_new_room.update(cx, |app, cx| {
-                                        app.modal = OverlayModal::CreateRoom;
-                                        cx.notify();
-                                    });
+                                .on_click({
+                                    let sh = cx.entity().clone();
+                                    move |_, _, cx| {
+                                        sh.update(cx, |w, _| w.show_plus_menu = false);
+                                        app_new_room.update(cx, |app, cx| {
+                                            app.modal = OverlayModal::CreateRoom;
+                                            cx.notify();
+                                        });
+                                    }
                                 }),
                         )
                         .child(
@@ -702,11 +782,15 @@ impl WaddleWindow {
                                 .ghost()
                                 .with_size(Size::XSmall)
                                 .label("Remote Servers")
-                                .on_click(move |_, _, cx| {
-                                    app_remote.update(cx, |app, cx| {
-                                        app.modal = OverlayModal::RemoteServers;
-                                        cx.notify();
-                                    });
+                                .on_click({
+                                    let sh = cx.entity().clone();
+                                    move |_, _, cx| {
+                                        sh.update(cx, |w, _| w.show_plus_menu = false);
+                                        app_remote.update(cx, |app, cx| {
+                                            app.modal = OverlayModal::RemoteServers;
+                                            cx.notify();
+                                        });
+                                    }
                                 }),
                         )
                         .child(
@@ -714,10 +798,14 @@ impl WaddleWindow {
                                 .ghost()
                                 .with_size(Size::XSmall)
                                 .label("Add Account")
-                                .on_click(move |_, window, cx| {
-                                    app_add_acc.update(cx, |app, cx| {
-                                        app.open_auth_flow(None, true, window, cx);
-                                    });
+                                .on_click({
+                                    let sh = cx.entity().clone();
+                                    move |_, window, cx| {
+                                        sh.update(cx, |w, _| w.show_plus_menu = false);
+                                        app_add_acc.update(cx, |app, cx| {
+                                            app.open_auth_flow(None, true, window, cx);
+                                        });
+                                    }
                                 }),
                         )
                         .child(
@@ -725,11 +813,15 @@ impl WaddleWindow {
                                 .ghost()
                                 .with_size(Size::XSmall)
                                 .label("Shortcuts")
-                                .on_click(move |_, _, cx| {
-                                    app_shortcuts.update(cx, |app, cx| {
-                                        app.modal = OverlayModal::Shortcuts;
-                                        cx.notify();
-                                    });
+                                .on_click({
+                                    let sh = cx.entity().clone();
+                                    move |_, _, cx| {
+                                        sh.update(cx, |w, _| w.show_plus_menu = false);
+                                        app_shortcuts.update(cx, |app, cx| {
+                                            app.modal = OverlayModal::Shortcuts;
+                                            cx.notify();
+                                        });
+                                    }
                                 }),
                         ),
                 )
@@ -830,6 +922,29 @@ impl WaddleWindow {
                                     cx.notify();
                                 });
                             }),
+                    )
+                    .when(
+                        servers_view == ServersView::Isolated && !server_domains.is_empty(),
+                        |col| {
+                            let mut row = div().flex().flex_wrap().gap(px(4.));
+                            for (s_ix, domain) in server_domains.iter().enumerate() {
+                                let app_srv = self.app.clone();
+                                let d = domain.clone();
+                                let is_sel = selected_server.as_ref() == Some(domain);
+                                let b = Button::new(("srv-filter", s_ix))
+                                    .with_size(Size::XSmall)
+                                    .label(domain.clone());
+                                let b = if is_sel { b.primary() } else { b.secondary() };
+                                row = row.child(b.on_click(move |_, _, cx| {
+                                    app_srv.update(cx, |app, cx| {
+                                        app.coordinator.settings.active_server = Some(d.clone());
+                                        let _ = app.coordinator.settings.save();
+                                        cx.notify();
+                                    });
+                                }));
+                            }
+                            col.child(row)
+                        },
                     ),
             )
             // Rooms & Direct Messages

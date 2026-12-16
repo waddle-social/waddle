@@ -14,7 +14,7 @@ use waddle_xmpp_client_ffi::{
     WaddleArchivedMessage, WaddleExtensionCommand, WaddleExtensionCommandFormField,
     WaddleExtensionCommandScope, WaddleExtensionFieldType, WaddleExtensionFormField,
     WaddleMarkupSpan, WaddleMarkupSpanType, WaddleMessage, WaddleMucAffiliation, WaddleNotifyMode,
-    WaddlePinEntry, WaddlePinPermission, WaddleSharedFile,
+    WaddlePinEntry, WaddlePinPermission, WaddleSharedFile, WaddleStanzaId,
 };
 
 use crate::core::accounts::{outbox_path, AccountKey};
@@ -32,6 +32,22 @@ pub fn verified_stanza_id(
     let by = stanza_id_by?;
     by.eq_ignore_ascii_case(expected_authority)
         .then(|| id.to_owned())
+}
+
+/// XEP-0359: check the primary `(stanza_id, stanza_id_by)` pair first, then fall
+/// back to scanning every `<stanza-id/>` entry for the trusted authority.
+pub fn verified_stanza_id_from_list(
+    stanza_id: Option<&str>,
+    stanza_id_by: Option<&str>,
+    stanza_ids: &[WaddleStanzaId],
+    expected_authority: &str,
+) -> Option<String> {
+    verified_stanza_id(stanza_id, stanza_id_by, expected_authority).or_else(|| {
+        stanza_ids
+            .iter()
+            .find(|entry| !entry.id.is_empty() && entry.by.eq_ignore_ascii_case(expected_authority))
+            .map(|entry| entry.id.clone())
+    })
 }
 
 /// Normalize sender bare JID from a JID string (stripping resource).
@@ -53,7 +69,17 @@ pub fn adapt_attachments(files: &[WaddleSharedFile]) -> Vec<Attachment> {
                 cipher: enc.cipher.clone(),
                 key_b64: enc.key_b64.clone(),
                 iv_b64: enc.iv_b64.clone(),
-                sha256_b64: enc.hashes.iter().map(|h| h.value_b64.clone()).collect(),
+                sha256_b64: enc
+                    .hashes
+                    .iter()
+                    .filter(|h| {
+                        matches!(
+                            h.algo.to_ascii_lowercase().as_str(),
+                            "sha-256" | "sha256" | "sha-2-256"
+                        )
+                    })
+                    .map(|h| h.value_b64.clone())
+                    .collect(),
                 sources: enc.sources.clone(),
             }),
         })
@@ -81,9 +107,10 @@ pub fn adapt_live_message(
     } else {
         own_bare_jid
     };
-    let verified_sid = verified_stanza_id(
+    let verified_sid = verified_stanza_id_from_list(
         msg.stanza_id.as_deref(),
         msg.stanza_id_by.as_deref(),
+        &msg.stanza_ids,
         authority,
     );
     let from_raw = msg.from.as_deref().unwrap_or("");
@@ -186,9 +213,10 @@ pub fn adapt_archived_message(
     } else {
         own_bare_jid
     };
-    let verified_sid = verified_stanza_id(
+    let verified_sid = verified_stanza_id_from_list(
         msg.stanza_id.as_deref(),
         msg.stanza_id_by.as_deref(),
+        &msg.stanza_ids,
         authority,
     );
     let from_raw = msg.from.as_deref().unwrap_or("");
@@ -1049,6 +1077,7 @@ mod tests {
     use waddle_xmpp_client_ffi::{
         WaddleExtensionCommandFormField, WaddleExtensionFieldType, WaddleMessage, WaddleNotifyMode,
         WaddleSafetyCategory, WaddleSafetyScore, WaddleSafetyScores, WaddleSafetyScoresFastening,
+        WaddleStanzaId,
     };
 
     #[test]
@@ -1132,6 +1161,57 @@ mod tests {
         let adapted = adapt_live_message(&msg, "room@muc.example", true, "me@example", Some("me"));
         assert!(adapted.moderates_id.is_none());
         assert!(adapted.safety_scores.is_none());
+
+        // Multiple <stanza-id/> entries fall back to matching authority in `stanza_ids`.
+        let multi_id = super::verified_stanza_id_from_list(
+            Some("s-untrusted"),
+            Some("other@example"),
+            &[
+                WaddleStanzaId {
+                    id: "s-untrusted".into(),
+                    by: "other@example".into(),
+                },
+                WaddleStanzaId {
+                    id: "s-room".into(),
+                    by: "room@muc.example".into(),
+                },
+            ],
+            "room@muc.example",
+        );
+        assert_eq!(multi_id.as_deref(), Some("s-room"));
+
+        // XEP-0448 hashes keep SHA-256 only.
+        let adapted_files = super::adapt_attachments(&[waddle_xmpp_client_ffi::WaddleSharedFile {
+            url: "https://cdn.example/f.enc".into(),
+            name: Some("f.bin".into()),
+            media_type: None,
+            size: None,
+            width: None,
+            height: None,
+            desc: None,
+            disposition: "attachment".into(),
+            hashes: vec![],
+            encrypted: Some(waddle_xmpp_client_ffi::WaddleEncryptedFile {
+                cipher: "urn:xmpp:ciphers:aes-256-gcm-nopadding:0".into(),
+                key_b64: "k".into(),
+                iv_b64: "i".into(),
+                hashes: vec![
+                    waddle_xmpp_client_ffi::WaddleEncryptedFileHash {
+                        algo: "sha-512".into(),
+                        value_b64: "bad".into(),
+                    },
+                    waddle_xmpp_client_ffi::WaddleEncryptedFileHash {
+                        algo: "sha-256".into(),
+                        value_b64: "good".into(),
+                    },
+                ],
+                sources: vec![],
+            }),
+        }]);
+        assert_eq!(
+            adapted_files[0].encryption.as_ref().unwrap().sha256_b64,
+            vec!["good".to_owned()]
+        );
 
         msg.from = Some("room@muc.example".into());
         let room_msg = adapt_live_message(&msg, "room@muc.example", true, "me@example", Some("me"));

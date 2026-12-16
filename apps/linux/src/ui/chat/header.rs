@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use waddle_xmpp_client_ffi::WaddleNotifyMode;
 
-use crate::core::session::{ConversationKind, Flavor};
+use crate::core::session::Flavor;
 use crate::theme::polar_tokens;
 use crate::ui::app::{AppModel, OverlayModal};
 
@@ -95,7 +95,7 @@ impl gpui_kit::Render for ChatHeaderView {
                 );
         };
 
-        let is_dm = conv.kind == ConversationKind::Direct;
+        let is_dm = !conv.is_muc();
         let mode_label = match notify_mode {
             Some(WaddleNotifyMode::Always) => "All",
             Some(WaddleNotifyMode::Never) => "Muted",

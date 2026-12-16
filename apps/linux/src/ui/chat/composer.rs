@@ -2,11 +2,15 @@
 //! formatting toolbar, `@` mention & `/` / XEP-0050 Ad-Hoc autocomplete popup,
 //! XEP-0004 data-form modal, XEP-0085 typing indicator, and attachment tray.
 
+use std::collections::HashMap;
+use std::time::Instant;
+
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants},
-        input::{InputEvent, Textarea, TextareaState},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
         label::Label,
+        switch::Switch,
         Sizable, Size, StyledExt,
     },
     div,
@@ -14,7 +18,6 @@ use gpui_kit::{
     px, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, Role, StatefulInteractiveElement, Subscription, Window,
 };
-use std::time::Instant;
 use waddle_xmpp_client_ffi::WaddleExtensionFieldType;
 
 use crate::core::runtime;
@@ -23,7 +26,6 @@ use crate::core::session::messaging::{
     SlashSuggestion,
 };
 use crate::core::session::presence::display_name_for_jid;
-use crate::core::session::ConversationKind;
 use crate::platform::portals;
 use crate::theme::polar_tokens;
 use crate::ui::app::{AppModel, OverlayModal};
@@ -39,6 +41,8 @@ pub struct ChatComposerView {
     suggestions: Vec<SuggestionItem>,
     selected_ix: usize,
     last_synced_edit_id: Option<String>,
+    cmd_modal_key: Option<(String, String)>,
+    cmd_inputs: HashMap<String, Entity<InputState>>,
     _sub: Subscription,
 }
 
@@ -93,6 +97,8 @@ impl ChatComposerView {
             suggestions: Vec::new(),
             selected_ix: 0,
             last_synced_edit_id: None,
+            cmd_modal_key: None,
+            cmd_inputs: HashMap::new(),
             _sub: sub,
         }
     }
@@ -103,6 +109,45 @@ impl ChatComposerView {
 
     pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
         self.input.focus_handle(cx).focus(window, cx);
+    }
+
+    fn sync_command_modal_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let modal_opt = self.app.read(cx).command_modal.clone();
+        let next_key = modal_opt
+            .as_ref()
+            .map(|m| (m.service_jid.clone(), m.node.clone()));
+        if next_key == self.cmd_modal_key {
+            return;
+        }
+        self.cmd_modal_key = next_key;
+        self.cmd_inputs.clear();
+        if let Some(modal) = modal_opt {
+            for field in &modal.fields {
+                if field.blocked
+                    || matches!(
+                        field.field_type,
+                        WaddleExtensionFieldType::TextPrivate
+                            | WaddleExtensionFieldType::Boolean
+                            | WaddleExtensionFieldType::ListSingle
+                            | WaddleExtensionFieldType::Fixed
+                            | WaddleExtensionFieldType::Hidden
+                    )
+                {
+                    continue;
+                }
+                let initial = modal
+                    .values
+                    .get(&field.var)
+                    .map(|v| v.join(", "))
+                    .unwrap_or_default();
+                let placeholder = field.label.clone().unwrap_or_else(|| field.var.clone());
+                let st = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                if !initial.is_empty() {
+                    st.update(cx, |s, cx| s.set_value(initial, window, cx));
+                }
+                self.cmd_inputs.insert(field.var.clone(), st);
+            }
+        }
     }
 
     fn sync_edit_target_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,7 +167,15 @@ impl ChatComposerView {
                         it.correction_id.as_deref() == Some(eid.as_str())
                             || it.reference_id.as_deref() == Some(eid.as_str())
                     })?;
-                    let spans = a.markup_index.get(ck, &eid).unwrap_or(&[]);
+                    let spans = a
+                        .markup_index
+                        .get(ck, &eid)
+                        .or_else(|| {
+                            item.reference_id
+                                .as_deref()
+                                .and_then(|rid| a.markup_index.get(ck, rid))
+                        })
+                        .unwrap_or(&[]);
                     Some(spans_to_markers(&item.body, spans))
                 })
             };
@@ -146,7 +199,7 @@ impl ChatComposerView {
         let Some(conv) = acc.conversations.iter().find(|c| c.key() == conv_key) else {
             return;
         };
-        let is_muc = conv.kind == ConversationKind::Room;
+        let is_muc = conv.is_muc();
 
         if text.starts_with('/') && !text.contains(char::is_whitespace) {
             for cmd in slash_suggestions(text, is_muc, &acc.extension_commands) {
@@ -259,6 +312,7 @@ impl ChatComposerView {
 impl gpui_kit::Render for ChatComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_edit_target_if_changed(window, cx);
+        self.sync_command_modal_inputs(window, cx);
         let tokens = polar_tokens(cx);
 
         let (replying, editing, pending_files, typers_text, command_modal) = {
@@ -323,6 +377,18 @@ impl gpui_kit::Render for ChatComposerView {
                     comp_self.update(cx, |this, cx| {
                         this.apply_selected_suggestion(window, cx);
                     });
+                } else if ev.keystroke.modifiers.control && ev.keystroke.key == "b" {
+                    comp_self.update(cx, |this, cx| {
+                        if !this.input.read(cx).is_composing() {
+                            this.apply_markup_format(FormatKind::Bold, window, cx);
+                        }
+                    });
+                } else if ev.keystroke.modifiers.control && ev.keystroke.key == "i" {
+                    comp_self.update(cx, |this, cx| {
+                        if !this.input.read(cx).is_composing() {
+                            this.apply_markup_format(FormatKind::Italic, window, cx);
+                        }
+                    });
                 }
             })
             // Typing indicator
@@ -333,6 +399,7 @@ impl gpui_kit::Render for ChatComposerView {
             .when_some(command_modal, |col, modal| {
                 let app_submit = self.app.clone();
                 let app_cancel = self.app.clone();
+                let cmd_inputs_submit = self.cmd_inputs.clone();
                 let mut form_box = div()
                     .id("adhoc-command-form")
                     .p(px(10.))
@@ -347,24 +414,97 @@ impl gpui_kit::Render for ChatComposerView {
                     .when_some(modal.instructions, |b, instr| {
                         b.child(Label::new(instr).text_xs().text_color(tokens.fg_muted))
                     });
-                for field in &modal.fields {
+                for (f_ix, field) in modal.fields.iter().enumerate() {
                     if field.blocked || field.field_type == WaddleExtensionFieldType::TextPrivate {
                         continue;
                     }
                     let label = field.label.clone().unwrap_or_else(|| field.var.clone());
-                    let val = modal
-                        .values
-                        .get(&field.var)
-                        .map(|v| v.join(", "))
-                        .unwrap_or_default();
-                    form_box = form_box.child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .text_xs()
-                            .child(label)
-                            .child(Label::new(val).text_color(tokens.fg_muted)),
-                    );
+                    let var = field.var.clone();
+                    match field.field_type {
+                        WaddleExtensionFieldType::Boolean => {
+                            let checked = modal
+                                .values
+                                .get(&var)
+                                .and_then(|v| v.first())
+                                .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"));
+                            let app_b = self.app.clone();
+                            let var_b = var.clone();
+                            form_box = form_box.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(Label::new(label).text_xs())
+                                    .child(
+                                        Switch::new(("cmd-bool", f_ix)).checked(checked).on_click(
+                                            move |val, _, cx| {
+                                                let next = if *val { "1" } else { "0" };
+                                                app_b.update(cx, |app, cx| {
+                                                    if let Some(m) = &mut app.command_modal {
+                                                        m.values.insert(
+                                                            var_b.clone(),
+                                                            vec![next.to_owned()],
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ),
+                                    ),
+                            );
+                        }
+                        WaddleExtensionFieldType::ListSingle if !field.options.is_empty() => {
+                            let cur = modal
+                                .values
+                                .get(&var)
+                                .and_then(|v| v.first())
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            let mut opts_row = div().flex().flex_wrap().gap(px(4.));
+                            for (o_ix, opt) in field.options.iter().take(6).enumerate() {
+                                let app_o = self.app.clone();
+                                let var_o = var.clone();
+                                let val_o = opt.value.clone();
+                                let text = opt.label.clone().unwrap_or_else(|| opt.value.clone());
+                                let b = Button::new(("cmd-opt", f_ix * 32 + o_ix))
+                                    .with_size(Size::XSmall)
+                                    .label(text);
+                                let b = if cur == val_o {
+                                    b.primary()
+                                } else {
+                                    b.secondary()
+                                };
+                                opts_row = opts_row.child(b.on_click(move |_, _, cx| {
+                                    app_o.update(cx, |app, cx| {
+                                        if let Some(m) = &mut app.command_modal {
+                                            m.values.insert(var_o.clone(), vec![val_o.clone()]);
+                                        }
+                                        cx.notify();
+                                    });
+                                }));
+                            }
+                            form_box = form_box.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(Label::new(label).text_xs())
+                                    .child(opts_row),
+                            );
+                        }
+                        _ => {
+                            if let Some(inp) = self.cmd_inputs.get(&var) {
+                                form_box = form_box.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(Label::new(label).text_xs())
+                                        .child(Input::new(inp).with_size(Size::XSmall)),
+                                );
+                            }
+                        }
+                    }
                 }
                 form_box = form_box.child(
                     div()
@@ -388,7 +528,16 @@ impl gpui_kit::Render for ChatComposerView {
                                 .with_size(Size::XSmall)
                                 .label("Execute")
                                 .on_click(move |_, _, cx| {
+                                    let edited: Vec<(String, String)> = cmd_inputs_submit
+                                        .iter()
+                                        .map(|(k, st)| (k.clone(), st.read(cx).value().to_string()))
+                                        .collect();
                                     app_submit.update(cx, |app, cx| {
+                                        if let Some(m) = &mut app.command_modal {
+                                            for (var, val) in edited {
+                                                m.values.insert(var, vec![val]);
+                                            }
+                                        }
                                         app.submit_command_modal(false, cx);
                                     });
                                 }),

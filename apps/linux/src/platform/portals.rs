@@ -198,6 +198,13 @@ pub fn spawn_portal_listeners(tx: async_channel::Sender<PortalEvent>) {
         let Ok(settings) = Settings::new().await else {
             return;
         };
+        if let Ok(initial) = settings.color_scheme().await {
+            let _ = tx_theme
+                .send(PortalEvent::ColorSchemeChanged(theme_mode_from_portal(
+                    initial,
+                )))
+                .await;
+        }
         let stream_res = settings.receive_setting_changed().await;
         if let Ok(mut stream) = stream_res {
             while let Some(setting) = stream.next().await {

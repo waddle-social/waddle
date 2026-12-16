@@ -119,6 +119,7 @@ impl CreateRoomView {
                                             jid: room_jid.clone(),
                                             name,
                                             kind: ConversationKind::Room,
+                                            is_group_dm: false,
                                             autojoin: true,
                                             flavor: if forum {
                                                 Flavor::Forum

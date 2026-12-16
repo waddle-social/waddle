@@ -324,7 +324,11 @@ impl CallEngine {
             }
             WaddleCallEventKind::Ringing => {
                 if let Some(slot) = self.slot.as_mut() {
-                    if slot.account_key == *account_key && slot.sid == event.sid {
+                    if slot.account_key == *account_key
+                        && slot.sid == event.sid
+                        && slot.peer_jid.eq_ignore_ascii_case(&sender_bare)
+                        && slot.phase == CallPhase::OutgoingProposing
+                    {
                         slot.phase = CallPhase::OutgoingRinging;
                         slot.peer_full_jid = Some(event.from.clone());
                     }
@@ -333,7 +337,14 @@ impl CallEngine {
             }
             WaddleCallEventKind::Proceed => {
                 if let Some(slot) = self.slot.as_mut() {
-                    if slot.account_key == *account_key && slot.sid == event.sid {
+                    if slot.account_key == *account_key
+                        && slot.sid == event.sid
+                        && slot.peer_jid.eq_ignore_ascii_case(&sender_bare)
+                        && matches!(
+                            slot.phase,
+                            CallPhase::OutgoingProposing | CallPhase::OutgoingRinging
+                        )
+                    {
                         slot.phase = CallPhase::Connecting;
                         slot.peer_full_jid = Some(event.from.clone());
                         slot.phase_started_at = now;
@@ -347,7 +358,17 @@ impl CallEngine {
             }
             WaddleCallEventKind::SessionInitiate { join, .. } => {
                 if let Some(slot) = self.slot.as_mut() {
-                    if slot.account_key == *account_key && slot.sid == event.sid {
+                    if slot.account_key == *account_key
+                        && slot.sid == event.sid
+                        && slot.peer_jid.eq_ignore_ascii_case(&sender_bare)
+                        && matches!(
+                            slot.phase,
+                            CallPhase::IncomingRinging
+                                | CallPhase::Connecting
+                                | CallPhase::OutgoingProposing
+                                | CallPhase::OutgoingRinging
+                        )
+                    {
                         slot.phase = CallPhase::Connecting;
                         slot.peer_full_jid = Some(event.from.clone());
                         return vec![
@@ -366,7 +387,11 @@ impl CallEngine {
             }
             WaddleCallEventKind::SessionAccept { join, .. } => {
                 if let Some(slot) = self.slot.as_mut() {
-                    if slot.account_key == *account_key && slot.sid == event.sid {
+                    if slot.account_key == *account_key
+                        && slot.sid == event.sid
+                        && slot.peer_jid.eq_ignore_ascii_case(&sender_bare)
+                        && slot.phase == CallPhase::Connecting
+                    {
                         return vec![CallEffect::StartMedia {
                             sid: event.sid.clone(),
                             join: join.clone(),
@@ -380,7 +405,11 @@ impl CallEngine {
             | WaddleCallEventKind::Finish { .. }
             | WaddleCallEventKind::SessionTerminate { .. } => {
                 if let Some(slot) = self.slot.as_mut() {
-                    if slot.account_key == *account_key && slot.sid == event.sid {
+                    if slot.account_key == *account_key
+                        && slot.sid == event.sid
+                        && slot.peer_jid.eq_ignore_ascii_case(&sender_bare)
+                        && slot.phase != CallPhase::Ended
+                    {
                         slot.phase = CallPhase::Ended;
                         slot.phase_started_at = now;
                         slot.end_reason = Some("Call ended".into());
@@ -529,6 +558,12 @@ pub struct MediaSession {
     cmd_tx: mpsc::UnboundedSender<MediaCommand>,
 }
 
+impl Drop for MediaSession {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(MediaCommand::Close);
+    }
+}
+
 impl MediaSession {
     pub fn start(
         sid: String,
@@ -538,12 +573,33 @@ impl MediaSession {
         event_tx: async_channel::Sender<MediaEvent>,
     ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<MediaCommand>();
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         let close_tx = cmd_tx.clone();
-        runtime::register_media_shutdown(Box::new(move || {
-            let _ = close_tx.send(MediaCommand::Close);
-        }));
+        let hook_id = runtime::register_media_shutdown(
+            Box::new(move || {
+                let _ = close_tx.send(MediaCommand::Close);
+            }),
+            done_rx,
+        );
 
         runtime::spawn(async move {
+            struct ShutdownGuard {
+                hook_id: u64,
+                done_tx: tokio::sync::watch::Sender<bool>,
+            }
+            impl Drop for ShutdownGuard {
+                fn drop(&mut self) {
+                    let _ = self.done_tx.send(true);
+                    runtime::unregister_media_shutdown(self.hook_id);
+                }
+            }
+            let _guard = ShutdownGuard { hook_id, done_tx };
+
+            if crate::core::http::validate_livekit_url(&join.url).is_err() {
+                let _ = event_tx.send(MediaEvent::Failed { sid }).await;
+                return;
+            }
+
             let ice_servers = if let Some(client) = client {
                 tokio::time::timeout(Duration::from_secs(3), client.fetch_external_services())
                     .await
@@ -725,6 +781,59 @@ mod tests {
             CallPhase::IncomingRinging
         );
         assert_eq!(engine.slot.as_ref().unwrap().sid, "sid-aaa");
+    }
+
+    #[test]
+    fn on_xmpp_event_ignores_spoofed_peer_or_invalid_phase() {
+        let acc = AccountKey::derive("https://a.example", "alice@a.example");
+        let t0 = Instant::now();
+        let mut engine = CallEngine::default();
+        let _ = engine.start_outgoing(acc.clone(), "bob@a.example".into(), "sid-1".into(), t0);
+
+        // Wrong peer with matching sid must not terminate or alter phase.
+        let spoof_term = engine.on_xmpp_event(
+            &acc,
+            &WaddleCallEvent {
+                from: "mallory@evil.example/x".into(),
+                to: None,
+                sid: "sid-1".into(),
+                kind: WaddleCallEventKind::SessionTerminate { reason: None },
+            },
+            t0,
+        );
+        assert!(spoof_term.is_empty());
+        assert_eq!(
+            engine.slot.as_ref().unwrap().phase,
+            CallPhase::OutgoingProposing
+        );
+
+        // SessionAccept before Proceed (Connecting) is ignored.
+        let premature = engine.on_xmpp_event(
+            &acc,
+            &WaddleCallEvent {
+                from: "bob@a.example/phone".into(),
+                to: None,
+                sid: "sid-1".into(),
+                kind: WaddleCallEventKind::SessionAccept {
+                    media: WaddleCallMedia {
+                        audio: true,
+                        video: false,
+                    },
+                    join: waddle_xmpp_client_ffi::WaddleLiveKitJoin {
+                        url: "wss://lk.example".into(),
+                        room: "room-1".into(),
+                        identity: "bob".into(),
+                        token: "tok".into(),
+                    },
+                },
+            },
+            t0,
+        );
+        assert!(premature.is_empty());
+        assert_eq!(
+            engine.slot.as_ref().unwrap().phase,
+            CallPhase::OutgoingProposing
+        );
     }
 
     #[test]
