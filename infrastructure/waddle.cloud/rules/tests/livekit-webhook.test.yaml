@@ -1,0 +1,98 @@
+rule_files:
+  - waddle-reliability.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: an outside flood raises the rate-limit alert and not the signature alert
+    interval: 1m
+    input_series:
+      - series: 'waddle_call_webhook_events_total{outcome="rate_limited",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x5 500+500x10 5500x60'
+      - series: 'waddle_call_webhook_events_total{outcome="signature_failed",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x80'
+      - series: 'waddle_call_webhook_events_total{outcome="retryable_failure",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x80'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 12m
+        exp_samples:
+          - labels: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing",severity="warning",team="waddle"}'
+            value: 1
+      - expr: 'ALERTS{alertname="LiveKitWebhookRejections"}'
+        eval_time: 30m
+        exp_samples: []
+      # The flood stopped at 15m; the alert clears once it leaves the window.
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 25m
+        exp_samples: []
+
+  - name: one isolated refusal ages out before the rate-limit alert fires
+    interval: 1m
+    input_series:
+      # One 429 at 10m: a stalled body, or one room of a recovering SFU that
+      # was admitted on its retry a second later.
+      - series: 'waddle_call_webhook_events_total{outcome="rate_limited",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x9 1x50'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="pending",severity="warning",team="waddle"}'
+            value: 1
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 14m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 15m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 16m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 20m
+        exp_samples: []
+
+  - name: a retried burst that spans several scrapes does not fire the rate-limit alert
+    interval: 30s
+    input_series:
+      # A recovering SFU is refused for about a minute while its rooms retry:
+      # the refusals show in the scrapes at 10m, 10m30s and 11m, then stop.
+      - series: 'waddle_call_webhook_events_total{outcome="rate_limited",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x19 400 450 500x60'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="pending",severity="warning",team="waddle"}'
+            value: 1
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 15m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 16m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 20m
+        exp_samples: []
+
+  - name: signature failures and in-cluster overload do not raise the rate-limit alert
+    interval: 1m
+    input_series:
+      - series: 'waddle_call_webhook_events_total{outcome="rate_limited",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x40'
+      - series: 'waddle_call_webhook_events_total{outcome="signature_failed",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0+5x40'
+      - series: 'waddle_call_webhook_events_total{outcome="retryable_failure",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0+5x40'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 30m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRejections",alertstate="firing"}'
+        eval_time: 30m
+        exp_samples:
+          - labels: 'ALERTS{alertname="LiveKitWebhookRejections",alertstate="firing",severity="warning",team="waddle"}'
+            value: 1

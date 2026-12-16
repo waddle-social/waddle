@@ -1781,7 +1781,8 @@ pub enum WebhookOutcome {
     ForeignRoom,
     /// The signed event has no room to attribute.
     NoRoom,
-    /// The signature was valid, but the body did not decode as an event.
+    /// The signature was valid, but the body did not decode as an event; or
+    /// a body from outside the cluster was too large to read at all.
     DecodeFailed,
     /// A valid delivery's effects could not be completed and LiveKit was asked to retry.
     RetryableFailure,
@@ -1792,6 +1793,9 @@ pub enum WebhookOutcome {
     UnknownTenant,
     /// A delivery naming an isolated probe room, bypassing call processing.
     ProbeRoom,
+    /// A delivery from outside the cluster refused before authentication:
+    /// over a rate limit, or its body arrived too slowly.
+    RateLimited,
 }
 
 impl sealed::Sealed for WebhookOutcome {}
@@ -1812,6 +1816,7 @@ impl MetricAttribute for WebhookOutcome {
             Self::PermanentFailure => "permanent_failure",
             Self::UnknownTenant => "unknown_tenant",
             Self::ProbeRoom => "probe_room",
+            Self::RateLimited => "rate_limited",
         }
     }
 }

@@ -115,6 +115,7 @@ pub mod ingress_twins_durable;
 pub mod ingress_twins_observation;
 pub mod invite_effect_writer;
 pub mod isr_conformance_ws;
+pub mod livekit_webhook_ingress;
 pub mod migrate_control_db;
 pub mod multi_tenant_domain_routing;
 pub mod notification_effect_writer;
