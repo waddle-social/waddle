@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import social.waddle.android.R
 import social.waddle.android.client.store.TimelineItem
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.huddle.AvatarSize
 import social.waddle.android.ui.huddle.HuddleAvatar
@@ -142,6 +144,7 @@ internal fun MessageActionList(
         MessagePreview(item)
         if (target) QuickReactions(onReact = { emoji -> run { actions.onReact(emoji) }() })
         SheetDivider()
+        if (live && item.reactors.isNotEmpty()) WhoReacted(item)
         if (target) {
             SheetAction(Icons.AutoMirrored.Outlined.Reply, stringResource(R.string.action_reply), run(actions.onReply))
         }
@@ -184,6 +187,31 @@ internal fun MessageActionList(
         }
         SheetDivider()
         SheetAction(Icons.Outlined.Close, stringResource(R.string.action_cancel), actions.onDismiss)
+    }
+}
+
+/** "Who reacted" row that expands in place to each emoji with its reactors. */
+@Composable
+private fun WhoReacted(item: TimelineItem) {
+    var open by remember { mutableStateOf(false) }
+    SheetAction(Icons.Outlined.AddReaction, stringResource(R.string.action_who_reacted)) { open = !open }
+    if (!open) return
+    val names = LocalDisplayNames.current
+    val you = stringResource(R.string.reactor_you)
+    item.reactors.forEach { (emoji, reactors) ->
+        val label = reactors.joinToString(", ") { reactor ->
+            if (reactor.mine) you else names.labelOf(reactor.senderKey, reactor.senderKey.substringAfter('/'))
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Waddle.space.md),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
+                .padding(horizontal = Waddle.space.md, vertical = Waddle.space.xs),
+        ) {
+            Text(text = emoji, style = Waddle.type.body)
+            Text(text = label, style = Waddle.type.body, color = Waddle.colors.fg, modifier = Modifier.weight(1f))
+        }
     }
 }
 
