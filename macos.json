@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29956199,
+    "build": 29956900,
     "version": "0.1.0",
-    "length": 56936811,
-    "edSignature": "Rhdvf1daYb0m4gR7OHkgzdarBzUcPg5cYfPHM7JM4dcIBhorlmZbiZHaSexHcHTjHIOQJvsj8F0NqbVODu7vAQ==",
+    "length": 57223157,
+    "edSignature": "uqECJFlmfv8BL+Ng7YCWW6t9ZCqF1v5f1FaCHtXpYbWYWXkCfLB5kLrMMMAnrszF9Ybyh97MYZdLrnT92+nwAA==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29956199-0a5bf42/waddle-macos.dmg",
-    "notes": "feat(chat): load history on demand and keep encrypted previews inside one attachment (#3700)",
-    "publishedAt": "2026-12-15T22:11:14.779Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29956900-1678483/waddle-macos.dmg",
+    "notes": "feat(apple/ui): list who reacted from a reaction pill long press (#3714)",
+    "publishedAt": "2026-12-16T09:48:32.061Z"
   }
 }
