@@ -720,6 +720,9 @@ describe("viewer rendering — tiles and side surfaces", () => {
       expect(button).toMatch(/\saria-disabled="true"/);
       expect(button).not.toMatch(/\sdata-off="true"/);
       expect(button).toContain("[&amp;[aria-disabled=&#39;true&#39;]]:cursor_not-allowed");
+      // No press or hover feedback on a control that does nothing.
+      expect(button).toContain("[&amp;[aria-disabled=&#39;true&#39;]]:scale_1");
+      expect(button).toContain("[&amp;[aria-disabled=&#39;true&#39;]]:hover:bg_surface");
     }
     expect(html).not.toContain("Unmute microphone");
   });

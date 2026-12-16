@@ -225,7 +225,14 @@ const controlClass = cx(iconbtn({ size: "sm" }), css({
   _coarse: { width: "target", height: "target" },
   "&[data-off=true]": { bg: "color-mix(in srgb, {colors.danger} 18%, transparent)", color: "danger.text" },
   _disabled: { opacity: 0.5, cursor: "not-allowed" },
-  "&[aria-disabled='true']": { opacity: 0.5, cursor: "not-allowed" },
+  // No hover or press feedback on a control that does nothing.
+  "&[aria-disabled='true']": {
+    opacity: 0.5,
+    cursor: "not-allowed",
+    scale: "1",
+    _hover: { bg: "surface" },
+    "& svg": { translate: "0 0" },
+  },
 }));
 const hangupClass = cx(iconbtn({ size: "sm" }), css({
   marginLeft: "auto",
