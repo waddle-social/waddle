@@ -1880,7 +1880,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 34889) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 55527) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 51158) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_update_muji_presence() != 61666) {
@@ -3325,7 +3325,8 @@ public interface WaddleClientInterface {
      * `<reason><success/></reason>` to `mixer_jid`, the mixer the
      * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
-     * token it minted for `(room, identity)`; the call is idempotent.
+     * token it minted for `(room, identity)`; the call is idempotent:
+     * a session the server no longer holds is a successful leave.
      * Per XEP-0272 §Leaving, the bare MUC presence
      * ([`Self::update_muji_presence`] with neither flag) MUST go out
      * first.
@@ -6382,7 +6383,8 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      * `<reason><success/></reason>` to `mixer_jid`, the mixer the
      * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
-     * token it minted for `(room, identity)`; the call is idempotent.
+     * token it minted for `(room, identity)`; the call is idempotent:
+     * a session the server no longer holds is a successful leave.
      * Per XEP-0272 §Leaving, the bare MUC presence
      * ([`Self::update_muji_presence`] with neither flag) MUST go out
      * first.
@@ -18123,10 +18125,11 @@ enum class WaddleCallSessionTerminateOutcome {
      */
     OK,
     /**
-     * The server answered `forbidden` with the Waddle Jingle handler's
-     * "terminator is not a participant" text: the call registry entry
-     * is already gone (crashed peer, recovered session). Callers treat
-     * this like success for the message-level `<finish/>` bookend.
+     * The server no longer holds the session: it answered XEP-0166
+     * `unknown-session`, or `forbidden` with the Waddle Jingle
+     * handler's "terminator is not a participant" text (server
+     * restart, crashed peer, recovered session). Callers treat this
+     * like success for the message-level `<finish/>` bookend.
      */
     ORPHANED,
     /**
