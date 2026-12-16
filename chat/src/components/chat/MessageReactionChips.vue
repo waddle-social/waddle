@@ -24,7 +24,14 @@ function labels(nicks: readonly string[]): string[] {
 const emit = defineEmits<{
   react: [emoji: string];
   add: [];
+  /** A touch is held on a chip (`true`) or let go (`false`); the row's
+   * long-press then shows who reacted instead of the plain action list. */
+  holdChip: [held: boolean];
 }>();
+
+function holdChip(event: PointerEvent, held: boolean) {
+  if (event.pointerType === "touch") emit("holdChip", held);
+}
 
 function userIsReactor(nicks: readonly string[]): boolean {
   return isReactor(nicks, props.currentUser);
@@ -146,6 +153,9 @@ onBeforeUnmount(() => {
       :aria-label="reactionAriaLabel(emoji, labels(nicks))"
       :aria-pressed="userIsReactor(nicks)"
       @click="emit('react', emoji)"
+      @pointerdown="(event) => holdChip(event, true)"
+      @pointerup="(event) => holdChip(event, false)"
+      @pointercancel="(event) => holdChip(event, false)"
       @pointerenter="(event) => showReactionFromPointer(emoji, nicks, event)"
       @pointerleave="() => hideReactionTooltip(emoji)"
       @focusin="(event) => showReactionFromFocus(emoji, nicks, event)"

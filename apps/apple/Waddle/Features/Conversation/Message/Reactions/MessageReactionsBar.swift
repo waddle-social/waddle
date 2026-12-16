@@ -64,6 +64,14 @@ struct MessageReactionPill: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: reaction.includesMine)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .help(reaction.reactors.joined(separator: ", "))
+        // Touch has no hover help: a long press lists who reacted.
+        .contextMenu {
+            Section("\(reaction.emoji) reacted") {
+                ForEach(Array(reaction.reactors.enumerated()), id: \.offset) { _, name in
+                    Text(name)
+                }
+            }
+        }
         .accessibilityLabel(Text(MessageAccessibilityText.label(for: reaction)))
         .accessibilityAddTraits(reaction.includesMine ? .isSelected : [])
         .accessibilityHint(Text(reaction.includesMine ? "Removes your reaction" : "Adds this reaction"))

@@ -22,6 +22,12 @@ data class ReactionGroup(
     val mine: Boolean,
 )
 
+/**
+ * One sender behind a [ReactionGroup]: [senderKey] is the occupant JID in
+ * a room (the nick is the resource) or the bare JID in 1:1. Display only.
+ */
+data class Reactor(val senderKey: String, val mine: Boolean)
+
 /** A row whose content was removed; the UI renders a placeholder. */
 sealed interface MessageTombstone {
     /** XEP-0424: retracted by its own sender. */
@@ -47,6 +53,8 @@ data class TimelineItem(
     val source: TimelineSource,
     /** XEP-0444 aggregation, first-reacted emoji order. */
     val reactions: List<ReactionGroup> = emptyList(),
+    /** Who is behind each [reactions] emoji, in first-reacted order. */
+    val reactors: Map<String, List<Reactor>> = emptyMap(),
     /** XEP-0308: [body] is a correction of the original send. */
     val edited: Boolean = false,
     /** Set when retracted/moderated; UI must not render [body]. */

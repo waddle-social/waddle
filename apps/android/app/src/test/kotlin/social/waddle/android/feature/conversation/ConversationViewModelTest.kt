@@ -80,6 +80,12 @@ class ConversationViewModelTest {
             markDisplayedCalls += 1
         }
 
+        val threadReads = mutableListOf<String>()
+
+        override suspend fun markThreadRead(threadId: String) {
+            threadReads += threadId
+        }
+
         var reactionResult: VerbResult = VerbResult.Ok
         val reactionCalls = mutableListOf<Pair<String, String>>()
 
@@ -491,6 +497,27 @@ class ConversationViewModelTest {
         // must be author-assigned or the mutation cannot apply remotely.
         assertEquals("origin-id", dmViewModel.actionTargetIdOf(item))
         assertEquals("origin-id", dmViewModel.threadIdFor(item))
+    }
+
+    @Test
+    fun `opening a room thread marks that thread read`() = runTest {
+        val threadViewModel = ConversationViewModel(
+            feedDispatcher = Dispatchers.Main,
+            conversationJid = ROOM_JID,
+            isGroupchat = true,
+            timeline = store.timeline(ROOM_JID),
+            events = events,
+            unreadStore = unreadStore,
+            io = io,
+            threadId = "t1",
+            clock = { 1_000L },
+        )
+        runCurrent()
+
+        threadViewModel.onConversationVisible()
+        runCurrent()
+
+        assertEquals(listOf("t1"), io.threadReads)
     }
 
     @Test

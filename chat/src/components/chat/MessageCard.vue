@@ -439,9 +439,26 @@ function copyText() {
   );
 }
 
+// Holding a reaction chip long-presses into the reactor list, since touch has
+// no hover tooltip to show who reacted.
+const reactionChipHeld = ref(false);
+const sheetInitialView = ref<"actions" | "reactors">("actions");
+watch(sheetOpen, (open) => {
+  if (!open) sheetInitialView.value = "actions";
+});
+const sheetReactions = computed(() => {
+  const out: Record<string, string[]> = {};
+  for (const [emoji, nicks] of Object.entries(props.message.reactions ?? {})) {
+    out[emoji] = nicks.map(reactorLabel);
+  }
+  return out;
+});
+
 const gestures = useMessageGestures({
   onLongPress: () => {
-    if (!isUnsent.value) openSheet();
+    if (isUnsent.value) return;
+    sheetInitialView.value = reactionChipHeld.value ? "reactors" : "actions";
+    openSheet();
   },
   onSwipeLeft: () => {
     // Right-to-left drag opens (or enters) the thread for this message.
@@ -1132,6 +1149,7 @@ watch(bubbleEl, (row, previous) => {
       :can-add="!isUnsent"
       @react="(emoji) => emit('react', message.id, emoji)"
       @add="addReaction"
+      @hold-chip="(held) => (reactionChipHeld = held)"
     />
 
     <MessageSafetyScores
@@ -1249,6 +1267,8 @@ watch(bubbleEl, (row, previous) => {
     :is-self="message.isSelf"
     :hide-thread-action="threadActionHidden"
     :can-delete="canDelete"
+    :reactions="sheetReactions"
+    :initial-view="sheetInitialView"
     @react="react"
     @reply="startReplyFromMenu"
     @reply-in-thread="startReplyInThreadFromMenu"
