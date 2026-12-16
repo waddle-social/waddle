@@ -30,7 +30,7 @@ test("the scheduled runner allows just the generators that ship chart and Swift 
   expect(outputs).toContain("apps/apple/Waddle.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved");
 });
 
-test.each(["", "@sha256:" + "a".repeat(64)])("an SFU bump updates chart metadata without moving the deployment selector (%s)", (digest) => {
+test.each(["", "@sha256:" + "a".repeat(64)])("an SFU bump updates chart metadata without moving the deployment selector, and only with a digest (%s)", (digest) => {
   const dir = mkdtempSync(join(tmpdir(), "livekit-chart-"));
   try {
     const metadata = read(chart + "/Chart.yaml");
@@ -52,6 +52,11 @@ test.each(["", "@sha256:" + "a".repeat(64)])("an SFU bump updates chart metadata
     writeFileSync(path, metadata);
     const command = [process.execPath, resolve("scripts/sync-livekit-chart.ts")];
     const run = () => Bun.spawnSync(command, { cwd: dir, stderr: "inherit" }).exitCode;
+    if (digest === "") {
+      expect(Bun.spawnSync(command, { cwd: dir, stderr: "ignore" }).exitCode).not.toBe(0);
+      expect(read(path)).toBe(metadata);
+      return;
+    }
     expect(run()).toBe(0);
     const updated = yaml(read(path));
     const [major, minor, patch] = original.version.split(".");
