@@ -190,6 +190,7 @@
     "apps/linux/env.cue",
     "apps/linux/rust-toolchain.toml",
     "apps/linux/src/**",
+    "apps/linux/vendor/**",
     "ci/*.cue",
     "ci/cache/nix-shell-hook.sh",
     "ci/contributors/*.cue",
