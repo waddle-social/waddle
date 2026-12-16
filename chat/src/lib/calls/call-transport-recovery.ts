@@ -14,9 +14,10 @@ export type CallTransportRecovery = {
  * LiveKit, not the XMPP stream, so a server restart alone must not end a
  * healthy call (#2533): a call whose media is connected is kept, and the
  * engine's own disconnect handler ends it if LiveKit drops. A call whose
- * media has not connected by the end of the grace is torn down, since
- * nothing else would end it. The caller ends the call itself when the
- * stream fails for good.
+ * media is not connected at the end of the grace is torn down, since
+ * nothing else would end it. Each loss of the stream, a failed reconnect
+ * attempt included, starts a grace unless one is already running. The
+ * caller ends the call itself when the stream fails for good.
  */
 export function createCallTransportRecovery(options: {
   isCallActive(): boolean;

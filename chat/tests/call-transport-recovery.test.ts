@@ -108,7 +108,7 @@ describe("call transport recovery", () => {
     expect(teardown).not.toHaveBeenCalled();
   });
 
-  test("checks once: a call kept for its media is left to the engine to end", () => {
+  test("a grace that found media connected does not check again by itself", () => {
     const { clock, recovery, setMediaConnected, teardown } = setup();
     setMediaConnected(true);
     recovery.onTransportLost();
@@ -118,6 +118,20 @@ describe("call transport recovery", () => {
     clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS * 10);
 
     expect(teardown).not.toHaveBeenCalled();
+  });
+
+  test("a later loss of the stream starts a new grace", () => {
+    const { clock, recovery, setMediaConnected, teardown } = setup();
+    setMediaConnected(true);
+    recovery.onTransportLost();
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
+
+    // A failed reconnect attempt reports the stream lost again.
+    setMediaConnected(false);
+    recovery.onTransportLost();
+    clock.advanceBy(CALL_MEDIA_CONNECT_GRACE_MS);
+
+    expect(teardown).toHaveBeenCalledTimes(1);
   });
 
   test("session readiness cancels deferred teardown", () => {

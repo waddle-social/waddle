@@ -923,6 +923,12 @@ export class BrowserXmppClient {
       // never restart the loop (F1).
       onExhausted: () => {
         this.armOnlineRecovery();
+        // The signalling plane is not coming back on its own. A call kept
+        // for its healthy media (#2533) must not outlive it: the peer's
+        // hangup could no longer reach this client. This holds when the
+        // browser reports offline too: media that is still connected
+        // means that report is wrong, and then nothing would retry.
+        this.teardownCallAfterTransportLoss();
         if (browserOffline()) {
           // C2: the truthful state is offline, not a terminal error —
           // and the armed `online` listener retries when the network
@@ -933,13 +939,6 @@ export class BrowserXmppClient {
           });
           return;
         }
-        // The signalling plane is not coming back on its own. A call kept
-        // for its healthy media (#2533) must not outlive it: the peer's
-        // hangup could no longer reach this client, and the banner below
-        // asks for a reload that would drop the call anyway. Offline is
-        // left alone above: LiveKit drops by itself there, and the network
-        // returning reconnects with a fresh budget.
-        this.teardownCallAfterTransportLoss();
         this.emitStatus({
           state: "error",
           detail: "We couldn't reconnect after several attempts. Check your connection, then reload to try again.",

@@ -49,6 +49,8 @@ function stubRoom() {
     connectCalls,
     handlers,
     offCalls,
+    // As livekit-client's Room reports it: the engine reads this.
+    state: ConnectionState.Disconnected as ConnectionState,
     get disconnectCalls() {
       return disconnectCalls;
     },
@@ -64,6 +66,7 @@ function stubRoom() {
     removeAllListeners() {},
     async connect(url: string, token: string, opts?: RoomConnectOptions) {
       connectCalls.push({ url, token, opts });
+      room.state = ConnectionState.Connected;
     },
     localParticipant: {
       identity: "alice@waddle.test/desktop",
@@ -77,6 +80,7 @@ function stubRoom() {
     remoteParticipants: new Map(),
     async disconnect() {
       disconnectCalls += 1;
+      room.state = ConnectionState.Disconnected;
     },
   };
   return room;
@@ -476,13 +480,26 @@ describe("CallEngine.connect — XEP-0215 ICE injection", () => {
 });
 
 describe("CallEngine.connected (#2533)", () => {
+  /** Move the room to `state` the way LiveKit does: set it, then announce it. */
+  function enter(room: ReturnType<typeof stubRoom>, state: ConnectionState): void {
+    room.state = state;
+    const onConnectionStateChanged = room.handlers.get(RoomEvent.ConnectionStateChanged) as
+      | ((state: ConnectionState) => void)
+      | undefined;
+    onConnectionStateChanged?.(state);
+  }
+
   test("is false until the LiveKit connect completes, and true after it", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const room = stubRoom();
-    room.connect = async () => gate;
+    room.connect = async () => {
+      room.state = ConnectionState.Connecting;
+      await gate;
+      room.state = ConnectionState.Connected;
+    };
     const engine = engineWith(room);
     expect(engine.connected).toBe(false);
 
@@ -492,21 +509,24 @@ describe("CallEngine.connected (#2533)", () => {
 
     release();
     await connecting;
+    expect(room.state).toBe(ConnectionState.Connected);
     expect(engine.connected).toBe(true);
   });
 
-  test("stays true while LiveKit reconnects on its own", async () => {
-    const room = stubRoom();
-    const engine = engineWith(room);
-    await engine.connect(join(), { audio: false, video: false });
-    const onConnectionStateChanged = room.handlers.get(RoomEvent.ConnectionStateChanged) as
-      | ((state: ConnectionState) => void)
-      | undefined;
+  test.each([ConnectionState.Reconnecting, ConnectionState.SignalReconnecting])(
+    "stays true while LiveKit is %s on its own, and after it reconnects",
+    async (state) => {
+      const room = stubRoom();
+      const engine = engineWith(room);
+      await engine.connect(join(), { audio: false, video: false });
 
-    onConnectionStateChanged?.(ConnectionState.Reconnecting);
+      enter(room, state);
+      expect(engine.connected).toBe(true);
 
-    expect(engine.connected).toBe(true);
-  });
+      enter(room, ConnectionState.Connected);
+      expect(engine.connected).toBe(true);
+    },
+  );
 
   test("is false once LiveKit reports the disconnect", async () => {
     const room = stubRoom();
@@ -516,6 +536,8 @@ describe("CallEngine.connected (#2533)", () => {
       | ((reason?: DisconnectReason) => Promise<void>)
       | undefined;
 
+    // LiveKit sets the state before it emits the event.
+    room.state = ConnectionState.Disconnected;
     await onDisconnected?.(DisconnectReason.SERVER_SHUTDOWN);
 
     expect(engine.connected).toBe(false);
@@ -542,10 +564,10 @@ describe("CallEngine.connected (#2533)", () => {
     expect(engine.connected).toBe(false);
   });
 
-  test("is false for a held room that has already disconnected", async () => {
+  test("is false for a held room that has disconnected without the engine hearing of it", async () => {
     // A disconnect that lands before the engine has taken the room is not
     // delivered to it; the room's own state still says it is dead.
-    const room = Object.assign(stubRoom(), { state: ConnectionState.Connected });
+    const room = stubRoom();
     const engine = engineWith(room);
     await engine.connect(join(), { audio: false, video: false });
     expect(engine.connected).toBe(true);

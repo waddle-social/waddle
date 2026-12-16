@@ -51,7 +51,7 @@ import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import { useCallEngine } from "../src/lib/calls/use-call-engine";
 import { connectionStore } from "../src/lib/connection-store";
 import { occupantJidDirectory } from "../src/lib/avatars/author-jid";
-import { DisconnectReason } from "./helpers/connected-livekit";
+import { ConnectionState, DisconnectReason } from "./helpers/connected-livekit";
 import type { WaddleSession } from "../src/lib/server-auth";
 import { __resetCallLifecycleTelemetryForTesting } from "../src/lib/calls/call-lifecycle-telemetry";
 import { __setFaroForTesting } from "../src/lib/telemetry";
@@ -2284,57 +2284,127 @@ describe("MUC group call", () => {
     return { events, client };
   }
 
-  test("a call whose LiveKit room is held outlives the grace of an XMPP outage (#2533)", async () => {
-    const { events, client } = clientWithParkedReconnect();
+  /**
+   * Run `body` under fake timers with the shared call engine holding a
+   * LiveKit room in `state` (or no room), and always put both back.
+   */
+  async function duringOutage(
+    state: ConnectionState | null,
+    body: (room: { disconnect: ReturnType<typeof mock> }) => Promise<void> | void,
+  ): Promise<void> {
     const engine = useCallEngine().engine as unknown as { room: object | null };
-    activeGroupCallDuringOutage("held-through-restart");
-    engine.room = {};
+    const room = {
+      state,
+      disconnect: mock(async () => undefined),
+      off: () => room,
+      localParticipant: { getTrackPublication: () => undefined },
+    };
+    engine.room = state === null ? null : room;
     jest.useFakeTimers();
     try {
-      events.emitDisconnected();
-      jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS * 3);
-
-      expect($callState.get()).toMatchObject({ phase: "active", sid: "held-through-restart" });
+      await body(room);
     } finally {
       jest.useRealTimers();
       engine.room = null;
       $callState.set({ phase: "idle" });
     }
+  }
+
+  test("a call whose LiveKit room is connected outlives the grace of an XMPP outage (#2533)", async () => {
+    const { events, client } = clientWithParkedReconnect();
+    await duringOutage(ConnectionState.Connected, (room) => {
+      activeGroupCallDuringOutage("held-through-restart");
+
+      events.emitDisconnected();
+      jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS * 3);
+
+      expect($callState.get()).toMatchObject({ phase: "active", sid: "held-through-restart" });
+      expect(room.disconnect).not.toHaveBeenCalled();
+    });
     await client.disconnect();
   });
 
-  test("a call with no LiveKit room is ended when the grace of an XMPP outage runs out", async () => {
+  test.each([
+    ["no LiveKit room", null],
+    ["a LiveKit room that has disconnected", ConnectionState.Disconnected],
+  ])("a call with %s is ended when the grace of an XMPP outage runs out", async (_name, state) => {
     const { events, client } = clientWithParkedReconnect();
-    activeGroupCallDuringOutage("never-connected");
-    jest.useFakeTimers();
-    try {
+    await duringOutage(state, async () => {
+      activeGroupCallDuringOutage("media-not-connected");
+
       events.emitDisconnected();
       expect($callState.get().phase).toBe("active");
       jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS);
-    } finally {
-      jest.useRealTimers();
-    }
-    await flushCallSideEffects();
+      await flushCallSideEffects();
 
-    expect($callState.get().phase).not.toBe("active");
+      expect($callState.get().phase).not.toBe("active");
+    });
     await client.disconnect();
   });
 
-  test("giving up on reconnecting ends a call kept through the outage", async () => {
+  test.each([
+    ["online", true],
+    ["offline", false],
+  ])(
+    "giving up on reconnecting ends a kept call and leaves its LiveKit room (browser reports %s)",
+    async (_name, onLine) => {
+      const { events, client } = clientWithParkedReconnect();
+      // Other suites replace or remove the global, so own it for this test.
+      const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine } });
+      try {
+        await duringOutage(ConnectionState.Connected, async (room) => {
+          activeGroupCallDuringOutage("xmpp-gone-for-good");
+          events.emitDisconnected();
+          jest.advanceTimersByTime(CALL_MEDIA_CONNECT_GRACE_MS);
+          expect($callState.get().phase).toBe("active");
+
+          client.reconnect.deps.onExhausted();
+          await flushCallSideEffects();
+
+          expect($callState.get().phase).not.toBe("active");
+          expect(room.disconnect).toHaveBeenCalledTimes(1);
+        });
+      } finally {
+        if (before) Object.defineProperty(globalThis, "navigator", before);
+        else Reflect.deleteProperty(globalThis, "navigator");
+      }
+      await client.disconnect();
+    },
+  );
+
+  test("giving up on reconnecting keeps a 1:1 call's terminate for the next session", async () => {
     const { events, client } = clientWithParkedReconnect();
-    const engine = useCallEngine().engine as unknown as { room: object | null };
-    activeGroupCallDuringOutage("xmpp-gone-for-good");
-    engine.room = {};
-    events.emitDisconnected();
-    expect($callState.get().phase).toBe("active");
-    // The stub room has no disconnect(); the engine's own teardown is not
-    // what this test is about.
-    engine.room = null;
+    await duringOutage(ConnectionState.Connected, async (room) => {
+      $callState.set({
+        phase: "active",
+        peer: "bob@waddle.test/desktop",
+        sid: "dm-xmpp-gone",
+        media: audioVideo,
+        join: {
+          url: "wss://livekit.test",
+          room: "dm-room",
+          identity: "alice@waddle.test/web",
+          token: "jwt.payload.sig",
+        },
+        kind: "dm",
+        initiator: "alice@waddle.test/web",
+      });
+      events.emitDisconnected();
 
-    client.reconnect.deps.onExhausted();
-    await flushCallSideEffects();
+      client.reconnect.deps.onExhausted();
+      await flushCallSideEffects();
 
-    expect($callState.get().phase).not.toBe("active");
+      expect($callState.get()).toEqual({ phase: "idle" });
+      expect(room.disconnect).toHaveBeenCalledTimes(1);
+    });
+    const sender = mockSender();
+    await flushPendingDmCallTerminate(sender);
+    expect(sender.send_call_session_terminate).toHaveBeenCalledWith(
+      "bob@waddle.test/desktop",
+      "dm-xmpp-gone",
+      "gone",
+    );
     await client.disconnect();
   });
 
