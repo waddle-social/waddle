@@ -13,7 +13,6 @@ use thiserror::Error;
 use url::{Host, Url};
 
 pub const MAX_REDIRECTS: usize = 5;
-pub const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);

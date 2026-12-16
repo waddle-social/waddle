@@ -15,7 +15,7 @@ use gpui_kit::{
     div,
     prelude::{FluentBuilder, ParentElement, Styled},
     px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
-    StatefulInteractiveElement, Subscription, Window,
+    StatefulInteractiveElement, Subscription, TestSupportExt, Window,
 };
 use waddle_client_session::{Delivery, TimelineItem};
 
@@ -292,6 +292,7 @@ impl gpui_kit::Render for ChatTimelineView {
                     div()
                         .id("thread-drawer")
                         .role(Role::Complementary)
+                        .test_support()
                         .w(px(320.))
                         .h_full()
                         .border_l_1()
@@ -425,6 +426,7 @@ fn render_message_card(
     let is_pinned = acc.is_some_and(|a| a.pins.is_pinned(conv_jid, &ref_id));
 
     let failed = item.delivery == Delivery::Failed;
+    let can_retry = failed && !acc.is_some_and(|a| a.outbox.is_ephemeral_failed(item.key.as_str()));
     let actions = available_message_actions(MessageActionContext {
         own: item.own,
         retracted: item.retracted,
@@ -435,7 +437,7 @@ fn render_message_card(
         is_pinned,
         is_moderator: false,
         failed,
-        can_retry: failed,
+        can_retry,
     });
 
     let (display_body, is_action) = format_display_body(&item.sender, &item.body);
@@ -545,13 +547,9 @@ fn render_message_card(
     // Attachments (encrypted XEP-0448 & plain XEP-0363/0446).
     for (att_ix, att) in item.attachments.iter().enumerate() {
         let label = att.name.clone().unwrap_or_else(|| "Attachment".to_owned());
-        if let Some(enc) = &att.encryption {
+        if att.encryption.is_some() {
             let app_dec = app_handle.clone();
-            let url = att.url.clone();
-            let cipher = enc.cipher.clone();
-            let key_b64 = enc.key_b64.clone();
-            let iv_b64 = enc.iv_b64.clone();
-            let hashes = enc.sha256_b64.clone();
+            let attachment = att.clone();
             let fname = label.clone();
             content = content.child(
                 div()
@@ -574,11 +572,7 @@ fn render_message_card(
                                 app_dec.update(cx, |app, cx| {
                                     app.decrypt_and_open_attachment(
                                         AttachmentDecryptRequest {
-                                            url: url.clone(),
-                                            cipher: cipher.clone(),
-                                            key_b64: key_b64.clone(),
-                                            iv_b64: iv_b64.clone(),
-                                            hashes: hashes.clone(),
+                                            attachment: attachment.clone(),
                                             filename: fname.clone(),
                                         },
                                         cx,

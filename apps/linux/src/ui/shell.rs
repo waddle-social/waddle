@@ -20,8 +20,14 @@ use crate::core::session::calls::CallPhase;
 use crate::core::session::{connection_banner_text, ConversationKind};
 use crate::core::settings::ServersView;
 use crate::theme::{avatar_tint_index, polar_tokens};
+use crate::ui::admin::AdminView;
 use crate::ui::app::{AppModel, OverlayModal, SurfaceTab};
+use crate::ui::calendar::CalendarView;
+use crate::ui::calls::CallsView;
 use crate::ui::chat::ChatWorkspaceView;
+use crate::ui::dialogs::{PreferencesView, QuickSwitcherView, ShortcutsView};
+use crate::ui::feed::FeedView;
+use crate::ui::inbox::InboxView;
 use crate::ui::media::{GifPickerView, StickerPickerView};
 use crate::ui::people::{PeopleView, PersonSheetView, ProfileDialogView};
 use crate::ui::rooms::{CreateRoomView, RemoteServersView, RoomDetailsView};
@@ -34,12 +40,20 @@ use crate::ui::shortcuts::{
 pub struct WaddleWindow {
     pub app: Entity<AppModel>,
     chat: Entity<ChatWorkspaceView>,
+    inbox: Entity<InboxView>,
+    feed: Entity<FeedView>,
+    calendar: Entity<CalendarView>,
     people: Entity<PeopleView>,
     gif_picker: Entity<GifPickerView>,
     sticker_picker: Entity<StickerPickerView>,
     profile_dialog: Entity<ProfileDialogView>,
     create_room: Entity<CreateRoomView>,
     remote_servers: Entity<RemoteServersView>,
+    admin_view: Entity<AdminView>,
+    calls_view: Entity<CallsView>,
+    preferences: Entity<PreferencesView>,
+    shortcuts: Entity<ShortcutsView>,
+    quick_switcher: Entity<QuickSwitcherView>,
     room_details: Option<(String, Entity<RoomDetailsView>)>,
     person_sheet: Option<(String, Entity<PersonSheetView>)>,
     show_plus_menu: bool,
@@ -48,21 +62,37 @@ pub struct WaddleWindow {
 impl WaddleWindow {
     pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| ChatWorkspaceView::new(app.clone(), window, cx));
+        let inbox = cx.new(|cx| InboxView::new(app.clone(), window, cx));
+        let feed = cx.new(|cx| FeedView::new(app.clone(), window, cx));
+        let calendar = cx.new(|cx| CalendarView::new(app.clone(), window, cx));
         let people = cx.new(|cx| PeopleView::new(app.clone(), window, cx));
         let gif_picker = cx.new(|cx| GifPickerView::new(app.clone(), window, cx));
         let sticker_picker = cx.new(|cx| StickerPickerView::new(app.clone(), window, cx));
         let profile_dialog = cx.new(|cx| ProfileDialogView::new(app.clone(), window, cx));
         let create_room = cx.new(|cx| CreateRoomView::new(app.clone(), window, cx));
         let remote_servers = cx.new(|cx| RemoteServersView::new(app.clone(), window, cx));
+        let admin_view = cx.new(|cx| AdminView::new(app.clone(), window, cx));
+        let calls_view = cx.new(|cx| CallsView::new(app.clone(), window, cx));
+        let preferences = cx.new(|cx| PreferencesView::new(app.clone(), window, cx));
+        let shortcuts = cx.new(|cx| ShortcutsView::new(app.clone(), window, cx));
+        let quick_switcher = cx.new(|cx| QuickSwitcherView::new(app.clone(), window, cx));
         Self {
             app,
             chat,
+            inbox,
+            feed,
+            calendar,
             people,
             gif_picker,
             sticker_picker,
             profile_dialog,
             create_room,
             remote_servers,
+            admin_view,
+            calls_view,
+            preferences,
+            shortcuts,
+            quick_switcher,
             room_details: None,
             person_sheet: None,
             show_plus_menu: false,
@@ -102,7 +132,6 @@ impl gpui_kit::Render for WaddleWindow {
             active_banner,
             status_banner,
             call_slot,
-            modal_fallback_title,
             room_details_target,
             person_sheet_target,
             modal_kind_tag,
@@ -112,20 +141,20 @@ impl gpui_kit::Render for WaddleWindow {
                 connection_banner_text(acc.status(), acc.reconnect.state()).map(str::to_owned)
             });
             let slot = model.coordinator.calls.engine.slot.clone();
-            let (mtitle, rd_jid, ps_jid, kind_tag) = match &model.modal {
-                OverlayModal::None => (None, None, None, 0),
-                OverlayModal::GifPicker => (None, None, None, 1),
-                OverlayModal::StickerPicker => (None, None, None, 2),
-                OverlayModal::Profile => (None, None, None, 3),
-                OverlayModal::CreateRoom => (None, None, None, 4),
-                OverlayModal::RemoteServers => (None, None, None, 5),
-                OverlayModal::RoomDetails(j) => (None, Some(j.clone()), None, 6),
-                OverlayModal::PersonSheet(j) => (None, None, Some(j.clone()), 7),
-                OverlayModal::QuickSwitcher => (Some("Quick Switcher (Ctrl+K)"), None, None, 8),
-                OverlayModal::Preferences => (Some("Preferences"), None, None, 8),
-                OverlayModal::Shortcuts => (Some("Keyboard Shortcuts"), None, None, 8),
-                OverlayModal::Admin => (Some("Admin Console"), None, None, 8),
-                OverlayModal::Calls => (Some("Voice Call"), None, None, 8),
+            let (rd_jid, ps_jid, kind_tag) = match &model.modal {
+                OverlayModal::None => (None, None, 0),
+                OverlayModal::GifPicker => (None, None, 1),
+                OverlayModal::StickerPicker => (None, None, 2),
+                OverlayModal::Profile => (None, None, 3),
+                OverlayModal::CreateRoom => (None, None, 4),
+                OverlayModal::RemoteServers => (None, None, 5),
+                OverlayModal::RoomDetails(j) => (Some(j.clone()), None, 6),
+                OverlayModal::PersonSheet(j) => (None, Some(j.clone()), 7),
+                OverlayModal::QuickSwitcher => (None, None, 8),
+                OverlayModal::Preferences => (None, None, 9),
+                OverlayModal::Shortcuts => (None, None, 10),
+                OverlayModal::Admin => (None, None, 11),
+                OverlayModal::Calls => (None, None, 12),
             };
             (
                 model.coordinator.registry.order.clone(),
@@ -138,7 +167,6 @@ impl gpui_kit::Render for WaddleWindow {
                 banner,
                 model.status_banner.clone(),
                 slot,
-                mtitle,
                 rd_jid,
                 ps_jid,
                 kind_tag,
@@ -190,11 +218,13 @@ impl gpui_kit::Render for WaddleWindow {
                     cx.notify();
                 });
             }))
-            .on_action(cx.listener(|this, _: &QuickSwitcher, _, cx| {
+            .on_action(cx.listener(|this, _: &QuickSwitcher, window, cx| {
                 this.app.update(cx, |app, cx| {
                     app.modal = OverlayModal::QuickSwitcher;
                     cx.notify();
                 });
+                let h = this.quick_switcher.read(cx).focus_query(cx);
+                h.focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| {
                 this.app.update(cx, |app, cx| {
@@ -238,6 +268,7 @@ impl gpui_kit::Render for WaddleWindow {
             let mut rail = div()
                 .id("account-rail")
                 .role(Role::Navigation)
+                .test_support()
                 .w(px(56.))
                 .h_full()
                 .py(px(10.))
@@ -303,7 +334,6 @@ impl gpui_kit::Render for WaddleWindow {
         // 3. Main workspace column (banners, active call HUD, active surface, overlay modal).
         let app_retry = self.app.clone();
         let app_dismiss_err = self.app.clone();
-        let app_close_modal = self.app.clone();
         let sidebar_btn_app = self.app.clone();
 
         let mut main_col = div()
@@ -394,6 +424,8 @@ impl gpui_kit::Render for WaddleWindow {
             main_col = main_col.child(
                 div()
                     .id("active-call-hud")
+                    .role(Role::Status)
+                    .test_support()
                     .px(px(14.))
                     .py(px(8.))
                     .bg(tokens.live_subtle)
@@ -471,17 +503,9 @@ impl gpui_kit::Render for WaddleWindow {
 
         main_col = main_col.child(match surface {
             SurfaceTab::Chat => self.chat.clone().into_any_element(),
-            SurfaceTab::Inbox => {
-                surface_placeholder("Inbox", "Unread conversations sorted by recency", cx)
-            }
-            SurfaceTab::Feed => surface_placeholder(
-                "Community Feed & Stories",
-                "Updates and active stories across your spaces",
-                cx,
-            ),
-            SurfaceTab::Calendar => {
-                surface_placeholder("Calendar", "90-day community agenda and RSVP manager", cx)
-            }
+            SurfaceTab::Inbox => self.inbox.clone().into_any_element(),
+            SurfaceTab::Feed => self.feed.clone().into_any_element(),
+            SurfaceTab::Calendar => self.calendar.clone().into_any_element(),
             SurfaceTab::People => self.people.clone().into_any_element(),
         });
 
@@ -501,35 +525,12 @@ impl gpui_kit::Render for WaddleWindow {
                     main_col = main_col.child(ps.clone());
                 }
             }
-            _ => {
-                if let Some(title) = modal_fallback_title {
-                    main_col = main_col.child(
-                        div()
-                            .id("modal-overlay-bar")
-                            .px(px(16.))
-                            .py(px(12.))
-                            .bg(tokens.surface_2)
-                            .border_t_1()
-                            .border_color(tokens.border)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(Label::new(title).text_sm().font_semibold())
-                            .child(
-                                Button::new("modal-close")
-                                    .secondary()
-                                    .with_size(Size::XSmall)
-                                    .label("Close (Esc)")
-                                    .on_click(move |_, _, cx| {
-                                        app_close_modal.update(cx, |app, cx| {
-                                            app.modal = OverlayModal::None;
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    );
-                }
-            }
+            8 => main_col = main_col.child(self.quick_switcher.clone()),
+            9 => main_col = main_col.child(self.preferences.clone()),
+            10 => main_col = main_col.child(self.shortcuts.clone()),
+            11 => main_col = main_col.child(self.admin_view.clone()),
+            12 => main_col = main_col.child(self.calls_view.clone()),
+            _ => {}
         }
 
         shell.child(main_col).into_any_element()
@@ -625,6 +626,7 @@ impl WaddleWindow {
         div()
             .id("waddle-sidebar")
             .role(Role::Navigation)
+            .test_support()
             .w(px(264.))
             .h_full()
             .bg(tokens.surface)
@@ -917,23 +919,4 @@ impl WaddleWindow {
                     ),
             )
     }
-}
-
-fn surface_placeholder(
-    title: &'static str,
-    subtitle: &'static str,
-    cx: &gpui_kit::App,
-) -> gpui_kit::AnyElement {
-    let tokens = polar_tokens(cx);
-    div()
-        .id("surface-placeholder")
-        .flex_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .child(Label::new(title).text_lg().font_bold())
-        .child(Label::new(subtitle).text_sm().text_color(tokens.fg_muted))
-        .into_any_element()
 }

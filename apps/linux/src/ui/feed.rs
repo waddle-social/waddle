@@ -1,0 +1,610 @@
+//! Community Feed (XEP-0472) & Stories (XEP-0501 / XEP-0470):
+//! story rail, 6-second auto-advancing Story Viewer with pause/nav/read/react,
+//! story composer, and social feed post composer + stream.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{
+    component::{
+        avatar::Avatar,
+        button::{Button, ButtonVariants},
+        input::{Input, InputState},
+        label::Label,
+        Sizable, Size, StyledExt,
+    },
+    div,
+    prelude::{FluentBuilder, ParentElement, Styled},
+    px, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
+    StatefulInteractiveElement, Task, TestSupportExt, Window,
+};
+use waddle_xmpp_client_ffi::{WaddleFeedPost, WaddleStoryPost, WaddleStoryRead};
+
+use crate::core::runtime;
+use crate::core::session::community::feed_source_label;
+use crate::core::session::presence::display_name_for_jid;
+use crate::platform::portals;
+use crate::theme::polar_tokens;
+use crate::ui::app::AppModel;
+
+const STORY_ADVANCE_DURATION: Duration = Duration::from_secs(6);
+
+pub struct FeedView {
+    app: Entity<AppModel>,
+    post_input: Entity<InputState>,
+    story_caption_input: Entity<InputState>,
+    story_url_input: Entity<InputState>,
+    active_viewer: Option<(String, usize)>,
+    viewer_paused: bool,
+    status: Option<String>,
+    _story_timer: Option<Task<()>>,
+}
+
+impl FeedView {
+    pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            app,
+            post_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Share a community update…")),
+            story_caption_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Story caption (optional)")),
+            story_url_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Story image URL (https://…)")),
+            active_viewer: None,
+            viewer_paused: false,
+            status: None,
+            _story_timer: None,
+        };
+        view.refresh_feed_and_stories(cx);
+        view
+    }
+
+    pub fn refresh_feed_and_stories(&mut self, cx: &mut Context<Self>) {
+        let (client_opt, community_jid, authors, own_jid) = {
+            let m = self.app.read(cx);
+            let Some(acc) = m.coordinator.active() else {
+                return;
+            };
+            let community = acc.services.as_ref().and_then(|s| s.community.clone());
+            let mut authors: Vec<String> = acc.roster.iter().map(|r| r.jid.clone()).collect();
+            let own = acc.own_bare_jid().to_string();
+            if !authors.iter().any(|a| a.eq_ignore_ascii_case(&own)) {
+                authors.push(own.clone());
+            }
+            (
+                acc.session.as_ref().map(|s| Arc::clone(&s.client)),
+                community,
+                authors,
+                own,
+            )
+        };
+        let Some(client) = client_opt else {
+            return;
+        };
+        let app_h = self.app.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let feed = match community_jid {
+                Some(cjid) => client
+                    .fetch_feed(cjid, Some(30))
+                    .await
+                    .ok()
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let mut all_stories = Vec::new();
+            for author in authors.into_iter().take(16) {
+                if let Ok(list) = client.fetch_stories(author, Some(10)).await {
+                    all_stories.extend(list);
+                }
+            }
+            let reads = client.fetch_story_reads().await.ok().unwrap_or_default();
+            let _ = tx.send((feed, all_stories, reads)).await;
+        });
+
+        cx.spawn(async move |_, cx| {
+            if let Ok((feed, stories, reads)) = rx.recv().await {
+                app_h.update(cx, |app, cx| {
+                    if let Some(acc) = app.coordinator.active_mut() {
+                        acc.feed_stories.posts = feed;
+                        acc.feed_stories.last_fetched_ms =
+                            Some(chrono::Utc::now().timestamp_millis());
+                        acc.feed_stories
+                            .merge_seen(reads.into_iter().map(|r| r.story_id));
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        acc.feed_stories.rebuild_buckets(stories, &own_jid, now_ms);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn publish_feed_post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.post_input.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let (client_opt, community_jid) = {
+            let m = self.app.read(cx);
+            let acc = m.coordinator.active();
+            (
+                acc.and_then(|a| a.session.as_ref())
+                    .map(|s| Arc::clone(&s.client)),
+                acc.and_then(|a| a.services.as_ref()?.community.clone()),
+            )
+        };
+        let (Some(client), Some(cjid)) = (client_opt, community_jid) else {
+            self.status = Some("Community feed service unavailable.".into());
+            cx.notify();
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let res = client
+                .publish_feed_post(
+                    cjid,
+                    WaddleFeedPost {
+                        title: None,
+                        body,
+                        link: None,
+                    },
+                )
+                .await;
+            let _ = tx.send(res).await;
+        });
+
+        let app_h = self.app.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    match res {
+                        Ok(entry) => {
+                            this.post_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                            app_h.update(cx, |app, cx| {
+                                if let Some(acc) = app.coordinator.active_mut() {
+                                    acc.feed_stories.posts.insert(0, entry);
+                                }
+                                cx.notify();
+                            });
+                        }
+                        Err(e) => this.status = Some(format!("Post failed: {e}")),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn publish_story(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let media_url = self.story_url_input.read(cx).value().trim().to_owned();
+        let caption = self.story_caption_input.read(cx).value().trim().to_owned();
+        if media_url.is_empty() {
+            self.status = Some("Enter a story image URL.".into());
+            cx.notify();
+            return;
+        }
+        let client_opt = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .and_then(|a| a.session.as_ref())
+            .map(|s| Arc::clone(&s.client));
+        let Some(client) = client_opt else {
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let res = client
+                .publish_story(WaddleStoryPost {
+                    body: (!caption.is_empty()).then_some(caption),
+                    media_url,
+                    media_type: Some("image/png".into()),
+                    expiry_hours: Some(24),
+                })
+                .await;
+            let _ = tx.send(res).await;
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    match res {
+                        Ok(_) => {
+                            this.story_url_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                            this.story_caption_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                            this.status = Some("Story published.".into());
+                            this.refresh_feed_and_stories(cx);
+                        }
+                        Err(e) => this.status = Some(format!("Story publish failed: {e}")),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_story_bucket(&mut self, author: String, cx: &mut Context<Self>) {
+        self.active_viewer = Some((author, 0));
+        self.viewer_paused = false;
+        self.mark_active_story_seen(cx);
+        self.schedule_story_advance(cx);
+        cx.notify();
+    }
+
+    fn mark_active_story_seen(&mut self, cx: &mut Context<Self>) {
+        let Some((author, idx)) = self.active_viewer.clone() else {
+            return;
+        };
+        self.app.update(cx, |app, _| {
+            if let Some(acc) = app.coordinator.active_mut() {
+                if let Some(bucket) = acc.feed_stories.buckets.iter().find(|b| b.author == author) {
+                    if let Some(story) = bucket.stories.get(idx) {
+                        let story_id = story.id.clone();
+                        if acc.feed_stories.merge_seen([story_id]) {
+                            if let Some(s) = &acc.session {
+                                let cli = Arc::clone(&s.client);
+                                let now = chrono::Utc::now().timestamp_millis();
+                                let reads: Vec<WaddleStoryRead> = acc
+                                    .feed_stories
+                                    .seen_ids
+                                    .iter()
+                                    .map(|id| WaddleStoryRead {
+                                        story_id: id.clone(),
+                                        read_at_ms: now,
+                                    })
+                                    .collect();
+                                runtime::spawn(async move {
+                                    let _ = cli.publish_story_reads(reads).await;
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn step_story(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some((author, idx)) = self.active_viewer.clone() else {
+            return;
+        };
+        let len = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .and_then(|a| a.feed_stories.buckets.iter().find(|b| b.author == author))
+            .map_or(0, |b| b.stories.len());
+        if delta < 0 {
+            self.active_viewer = Some((author, idx.saturating_sub(1)));
+        } else if idx + 1 < len {
+            self.active_viewer = Some((author, idx + 1));
+        } else {
+            self.active_viewer = None;
+            self._story_timer = None;
+            cx.notify();
+            return;
+        }
+        self.mark_active_story_seen(cx);
+        self.schedule_story_advance(cx);
+        cx.notify();
+    }
+
+    fn schedule_story_advance(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STORY_ADVANCE_DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.active_viewer.is_some() && !this.viewer_paused {
+                    this.step_story(1, cx);
+                }
+            });
+        });
+        self._story_timer = Some(task);
+    }
+}
+
+impl gpui_kit::Render for FeedView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = polar_tokens(cx);
+        let (buckets, posts) = {
+            let m = self.app.read(cx);
+            if let Some(acc) = m.coordinator.active() {
+                (
+                    acc.feed_stories.buckets.clone(),
+                    acc.feed_stories.posts.clone(),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
+
+        let ent_refresh = cx.entity().clone();
+        let ent_post = cx.entity().clone();
+        let ent_story = cx.entity().clone();
+
+        let mut rail = div().flex().flex_wrap().gap(px(8.));
+        for (ix, bucket) in buckets.iter().enumerate() {
+            let ent_b = cx.entity().clone();
+            let author = bucket.author.clone();
+            let label = if bucket.is_own {
+                format!("Your Story ({})", bucket.stories.len())
+            } else {
+                format!(
+                    "{} ({})",
+                    display_name_for_jid(&bucket.author),
+                    bucket.stories.len()
+                )
+            };
+            let btn = Button::new(("story-bucket", ix))
+                .with_size(Size::Small)
+                .label(label);
+            let btn = if bucket.has_unseen {
+                btn.primary()
+            } else {
+                btn.secondary()
+            };
+            rail = rail.child(btn.on_click(move |_, _, cx| {
+                let a = author.clone();
+                ent_b.update(cx, |v, cx| v.open_story_bucket(a, cx));
+            }));
+        }
+
+        let viewer_box = self.active_viewer.as_ref().and_then(|(author, idx)| {
+            let bucket = buckets.iter().find(|b| b.author == *author)?;
+            let story = bucket.stories.get(*idx)?.clone();
+            let ent_prev = cx.entity().clone();
+            let ent_pause = cx.entity().clone();
+            let ent_next = cx.entity().clone();
+            let ent_close = cx.entity().clone();
+            let ent_react = cx.entity().clone();
+            let app_r = self.app.clone();
+            let paused = self.viewer_paused;
+            let media_u = story.media_url.clone();
+            let s_id = story.id.clone();
+            let s_author = author.clone();
+
+            Some(
+                div()
+                    .id("story-viewer")
+                    .p(px(14.))
+                    .rounded(px(10.))
+                    .bg(tokens.surface_2)
+                    .border_1()
+                    .border_color(tokens.action)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                Label::new(format!(
+                                    "{} · {}/{}",
+                                    display_name_for_jid(author),
+                                    idx + 1,
+                                    bucket.stories.len()
+                                ))
+                                .text_sm()
+                                .font_bold(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .child(
+                                        Button::new("sv-prev")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .label("Prev")
+                                            .on_click(move |_, _, cx| {
+                                                ent_prev.update(cx, |v, cx| v.step_story(-1, cx));
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("sv-pause")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .label(if paused { "Resume" } else { "Pause" })
+                                            .on_click(move |_, _, cx| {
+                                                ent_pause.update(cx, |v, cx| {
+                                                    v.viewer_paused = !v.viewer_paused;
+                                                    if !v.viewer_paused {
+                                                        v.schedule_story_advance(cx);
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("sv-next")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .label("Next")
+                                            .on_click(move |_, _, cx| {
+                                                ent_next.update(cx, |v, cx| v.step_story(1, cx));
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("sv-close")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .label("Close")
+                                            .on_click(move |_, _, cx| {
+                                                ent_close.update(cx, |v, cx| {
+                                                    v.active_viewer = None;
+                                                    v._story_timer = None;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .when_some(story.body.clone(), |c, b| c.child(Label::new(b).text_sm()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("sv-open-media")
+                                    .secondary()
+                                    .with_size(Size::XSmall)
+                                    .label(format!("Media: {}", story.media_url))
+                                    .on_click(move |_, _, _| {
+                                        let u = media_u.clone();
+                                        runtime::spawn(async move {
+                                            let _ = portals::open_external_url(&u).await;
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("sv-like")
+                                    .primary()
+                                    .with_size(Size::XSmall)
+                                    .label("❤️ React")
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(sess) = app_r
+                                            .read(cx)
+                                            .coordinator
+                                            .active()
+                                            .and_then(|a| a.session.as_ref())
+                                        {
+                                            let cli = Arc::clone(&sess.client);
+                                            let a = s_author.clone();
+                                            let sid = s_id.clone();
+                                            runtime::spawn(async move {
+                                                let _ = cli
+                                                    .set_story_reactions(a, sid, vec!["❤️".into()])
+                                                    .await;
+                                            });
+                                        }
+                                        ent_react.update(cx, |v, cx| {
+                                            v.status = Some("Reaction sent.".into());
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+        });
+
+        let mut posts_col = div().flex().flex_col().gap(px(8.));
+        if posts.is_empty() {
+            posts_col = posts_col.child(
+                Label::new("No feed posts yet.")
+                    .text_xs()
+                    .text_color(tokens.fg_muted),
+            );
+        } else {
+            for (ix, post) in posts.into_iter().take(25).enumerate() {
+                let author = post
+                    .author
+                    .as_deref()
+                    .map(display_name_for_jid)
+                    .unwrap_or_else(|| "Community".into());
+                let kind_lbl = post.source.map(feed_source_label).unwrap_or("Post");
+                posts_col = posts_col.child(
+                    div()
+                        .id(("feed-post", ix))
+                        .p(px(12.))
+                        .rounded(px(8.))
+                        .bg(tokens.surface)
+                        .border_1()
+                        .border_color(tokens.border_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(Avatar::new().name(author.clone()).with_size(Size::Small))
+                                .child(
+                                    Label::new(format!("{author} · {kind_lbl}"))
+                                        .text_xs()
+                                        .font_semibold(),
+                                ),
+                        )
+                        .when_some(post.title, |c, t| {
+                            c.child(Label::new(t).text_sm().font_bold())
+                        })
+                        .child(Label::new(post.body).text_sm()),
+                );
+            }
+        }
+
+        div()
+            .id("feed-view")
+            .role(Role::Region)
+            .test_support()
+            .flex_1()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(Label::new("Feed & Stories").text_lg().font_bold())
+                    .child(
+                        Button::new("feed-refresh")
+                            .secondary()
+                            .with_size(Size::Small)
+                            .label("Refresh")
+                            .on_click(move |_, _, cx| {
+                                ent_refresh.update(cx, |v, cx| v.refresh_feed_and_stories(cx));
+                            }),
+                    ),
+            )
+            .child(Label::new("STORIES").text_xs().font_semibold())
+            .child(rail)
+            .when_some(viewer_box, |c, v| c.child(v))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(Input::new(&self.story_url_input)))
+                    .child(div().flex_1().child(Input::new(&self.story_caption_input)))
+                    .child(
+                        Button::new("story-post")
+                            .secondary()
+                            .with_size(Size::Small)
+                            .label("Post Story")
+                            .on_click(move |_, window, cx| {
+                                ent_story.update(cx, |v, cx| v.publish_story(window, cx));
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(Input::new(&self.post_input)))
+                    .child(
+                        Button::new("feed-post-btn")
+                            .primary()
+                            .with_size(Size::Small)
+                            .label("Publish Post")
+                            .on_click(move |_, window, cx| {
+                                ent_post.update(cx, |v, cx| v.publish_feed_post(window, cx));
+                            }),
+                    ),
+            )
+            .when_some(self.status.clone(), |c, s| {
+                c.child(Label::new(s).text_xs().text_color(tokens.fg_muted))
+            })
+            .child(posts_col)
+    }
+}

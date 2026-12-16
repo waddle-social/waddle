@@ -135,6 +135,7 @@ impl FollowedSpaceFileStore {
         Self { path }
     }
 
+    #[cfg(test)]
     pub fn from_path(path: PathBuf) -> Self {
         Self { path }
     }

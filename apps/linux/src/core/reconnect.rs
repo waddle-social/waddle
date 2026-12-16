@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 const BASE_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-pub const CONNECT_BUDGET: Duration = Duration::from_secs(15);
 const OFFLINE_PROBE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

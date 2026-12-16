@@ -51,15 +51,6 @@ where
     runtime().spawn(future)
 }
 
-/// Spawn a blocking closure onto the Tokio blocking pool.
-pub fn spawn_blocking<F, R>(f: F) -> JoinHandle<R>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    runtime().spawn_blocking(f)
-}
-
 /// Register an active `WaddleClient` so graceful shutdown can disconnect it.
 pub fn register_client(client: &Arc<WaddleClient>) {
     if let Ok(mut guard) = active_clients().lock() {

@@ -37,9 +37,9 @@ use crate::core::settings::Settings;
 
 use self::calls::{AudioDevice, CallEffect, CallEngine, MediaEvent, MediaSession};
 use self::community::{AdminState, CalendarState, FeedAndStoriesState, InboxState};
-use self::media::{ImageCache, MediaIndex};
+use self::media::MediaIndex;
 use self::messaging::{MarkupIndex, Outbox, PinsState, TypingState};
-use self::presence::{AvatarCache, PresenceState, ProfileCache, RemoteNameResolver};
+use self::presence::PresenceState;
 use self::rooms::FollowedSpaceFileStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,7 +53,6 @@ pub enum Flavor {
     #[default]
     Plain,
     Forum,
-    Group,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -182,11 +181,7 @@ pub struct AccountState {
     pub outbox: Outbox,
     pub media_index: MediaIndex,
     pub markup_index: MarkupIndex,
-    pub image_cache: ImageCache,
-    pub avatars: AvatarCache,
-    pub remote_names: RemoteNameResolver,
     pub presence: PresenceState,
-    pub profiles: ProfileCache,
     pub roster: Vec<WaddleRosterContact>,
     pub inbox: InboxState,
     pub feed_stories: FeedAndStoriesState,
@@ -223,11 +218,7 @@ impl AccountState {
             outbox,
             media_index: MediaIndex::default(),
             markup_index: MarkupIndex::default(),
-            image_cache: ImageCache::default(),
-            avatars: AvatarCache::default(),
-            remote_names: RemoteNameResolver::default(),
             presence: PresenceState::default(),
-            profiles: ProfileCache::default(),
             roster: Vec::new(),
             inbox: InboxState::default(),
             feed_stories: FeedAndStoriesState::default(),

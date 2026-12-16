@@ -3,8 +3,6 @@
 //! 2. Provider selection
 //! 3. Device verification code + browser launch + background poll
 
-use std::sync::Arc;
-
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants},
@@ -25,7 +23,7 @@ use crate::core::auth::{
 use crate::core::keyring::{CredentialStore, StoredAccount};
 use crate::core::runtime;
 use crate::platform::portals;
-use crate::theme::{polar_tokens, MONO_FONT_FAMILY};
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY, MONO_FONT_FAMILY};
 
 #[derive(Clone)]
 pub enum AuthStep {
@@ -329,7 +327,12 @@ impl gpui_kit::Render for AuthView {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(Label::new("Sign in to Waddle").text_xl().font_bold())
+                            .child(
+                                Label::new("Sign in to Waddle")
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_xl()
+                                    .font_bold(),
+                            )
                             .child(
                                 Label::new("Connect to your Waddle or XMPP home server")
                                     .text_sm()
@@ -340,6 +343,8 @@ impl gpui_kit::Render for AuthView {
                         this.child(
                             div()
                                 .id("auth-error")
+                                .role(Role::Status)
+                                .test_support()
                                 .p(px(10.))
                                 .rounded(px(8.))
                                 .bg(tokens.danger_subtle)
@@ -509,6 +514,3 @@ impl gpui_kit::Render for AuthView {
             )
     }
 }
-
-/// Keep an optional unused import warning clean when headless unit tests run.
-pub fn _auth_type_anchor(_: Arc<crate::core::keyring::StoredAccount>) {}

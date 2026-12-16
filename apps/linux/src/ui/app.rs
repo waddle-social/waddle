@@ -11,7 +11,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, ListAlignment, Subscription, Task, Window,
 };
 use uuid::Uuid;
-use waddle_client_session::{Delivery, IncomingMessage, LocalEcho};
+use waddle_client_session::{Attachment, Delivery, IncomingMessage, LocalEcho};
 use waddle_xmpp_client_ffi::{
     WaddleAdhocAction, WaddleClient, WaddleClientEvent, WaddleEncryptedFile,
     WaddleEncryptedFileHash, WaddleExtensionCommand, WaddleExtensionCommandFormField,
@@ -22,20 +22,19 @@ use waddle_xmpp_client_ffi::{
 };
 
 use crate::core::accounts::{AccountKey, AccountStatus, Standing};
-use crate::core::auth::ServerUrl;
-use crate::core::http::{validate_transfer_url, MAX_ATTACHMENT_BYTES};
+use crate::core::http::validate_transfer_url;
 use crate::core::keyring::CredentialStore;
 use crate::core::reconnect::ReconnectAction;
 use crate::core::runtime;
 use crate::core::session::calls::{CallEffect, MediaEvent};
-use crate::core::session::media::{self, decode_image_safe, GifResult, MessageMediaMeta};
+use crate::core::session::media::{self, fetch_gif_proxy_origin, GifResult, MessageMediaMeta};
 use crate::core::session::messaging::{
     adapt_archived_message, adapt_live_message, bare_jid_str, parse_composer_markup,
     parse_slash_command, parse_timestamp_ms, should_notify, submit_safe_form_fields, MarkupSpan,
     OutboxEntry, SlashAction, LOCAL_PAUSE_DELAY,
 };
 use crate::core::session::presence::{
-    display_name_for_jid, presence_from_ffi, PresenceMode, AUTO_AWAY_DELAY, AUTO_XA_DELAY,
+    display_name_for_jid, EffectiveShow, PresenceMode, AUTO_AWAY_DELAY, AUTO_XA_DELAY,
 };
 use crate::core::session::{
     conversation_key, AppCoordinator, Conversation, ConversationKind, Flavor, Thread,
@@ -64,11 +63,7 @@ pub struct SearchHit {
 
 #[derive(Debug, Clone)]
 pub struct AttachmentDecryptRequest {
-    pub url: String,
-    pub cipher: String,
-    pub key_b64: String,
-    pub iv_b64: String,
-    pub hashes: Vec<String>,
+    pub attachment: Attachment,
     pub filename: String,
 }
 
@@ -264,6 +259,11 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> bool {
         let mut changed = false;
+        let win_active = window.is_window_active();
+        if win_active != self.coordinator.window_focused {
+            self.coordinator.on_window_focus_changed(win_active);
+            changed = true;
+        }
 
         // 1. Portal events (color scheme, network availability, notifications).
         while let Ok(ev) = self.portal_rx.try_recv() {
@@ -412,18 +412,19 @@ impl AppModel {
         }
         if let Some(acc) = self.coordinator.active_mut() {
             if let Some(sess) = &acc.session {
-                let target = match acc.presence.mode {
-                    PresenceMode::Automatic => {
-                        let idle = now.saturating_duration_since(acc.presence.last_input);
-                        if idle >= AUTO_XA_DELAY {
+                let target = if acc.presence.mode == PresenceMode::Automatic {
+                    let idle = now.saturating_duration_since(acc.presence.last_input);
+                    match acc.presence.effective_own_show(now) {
+                        EffectiveShow::Xa if idle >= AUTO_XA_DELAY => {
                             Some(("xa", Some(chrono::Utc::now().to_rfc3339())))
-                        } else if idle >= AUTO_AWAY_DELAY {
-                            Some(("away", Some(chrono::Utc::now().to_rfc3339())))
-                        } else {
-                            None
                         }
+                        EffectiveShow::Away if idle >= AUTO_AWAY_DELAY => {
+                            Some(("away", Some(chrono::Utc::now().to_rfc3339())))
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                } else {
+                    None
                 };
                 if let Some((show, idle_since)) = target {
                     let client = Arc::clone(&sess.client);
@@ -564,15 +565,8 @@ impl AppModel {
             }
             WaddleClientEvent::Presence { presence } => {
                 if let Some(acc) = self.coordinator.accounts.get_mut(key) {
-                    if let Some(from) = &presence.from {
-                        let bare = bare_jid_str(from).to_owned();
-                        let show =
-                            presence_from_ffi(&presence.presence_type, presence.show.as_deref());
-                        acc.presence.by_jid.insert(bare.clone(), show);
-                        if let Some(st) = &presence.status {
-                            acc.presence.status_by_jid.insert(bare, st.clone());
-                        }
-                    }
+                    let own_bare = acc.own_bare_jid().to_string();
+                    acc.presence.observe_presence(&presence, &own_bare);
                 }
             }
             WaddleClientEvent::DeliveryAcked { stanza_id } => {
@@ -753,15 +747,12 @@ impl AppModel {
                     msg.markup_spans.iter().map(MarkupSpan::from).collect(),
                 );
             }
-            if !msg.link_previews.is_empty() || msg.is_sticker || msg.sticker_pack.is_some() {
+            if !msg.link_previews.is_empty() {
                 acc.media_index.insert(
                     &conv_key,
                     ref_key,
                     MessageMediaMeta {
                         link_previews: msg.link_previews.clone(),
-                        is_sticker: msg.is_sticker,
-                        sticker_pack: msg.sticker_pack.clone(),
-                        sender_bare_jid: Some(bare_jid_str(from_raw).to_owned()),
                     },
                 );
             }
@@ -866,12 +857,16 @@ impl AppModel {
             return;
         };
         let client = Arc::clone(&sess.client);
+        let api_http = self.coordinator.api_http.clone();
+        let server_url = acc.stored.server.clone();
+        let session_token = acc.stored.session.session_id.expose().to_owned();
         let own_nick = acc.own_nick();
         let outbox_entries = acc.outbox.entries().to_vec();
         let key_c = key.clone();
 
         let (tx, rx) = async_channel::bounded(1);
         runtime::spawn(async move {
+            let gif_origin = fetch_gif_proxy_origin(&api_http, &server_url, &session_token).await;
             let topo = client.discover_topology().await;
             let services = client.account_services().await.ok();
             let bookmarks = client.fetch_user_bookmarks().await.ok().unwrap_or_default();
@@ -930,6 +925,7 @@ impl AppModel {
 
             let _ = tx
                 .send((
+                    gif_origin,
                     topo,
                     services,
                     bookmarks,
@@ -944,6 +940,7 @@ impl AppModel {
 
         cx.spawn(async move |this, cx| {
             if let Ok((
+                gif_origin,
                 topo,
                 services,
                 bookmarks,
@@ -958,6 +955,7 @@ impl AppModel {
                     let Some(acc) = this.coordinator.accounts.get_mut(&key_c) else {
                         return;
                     };
+                    acc.gif_proxy_origin = gif_origin;
                     acc.services = services;
                     acc.roster = roster;
                     acc.sticker_packs = stickers;
@@ -1137,21 +1135,12 @@ impl AppModel {
                                         raw.markup_spans.iter().map(MarkupSpan::from).collect(),
                                     );
                                 }
-                                if !raw.link_previews.is_empty()
-                                    || raw.is_sticker
-                                    || raw.sticker_pack.is_some()
-                                {
+                                if !raw.link_previews.is_empty() {
                                     acc.media_index.insert(
                                         &conv_key,
                                         sid,
                                         MessageMediaMeta {
                                             link_previews: raw.link_previews.clone(),
-                                            is_sticker: raw.is_sticker,
-                                            sticker_pack: raw.sticker_pack.clone(),
-                                            sender_bare_jid: raw
-                                                .from
-                                                .as_deref()
-                                                .map(|f| bare_jid_str(f).to_owned()),
                                         },
                                     );
                                 }
@@ -2115,32 +2104,14 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let AttachmentDecryptRequest {
-            url,
-            cipher,
-            key_b64,
-            iv_b64,
-            hashes,
+            attachment,
             filename,
         } = req;
         let transfer_http = self.coordinator.transfer_http.clone();
-        let cache_key = url.clone();
+        let cache_key = attachment.url.clone();
         let (tx, rx) = async_channel::bounded(1);
         runtime::spawn(async move {
-            let res = async {
-                let parsed = url::Url::parse(&url).map_err(|_| "Invalid URL".to_owned())?;
-                let bytes = crate::core::http::fetch_bytes_limited(
-                    &transfer_http,
-                    &parsed,
-                    MAX_ATTACHMENT_BYTES,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-                let plain = media::open(&bytes, &cipher, &key_b64, &iv_b64, &hashes)
-                    .map_err(|e| e.to_string())?;
-                let _ = decode_image_safe(&plain);
-                Ok::<_, String>(plain)
-            }
-            .await;
+            let res = media::download_attachment(&transfer_http, &attachment).await;
             let _ = tx.send(res).await;
         });
 
@@ -2241,10 +2212,6 @@ impl AppModel {
             }
         }
     }
-
-    pub fn active_server_url(&self) -> Option<ServerUrl> {
-        self.coordinator.active().map(|a| a.stored.server.clone())
-    }
 }
 
 async fn upload_encrypted_file(
@@ -2275,19 +2242,15 @@ async fn upload_encrypted_file(
         )
         .await
         .ok_or_else(|| "Upload service unavailable".to_owned())?;
-    let put_url = url::Url::parse(&slot.put_url).map_err(|_| "Invalid upload URL".to_owned())?;
-    validate_transfer_url(&put_url).map_err(|_| "Blocked upload target".to_owned())?;
-    let mut req = http.put(put_url).body(sealed.ciphertext.clone());
-    for hdr in slot.put_headers {
-        req = req.header(hdr.name, hdr.value);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|_| "File upload failed".to_owned())?;
-    if !resp.status().is_success() {
-        return Err(format!("Upload returned HTTP {}", resp.status().as_u16()));
-    }
+    media::upload_to_slot(
+        http,
+        &slot.put_url,
+        &slot.put_headers,
+        sealed.ciphertext,
+        Some("application/octet-stream"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let get_url = url::Url::parse(&slot.get_url).map_err(|_| "Invalid get URL".to_owned())?;
     validate_transfer_url(&get_url).map_err(|_| "Blocked download URL".to_owned())?;
 

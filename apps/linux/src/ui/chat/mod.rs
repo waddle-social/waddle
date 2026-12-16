@@ -7,7 +7,8 @@ pub mod timeline;
 use gpui_kit::{
     div,
     prelude::{ParentElement, Styled},
-    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Window,
+    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, TestSupportExt,
+    Window,
 };
 
 use self::composer::ChatComposerView;
@@ -70,6 +71,6 @@ impl gpui_kit::Render for ChatWorkspaceView {
                     .child(self.timeline.clone());
             }
         }
-        root
+        root.test_support()
     }
 }

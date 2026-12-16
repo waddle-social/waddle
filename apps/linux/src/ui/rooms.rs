@@ -23,7 +23,7 @@ use waddle_xmpp_client_ffi::{
 
 use crate::core::runtime;
 use crate::core::session::rooms::{
-    allowed_affiliation_targets, diff_room_config, slugify_room_localpart,
+    allowed_affiliation_targets, can_kick, diff_room_config, slugify_room_localpart,
 };
 use crate::core::session::{Conversation, ConversationKind, Flavor};
 use crate::theme::polar_tokens;
@@ -499,6 +499,7 @@ impl gpui_kit::Render for RoomDetailsView {
             let is_self = member.jid.eq_ignore_ascii_case(&own_bare);
             let can_ban = allowed_affiliation_targets(actor_aff, member.affiliation, is_self)
                 .contains(&WaddleMucAffiliation::Outcast);
+            let show_kick = can_kick(actor_aff, false, is_self);
             let client_opt = self
                 .app
                 .read(cx)
@@ -508,6 +509,7 @@ impl gpui_kit::Render for RoomDetailsView {
                 .map(|s| Arc::clone(&s.client));
             let room_jid = self.room_jid.clone();
             let mjid = member.jid.clone();
+            let nick_opt = member.nick.clone();
             members_col = members_col.child(
                 div()
                     .flex()
@@ -515,33 +517,58 @@ impl gpui_kit::Render for RoomDetailsView {
                     .justify_between()
                     .text_xs()
                     .child(format!("{} ({:?})", member.jid, member.affiliation))
-                    .when(can_ban, |row| {
-                        let c = client_opt.clone();
-                        let r = room_jid.clone();
-                        let t = mjid.clone();
-                        row.child(
-                            Button::new(("rm-ban", ix))
-                                .danger()
-                                .with_size(Size::XSmall)
-                                .label("Ban")
-                                .on_click(move |_, _, _| {
-                                    if let Some(cli) = c.clone() {
-                                        let r2 = r.clone();
-                                        let t2 = t.clone();
-                                        runtime::spawn(async move {
-                                            let _ = cli
-                                                .set_room_affiliation(
-                                                    r2,
-                                                    t2,
-                                                    WaddleMucAffiliation::Outcast,
-                                                    None,
-                                                )
-                                                .await;
-                                        });
-                                    }
-                                }),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .when(show_kick && nick_opt.is_some(), |row| {
+                                let c = client_opt.clone();
+                                let r = room_jid.clone();
+                                let n = nick_opt.unwrap_or_default();
+                                row.child(
+                                    Button::new(("rm-kick", ix))
+                                        .secondary()
+                                        .with_size(Size::XSmall)
+                                        .label("Kick")
+                                        .on_click(move |_, _, _| {
+                                            if let Some(cli) = c.clone() {
+                                                let r2 = r.clone();
+                                                let n2 = n.clone();
+                                                runtime::spawn(async move {
+                                                    let _ = cli.kick_occupant(r2, n2, None).await;
+                                                });
+                                            }
+                                        }),
+                                )
+                            })
+                            .when(can_ban, |row| {
+                                let c = client_opt.clone();
+                                let r = room_jid.clone();
+                                let t = mjid.clone();
+                                row.child(
+                                    Button::new(("rm-ban", ix))
+                                        .danger()
+                                        .with_size(Size::XSmall)
+                                        .label("Ban")
+                                        .on_click(move |_, _, _| {
+                                            if let Some(cli) = c.clone() {
+                                                let r2 = r.clone();
+                                                let t2 = t.clone();
+                                                runtime::spawn(async move {
+                                                    let _ = cli
+                                                        .set_room_affiliation(
+                                                            r2,
+                                                            t2,
+                                                            WaddleMucAffiliation::Outcast,
+                                                            None,
+                                                        )
+                                                        .await;
+                                                });
+                                            }
+                                        }),
+                                )
+                            }),
+                    ),
             );
         }
 

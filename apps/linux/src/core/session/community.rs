@@ -6,10 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 use waddle_xmpp_client_ffi::{
-    expand_community_event, WaddleAdminChannelListEntry, WaddleAdminSpaceEntry,
-    WaddleAdminUserEntry, WaddleCalendarDate, WaddleEvent, WaddleEventOccurrence,
-    WaddleEventParticipation, WaddleFeedEntry, WaddleFeedSource, WaddleInboxEntry, WaddleStory,
-    WaddleStoryReactions,
+    expand_community_event, WaddleAdminSpaceEntry, WaddleAdminUserEntry, WaddleCalendarDate,
+    WaddleEvent, WaddleEventParticipation, WaddleFeedEntry, WaddleFeedSource, WaddleInboxEntry,
+    WaddleStory,
 };
 
 // ── Inbox (XEP-0430) ─────────────────────────────────────────────────────────
@@ -84,7 +83,6 @@ pub struct FeedAndStoriesState {
     pub last_fetched_ms: Option<i64>,
     pub buckets: Vec<StoryBucket>,
     pub seen_ids: HashSet<String>,
-    pub reactions: HashMap<String, WaddleStoryReactions>,
 }
 
 impl FeedAndStoriesState {
@@ -150,14 +148,11 @@ impl FeedAndStoriesState {
 #[derive(Debug, Clone)]
 pub struct AgendaOccurrence {
     pub event: WaddleEvent,
-    pub occurrence: WaddleEventOccurrence,
-    pub local_date: NaiveDate,
 }
 
 #[derive(Debug, Default)]
 pub struct CalendarState {
     pub events: Vec<WaddleEvent>,
-    pub selected_date: Option<NaiveDate>,
 }
 
 pub fn local_date_of(date: &WaddleCalendarDate) -> Option<NaiveDate> {
@@ -191,8 +186,6 @@ pub fn expand_agenda_90_days(
                 if let Some(day) = local_date_of(&occ.start) {
                     by_day.entry(day).or_default().push(AgendaOccurrence {
                         event: event.clone(),
-                        occurrence: occ,
-                        local_date: day,
                     });
                 }
             }
@@ -227,7 +220,6 @@ pub fn midnight_utc_ms(date: NaiveDate) -> Option<i64> {
 pub struct AdminState {
     pub is_owner: bool,
     pub spaces: Vec<WaddleAdminSpaceEntry>,
-    pub channels_by_space: HashMap<String, Vec<WaddleAdminChannelListEntry>>,
     pub users: Vec<WaddleAdminUserEntry>,
 }
 

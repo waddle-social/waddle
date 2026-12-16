@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
-use std::sync::Arc;
 
 use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::digest::{digest, SHA256};
@@ -15,10 +14,9 @@ use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder, ImageFormat, ImageReader, Limits};
 use serde::Deserialize;
 use thiserror::Error;
-use tokio::sync::Semaphore;
 use url::Url;
 use waddle_client_session::Attachment;
-use waddle_xmpp_client_ffi::{WaddleLinkPreview, WaddleStickerRef, WaddleUploadHeader};
+use waddle_xmpp_client_ffi::{WaddleLinkPreview, WaddleUploadHeader};
 
 use crate::core::auth::ServerUrl;
 use crate::core::http::{fetch_bytes_limited, validate_transfer_url, HttpError};
@@ -222,10 +220,7 @@ pub enum ImageDecodeError {
 
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
-    pub width: u32,
-    pub height: u32,
     pub frames: Vec<image::RgbaImage>,
-    pub delays_ms: Vec<u32>,
 }
 
 /// Decode only `png`, `jpeg`, `gif`, and `webp`, inspecting dimensions **before**
@@ -259,15 +254,12 @@ pub fn decode_image_safe(bytes: &[u8]) -> Result<DecodedImage, ImageDecodeError>
     if format == ImageFormat::Gif {
         if let Ok(decoder) = GifDecoder::new(Cursor::new(bytes)) {
             let mut frames = Vec::new();
-            let mut delays_ms = Vec::new();
             let mut total_bytes = 0usize;
             for frame_res in decoder.into_frames() {
                 if frames.len() >= MAX_GIF_FRAMES {
                     break;
                 }
                 let Ok(frame) = frame_res else { break };
-                let (num, den) = frame.delay().numer_denom_ms();
-                let delay = num.checked_div(den).unwrap_or(100).max(20);
                 let rgba = frame.into_buffer();
                 let byte_len = rgba.as_raw().len();
                 if total_bytes.saturating_add(byte_len) > MAX_GIF_DECODED_BYTES {
@@ -275,15 +267,9 @@ pub fn decode_image_safe(bytes: &[u8]) -> Result<DecodedImage, ImageDecodeError>
                 }
                 total_bytes += byte_len;
                 frames.push(rgba);
-                delays_ms.push(delay);
             }
             if !frames.is_empty() {
-                return Ok(DecodedImage {
-                    width: w,
-                    height: h,
-                    frames,
-                    delays_ms,
-                });
+                return Ok(DecodedImage { frames });
             }
         }
     }
@@ -294,54 +280,7 @@ pub fn decode_image_safe(bytes: &[u8]) -> Result<DecodedImage, ImageDecodeError>
     reader.limits(limits);
     let dyn_img = reader.decode().map_err(|_| ImageDecodeError::Decode)?;
     let rgba = dyn_img.to_rgba8();
-    Ok(DecodedImage {
-        width: rgba.width(),
-        height: rgba.height(),
-        frames: vec![rgba],
-        delays_ms: vec![0],
-    })
-}
-
-/// Bounded per-account decoded image cache + decode concurrency semaphore(2).
-#[derive(Debug)]
-pub struct ImageCache {
-    decode_permits: Arc<Semaphore>,
-    max_entries: usize,
-    order: VecDeque<String>,
-    entries: HashMap<String, Arc<DecodedImage>>,
-}
-
-impl Default for ImageCache {
-    fn default() -> Self {
-        Self {
-            decode_permits: Arc::new(Semaphore::new(2)),
-            max_entries: 96,
-            order: VecDeque::new(),
-            entries: HashMap::new(),
-        }
-    }
-}
-
-impl ImageCache {
-    pub fn get(&self, key: &str) -> Option<Arc<DecodedImage>> {
-        self.entries.get(key).cloned()
-    }
-
-    pub fn insert(&mut self, key: String, img: Arc<DecodedImage>) {
-        if !self.entries.contains_key(&key) {
-            if self.order.len() >= self.max_entries {
-                if let Some(evicted) = self.order.pop_front() {
-                    self.entries.remove(&evicted);
-                }
-            }
-            self.order.push_back(key.clone());
-        }
-        self.entries.insert(key, img);
-    }
-
-    pub fn permits(&self) -> Arc<Semaphore> {
-        Arc::clone(&self.decode_permits)
-    }
+    Ok(DecodedImage { frames: vec![rgba] })
 }
 
 // ── GIPHY Proxy & Per-Account Media Index ────────────────────────────────────
@@ -465,9 +404,6 @@ pub async fn search_gifs(
 #[derive(Clone)]
 pub struct MessageMediaMeta {
     pub link_previews: Vec<WaddleLinkPreview>,
-    pub is_sticker: bool,
-    pub sticker_pack: Option<WaddleStickerRef>,
-    pub sender_bare_jid: Option<String>,
 }
 
 /// Per-account bounded index of link previews and XEP-0449 sticker metadata
@@ -508,6 +444,7 @@ mod tests {
     };
     use image::{ImageFormat, RgbaImage};
     use std::io::Cursor;
+    use waddle_xmpp_client_ffi::WaddleLinkPreview;
 
     #[test]
     fn xep0448_seal_and_open_round_trip_and_check_integrity() {
@@ -546,7 +483,7 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
             .unwrap();
         let decoded = decode_image_safe(&png_bytes).unwrap();
-        assert_eq!((decoded.width, decoded.height), (4, 4));
+        assert_eq!(decoded.frames[0].dimensions(), (4, 4));
     }
 
     #[test]
@@ -556,13 +493,19 @@ mod tests {
             "conv-a",
             "id1",
             MessageMediaMeta {
-                link_previews: vec![],
-                is_sticker: true,
-                sticker_pack: None,
-                sender_bare_jid: None,
+                link_previews: vec![WaddleLinkPreview {
+                    original_url: "https://example.com".into(),
+                    normalized_url: None,
+                    title: Some("Example".into()),
+                    description: None,
+                    image: None,
+                    video: None,
+                    player_embed: None,
+                    remote_media_unavailable: false,
+                }],
             },
         );
-        assert!(idx.get("conv-a", "id1").unwrap().is_sticker);
+        assert_eq!(idx.get("conv-a", "id1").unwrap().link_previews.len(), 1);
         assert!(idx.get("conv-b", "id1").is_none());
     }
 }

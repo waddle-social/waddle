@@ -293,7 +293,9 @@ impl gpui_kit::Render for ChatComposerView {
         let comp_send = cx.entity().clone();
         let comp_bold = cx.entity().clone();
         let comp_italic = cx.entity().clone();
+        let comp_strike = cx.entity().clone();
         let comp_code = cx.entity().clone();
+        let comp_codeblock = cx.entity().clone();
         let comp_quote = cx.entity().clone();
         let app_attach = self.app.clone();
         let app_gif = self.app.clone();
@@ -554,6 +556,22 @@ impl gpui_kit::Render for ChatComposerView {
                                     }),
                             )
                             .child(
+                                Button::new("fmt-s")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("S")
+                                    .accessibility_label("Strikethrough")
+                                    .on_click(move |_, window, cx| {
+                                        comp_strike.update(cx, |this, cx| {
+                                            this.apply_markup_format(
+                                                FormatKind::Strikethrough,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .child(
                                 Button::new("fmt-code")
                                     .ghost()
                                     .with_size(Size::XSmall)
@@ -562,6 +580,22 @@ impl gpui_kit::Render for ChatComposerView {
                                     .on_click(move |_, window, cx| {
                                         comp_code.update(cx, |this, cx| {
                                             this.apply_markup_format(FormatKind::Code, window, cx);
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("fmt-block")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("Block")
+                                    .accessibility_label("Code block")
+                                    .on_click(move |_, window, cx| {
+                                        comp_codeblock.update(cx, |this, cx| {
+                                            this.apply_markup_format(
+                                                FormatKind::CodeBlock,
+                                                window,
+                                                cx,
+                                            );
                                         });
                                     }),
                             )

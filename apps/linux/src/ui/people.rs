@@ -15,14 +15,14 @@ use gpui_kit::{
     div,
     prelude::{FluentBuilder, ParentElement, Styled},
     px, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
-    StatefulInteractiveElement, Subscription, Window,
+    StatefulInteractiveElement, Subscription, TestSupportExt, Window,
 };
 use waddle_xmpp_client_ffi::{WaddlePepProfile, WaddleTune, WaddleUserSearchEntry, WaddleVCard4};
 
 use crate::core::runtime;
 use crate::core::session::presence::{
-    display_name_for_jid, encode_avatar_png, EffectiveShow, PresenceMode, PICKER_ACTIVITIES,
-    PICKER_MOODS,
+    display_name_for_jid, encode_avatar_png, mood_label, tune_label, EffectiveShow, PresenceMode,
+    PICKER_ACTIVITIES, PICKER_MOODS,
 };
 use crate::core::session::{Conversation, ConversationKind, Flavor};
 use crate::platform::portals;
@@ -127,6 +127,7 @@ impl gpui_kit::Render for PeopleView {
         let mut root = div()
             .id("people-view")
             .role(Role::Region)
+            .test_support()
             .flex_1()
             .p(px(16.))
             .flex()
@@ -880,22 +881,19 @@ impl gpui_kit::Render for PersonSheetView {
                 c.child(Label::new(n).text_xs().text_color(tokens.fg_muted))
             })
             .when_some(self.pep.as_ref().and_then(|p| p.mood.clone()), |c, m| {
-                c.child(Label::new(format!("Mood: {}", m.kind)).text_xs())
+                c.child(Label::new(format!("Mood: {}", mood_label(&m))).text_xs())
             })
             .when_some(
                 self.pep.as_ref().and_then(|p| p.activity.clone()),
                 |c, a| c.child(Label::new(format!("Activity: {}", a.general)).text_xs()),
             )
-            .when_some(self.pep.as_ref().and_then(|p| p.tune.clone()), |c, t| {
-                c.child(
-                    Label::new(format!(
-                        "Listening: {} — {}",
-                        t.artist.as_deref().unwrap_or(""),
-                        t.title.as_deref().unwrap_or("")
-                    ))
-                    .text_xs(),
-                )
-            })
+            .when_some(
+                self.pep
+                    .as_ref()
+                    .and_then(|p| p.tune.as_ref())
+                    .and_then(tune_label),
+                |c, label| c.child(Label::new(format!("Listening: {label}")).text_xs()),
+            )
             .when_some(self.status.clone(), |c, s| {
                 c.child(Label::new(s).text_xs().text_color(tokens.danger_text))
             })

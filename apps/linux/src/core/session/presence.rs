@@ -2,15 +2,15 @@
 //! <=512px PNG resize), PEP mood/activity/tune, People directory, and
 //! rate-limited remote vCard name lookup.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::time::{Duration, Instant};
 
 use image::imageops::FilterType;
 use image::ImageFormat;
 use waddle_xmpp_client_ffi::{
-    WaddleActivity, WaddleManualStatus, WaddleMood, WaddlePepProfile, WaddlePresence,
-    WaddleRosterContact, WaddleStatusPreference, WaddleTune, WaddleUserSearchEntry, WaddleVCard4,
+    WaddleActivity, WaddleManualStatus, WaddleMood, WaddlePresence, WaddleStatusPreference,
+    WaddleTune,
 };
 
 use super::media::{decode_image_safe, ImageDecodeError};
@@ -154,16 +154,7 @@ impl PresenceState {
         if bare.eq_ignore_ascii_case(own_bare_jid) {
             return;
         }
-        let show = if presence.presence_type == "unavailable" {
-            EffectiveShow::Offline
-        } else {
-            match presence.show.as_deref() {
-                Some("away") => EffectiveShow::Away,
-                Some("xa") => EffectiveShow::Xa,
-                Some("dnd") => EffectiveShow::Dnd,
-                _ => EffectiveShow::Online,
-            }
-        };
+        let show = presence_from_ffi(&presence.presence_type, presence.show.as_deref());
         self.by_jid.insert(bare.to_owned(), show);
         if let Some(status) = presence.status.as_ref().filter(|s| !s.trim().is_empty()) {
             self.status_by_jid.insert(bare.to_owned(), status.clone());
@@ -222,179 +213,6 @@ pub fn encode_avatar_png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), ImageDecod
     Ok((out, w, h))
 }
 
-#[derive(Debug, Default)]
-pub struct AvatarCache {
-    pub hashes: HashMap<String, String>,
-    pub bytes: HashMap<String, Vec<u8>>,
-    pub pending: HashSet<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PersonEntry {
-    pub jid: String,
-    pub display_name: String,
-    pub show: EffectiveShow,
-    pub status: Option<String>,
-    pub is_remote: bool,
-}
-
-pub fn build_people_list(
-    contacts: &[WaddleRosterContact],
-    dm_peers: &[String],
-    presence: &PresenceState,
-    names: &RemoteNameResolver,
-    own_domain: &str,
-    search_hits: &[WaddleUserSearchEntry],
-    filter: &str,
-) -> (Vec<PersonEntry>, Vec<PersonEntry>) {
-    let mut by_jid: HashMap<String, PersonEntry> = HashMap::new();
-    let mut upsert = |jid: &str, name_hint: Option<&str>| {
-        let bare = jid.split('/').next().unwrap_or(jid).to_owned();
-        let is_remote = bare
-            .split_once('@')
-            .is_some_and(|(_, d)| !d.eq_ignore_ascii_case(own_domain));
-        let display_name = names
-            .resolved_name(&bare)
-            .map(str::to_owned)
-            .or_else(|| name_hint.filter(|s| !s.is_empty()).map(str::to_owned))
-            .unwrap_or_else(|| bare.split('@').next().unwrap_or(&bare).to_owned());
-        let show = presence
-            .by_jid
-            .get(&bare)
-            .copied()
-            .unwrap_or(EffectiveShow::Offline);
-        let status = presence.status_by_jid.get(&bare).cloned();
-        by_jid.entry(bare.clone()).or_insert(PersonEntry {
-            jid: bare,
-            display_name,
-            show,
-            status,
-            is_remote,
-        });
-    };
-
-    for contact in contacts {
-        upsert(&contact.jid, contact.name.as_deref());
-    }
-    for peer in dm_peers {
-        upsert(peer, None);
-    }
-    for jid in presence.by_jid.keys() {
-        upsert(jid, None);
-    }
-    for hit in search_hits {
-        upsert(
-            &hit.jid,
-            hit.display_name.as_deref().or(Some(hit.username.as_str())),
-        );
-    }
-
-    let q = filter.trim().to_ascii_lowercase();
-    let mut online = Vec::new();
-    let mut offline = Vec::new();
-    for entry in by_jid.into_values() {
-        if !q.is_empty()
-            && !entry.display_name.to_ascii_lowercase().contains(&q)
-            && !entry.jid.to_ascii_lowercase().contains(&q)
-        {
-            continue;
-        }
-        match entry.show {
-            EffectiveShow::Offline => offline.push(entry),
-            _ => online.push(entry),
-        }
-    }
-    online.sort_by(|a, b| a.display_name.cmp(&b.display_name));
-    offline.sort_by(|a, b| a.display_name.cmp(&b.display_name));
-    (online, offline)
-}
-
-// ── Rate-Limited Remote vCard4 Name Resolver ─────────────────────────────────
-
-const MAX_CONCURRENT_LOOKUPS: usize = 4;
-const MAX_LOOKUPS_PER_MINUTE: usize = 30;
-const MISS_TTL: Duration = Duration::from_secs(10 * 60);
-const ERROR_TTL: Duration = Duration::from_secs(60 * 60);
-
-#[derive(Debug, Default)]
-pub struct RemoteNameResolver {
-    resolved: HashMap<String, String>,
-    in_flight: HashSet<String>,
-    retry_after: HashMap<String, Instant>,
-    recent_window: VecDeque<Instant>,
-}
-
-impl RemoteNameResolver {
-    pub fn resolved_name(&self, bare_jid: &str) -> Option<&str> {
-        self.resolved.get(bare_jid).map(String::as_str)
-    }
-
-    pub fn should_lookup(&mut self, bare_jid: &str, own_domain: &str, now: Instant) -> bool {
-        let Some((_, domain)) = bare_jid.split_once('@') else {
-            return false;
-        };
-        if domain.eq_ignore_ascii_case(own_domain) || domain.is_empty() {
-            return false;
-        }
-        if self.resolved.contains_key(bare_jid) || self.in_flight.contains(bare_jid) {
-            return false;
-        }
-        if self
-            .retry_after
-            .get(bare_jid)
-            .is_some_and(|until| *until > now)
-        {
-            return false;
-        }
-        if self.in_flight.len() >= MAX_CONCURRENT_LOOKUPS {
-            return false;
-        }
-        while self
-            .recent_window
-            .front()
-            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(60))
-        {
-            self.recent_window.pop_front();
-        }
-        if self.recent_window.len() >= MAX_LOOKUPS_PER_MINUTE {
-            return false;
-        }
-        self.in_flight.insert(bare_jid.to_owned());
-        self.recent_window.push_back(now);
-        true
-    }
-
-    pub fn finish_ok(&mut self, bare_jid: &str, vcard: Option<&WaddleVCard4>, now: Instant) {
-        self.in_flight.remove(bare_jid);
-        let name = vcard.and_then(|v| {
-            v.full_name
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| v.nickname.as_deref().filter(|s| !s.trim().is_empty()))
-                .map(str::to_owned)
-        });
-        if let Some(name) = name {
-            self.resolved.insert(bare_jid.to_owned(), name);
-        } else {
-            self.retry_after.insert(bare_jid.to_owned(), now + MISS_TTL);
-        }
-    }
-
-    pub fn finish_err(&mut self, bare_jid: &str, now: Instant) {
-        self.in_flight.remove(bare_jid);
-        self.retry_after
-            .insert(bare_jid.to_owned(), now + ERROR_TTL);
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct ProfileCache {
-    pub own_vcard: Option<WaddleVCard4>,
-    pub own_pep: Option<WaddlePepProfile>,
-    pub vcards: HashMap<String, WaddleVCard4>,
-    pub pep: HashMap<String, WaddlePepProfile>,
-}
-
 pub fn mood_label(mood: &WaddleMood) -> String {
     match &mood.text {
         Some(text) if !text.trim().is_empty() => format!("{} ({text})", mood.kind),
@@ -414,8 +232,8 @@ pub fn tune_label(tune: &WaddleTune) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        encode_avatar_png, EffectiveShow, PresenceMode, PresenceState, RemoteNameResolver,
-        AUTO_AWAY_DELAY, AUTO_XA_DELAY,
+        encode_avatar_png, EffectiveShow, PresenceMode, PresenceState, AUTO_AWAY_DELAY,
+        AUTO_XA_DELAY,
     };
     use image::{ImageFormat, RgbaImage};
     use std::io::Cursor;
@@ -437,17 +255,6 @@ mod tests {
             p.effective_own_show(now + AUTO_XA_DELAY),
             EffectiveShow::Dnd
         );
-    }
-
-    #[test]
-    fn remote_name_resolver_skips_own_domain_and_respects_concurrency() {
-        let now = Instant::now();
-        let mut r = RemoteNameResolver::default();
-        assert!(!r.should_lookup("alice@waddle.social", "waddle.social", now));
-        assert!(r.should_lookup("bob@other.example", "waddle.social", now));
-        assert!(!r.should_lookup("bob@other.example", "waddle.social", now));
-        r.finish_err("bob@other.example", now);
-        assert!(!r.should_lookup("bob@other.example", "waddle.social", now));
     }
 
     #[test]
