@@ -918,8 +918,8 @@ async fn a_confirmed_voice_grant_is_recorded_when_its_operation_settles() {
         session: None,
     };
     let intent_id = persist_intent(&db, &intent).await;
-    let store = AuditTrailStore::new(db);
-    let grant = |voice| {
+    let store = AuditTrailStore::new(db.clone());
+    let try_grant = |voice| {
         let (owner, intent, intent_id) = (&owner, &intent, &intent_id);
         async move {
             owner
@@ -929,9 +929,9 @@ async fn a_confirmed_voice_grant_is_recorded_when_its_operation_settles() {
                     MediaCapabilities::from_muc_voice(voice),
                 )
                 .await
-                .expect("grant")
         }
     };
+    let grant = |voice| async move { try_grant(voice).await.expect("grant") };
     let media_access = |records: &[waddle_server::audit_trail::AuditRecord]| -> Vec<_> {
         records
             .iter()
@@ -981,6 +981,54 @@ async fn a_confirmed_voice_grant_is_recorded_when_its_operation_settles() {
             ("joined", MediaAccess::Publisher),
             ("changed", MediaAccess::Viewer),
             ("changed", MediaAccess::Publisher),
+        ]
+    );
+
+    // The SFU confirms a revoke but the trail cannot record it. The
+    // operation's claim is released, not held until its lease expires, and
+    // the error keeps the obligation queued so the recheck confirms the
+    // idempotent grant again and records the change then.
+    let conn = db.guard().await.expect("guard");
+    conn.execute(
+        "CREATE TRIGGER fail_media_access_audit BEFORE INSERT ON audit_records BEGIN SELECT RAISE(ABORT, 'fixture audit writer unavailable'); END",
+        (),
+    )
+    .await
+    .expect("fixture audit failure");
+    drop(conn);
+    assert!(
+        try_grant(Voice::Muted).await.is_err(),
+        "a change the trail could not record must be retried"
+    );
+    let conn = db.guard().await.expect("guard");
+    let mut rows = conn
+        .query(
+            "SELECT provider_operation_token IS NULL FROM call_sfu_bindings WHERE binding_id=?",
+            waddle_server::db_params![binding.id.to_string()],
+        )
+        .await
+        .expect("provider claim");
+    let released: i64 = rows
+        .next()
+        .await
+        .expect("row")
+        .expect("binding")
+        .get(0)
+        .expect("claim column");
+    assert_eq!(released, 1, "a failed settlement must release the claim");
+    drop(rows);
+    conn.execute("DROP TRIGGER fail_media_access_audit", ())
+        .await
+        .expect("restore audit writer");
+    drop(conn);
+    assert_eq!(grant(Voice::Muted).await, TeardownExecution::Executed);
+    assert_eq!(
+        media_access(&store.read_call_lifecycle(10).await.expect("audit")),
+        [
+            ("joined", MediaAccess::Publisher),
+            ("changed", MediaAccess::Viewer),
+            ("changed", MediaAccess::Publisher),
+            ("changed", MediaAccess::Viewer),
         ]
     );
 }

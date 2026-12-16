@@ -72,19 +72,40 @@ async fn a_voice_change_moves_a_participant_between_the_counts() {
     mint(&sfu, &call, &vera, Voice::Muted);
     assert_eq!(sfu.media_access_counts(&call), counts(0, 1));
 
+    // The SFU refuses the grant: it still holds the viewer's, and so does
+    // the count.
+    *admin.update_errors.lock().expect("recording lock") = true;
     sfu.update_participant_capabilities(
         &call,
         &vera,
         MediaCapabilities::from_muc_voice(Voice::Voiced),
     );
+    drain_admin_tasks().await;
+    assert_eq!(
+        admin.call_sites.lock().expect("recording lock").as_slice(),
+        [(
+            crate::AdminOp::UpdateParticipant,
+            crate::AdminCallSite::VoiceGrant
+        )],
+        "the grant was attempted"
+    );
+    assert_eq!(sfu.media_access_counts(&call), counts(0, 1));
+    *admin.update_errors.lock().expect("recording lock") = false;
+
+    sfu.update_participant_capabilities(
+        &call,
+        &vera,
+        MediaCapabilities::from_muc_voice(Voice::Voiced),
+    );
+    drain_admin_tasks().await;
     assert_eq!(sfu.media_access_counts(&call), counts(1, 0));
     sfu.update_participant_capabilities(
         &call,
         &vera,
         MediaCapabilities::from_muc_voice(Voice::Muted),
     );
-    assert_eq!(sfu.media_access_counts(&call), counts(0, 1));
     drain_admin_tasks().await;
+    assert_eq!(sfu.media_access_counts(&call), counts(0, 1));
 
     // A grant for someone this replica never registered adds nobody.
     sfu.update_participant_capabilities(

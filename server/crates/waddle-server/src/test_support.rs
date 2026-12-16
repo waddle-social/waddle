@@ -397,6 +397,10 @@ pub async fn publish_authorized_call_participant_with<T: Send + 'static>(
         .admit_for_participants(call, true, identities, &starter)
         .await
         .expect("admit authorized fixture participant");
+    let subjects: Vec<_> = subjects
+        .into_iter()
+        .map(|subject| subject.admit(waddle_sfu::MediaAccess::Publisher))
+        .collect();
     let result = manager
         .publish_for_participants(
             call,

@@ -184,8 +184,9 @@ A viewer is a call participant who can watch and listen but cannot publish a
 microphone, camera or screen share. The server decides this at every join
 token and again on every change of role or room configuration: a room
 occupant without voice gets a subscribe-only grant, and the SFU refuses a
-publish from a client that tries anyway. The clients show such a participant
-as "Viewer" and disable their capture controls.
+publish from a client that tries anyway. That grant is the enforcement; a
+client may also label such a participant "Viewer" and disable its capture
+controls, but whether it does depends on the client and its version.
 
 **Only a moderated room has viewers.** Voice follows XEP-0045:
 
@@ -1198,8 +1199,8 @@ SFU, so someone with a token who has not connected yet is counted until the
 reconciliation removes them.
 
 A replica knows a participant's media access from the token it minted, from a
-grant it pushed itself, and from the SFU's own participant list, which it
-reads at each reconciliation pass. A voice change made through another
+grant it pushed itself once the SFU accepted it, and from the SFU's own
+participant list, which it reads at each reconciliation pass. A voice change made through another
 replica therefore shows on this one after its next pass, not at once. A
 participant the replica has registered but knows none of these about counts
 as `publisher`, the kind that costs the SFU more. Reading the SFU's list

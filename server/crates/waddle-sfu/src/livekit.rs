@@ -3704,6 +3704,7 @@ impl LiveKitSfu {
         let permits = Arc::clone(&self.admin_permits);
         let desired = Arc::clone(&self.desired_grants);
         let locks = Arc::clone(&self.grant_locks);
+        let calls = Arc::clone(&self.calls);
         runtime.spawn(async move {
             let serialized = lock.lock().await;
             // Acquire the admin slot BEFORE claiming the intent. Waiting
@@ -3739,6 +3740,7 @@ impl LiveKitSfu {
             } else {
                 1
             };
+            let mut applied = false;
             for attempt in 1..=attempts {
                 match Arc::clone(&credential_snapshot(&credentials).admin)
                     .update_participant(
@@ -3749,7 +3751,10 @@ impl LiveKitSfu {
                     )
                     .await
                 {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        applied = true;
+                        break;
+                    }
                     Err(err) => {
                         tracing::warn!(
                             call_id = %call_id,
@@ -3802,6 +3807,11 @@ impl LiveKitSfu {
                 if let Some(fresher) = take_inline_grant(&desired, &key) {
                     capabilities = fresher;
                 }
+            }
+            // Count the participant by the grant the SFU now holds. A newer
+            // intent already queued records its own once it is applied.
+            if applied && !desired.contains_key(&key) {
+                note_media_access(&calls, &call_id, &identity, capabilities.media_access());
             }
             drop(serialized);
             reap_grant_lock(&locks, &key);
@@ -4863,7 +4873,6 @@ impl SfuService for LiveKitSfu {
         if capabilities.is_listen_only() {
             self.revoke_issued_tokens(call_id, identity);
         }
-        note_media_access(&self.calls, call_id, identity, capabilities.media_access());
         self.schedule_permission_update(call_id.clone(), identity.clone(), capabilities);
     }
 

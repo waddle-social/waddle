@@ -6,6 +6,7 @@ mod host_mute_visitors;
 pub(super) mod participant_notices;
 mod shared_sfu_tenant_contracts;
 mod slow_hangup;
+mod viewer_admission;
 
 use std::future::Future;
 use std::pin::Pin;

@@ -32,7 +32,8 @@ use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
 
 use crate::audit_trail::{
     AccountSubject, AuditActor, AuthorizedParticipant, CallParticipant, HostMuteTarget,
-    ParticipantLeaveReason, ParticipantObservation, ParticipantSnapshot, RoomOccupant,
+    ParticipantLeaveReason, ParticipantObservation, ParticipantSnapshot, ResolvedParticipant,
+    RoomOccupant,
 };
 use crate::call_binding::{
     BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
@@ -907,7 +908,7 @@ impl CallBindingManager {
         identities: &[Identity],
         generation: Option<waddle_xmpp_core::OccupancySessionGeneration>,
         occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
-    ) -> Result<Vec<AuthorizedParticipant>, CallBindingManagerError> {
+    ) -> Result<Vec<ResolvedParticipant>, CallBindingManagerError> {
         let state = self.state()?;
         let resolver = &state.tenant_resolver;
         let table = resolver.snapshot()?;
@@ -946,12 +947,10 @@ impl CallBindingManager {
                 } else {
                     CallParticipant::Visitor(account)
                 };
-                Ok(AuthorizedParticipant {
+                Ok(ResolvedParticipant {
                     identity: identity.clone(),
                     generation: room.as_ref().and(generation),
                     subject,
-                    // The caller that mints a token for a viewer says so.
-                    media_access: waddle_sfu::MediaAccess::Publisher,
                 })
             })
             .collect()

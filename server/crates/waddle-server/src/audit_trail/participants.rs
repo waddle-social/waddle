@@ -27,6 +27,27 @@ pub struct AuthorizedParticipant {
     pub media_access: MediaAccess,
 }
 
+/// A subject resolved from signaling before any credential says what it may
+/// do. Only the publication that mints the credential knows that, so only
+/// it turns this into an admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedParticipant {
+    pub(crate) identity: Identity,
+    pub(crate) generation: Option<OccupancySessionGeneration>,
+    pub(crate) subject: CallParticipant,
+}
+
+impl ResolvedParticipant {
+    pub(crate) fn admit(self, media_access: MediaAccess) -> AuthorizedParticipant {
+        AuthorizedParticipant {
+            identity: self.identity,
+            generation: self.generation,
+            subject: self.subject,
+            media_access,
+        }
+    }
+}
+
 /// Distinguish accepted observations from retransmissions, stale evidence and
 /// observations which lack a previously authorized typed subject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

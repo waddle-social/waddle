@@ -687,7 +687,8 @@ pub trait SfuService: Send + Sync + 'static {
 
     /// How many of [`Self::participants_for_call`] may publish media and how
     /// many only receive it, as this process last knew: from the token it
-    /// minted, a grant it pushed, or the SFU's own roster at reconciliation.
+    /// minted, a grant the SFU accepted from it, or the SFU's own roster at
+    /// reconciliation.
     /// A participant about whom it knows none of these counts as a
     /// publisher, the kind that costs the SFU more.
     fn media_access_counts(&self, call_id: &CallId) -> MediaAccessCounts;
