@@ -1225,10 +1225,11 @@ pub struct WaddleCallEvent {
 pub enum WaddleCallSessionTerminateOutcome {
     /// The server acked the terminate with an `<iq type='result'/>`.
     Ok,
-    /// The server answered `forbidden` with the Waddle Jingle handler's
-    /// "terminator is not a participant" text: the call registry entry
-    /// is already gone (crashed peer, recovered session). Callers treat
-    /// this like success for the message-level `<finish/>` bookend.
+    /// The server no longer holds the session: it answered XEP-0166
+    /// `unknown-session`, or `forbidden` with the Waddle Jingle
+    /// handler's "terminator is not a participant" text (server
+    /// restart, crashed peer, recovered session). Callers treat this
+    /// like success for the message-level `<finish/>` bookend.
     Orphaned,
     /// Invalid input, no live session, transport failure, or any other
     /// stanza error.

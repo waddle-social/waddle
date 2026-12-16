@@ -21,7 +21,7 @@ use waddle_xmpp_client::{ClientError, StanzaError, StanzaErrorType};
 
 use crate::calls::{
     classify_terminate_result, extdisco_reply_from_own_server, external_service_to_ffi,
-    in_call_reaction_stanza, is_orphaned_dm_call_terminate, session_terminate_iq,
+    in_call_reaction_stanza, session_terminate_iq,
 };
 use crate::stanza::message_with_jmi;
 use crate::{
@@ -366,31 +366,6 @@ mod xep0166 {
         assert!(jingle.get_child("reason", NS_JINGLE).is_none());
     }
 
-    /// The orphaned classification ported from the wasm client: ONLY
-    /// `forbidden` with the Waddle Jingle handler's exact text counts.
-    #[test]
-    fn classifies_only_orphaned_dm_terminate_stanza_error() {
-        let orphaned = stanza_error(
-            StanzaErrorType::Auth,
-            "forbidden",
-            Some("Jingle terminator is not a participant in this call"),
-        );
-        assert!(is_orphaned_dm_call_terminate(&orphaned));
-
-        let other_forbidden = stanza_error(
-            StanzaErrorType::Auth,
-            "forbidden",
-            Some("Jingle responder was not invited to this call party"),
-        );
-        assert!(!is_orphaned_dm_call_terminate(&other_forbidden));
-
-        let textless_forbidden = stanza_error(StanzaErrorType::Auth, "forbidden", None);
-        assert!(!is_orphaned_dm_call_terminate(&textless_forbidden));
-
-        let transportish = stanza_error(StanzaErrorType::Cancel, "remote-server-timeout", None);
-        assert!(!is_orphaned_dm_call_terminate(&transportish));
-    }
-
     #[test]
     fn terminate_result_classification_maps_all_three_outcomes() {
         let ok: Result<Element, ClientError> = Ok(Element::builder("iq", "jabber:client").build());
@@ -406,6 +381,17 @@ mod xep0166 {
         )));
         assert_eq!(
             classify_terminate_result(&orphaned),
+            WaddleCallSessionTerminateOutcome::Orphaned
+        );
+
+        // After a server restart the session is simply unknown.
+        let mut unknown = stanza_error(StanzaErrorType::Cancel, "item-not-found", None);
+        unknown.application_condition = Some(waddle_xmpp_client::error::ApplicationCondition {
+            namespace: "urn:xmpp:jingle:errors:1".to_string(),
+            name: "unknown-session".to_string(),
+        });
+        assert_eq!(
+            classify_terminate_result(&Err(ClientError::StanzaError(unknown))),
             WaddleCallSessionTerminateOutcome::Orphaned
         );
 

@@ -22,9 +22,10 @@ use jid::FullJid;
 use waddle_xmpp_client::caps::build_client_caps_element;
 use waddle_xmpp_client::messaging::{
     build_in_call_presence_state_element, build_muji_element, build_muji_session_initiate,
-    build_muji_session_terminate, InCallPresenceMarkers, MujiElementOptions, MujiSessionVideo,
-    SessionId, NS_CLIENT,
+    build_muji_session_terminate, terminate_found_no_session, InCallPresenceMarkers,
+    MujiElementOptions, MujiSessionVideo, SessionId, NS_CLIENT,
 };
+use waddle_xmpp_client::ClientError;
 
 use crate::error::client_error_to_waddle;
 use crate::messaging_verbs::send_iq_with_timeout;
@@ -162,7 +163,8 @@ impl WaddleClient {
     /// `<reason><success/></reason>` to `mixer_jid`, the mixer the
     /// session was initiated with. The
     /// server unregisters the participant and revokes every LiveKit
-    /// token it minted for `(room, identity)`; the call is idempotent.
+    /// token it minted for `(room, identity)`; the call is idempotent:
+    /// a session the server no longer holds is a successful leave.
     /// Per XEP-0272 §Leaving, the bare MUC presence
     /// ([`Self::update_muji_presence`] with neither flag) MUST go out
     /// first.
@@ -177,10 +179,8 @@ impl WaddleClient {
         let mixer = muji_mixer_target(&mixer_jid)?;
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
         let iq = muji_session_terminate_iq(&mixer, room.as_str(), &sid);
-        send_iq_with_timeout(&handle, iq)
-            .await
-            .map_err(|e| client_error_to_waddle(&e))?;
-        Ok(())
+        muji_terminate_result(send_iq_with_timeout(&handle, iq).await)
+            .map_err(|e| client_error_to_waddle(&e))
     }
 
     /// Publish this occupant's Muji call presence to the room
@@ -211,6 +211,19 @@ impl WaddleClient {
             .await
             .map_err(|e| client_error_to_waddle(&e))?;
         Ok(())
+    }
+}
+
+/// Outcome of a Muji `session-terminate` round-trip. A session the
+/// server no longer holds is already ended, so that reply is a
+/// successful leave; every other failure stands.
+pub(crate) fn muji_terminate_result(
+    reply: Result<Element, ClientError>,
+) -> Result<(), ClientError> {
+    match reply {
+        Ok(_) => Ok(()),
+        Err(ClientError::StanzaError(err)) if terminate_found_no_session(&err) => Ok(()),
+        Err(err) => Err(err),
     }
 }
 

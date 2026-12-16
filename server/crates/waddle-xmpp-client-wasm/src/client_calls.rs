@@ -1,7 +1,7 @@
 //! JavaScript client methods for in-call signals and call-thread state.
 
 use super::{
-    future_to_promise, js_error, send_iq_command, send_iq_command_stanza_aware,
+    future_to_promise, iq_rejection, js_error, send_iq_command, send_iq_command_stanza_aware,
     send_stanza_command, to_js_value, wasm_bindgen, Element, JsValue, Promise,
     WaddleCallSessionTerminateOutcome, WaddleClient, WaddleClientInner, WaddleExternalService,
 };
@@ -9,8 +9,8 @@ use waddle_xmpp_client::messaging::{
     build_finish, build_finish_migrated, build_muji_session_initiate, build_muji_session_terminate,
     build_proceed, build_propose, build_reject, build_reject_with_options, build_retract,
     build_retract_with_options, build_ringing, build_session_accept, build_session_initiate,
-    build_session_terminate, jingle_reason_from_wire_name, wrap_jmi_message, CallMedia,
-    JingleReason, MujiSessionVideo, SessionId, TieBreak,
+    build_session_terminate, jingle_reason_from_wire_name, terminate_found_no_session,
+    wrap_jmi_message, CallMedia, JingleReason, MujiSessionVideo, SessionId, TieBreak,
 };
 
 #[cfg(test)]
@@ -452,7 +452,8 @@ impl WaddleClient {
                 .attr(minidom::rxml::xml_ncname!("to").to_owned(), mixer.as_str())
                 .append(jingle)
                 .build();
-            send_iq_command(inner, stanza).await?;
+            muji_terminate_reply(send_iq_command_stanza_aware(inner, stanza).await?)
+                .map_err(|err| iq_rejection(err.into()))?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -508,7 +509,7 @@ impl WaddleClient {
             );
             let outcome = match send_iq_command_stanza_aware(inner, stanza).await? {
                 Ok(_) => WaddleCallSessionTerminateOutcome::Ok,
-                Err(err) if is_orphaned_dm_call_terminate(&err) => {
+                Err(err) if terminate_found_no_session(&err) => {
                     WaddleCallSessionTerminateOutcome::Orphaned
                 }
                 Err(_) => WaddleCallSessionTerminateOutcome::Error,
@@ -518,9 +519,17 @@ impl WaddleClient {
     }
 }
 
-fn is_orphaned_dm_call_terminate(err: &waddle_xmpp_client::StanzaError) -> bool {
-    err.condition == "forbidden"
-        && err.text.as_deref() == Some("Jingle terminator is not a participant in this call")
+/// Outcome of a Muji `session-terminate` round-trip. A session the
+/// server no longer holds is already ended, so that reply is a
+/// successful leave; every other stanza error is a failure.
+fn muji_terminate_reply(
+    reply: Result<Element, waddle_xmpp_client::StanzaError>,
+) -> Result<(), waddle_xmpp_client::StanzaError> {
+    match reply {
+        Ok(_) => Ok(()),
+        Err(err) if terminate_found_no_session(&err) => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -546,30 +555,32 @@ mod tests {
     }
 
     #[test]
-    fn classifies_only_orphaned_dm_terminate_stanza_error() {
-        let orphaned = waddle_xmpp_client::StanzaError {
-            error_type: waddle_xmpp_client::StanzaErrorType::Auth,
-            condition: "forbidden".to_string(),
-            text: Some("Jingle terminator is not a participant in this call".to_string()),
-            application_condition: None,
-        };
-        assert!(is_orphaned_dm_call_terminate(&orphaned));
-
-        let generic_forbidden = waddle_xmpp_client::StanzaError {
-            error_type: waddle_xmpp_client::StanzaErrorType::Auth,
-            condition: "forbidden".to_string(),
-            text: Some("Jingle responder was not invited to this call party".to_string()),
-            application_condition: None,
-        };
-        assert!(!is_orphaned_dm_call_terminate(&generic_forbidden));
-
-        let transportish = waddle_xmpp_client::StanzaError {
-            error_type: waddle_xmpp_client::StanzaErrorType::Cancel,
-            condition: "remote-server-timeout".to_string(),
-            text: None,
-            application_condition: None,
-        };
-        assert!(!is_orphaned_dm_call_terminate(&transportish));
+    fn a_muji_terminate_for_a_session_the_server_lost_is_a_successful_leave() {
+        let stanza_error =
+            |condition: &str, unknown_session: bool| waddle_xmpp_client::StanzaError {
+                error_type: waddle_xmpp_client::StanzaErrorType::Cancel,
+                condition: condition.to_string(),
+                text: None,
+                application_condition: unknown_session.then(|| {
+                    waddle_xmpp_client::error::ApplicationCondition {
+                        namespace: "urn:xmpp:jingle:errors:1".to_string(),
+                        name: "unknown-session".to_string(),
+                    }
+                }),
+            };
+        let ack = Element::builder("iq", NS_JABBER_CLIENT).build();
+        assert_eq!(muji_terminate_reply(Ok(ack)), Ok(()));
+        assert_eq!(
+            muji_terminate_reply(Err(stanza_error("item-not-found", true))),
+            Ok(())
+        );
+        let unknown_mixer = stanza_error("item-not-found", false);
+        assert_eq!(
+            muji_terminate_reply(Err(unknown_mixer.clone())),
+            Err(unknown_mixer)
+        );
+        let refused = stanza_error("service-unavailable", false);
+        assert_eq!(muji_terminate_reply(Err(refused.clone())), Err(refused));
     }
 
     /// `parse_full_jid` itself returns `Result<FullJid, JsValue>`,
