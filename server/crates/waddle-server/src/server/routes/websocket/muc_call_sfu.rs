@@ -644,19 +644,26 @@ async fn converge_moderation_deltas_inner(
     }
     // All removal writers have already started. Wait concurrently so a
     // room-wide moderation action gets one five-second budget.
-    futures::future::try_join_all(commits.into_iter().map(committed_departure)).await?;
-    // Room-effect rows own durable removal until the exact staged report
-    // has committed. The asynchronous reporter may already have persisted
-    // and acknowledged it; queued-dedupe makes overlapping persistence safe.
-    if !pending_removals.is_empty() {
-        let outbox = manager
-            .binding_outbox(&call_id)
-            .ok_or(CallTeardownOutboxError::OwningTenantUnavailable)?;
-        for (sfu, receipt) in pending_removals {
-            outbox.enqueue(receipt.intent.clone().into()).await?;
-            sfu.acknowledge_media_retirement(&receipt);
+    // A tracked removal whose commit fails must not drop the rechecks owed
+    // to the other sessions of the same action (an untracked resource, a
+    // voice change): persist those below, then report the failure.
+    let committed = async {
+        futures::future::try_join_all(commits.into_iter().map(committed_departure)).await?;
+        // Room-effect rows own durable removal until the exact staged report
+        // has committed. The asynchronous reporter may already have persisted
+        // and acknowledged it; queued-dedupe makes overlapping persistence safe.
+        if !pending_removals.is_empty() {
+            let outbox = manager
+                .binding_outbox(&call_id)
+                .ok_or(CallTeardownOutboxError::OwningTenantUnavailable)?;
+            for (sfu, receipt) in pending_removals {
+                outbox.enqueue(receipt.intent.clone().into()).await?;
+                sfu.acknowledge_media_retirement(&receipt);
+            }
         }
+        Ok(())
     }
+    .await;
     if !routed {
         for identity in removed_sessions {
             affected.insert(identity, removal_cause);
@@ -668,7 +675,8 @@ async fn converge_moderation_deltas_inner(
             authorization_recheck_intent(&call_id, binding_id, room_jid, identity, cause)
         })
         .collect();
-    persist_deferred(manager, intents, retain_inline).await
+    let persisted = persist_deferred(manager, intents, retain_inline).await;
+    committed.and(persisted)
 }
 
 /// What [`enforce_current_voice_grants`] established about one live
@@ -1369,17 +1377,38 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn bound_moderation_removes_untracked_live_participant_before_reconcile() {
-        recheck_untracked_moderation_removal(false).await;
+        recheck_untracked_removal(UntrackedRemoval::Moderation, false).await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn bound_eviction_removes_untracked_live_participant_before_reconcile() {
+        recheck_untracked_removal(UntrackedRemoval::Eviction, false).await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn bound_eviction_preserves_untracked_participant_who_rejoins() {
+        recheck_untracked_removal(UntrackedRemoval::Eviction, true).await;
+    }
+
+    /// Which caller meets the participant this node does not track.
+    #[cfg(feature = "test-support")]
+    enum UntrackedRemoval {
+        /// A kick or ban, through the room effect.
+        Moderation,
+        /// The webhook and periodic paths' eviction of a non-occupant.
+        Eviction,
     }
 
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn bound_moderation_preserves_untracked_participant_who_rejoins() {
-        recheck_untracked_moderation_removal(true).await;
+        recheck_untracked_removal(UntrackedRemoval::Moderation, true).await;
     }
 
     #[cfg(feature = "test-support")]
-    async fn recheck_untracked_moderation_removal(rejoins: bool) {
+    async fn recheck_untracked_removal(via: UntrackedRemoval, rejoins: bool) {
         use self::durable_moderation_fixture::{provider, RecoveryAdmin};
         use crate::server::tenancy_bootstrap::TenantManifestSpec;
         use crate::test_support::{
@@ -1425,15 +1454,22 @@ mod tests {
             .await
             .expect("room owner");
 
-        converge_moderation_deltas_from_room_effect(
-            Some(&manager),
-            state.deps.protocol.sfu.as_ref(),
-            &room,
-            std::slice::from_ref(&alice),
-            &[],
-        )
-        .await
-        .expect("durable moderation");
+        match via {
+            UntrackedRemoval::Moderation => converge_moderation_deltas_from_room_effect(
+                Some(&manager),
+                state.deps.protocol.sfu.as_ref(),
+                &room,
+                std::slice::from_ref(&alice),
+                &[],
+            )
+            .await
+            .expect("durable moderation"),
+            UntrackedRemoval::Eviction => {
+                evict_bound_unauthorized_participant(&manager, &call, binding.id, &room, &alice)
+                    .await
+                    .expect("durable eviction")
+            }
+        }
 
         if rejoins {
             actor
