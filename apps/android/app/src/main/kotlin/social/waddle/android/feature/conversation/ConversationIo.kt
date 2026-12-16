@@ -61,6 +61,13 @@ interface ConversationIo {
      */
     suspend fun markDisplayed() {}
 
+    /**
+     * The room thread [threadId] is on screen: clear its server-reported
+     * unread (XEP-0430 inbox) so the room row's badge drops. Threads are
+     * invisible to [markDisplayed], so this is their only read path.
+     */
+    suspend fun markThreadRead(threadId: String) {}
+
     /** XEP-0444: toggle [emoji] on the account's set for [targetId]. */
     suspend fun toggleReaction(targetId: String, emoji: String): VerbResult = VerbResult.Rejected
 

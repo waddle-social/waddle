@@ -192,6 +192,10 @@ internal class ChannelIo(
         sessionManager.markConversationDisplayed(roomJid, isGroupchat = true)
     }
 
+    override suspend fun markThreadRead(threadId: String) {
+        sessionManager.markInboxRead(roomJid, threadId)
+    }
+
     override suspend fun toggleReaction(targetId: String, emoji: String): VerbResult =
         sessionManager.toggleReaction(roomJid, isGroupchat = true, targetStanzaId = targetId, emoji = emoji)
 

@@ -665,7 +665,12 @@ open class ConversationViewModel(
     fun onConversationVisible() {
         visible = true
         io.recordConversationSeen()
-        if (threadId != null) return
+        if (threadId != null) {
+            // Opening a thread is how its replies are read; the feed's
+            // markers never cover them.
+            if (isGroupchat) viewModelScope.launch { runCatching { io.markThreadRead(threadId) } }
+            return
+        }
         unreadStore.setActiveConversation(conversationJid)
         unreadStore.clear(conversationJid)
         viewModelScope.launch { runCatching { onConversationRead(conversationJid) } }
