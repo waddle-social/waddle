@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
-import { Copy, MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
+import { computed, ref, watch } from "vue";
+import { ChevronLeft, Copy, MessageSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-vue-next";
 import EmojiPicker from "@/components/chat/EmojiPicker.vue";
 import { QUICK_REACTION_EMOJIS } from "@/lib/reaction-mode";
 import { css } from "styled-system/css";
 import { scrim } from "styled-system/recipes";
+import { formatReactors } from "./message-reaction-chips";
 
 const props = defineProps<{
   open: boolean;
@@ -16,6 +17,10 @@ const props = defineProps<{
   hideThreadAction?: boolean;
   /** Own message, or someone else's where the user moderates. */
   canDelete: boolean;
+  /** Reactions by emoji, with reactor display labels already resolved. */
+  reactions?: Record<string, readonly string[]>;
+  /** Which view the sheet opens on; "reactors" lists who reacted. */
+  initialView?: "actions" | "reactors";
 }>();
 
 const emit = defineEmits<{
@@ -73,6 +78,7 @@ const c = {
     _focusVisible: { outline: "focus", outlineOffset: "-3px" },
     "& svg": { width: "20px", height: "20px" },
   }),
+  reactorRow: css({ display: "flex", alignItems: "baseline", gap: "3", px: "3", py: "2", "& > :first-child": { fontSize: "2xl", lineHeight: 1 }, "& > :last-child": { color: "fg", font: "500 {fontSizes.md}/{lineHeights.md} {fonts.body}", overflowWrap: "anywhere" } }),
   row: css({
     display: "flex",
     alignItems: "center",
@@ -98,15 +104,17 @@ const c = {
   }),
 };
 
-type SheetView = "actions" | "emoji";
+type SheetView = "actions" | "emoji" | "reactors";
 const sheetView = ref<SheetView>("actions");
+const reactionEntries = computed(() => Object.entries(props.reactions ?? {}));
+const hasReactions = computed(() => reactionEntries.value.length > 0);
 
 // Every open starts on the action list; the emoji grid is only ever an
 // explicit in-sheet navigation away.
 watch(
   () => props.open,
   (open) => {
-    if (open) sheetView.value = "actions";
+    if (open) sheetView.value = props.initialView === "reactors" && hasReactions.value ? "reactors" : "actions";
   },
 );
 </script>
@@ -155,6 +163,15 @@ watch(
             </button>
           </div>
 
+          <button
+            v-if="hasReactions"
+            type="button"
+            :class="c.row"
+            @click="sheetView = 'reactors'"
+          >
+            <SmilePlus aria-hidden="true" />
+            <span>Who reacted</span>
+          </button>
           <button
             v-if="canReply"
             type="button"
@@ -216,6 +233,17 @@ watch(
             data-cancel
             @click="emit('close')"
           >Cancel</button>
+        </template>
+
+        <template v-else-if="sheetView === 'reactors'">
+          <button type="button" :class="c.row" @click="sheetView = 'actions'">
+            <ChevronLeft aria-hidden="true" />
+            <span>Reactions</span>
+          </button>
+          <div v-for="[emoji, nicks] in reactionEntries" :key="`who-${emoji}`" :class="c.reactorRow">
+            <span aria-hidden="true">{{ emoji }}</span>
+            <span>{{ formatReactors(nicks) }}</span>
+          </div>
         </template>
 
         <template v-else>
