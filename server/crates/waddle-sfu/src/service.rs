@@ -439,6 +439,8 @@ pub trait SfuService: Send + Sync + 'static {
 
     /// Same immediate unregister and provider fences, but preserve the
     /// explicit authorization cause through the durable teardown reporter.
+    /// A registry-backed service returns `UntrackedParticipant` when the
+    /// caller must recheck current authorization before a provider removal.
     fn unregister_call_participant_for_removal(
         &self,
         call_id: &CallId,

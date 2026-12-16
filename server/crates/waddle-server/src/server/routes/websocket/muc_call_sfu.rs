@@ -453,8 +453,8 @@ async fn committed_departure(
 
 /// The webhook and periodic paths already hold an exact binding from
 /// their observation. Keep immediate local unregister and its typed bound
-/// provider teardown when the route is healthy. If it is unavailable,
-/// persist the exact authorization recheck, never a successor's binding.
+/// provider teardown for tracked participants. Otherwise persist the
+/// authorization recheck against the observed binding.
 pub(crate) async fn evict_bound_unauthorized_participant(
     manager: &CallBindingManager,
     call_id: &CallId,
@@ -463,7 +463,7 @@ pub(crate) async fn evict_bound_unauthorized_participant(
     identity: &FullJid,
 ) -> Result<(), CallTeardownOutboxError> {
     let cause = ParticipantRemovalCause::AuthorizationRevoked;
-    if let Some(result) = manager
+    match manager
         .router()
         .with_binding_service(call_id, binding_id, |sfu| {
             sfu.unregister_call_participant_for_removal(
@@ -472,12 +472,13 @@ pub(crate) async fn evict_bound_unauthorized_participant(
                 None,
                 cause,
             )
-        })
-    {
-        if let TeardownDisposition::Pending(receipt) = result {
+        }) {
+        Some(TeardownDisposition::Pending(receipt)) => {
             committed_departure(receipt).await?;
+            return Ok(());
         }
-        return Ok(());
+        Some(TeardownDisposition::Applied(_) | TeardownDisposition::StaleSid) => return Ok(()),
+        Some(TeardownDisposition::UntrackedParticipant) | None => {}
     }
     let store = manager
         .binding_outbox(call_id)
@@ -505,7 +506,8 @@ enum RemovalConvergence {
 }
 
 /// Mirror moderation removals and voice updates immediately to the
-/// incumbent; retain typed authorization rechecks if its provider is unavailable.
+/// incumbent; retain typed authorization rechecks for untracked participants
+/// or an unavailable provider.
 /// Never replay an old FullJID-only delta against a successor admission.
 pub(crate) async fn converge_moderation_deltas(
     manager: Option<&Arc<CallBindingManager>>,
@@ -573,13 +575,24 @@ async fn converge_moderation_deltas_inner(
     let Some(binding_id) = read_deferred_binding(manager, &call_id).await else {
         return Ok(());
     };
-    let mut applied = false;
+    let voice_changes = effective_voice_changes(removed_sessions, voice_changes);
+    let mut affected: BTreeMap<_, _> = voice_changes
+        .iter()
+        .map(|&(identity, _)| (identity, AuthorizationRecheckCause::VoiceConvergence))
+        .collect();
+    let removal_cause = match removals {
+        RemovalConvergence::Immediate => AuthorizationRecheckCause::Legacy,
+        RemovalConvergence::Moderation => {
+            AuthorizationRecheckCause::Removal(ParticipantRemovalCause::Moderation)
+        }
+    };
+    let mut routed = false;
     let mut pending_removals = Vec::new();
     let mut commits = Vec::new();
     if let Some(id) = binding_id {
         match manager.resolve_existing(&call_id).await {
             Ok(Some(binding)) if binding.id == id => {
-                applied = manager
+                routed = manager
                     .router()
                     .with_binding_service(&call_id, id, |sfu| {
                         for removed in removed_sessions {
@@ -597,7 +610,14 @@ async fn converge_moderation_deltas_inner(
                                     );
                                     if let TeardownDisposition::Pending(receipt) = result {
                                         commits.push(receipt);
-                                    } else if !retain_inline {
+                                        continue;
+                                    }
+                                    if matches!(result, TeardownDisposition::UntrackedParticipant) {
+                                        // The recheck uses current room authority and the
+                                        // durable binding, even before registry recovery.
+                                        affected.insert(removed, removal_cause);
+                                    }
+                                    if !retain_inline {
                                         pending_removals.extend(
                                             sfu.pending_participant_removals(&call_id, &identity)
                                                 .into_iter()
@@ -610,9 +630,7 @@ async fn converge_moderation_deltas_inner(
                         // Preserve immediate voice convergence. A loaded handle
                         // is not proof its update succeeded, so retain durable
                         // confirmation for these identities as well.
-                        for (session, voice) in
-                            effective_voice_changes(removed_sessions, voice_changes)
-                        {
+                        for &(session, voice) in &voice_changes {
                             apply_voice_grants_via_sfu(&sfu, room_jid, session, voice);
                         }
                     })
@@ -639,23 +657,9 @@ async fn converge_moderation_deltas_inner(
             sfu.acknowledge_media_retirement(&receipt);
         }
     }
-    // A healthy bound unregister already emitted its exact typed provider
-    // work. Only unavailable removals require a deferred authorization
-    // recheck. Voice confirmation has a separate cause even if that user
-    // is no longer an occupant when the recheck eventually runs.
-    let mut affected: BTreeMap<_, _> = effective_voice_changes(removed_sessions, voice_changes)
-        .into_iter()
-        .map(|(identity, _)| (identity, AuthorizationRecheckCause::VoiceConvergence))
-        .collect();
-    if !applied {
-        let cause = match removals {
-            RemovalConvergence::Immediate => AuthorizationRecheckCause::Legacy,
-            RemovalConvergence::Moderation => {
-                AuthorizationRecheckCause::Removal(ParticipantRemovalCause::Moderation)
-            }
-        };
+    if !routed {
         for identity in removed_sessions {
-            affected.insert(identity, cause);
+            affected.insert(identity, removal_cause);
         }
     }
     let intents = affected
@@ -1360,6 +1364,102 @@ mod tests {
             admin.removals.lock().expect("removals").is_empty(),
             "moderation effects cannot bypass the durable provider reservation"
         );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn bound_moderation_removes_untracked_live_participant_before_reconcile() {
+        recheck_untracked_moderation_removal(false).await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn bound_moderation_preserves_untracked_participant_who_rejoins() {
+        recheck_untracked_moderation_removal(true).await;
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn recheck_untracked_moderation_removal(rejoins: bool) {
+        use self::durable_moderation_fixture::{provider, RecoveryAdmin};
+        use crate::server::tenancy_bootstrap::TenantManifestSpec;
+        use crate::test_support::{
+            drain_bound_call_teardown_at, websocket_state_with_durable_calls,
+        };
+        use waddle_sfu::LiveParticipant;
+        use waddle_xmpp::muc::room_actor::Join;
+        use waddle_xmpp::muc::room_registry_actor::CreateRoom;
+
+        let manifest: TenantManifestSpec = serde_json::from_value(serde_json::json!({
+            "tenantId":"example.com", "admins":[], "hostnames":["example.com"], "calls":{"enabled":true}
+        })).expect("manifest");
+        let room: BareJid = "untracked-eviction@muc.example.com".parse().expect("room");
+        let call = CallId::try_new(room.to_string()).expect("call");
+        let alice: FullJid = "alice@example.com/device".parse().expect("alice");
+        let identity = Identity::from_jid(alice.clone());
+        let admin = Arc::new(RecoveryAdmin::default());
+        let (desc, provider) = provider("wss://untracked.example.test/", admin.clone());
+        let (state, _, manager) =
+            websocket_state_with_durable_calls(desc, provider.clone(), &manifest, None).await;
+        let binding = manager.admit(&call, true).await.expect("initial binding");
+        admin
+            .occupants
+            .lock()
+            .expect("occupants")
+            .push(LiveParticipant {
+                jti_hash: None,
+                identity: identity.clone(),
+                participant_sid: None,
+                media_generation: None,
+                binding_id: Some(binding.id),
+                media_access: None,
+            });
+        assert!(!provider.service.has_call_participant(&call, &identity));
+        let actor = state
+            .room_registry_of(&room)
+            .ask(CreateRoom {
+                room_jid: room.clone(),
+                waddle_id: "fixture".into(),
+                channel_id: "fixture".into(),
+                config: waddle_xmpp::muc::RoomConfig::default(),
+            })
+            .await
+            .expect("room owner");
+
+        converge_moderation_deltas_from_room_effect(
+            Some(&manager),
+            state.deps.protocol.sfu.as_ref(),
+            &room,
+            std::slice::from_ref(&alice),
+            &[],
+        )
+        .await
+        .expect("durable moderation");
+
+        if rejoins {
+            actor
+                .ask(Join {
+                    session: OccupancySessionGeneration::mint(),
+                    nick: "alice".into(),
+                    real_jid: alice,
+                    role: Role::Participant,
+                    affiliation: Affiliation::Member,
+                })
+                .await
+                .expect("alice returned");
+        }
+        let outbox = manager.binding_outbox(&call).expect("owning outbox");
+        drain_bound_call_teardown_at(&state, &outbox, crate::time::now_ms())
+            .await
+            .expect("drain moderation recheck");
+        if rejoins {
+            assert!(admin.removals.lock().expect("removals").is_empty());
+            assert_eq!(
+                *admin.updates.lock().expect("updates"),
+                vec![(identity, MediaCapabilities::from_muc_voice(Voice::Voiced))]
+            );
+        } else {
+            assert_eq!(*admin.removals.lock().expect("removals"), vec![identity]);
+        }
     }
 
     #[cfg(feature = "test-support")]

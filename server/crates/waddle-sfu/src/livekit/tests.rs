@@ -59,6 +59,7 @@ fn applied_state(disposition: TeardownDisposition) -> CallState {
     match disposition {
         TeardownDisposition::Applied(state) => state,
         TeardownDisposition::StaleSid => panic!("expected applied teardown, got stale sid"),
+        TeardownDisposition::UntrackedParticipant => panic!("expected tracked participant"),
         TeardownDisposition::Pending(_) => panic!("expected synchronous teardown"),
     }
 }
