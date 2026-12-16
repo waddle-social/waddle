@@ -38,13 +38,36 @@ tests:
         values: '0x9 1x50'
     promql_expr_test:
       - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
-        eval_time: 12m
+        eval_time: 10m
         exp_samples:
           - labels: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="pending",severity="warning",team="waddle"}'
             value: 1
       - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
         eval_time: 14m
         exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 15m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
+        eval_time: 16m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 20m
+        exp_samples: []
+
+  - name: a retried burst that spans several scrapes does not fire the rate-limit alert
+    interval: 30s
+    input_series:
+      # A recovering SFU is refused for about a minute while its rooms retry:
+      # the refusals show in the scrapes at 10m, 10m30s and 11m, then stop.
+      - series: 'waddle_call_webhook_events_total{outcome="rate_limited",event="unknown",tenant="unknown",sfu="unknown",instance="a"}'
+        values: '0x19 400 450 500x60'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited"}'
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="pending",severity="warning",team="waddle"}'
+            value: 1
       - expr: 'ALERTS{alertname="LiveKitWebhookRateLimited",alertstate="firing"}'
         eval_time: 15m
         exp_samples: []

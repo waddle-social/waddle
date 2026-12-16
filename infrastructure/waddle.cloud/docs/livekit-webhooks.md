@@ -107,8 +107,9 @@ A refusal carries `tenant="unknown"`, `sfu="unknown"` and `event="unknown"`,
 because nothing in the request has been verified. The server does not log
 refused requests; use the gateway's access logs to find a source. The
 `LiveKitWebhookRateLimited` alert fires once `rate_limited` refusals have
-continued for five minutes. A single refusal, or one burst that the sender
-retried, ages out of its five-minute window first. No
+continued for five minutes. The rule looks back two minutes, so a single
+refusal, or a burst that the sender retried and that lasted under about three
+minutes, clears before it fires. No
 `Retry-After` header is sent: LiveKit's client would use it in place of its
 exponential backoff.
 
