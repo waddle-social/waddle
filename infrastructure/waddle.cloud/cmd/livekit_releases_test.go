@@ -384,7 +384,10 @@ func TestLivekitAllowsExplicitRTCUDPRange(t *testing.T) {
 	}
 }
 
-func TestLivekitProductionValuesRender(t *testing.T) {
+// livekitProductionArgs are the Helm flags that render the chart with the
+// production release's values.
+func livekitProductionArgs(t *testing.T) []string {
+	t.Helper()
 	hr := readYAML[struct {
 		Spec struct {
 			Values map[string]any `yaml:"values"`
@@ -399,7 +402,11 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Flux supplies the signer key from valuesFrom; do not read live secrets.
-	out, err := renderLivekitRelease(t, "livekit-sfu", "-f", path, "--set", "webhook.apiKey=test-webhook-key")
+	return []string{"-f", path, "--set", "webhook.apiKey=test-webhook-key"}
+}
+
+func TestLivekitProductionValuesRender(t *testing.T) {
+	out, err := renderLivekitRelease(t, "livekit-sfu", livekitProductionArgs(t)...)
 	if err != nil {
 		t.Fatalf("render production values: %v\n%s", err, out)
 	}

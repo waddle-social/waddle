@@ -129,6 +129,11 @@ func TestLivekitProbesAreDistinctAndTuned(t *testing.T) {
 	assertLivekitProbes(t, renderLivekitContainer(t, livekitBaselineArgs...))
 }
 
+// A probes override in the production release must keep the same guarantees.
+func TestLivekitProductionProbesAreTuned(t *testing.T) {
+	assertLivekitProbes(t, renderLivekitContainer(t, livekitProductionArgs(t)...))
+}
+
 func TestLivekitProbeTimingsAreConfigurable(t *testing.T) {
 	args := append(append([]string{}, livekitBaselineArgs...),
 		"--set", "probes.startup.failureThreshold=48",

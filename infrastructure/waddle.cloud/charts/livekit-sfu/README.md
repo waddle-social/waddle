@@ -51,7 +51,8 @@ from `infrastructure/waddle.cloud`:
 3. From the repository root, run `bun scripts/sync-livekit-chart.ts`. It
    sets `appVersion` and the `sfu` entry of `waddle.social/component-versions`
    to the tag without the digest, and bumps the chart's patch version.
-4. Run `bash scripts/check_livekit_chart.sh` and the config gate in
+4. Back in `infrastructure/waddle.cloud`, run
+   `bash scripts/check_livekit_chart.sh` and the config gate in
    [livekit-upgrade-1.13.md](../../docs/livekit-upgrade-1.13.md#config-gate-evidence-2026-12-08)
    against the new image.
 
@@ -250,20 +251,32 @@ helm history livekit-sfu -n livekit
 helm rollback livekit-sfu <REVISION> -n livekit --wait --timeout 10m
 ```
 
-Put the same state in Git and wait for `gitopsPush` to publish it. Then
-resume the Kustomization first, so that it applies the reverted HelmRelease
-before helm-controller acts again. Check the live HelmRelease, and only then
-resume it:
+Put the same state in Git and wait for `gitopsPush` to publish it. Then let
+the Kustomization apply the reverted HelmRelease before helm-controller acts
+again:
 
 ```sh
-flux resume kustomization infra-livekit-sfu -n flux-system
+# Fetch the reverted artifact now; the source otherwise polls every 5 minutes.
+flux reconcile source oci livekit-sfu -n flux-system
+# Not `flux resume kustomization`: it waits for the Kustomization to become
+# ready, which needs the HelmRelease that is still suspended.
+kubectl -n flux-system patch kustomization infra-livekit-sfu \
+  --type=merge -p '{"spec":{"suspend":false}}'
+```
+
+Check that the live HelmRelease now carries the reverted chart version and
+image, and only then resume it:
+
+```sh
 kubectl -n livekit get helmrelease livekit-sfu \
   -o jsonpath='{.spec.chart.spec.version} {.spec.values.image.tag}{"\n"}'
 flux resume helmrelease livekit-sfu -n livekit
+flux get kustomization infra-livekit-sfu -n flux-system
 ```
 
-Resuming the HelmRelease while the Kustomization still holds the old spec
-would upgrade the release back to the failed state.
+Resuming the HelmRelease while it still holds the old spec would upgrade the
+release back to the failed state. The Kustomization reports ready only after
+the HelmRelease has reconciled.
 
 ### A release installed by hand for a tenant
 
