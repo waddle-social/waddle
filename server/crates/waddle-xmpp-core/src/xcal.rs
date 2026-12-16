@@ -46,6 +46,7 @@
 //! recurring instances client-side.
 
 use crate::event_planning::NODE_EVENT_PLANNING;
+use crate::meeting::{dedicated_room_marker, DEDICATED_ROOM, NS_MEETING};
 use chrono::{DateTime, NaiveDate, Utc};
 use jid::BareJid;
 use minidom::Element;
@@ -394,6 +395,11 @@ pub struct VEvent {
     pub organizer: Option<String>,
     /// Public event planning workspace; private event metadata stays inside its room.
     pub workspace_room: Option<BareJid>,
+    /// The event asks the service for a room of its own
+    /// (`<dedicated-room xmlns='urn:waddle:meeting:0'/>`), which the service
+    /// then names in [`Self::workspace_room`]. Only meaningful on the master
+    /// event.
+    pub dedicated_room: bool,
     /// Optional RRULE for recurring events.
     pub rrule: Option<Rrule>,
     /// ATTENDEE list. Empty for events with no RSVPs yet; the chat
@@ -454,11 +460,19 @@ impl VEvent {
             location: None,
             organizer: None,
             workspace_room: None,
+            dedicated_room: false,
             rrule: None,
             attendees: Vec::new(),
             recurrence_id: None,
             exdates: Vec::new(),
         }
+    }
+
+    /// Ask the service for a dedicated meeting room and return the updated value.
+    #[must_use]
+    pub fn with_dedicated_room(mut self) -> Self {
+        self.dedicated_room = true;
+        self
     }
 
     /// Set the dtstamp and return the updated value.
@@ -741,11 +755,10 @@ fn build_vevent_element(event: &VEvent) -> Element {
         append_text_child(&mut vevent, "organizer", org);
     }
     if let Some(ref room) = event.workspace_room {
-        vevent.append_child(
-            Element::builder("workspace", NODE_EVENT_PLANNING)
-                .attr(minidom::rxml::xml_ncname!("room").to_owned(), room.as_str())
-                .build(),
-        );
+        vevent.append_child(workspace_element(room));
+    }
+    if event.dedicated_room {
+        vevent.append_child(dedicated_room_marker());
     }
     if let Some(ref rrule) = event.rrule {
         vevent.append_child(build_rrule_element(rrule));
@@ -805,6 +818,43 @@ pub fn stamp_event_organizer(vcalendar: &Element, organizer: &BareJid) -> Elemen
         append_text_child(vevent, "organizer", &uri);
     }
     stamped
+}
+
+/// A copy of a `<vcalendar/>` whose master `<vevent/>` asks for a dedicated
+/// meeting room and names `room` as it, when the service has created one.
+/// Whatever room the client wrote is replaced: the service alone decides
+/// the room of an event that has a dedicated one. The `<vevent/>`s that
+/// change single occurrences carry neither the marker nor a room, so every
+/// occurrence resolves to the master's. Everything else is kept.
+///
+/// The master is the first `<vevent/>` without a `<recurrence-id/>`, as
+/// [`parse_vcalendar_item`] reads it.
+#[must_use]
+pub fn stamp_dedicated_room(vcalendar: &Element, room: Option<&BareJid>) -> Element {
+    let mut stamped = vcalendar.clone();
+    let mut master_seen = false;
+    for vevent in stamped
+        .children_mut()
+        .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
+    {
+        while vevent.remove_child("workspace", NODE_EVENT_PLANNING).is_some() {}
+        while vevent.remove_child(DEDICATED_ROOM, NS_MEETING).is_some() {}
+        if master_seen || vevent.get_child("recurrence-id", NS_XCAL).is_some() {
+            continue;
+        }
+        master_seen = true;
+        if let Some(room) = room {
+            vevent.append_child(workspace_element(room));
+        }
+        vevent.append_child(dedicated_room_marker());
+    }
+    stamped
+}
+
+fn workspace_element(room: &BareJid) -> Element {
+    Element::builder("workspace", NODE_EVENT_PLANNING)
+        .attr(minidom::rxml::xml_ncname!("room").to_owned(), room.as_str())
+        .build()
 }
 
 /// Whether every `<vevent/>` of `vcalendar` is the event stored at
@@ -966,6 +1016,7 @@ fn parse_vevent_element(item_id: &str, vevent: &Element) -> Option<VEvent> {
         Some(workspace) => Some(workspace.attr("room")?.parse::<BareJid>().ok()?),
         None => None,
     };
+    let dedicated_room = vevent.get_child(DEDICATED_ROOM, NS_MEETING).is_some();
     let rrule = xcal_child(vevent, "rrule").and_then(parse_rrule);
     let attendees = vevent
         .children()
@@ -988,6 +1039,7 @@ fn parse_vevent_element(item_id: &str, vevent: &Element) -> Option<VEvent> {
         location,
         organizer,
         workspace_room,
+        dedicated_room,
         rrule,
         attendees,
         recurrence_id,
@@ -1555,6 +1607,55 @@ mod tests {
         let item = parse_vcalendar_item("evt-series", &elem).expect("parseable");
         assert_eq!(item.overrides.len(), 1);
         assert_eq!(item.overrides[0].summary, "Override");
+    }
+
+    #[test]
+    fn dedicated_room_marker_round_trips_in_the_meeting_namespace() {
+        let event = VEvent::new("standup", "Standup").with_dedicated_room();
+        let xml = build_vcalendar_with_event(&event);
+        let marker = xml
+            .get_child("vevent", NS_XCAL)
+            .and_then(|event| event.get_child("dedicated-room", "urn:waddle:meeting:0"));
+        assert!(marker.is_some(), "the master carries the marker");
+        assert_eq!(parse_vcalendar_event("standup", &xml).expect("event"), event);
+
+        let plain = build_vcalendar_with_event(&VEvent::new("standup", "Standup"));
+        assert!(!parse_vcalendar_event("standup", &plain).expect("event").dedicated_room);
+    }
+
+    #[test]
+    fn stamping_a_dedicated_room_replaces_the_client_room_on_the_master_only() {
+        let room: BareJid = "event-4f0c6c1e-6c0b-4b9a-9d0f-0d6a3f6d2b11@muc.example.test"
+            .parse()
+            .expect("room");
+        let mut master = VEvent::new("series", "Series")
+            .with_dtstart(ts(2026, 6, 5, 19, 0))
+            .with_rrule(Rrule::new(Freq::Weekly))
+            .with_dedicated_room();
+        master.workspace_room = Some("elsewhere@muc.example.test".parse().expect("room"));
+        let mut changed = VEvent::new("series", "Moved")
+            .with_recurrence_id(ts(2026, 6, 12, 19, 0))
+            .with_dedicated_room();
+        changed.workspace_room = Some("other@muc.example.test".parse().expect("room"));
+        let xml = build_vcalendar_with_item(&CalendarItem::new(master).add_override(changed));
+
+        let stamped = stamp_dedicated_room(&xml, Some(&room));
+        let item = parse_vcalendar_item("series", &stamped).expect("item");
+        assert!(item.master.dedicated_room);
+        assert_eq!(item.master.workspace_room.as_ref(), Some(&room));
+        assert_eq!(item.master.summary, "Series", "the rest is kept");
+        assert!(!item.overrides[0].dedicated_room);
+        assert_eq!(item.overrides[0].workspace_room, None);
+        assert_eq!(item.overrides[0].summary, "Moved");
+
+        // Before the room exists the marker stands alone.
+        let pending = stamp_dedicated_room(&xml, None);
+        let item = parse_vcalendar_item("series", &pending).expect("item");
+        assert!(item.master.dedicated_room);
+        assert_eq!(item.master.workspace_room, None);
+
+        // Stamping again changes nothing.
+        assert_eq!(stamp_dedicated_room(&stamped, Some(&room)), stamped);
     }
 
     #[test]

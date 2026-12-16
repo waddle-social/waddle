@@ -1973,3 +1973,205 @@ async fn call_participants_recorded_before_media_access_read_as_publishers() {
     }
     db.close().await.expect("close");
 }
+
+/// A database at v17: the v11 fixture brought forward by the migrations
+/// that precede scheduled meetings.
+async fn version_seventeen(path: &std::path::Path) -> TenantDb {
+    build_template(path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    TenantDb::open(
+        path,
+        TenantDbOptions::default().with_expected_schema_version(17),
+    )
+    .await
+    .expect("open v17")
+}
+
+/// #1571: v18 adds the meeting columns to the channel catalog and the
+/// audit kind `meeting`, keeping every channel and audit record.
+#[tokio::test]
+async fn a_version_seventeen_database_gains_meeting_rooms_and_keeps_its_channels_and_audit_trail() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("v17.db");
+    let old = version_seventeen(&path).await;
+    for sql in [
+        "INSERT INTO channels (tenant_id, id, name, channel_type) VALUES ('a.example', 'general', 'General', 'text')",
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, room_jid, call_id, payload_json, correlation_id) \
+         VALUES ('call-1', 10, 'call', 'call_started', 'room@muc.a.example', 'room@muc.a.example', '{\"event\":\"started\"}', 'correlation')",
+        "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, space_jid, payload_json, correlation_id, trace_id) \
+         VALUES ('mod-1', 11, 'moderation', 'test', 'space@spaces.a.example', '{}', 'other', 'trace')",
+    ] {
+        old.execute(sql, tenant_params![]).await.expect("seed v17");
+    }
+    assert!(
+        old.execute(
+            "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, payload_json, correlation_id) \
+             VALUES ('meeting-0', 12, 'meeting', 'meeting_scheduled', '{}', 'c')",
+            tenant_params![],
+        )
+        .await
+        .is_err(),
+        "v17 has no meeting kind"
+    );
+    old.close().await.expect("close");
+
+    let db = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("migrate");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&db).await, schema_shape(&fresh).await);
+    assert_eq!(table_names(&db).await, table_names(&fresh).await);
+
+    let channels = db
+        .query(
+            "SELECT id, channel_type, meeting_event_id, meeting_organizer_jid, meeting_archive_due_ms, \
+             meeting_cancelled_at_ms, archived_at_ms FROM channels",
+            tenant_params![],
+        )
+        .await
+        .expect("channels");
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].text(0).expect("id"), "general");
+    assert_eq!(channels[0].text(1).expect("type"), "text");
+    for column in 2..7 {
+        assert!(
+            channels[0].text(column).is_err() && channels[0].i64(column).is_err(),
+            "meeting column {column} of an existing channel is NULL"
+        );
+    }
+    let records = db
+        .query(
+            "SELECT record_id, occurred_at_ms, kind, event_type, room_jid, space_jid, call_id, payload_json, correlation_id, trace_id \
+             FROM audit_records ORDER BY record_id",
+            tenant_params![],
+        )
+        .await
+        .expect("audit");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].text(0).expect("id"), "call-1");
+    assert_eq!(records[0].i64(1).expect("time"), 10);
+    assert_eq!(records[0].text(4).expect("room"), "room@muc.a.example");
+    assert_eq!(records[0].text(6).expect("call"), "room@muc.a.example");
+    assert_eq!(records[0].text(7).expect("payload"), "{\"event\":\"started\"}");
+    assert_eq!(records[1].text(0).expect("id"), "mod-1");
+    assert_eq!(records[1].text(2).expect("kind"), "moderation");
+    assert_eq!(records[1].text(5).expect("space"), "space@spaces.a.example");
+    assert_eq!(records[1].text(9).expect("trace"), "trace");
+
+    // The rebuilt table is still append-only.
+    assert!(db
+        .execute(
+            "UPDATE audit_records SET occurred_at_ms = 20 WHERE record_id = 'call-1'",
+            tenant_params![],
+        )
+        .await
+        .is_err());
+    assert!(db
+        .execute(
+            "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, room_jid, call_id, payload_json, correlation_id) \
+             VALUES ('call-1', 30, 'call', 'call_started', 'room@muc.a.example', 'room@muc.a.example', '{}', 'correlation')",
+            tenant_params![],
+        )
+        .await
+        .is_err());
+    db.close().await.expect("close");
+}
+
+/// #1571: a meeting record belongs to neither a call nor a moderated Space.
+#[tokio::test]
+async fn meeting_audit_records_name_no_call_and_no_space() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _b) = two_tenants(&dir).await;
+    let insert = "INSERT INTO audit_records (record_id, occurred_at_ms, kind, event_type, room_jid, space_jid, call_id, binding_id, payload_json, correlation_id) \
+                  VALUES (?1, 10, 'meeting', 'meeting_room_created', ?2, ?3, ?4, ?5, '{}', 'correlation')";
+    let room = "event-1@muc.a.example";
+    db.execute(
+        insert,
+        tenant_params!["m1", Some(room), None::<&str>, None::<&str>, None::<&str>],
+    )
+    .await
+    .expect("a room record");
+    db.execute(
+        insert,
+        tenant_params!["m2", None::<&str>, None::<&str>, None::<&str>, None::<&str>],
+    )
+    .await
+    .expect("an event record without a room");
+    for (space, call, binding) in [
+        (Some("space@spaces.a.example"), None, None),
+        (None, Some(room), None),
+        (None, Some(room), Some("binding")),
+        (None, None, Some("binding")),
+    ] {
+        let result = db
+            .execute(insert, tenant_params!["m3", Some(room), space, call, binding])
+            .await;
+        assert!(
+            result.is_err(),
+            "invalid meeting scope accepted: {space:?}, {call:?}, {binding:?}"
+        );
+    }
+    assert_eq!(count(&db, "audit_records").await, 2);
+}
+
+/// #1571: an event has at most one live dedicated room; a room whose event
+/// was cancelled does not stand in the way of a new one under the same id.
+#[tokio::test]
+async fn an_event_has_one_live_meeting_room_per_tenant() {
+    let dir = TempDir::new().expect("tmp");
+    let (db, _b) = two_tenants(&dir).await;
+    let insert = "INSERT INTO channels (tenant_id, id, name, channel_type, meeting_event_id, meeting_cancelled_at_ms) \
+                  VALUES (?1, ?2, 'Meeting', 'meeting', ?3, ?4)";
+    db.execute(
+        insert,
+        tenant_params!["a.example", "event-1", Some("evt"), None::<i64>],
+    )
+    .await
+    .expect("first room");
+    assert!(
+        db.execute(
+            insert,
+            tenant_params!["a.example", "event-2", Some("evt"), None::<i64>],
+        )
+        .await
+        .is_err(),
+        "a second live room for the event"
+    );
+    db.execute(
+        insert,
+        tenant_params!["other.example", "event-2", Some("evt"), None::<i64>],
+    )
+    .await
+    .expect("the same event id at another tenant");
+    db.execute(
+        insert,
+        tenant_params!["a.example", "event-3", Some("other-evt"), None::<i64>],
+    )
+    .await
+    .expect("another event");
+    db.execute(
+        "UPDATE channels SET meeting_cancelled_at_ms = 5 WHERE tenant_id = 'a.example' AND id = 'event-1'",
+        tenant_params![],
+    )
+    .await
+    .expect("cancel");
+    db.execute(
+        insert,
+        tenant_params!["a.example", "event-4", Some("evt"), None::<i64>],
+    )
+    .await
+    .expect("a new room once the old one is cancelled");
+    // Channels that are not meeting rooms are unconstrained.
+    for id in ["general", "random"] {
+        db.execute(
+            insert,
+            tenant_params!["a.example", id, None::<&str>, None::<i64>],
+        )
+        .await
+        .expect("ordinary channel");
+    }
+}

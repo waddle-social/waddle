@@ -370,6 +370,15 @@ CREATE TABLE channels (
     public_room INTEGER NOT NULL DEFAULT 1,
     -- XEP-0045 §7.2.1: Argon2id PHC hash of the room's entry password; NULL for an unsecured room.
     room_secret_hash TEXT,
+    -- A dedicated meeting room (channel_type 'meeting', #1571): the calendar
+    -- event it belongs to, that event's organiser, when the room is due to
+    -- be archived, when its event was cancelled, and when it was archived.
+    -- All NULL for every other channel.
+    meeting_event_id TEXT,
+    meeting_organizer_jid TEXT,
+    meeting_archive_due_ms INTEGER,
+    meeting_cancelled_at_ms INTEGER,
+    archived_at_ms INTEGER,
     PRIMARY KEY (tenant_id, id)
 );
 
@@ -405,7 +414,7 @@ CREATE TABLE call_teardown_outbox (intent_id TEXT PRIMARY KEY, call_id TEXT NOT 
 CREATE TABLE audit_records (
     record_id TEXT PRIMARY KEY NOT NULL CHECK (record_id <> ''),
     occurred_at_ms INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('call', 'moderation')),
+    kind TEXT NOT NULL CHECK (kind IN ('call', 'moderation', 'meeting')),
     event_type TEXT NOT NULL CHECK (event_type <> ''),
     room_jid TEXT NULL,
     space_jid TEXT NULL,
@@ -415,7 +424,8 @@ CREATE TABLE audit_records (
     trace_id TEXT NULL,
     binding_id TEXT NULL CHECK (binding_id IS NULL OR (length(binding_id) > 0 AND kind = 'call' AND call_id IS NOT NULL)),
     CHECK ((kind = 'call' AND space_jid IS NULL)
-        OR (kind = 'moderation' AND call_id IS NULL AND space_jid IS NOT NULL))
+        OR (kind = 'moderation' AND call_id IS NULL AND space_jid IS NOT NULL)
+        OR (kind = 'meeting' AND call_id IS NULL AND space_jid IS NULL))
 );
 
 -- The call settings last compared with the audit trail: a change in the
@@ -1610,6 +1620,10 @@ CREATE INDEX idx_channel_space_links_space ON channel_space_links (space_jid, cr
 CREATE INDEX idx_channel_space_links_space_node ON channel_space_links (space_node, created_at ASC, channel_jid ASC);
 
 CREATE INDEX idx_channels_position ON channels(position);
+
+-- At most one live dedicated meeting room per calendar event: a room whose
+-- event was cancelled never attaches to a later event that reuses the id.
+CREATE UNIQUE INDEX idx_channels_live_meeting_event ON channels (tenant_id, meeting_event_id) WHERE meeting_event_id IS NOT NULL AND meeting_cancelled_at_ms IS NULL;
 
 CREATE INDEX clustering_muc_admin_receipts_created_at_idx ON clustering_muc_admin_receipts (created_at_ms);
 
