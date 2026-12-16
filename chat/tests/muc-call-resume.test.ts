@@ -1,15 +1,22 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { $callState, clearCallState, tearDownActiveCall } from "../src/lib/calls/call-store";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import {
-  canResumeMucCallActivity,
-  readvertiseMucCallPresence,
-  resumeMucCallActivity,
-} from "../src/lib/calls/muc-call-actions";
+  $callState,
+  applyCallEvent,
+  clearCallState,
+  tearDownActiveCall,
+  type RawIqSender,
+} from "../src/lib/calls/call-store";
+import { readvertiseMucCallPresence, startMucCallAction } from "../src/lib/calls/muc-call-actions";
+import {
+  applyMucCallPresence,
+  clearMucCallParticipants,
+} from "../src/lib/calls/muc-call-presence";
 import {
   $mucCallLiveParticipants,
   setLiveCallParticipants,
 } from "../src/lib/calls/muc-call-live-participants";
 import {
+  $mucCallTerminatePendingSessions,
   clearAllMucCallSessionCacheForTests,
   markMucCallSessionTerminatePending,
   readMucCallSession,
@@ -18,44 +25,31 @@ import {
 } from "../src/lib/calls/muc-call-session-cache";
 import type { CallMedia, LiveKitJoin } from "../src/lib/calls/types";
 
-/**
- * Forge a LiveKit join JWT whose `exp` claim sits `secondsFromNow`
- * ahead of the current wall clock. The signature is irrelevant for
- * the chat-side expiry check — only `exp` is read — so the test
- * uses a placeholder signature.
- */
-function forgeLiveKitJoin(opts: {
-  identity: string;
-  secondsFromNow: number;
-}): LiveKitJoin {
-  const header = base64UrlEncodeJson({ alg: "HS256", typ: "JWT" });
-  const exp = Math.floor(Date.now() / 1000) + opts.secondsFromNow;
-  const payload = base64UrlEncodeJson({ sub: opts.identity, exp });
-  const token = `${header}.${payload}.dGVzdC1zaWduYXR1cmU`;
-  return {
-    url: "wss://livekit.test",
-    room: "general@muc.test",
-    identity: opts.identity,
-    token,
-  };
-}
-
-function base64UrlEncodeJson(value: unknown): string {
-  const json = JSON.stringify(value);
-  const bytes = new TextEncoder().encode(json);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return globalThis
-    .btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
 const SELF_FULL_JID = "alice@waddle.test/web";
 const ROOM_JID = "general@muc.test";
+const MIXER_JID = "calls.waddle.test";
 const SELF_NICK = "alice";
 const AUDIO_CALL: CallMedia = { audio: true, video: false };
+const CACHE_KEY = "waddle.chat.muc-call-sessions.alice@waddle.test";
+
+/**
+ * A LiveKit join whose JWT `exp` sits ten minutes ahead, as the server
+ * mints it. Only the claims matter to the client, so the signature is a
+ * placeholder.
+ */
+function liveKitJoin(jti: string): LiveKitJoin {
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const token = [{ alg: "HS256", typ: "JWT" }, { sub: SELF_FULL_JID, jti, exp }]
+    .map((part) => btoa(JSON.stringify(part)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, ""))
+    .concat("c2lnbmF0dXJl")
+    .join(".");
+  return { url: "wss://livekit.test", room: ROOM_JID, identity: SELF_FULL_JID, token };
+}
+
+/** The token the server issued before the reload, and revoked when the page left LiveKit. */
+const REVOKED_JOIN = liveKitJoin("revoked-before-reload");
+/** The token the fresh session-initiate after the reload is answered with. */
+const FRESH_JOIN = liveKitJoin("minted-after-reload");
 
 const WINDOW_SENTINEL = Symbol("muc-call-resume-window");
 type ShimmedGlobal = typeof globalThis & {
@@ -65,9 +59,10 @@ type ShimmedGlobal = typeof globalThis & {
 beforeAll(() => {
   const g = globalThis as ShimmedGlobal;
   if (typeof g.window !== "undefined") return;
-  const storage = createStorage();
-  const sessionStorage = createStorage();
-  g.window = Object.assign({ localStorage: storage, sessionStorage }, { [WINDOW_SENTINEL]: true as const });
+  g.window = Object.assign(
+    { localStorage: createStorage(), sessionStorage: createStorage() },
+    { [WINDOW_SENTINEL]: true as const },
+  );
 });
 
 afterAll(() => {
@@ -97,217 +92,179 @@ function createStorage(): Storage {
 
 beforeEach(() => {
   clearAllMucCallSessionCacheForTests();
+  clearMucCallParticipants();
   clearCallState();
 });
 
 afterEach(() => {
   clearAllMucCallSessionCacheForTests();
+  clearMucCallParticipants();
   clearCallState();
 });
 
-describe("canResumeMucCallActivity", () => {
-  test("returns false when no cached session exists", () => {
-    expect(
-      canResumeMucCallActivity({
-        roomJid: ROOM_JID,
-        selfFullJid: SELF_FULL_JID,
-      }),
-    ).toBe(false);
+/**
+ * The state a reload leaves behind: the session cache as the page wrote it,
+ * and the room still showing this resource in the call, because its Muji
+ * presence outlives the page. Builds before #2534 also persisted the LiveKit
+ * join, so the entry carries the token the server revoked when that page left
+ * LiveKit.
+ */
+function cacheSessionFromBeforeReload(sid: string): void {
+  applyMucCallPresence({
+    from: `${ROOM_JID}/${SELF_NICK}`,
+    presence_type: "available",
+    muc_jid: SELF_FULL_JID,
+    muji: { preparing: false, active: true },
+  });
+  window.sessionStorage.setItem(CACHE_KEY, JSON.stringify([{
+    roomJid: ROOM_JID,
+    sid,
+    selfFullJid: SELF_FULL_JID,
+    updatedAt: new Date().toISOString(),
+    media: AUDIO_CALL,
+    join: REVOKED_JOIN,
+  }]));
+}
+
+function cachedEntries(): Array<Record<string, unknown>> {
+  return JSON.parse(window.sessionStorage.getItem(CACHE_KEY) ?? "[]") as Array<Record<string, unknown>>;
+}
+
+/**
+ * A room and mixer that complete XEP-0272 §Joining: the room echoes our
+ * presence, and the mixer answers each session-initiate with a
+ * session-accept carrying a freshly minted token.
+ */
+function fakeRoomAndMixer() {
+  const send_muji_session_initiate = mock(async (_room: string, _mixer: string, sid: string) => {
+    queueMicrotask(() => applyCallEvent({
+      kind: "session-accept",
+      from: MIXER_JID,
+      sid,
+      media: AUDIO_CALL,
+      join: FRESH_JOIN,
+    }));
+  });
+  const send_muji_session_terminate = mock(async () => undefined);
+  const sender: RawIqSender = {
+    room_call_service: async () => MIXER_JID,
+    update_muji_presence: async (room, nick, active, preparing) => {
+      applyMucCallPresence({
+        from: `${room}/${nick}`,
+        presence_type: "available",
+        muc_jid: SELF_FULL_JID,
+        muji: { preparing, active },
+      });
+    },
+    send_muji_session_initiate,
+    send_muji_session_terminate,
+  };
+  return { sender, send_muji_session_initiate, send_muji_session_terminate };
+}
+
+function joinTheRoomCall(sender: RawIqSender): Promise<boolean> {
+  return startMucCallAction({
+    roomJid: ROOM_JID,
+    media: AUDIO_CALL,
+    isBusy: () => false,
+    setStarting: () => undefined,
+    getSender: () => sender,
+    getSelfNick: () => SELF_NICK,
+    getSelfFullJid: () => SELF_FULL_JID,
+  });
+}
+
+describe("rejoining a group call after a page reload (#2534)", () => {
+  test("sends a fresh session-initiate and connects with the new token, never the cached one", async () => {
+    cacheSessionFromBeforeReload("sid-before-reload");
+    const { sender, send_muji_session_initiate, send_muji_session_terminate } = fakeRoomAndMixer();
+
+    expect(await joinTheRoomCall(sender)).toBe(true);
+
+    expect(send_muji_session_initiate).toHaveBeenCalledTimes(1);
+    const [room, mixer, freshSid] = send_muji_session_initiate.mock.calls[0] ?? [];
+    expect(room).toBe(ROOM_JID);
+    expect(mixer).toBe(MIXER_JID);
+    expect(freshSid).not.toBe("sid-before-reload");
+    const state = $callState.get();
+    expect(state).toMatchObject({ phase: "active", kind: "muc", peer: ROOM_JID, sid: freshSid });
+    if (state.phase !== "active") return;
+    expect(state.join).toEqual(FRESH_JOIN);
+    // The fresh initiate replaces the server's binding, so nothing ends the old sid.
+    expect(send_muji_session_terminate).not.toHaveBeenCalled();
   });
 
-  test("returns false when cached session has no join (terminate-only entry)", () => {
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-1",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-    });
-    expect(
-      canResumeMucCallActivity({
-        roomJid: ROOM_JID,
-        selfFullJid: SELF_FULL_JID,
-      }),
-    ).toBe(false);
+  test("replaces the cached entry for the old sid and stores no token", async () => {
+    cacheSessionFromBeforeReload("sid-before-reload");
+    const { sender, send_muji_session_initiate } = fakeRoomAndMixer();
+
+    await joinTheRoomCall(sender);
+
+    const freshSid = send_muji_session_initiate.mock.calls[0]?.[2];
+    expect(cachedEntries()).toEqual([expect.objectContaining({ sid: freshSid, media: AUDIO_CALL })]);
+    expect(window.sessionStorage.getItem(CACHE_KEY)).not.toContain("token");
   });
 
-  test("a superseded tab's unmark restores the successor's resume (codex 1668 round)", () => {
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-superseded",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-      join: forgeLiveKitJoin({ identity: SELF_FULL_JID, secondsFromNow: 600 }),
-    });
-    // The superseded tab's generic sender-less teardown marked the shared
-    // entry terminate-pending against the full JID the successor now owns.
-    markMucCallSessionTerminatePending({
-      roomJid: ROOM_JID,
-      sid: "sid-superseded",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-    });
-    expect(
-      canResumeMucCallActivity({ roomJid: ROOM_JID, selfFullJid: SELF_FULL_JID }),
-    ).toBe(false);
+  test("an entry an older build cached with a token is read without it", () => {
+    cacheSessionFromBeforeReload("sid-before-reload");
 
-    unmarkMucCallSessionTerminatePending({
-      roomJid: ROOM_JID,
-      sid: "sid-superseded",
-      selfFullJid: SELF_FULL_JID,
-    });
-    expect(
-      canResumeMucCallActivity({ roomJid: ROOM_JID, selfFullJid: SELF_FULL_JID }),
-    ).toBe(true);
+    const session = readMucCallSession({ roomJid: ROOM_JID, selfFullJid: SELF_FULL_JID });
+
+    expect(session).toMatchObject({ roomJid: ROOM_JID, sid: "sid-before-reload", media: AUDIO_CALL });
+    expect(session).not.toHaveProperty("join");
   });
 
-  test("returns true when cached join is fresh and identity matches", () => {
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-2",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-      join: forgeLiveKitJoin({ identity: SELF_FULL_JID, secondsFromNow: 600 }),
-    });
-    expect(
-      canResumeMucCallActivity({
-        roomJid: ROOM_JID,
-        selfFullJid: SELF_FULL_JID,
-      }),
-    ).toBe(true);
+  test("hanging up the rejoined call terminates only the fresh session", async () => {
+    cacheSessionFromBeforeReload("sid-before-reload");
+    const { sender, send_muji_session_initiate, send_muji_session_terminate } = fakeRoomAndMixer();
+    await joinTheRoomCall(sender);
+    const freshSid = send_muji_session_initiate.mock.calls[0]?.[2];
+    setLiveCallParticipants(ROOM_JID, [SELF_FULL_JID, "bob@waddle.test/mobile"]);
+
+    await tearDownActiveCall(sender as Parameters<typeof tearDownActiveCall>[0], "success");
+
+    expect(send_muji_session_terminate.mock.calls.map((call) => (call as unknown[])[2])).toEqual([freshSid]);
+    expect($callState.get()).toEqual({ phase: "idle" });
+    expect(readMucCallSession({ roomJid: ROOM_JID, selfFullJid: SELF_FULL_JID })).toBeNull();
+    expect($mucCallLiveParticipants.get()[ROOM_JID]).toBeUndefined();
   });
 
-  test("returns false when the cached join's identity is for a different resource", () => {
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-3",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-      // Cached join was minted for a dead pre-reload resource. The
-      // current XMPP session bound under a new resource cannot reuse
-      // it directly — falling back to beginMucCall is correct.
-      join: forgeLiveKitJoin({
-        identity: "alice@waddle.test/desktop-dead",
-        secondsFromNow: 600,
-      }),
-    });
-    expect(
-      canResumeMucCallActivity({
-        roomJid: ROOM_JID,
-        selfFullJid: SELF_FULL_JID,
-      }),
-    ).toBe(false);
+  test("rejoining a call whose leave is still pending clears the pending leave", async () => {
+    markMucCallSessionTerminatePending({ roomJid: ROOM_JID, sid: "sid-before-reload", selfFullJid: SELF_FULL_JID });
+    const { sender, send_muji_session_initiate } = fakeRoomAndMixer();
+
+    expect(await joinTheRoomCall(sender)).toBe(true);
+
+    const freshSid = send_muji_session_initiate.mock.calls[0]?.[2];
+    expect($mucCallTerminatePendingSessions.get()).toEqual({});
+    expect(cachedEntries()).toEqual([expect.objectContaining({ sid: freshSid })]);
+    expect(cachedEntries()[0]).not.toHaveProperty("terminatePending");
   });
 
-  test("returns false when the cached JWT's exp is within the skew window", () => {
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-4",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-      // 10 seconds — inside the 30-second LIVEKIT_JOIN_EXPIRY_SKEW_MS
-      // guard. Resume must refuse so a token that's about to lapse
-      // doesn't race the reconnect.
-      join: forgeLiveKitJoin({ identity: SELF_FULL_JID, secondsFromNow: 10 }),
-    });
-    expect(
-      canResumeMucCallActivity({
-        roomJid: ROOM_JID,
-        selfFullJid: SELF_FULL_JID,
-      }),
-    ).toBe(false);
+  test("a pending leave that is withdrawn keeps the session and no longer shows as pending", () => {
+    rememberMucCallSession({ roomJid: ROOM_JID, sid: "sid-1", selfFullJid: SELF_FULL_JID, media: AUDIO_CALL });
+    markMucCallSessionTerminatePending({ roomJid: ROOM_JID, sid: "sid-1", selfFullJid: SELF_FULL_JID });
+    expect(Object.values($mucCallTerminatePendingSessions.get()).map((entry) => entry.sid)).toEqual(["sid-1"]);
+
+    unmarkMucCallSessionTerminatePending({ roomJid: ROOM_JID, sid: "sid-1", selfFullJid: SELF_FULL_JID });
+
+    expect($mucCallTerminatePendingSessions.get()).toEqual({});
+    const session = readMucCallSession({ roomJid: ROOM_JID, selfFullJid: SELF_FULL_JID });
+    expect(session).toMatchObject({ sid: "sid-1", media: AUDIO_CALL });
+    expect(session).not.toHaveProperty("terminatePending");
+    expect(cachedEntries()[0]).not.toHaveProperty("terminatePending");
+  });
+
+  test("a later session for the same room and resource replaces the earlier one", () => {
+    rememberMucCallSession({ roomJid: ROOM_JID, sid: "sid-1", selfFullJid: SELF_FULL_JID, media: AUDIO_CALL });
+    rememberMucCallSession({ roomJid: ROOM_JID, sid: "sid-2", selfFullJid: SELF_FULL_JID, media: AUDIO_CALL });
+
+    expect(cachedEntries().map((entry) => entry.sid)).toEqual(["sid-2"]);
   });
 });
 
-describe("resumeMucCallActivity", () => {
-  test("returns false and leaves $callState idle when no cached session exists", async () => {
-    const ok = await resumeMucCallActivity({
-      roomJid: ROOM_JID,
-      getSender: () => null,
-      getSelfNick: () => SELF_NICK,
-      getSelfFullJid: () => SELF_FULL_JID,
-    });
-    expect(ok).toBe(false);
-    expect($callState.get()).toEqual({ phase: "idle" });
-  });
-
-  test("promotes $callState directly to active with the cached join", async () => {
-    const join = forgeLiveKitJoin({
-      identity: SELF_FULL_JID,
-      secondsFromNow: 600,
-    });
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-resume",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-      join,
-    });
-
-    const ok = await resumeMucCallActivity({
-      roomJid: ROOM_JID,
-      // No sender exposed — best-effort Muji republish should
-      // skip silently rather than fail the resume.
-      getSender: () => null,
-      getSelfNick: () => SELF_NICK,
-      getSelfFullJid: () => SELF_FULL_JID,
-    });
-
-    expect(ok).toBe(true);
-    const state = $callState.get();
-    expect(state.phase).toBe("active");
-    if (state.phase !== "active") return;
-    expect(state.kind).toBe("muc");
-    if (state.kind !== "muc") return;
-    expect(state.peer).toBe(ROOM_JID);
-    expect(state.sid).toBe("sid-resume");
-    expect(state.join).toEqual(join);
-    expect(state.selfNick).toBe(SELF_NICK);
-    expect(state.selfFullJid).toBe(SELF_FULL_JID);
-  });
-
-  test("republishes Muji active presence when a sender is available", async () => {
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-republish",
-      selfFullJid: SELF_FULL_JID,
-      media: { audio: true, video: true },
-      join: forgeLiveKitJoin({
-        identity: SELF_FULL_JID,
-        secondsFromNow: 600,
-      }),
-    });
-
-    const calls: Array<{
-      roomJid: string;
-      nick: string;
-      active: boolean;
-      preparing: boolean;
-      video: boolean;
-    }> = [];
-    const ok = await resumeMucCallActivity({
-      roomJid: ROOM_JID,
-      getSender: () => ({
-        update_muji_presence: async (roomJid, nick, active, preparing, video) => {
-          calls.push({ roomJid, nick, active, preparing, video });
-        },
-      }),
-      getSelfNick: () => SELF_NICK,
-      getSelfFullJid: () => SELF_FULL_JID,
-    });
-
-    expect(ok).toBe(true);
-    expect(calls).toEqual([
-      {
-        roomJid: ROOM_JID,
-        nick: SELF_NICK,
-        active: true,
-        preparing: false,
-        video: true,
-      },
-    ]);
-  });
-
-  test("readvertiseMucCallPresence re-emits the full advertisement for the active call", async () => {
+describe("readvertiseMucCallPresence", () => {
+  test("re-emits the full advertisement for the active call", async () => {
     // A fresh XMPP bind wiped the server-side occupant; the plain rejoin
     // presence carries no <muji/>, so the still-running call must
     // re-advertise (with current hand/mute markers) once the room join
@@ -317,7 +274,7 @@ describe("resumeMucCallActivity", () => {
       peer: ROOM_JID,
       sid: "sid-readvertise",
       media: { audio: true, video: true },
-      join: forgeLiveKitJoin({ identity: SELF_FULL_JID, secondsFromNow: 600 }),
+      join: FRESH_JOIN,
       kind: "muc",
       selfNick: SELF_NICK,
       selfFullJid: SELF_FULL_JID,
@@ -348,7 +305,7 @@ describe("resumeMucCallActivity", () => {
     ]);
   });
 
-  test("readvertiseMucCallPresence is a no-op without an active MUC call", async () => {
+  test("is a no-op without an active MUC call", async () => {
     clearCallState();
     const ok = await readvertiseMucCallPresence({
       update_muji_presence: async () => {
@@ -356,79 +313,5 @@ describe("resumeMucCallActivity", () => {
       },
     });
     expect(ok).toBe(false);
-  });
-
-  test("refuses to resume when $callState is not idle", async () => {
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-busy",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-      join: forgeLiveKitJoin({
-        identity: SELF_FULL_JID,
-        secondsFromNow: 600,
-      }),
-    });
-    // Pretend an outgoing call is already in flight.
-    $callState.set({
-      phase: "outgoing",
-      to: "bob@waddle.test",
-      sid: "other-call",
-      media: AUDIO_CALL,
-    });
-
-    const ok = await resumeMucCallActivity({
-      roomJid: ROOM_JID,
-      getSender: () => null,
-      getSelfNick: () => SELF_NICK,
-      getSelfFullJid: () => SELF_FULL_JID,
-    });
-
-    expect(ok).toBe(false);
-    expect($callState.get().phase).toBe("outgoing");
-  });
-
-  test("reload resume then hangup clears session cache and live participants", async () => {
-    const join = forgeLiveKitJoin({
-      identity: SELF_FULL_JID,
-      secondsFromNow: 600,
-    });
-    rememberMucCallSession({
-      roomJid: ROOM_JID,
-      sid: "sid-resume-hangup",
-      selfFullJid: SELF_FULL_JID,
-      media: AUDIO_CALL,
-      join,
-    });
-
-    const resumed = await resumeMucCallActivity({
-      roomJid: ROOM_JID,
-      getSender: () => ({
-        update_muji_presence: async () => undefined,
-        room_call_service: async () => "calls.waddle.test",
-        send_muji_session_terminate: async () => undefined,
-      }),
-      getSelfNick: () => SELF_NICK,
-      getSelfFullJid: () => SELF_FULL_JID,
-    });
-    expect(resumed).toBe(true);
-
-    setLiveCallParticipants(ROOM_JID, [SELF_FULL_JID, "bob@waddle.test/mobile"]);
-
-    await tearDownActiveCall(
-      {
-        update_muji_presence: async () => undefined,
-        room_call_service: async () => "calls.waddle.test",
-        send_muji_session_terminate: async () => undefined,
-      } as unknown as Parameters<typeof tearDownActiveCall>[0],
-      "success",
-    );
-
-    expect($callState.get()).toEqual({ phase: "idle" });
-    expect(readMucCallSession({
-      roomJid: ROOM_JID,
-      selfFullJid: SELF_FULL_JID,
-    })).toBeNull();
-    expect($mucCallLiveParticipants.get()[ROOM_JID]).toBeUndefined();
   });
 });

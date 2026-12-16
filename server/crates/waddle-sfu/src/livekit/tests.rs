@@ -2778,6 +2778,108 @@ fn unregister_requeues_eject_when_a_revoked_holder_rejoins_late() {
     }
 }
 
+/// How a participant whose LiveKit connection dropped (a page reload)
+/// comes back in [`assert_rejoin_after_departure`] (#2534).
+enum RejoinCredential {
+    /// The token minted for the first session, cached by the client.
+    PreviouslyIssued,
+    /// A token from a fresh Muji session-initiate under a new sid.
+    FreshlyMinted,
+}
+
+/// #2534: a departure (`participant_left`) revokes the token issued
+/// before it and arms an eject; only a fresh mint clears it. Returns the
+/// eviction intents reported once the same identity rejoins LiveKit.
+fn assert_rejoin_after_departure(credential: RejoinCredential) -> Vec<CallTeardownIntentLite> {
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let sink_values = Arc::clone(&reported);
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::new(RecordingAdmin::default()))
+        .with_teardown_failure_sink(Arc::new(move |intent| {
+            sink_values.lock().expect("sink lock").push(intent);
+            Box::pin(async { crate::TeardownPersistenceOutcome::Persisted })
+        }));
+    let call = CallId::try_new("reload@muc.waddle.social").expect("call id");
+    let alice = fixture_identity("alice");
+    let publish = |sid: &str| {
+        let session = SessionBinding::try_new(sid).expect("session");
+        sfu.issue_join_token_with_session(
+            &MintGrant::unchecked(&call, &alice),
+            MediaCapabilities::direct_call_peer(),
+            SessionPublication {
+                session: &session,
+                occupant: fixture_occupancy_session(),
+                expected: captured_registration(&sfu, &call, &alice),
+            },
+        )
+        .expect("mint")
+        .expect("publish")
+    };
+
+    let first_token = publish("muji-first");
+    let first_join = observed_sids(Some("RM_call"), Some("PA_before_reload"));
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &first_join),
+        SidObservationDisposition::Applied
+    );
+    // The reloading page disconnects from LiveKit and sends nothing else.
+    assert_eq!(
+        applied_state(sfu.note_participant_left(&call, &alice, Some(&first_join))),
+        CallState::Ended
+    );
+    assert!(sfu.is_revoked(&first_token.jti));
+    assert!(sfu.has_pending_revocation_eject(&call, &alice));
+
+    if matches!(credential, RejoinCredential::FreshlyMinted) {
+        let fresh = publish("muji-after-reload");
+        assert!(!sfu.is_revoked(&fresh.jti));
+        assert!(
+            !sfu.has_pending_revocation_eject(&call, &alice),
+            "a fresh mint must clear the eject the departure armed"
+        );
+    }
+    let rejoin = observed_sids(Some("RM_call"), Some("PA_after_reload"));
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &rejoin),
+        SidObservationDisposition::Applied
+    );
+    let intents = reported.lock().expect("sink lock");
+    intents.clone()
+}
+
+#[test]
+fn rejoin_with_the_previously_issued_token_after_a_departure_is_ejected() {
+    let intents = assert_rejoin_after_departure(RejoinCredential::PreviouslyIssued);
+    assert_eq!(intents.len(), 1, "the replayed token must be ejected");
+    match &intents[0].target {
+        TeardownTargetLite::RemovedParticipant {
+            identity,
+            participant_sid,
+            cause,
+        } => {
+            assert_eq!(identity, &fixture_identity("alice"));
+            assert_eq!(*cause, ParticipantRemovalCause::AuthorizationRevoked);
+            assert_eq!(
+                participant_sid,
+                &Some(fixture_participant_sid("PA_after_reload"))
+            );
+        }
+        TeardownTargetLite::Room
+        | TeardownTargetLite::DisplacedParticipant { .. }
+        | TeardownTargetLite::Participant { .. } => {
+            panic!("a replayed revoked token must only be ejected")
+        }
+    }
+}
+
+#[test]
+fn rejoin_with_a_freshly_minted_token_after_a_departure_stays_in_the_call() {
+    let intents = assert_rejoin_after_departure(RejoinCredential::FreshlyMinted);
+    assert!(
+        intents.is_empty(),
+        "a participant that rejoined with a fresh token must not be removed: {intents:?}"
+    );
+}
+
 #[tokio::test]
 async fn note_participant_left_clears_local_state_without_admin_call() {
     // The LiveKit webhook bridge calls this path when LiveKit's
