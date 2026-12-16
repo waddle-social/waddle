@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppSelect from "@/components/ui/AppSelect.vue";
-import { computed, onUnmounted, ref, useId, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import {
   CalendarDays,
   ChevronLeft,
@@ -44,6 +44,10 @@ import {
   sortEventsForDay,
 } from "@/lib/xmpp-client";
 import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
+import { meetingLinkUrl } from "@/lib/meeting-join";
+import type { CalendarMaster } from "@/lib/xmpp/event-expansion";
+import { meetingLinkOpens, resolveMeetingLink, type MeetingLinkState } from "@/lib/xmpp/meeting-link";
+import { toast } from "@/ui/toaster";
 import { isEventOrganiser, mayCancelEvent, mayChangeEvent } from "@/services/community-events";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { mentionUriJid, xmppUri } from "@/lib/mentions";
@@ -70,9 +74,14 @@ interface EventsPaneProps {
    * synthetic per-instance id produced by client-side expansion.
    */
   findMaster: (uid: string) => CommunityEvent | null;
+  /**
+   * The calendar as stored, masters with their overrides: what a meeting
+   * link resolves against, so a card offers Join exactly when its link does.
+   */
+  calendar?: readonly CalendarMaster[];
 }
 
-const props = defineProps<EventsPaneProps>();
+const props = withDefaults(defineProps<EventsPaneProps>(), { calendar: () => [] });
 const emit = defineEmits<{
   refresh: [];
   post: [input: CommunityEventInput];
@@ -82,6 +91,7 @@ const emit = defineEmits<{
   rsvp: [event: CommunityEvent, partstat: PartStat];
   openNav: [];
   openEventConversation: [roomJid: string];
+  joinMeeting: [roomJid: string];
 }>();
 
 function isOrganiser(event: CommunityEvent): boolean {
@@ -290,6 +300,7 @@ const ui = {
   cardKicker: cx(kicker(), css({ color: "action.text", "[data-live] &": { color: "live.text" } })),
   cardTitle: css({ margin: 0, textStyle: "subtitle", overflowWrap: "anywhere" }),
   cardMeta: css({ display: "inline-flex", alignItems: "center", gap: "1.5", textStyle: "caption", color: "fg.muted", "& svg": { width: "14px", height: "14px", flex: "none" } }),
+  cardActions: css({ display: "flex", alignItems: "center", gap: "2", flexWrap: "wrap" }),
   cardDesc: css({ margin: 0, fontSize: "sm", lineHeight: "sm", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }),
   cardRepeat: css({ display: "inline-flex", alignItems: "center", gap: "1.5", fontSize: "xs", lineHeight: "xs", color: "action.text", "& svg": { width: "16px", height: "16px" } }),
   cardFoot: css({
@@ -386,6 +397,47 @@ function eventKicker(event: CommunityEvent, dayStartMs: number | null): string {
   if (startMs <= nowMs && endMs > nowMs) return `Happening now · ${time}`;
   if (isEventLive(event, nowMs)) return `Starting soon · ${time}`;
   return time;
+}
+
+// ─── Meetings ─────────────────────────────────────────────────────────────────
+
+// An event with a room is a meeting. Its card offers Join while its link
+// (`/meet/<event id>`) would: the same resolver decides both.
+const meetingNowMs = ref(Date.now());
+let meetingClock: ReturnType<typeof setInterval> | null = null;
+onMounted(() => {
+  meetingClock = setInterval(() => { meetingNowMs.value = Date.now(); }, 30_000);
+});
+onUnmounted(() => {
+  if (meetingClock) clearInterval(meetingClock);
+});
+
+const meetingStates = computed(() => {
+  const states = new Map<string, MeetingLinkState>();
+  for (const { master } of props.calendar) {
+    if (master.workspaceRoom) states.set(master.id, resolveMeetingLink(props.calendar, master.id, meetingNowMs.value));
+  }
+  return states;
+});
+
+/** Whether `event`, a card's occurrence, is the one its meeting link opens now. */
+function canJoinMeeting(event: CommunityEvent): boolean {
+  const master = props.findMaster(event.uid);
+  return !!master && meetingLinkOpens(meetingStates.value.get(master.id), event);
+}
+
+function copyMeetingLink(event: CommunityEvent) {
+  // The link names the stored event, not the occurrence the card shows.
+  const eventId = props.findMaster(event.uid)?.id ?? event.id;
+  const written = navigator.clipboard?.writeText(meetingLinkUrl(eventId, window.location.origin));
+  if (!written) {
+    toast({ title: "Couldn't copy the link", tone: "danger" });
+    return;
+  }
+  void written.then(
+    () => toast({ title: "Meeting link copied" }),
+    () => toast({ title: "Couldn't copy the link", tone: "danger" }),
+  );
 }
 
 // ─── View & filter state ──────────────────────────────────────────────────────
@@ -1343,7 +1395,14 @@ function isMine(event: CommunityEvent): boolean {
                     <Trash2 aria-hidden="true" />
                   </button>
                 </div>
-                <button v-if="client && event.workspaceRoom" type="button" :class="quietButtonClass" @click="openPlanning(event.workspaceRoom)">Open planning</button>
+                <div v-if="event.workspaceRoom" :class="ui.cardActions">
+                  <button v-if="canJoinMeeting(event)" type="button" :class="primarySmButtonClass" :aria-label="`Join ${event.summary}`" @click="emit('joinMeeting', event.workspaceRoom)">Join</button>
+                  <button v-if="client" type="button" :class="quietButtonClass" @click="openPlanning(event.workspaceRoom)">Open planning</button>
+                  <button type="button" :class="quietButtonClass" @click="copyMeetingLink(event)">
+                    <Copy aria-hidden="true" />
+                    Copy meeting link
+                  </button>
+                </div>
                 <button v-else-if="client && isOrganiser(event)" type="button" :class="quietButtonClass" :disabled="planningBusy" @click="createPlanning(event)">{{ planningBusy ? 'Creating…' : 'Add a private planning room' }}</button>
                 <p v-if="event.description" :class="ui.cardDesc">{{ event.description }}</p>
                 <span v-if="event.rrule" :class="ui.cardRepeat">

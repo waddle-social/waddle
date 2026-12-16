@@ -2,7 +2,7 @@
 import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
 import { isTrustedManagedRoomJid, knownChannelIdForRoomJid } from "@/lib/channel-room";
-import { openMeetingRoom, type MeetingRoomOpenResult } from "@/lib/meeting-join";
+import { meetingRoomOpenProblem, openMeetingRoom, type MeetingRoomOpenResult } from "@/lib/meeting-join";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
@@ -621,6 +621,11 @@ function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<M
     },
   }, roomJid, options);
 }
+/** Join from an event card, which has no place of its own for a refusal. */
+async function joinMeetingFromCalendar(roomJid: string) {
+  const problem = meetingRoomOpenProblem(await openMeeting(roomJid, { joinCall: true }));
+  if (problem) toast({ id: "meeting-join-problem", tone: "danger", title: problem });
+}
 
 function onAdminNavigate(match: AdminMatch) {
   navigate(match);
@@ -893,10 +898,12 @@ async function joinActiveRoomWithPassword(password: string) {
         :server-base-url="connectionStore.activeServerUrl"
         :session-id="connectionStore.session?.session_id ?? null"
         :find-master="communityEvents.findMaster"
+        :calendar="communityEvents.calendarItems.value"
         @refresh="communityEvents.refresh()"
         @post="(input) => communityEvents.post(input)"
         @edit="(id, input) => communityEvents.edit(id, input)"
         @open-event-conversation="openEventConversation"
+        @join-meeting="joinMeetingFromCalendar"
         @cancel-series="(id) => communityEvents.cancel(id)"
         @cancel-instance="(uid, dtstart) => communityEvents.cancelInstance(uid, dtstart)"
         @rsvp="(event, partstat) => onCommunityRsvp(event, partstat)"
