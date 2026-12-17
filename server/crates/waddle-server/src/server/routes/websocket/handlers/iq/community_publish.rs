@@ -307,6 +307,25 @@ async fn publish_event(
     let store =
         crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid);
     let event_id = item.id.clone().filter(|id| !is_rsvp_item_id(id));
+    // An event the service cannot read is not stored: the rules below, and
+    // everything that reads the calendar, would each make something else of
+    // it. A reply-shaped item is checked as a reply, elsewhere.
+    let is_reply = item.id.as_deref().is_some_and(is_rsvp_item_id);
+    let unreadable = !is_reply
+        && item.payload.as_ref().is_some_and(|payload| {
+            waddle_xmpp_core::xcal::is_vcalendar_element(payload)
+                && waddle_xmpp_core::xcal::parse_vcalendar_item(
+                    item.id.as_deref().unwrap_or_default(),
+                    payload,
+                )
+                .is_none()
+        });
+    if unreadable {
+        return vec![iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::InvalidPayload,
+        ))];
+    }
     let meetings = event_id
         .as_ref()
         .and_then(|_| MeetingRooms::of(state, community_jid));

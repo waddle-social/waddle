@@ -1644,3 +1644,104 @@ async fn a_call_is_refused_in_a_room_only_the_catalog_knows_is_archived() {
     let answer = round_trip(&mut people.bob, set(&request_id("muji"), &calls, call)).await;
     assert!(refused_as_archived(&answer), "{answer:?}");
 }
+
+/// Publishes `vevents` as the calendar item `id`.
+async fn publish_vevents(client: &mut WsXmppClient, id: &str, vevents: Vec<Element>) -> Iq {
+    let payload = pubsub_publish(EVENTS_NODE, id, vcalendar(vevents));
+    round_trip(client, set(&request_id("pub"), COMMUNITY_JID, payload)).await
+}
+
+fn workspace(room: &str) -> Element {
+    Element::builder("workspace", NS_EVENT_PLANNING)
+        .attr(attribute("room"), room)
+        .build()
+}
+
+/// A `<vevent/>` that changes the occurrence of 2030-06-05.
+fn occurrence(uid: &str, draft: &Draft<'_>) -> Element {
+    let mut changed = vevent(uid, draft);
+    changed.append_child(date_time("recurrence-id", "2030-06-05T19:00:00Z"));
+    changed
+}
+
+/// An edit the service cannot read as an event is refused, so it cannot be
+/// stored without the room and the marker the service would have stamped.
+#[tokio::test]
+async fn an_edit_the_service_cannot_read_does_not_detach_the_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    assert!(is_result(&schedule(&mut people.bob, &id, &[]).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    let plain = Draft {
+        summary: "Detached",
+        ..Draft::default()
+    };
+
+    let mut no_room = vevent(&id, &plain);
+    no_room.append_child(workspace("a@b@c"));
+    let mut no_date = vevent(&id, &plain);
+    no_date.append_child(property("recurrence-id", "invalid"));
+    let two_rooms = {
+        let mut event = vevent(&id, &plain);
+        event.append_child(workspace(&room));
+        event.append_child(workspace("standup@muc.elsewhere.example"));
+        event
+    };
+    let edits = [
+        ("a room that is no address", vec![no_room]),
+        ("only a changed occurrence", vec![occurrence(&id, &plain)]),
+        ("an occurrence date that is none", vec![no_date]),
+        ("two rooms", vec![two_rooms]),
+    ];
+    for (what, vevents) in edits {
+        let answer = publish_vevents(&mut people.bob, &id, vevents).await;
+        assert!(
+            is_error(&answer, DefinedCondition::BadRequest),
+            "{what}: {answer:?}"
+        );
+        assert_eq!(meeting_room(&mut people.bob, &id).await, room, "{what}");
+    }
+    assert!(meeting_row(&people.server, &room).await.is_some());
+}
+
+/// Nor is a new event stored that way, with a room or a marker the rules
+/// would have refused or dropped.
+#[tokio::test]
+async fn an_event_the_service_cannot_read_is_not_stored() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let elsewhere = Draft {
+        summary: "Elsewhere",
+        room: Some("standup@muc.elsewhere.example"),
+        dedicated: true,
+        ..Draft::default()
+    };
+    let local = format!("standup@{MUC_DOMAIN}");
+    let here = Draft {
+        summary: "Here",
+        room: Some(&local),
+        ..Draft::default()
+    };
+
+    let only_an_occurrence = event_id();
+    let two_rooms = event_id();
+    let mut event = vevent(&two_rooms, &here);
+    event.append_child(workspace("standup@muc.elsewhere.example"));
+    let attempts = [
+        (
+            &only_an_occurrence,
+            vec![occurrence(&only_an_occurrence, &elsewhere)],
+        ),
+        (&two_rooms, vec![event]),
+    ];
+    for (id, vevents) in attempts {
+        let answer = publish_vevents(&mut people.carol, id, vevents).await;
+        assert!(
+            is_error(&answer, DefinedCondition::BadRequest),
+            "{answer:?}"
+        );
+        assert!(stored_calendar(&mut people.carol, id).await.is_none());
+        assert_eq!(rooms_of_event(&people.server, id).await, 0);
+    }
+}
