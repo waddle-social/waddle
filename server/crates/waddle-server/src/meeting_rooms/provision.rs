@@ -52,11 +52,9 @@ pub(crate) enum PublishRefusal {
 
 /// Which of an event's attendees a provisioning pass gives membership.
 pub(crate) enum Invited {
-    /// Every attendee: the room is new, or nobody knows who was added.
+    /// Every attendee: the room is new, its provisioning never finished, or
+    /// nobody knows who was added.
     Everyone,
-    /// Every attendee if the room has no member at all, else nobody: the
-    /// sweep finishing a provisioning that stopped before its members.
-    IfNoMembers,
     /// The attendees the event did not list before this publish. Membership
     /// is additive: an attendee a room owner removed is not put back by a
     /// later edit of the event.
@@ -82,6 +80,14 @@ impl Invited {
 pub(super) struct MarkedEvent {
     pub(super) id: String,
     pub(super) room: Option<BareJid>,
+}
+
+/// An event's live room, and whether its owner and every invited attendee
+/// are on record in it. Until they are, the event is not stamped with the
+/// room, which is what tells the sweep there is something left to finish.
+struct Provisioning {
+    room: MeetingRoom,
+    complete: bool,
 }
 
 /// One tenant's calendar and the dedicated rooms of its events.
@@ -134,8 +140,9 @@ impl<'a> MeetingRooms<'a> {
     /// Check and normalise a calendar event before it is stored. `previous`
     /// is the stored item the publish replaces.
     ///
-    /// An event with a live dedicated room is stamped with that room and the
-    /// marker, whatever the client sent. A live room is the event's only if
+    /// An event with a live dedicated room is stamped with that room (once
+    /// its provisioning has finished) and the marker, whatever the client
+    /// sent. A live room is the event's only if
     /// the item was there before this publish and its publisher is the
     /// room's organiser. Any other live room under the item id is what an
     /// earlier event left behind (a cancel whose room step never ran): the
@@ -168,7 +175,15 @@ impl<'a> MeetingRooms<'a> {
         if let Some(room) = live {
             let publisher = previous.and_then(|stored| stored.publisher.as_ref());
             if publisher.is_some() && publisher == room.organizer.as_ref() {
-                item.payload = Some(stamp_dedicated_room(payload, Some(&room.jid)));
+                // An event whose provisioning never finished is not stamped
+                // yet, and stays so until the room step finishes it.
+                let finished = previous
+                    .and_then(|stored| {
+                        let item = stored.to_pubsub_item();
+                        parse_vcalendar_item(&stored.id, item.payload.as_ref()?)
+                    })
+                    .is_some_and(|event| event.master.workspace_room.as_ref() == Some(&room.jid));
+                item.payload = Some(stamp_dedicated_room(payload, finished.then_some(&room.jid)));
                 return Ok(());
             }
             if !self
@@ -271,7 +286,9 @@ impl<'a> MeetingRooms<'a> {
     ///
     /// The stamp is a compare-and-write on the event as read. If the event
     /// changed meanwhile it is read again; if it is gone, the cancel rule
-    /// runs. Returns the re-stamped event when the stamp was written.
+    /// runs. The stamp is withheld, or taken back, while a grant has failed:
+    /// an unstamped marked event is what the sweep finishes, inviting every
+    /// attendee. Returns the event as re-stamped when that was written.
     pub(crate) async fn ensure(
         &self,
         event_id: &str,
@@ -306,23 +323,24 @@ impl<'a> MeetingRooms<'a> {
             {
                 return None;
             }
-            let room = match self
+            let provisioning = match self
                 .room_of(event_id, &event, organiser, &invited, now)
                 .await
             {
-                Ok(room) => room,
+                Ok(provisioning) => provisioning,
                 Err(error) => {
                     warn!(event = event_id, %error, "Failed to provision the event's meeting room");
                     return None;
                 }
             };
-            if event.master.workspace_room.as_ref() == Some(&room.jid) {
+            let stamp = provisioning.complete.then_some(&provisioning.room.jid);
+            if event.master.workspace_room.as_ref() == stamp {
                 return None;
             }
             let stamped = PubSubItem {
                 id: Some(event_id.to_owned()),
                 publisher: read.publisher.clone(),
-                payload: Some(stamp_dedicated_room(payload, Some(&room.jid))),
+                payload: Some(stamp_dedicated_room(payload, stamp)),
             };
             match self
                 .pubsub()
@@ -500,6 +518,9 @@ impl<'a> MeetingRooms<'a> {
 
     /// The live room of `event`, created if it has none, with its owner,
     /// members and archive due time brought in line with the event.
+    ///
+    /// Every attendee is invited unless the event is already stamped with
+    /// the room: until then no earlier pass is known to have finished.
     async fn room_of(
         &self,
         event_id: &str,
@@ -507,7 +528,7 @@ impl<'a> MeetingRooms<'a> {
         organiser: &BareJid,
         invited: &Invited,
         now: DateTime<Utc>,
-    ) -> Result<MeetingRoom, MeetingStoreError> {
+    ) -> Result<Provisioning, MeetingStoreError> {
         let name = room_name(event);
         let due = archive_due_ms(event, now);
         let provisioned = self
@@ -526,63 +547,57 @@ impl<'a> MeetingRooms<'a> {
             .await?;
         let room = provisioned.room;
         let listed = attendees(event);
+        let finished = event.master.workspace_room.as_ref() == Some(&room.jid);
         let mut members: BTreeSet<BareJid> = match invited {
-            _ if provisioned.created => listed,
-            Invited::Everyone => listed,
-            Invited::Since(before) => listed.difference(before).cloned().collect(),
-            Invited::IfNoMembers if self.has_no_members(&room).await => listed,
-            Invited::IfNoMembers => BTreeSet::new(),
+            Invited::Since(before) if finished && !provisioned.created => {
+                listed.difference(before).cloned().collect()
+            }
+            Invited::Since(_) | Invited::Everyone => listed,
         };
         members.remove(organiser);
         // On every pass, not only the one that created the room: the grant
         // that followed the row's insert may never have been written.
-        self.admit(&room, [organiser.clone()], Affiliation::Owner, name)
+        let owned = self
+            .admit(&room, vec![organiser.clone()], Affiliation::Owner, name)
             .await;
-        self.invite(&room, members, name).await;
+        let invited = self.invite(&room, members, name).await;
         if !provisioned.created {
             self.store.reschedule(&room, name, due).await?;
         }
-        Ok(room)
-    }
-
-    /// Whether the room records no member at all.
-    async fn has_no_members(&self, room: &MeetingRoom) -> bool {
-        let Ok(permissions) = self.state.deps.app_state.room_permissions(&room.jid) else {
-            return false;
-        };
-        permissions
-            .list_subjects(ListSubjects {
-                object: Object::new(ObjectType::Channel, room.id.localpart()),
-                relation: Relation::new("member"),
-            })
-            .await
-            .is_ok_and(|members| members.is_empty())
+        Ok(Provisioning {
+            room,
+            complete: owned && invited,
+        })
     }
 
     /// Make each of `accounts` that is a local account of the tenant a
-    /// member of the room, unless it holds a standing there already.
-    async fn invite(&self, room: &MeetingRoom, accounts: BTreeSet<BareJid>, name: &str) {
+    /// member of the room, unless it holds a standing there already. `false`
+    /// when an account could not be looked up or granted.
+    async fn invite(&self, room: &MeetingRoom, accounts: BTreeSet<BareJid>, name: &str) -> bool {
+        let mut complete = true;
         let mut local = Vec::new();
         for account in accounts {
-            if self.is_local_account(&account).await {
-                local.push(account);
+            match self.is_local_account(&account).await {
+                Ok(true) => local.push(account),
+                Ok(false) => {}
+                Err(()) => complete = false,
             }
         }
-        self.admit(room, local, Affiliation::Member, name).await;
+        self.admit(room, local, Affiliation::Member, name).await && complete
     }
 
     /// Give each of `accounts` that holds no standing in the room (no
     /// affiliation on record, an outcast's included) `affiliation` there.
+    /// `false` when a standing could not be read or a grant not written.
     async fn admit(
         &self,
         room: &MeetingRoom,
-        accounts: impl IntoIterator<Item = BareJid>,
+        accounts: Vec<BareJid>,
         affiliation: Affiliation,
         name: &str,
-    ) {
-        let accounts: Vec<BareJid> = accounts.into_iter().collect();
+    ) -> bool {
         if accounts.is_empty() {
-            return;
+            return true;
         }
         let standing = match crate::admin::channels::explicit_channel_affiliations_for_jids(
             &self.state.deps.app_state,
@@ -594,27 +609,31 @@ impl<'a> MeetingRooms<'a> {
             Ok(standing) => standing,
             Err(error) => {
                 warn!(room = %room.jid, %error, "Failed to read a meeting room's members");
-                return;
+                return false;
             }
         };
+        let mut complete = true;
         for (account, held) in standing {
             if held == Affiliation::None {
-                self.grant(room, &account, affiliation, name).await;
+                complete &= self.grant(room, &account, affiliation, name).await;
             }
         }
+        complete
     }
 
     /// Record `affiliation` for `account` in the room's permission tuples
     /// and bookmark the room for it (XEP-0402), as a group conversation's
-    /// creation does for its members.
+    /// creation does for its members. `false` when either failed. A retry
+    /// finds the tuple of a grant whose bookmark failed and leaves it at
+    /// that: such a bookmark is not published again.
     async fn grant(
         &self,
         room: &MeetingRoom,
         account: &BareJid,
         affiliation: Affiliation,
         name: &str,
-    ) {
-        if let Err(error) = crate::admin::channels::grant_room_membership(
+    ) -> bool {
+        crate::admin::channels::grant_room_membership(
             &self.state.deps.app_state,
             &room.jid,
             account,
@@ -622,19 +641,20 @@ impl<'a> MeetingRooms<'a> {
             name,
         )
         .await
-        {
+        .inspect_err(|error| {
             warn!(room = %room.jid, %account, %error, "Failed to grant a meeting room membership");
-        }
+        })
+        .is_ok()
     }
 
     /// Whether `account` is an account of this tenant. An account of another
     /// tenant or another server is not given membership (#3349).
-    async fn is_local_account(&self, account: &BareJid) -> bool {
+    async fn is_local_account(&self, account: &BareJid) -> Result<bool, ()> {
         let Some(localpart) = account.node() else {
-            return false;
+            return Ok(false);
         };
         if account.domain().as_str() != self.tenant.xmpp_domain.as_str() {
-            return false;
+            return Ok(false);
         }
         crate::auth::local_account_exists(
             self.runtime.db.global_actor(),
@@ -642,9 +662,8 @@ impl<'a> MeetingRooms<'a> {
             account.domain().as_str(),
         )
         .await
-        .unwrap_or_else(|error| {
+        .map_err(|error| {
             warn!(%account, %error, "Failed to look up an event attendee's account");
-            false
         })
     }
 

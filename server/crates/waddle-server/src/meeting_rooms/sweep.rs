@@ -9,8 +9,8 @@
 //!    from the calendar for more than five minutes (a cancellation that was
 //!    stored but whose room step never ran);
 //! 4. finishes the provisioning of a marked event that is not stamped with
-//!    its live room: one that has no room, or whose room step stopped before
-//!    its owner, members or stamp were written.
+//!    its live room: one that has no room, or whose room step stopped or
+//!    failed before its owner, members and stamp were all written.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -143,7 +143,7 @@ impl MeetingSweep {
             if live.is_some() && live == event.room.as_ref() {
                 continue;
             }
-            if let Some(stamped) = rooms.ensure(&event.id, Invited::IfNoMembers, now).await {
+            if let Some(stamped) = rooms.ensure(&event.id, Invited::Everyone, now).await {
                 rooms.fan_out(&stamped).await;
                 report.provisioned += 1;
             }

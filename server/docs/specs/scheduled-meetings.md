@@ -70,6 +70,14 @@ and the room is stamped into the stored item with a compare-and-write on the
 item as read. If the item changed meanwhile it is read again; if it is gone,
 the cancel rule runs.
 
+The stamp is the mark of a finished provisioning. If the organiser's or an
+attendee's membership cannot be written, the publish still succeeds and the
+event is stored, but it is left (or put back) without `<workspace room=…/>`,
+and the sweep finishes it: until an event is stamped with its room, every
+attendee it lists is invited, not only those a publish added. A bookmark that
+could not be published is the exception: the membership is on record, so the
+retry leaves it at that and the account finds the room through the event.
+
 **Whose room.** A live room under an item id is the event's only if the item
 was stored before the publish and its publisher is the room's organiser. A
 publish of a new item, or of one with another organiser, that finds a live
@@ -147,11 +155,10 @@ seconds). Per tenant it:
    the calendar for more than five minutes: a cancellation that was stored
    but whose room step never ran;
 4. finishes the provisioning of a marked event that is not stamped with its
-   live room (it has none, or the room step stopped after the row was
-   written): room, owner, stamp, and the full attendee list as members if the
-   room has no member at all. An account with a recorded affiliation, an
-   outcast included, is never re-invited. Subscribers are notified of the
-   stamped item.
+   live room (it has none, or the room step stopped or failed before it
+   finished): room, owner, the full attendee list as members, then the stamp.
+   An account with a recorded affiliation, an outcast included, is never
+   re-invited. Subscribers are notified of the stamped item.
 
 Archiving is a conditional update, so of several nodes sweeping at once one
 archives a room.
@@ -168,6 +175,7 @@ archives a room.
   racing) keeps the marker and has no room until one is free; the sweep
   retries.
 - Dedicated rooms are outside the tenant's `maxRooms`.
+- A room bookmark whose publish failed is not published again.
 
 ## Audit
 
