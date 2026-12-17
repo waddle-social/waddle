@@ -30,9 +30,12 @@ every dedicated room advertise in disco#info.
 - An event without the marker may name a room (`<workspace room=…/>`) only at
   the tenant's own MUC service. A room on any other domain is refused with
   `<not-acceptable/>`.
-- An organiser whose events already have 50 dedicated rooms in the tenant
-  that are neither cancelled nor archived is refused another with `wait`
-  `<resource-constraint/>`.
+- An organiser whose events already have 50 open dedicated rooms in the
+  tenant is refused another with `wait` `<resource-constraint/>`. See
+  [limits](#limits).
+- A reply item (`<uid>-rsvp-<localpart>`) is never an event: it holds exactly
+  one `<vevent/>` and gets no room, whatever it carries. Neither does an item
+  without a publisher, which has no organiser to own one.
 
 Subscribers of the calendar are notified once per publish, with the item as
 stored (room and marker included). A cancelled event is announced with an
@@ -61,10 +64,34 @@ anyone a join would refuse gets `<item-not-found/>`.
 
 Provisioning runs after the item is stored and is idempotent: the item is
 read, the event's live room is found or created (a partial unique index
-allows one live room per event), members and the archive due time are brought
-in line, and the room is stamped into the stored item with a compare-and-write
-on the item as read. If the item changed meanwhile it is read again; if it is
-gone, the cancel rule runs.
+allows one live room per event), the organiser is made owner if they hold no
+standing in the room, members and the archive due time are brought in line,
+and the room is stamped into the stored item with a compare-and-write on the
+item as read. If the item changed meanwhile it is read again; if it is gone,
+the cancel rule runs.
+
+The stamp is the mark of a finished provisioning. If the organiser's or an
+attendee's membership cannot be written, the publish still succeeds and the
+event is stored, but it is left (or put back) without `<workspace room=…/>`,
+and the sweep finishes it: until an event is stamped with its room, every
+attendee it lists is invited, not only those a publish added. A bookmark that
+could not be published is the exception: the membership is on record, so the
+retry leaves it at that and the account finds the room through the event.
+
+**Whose room.** A live room under an item id is the event's only if the item
+was stored before the publish and its publisher is the room's organiser. A
+publish of a new item, or of one with another organiser, that finds a live
+room under its id has found what an earlier event left behind (a cancel whose
+room step has not run): the cancel rule is applied to that room first, and
+the new event gets a fresh room. If the old room cannot be settled the
+publish is refused with `<internal-server-error/>`. A cancel settles the room
+before the retraction is announced.
+
+No form re-types or opens a dedicated room. The admin console's
+`channels:update` refuses a change of type to or from `meeting` with
+`<not-allowed/>`; it and the owner's XEP-0045 configuration form may rename
+the room and set its topic, while members-only, hidden and no password are
+forced whatever they submit.
 
 A dedicated room is removed only by cancelling its event. An owner's XEP-0045
 `<destroy/>` and the admin console's channel delete are refused with
@@ -127,11 +154,28 @@ seconds). Per tenant it:
 3. applies the cancel rule to a live room whose event has been missing from
    the calendar for more than five minutes: a cancellation that was stored
    but whose room step never ran;
-4. provisions the room of a marked event that has none, a publish whose room
-   step never ran, and notifies subscribers of the stamped item.
+4. finishes the provisioning of a marked event that is not stamped with its
+   live room (it has none, or the room step stopped or failed before it
+   finished): room, owner, the full attendee list as members, then the stamp.
+   An account with a recorded affiliation, an outcast included, is never
+   re-invited. Subscribers are notified of the stamped item.
 
 Archiving is a conditional update, so of several nodes sweeping at once one
 archives a room.
+
+## Limits
+
+- 50 open dedicated rooms per organiser per tenant, counted in the
+  transaction that creates the room, on the publish path and in the sweep.
+  Open means neither cancelled nor archived. A used room whose event was
+  cancelled therefore leaves the count at once, although it exists until it
+  is archived and its retention runs out; so does an archived room of an
+  event that is still on the calendar.
+- A marked event stored while its organiser is at the limit (two publishes
+  racing) keeps the marker and has no room until one is free; the sweep
+  retries.
+- Dedicated rooms are outside the tenant's `maxRooms`.
+- A room bookmark whose publish failed is not published again.
 
 ## Audit
 
@@ -196,7 +240,7 @@ It is about cancelling dates and nothing else:
   go on;
 - a new item is stored as sent.
 
-### Limits
+### Limits of recurring events
 
 - **How far a rule is walked.** Occurrences are found by walking the rule
   from its start. A walk stops after looking at 100,000 calendar days (a

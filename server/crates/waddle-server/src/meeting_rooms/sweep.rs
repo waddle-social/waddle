@@ -8,14 +8,16 @@
 //! 3. applies the cancel rule to a live room whose event has been missing
 //!    from the calendar for more than five minutes (a cancellation that was
 //!    stored but whose room step never ran);
-//! 4. provisions the room of a marked event that has none (a publish whose
-//!    room step never ran).
+//! 4. finishes the provisioning of a marked event that is not stamped with
+//!    its live room: one that has no room, or whose room step stopped or
+//!    failed before its owner, members and stamp were all written.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use jid::BareJid;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, warn};
 
@@ -132,12 +134,16 @@ impl MeetingSweep {
         let Ok(marked) = rooms.marked_events().await else {
             return;
         };
-        let with_room: BTreeSet<&str> = live.iter().map(|room| room.event_id.as_str()).collect();
-        for event_id in marked
+        let room_of: BTreeMap<&str, &BareJid> = live
             .iter()
-            .filter(|event_id| !with_room.contains(event_id.as_str()))
-        {
-            if let Some(stamped) = rooms.ensure(event_id, Invited::Everyone, now).await {
+            .map(|room| (room.event_id.as_str(), &room.jid))
+            .collect();
+        for event in marked {
+            let live = room_of.get(event.id.as_str()).copied();
+            if live.is_some() && live == event.room.as_ref() {
+                continue;
+            }
+            if let Some(stamped) = rooms.ensure(&event.id, Invited::Everyone, now).await {
                 rooms.fan_out(&stamped).await;
                 report.provisioned += 1;
             }

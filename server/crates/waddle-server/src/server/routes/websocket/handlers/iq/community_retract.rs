@@ -1,6 +1,5 @@
 use super::calendar_authority::{administers_event_room, is_calendar_owner};
 use super::community_publish::community_member_publisher;
-use super::community_rsvp::is_rsvp_item_id;
 use super::session_jid::session_bare_jid;
 use super::{
     build_pubsub_error, build_pubsub_success, iq_to_xml, spaces_node_mutation_allowed, warn,
@@ -10,6 +9,7 @@ use crate::meeting_rooms::MeetingRooms;
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_xmpp::pubsub::StoredItem;
+use waddle_xmpp_core::xcal::is_rsvp_item_id;
 
 pub(super) async fn handle_community_retract(
     iq: &xmpp_parsers::iq::Iq,
@@ -95,9 +95,11 @@ pub(super) async fn handle_community_retract(
     }
 }
 
-/// A calendar item was retracted: tell the calendar's subscribers, and for
-/// an event (not a reply) record the cancellation and settle its dedicated
-/// room ([`MeetingRooms::retracted`]).
+/// A calendar item was retracted: for an event (not a reply) record the
+/// cancellation and settle its dedicated room ([`MeetingRooms::retracted`]),
+/// then tell the calendar's subscribers. The room is settled first, so that
+/// nobody who learns the id is free publishes it while the old event's room
+/// is still live under it.
 async fn event_retracted(
     state: &WebSocketState,
     community_jid: &BareJid,
@@ -106,6 +108,14 @@ async fn event_retracted(
     session: Option<&Session>,
     cancelled: Option<StoredItem>,
 ) {
+    if !is_rsvp_item_id(item_id) {
+        if let Some(meetings) = MeetingRooms::of(state, community_jid) {
+            let sender = session.and_then(|session| session_bare_jid(session).ok());
+            meetings
+                .retracted(item_id, sender.as_ref(), cancelled.as_ref())
+                .await;
+        }
+    }
     pubsub_fanout::fan_out_service_retract(
         state,
         pubsub_fanout::FanOutRetractRequest {
@@ -116,15 +126,6 @@ async fn event_retracted(
         true,
     )
     .await;
-    if is_rsvp_item_id(item_id) {
-        return;
-    }
-    if let Some(meetings) = MeetingRooms::of(state, community_jid) {
-        let sender = session.and_then(|session| session_bare_jid(session).ok());
-        meetings
-            .retracted(item_id, sender.as_ref(), cancelled.as_ref())
-            .await;
-    }
 }
 
 /// How a retraction the sender is allowed may delete the item.

@@ -1,7 +1,5 @@
 use super::calendar_authority::is_calendar_owner;
-use super::community_rsvp::{
-    handle_community_rsvp_publish, is_rsvp_item_id, is_well_formed_rsvp_item,
-};
+use super::community_rsvp::{handle_community_rsvp_publish, is_well_formed_rsvp_item};
 use super::session_jid::session_bare_jid;
 use super::{
     build_pubsub_error, build_pubsub_publish_result, build_xmpp_error_response, iq_to_xml, warn,
@@ -12,6 +10,7 @@ use crate::meeting_rooms::{
 };
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_xmpp_core::xcal::is_rsvp_item_id;
 
 /// Publish to a community pubsub node — the XEP-0472 social feed at
 /// `urn:xmpp:pubsub-social-feed:1` or the xCal events node. Both live on
@@ -347,7 +346,10 @@ async fn publish_event(
         ))];
     }
     if let Some(meetings) = meetings.as_ref() {
-        if let Err(refusal) = meetings.prepare(&mut item, organiser.as_ref()).await {
+        if let Err(refusal) = meetings
+            .prepare(&mut item, organiser.as_ref(), previous.as_ref())
+            .await
+        {
             return meeting_refusal(iq, refusal);
         }
     }

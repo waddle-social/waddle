@@ -95,13 +95,14 @@ pub(super) fn project_channel_type_to_config(
             config.forum = false;
             config.members_only = true;
         }
-        // An event's dedicated room stays members-only and hidden whatever
-        // its owner's form says.
+        // An event's dedicated room stays members-only, hidden and without
+        // a password whatever its owner's form says.
         waddle_xmpp::ChannelType::Meeting => {
             config.group_dm = false;
             config.forum = false;
             config.members_only = true;
             config.public_room = false;
+            config.room_secret = None;
         }
         _ => {}
     }
