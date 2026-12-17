@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   isTrustedManagedRoomJid,
   knownChannelIdForRoomJid,
+  listedRoomChannel,
   roomJidForChannelId,
   roomJidForChannelSummary,
 } from "../src/lib/channel-room";
@@ -80,5 +81,27 @@ describe("isTrustedManagedRoomJid", () => {
   test("checks managed room domains using bare normalized JIDs", () => {
     expect(isTrustedManagedRoomJid("General@MUC.Example.com/alice", "muc.example.com")).toBe(true);
     expect(isTrustedManagedRoomJid("general@foreign.example.com", "muc.example.com")).toBe(false);
+  });
+});
+
+describe("listedRoomChannel", () => {
+  const channels = [
+    { id: "general", jid: "general@muc.example.com" },
+    { id: "trio", jid: "trio@muc.example.com", isGroupDm: true },
+    { id: "old", jid: "old@muc.example.com", hasLeft: true },
+  ];
+
+  test("finds the room the list holds, as the list holds it", () => {
+    expect(listedRoomChannel("General@muc.example.com/alice", channels)?.id).toBe("general");
+    expect(listedRoomChannel("old@muc.example.com", channels)?.hasLeft).toBe(true);
+  });
+
+  test("a group conversation is not a room to open", () => {
+    expect(listedRoomChannel("trio@muc.example.com", channels)).toBeNull();
+  });
+
+  test("a room the list does not hold is none", () => {
+    expect(listedRoomChannel("other@muc.example.com", channels, "muc.example.com")).toBeNull();
+    expect(listedRoomChannel("trap@muc.elsewhere.example", channels, "muc.example.com")).toBeNull();
   });
 });

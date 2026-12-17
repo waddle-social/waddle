@@ -65,3 +65,18 @@ function normalizeManagedMucDomain(managedMucDomain?: string | null): string {
   if (!bare) return "";
   return bare.includes("@") ? jidDomainOrEmpty(bare) : bare;
 }
+
+/**
+ * The channel of the room list that is the room `roomJid`, for opening it
+ * as a room. A group conversation is held in a room too, but is opened as
+ * a conversation: it is not a room to open here.
+ */
+export function listedRoomChannel<Channel extends Pick<ChannelSummary, "id" | "jid" | "isGroupDm">>(
+  roomJid: string,
+  channels: readonly Channel[],
+  managedMucDomain?: string | null,
+): Channel | null {
+  const channelId = knownChannelIdForRoomJid(roomJid, channels, managedMucDomain);
+  if (channelId === null) return null;
+  return channels.find((channel) => channel.id === channelId && !channel.isGroupDm) ?? null;
+}

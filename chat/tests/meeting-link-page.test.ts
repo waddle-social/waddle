@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { renderVueComponent } from "./helpers/render-vue-sfc";
+import { readFileSync } from "node:fs";
+import { nextTick, reactive, type Ref } from "vue";
+import { renderVueComponent, setupVueComponent } from "./helpers/render-vue-sfc";
 import type { CalendarMaster } from "../src/lib/xmpp/event-expansion";
 import type { CommunityEvent } from "../src/lib/xmpp/event-types";
 
@@ -135,5 +137,62 @@ describe("MeetingLinkPage", () => {
     const html = await render(START);
     expect(html).toMatch(/<h1[^>]*tabindex="-1"/);
     expect(html).toMatch(/role="status"[^>]*aria-live="polite"/);
+  });
+});
+
+describe("MeetingLinkPage, from one meeting to the next", () => {
+  interface Page { open: (joinCall: boolean) => Promise<void>; opening: Ref<string | null>; problem: Ref<string | null> }
+
+  test("an answer for the meeting the page has left is not shown on the next one", async () => {
+    let answer: (result: string) => void = () => undefined;
+    const props = reactive({
+      eventId: "standup",
+      calendar: [...calendar(), ...calendar({ id: "retro", uid: "retro", summary: "Retro", workspaceRoom: "retro@muc.example.com" })],
+      hasLoaded: true,
+      error: null,
+      openRoom: () => new Promise<string>((resolve) => { answer = resolve; }),
+      now: () => START + 5 * MIN,
+    });
+    const page = await setupVueComponent("../src/components/community/MeetingLinkPage.vue", props, import.meta.url) as unknown as Page;
+
+    void page.open(true);
+    expect(page.opening.value).toBe("call");
+    props.eventId = "retro";
+    await nextTick();
+    // The next meeting's buttons are its own: nothing is opening there.
+    expect(page.opening.value).toBeNull();
+
+    answer("failed");
+    await nextTick();
+    await nextTick();
+    expect(page.problem.value).toBeNull();
+    expect(page.opening.value).toBeNull();
+  });
+
+  test("an answer for the meeting on screen is shown", async () => {
+    const props = reactive({
+      eventId: "standup", calendar: calendar(), hasLoaded: true, error: null,
+      openRoom: async () => "not-invited", now: () => START + 5 * MIN,
+    });
+    const page = await setupVueComponent("../src/components/community/MeetingLinkPage.vue", props, import.meta.url) as unknown as Page;
+    await page.open(true);
+    expect(page.problem.value).toContain("not invited");
+    expect(page.opening.value).toBeNull();
+  });
+});
+
+describe("opening a meeting's room from the shell", () => {
+  const shell = readFileSync(new URL("../src/components/chat/ChatReadyShell.vue", import.meta.url), "utf8");
+  const openMeeting = shell.slice(shell.indexOf("function openMeeting("), shell.indexOf("const joinMeetingFromCalendar"));
+
+  test("reloading the room list selects no room: the room is selected once it opens", () => {
+    expect(openMeeting).toContain("open ? waddles.loadStructure(open) : waddles.loadStructure(null, { noChannelSelect: true })");
+    expect(openMeeting).not.toContain("loadStructure(jidLocalpart(roomJid))");
+  });
+
+  test("a group conversation's room is not offered or opened as a meeting room", () => {
+    expect(openMeeting).toContain("listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value)");
+    const isRoomInMyList = shell.slice(shell.indexOf("function isRoomInMyList("), shell.indexOf("let meetingOpenRequests"));
+    expect(isRoomInMyList).toContain("listedRoomChannel(");
   });
 });

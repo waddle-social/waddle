@@ -169,18 +169,24 @@ watch([phase, () => props.eventId, status] as const, ([next, eventId, nextStatus
 
 const opening = ref<"call" | "room" | null>(null);
 const problem = ref<string | null>(null);
+/** Counts the requests to open a room, so that only the latest one is answered. */
+let openRequest = 0;
 async function open(joinCall: boolean) {
   const room = roomJid.value;
   if (!room || opening.value) return;
+  const request = ++openRequest;
   opening.value = joinCall ? "call" : "room";
   problem.value = null;
+  let result: string | null;
   try {
-    problem.value = meetingRoomOpenProblem(await props.openRoom(room, { joinCall }));
+    result = meetingRoomOpenProblem(await props.openRoom(room, { joinCall }));
   } catch {
-    problem.value = meetingRoomOpenProblem("failed");
-  } finally {
-    opening.value = null;
+    result = meetingRoomOpenProblem("failed");
   }
+  // The page has moved on to another meeting: this answer is not its.
+  if (request !== openRequest) return;
+  problem.value = result;
+  opening.value = null;
 }
 
 // ─── Arrival ──────────────────────────────────────────────────────────────────
@@ -190,6 +196,9 @@ function focusHeading() {
   void nextTick(() => heading.value?.focus());
 }
 watch(() => props.eventId, () => {
+  // Another meeting: what was being opened, and what went wrong, was the last one's.
+  openRequest += 1;
+  opening.value = null;
   problem.value = null;
   announcement.value = "";
   nowMs.value = props.now();
