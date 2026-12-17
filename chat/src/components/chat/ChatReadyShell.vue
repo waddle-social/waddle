@@ -636,12 +636,16 @@ watch(
   { flush: "sync" },
 );
 /** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
-function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
+function openMeeting(
+  roomJid: string,
+  options: { joinCall: boolean; onRequest?: (isCurrent: () => boolean) => void },
+): Promise<MeetingRoomOpenResult> {
   const listed = () => listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value);
   // The join can take seconds. It goes on to the room and the call only
   // if this is still the latest request and the user is still where they
   // asked from; once the room is shown, being there is the point.
   const request = meetingOpens.begin();
+  options.onRequest?.(request.isCurrent);
   return openMeetingRoom({
     isCurrent: request.isCurrent,
     // A room the user was just added to shows up through their bookmarks.
@@ -682,10 +686,13 @@ function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<M
 /**
  * Join from an event card, which has no place of its own for a refusal.
  * One join per room at a time: a second press while the first is on its
- * way joins that one.
+ * way joins that one, unless the first was dropped (the user left, or
+ * asked for another room); then the press starts a join of its own.
  */
-const joinMeetingFromCalendar = singleFlight(async (roomJid: string) => {
-  const problem = meetingRoomOpenProblem(await openMeeting(roomJid, { joinCall: true }));
+const joinMeetingFromCalendar = singleFlight(async (roomJid: string, flight) => {
+  const problem = meetingRoomOpenProblem(
+    await openMeeting(roomJid, { joinCall: true, onRequest: flight.wantedWhile }),
+  );
   if (problem) toast({ id: "meeting-join-problem", tone: "danger", title: problem });
 });
 

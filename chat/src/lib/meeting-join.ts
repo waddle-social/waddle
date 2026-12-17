@@ -159,18 +159,35 @@ export async function openMeetingRoom(
   return "opened";
 }
 
+/** What a run tells `singleFlight` about itself. */
+interface Flight {
+  /**
+   * The run is worth joining only while `isWanted` holds. A run that was
+   * dropped on its way (the user moved on) still takes its time to end,
+   * and ends in nothing: a new request must not be handed that.
+   */
+  wantedWhile: (isWanted: () => boolean) => void;
+}
+
 /**
  * One run per key at a time: a request for a key already in flight gets
- * that run's promise instead of starting another.
+ * that run's promise instead of starting another, unless the run said it
+ * is no longer wanted; then a new one starts.
  */
-export function singleFlight<Key, Result>(run: (key: Key) => Promise<Result>): (key: Key) => Promise<Result> {
-  const inFlight = new Map<Key, Promise<Result>>();
+export function singleFlight<Key, Result>(
+  run: (key: Key, flight: Flight) => Promise<Result>,
+): (key: Key) => Promise<Result> {
+  const inFlight = new Map<Key, { result: Promise<Result>; isWanted: () => boolean }>();
   return (key) => {
     const running = inFlight.get(key);
-    if (running) return running;
-    const started = run(key).finally(() => inFlight.delete(key));
-    inFlight.set(key, started);
-    return started;
+    if (running?.isWanted()) return running.result;
+    let isWanted = () => true;
+    const result = run(key, { wantedWhile: (check) => { isWanted = check; } })
+      // A newer run may hold the key by now: only this run's own entry goes.
+      .finally(() => { if (inFlight.get(key) === entry) inFlight.delete(key); });
+    const entry = { result, isWanted: () => isWanted() };
+    inFlight.set(key, entry);
+    return result;
   };
 }
 

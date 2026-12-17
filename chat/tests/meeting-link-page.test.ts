@@ -222,6 +222,11 @@ describe("opening a meeting's room from the shell", () => {
     expect(openMeeting).toMatch(/request\.shown\(\);\n\s+void selectChannelByRoomJid\(roomJid\);/);
   });
 
+  test("the calendar's Join joins a join in flight only while that one is still wanted", () => {
+    expect(openMeeting).toContain("options.onRequest?.(request.isCurrent);");
+    expect(shell).toContain("await openMeeting(roomJid, { joinCall: true, onRequest: flight.wantedWhile }),");
+  });
+
   test("a group conversation's room is not offered or opened as a meeting room", () => {
     expect(openMeeting).toContain("listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value)");
     const isRoomInMyList = shell.slice(shell.indexOf("function isRoomInMyList("), shell.indexOf("let meetingOpenRequests"));
