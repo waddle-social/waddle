@@ -723,6 +723,8 @@ function onDragLeave() {
 function onDrop(e: DragEvent) {
   e.preventDefault();
   isDragging.value = false;
+  // Nothing is written here, so nothing is attached (as in a thread).
+  if (roomClosedToUser.value) return;
   const files = extractDroppedFiles(e);
   if (files.length > 0) composerRef.value?.addAttachments(files);
 }

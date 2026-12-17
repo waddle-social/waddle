@@ -82,6 +82,10 @@ describe("a message's actions in an archived room", () => {
     expect(source("chat/ChatReadyShell.vue")).toMatch(/const activeCanPin = computed\(\(\) => \{\n[^\n]*\n  if \(threadWrite\.value\.archived\) return false;/);
   });
 
+  test("a file dropped on a room that takes no messages is not attached", () => {
+    expect(source("chat/ContentArea.vue")).toMatch(/function onDrop\(e: DragEvent\) \{[\s\S]{0,160}if \(roomClosedToUser\.value\) return;\n  const files = extractDroppedFiles\(e\);/);
+  });
+
   test("the calendar offers Join for a room the user is in, unless it is archived", () => {
     const shell = source("chat/ChatReadyShell.vue");
     expect(shell).toContain(':can-join-room="canJoinMeetingRoom"');

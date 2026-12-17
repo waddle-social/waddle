@@ -67,4 +67,10 @@ describe("PeoplePicker", () => {
     expect(await render({ picker: picker(state), noneOffered: "Nobody on this server matched." }))
       .toContain("Nobody on this server matched.");
   });
+
+  test("the event form's line is true of someone on this server who cannot be invited too", async () => {
+    const { readFileSync } = await import("node:fs");
+    const form = readFileSync(new URL("../src/components/community/EventMeetingRoomFields.vue", import.meta.url), "utf8");
+    expect(form).toContain('none-offered="Nobody you can invite matched. Only other people on this server can be invited."');
+  });
 });
