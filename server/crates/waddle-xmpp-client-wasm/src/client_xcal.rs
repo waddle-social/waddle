@@ -464,6 +464,7 @@ fn build_rsvp_publish_iq(
         location: None,
         organizer: None,
         workspace_room: None,
+        dedicated_room: false,
         rrule: None,
         attendees: vec![Attendee::new(xmpp_uri(self_jid), partstat)],
         recurrence_id: None,

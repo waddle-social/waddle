@@ -1200,7 +1200,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 &session_bare,
                 &evidence,
                 room_jid,
-                &channel.id,
+                channel,
                 admission_members_only,
                 // Join admission repairs a stale Space→channel projection.
                 true,

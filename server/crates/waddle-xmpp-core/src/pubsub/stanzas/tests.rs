@@ -900,6 +900,30 @@ fn not_acceptable_error_shape() {
     assert!(error.other.is_none());
 }
 
+/// A write to an archived room's node is a cancel `not-allowed` naming the
+/// archived state in the meeting namespace.
+#[test]
+fn room_archived_error_shape() {
+    let iq = iq_with_payload(
+        "archived",
+        Some("owner@example.com"),
+        None,
+        TestIqPayload::Set(pubsub_payload(NS_PUBSUB, [])),
+    );
+    let Iq::Error { error, .. } = build_pubsub_error(&iq, PubSubError::RoomArchived) else {
+        panic!("expected error iq");
+    };
+    assert_eq!(
+        error.defined_condition,
+        xmpp_parsers::stanza_error::DefinedCondition::NotAllowed
+    );
+    assert_eq!(error.type_, xmpp_parsers::stanza_error::ErrorType::Cancel);
+    assert!(error
+        .other
+        .as_ref()
+        .is_some_and(crate::meeting::is_archived_condition));
+}
+
 /// XEP-0060 §8.1.3: unsupported access model is `not-acceptable` with the
 /// pubsub-specific `<unsupported-access-model/>`.
 #[test]

@@ -41,6 +41,9 @@ pub enum ChannelType {
     Forum,
     /// Private group direct-message channel.
     GroupDm,
+    /// The dedicated room of a calendar event (`urn:waddle:meeting:0`):
+    /// members-only, hidden, and provisioned only by the server.
+    Meeting,
 }
 
 impl ChannelType {
@@ -52,6 +55,7 @@ impl ChannelType {
             "announcement" => Some(Self::Announcement),
             "forum" => Some(Self::Forum),
             "group-dm" => Some(Self::GroupDm),
+            "meeting" => Some(Self::Meeting),
             _ => None,
         }
     }
@@ -64,6 +68,7 @@ impl ChannelType {
             Self::Announcement => "announcement",
             Self::Forum => "forum",
             Self::GroupDm => "group-dm",
+            Self::Meeting => "meeting",
         }
     }
 
@@ -169,6 +174,8 @@ mod tests {
         );
         assert_eq!(ChannelType::parse("forum"), Some(ChannelType::Forum));
         assert_eq!(ChannelType::parse("group-dm"), Some(ChannelType::GroupDm));
+        assert_eq!(ChannelType::parse("meeting"), Some(ChannelType::Meeting));
+        assert_eq!(ChannelType::Meeting.as_str(), "meeting");
         assert_eq!(ChannelType::parse("voice"), None);
     }
 }

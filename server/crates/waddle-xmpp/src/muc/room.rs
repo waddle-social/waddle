@@ -131,6 +131,13 @@ pub struct RoomConfig {
     /// The cleartext is never stored, and the form never echoes it.
     #[serde(default)]
     pub room_secret: Option<super::room_secret::RoomSecretHash>,
+    /// The room is closed to new activity (`urn:waddle:meeting:0`): its
+    /// history stays readable and it can still be entered, but groupchat
+    /// messages, pins, calls and planning changes are refused. Set by the
+    /// service alone, from the room's channel record; no configuration
+    /// form changes it.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 impl RoomConfig {
@@ -177,6 +184,7 @@ impl Default for RoomConfig {
             federation_policy: FederatedPermissionPolicy::default(),
             federated_affiliation_config: FederatedAffiliationConfig::open_member(),
             room_secret: None,
+            archived: false,
         }
     }
 }

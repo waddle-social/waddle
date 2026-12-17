@@ -257,4 +257,46 @@ impl TestServer {
             .unwrap_or_else(|e| panic!("unanswered-call sweep response was not JSON: {e}"))
             .succeeded
     }
+
+    /// Run one pass of the production meeting room sweep as if the clock
+    /// read `now_ms` (Unix milliseconds). The sweep's memory of events it
+    /// found missing is kept by the server across calls.
+    pub async fn sweep_meeting_rooms(&self, now_ms: i64) -> MeetingSweepReport {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Request {
+            now_ms: i64,
+        }
+        let response = reqwest::Client::new()
+            .post(format!(
+                "{}/api/test/sweep-meeting-rooms",
+                self.http_base_url()
+            ))
+            .header("X-Waddle-Test-Token", &self.test_sql_token)
+            .json(&Request { now_ms })
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("meeting room sweep request failed: {e}"));
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            panic!("meeting room sweep failed with {status}: {body}");
+        }
+        response
+            .json()
+            .await
+            .unwrap_or_else(|e| panic!("meeting room sweep response was not JSON: {e}"))
+    }
+}
+
+/// What one pass of the meeting room sweep did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingSweepReport {
+    /// Rooms archived.
+    pub archived: usize,
+    /// Rooms whose missing event was treated as cancelled.
+    pub cancelled: usize,
+    /// Marked events given a room.
+    pub provisioned: usize,
 }

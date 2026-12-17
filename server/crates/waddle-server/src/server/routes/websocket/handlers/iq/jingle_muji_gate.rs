@@ -50,6 +50,7 @@ use super::super::super::WebSocketState;
 use super::errors::{
     bad_request_iq_error, conflict_iq_error, forbidden_iq_error, internal_server_error_iq_error,
 };
+use super::get_managed_channel_for_room;
 
 /// Outcome of the Muji Jingle membership gate.
 ///
@@ -246,13 +247,50 @@ pub(super) async fn verify_muji_jingle_request(
             Err(_) => GateOutcome::RoomNotLocal { room_jid },
         };
     }
-    verify_room_membership(
+    let outcome = verify_room_membership(
         state,
         full_jid,
         &room_jid,
         is_session_initiate && invocation != GateInvocation::PreparedRevalidate,
     )
-    .await
+    .await;
+    // An archived room is closed to new activity: nobody starts or joins a
+    // call in it. Leaving one that is still winding down is not refused.
+    if is_session_initiate && matches!(outcome, GateOutcome::Allow { .. }) {
+        match room_is_archived(state, &room_jid).await {
+            Some(false) => {}
+            Some(true) => {
+                return GateOutcome::Deny(Box::new(
+                    waddle_xmpp::protocol::room::errors::room_archived_error(),
+                ));
+            }
+            None => {
+                return GateOutcome::Deny(Box::new(internal_server_error_iq_error(
+                    "could not read the room; please retry",
+                )));
+            }
+        }
+    }
+    outcome
+}
+
+/// Whether the room `room_jid` is archived (`urn:waddle:meeting:0`): its
+/// catalog row says so, or its locally loaded actor does. The row knows
+/// first when another node archived the room. `None` when either could not
+/// be read, which is not "open".
+async fn room_is_archived(state: &WebSocketState, room_jid: &BareJid) -> Option<bool> {
+    let channel = get_managed_channel_for_room(state, room_jid).await.ok()?;
+    if channel.is_some_and(|channel| channel.archived) {
+        return Some(true);
+    }
+    let Some(actor) = get_room_actor_result(state, room_jid).await.ok()? else {
+        return Some(false);
+    };
+    let config = actor
+        .ask(waddle_xmpp::muc::room_actor::GetConfig)
+        .await
+        .ok()?;
+    Some(config.archived)
 }
 
 /// When `iq` is a Muji-bearing Jingle `session-terminate`, return the

@@ -28,6 +28,13 @@
 //! answers `{"succeeded": bool}`. The scan's memory of settled calls lives in
 //! the route and is shared by its requests, as one process's janitor shares
 //! its own.
+//!
+//! `POST /api/test/sweep-meeting-rooms` (`{"nowMs": 1}`) runs one pass of
+//! the production meeting room sweep over every served tenant at the
+//! supplied clock and answers what it did
+//! (`{"archived": n, "cancelled": n, "provisioned": n}`). The sweep's memory
+//! of events it found missing lives in the route, as one process's janitor
+//! keeps its own.
 
 use std::sync::Arc;
 
@@ -40,6 +47,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Database, Value};
+use crate::meeting_rooms::{MeetingSweep, SweepReport};
 use crate::notification_outbox::UnansweredCallScan;
 use crate::server::routes::websocket::WebSocketState;
 
@@ -56,6 +64,7 @@ struct RouteState {
     websocket: Arc<WebSocketState>,
     auth: Arc<TestSqlAuth>,
     scan: Arc<tokio::sync::Mutex<UnansweredCallScan>>,
+    meeting_sweep: Arc<tokio::sync::Mutex<MeetingSweep>>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -99,10 +108,12 @@ pub fn router(websocket: Arc<WebSocketState>, auth: TestSqlAuth) -> Router {
     Router::new()
         .route("/api/test/sql", post(handler))
         .route("/api/test/sweep-unanswered-calls", post(sweep_handler))
+        .route("/api/test/sweep-meeting-rooms", post(meeting_sweep_handler))
         .with_state(RouteState {
             websocket,
             auth: Arc::new(auth),
             scan: Arc::default(),
+            meeting_sweep: Arc::default(),
         })
 }
 
@@ -248,4 +259,20 @@ async fn handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("commit: {e}")))?;
     Ok(Json(response))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingSweepRequest {
+    now_ms: i64,
+}
+
+async fn meeting_sweep_handler(
+    State(state): State<RouteState>,
+    headers: HeaderMap,
+    Json(req): Json<MeetingSweepRequest>,
+) -> Result<Json<SweepReport>, (StatusCode, String)> {
+    authorize(&state, &headers)?;
+    let mut sweep = state.meeting_sweep.lock().await;
+    Ok(Json(sweep.run(&state.websocket, req.now_ms).await))
 }

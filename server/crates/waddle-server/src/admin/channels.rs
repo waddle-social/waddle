@@ -677,6 +677,56 @@ async fn destroy_room_for_rollback(
     }
 }
 
+/// What an [`AdminErr`] says, for a caller that is no admin command.
+fn admin_err_text(error: &CommandResult) -> String {
+    match error {
+        CommandResult::Error(error) => error.to_string(),
+        _ => "the operation did not complete".to_string(),
+    }
+}
+
+/// Destroy the room actor and durable room state of `room_jid`, a room whose
+/// catalog row its owner module already removed. A room that is not loaded
+/// has nothing to destroy.
+pub(crate) async fn destroy_removed_room(
+    state: &AppState,
+    room_jid: &BareJid,
+    context: &str,
+) -> Result<(), String> {
+    destroy_room_for_rollback(state, room_jid, context)
+        .await
+        .map_err(|error| admin_err_text(&error))
+}
+
+/// Record `affiliation` for `account` in the managed room `room_jid` and
+/// bookmark the room for it (XEP-0402), on the server's own behalf: the
+/// organiser and attendees of an event's dedicated room.
+pub(crate) async fn grant_room_membership(
+    state: &AppState,
+    room_jid: &BareJid,
+    account: &BareJid,
+    affiliation: Affiliation,
+    room_name: &str,
+) -> Result<(), String> {
+    persist_channel_affiliation(state, room_jid, account, affiliation)
+        .await
+        .map_err(|error| admin_err_text(&error))?;
+    publish_group_dm_bookmark(state, account, room_jid, Some(room_name))
+        .await
+        .map_err(|error| admin_err_text(&error))
+}
+
+/// Retract `account`'s bookmark of the removed room `room_jid`.
+pub(crate) async fn retract_room_bookmark(
+    state: &AppState,
+    account: &BareJid,
+    room_jid: &BareJid,
+) -> Result<(), String> {
+    retract_group_dm_bookmark(state, account, room_jid)
+        .await
+        .map_err(|error| admin_err_text(&error))
+}
+
 async fn handle_list(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
     let (_, scope) = match caller_or_forbidden(&ctx, &state).await {
         Ok(caller) => caller,
@@ -867,6 +917,9 @@ async fn handle_delete(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
     if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
         return *refused;
     }
+    if let Err(refused) = refuse_meeting_room(&state, &scope, &args.channel_jid).await {
+        return *refused;
+    }
     match run_delete(&state, &scope, &args).await {
         Ok(()) => CommandResult::Completed {
             session_id: None,
@@ -875,6 +928,34 @@ async fn handle_delete(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
         },
         Err(result) => *result,
     }
+}
+
+/// Refuse to delete an event's dedicated room: it goes when its event is
+/// cancelled, so no event is left naming a room somebody could then create.
+async fn refuse_meeting_room(
+    state: &AppState,
+    scope: &TenantScope,
+    room_jid: &BareJid,
+) -> Result<(), AdminErr> {
+    let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
+        return Ok(());
+    };
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
+    let channel = get_xmpp_channel(
+        runtime.db.global_actor().clone(),
+        &scope.tenant,
+        &channel_id,
+    )
+    .await
+    .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?;
+    if channel.is_some_and(|channel| channel.is_meeting()) {
+        return Err(Box::new(CommandResult::Error(XmppError::not_allowed(
+            Some(waddle_xmpp_core::meeting::DESTROY_REFUSAL.to_string()),
+        ))));
+    }
+    Ok(())
 }
 
 async fn handle_occupants(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
@@ -1144,6 +1225,9 @@ pub fn parse_create_args(form: Option<&DataForm>) -> Result<ChannelsCreateArgs, 
     let space_node = parse_optional_text(form, "space_node").map(SpaceNode::from);
     let channel_type =
         parse_optional_channel_type(form, "channel_type")?.unwrap_or(ChannelType::Text);
+    if matches!(channel_type, ChannelType::Meeting) {
+        return Err("'channel_type' meeting is managed by the calendar".to_string());
+    }
     // XEP-0045 public-room discovery visibility defaults true.
     let is_public = parse_optional_bool(form, "is_public")?.unwrap_or(true);
     let members_only = parse_optional_bool(form, "members_only")?;
@@ -2058,6 +2142,13 @@ fn apply_channel_type(config: &mut RoomConfig, channel_type: ChannelType) {
     config.moderated = matches!(channel_type, ChannelType::Announcement);
     if config.group_dm {
         config.members_only = true;
+    }
+    // An event's dedicated room is members-only, hidden and without a
+    // password whatever a form says: its members come from the event.
+    if matches!(channel_type, ChannelType::Meeting) {
+        config.members_only = true;
+        config.public_room = false;
+        config.room_secret = None;
     }
 }
 
@@ -4740,6 +4831,15 @@ async fn run_update(
     let existing_channel_type =
         channel_type_from_catalog_or_config(catalog_snapshot.as_ref(), &existing);
     let new_channel_type = args.channel_type.unwrap_or(existing_channel_type);
+    // A dedicated room is one for as long as its event has it: its row's
+    // meeting columns mean nothing under another type.
+    if matches!(existing_channel_type, ChannelType::Meeting)
+        != matches!(new_channel_type, ChannelType::Meeting)
+    {
+        return Err(Box::new(CommandResult::Error(XmppError::not_allowed(
+            Some("A calendar event's room keeps its type, and no other room takes it.".to_string()),
+        ))));
+    }
 
     let new_room_secret = match &args.password {
         ChannelPasswordChange::Keep => existing.room_secret.clone(),
@@ -6694,6 +6794,7 @@ mod tests {
     fn catalog_channel_type_takes_precedence_over_room_config() {
         let record = XmppChannelRecord {
             room_secret: None,
+            archived: false,
             id: "announcements".to_string(),
             name: "Announcements".to_string(),
             description: None,

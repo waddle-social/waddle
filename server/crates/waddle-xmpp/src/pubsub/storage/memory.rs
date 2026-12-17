@@ -383,6 +383,28 @@ impl PubSubStorage for InMemoryPubSubStorage {
         Ok(true)
     }
 
+    async fn publish_item_if_unchanged(
+        &self,
+        owner: &BareJid,
+        node_name: &str,
+        read: &StoredItem,
+        item: &PubSubItem,
+    ) -> Result<bool, XmppError> {
+        let key = Self::key(owner, node_name);
+        let Some(mut items) = self.items.get_mut(&key) else {
+            return Ok(false);
+        };
+        let Some(stored) = items.iter_mut().find(|stored| {
+            stored.id == read.id
+                && stored.publisher == read.publisher
+                && stored.payload_xml == read.payload_xml
+        }) else {
+            return Ok(false);
+        };
+        stored.payload_xml = item.payload.as_ref().map(String::from);
+        Ok(true)
+    }
+
     async fn purge_expired_items(
         &self,
         now: chrono::DateTime<chrono::Utc>,

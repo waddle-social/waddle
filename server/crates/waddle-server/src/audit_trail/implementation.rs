@@ -658,6 +658,7 @@ pub(super) const MAX_READ_PAGE: u32 = 1000;
 pub(super) enum AuditKind {
     Call,
     Moderation,
+    Meeting,
 }
 
 impl AuditKind {
@@ -665,6 +666,7 @@ impl AuditKind {
         match self {
             Self::Call => "call",
             Self::Moderation => "moderation",
+            Self::Meeting => "meeting",
         }
     }
 }

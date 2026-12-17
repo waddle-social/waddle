@@ -3,6 +3,7 @@ use super::{
     PubSubItem, Session, WebSocketState,
 };
 use crate::server::routes::websocket::handlers::pubsub_fanout;
+use waddle_xmpp_core::xcal::parse_rsvp_item_id;
 
 /// `true` when `item` is a well-formed RSVP for the publishing
 /// session: item id of the form `<uid>-rsvp-<localpart>` where
@@ -39,10 +40,12 @@ pub(super) fn is_well_formed_rsvp_item(
         return false;
     }
     let ns_xcal = waddle_xmpp_core::xcal::NS_XCAL;
-    let Some(vevent) = payload
+    // Exactly one `<vevent/>`: a second one would be read as an event's
+    // master by anything that parses the item as a calendar event.
+    let mut vevents = payload
         .children()
-        .find(|c| c.name() == "vevent" && c.ns() == ns_xcal)
-    else {
+        .filter(|c| c.name() == "vevent" && c.ns() == ns_xcal);
+    let (Some(vevent), None) = (vevents.next(), vevents.next()) else {
         return false;
     };
     // Master-event-only fields MUST NOT appear on an RSVP item.
@@ -80,23 +83,6 @@ pub(super) fn is_well_formed_rsvp_item(
         user_domain.to_ascii_lowercase()
     );
     attendee_bare.as_deref() == Some(expected_jid.as_str())
-}
-
-/// Whether `item_id` has the shape of a reply item's id,
-/// `<uid>-rsvp-<localpart>`.
-pub(super) fn is_rsvp_item_id(item_id: &str) -> bool {
-    parse_rsvp_item_id(item_id).is_some()
-}
-
-/// Split a string like `evt-launch-rsvp-alice` into
-/// `("evt-launch", "alice")`. Returns `None` for inputs without the
-/// `-rsvp-` separator.
-fn parse_rsvp_item_id(item_id: &str) -> Option<(&str, &str)> {
-    let (master_uid, localpart) = item_id.rsplit_once("-rsvp-")?;
-    if localpart.is_empty() {
-        return None;
-    }
-    Some((master_uid, localpart))
 }
 
 /// Extract (author bare-JID, master event UID, partstat) from a

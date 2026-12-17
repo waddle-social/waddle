@@ -43,6 +43,11 @@ service; an event is one xCal item, published and retracted there (#2932).
 - A community owner is an account the admin console admits: a configured
   administrator, or an account holding the Owner affiliation on any node of
   the tenant's Spaces service (#3613).
+- **Which room.** An event names a room only at the tenant's own MUC
+  service; any other is refused with `<not-acceptable/>`. An event that asks
+  for a room of its own (`<dedicated-room xmlns='urn:waddle:meeting:0'/>`) is
+  given one by the server, which then writes `<workspace room=…/>` itself:
+  see [scheduled meetings](scheduled-meetings.md).
 - Replies are separate items (`<uid>-rsvp-<localpart>`), each written by the
   attendee it names. Only that carve-out and community owners write an item
   with such an id, so an event cannot be stored where a reply would be read.
@@ -66,7 +71,12 @@ writes without a separate PubSub affiliation synchronization step.
 Objects persist independently through the existing PubSub storage. Internally,
 the node is scoped to the room lifecycle, so destroying and recreating the same
 room address cannot expose the previous event's planning data, including when a
-request from the old lifecycle finishes late. The service
+request from the old lifecycle finishes late. An event's dedicated room
+([scheduled meetings](scheduled-meetings.md)) is the exception: its address is
+never reused and only cancelling its event removes it, so its node is scoped to
+the room's own identity and outlives a restart. Once that room is archived its
+workspace is read-only: a publish or retract gets `<not-allowed/>` with
+`<archived xmlns='urn:waddle:meeting:0'/>`. The service
 stamps both the payload author and PubSub publisher from the authenticated sender.
 Organizer edits preserve the original authenticated publisher rather than
 transferring authorship.

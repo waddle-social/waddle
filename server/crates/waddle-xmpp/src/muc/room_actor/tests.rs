@@ -682,6 +682,27 @@ async fn test_get_and_update_config() {
 }
 
 #[tokio::test]
+async fn a_config_update_cannot_reopen_an_archived_room() {
+    let actor = spawn_room_actor().await;
+    let read_before = actor.ask(GetConfig).await.expect("ask");
+    assert!(!read_before.archived);
+    actor
+        .ask(crate::muc::room_actor::MarkArchived)
+        .await
+        .expect("ask");
+
+    actor
+        .ask(UpdateConfig {
+            config: read_before,
+            effect_plan: ConfigEffectPlan::DirectAudience,
+        })
+        .await
+        .expect("ask");
+
+    assert!(actor.ask(GetConfig).await.expect("ask").archived);
+}
+
+#[tokio::test]
 async fn members_only_enforcement_ejects_current_non_members_with_status_322() {
     let actor = spawn_room_actor_with_config(RoomConfig {
         members_only: false,
@@ -7318,6 +7339,22 @@ fn restore_resets_projected_revision_to_head() {
         affiliations: Vec::new(),
     });
     assert_eq!(actor.projected_revision, Some(coordinates.revision));
+}
+
+#[test]
+fn restore_keeps_a_room_archived() {
+    let mut actor = RoomActor::new(test_room(), test_secret());
+    actor.room.config.archived = true;
+    actor.install_durable_room_state(crate::muc::durable::DurableRoomState {
+        coordinates: None,
+        config_coordinates: None,
+        waddle_id: "waddle-1".to_owned(),
+        channel_id: "channel-1".to_owned(),
+        config: RoomConfig::default(),
+        subject: None,
+        affiliations: Vec::new(),
+    });
+    assert!(actor.room.config.archived);
 }
 
 #[test]

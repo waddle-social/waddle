@@ -493,6 +493,11 @@ async fn seed_initial_xmpp_topology(
         {
             continue;
         }
+        // An event's dedicated room is opened by its first join, not here:
+        // most of them are idle or archived.
+        if channel_record.is_meeting() {
+            continue;
+        }
         opened_rooms += 1;
         match room_registry
             .ask(GetOrCreateRoom {
@@ -505,19 +510,12 @@ async fn seed_initial_xmpp_topology(
                     "space".to_string()
                 },
                 channel_id: channel_record.id.clone(),
+                // The catalog row's one projection to a configuration, the
+                // same a dormant room is rebuilt from.
                 config: RoomConfig {
-                    name: channel_record.name.clone(),
-                    description: channel_record.description.clone(),
                     members_only: channel_record.members_only
                         || enrolled_persisted.contains(room_jid.as_str()),
-                    public_room: channel_record.public_room,
-                    moderated: channel_record.channel_type == "announcement",
-                    forum: channel_record.channel_type == "forum",
-                    group_dm: channel_record.channel_type
-                        == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM,
-                    pin_permission: channel_record.pin_permission,
-                    room_secret: channel_record.room_secret.clone(),
-                    ..Default::default()
+                    ..channel_record.room_config()
                 },
             })
             .await

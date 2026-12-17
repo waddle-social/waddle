@@ -94,17 +94,26 @@ pub(crate) async fn resolve_managed_channel_admission(
     user_jid: &BareJid,
     evidence: &PrincipalEvidence,
     room_jid: &BareJid,
-    channel_id: &str,
+    channel: &XmppChannelRecord,
     members_only: bool,
     allow_repairs: bool,
 ) -> Result<ManagedChannelAffiliation, ()> {
     room_is_decidable(state, room_jid).await?;
     let remote = matches!(evidence, PrincipalEvidence::Stream(_));
+    // An event's dedicated room has its community's owners as owners. They
+    // hold no tuple for it: the standing is decided here, on every entry, so
+    // an account that stops being a community owner loses the room at once.
+    if channel.is_meeting() && !remote && owns_room_community(state, room_jid, user_jid).await {
+        return Ok(ManagedChannelAffiliation {
+            affiliation: Some(Affiliation::Owner),
+            members_only,
+        });
+    }
     let affiliation = resolve_legacy_channel_affiliation(
         state,
         user_jid,
         room_jid,
-        channel_id,
+        &channel.id,
         members_only,
         allow_repairs && !remote,
     )
@@ -114,6 +123,24 @@ pub(crate) async fn resolve_managed_channel_admission(
         affiliation,
         members_only,
     })
+}
+
+/// Whether `account` is an owner of the community whose MUC service runs
+/// `room_jid`: the accounts that may change any of its calendar's events.
+async fn owns_room_community(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    account: &BareJid,
+) -> bool {
+    let app_state = &state.deps.app_state;
+    let Some(tenant) = app_state
+        .tenant_resolver
+        .tenant_for_muc_domain(room_jid.domain().as_str())
+    else {
+        return false;
+    };
+    let scope = app_state.tenant_scope(&tenant);
+    crate::admin::is_tenant_community_owner(app_state, &scope, account).await
 }
 
 /// The affiliation `account` enters the managed channel `channel` with, read
@@ -132,7 +159,7 @@ pub(crate) async fn managed_channel_standing(
         account,
         &PrincipalEvidence::NoStream,
         room_jid,
-        &channel.id,
+        channel,
         members_only,
         false,
     )
@@ -389,7 +416,7 @@ async fn managed_channel_entry_access(
         requester,
         evidence,
         room_jid,
-        &channel.id,
+        channel,
         members_only,
         // Read-only gate: never mutate the permission graph.
         false,

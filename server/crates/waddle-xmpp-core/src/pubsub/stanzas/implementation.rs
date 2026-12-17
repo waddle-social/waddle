@@ -290,6 +290,9 @@ pub enum PubSubError {
     /// this service refuses by its own policy (RFC 6120 §8.3.3.12), such as
     /// a publish naming an address the node may not hold.
     NotAcceptable,
+    /// `<not-allowed/>` with `<archived xmlns='urn:waddle:meeting:0'/>`: the
+    /// node belongs to a room that is archived, closed to new activity.
+    RoomArchived,
     /// XEP-0060 §7.1.3.3: `<bad-request/>` + pubsub-namespaced
     /// `<payload-required/>` extension. Used when a publish that
     /// requires a payload arrives without one.

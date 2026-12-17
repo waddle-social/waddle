@@ -95,6 +95,101 @@ pub fn expand_occurrences(
     occurrences
 }
 
+/// Where the occurrences of a calendar item stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesEnd {
+    /// The end of the last occurrence that is not cancelled.
+    At(DateTime<Utc>),
+    /// The item repeats without an end, or still has occurrences that start
+    /// after the horizon it was asked about.
+    Beyond,
+    /// The item has no occurrence: it has no start, or every occurrence is
+    /// cancelled.
+    NoOccurrence,
+}
+
+/// When the last occurrence of `item` ends, looking no further than
+/// `horizon`.
+///
+/// An occurrence ends at its DTEND, else at its start; an all-day one at
+/// the end of its last day (UTC). A changed occurrence ends where its
+/// change puts it, a cancelled one is not counted. No occurrence is
+/// materialised: only instants are computed.
+#[must_use]
+pub fn last_occurrence_end(item: &CalendarItem, horizon: DateTime<Utc>) -> SeriesEnd {
+    let Some(start) = item.master.dtstart else {
+        return SeriesEnd::NoOccurrence;
+    };
+    let continues = match &item.master.rrule {
+        None => instant(start) > horizon,
+        Some(rule) => match &rule.end {
+            None => true,
+            Some(RruleEnd::Until(until)) => *until > horizon,
+            Some(RruleEnd::Count(count)) => {
+                rule_starts(rule, start, horizon).len() < *count as usize
+            }
+        },
+    };
+    if continues {
+        return SeriesEnd::Beyond;
+    }
+    occurrence_ends(item, start, horizon)
+        .max()
+        .map_or(SeriesEnd::NoOccurrence, SeriesEnd::At)
+}
+
+/// The end of the last occurrence of `item` that has ended by `now`, if
+/// any occurrence has. See [`last_occurrence_end`] for what an end is.
+#[must_use]
+pub fn last_occurrence_end_by(item: &CalendarItem, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let start = item.master.dtstart?;
+    occurrence_ends(item, start, now)
+        .filter(|end| *end <= now)
+        .max()
+}
+
+/// The ends of the occurrences of `item` that are not cancelled and whose
+/// rule start is at or before `horizon`, in no particular order.
+fn occurrence_ends(
+    item: &CalendarItem,
+    start: CalendarDateValue,
+    horizon: DateTime<Utc>,
+) -> impl Iterator<Item = DateTime<Utc>> + '_ {
+    let master = &item.master;
+    let starts = match &master.rrule {
+        Some(rule) => rule_starts(rule, start, horizon),
+        None if instant(start) <= horizon => vec![start],
+        None => Vec::new(),
+    };
+    starts
+        .into_iter()
+        .filter(|candidate| !master.exdates.contains(candidate))
+        .map(move |candidate| {
+            let changed = item
+                .overrides
+                .iter()
+                .find(|changed| changed.recurrence_id == Some(candidate));
+            let start = changed
+                .and_then(|changed| changed.dtstart)
+                .unwrap_or(candidate);
+            let end = changed
+                .and_then(|changed| changed.dtend)
+                .or_else(|| end_after(master, start));
+            end_instant(start, end)
+        })
+}
+
+/// When an occurrence from `start` to `end` is over.
+fn end_instant(start: CalendarDateValue, end: Option<CalendarDateValue>) -> DateTime<Utc> {
+    match (end, start) {
+        (Some(end), _) => instant(end),
+        (None, CalendarDateValue::Date(_)) => instant(start)
+            .checked_add_signed(TimeDelta::days(1))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC),
+        (None, CalendarDateValue::DateTime(at)) => at,
+    }
+}
+
 /// Every start the rule names from `start` up to `horizon`, in order,
 /// cancelled ones included.
 fn rule_starts(
@@ -307,11 +402,7 @@ fn changed_occurrence(
 
 fn overlaps(occurrence: &Occurrence, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
     let start = instant(occurrence.start);
-    let end = match (occurrence.end, occurrence.start) {
-        (Some(end), _) => instant(end),
-        (None, CalendarDateValue::Date(_)) => start + TimeDelta::days(1),
-        (None, CalendarDateValue::DateTime(_)) => start,
-    };
+    let end = end_instant(occurrence.start, occurrence.end);
     start < to && (end > from || start >= from)
 }
 
@@ -368,6 +459,153 @@ mod tests {
         assert_eq!(found[0].recurrence_id, None);
         assert_eq!(found[0].end, Some(at(2027, 2, 5, 22).into()));
         assert_eq!(starts(&item, at(2027, 3, 1, 0), at(2027, 4, 1, 0)), [""; 0]);
+    }
+
+    #[test]
+    fn a_single_event_ends_at_its_end_or_else_its_start() {
+        let horizon = at(2032, 1, 1, 0);
+        let timed = VEvent::new("launch", "Launch").with_dtstart(at(2027, 2, 5, 19));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(timed.clone()), horizon),
+            SeriesEnd::At(at(2027, 2, 5, 19))
+        );
+        assert_eq!(
+            last_occurrence_end(
+                &CalendarItem::new(timed.with_dtend(at(2027, 2, 5, 22))),
+                horizon
+            ),
+            SeriesEnd::At(at(2027, 2, 5, 22))
+        );
+    }
+
+    #[test]
+    fn the_last_day_there_is_ends_at_the_end_of_time() {
+        assert_eq!(
+            end_instant(CalendarDateValue::Date(NaiveDate::MAX), None),
+            DateTime::<Utc>::MAX_UTC
+        );
+    }
+
+    #[test]
+    fn an_all_day_event_ends_when_its_last_day_does() {
+        let horizon = at(2032, 1, 1, 0);
+        let one_day = VEvent::new("fair", "Fair").with_dtstart_date(date(2027, 2, 5));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(one_day.clone()), horizon),
+            SeriesEnd::At(at(2027, 2, 6, 0))
+        );
+        // An all-day DTEND is the day after the last one (RFC 5545 §3.6.1).
+        let three_days = one_day.with_dtend_date(date(2027, 2, 8));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(three_days), horizon),
+            SeriesEnd::At(at(2027, 2, 8, 0))
+        );
+    }
+
+    #[test]
+    fn a_series_ends_with_its_last_occurrence_that_is_not_cancelled() {
+        let horizon = at(2032, 1, 1, 0);
+        let series = VEvent::new("club", "Club")
+            .with_dtstart(at(2027, 2, 5, 19))
+            .with_dtend(at(2027, 2, 5, 22))
+            .with_rrule(Rrule::new(Freq::Weekly).with_count(3));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(series.clone()), horizon),
+            SeriesEnd::At(at(2027, 2, 19, 22))
+        );
+        let last_cancelled = series.clone().add_exdate(at(2027, 2, 19, 19));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(last_cancelled.clone()), horizon),
+            SeriesEnd::At(at(2027, 2, 12, 22))
+        );
+        // A changed occurrence ends where its change puts it.
+        let moved = CalendarItem::new(last_cancelled).add_override(
+            VEvent::new("club", "")
+                .with_recurrence_id(at(2027, 2, 12, 19))
+                .with_dtstart(at(2027, 3, 1, 10))
+                .with_dtend(at(2027, 3, 1, 11)),
+        );
+        assert_eq!(
+            last_occurrence_end(&moved, horizon),
+            SeriesEnd::At(at(2027, 3, 1, 11))
+        );
+        let until = series.with_rrule(Rrule::new(Freq::Weekly).with_until(at(2027, 2, 12, 19)));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(until), horizon),
+            SeriesEnd::At(at(2027, 2, 12, 22))
+        );
+    }
+
+    #[test]
+    fn a_series_without_an_end_or_past_the_horizon_has_no_last_occurrence() {
+        let start = VEvent::new("club", "Club").with_dtstart(at(2027, 2, 5, 19));
+        let horizon = at(2032, 2, 5, 19);
+        let open = start.clone().with_rrule(Rrule::new(Freq::Weekly));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(open), horizon),
+            SeriesEnd::Beyond
+        );
+        let long_until = start
+            .clone()
+            .with_rrule(Rrule::new(Freq::Weekly).with_until(at(2040, 1, 1, 0)));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(long_until), horizon),
+            SeriesEnd::Beyond
+        );
+        let long_count = start
+            .clone()
+            .with_rrule(Rrule::new(Freq::Yearly).with_count(20));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(long_count), horizon),
+            SeriesEnd::Beyond
+        );
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(start.clone()), at(2027, 1, 1, 0)),
+            SeriesEnd::Beyond,
+            "a single event after the horizon"
+        );
+        let all_cancelled = start
+            .with_rrule(Rrule::new(Freq::Weekly).with_count(1))
+            .add_exdate(at(2027, 2, 5, 19));
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(all_cancelled), horizon),
+            SeriesEnd::NoOccurrence
+        );
+        assert_eq!(
+            last_occurrence_end(&CalendarItem::new(VEvent::new("idea", "Some day")), horizon),
+            SeriesEnd::NoOccurrence
+        );
+    }
+
+    #[test]
+    fn the_last_occurrence_that_ended_by_now_ignores_later_and_cancelled_ones() {
+        let series = VEvent::new("club", "Club")
+            .with_dtstart(at(2027, 2, 5, 19))
+            .with_dtend(at(2027, 2, 5, 22))
+            .with_rrule(Rrule::new(Freq::Weekly));
+        let item = CalendarItem::new(series.clone());
+        assert_eq!(last_occurrence_end_by(&item, at(2027, 2, 5, 21)), None);
+        assert_eq!(
+            last_occurrence_end_by(&item, at(2027, 2, 12, 20)),
+            Some(at(2027, 2, 5, 22)),
+            "the second occurrence is still running"
+        );
+        assert_eq!(
+            last_occurrence_end_by(&item, at(2027, 2, 14, 0)),
+            Some(at(2027, 2, 12, 22))
+        );
+        let cancelled = CalendarItem::new(series.add_exdate(at(2027, 2, 12, 19)));
+        assert_eq!(
+            last_occurrence_end_by(&cancelled, at(2027, 2, 14, 0)),
+            Some(at(2027, 2, 5, 22))
+        );
+        assert_eq!(
+            last_occurrence_end_by(
+                &CalendarItem::new(VEvent::new("idea", "x")),
+                at(2027, 1, 1, 0)
+            ),
+            None
+        );
     }
 
     #[test]

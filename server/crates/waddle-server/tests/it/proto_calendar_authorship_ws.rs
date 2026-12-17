@@ -38,27 +38,27 @@ const COMMUNITY_JID: &str = "community.localhost";
 
 static TEST_SERIAL: Mutex<()> = Mutex::const_new(());
 
-struct People {
-    _server: TestServer,
+pub(super) struct People {
+    pub(super) server: TestServer,
     /// A community owner.
-    admin: WsXmppClient,
-    bob: WsXmppClient,
-    carol: WsXmppClient,
-    dave: WsXmppClient,
+    pub(super) admin: WsXmppClient,
+    pub(super) bob: WsXmppClient,
+    pub(super) carol: WsXmppClient,
+    pub(super) dave: WsXmppClient,
 }
 
-const ACCOUNTS: [(&str, &str); 3] = [
+pub(super) const ACCOUNTS: [(&str, &str); 3] = [
     ("bob", "bob-pw"),
     ("carol", "carol-pw"),
     ("dave", "dave-pw"),
 ];
 
-async fn setup() -> People {
+pub(super) async fn setup() -> People {
     people_on(TestServer::start_with_extra_accounts(&ACCOUNTS)).await
 }
 
 /// Everyone, signed in to `server`.
-async fn people_on(server: TestServer) -> People {
+pub(super) async fn people_on(server: TestServer) -> People {
     let admin_password = server.fixed_account_password().to_string();
     let connect = |user: &'static str, password: String| {
         let url = server.ws_url();
@@ -79,7 +79,7 @@ async fn people_on(server: TestServer) -> People {
     let carol = connect("carol", "carol-pw".to_owned()).await;
     let dave = connect("dave", "dave-pw".to_owned()).await;
     People {
-        _server: server,
+        server,
         admin,
         bob,
         carol,
@@ -87,32 +87,32 @@ async fn people_on(server: TestServer) -> People {
     }
 }
 
-fn event_id() -> String {
+pub(super) fn event_id() -> String {
     format!("evt-{}", uuid::Uuid::new_v4())
 }
 
-fn request_id(kind: &str) -> String {
+pub(super) fn request_id(kind: &str) -> String {
     format!("{kind}-{}", uuid::Uuid::new_v4())
 }
 
-fn attribute(name: &str) -> NcName {
+pub(super) fn attribute(name: &str) -> NcName {
     NcName::try_from(name).expect("valid XML attribute name")
 }
 
 /// An xCal property holding text.
-fn property(name: &str, value: &str) -> Element {
+pub(super) fn property(name: &str, value: &str) -> Element {
     Element::builder(name, NS_XCAL).append(value).build()
 }
 
 /// An xCal property holding one `<date-time/>`.
-fn date_time(name: &str, value: &str) -> Element {
+pub(super) fn date_time(name: &str, value: &str) -> Element {
     Element::builder(name, NS_XCAL)
         .append(property("date-time", value))
         .build()
 }
 
 /// A `<vcalendar/>` holding `vevents`.
-fn vcalendar(vevents: impl IntoIterator<Item = Element>) -> Element {
+pub(super) fn vcalendar(vevents: impl IntoIterator<Item = Element>) -> Element {
     Element::builder("vcalendar", NS_XCAL)
         .append(property("version", "2.0"))
         .append_all(vevents)
@@ -183,13 +183,13 @@ async fn publish_vevents(
     round_trip(client, set(&request_id("pub"), COMMUNITY_JID, payload)).await
 }
 
-async fn retract(client: &mut WsXmppClient, item_id: &str) -> Iq {
+pub(super) async fn retract(client: &mut WsXmppClient, item_id: &str) -> Iq {
     let payload = pubsub_retract(EVENTS_NODE, item_id);
     round_trip(client, set(&request_id("ret"), COMMUNITY_JID, payload)).await
 }
 
 /// The stored `<vcalendar/>` of the event `item_id`, or `None`.
-async fn stored(client: &mut WsXmppClient, item_id: &str) -> Option<Element> {
+pub(super) async fn stored(client: &mut WsXmppClient, item_id: &str) -> Option<Element> {
     let request = Element::builder("pubsub", NS_PUBSUB)
         .append(
             Element::builder("items", NS_PUBSUB)
@@ -597,7 +597,7 @@ async fn affiliate(owner: &mut WsXmppClient, room: &str, jid: &str, affiliation:
 }
 
 /// A data-form `<field/>` with one value.
-fn form_field(var: &str, value: &str, hidden: bool) -> Element {
+pub(super) fn form_field(var: &str, value: &str, hidden: bool) -> Element {
     let field = Element::builder("field", ns::DATA_FORMS).attr(attribute("var"), var);
     let field = if hidden {
         field.attr(attribute("type"), "hidden")
@@ -614,7 +614,11 @@ fn form_field(var: &str, value: &str, hidden: bool) -> Element {
 }
 
 /// Runs the admin command `node` with the text fields `fields`.
-async fn admin_command(client: &mut WsXmppClient, node: &str, fields: &[(&str, &str)]) -> Iq {
+pub(super) async fn admin_command(
+    client: &mut WsXmppClient,
+    node: &str,
+    fields: &[(&str, &str)],
+) -> Iq {
     let form = Element::builder("x", ns::DATA_FORMS)
         .attr(attribute("type"), "submit")
         .append(form_field("FORM_TYPE", node, true))
@@ -633,7 +637,7 @@ async fn admin_command(client: &mut WsXmppClient, node: &str, fields: &[(&str, &
 }
 
 /// The value of the field `var` in a command's result form.
-fn command_field(answer: &Iq, var: &str) -> Option<String> {
+pub(super) fn command_field(answer: &Iq, var: &str) -> Option<String> {
     result_payload(answer)?
         .get_child("x", ns::DATA_FORMS)?
         .children()

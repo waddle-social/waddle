@@ -9,6 +9,7 @@
 
 mod call_commands;
 mod implementation;
+mod meetings;
 mod participants;
 mod reader;
 mod settings;
@@ -20,6 +21,7 @@ pub use implementation::{
     GuestInvitationId, GuestSubject, HostMuteTarget, ModerationActor, ModerationAuditEvent,
     ModerationAuditRecord, ParticipantLeaveReason, RoomOccupant, SfuId,
 };
+pub use meetings::{MeetingActor, MeetingAuditEvent, MeetingAuditRecord};
 pub(crate) use participants::ResolvedParticipant;
 pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
 pub(crate) use reader::{AuditCursor, AuditFilters, CallAuditRow};

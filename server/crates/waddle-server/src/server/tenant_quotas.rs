@@ -254,7 +254,8 @@ pub(crate) enum RoomQuotaError {
 ///
 /// The rooms of a tenant are the channels of its own catalog (its own
 /// database) and the live rooms of its own MUC service that the catalog does
-/// not hold, the ad-hoc ones; group conversations are neither. A tenant
+/// not hold, the ad-hoc ones; group conversations and the dedicated rooms of
+/// calendar events are neither. A tenant
 /// without a limit is not counted. Hold the tenant's
 /// [`TenantRoomAdmission`] guard from this check until the room exists.
 pub(crate) async fn ensure_room_quota(
@@ -281,7 +282,7 @@ pub(crate) async fn ensure_room_quota(
 
     let catalog_ids: std::collections::HashSet<&str> =
         catalog.iter().map(|(id, _)| id.as_str()).collect();
-    let channels = catalog.iter().filter(|(_, group_dm)| !group_dm).count();
+    let channels = catalog.iter().filter(|(_, uncounted)| !uncounted).count();
     let ad_hoc = live
         .iter()
         .filter(|room| room.domain().as_str() == tenant.muc_domain.as_str())

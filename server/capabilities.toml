@@ -188,6 +188,20 @@ XEP-0472 = ["crates/waddle-server/tests/it/xep0472_social_feed_ws.rs"]
 XEP-0501 = ["crates/waddle-server/tests/it/xep0501_stories_ws.rs"]
 
 [[capability]]
+id = "scheduled-meetings"
+server_maturity = "experimental"
+protocols = ["XEP-0045", "XEP-0060"]
+advertised_features = ["http://jabber.org/protocol/muc", "http://jabber.org/protocol/pubsub"]
+custom_namespaces = ["urn:waddle:meeting:0"]
+# A calendar event marked <dedicated-room/> is given a room of its own
+# (docs/specs/scheduled-meetings.md). Co-hosted attendees wait for #3349.
+server_evidence = ["crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs"]
+topologies = { local = "experimental", federated = "unsupported" }
+[capability.protocol_evidence]
+XEP-0045 = ["crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs"]
+XEP-0060 = ["crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs"]
+
+[[capability]]
 id = "brokered-inference"
 server_maturity = "experimental"
 protocols = ["XEP-0050"]
