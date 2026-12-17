@@ -1,0 +1,28 @@
+# Flutter client feature coverage
+
+The Android and Linux / Wayland builds use the same Flutter screens and Rust XMPP dispatcher (isolated workspace at `apps/flutter/rust/`). Web transport stubs remain intact and analyzer-clean while focus stays on native Android and Wayland.
+
+The sign-in screen, home dashboard and conversation layout follow the Polar Huddle web client. Wide windows keep the desktop `ServerRail` and account sidebar visible while a room is open; narrow layouts display multi-server unread banners (`"N unread on other servers"`). Widget tests cover room drafts across resizes, keyboard navigation, Night and Daylight themes, and layouts as narrow as 320 logical pixels with double-size text.
+
+| Workflow | Flutter behavior | Verification |
+| --- | --- | --- |
+| Sign in and switch accounts | Multi-account simultaneous `AccountPool` (up to 5 active sessions with LRU parking), XEP-0156 domain/address sign-in, device-flow sign-in, custom servers, secure credentials and per-account preferences, drafts, outbox and push identity. | Android Keystore and Linux Secret Service integration tests; multi-account pool, XEP-0156 discovery, switching and stale notification tests. |
+| Chat and catch up | Direct messages, group DMs, rooms, unread inbox, search, nested threads (`urn:waddle:threads:0`), unread thread mention indicators, Jev scores, RFC 5122 `xmpp:` mentions, corrections/failed-send Retry+Delete, reactions, pins, pinned DMs, room passwords, muted/no-voice banners, XEP-0191 blocking, XEP-0045 mediated invites, and moderation. | Two native runtime clients exchanged messages and retrieved archives; widget and runtime tests cover passwords, voice banners, blocking, invites, threads, and DM pinning. |
+| Files, images and stickers | Encrypted uploads and downloads, image pasting, previews, GIFs, stickers, desktop file drops, joined-room auto-media and foreign-DM holdback / host trust controls. | File and `RemoteMediaPolicy` tests exercise authentication, limits, host allowlists, account changes, retry, minimum thumbnail sizing, and cleanup. |
+| Presence and profiles | Account-wide availability, manual overrides, automatic idle status, avatar, OIDC/vCard names, mood, XEP-0108 activity (including automatic `"In a call"` publish/restore/retract), peer activity labels, and tune. | Status, XEP-0108 activity, call activity lifecycle, and `PeopleScreen` widget tests. |
+| Feed and stories | Post text, links and pictures. Browse per-author image and video stories, play or pause, navigate by keyboard or swipe, react and synchronize read state. Record media or select a file when composing a story. | Packaged client, Android 15 emulator, and Wayland recorder tests for photo/MP4 streams and reactions. |
+| Calendar and trips | Browse month agenda, 7-day range, and selected-day views; create events (30-min default & duration presets), organizer/owner edit or cancel, RSVP (`"Going or maybe"` filter + inline RSVP error display), export `.ics` events, open `/api/calendar/community-feed-url` links as `webcal://`, and manage trip rooms. | UI and runtime tests cover range filters, organizer matching, duration presets, RSVP error display, `.ics` export, and `webcal://` external launch. |
+| Administration and extensions | Owners and delegated co-hosted tenant admins manage users, spaces, rooms, roles and occupants with tenant-domain selection across panels, pickers, editors, and directories. | UI and runtime tests cover owner/delegated access gating, tenant switcher dropdown, pagination, compound IDs, and cascade deletion. |
+| Calls | Direct and group Muji calls with dynamic `room_call_service` / `account_services` mixer discovery, contextual media-issue banners (Retry/Dismiss), `report_call_lifecycle` metrics, 2-second desktop `FullCallOverlay` HUD auto-fade, clean hangup on dispose, camera/mic selection, RNNoise/DTLN filters, push-to-talk, reactions, and screen sharing. | Native call service and widget tests verify 3-tier mixer discovery, spoofed mixer rejection, reconnect transition buckets, media issue classification/retry/dismiss, account switch fencing, and HUD auto-fade. |
+| Remote communities | Look up a remote address, inspect the host and Space artwork/rooms, follow or unfollow a Space, link remote rooms into Spaces, leave home rooms (`"Rooms you left"` rejoin), and join/leave rooms independently. | Rust and Flutter tests cover discovery replies, server rail indicators, Space media updates, remote linking, and room join/leave flows. |
+| Notifications | While connected, Wayland delivers desktop actions for messages and calls. Android supports notification actions, UnifiedPush, an optional Firebase Cloud Messaging build and an optional foreground connection. | Owner and routing tests cover multi-account routing, cold-start actions, inline replies, duplicate delivery and stale endpoints. |
+
+## Verification boundaries
+
+The Linux release is an x86_64 Nix-built bundle. It uses host desktop services for key storage, notifications, audio and portal permissions. The Android preview APK includes arm64 and x86_64 libraries. Its signing key is for preview upgrades.
+
+Android and Wayland run RNNoise and DTLN locally on outgoing microphone audio. Each channel has independent filter history.
+
+Live calendar feed URLs require the server HTTP endpoint `/api/calendar/community-feed-url`; `calendar.revokeSubscription` currently reports `unsupported`.
+
+Device checks used Android 15 emulators and isolated Wayland compositors. Physical Android hardware, delivery through a provisioned push service, and side-by-side runs of every Apple, Kotlin and GTK workflow remain outside automated host CI.

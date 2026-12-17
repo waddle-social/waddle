@@ -1,0 +1,43 @@
+[package]
+name = "waddle-flutter-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Nonblocking C ABI for the independent Flutter client's shared Rust protocol runtime"
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+waddle-xmpp-core = { path = "../../../../../server/crates/waddle-xmpp-core" }
+waddle-xmpp-client = { path = "../../../../../server/crates/waddle-xmpp-client" }
+waddle-xmpp-client-ffi = { path = "../../../../../server/crates/waddle-xmpp-client-ffi" }
+waddle-client-session = { path = "../../../../../server/crates/waddle-client-session" }
+waddle-flutter-timeline = { path = "../waddle-flutter-timeline" }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+jid = { workspace = true }
+url = { workspace = true }
+minidom = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+xmpp-parsers = { workspace = true }
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+waddle-audio-filters = { path = "../waddle-audio-filters" }
+waddle-camera-effects = { path = "../waddle-camera-effects" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+
+[dev-dependencies]
+futures = { workspace = true }
+minidom = { workspace = true }
+tokio-tungstenite = { workspace = true }
+
+[lints]
+workspace = true
