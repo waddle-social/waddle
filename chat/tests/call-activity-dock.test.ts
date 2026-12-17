@@ -2024,7 +2024,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: { username: "alice", jid: "alice@example.com" },
@@ -2090,7 +2090,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: { username: "alice", jid: "alice@example.com" },
@@ -2370,6 +2370,7 @@ describe("CallActivityDock rendering", () => {
   test("shell join-call handler clears community surfaces before selecting a channel", async () => {
     const selected: unknown[][] = [];
     const ui = {
+      activePage: { value: "chat" },
       activeCommunitySurface: { value: "feed" },
       actionError: { value: "" },
     };
@@ -2423,6 +2424,7 @@ describe("CallActivityDock rendering", () => {
     const selected: unknown[][] = [];
     let ensureJoinedCalls = 0;
     const ui = {
+      activePage: { value: "chat" },
       activeCommunitySurface: { value: "feed" },
       actionError: { value: "" },
     };
@@ -2511,7 +2513,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web", xmpp: { send_call_proceed: sendCallProceed } },
             session: null,
@@ -2578,7 +2580,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: null,
@@ -2650,7 +2652,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: shellConnectionStore,
           waddles: { mucServiceJid: { value: "" } },
           selfDomain: { value: "" },
@@ -2717,7 +2719,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: {
               fullJid: "alice@example.com/web",
@@ -2790,7 +2792,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: {
               fullJid: "alice@example.com/web",
@@ -2859,7 +2861,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: null,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  isGroupConversationRoom,
   isTrustedManagedRoomJid,
   knownChannelIdForRoomJid,
   listedRoomChannel,
@@ -103,5 +104,23 @@ describe("listedRoomChannel", () => {
   test("a room the list does not hold is none", () => {
     expect(listedRoomChannel("other@muc.example.com", channels, "muc.example.com")).toBeNull();
     expect(listedRoomChannel("trap@muc.elsewhere.example", channels, "muc.example.com")).toBeNull();
+  });
+});
+
+describe("isGroupConversationRoom", () => {
+  const channels = [
+    { id: "general", jid: "general@muc.example.com" },
+    { id: "trio", jid: "trio@muc.example.com", isGroupDm: true },
+  ];
+
+  test("a room the list holds as a group conversation is one", () => {
+    expect(isGroupConversationRoom("Trio@muc.example.com", channels, "muc.example.com")).toBe(true);
+    expect(isGroupConversationRoom("general@muc.example.com", channels, "muc.example.com")).toBe(false);
+  });
+
+  test("before the list is loaded, the server's name for such a room tells", () => {
+    expect(isGroupConversationRoom("group-dm-abc@muc.example.com", [], "muc.example.com")).toBe(true);
+    expect(isGroupConversationRoom("Group-DM-abc@muc.example.com/alice", [], null)).toBe(true);
+    expect(isGroupConversationRoom("standup@muc.example.com", [], "muc.example.com")).toBe(false);
   });
 });

@@ -140,6 +140,25 @@ describe("MeetingLinkPage", () => {
   });
 });
 
+describe("MeetingLinkPage, a date with its own details", () => {
+  test("the place and description changed for the date are the ones shown", async () => {
+    const weekly = calendar({ rrule: { freq: "WEEKLY" } })[0]!;
+    const changed: CommunityEvent = {
+      ...weekly.master,
+      id: "standup-this-week",
+      rrule: undefined,
+      recurrenceId: weekly.master.dtstart,
+      location: "The big room",
+      description: "Bring two blockers.",
+    };
+    const html = await render(START + 5 * MIN, { calendar: [{ master: weekly.master, overrides: [changed] }] });
+    expect(html).toContain("The big room");
+    expect(html).toContain("Bring two blockers.");
+    expect(html).not.toContain("#standup");
+    expect(html).not.toContain("Bring one blocker.");
+  });
+});
+
 describe("MeetingLinkPage, from one meeting to the next", () => {
   interface Page { open: (joinCall: boolean) => Promise<void>; opening: Ref<string | null>; problem: Ref<string | null> }
 
@@ -188,6 +207,19 @@ describe("opening a meeting's room from the shell", () => {
   test("reloading the room list selects no room: the room is selected once it opens", () => {
     expect(openMeeting).toContain("open ? waddles.loadStructure(open) : waddles.loadStructure(null, { noChannelSelect: true })");
     expect(openMeeting).not.toContain("loadStructure(jidLocalpart(roomJid))");
+  });
+
+  test("a group conversation's room on this server is not joined either", () => {
+    expect(openMeeting).toContain(
+      "mayJoinUnlisted: () => isTrustedManagedRoomJid(roomJid, managedMucDomain.value)\n      && !isGroupConversationRoom(roomJid, waddles.channels.value, managedMucDomain.value),",
+    );
+  });
+
+  test("leaving the page drops a request for good, at once", () => {
+    expect(shell).toMatch(/watch\(\n  \[\(\) => ui\.activePage\.value, \(\) => ui\.activeCommunitySurface\.value, meetingEventId\],\n  \(\) => meetingOpens\.moved\(\),\n  \{ flush: "sync" \},\n\);/);
+    expect(openMeeting).toContain("const request = meetingOpens.begin();");
+    expect(openMeeting).toContain("isCurrent: request.isCurrent,");
+    expect(openMeeting).toMatch(/request\.shown\(\);\n\s+void selectChannelByRoomJid\(roomJid\);/);
   });
 
   test("a group conversation's room is not offered or opened as a meeting room", () => {

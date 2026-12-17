@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
-import { isTrustedManagedRoomJid, knownChannelIdForRoomJid, listedRoomChannel } from "@/lib/channel-room";
-import { callIsInRoom, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
+import { isGroupConversationRoom, isTrustedManagedRoomJid, knownChannelIdForRoomJid, listedRoomChannel } from "@/lib/channel-room";
+import { callIsInRoom, meetingOpenGuard, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
 import { useMeetingRoomReload } from "@/shell/controllers/use-meeting-room-reload";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
@@ -602,11 +602,11 @@ function isRoomInMyList(roomJid: string): boolean {
   const channel = listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value);
   return channel !== null && !channel.hasLeft;
 }
-/** Whether `roomJid` is a listed room that is archived: read, not added to. */
 /** A room whose call can be joined from the calendar: one the user is in, and not an archived one. */
 function canJoinMeetingRoom(roomJid: string): boolean {
   return isRoomInMyList(roomJid) && !isRoomArchived(roomJid);
 }
+/** Whether `roomJid` is a listed room that is archived: read, not added to. */
 function isRoomArchived(roomJid: string): boolean {
   const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
   return waddles.channels.value.some((channel) => channel.id === channelId && !!channel.archived);
@@ -627,22 +627,23 @@ async function saveCommunityEvent(itemId: string | null, input: CommunityEventIn
   const saved = itemId ? await communityEvents.edit(itemId, input) : await communityEvents.post(input);
   return saved !== null;
 }
-let meetingOpenRequests = 0;
+const meetingOpens = meetingOpenGuard();
+// Leaving the page a room was asked for from drops the request, at once
+// and for good: back on the same page, an old join must not open a call.
+watch(
+  [() => ui.activePage.value, () => ui.activeCommunitySurface.value, meetingEventId],
+  () => meetingOpens.moved(),
+  { flush: "sync" },
+);
 /** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
 function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
   const listed = () => listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value);
   // The join can take seconds. It goes on to the room and the call only
   // if this is still the latest request and the user is still where they
   // asked from; once the room is shown, being there is the point.
-  const request = ++meetingOpenRequests;
-  const from = { page: ui.activePage.value, surface: ui.activeCommunitySurface.value, eventId: meetingEventId.value };
-  let shown = false;
+  const request = meetingOpens.begin();
   return openMeetingRoom({
-    isCurrent: () => request === meetingOpenRequests && (shown || (
-      ui.activePage.value === from.page
-      && ui.activeCommunitySurface.value === from.surface
-      && meetingEventId.value === from.eventId
-    )),
+    isCurrent: request.isCurrent,
     // A room the user was just added to shows up through their bookmarks.
     // The reload leaves the user where they are; the room is selected
     // once it is known that it opens.
@@ -651,7 +652,10 @@ function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<M
       return open ? waddles.loadStructure(open) : waddles.loadStructure(null, { noChannelSelect: true });
     },
     isRoomListed: () => listed() !== null,
-    mayJoinUnlisted: () => isTrustedManagedRoomJid(roomJid, managedMucDomain.value),
+    // A group conversation is held in one of this server's rooms too; an
+    // event that names one gets nothing sent to it.
+    mayJoinUnlisted: () => isTrustedManagedRoomJid(roomJid, managedMucDomain.value)
+      && !isGroupConversationRoom(roomJid, waddles.channels.value, managedMucDomain.value),
     hasLeftRoom: () => !!listed()?.hasLeft,
     joinRoom: async () => {
       const client = xmppClient.value;
@@ -660,8 +664,8 @@ function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<M
     },
     showRoom: async () => {
       // The room is on screen at once; its history loads behind the call.
+      request.shown();
       void selectChannelByRoomJid(roomJid);
-      shown = true;
     },
     joinCall: () => {
       if (!isGroupCallBusy()) {
@@ -730,7 +734,6 @@ const threadNoVoice = computed(() => {
   const me = selfNickIn(activeChannelRoomJid.value);
   return !!me && authorAuthorityByNick.value[me]?.role === "visitor";
 });
-/** A thread in an archived meeting room: read, not replied to. */
 /** Whether the thread's room takes replies: an archived room takes none. */
 const threadWrite = computed(() => roomWriteState({
   isDm: threadPanelIsDm.value,

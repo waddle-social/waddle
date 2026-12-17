@@ -80,3 +80,18 @@ export function listedRoomChannel<Channel extends Pick<ChannelSummary, "id" | "j
   if (channelId === null) return null;
   return channels.find((channel) => channel.id === channelId && !channel.isGroupDm) ?? null;
 }
+
+/**
+ * Whether `roomJid` is the room of a group conversation: one the room
+ * list holds as such, or, before the list is loaded, one named the way the
+ * server names them. Such a room is never opened or joined as a meeting's.
+ */
+export function isGroupConversationRoom(
+  roomJid: string,
+  channels: readonly Pick<ChannelSummary, "id" | "jid" | "isGroupDm">[],
+  managedMucDomain?: string | null,
+): boolean {
+  const channelId = knownChannelIdForRoomJid(roomJid, channels, managedMucDomain);
+  if (channels.some((channel) => channel.id === channelId && channel.isGroupDm)) return true;
+  return barePeerJid(roomJid).toLowerCase().startsWith("group-dm-");
+}

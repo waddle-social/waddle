@@ -299,14 +299,14 @@ const ui = {
             <Clock3 aria-hidden="true" />
             {{ view.time }}
           </p>
-          <p v-if="event && !archived && (state.kind === 'upcoming' || state.kind === 'open') && event.location" :class="ui.meta">
+          <p v-if="!archived && (state.kind === 'upcoming' || state.kind === 'open') && state.occurrence.location" :class="ui.meta">
             <MapPin aria-hidden="true" />
-            {{ event.location }}
+            {{ state.occurrence.location }}
           </p>
           <p
-            v-if="event?.description && !archived && (state.kind === 'upcoming' || state.kind === 'open')"
+            v-if="!archived && (state.kind === 'upcoming' || state.kind === 'open') && state.occurrence.description"
             :class="ui.desc"
-          >{{ event.description }}</p>
+          >{{ state.occurrence.description }}</p>
           <p v-if="view.body" :class="ui.body">{{ view.body }}</p>
 
           <div :class="ui.actions">

@@ -31,6 +31,9 @@ export interface MeetingOccurrence {
   isAllDay: boolean;
   /** The occurrence's own title, when it was changed for that date. */
   summary: string;
+  /** Its own place and description likewise, else the event's. */
+  location?: string;
+  description?: string;
 }
 
 export type MeetingLinkState =
@@ -157,5 +160,12 @@ function occurrenceOf(instance: CommunityEvent): MeetingOccurrence | null {
   const startMs = calendarDateStartMs(instance.dtstart);
   const endMs = eventRunningEndMs(instance);
   if (!Number.isFinite(startMs) || endMs === null) return null;
-  return { startMs, endMs, isAllDay: instance.dtstart.kind === "date", summary: instance.summary };
+  return {
+    startMs,
+    endMs,
+    isAllDay: instance.dtstart.kind === "date",
+    summary: instance.summary,
+    location: instance.location,
+    description: instance.description,
+  };
 }

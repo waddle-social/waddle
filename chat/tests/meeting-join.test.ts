@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
+  meetingOpenGuard,
   callIsInRoom,
   meetingLinkUrl,
   meetingRoomOpenProblem,
@@ -287,5 +288,48 @@ describe("callIsInRoom", () => {
     expect(callIsInRoom({ phase: "active", peer: `${ROOM}/someone`, sid: "s", media, join, kind: "dm" }, ROOM)).toBe(false);
     expect(callIsInRoom({ phase: "outgoing", to: ROOM, sid: "s", media }, ROOM)).toBe(false);
     expect(callIsInRoom({ phase: "idle" }, ROOM)).toBe(false);
+  });
+});
+
+describe("meetingOpenGuard", () => {
+  test("a request is wanted until the user moves or asks again", () => {
+    const guard = meetingOpenGuard();
+    const first = guard.begin();
+    expect(first.isCurrent()).toBe(true);
+    const second = guard.begin();
+    expect(first.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(true);
+    guard.moved();
+    expect(second.isCurrent()).toBe(false);
+  });
+
+  test("leaving and coming back does not bring an old request back", async () => {
+    const guard = meetingOpenGuard();
+    const request = guard.begin();
+    let release: () => void = () => undefined;
+    const { deps: d, calls } = deps({
+      joinRoom: mock(() => new Promise<void>((resolve) => { release = resolve; })),
+      isCurrent: request.isCurrent,
+    });
+    const opening = openMeetingRoom(d, ROOM, { joinCall: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Away, and back on the same page, before the join settles.
+    guard.moved();
+    guard.moved();
+    release();
+    expect(await opening).toBe("superseded");
+    expect(calls).not.toContain("show");
+    expect(d.joinCall).not.toHaveBeenCalled();
+  });
+
+  test("once the room is shown, going to it is the point; a newer request still wins", () => {
+    const guard = meetingOpenGuard();
+    const request = guard.begin();
+    request.shown();
+    guard.moved();
+    expect(request.isCurrent()).toBe(true);
+    guard.begin();
+    expect(request.isCurrent()).toBe(false);
   });
 });
