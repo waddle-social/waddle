@@ -53,11 +53,12 @@ const chipRemove = css({
     <label :for="inputId" :class="f.label">{{ label }}</label>
     <input
       :id="inputId"
-      v-model="picker.query.value"
+      :value="picker.query.value"
       :class="f.input"
       placeholder="Search by name or account address"
       autocomplete="off"
       :autofocus="autofocus"
+      @input="picker.search(($event.target as HTMLInputElement).value)"
       @keydown.enter="picker.onSearchEnter"
     />
   </div>

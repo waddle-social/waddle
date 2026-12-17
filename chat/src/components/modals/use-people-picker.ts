@@ -99,7 +99,11 @@ export function usePeoplePicker(options: PeoplePickerOptions) {
     query.value = "";
   }
 
-  return { query, results, picked, isSearching, searchError, candidates, isPicked, toggle, onSearchEnter };
+  function search(input: string) {
+    query.value = input;
+  }
+
+  return { query, results, picked, isSearching, searchError, candidates, isPicked, toggle, onSearchEnter, search };
 }
 
 export type PeoplePicker = ReturnType<typeof usePeoplePicker>;
