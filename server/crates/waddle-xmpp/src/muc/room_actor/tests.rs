@@ -682,6 +682,27 @@ async fn test_get_and_update_config() {
 }
 
 #[tokio::test]
+async fn a_config_update_cannot_reopen_an_archived_room() {
+    let actor = spawn_room_actor().await;
+    let read_before = actor.ask(GetConfig).await.expect("ask");
+    assert!(!read_before.archived);
+    actor
+        .ask(crate::muc::room_actor::MarkArchived)
+        .await
+        .expect("ask");
+
+    actor
+        .ask(UpdateConfig {
+            config: read_before,
+            effect_plan: ConfigEffectPlan::DirectAudience,
+        })
+        .await
+        .expect("ask");
+
+    assert!(actor.ask(GetConfig).await.expect("ask").archived);
+}
+
+#[tokio::test]
 async fn members_only_enforcement_ejects_current_non_members_with_status_322() {
     let actor = spawn_room_actor_with_config(RoomConfig {
         members_only: false,

@@ -21,7 +21,10 @@ fn archive_after() -> Duration {
 /// or an event with no occurrence left.
 pub(super) fn archive_due_ms(item: &CalendarItem, now: DateTime<Utc>) -> Option<i64> {
     match last_occurrence_end(item, now + Duration::days(HORIZON_DAYS)) {
-        SeriesEnd::At(end) => Some((end + archive_after()).timestamp_millis()),
+        // A date a client wrote may be too late to add to.
+        SeriesEnd::At(end) => end
+            .checked_add_signed(archive_after())
+            .map(|due| due.timestamp_millis()),
         SeriesEnd::Beyond | SeriesEnd::NoOccurrence => None,
     }
 }
@@ -33,7 +36,9 @@ pub(super) fn cancelled_archive_due_ms(item: Option<&CalendarItem>, now: DateTim
     let last = item
         .and_then(|item| last_occurrence_end_by(item, now))
         .unwrap_or(now);
-    (last + archive_after()).timestamp_millis()
+    last.checked_add_signed(archive_after())
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        .timestamp_millis()
 }
 
 #[cfg(test)]
@@ -70,6 +75,15 @@ mod tests {
             archive_due_ms(&event(None), at(1, 0)),
             Some(at(2, 10).timestamp_millis() + 30 * DAY_MS)
         );
+    }
+
+    #[test]
+    fn an_event_ending_at_the_end_of_time_is_never_due() {
+        let mut item = event(None);
+        item.master = item
+            .master
+            .with_dtend(chrono::DateTime::<chrono::Utc>::MAX_UTC);
+        assert_eq!(archive_due_ms(&item, at(1, 0)), None);
     }
 
     #[test]

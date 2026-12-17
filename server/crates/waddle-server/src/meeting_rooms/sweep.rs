@@ -63,25 +63,33 @@ impl MeetingSweep {
             return report;
         };
         let mut seen_missing = BTreeSet::new();
+        let mut scanned = true;
         for tenant in state.deps.app_state.tenant_resolver.active_tenants() {
             let Some(rooms) = MeetingRooms::of_tenant(state, tenant) else {
                 continue;
             };
-            self.sweep_tenant(&rooms, now, &mut seen_missing, &mut report)
+            scanned &= self
+                .sweep_tenant(&rooms, now, &mut seen_missing, &mut report)
                 .await;
         }
-        self.missing_since_ms
-            .retain(|room, _| seen_missing.contains(room));
+        // A tenant whose rooms could not be read keeps its timers: nothing
+        // is forgotten in a pass that did not see everything.
+        if scanned {
+            self.missing_since_ms
+                .retain(|room, _| seen_missing.contains(room));
+        }
         report
     }
 
+    /// One tenant's pass. `false` when its live rooms or its events could
+    /// not be read, so which events are missing is not known.
     async fn sweep_tenant(
         &mut self,
         rooms: &MeetingRooms<'_>,
         now: DateTime<Utc>,
         seen_missing: &mut BTreeSet<BareJid>,
         report: &mut SweepReport,
-    ) {
+    ) -> bool {
         let now_ms = now.timestamp_millis();
         match rooms.store.due(now_ms).await {
             Ok(due) => {
@@ -114,11 +122,11 @@ impl MeetingSweep {
             Ok(live) => live,
             Err(error) => {
                 warn!(%error, "meeting sweep: failed to list the live rooms");
-                return;
+                return false;
             }
         };
         let Ok(stored) = rooms.stored_event_ids().await else {
-            return;
+            return false;
         };
         for room in &live {
             if stored.contains(&room.event_id) {
@@ -134,7 +142,7 @@ impl MeetingSweep {
             }
         }
         let Ok(marked) = rooms.marked_events().await else {
-            return;
+            return true;
         };
         let room_of: BTreeMap<&str, &BareJid> = live
             .iter()
@@ -150,6 +158,7 @@ impl MeetingSweep {
                 report.provisioned += 1;
             }
         }
+        true
     }
 
     /// Note that `room`'s event is missing at `now_ms`; whether it has been
