@@ -295,7 +295,8 @@ async fn authorize_event_publish(
 /// is written as it stands, by an owner.
 ///
 /// A publish that would cancel the event's last remaining occurrence is
-/// refused: that is cancelling the event, done by retracting it.
+/// refused: that is cancelling the event, done by retracting it. Someone
+/// who may not change the event is told that instead.
 ///
 /// An event is checked and stamped with its dedicated room before the write
 /// and its room is provisioned after it ([`MeetingRooms`]); subscribers are
@@ -333,11 +334,13 @@ async fn publish_event(
         },
     };
     // Cancelling the last remaining occurrence is cancelling the event,
-    // which is a retract (#1573).
-    if previous
-        .as_ref()
-        .is_some_and(|stored| cancels_the_last_occurrence(stored, &item, chrono::Utc::now()))
-    {
+    // which is a retract (#1573). Said only to a publisher the store would
+    // let write the event: its organiser, or an owner writing in the
+    // organiser's name. Anyone else is refused by the store, as before.
+    if previous.as_ref().is_some_and(|stored| {
+        stored.publisher == organiser
+            && cancels_the_last_occurrence(stored, &item, chrono::Utc::now())
+    }) {
         return vec![iq_to_xml(build_pubsub_error(
             iq,
             PubSubError::LastOccurrence,
