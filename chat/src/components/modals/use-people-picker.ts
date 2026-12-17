@@ -15,6 +15,8 @@ interface PeoplePickerOptions {
   contacts: () => readonly RosterContact[] | undefined;
   /** Accounts never offered: yourself, someone already there. */
   exclude: () => readonly (string | null | undefined)[];
+  /** When given, only the accounts it lets through are offered. */
+  only?: (jid: string) => boolean;
   /** Whether the picker is on screen. Leaving it forgets the search and the picks. */
   active: () => boolean;
   /** The picks. The picker makes its own list unless given one to write to. */
@@ -72,7 +74,7 @@ export function usePeoplePicker(options: PeoplePickerOptions) {
         }));
     return people.filter((person) => {
       const bare = barePeerJid(person.jid).toLowerCase();
-      return !skip.has(bare) && !isBotJid(bare);
+      return !skip.has(bare) && !isBotJid(bare) && (options.only?.(bare) ?? true);
     });
   });
 

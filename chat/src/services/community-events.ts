@@ -29,7 +29,7 @@ import {
 } from "@/lib/xmpp/event-expansion";
 import { barePeerJid } from "@/lib/xmpp/jid";
 import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
-import { eventPublishProblem, isLastRemainingOccurrence, meetingCondition } from "@/lib/xmpp/meeting-room";
+import { CALENDAR_NOT_READY, eventPublishProblem, isLastRemainingOccurrence, meetingCondition, publishChangesRoom } from "@/lib/xmpp/meeting-room";
 
 /**
  * What cancelling one date did. `last-occurrence`: it is the only date left,
@@ -174,14 +174,17 @@ export function useCommunityEvents(
   async function post(input: CommunityEventInput): Promise<CommunityEvent | null> {
     const client = xmppClient.value;
     const jid = options.communityJid.value;
-    if (!client || !jid) return null;
     if (!input.summary.trim()) return null;
+    if (!client || !jid) {
+      problem.value = CALENDAR_NOT_READY;
+      return null;
+    }
     isPosting.value = true;
     problem.value = null;
     try {
       const event = await client.publishCommunityEvent(jid, input);
       events.value = [event, ...events.value.filter((e) => e.id !== event.id)];
-      refreshForRoom(event);
+      refreshForRoom(event, null);
       return event;
     } catch (err) {
       problem.value = eventPublishProblem(err);
@@ -194,10 +197,10 @@ export function useCommunityEvents(
   /**
    * The server names an event's private meeting room after it stores the
    * event, so the answer to a publish does not hold it: read the calendar
-   * again to learn the room.
+   * again whenever the publish can have changed the room.
    */
-  function refreshForRoom(event: CommunityEvent) {
-    if (event.dedicatedRoom && !event.workspaceRoom) void refresh();
+  function refreshForRoom(event: CommunityEvent, previous: CommunityEvent | null) {
+    if (publishChangesRoom(event, previous)) void refresh();
   }
 
   /**
@@ -211,14 +214,18 @@ export function useCommunityEvents(
   ): Promise<CommunityEvent | null> {
     const client = xmppClient.value;
     const jid = options.communityJid.value;
-    if (!client || !jid) return null;
     if (!input.summary.trim()) return null;
+    if (!client || !jid) {
+      problem.value = CALENDAR_NOT_READY;
+      return null;
+    }
     isPosting.value = true;
     problem.value = null;
+    const previous = events.value.find((e) => e.id === itemId) ?? null;
     try {
       const event = await client.updateCommunityEvent(jid, itemId, input);
       events.value = events.value.map((e) => (e.id === itemId ? event : e));
-      refreshForRoom(event);
+      refreshForRoom(event, previous);
       return event;
     } catch (err) {
       problem.value = eventPublishProblem(err);

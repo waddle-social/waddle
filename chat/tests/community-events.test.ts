@@ -466,6 +466,43 @@ describe("useCommunityEvents", () => {
       expect(client.fetchCommunityEvents).toHaveBeenCalledTimes(2);
     });
 
+    test("an edit that newly asks for a room reads the calendar again, whatever room the answer names", async () => {
+      // The answer to a publish is the event as sent; the server has
+      // replaced the room.
+      const stored = series({ workspaceRoom: "general@muc.example.com" });
+      const client = makeClient([stored]);
+      const events = service(client);
+      await events.refresh();
+      client.updateCommunityEvent.mockImplementation((_jid: string, itemId: string, input: CommunityEventInput) =>
+        Promise.resolve({ ...stored, id: itemId, summary: input.summary, dedicatedRoom: true, workspaceRoom: "general@muc.example.com" }));
+      client.fetchCommunityEvents.mockImplementation(() =>
+        Promise.resolve([{ ...stored, dedicatedRoom: true, workspaceRoom: ROOM }]));
+      await events.edit("evt-series", { summary: "Planning", dedicatedRoom: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(client.fetchCommunityEvents).toHaveBeenCalledTimes(2);
+      expect(events.findMaster("evt-series")?.workspaceRoom).toBe(ROOM);
+
+      // An edit of an event that has its room reads nothing again.
+      client.updateCommunityEvent.mockImplementation((_jid: string, itemId: string, input: CommunityEventInput) =>
+        Promise.resolve({ ...stored, id: itemId, summary: input.summary, dedicatedRoom: true, workspaceRoom: ROOM }));
+      await events.edit("evt-series", { summary: "Planning day", dedicatedRoom: true, workspaceRoom: ROOM });
+      await Promise.resolve();
+      expect(client.fetchCommunityEvents).toHaveBeenCalledTimes(2);
+    });
+
+    test("saving before the calendar is reachable says so, and saves nothing", async () => {
+      const client = makeClient();
+      const events = useCommunityEvents(ref<BrowserXmppClient | null>(client), { communityJid: ref<string | null>(null) });
+      expect(await events.post({ summary: "Offsite" })).toBeNull();
+      expect(events.problem.value).toBe("The calendar isn't connected yet. Wait a moment, then try again.");
+      events.problem.value = null;
+      expect(await events.edit("evt-series", { summary: "Offsite" })).toBeNull();
+      expect(events.problem.value).toBe("The calendar isn't connected yet. Wait a moment, then try again.");
+      expect(client.publishCommunityEvent).not.toHaveBeenCalled();
+      expect(client.updateCommunityEvent).not.toHaveBeenCalled();
+    });
+
     test("addMeetingRoom republishes the event with the request and returns the room the server made", async () => {
       const stored = series({ exdates: [dateTimeValue(START)], location: "Oslo" });
       const client = makeClient([stored]);

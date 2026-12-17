@@ -52,6 +52,7 @@ import ConversationCallBanner from "@/components/calls/ConversationCallBanner.vu
 import CallSplitContainer from "@/components/calls/CallSplitContainer.vue";
 import ExtensionPalette from "@/components/chat/ExtensionPalette.vue";
 import MessageCard from "@/components/chat/MessageCard.vue";
+import { roomWriteState } from "@/components/chat/composer-placeholder";
 import MessageComposer from "@/components/chat/MessageComposer.vue";
 import MessageListSkeleton from "@/components/chat/MessageListSkeleton.vue";
 import MessageSearchPanel from "@/components/chat/MessageSearchPanel.vue";
@@ -591,10 +592,11 @@ const roomNoVoice = computed(() => {
   if (!props.channel.features?.includes("muc_moderated")) return false;
   return props.roomAuthority[me]?.role === "visitor";
 });
+const roomWrite = computed(() => roomWriteState({ isDm: !!props.dmPeer, channelArchived: props.channel?.archived, noVoice: roomNoVoice.value }));
 /** A meeting room closed to new activity: read, not written, and no calls. */
-const roomArchived = computed(() => !props.dmPeer && !!props.channel?.archived);
+const roomArchived = computed(() => roomWrite.value.archived);
 /** Nothing this user writes here would be accepted. */
-const roomClosedToUser = computed(() => roomNoVoice.value || roomArchived.value);
+const roomClosedToUser = computed(() => roomWrite.value.closed);
 const queuedMessageCount = computed(() =>
   props.messages.filter((message) =>
     message.isSelf && (message.deliveryStatus === "sending" || message.deliveryStatus === "failed")

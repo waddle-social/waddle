@@ -6,8 +6,8 @@
  * cancelling the event, and which rooms the room list has yet to load.
  */
 import type { CalendarMaster } from "./event-expansion";
-import type { Attendee, CalendarDateValue } from "./event-types";
-import { barePeerJid, jidLocalpart } from "./jid";
+import { eventInputFromMaster, type Attendee, type CalendarDateValue, type CommunityEvent, type CommunityEventInput } from "./event-types";
+import { barePeerJid, jidDomainOrEmpty, jidLocalpart } from "./jid";
 import { mentionUriJid, xmppUri } from "../mentions";
 import { nextMeetingOccurrence } from "./meeting-link";
 import { stanzaErrorContext } from "./stanza-error-context";
@@ -96,6 +96,65 @@ export function invitedAttendees(
   }
   return [...attendees.values()];
 }
+
+/**
+ * Whether `jid` is an account on the same server as `accountJid`. Only
+ * those can be invited to an event: the server gives its own accounts the
+ * room and leaves anyone else out.
+ */
+export function onAccountServer(jid: string, accountJid: string | null | undefined): boolean {
+  const own = jidDomainOrEmpty(barePeerJid(accountJid ?? "")).toLowerCase();
+  return !!own && jidDomainOrEmpty(barePeerJid(jid)).toLowerCase() === own;
+}
+
+/** What the event form holds when it is saved. */
+export interface EventFormFields extends Pick<CommunityEventInput, "summary" | "description" | "location" | "organizer" | "dtstart" | "dtend" | "rrule"> {
+  /** The form asks for a private meeting room. */
+  wantsMeetingRoom: boolean;
+  /** The people the form invites; read only when it asks for the room. */
+  invited: readonly InvitedPerson[];
+}
+
+/**
+ * The event to publish for the form. A new event is what the form says. An
+ * edit starts from `master`, the event as stored, so that what the form
+ * does not show is kept: its room, its cancelled dates, and its invitations
+ * when the form does not ask for a room. An event that newly asks for a
+ * private meeting room names no room: the server makes it one, in place of
+ * any room it named before.
+ */
+export function eventInputForSave(form: EventFormFields, master: CommunityEvent | null): CommunityEventInput {
+  const base = master ? eventInputFromMaster(master) : null;
+  const dedicatedRoom = form.wantsMeetingRoom || !!base?.dedicatedRoom;
+  const keepsRoom = !!base?.workspaceRoom && (!dedicatedRoom || !!base.dedicatedRoom);
+  const invited = form.wantsMeetingRoom ? invitedAttendees(form.invited, master?.invited) : master?.invited ?? [];
+  return {
+    summary: form.summary,
+    ...(keepsRoom ? { workspaceRoom: base?.workspaceRoom } : {}),
+    ...(dedicatedRoom ? { dedicatedRoom: true } : {}),
+    ...(form.description ? { description: form.description } : {}),
+    ...(form.location ? { location: form.location } : {}),
+    ...(form.organizer ? { organizer: form.organizer } : {}),
+    ...(form.dtstart ? { dtstart: form.dtstart } : {}),
+    ...(form.dtend ? { dtend: form.dtend } : {}),
+    ...(form.rrule ? { rrule: form.rrule } : {}),
+    ...(invited.length > 0 ? { invited } : {}),
+    ...(base?.exdates ? { exdates: base.exdates } : {}),
+  };
+}
+
+/**
+ * Whether saving `saved` over `previous` can have changed the event's room
+ * on the server: it asks for a private meeting room it did not have, or has
+ * none named yet. The answer to a publish is the event as sent, so the
+ * calendar has to be read again to learn the room.
+ */
+export function publishChangesRoom(saved: Pick<CommunityEvent, "dedicatedRoom" | "workspaceRoom">, previous: Pick<CommunityEvent, "dedicatedRoom"> | null | undefined): boolean {
+  return !!saved.dedicatedRoom && (!saved.workspaceRoom || !previous?.dedicatedRoom);
+}
+
+/** Said when an event is saved before the calendar can be reached. */
+export const CALENDAR_NOT_READY = "The calendar isn't connected yet. Wait a moment, then try again.";
 
 /** Why an event could not be saved, in words for the person saving it. */
 export function eventPublishProblem(error: unknown): string {

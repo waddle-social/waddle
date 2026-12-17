@@ -142,10 +142,10 @@ export function useChatAppController() {
   // spaces sidebar enumerates only real community spaces.
   // The session is ready before the client has connected, and a client
   // that is not connected has no services to name: ask once it is online.
-  const communityJid = useAccountCommunityJid(
-    xmppClient,
-    () => connectionStore.appState === "ready" && messaging.xmppStatus.value.state === "online",
-  );
+  const communityJid = useAccountCommunityJid(xmppClient, {
+    sessionReady: () => connectionStore.appState === "ready",
+    online: () => messaging.xmppStatus.value.state === "online",
+  });
   const socialFeed = useSocialFeed(xmppClient, { communityJid });
   // XEP-0501 stories live on each account's own PEP node: read the user's
   // own and those of the contacts the user is subscribed to.

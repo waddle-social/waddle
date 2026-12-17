@@ -140,10 +140,12 @@ describe("EventsPane private meeting room", () => {
     expect(card(await render([own], () => true, withoutProvisioning), "Event own")).not.toContain("Add a private meeting room");
   });
 
-  test("an event waiting for its room says so and offers nothing to press", async () => {
+  test("an event waiting for its room says so and offers to check again", async () => {
     const pending = event("pending", 20 * MIN, { ...mine, workspaceRoom: undefined, dedicatedRoom: true });
     const html = card(await render([pending], () => true, organiser), "Event pending");
     expect(html).toContain("Setting up the private meeting room…");
+    // A room the server is slow to make must not leave the card stuck.
+    expect(html).toMatch(/<button[^>]*>Check again<\/button>/);
     expect(html).not.toContain("Add a private meeting room");
     expect(html).not.toContain("Copy meeting link");
   });

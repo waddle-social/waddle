@@ -22,3 +22,20 @@ export function composerPlaceholder(input: ComposerPlaceholderInput): string {
   if (input.isForumChannel) return "Reply in this topic";
   return input.placeholder ?? `Message #${input.channelName}`;
 }
+
+/** Whether a conversation takes new messages from this user. */
+interface RoomWriteState {
+  /** The room is archived: read, not written, and no calls. */
+  archived: boolean;
+  /** Nothing this user writes here would be accepted: archived, or no voice. */
+  closed: boolean;
+}
+
+/**
+ * What an archived room, or one the user has no voice in, means for
+ * writing. A direct message is never a room, so it is never closed here.
+ */
+export function roomWriteState(input: { isDm: boolean; channelArchived: boolean | undefined; noVoice: boolean }): RoomWriteState {
+  const archived = !input.isDm && !!input.channelArchived;
+  return { archived, closed: input.noVoice || archived };
+}

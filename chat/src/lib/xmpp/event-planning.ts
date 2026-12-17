@@ -1,4 +1,5 @@
 /** Shared event-workspace projection, backed by room-authorised XMPP PubSub. */
+import type { CalendarDateValue } from "./event-types";
 export type PlanningKind = "event" | "link" | "task" | "itinerary" | "decision" | "travel" | "expense" | "poll" | "vote" | "attendance";
 export type AttendanceStatus = "invited" | "interested" | "going" | "declined";
 export interface PlanningItem {
@@ -125,4 +126,40 @@ export function eventPlanningCalendar(items: readonly PlanningItem[], room: stri
     }
     folded.push(current); return folded;
   }).join("\r\n") + "\r\n";
+}
+
+/** What starting an event's planning asks of the client. */
+interface PlanningStarter {
+  ensureJoined: (roomJid: string) => Promise<unknown>;
+  publishEventPlanning: (roomJid: string, item: PlanningItem) => Promise<unknown>;
+}
+
+/** The dates and words of an event that its planning starts from. */
+interface PlannedEvent {
+  summary: string;
+  description?: string;
+  location?: string;
+  dtstart?: CalendarDateValue;
+  dtend?: CalendarDateValue;
+}
+
+/**
+ * Start planning in an event's new meeting room, with the event's own
+ * details as the first item. The room is entered first: the server opens a
+ * room when someone first enters it, and takes planning only for a room
+ * that is open.
+ */
+export async function startMeetingPlanning(client: PlanningStarter, room: string, event: PlannedEvent): Promise<void> {
+  const instant = (value: CalendarDateValue | undefined) =>
+    value?.kind === "date-time" ? new Date(value.ms).toISOString() : value?.kind === "date" ? `${value.date}T00:00:00Z` : null;
+  await client.ensureJoined(room);
+  await client.publishEventPlanning(room, {
+    ...newPlanningItem("event", event.summary, "event"),
+    description: event.description,
+    location: event.location,
+    timezone: "UTC",
+    starts_at: instant(event.dtstart),
+    ends_at: instant(event.dtend),
+    status: "proposed",
+  });
 }

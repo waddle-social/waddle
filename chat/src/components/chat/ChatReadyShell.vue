@@ -3,12 +3,13 @@ import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
 import { isTrustedManagedRoomJid, knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { callIsInRoom, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
-import { meetingRoomsToLoad } from "@/lib/xmpp/meeting-room";
+import { useMeetingRoomReload } from "@/shell/controllers/use-meeting-room-reload";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
 import { composerAccountKey } from "@/components/chat/composer-drafts";
+import { roomWriteState } from "@/components/chat/composer-placeholder";
 import { sessionAccountKey } from "@/accounts/session-scope";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
 import { useStore } from "@nanostores/vue";
@@ -76,7 +77,7 @@ import { selfRoomNick } from "@/lib/avatars/author-jid";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
-import { isEventUpcomingOrOngoing, sortEventsUpcomingFirst, type CommunityEvent, type FeedPostInput, type StoryPostInput } from "@/lib/xmpp-client";
+import { isEventUpcomingOrOngoing, sortEventsUpcomingFirst, type CommunityEvent, type CommunityEventInput, type FeedPostInput, type StoryPostInput } from "@/lib/xmpp-client";
 import { eventBounds } from "@/lib/xmpp/event-calendar";
 import type { MemberCardModel } from "@/shell/controllers/use-people-rail";
 import { $ownNotificationsSuppressed } from "@/presence/presence-store";
@@ -606,26 +607,22 @@ function isRoomArchived(roomJid: string): boolean {
   const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
   return waddles.channels.value.some((channel) => channel.id === channelId && !!channel.archived);
 }
-// The server puts the organiser and the invited into an event's private
-// meeting room and saves it to their bookmarks. Nothing announces a
-// bookmark, so the room list is reloaded when the calendar shows such a
-// room it does not hold: once per room, whatever the reload finds.
-const meetingRoomsLookedFor = new Set<string>();
-watch(
-  [() => communityEvents.calendarItems.value, () => waddles.hasLoadedStructure.value] as const,
-  ([calendar, hasRooms]) => {
-    if (!hasRooms) return;
-    const listed = (roomJid: string) => {
-      const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
-      return waddles.channels.value.some((channel) => channel.id === channelId);
-    };
-    const missing = meetingRoomsToLoad(calendar, connectionStore.session?.jid, listed)
-      .filter((room) => !meetingRoomsLookedFor.has(room));
-    if (missing.length === 0) return;
-    for (const room of missing) meetingRoomsLookedFor.add(room);
-    void waddles.loadStructure();
+useMeetingRoomReload({
+  calendar: () => communityEvents.calendarItems.value,
+  hasRooms: () => waddles.hasLoadedStructure.value,
+  selfJid: () => connectionStore.session?.jid,
+  isListed: (roomJid) => {
+    const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+    return waddles.channels.value.some((channel) => channel.id === channelId);
   },
-);
+  activeChannelId: () => waddles.activeChannelId.value,
+  loadStructure: (channelId, options) => waddles.loadStructure(channelId, options),
+});
+/** Save a new event, or a change to one; whether it was saved. */
+async function saveCommunityEvent(itemId: string | null, input: CommunityEventInput): Promise<boolean> {
+  const saved = itemId ? await communityEvents.edit(itemId, input) : await communityEvents.post(input);
+  return saved !== null;
+}
 let meetingOpenRequests = 0;
 /** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
 function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
@@ -727,7 +724,12 @@ const threadNoVoice = computed(() => {
   return !!me && authorAuthorityByNick.value[me]?.role === "visitor";
 });
 /** A thread in an archived meeting room: read, not replied to. */
-const threadArchived = computed(() => !threadPanelIsDm.value && !!waddles.currentChannel.value?.archived);
+/** Whether the thread's room takes replies: an archived room takes none. */
+const threadWrite = computed(() => roomWriteState({
+  isDm: threadPanelIsDm.value,
+  channelArchived: waddles.currentChannel.value?.archived,
+  noVoice: threadNoVoice.value,
+}));
 function addPeopleToRoom() {
   ui.focusMemberSearch.value = true;
   ui.showMembers.value = true;
@@ -959,8 +961,7 @@ async function joinActiveRoomWithPassword(password: string) {
         :find-master="communityEvents.findMaster"
         :calendar="communityEvents.calendarItems.value"
         @refresh="communityEvents.refresh()"
-        @post="(input) => communityEvents.post(input)"
-        @edit="(id, input) => communityEvents.edit(id, input)"
+        :save="saveCommunityEvent"
         @open-event-conversation="openEventConversation"
         :can-join-room="isRoomInMyList"
         @join-meeting="joinMeetingFromCalendar"
@@ -1287,8 +1288,8 @@ async function joinActiveRoomWithPassword(password: string) {
               :target-message-id="activeThreadTargetMessageId"
               :target-message-request-id="activeThreadTargetRequestId"
               :can-moderate="threadCanModerate"
-              :no-voice="threadNoVoice || threadArchived"
-              :archived="threadArchived"
+              :no-voice="threadWrite.closed"
+              :archived="threadWrite.archived"
               @moderate-message="moderateActiveMessage"
               :link-preview-lookup="lookupActiveConversationLinkPreview"
               :link-preview-scope="threadPanelIsDm ? activeDmPeer?.peerJid ?? null : activeChannelRoomJid"

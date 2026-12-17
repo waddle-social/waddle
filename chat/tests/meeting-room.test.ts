@@ -4,12 +4,15 @@ import type { CommunityEvent } from "../src/lib/xmpp/event-types";
 import {
   ARCHIVED_ROOM_REASON,
   archivedOr,
+  eventInputForSave,
   eventPublishProblem,
   invitedAttendees,
   invitedPeople,
   isLastRemainingOccurrence,
   meetingCondition,
   meetingRoomsToLoad,
+  onAccountServer,
+  publishChangesRoom,
 } from "../src/lib/xmpp/meeting-room";
 
 const HOUR = 3_600_000;
@@ -221,5 +224,99 @@ describe("invitations", () => {
 
   test("someone taken off the list is no longer invited", () => {
     expect(invitedAttendees([], [{ uri: "xmpp:bob@example.com", partstat: "ACCEPTED" }])).toEqual([]);
+  });
+});
+
+describe("onAccountServer", () => {
+  test("only an account on the inviter's own server", () => {
+    expect(onAccountServer("bob@example.com", "ada@example.com/web")).toBe(true);
+    expect(onAccountServer("Bob@Example.COM/phone", "ada@example.com")).toBe(true);
+    expect(onAccountServer("bob@elsewhere.example", "ada@example.com")).toBe(false);
+    expect(onAccountServer("bob@muc.example.com", "ada@example.com")).toBe(false);
+  });
+
+  test("nobody, without an account to compare with", () => {
+    expect(onAccountServer("bob@example.com", null)).toBe(false);
+    expect(onAccountServer("bob@example.com", "")).toBe(false);
+  });
+});
+
+describe("eventInputForSave", () => {
+  const form = {
+    summary: "Standup",
+    dtstart: at(START),
+    dtend: at(START + HOUR),
+    wantsMeetingRoom: false,
+    invited: [],
+  };
+  const bob = { jid: "bob@example.com", label: "Bob" };
+  const invitedBob = [{ uri: "xmpp:bob@example.com", partstat: "ACCEPTED" as const }];
+
+  test("a new event is what the form says: no room unless asked for", () => {
+    expect(eventInputForSave(form, null)).toEqual({ summary: "Standup", dtstart: at(START), dtend: at(START + HOUR) });
+    expect(eventInputForSave({ ...form, invited: [bob] }, null).invited).toBeUndefined();
+  });
+
+  test("a new event that asks for a private meeting room names none, and invites the people picked", () => {
+    const input = eventInputForSave({ ...form, wantsMeetingRoom: true, invited: [bob] }, null);
+    expect(input.dedicatedRoom).toBe(true);
+    expect(input.workspaceRoom).toBeUndefined();
+    expect(input.invited).toEqual([{ uri: "xmpp:bob@example.com", partstat: "NEEDS-ACTION" }]);
+  });
+
+  test("an edit keeps what the form does not show: the room, the cancelled dates, the invitations", () => {
+    const master = series({
+      dedicatedRoom: true,
+      workspaceRoom: "event-1@muc.example.com",
+      exdates: [at(START + DAY)],
+      invited: invitedBob,
+    });
+    // The form of an event that has its room has the toggle on.
+    const input = eventInputForSave({ ...form, summary: "Daily standup", rrule: master.rrule, wantsMeetingRoom: true, invited: [bob] }, master);
+    expect(input.summary).toBe("Daily standup");
+    expect(input.dedicatedRoom).toBe(true);
+    expect(input.workspaceRoom).toBe("event-1@muc.example.com");
+    expect(input.exdates).toEqual([at(START + DAY)]);
+    // Bob keeps the answer he gave.
+    expect(input.invited).toEqual(invitedBob);
+  });
+
+  test("an edit that does not ask for a room keeps the event's room and its invitations", () => {
+    const master = series({ workspaceRoom: "general@muc.example.com", invited: invitedBob });
+    const input = eventInputForSave(form, master);
+    expect(input.dedicatedRoom).toBeUndefined();
+    expect(input.workspaceRoom).toBe("general@muc.example.com");
+    expect(input.invited).toEqual(invitedBob);
+  });
+
+  test("an edit that newly asks for a private meeting room drops the room the event named", () => {
+    // The server makes the new room; sending the old one would be kept on
+    // the card until the calendar is read again.
+    const master = series({ workspaceRoom: "general@muc.example.com" });
+    const input = eventInputForSave({ ...form, wantsMeetingRoom: true }, master);
+    expect(input.dedicatedRoom).toBe(true);
+    expect(input.workspaceRoom).toBeUndefined();
+  });
+
+  test("taking everyone off the list invites nobody", () => {
+    const master = series({ dedicatedRoom: true, workspaceRoom: "event-1@muc.example.com", invited: invitedBob });
+    expect(eventInputForSave({ ...form, wantsMeetingRoom: true, invited: [] }, master).invited).toBeUndefined();
+  });
+});
+
+describe("publishChangesRoom", () => {
+  test("an event that asks for a room it does not name yet", () => {
+    expect(publishChangesRoom({ dedicatedRoom: true }, null)).toBe(true);
+    expect(publishChangesRoom({ dedicatedRoom: true }, { dedicatedRoom: true })).toBe(true);
+  });
+
+  test("an event that newly asks for a room, whatever room it still names", () => {
+    expect(publishChangesRoom({ dedicatedRoom: true, workspaceRoom: "general@muc.example.com" }, {})).toBe(true);
+  });
+
+  test("not an event that keeps its room, nor one without a private room", () => {
+    expect(publishChangesRoom({ dedicatedRoom: true, workspaceRoom: "event-1@muc.example.com" }, { dedicatedRoom: true })).toBe(false);
+    expect(publishChangesRoom({ workspaceRoom: "general@muc.example.com" }, {})).toBe(false);
+    expect(publishChangesRoom({}, null)).toBe(false);
   });
 });

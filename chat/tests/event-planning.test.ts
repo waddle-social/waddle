@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { reactive, type Ref } from "vue";
-import { eventPlanningCalendar, formatPlanningAmount, parsePlanningAmount, newPlanningItem, planningInstant, planningLocal, safePlanningUrl, type PlanningItem } from "../src/lib/xmpp/event-planning";
+import { eventPlanningCalendar, formatPlanningAmount, parsePlanningAmount, newPlanningItem, planningInstant, planningLocal, safePlanningUrl, startMeetingPlanning, type PlanningItem } from "../src/lib/xmpp/event-planning";
 import { renderVueComponent, setupVueComponent } from "./helpers/render-vue-sfc";
 const ROOM = "event-london@muc.example.com";
 const SELF = "alice@example.com";
@@ -127,6 +127,8 @@ describe("public calendar planning association", () => {
     expect(provisionMeetingRoom).toHaveBeenCalledWith("public-event");
     // The room is the server's to make: the client creates none.
     expect(api.createEventRoom).not.toHaveBeenCalled();
+    // Entered first: the server takes planning only for a room that is open.
+    expect(api.ensureJoined).toHaveBeenCalledWith(ROOM);
     expect(api.publishEventPlanning).toHaveBeenCalledWith(ROOM, expect.objectContaining({ id: "event", title: "London", starts_at: "2027-02-12T09:00:00.000Z" }));
   });
   test("a refused meeting room starts no planning", async () => {
@@ -189,5 +191,37 @@ describe("exact expense decimal entry", () => {
     state.startEdit({ ...newPlanningItem("expense", "Lunch"), currency: "GBP" }); state.amountText.value = "12.501";
     await state.saveEditor(); expect(state.error.value).toContain("2 decimal places");
     expect(state.editor.value?.title).toBe("Lunch"); expect(api.publishEventPlanning).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("startMeetingPlanning", () => {
+  test("enters the room before it publishes: the server takes planning only for a room that is open", async () => {
+    const calls: string[] = [];
+    const published: PlanningItem[] = [];
+    const starter = {
+      ensureJoined: async (room: string) => { calls.push(`join ${room}`); },
+      publishEventPlanning: async (room: string, item: PlanningItem) => { calls.push(`publish ${room}`); published.push(item); },
+    };
+    await startMeetingPlanning(starter, ROOM, {
+      summary: "London maintainers",
+      location: "Shoreditch",
+      dtstart: { kind: "date-time", ms: Date.UTC(2026, 2, 2, 10, 0) },
+      dtend: { kind: "date", date: "2026-03-03" },
+    });
+    expect(calls).toEqual([`join ${ROOM}`, `publish ${ROOM}`]);
+    expect(published[0]).toMatchObject({
+      id: "event", kind: "event", title: "London maintainers", location: "Shoreditch", timezone: "UTC",
+      starts_at: "2026-03-02T10:00:00.000Z", ends_at: "2026-03-03T00:00:00Z", status: "proposed",
+    });
+  });
+
+  test("a room that cannot be entered gets no planning", async () => {
+    let published = 0;
+    const starter = {
+      ensureJoined: async () => { throw new Error("no entry"); },
+      publishEventPlanning: async () => { published += 1; },
+    };
+    await expect(startMeetingPlanning(starter, ROOM, { summary: "Offsite" })).rejects.toThrow("no entry");
+    expect(published).toBe(0);
   });
 });

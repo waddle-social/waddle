@@ -57,4 +57,15 @@ describe("EventMeetingRoomFields", () => {
     expect(html).toContain("Give this event a private meeting room");
     expect(html).not.toContain("Invite people");
   });
+
+  test("only people on the inviter's own server are offered: the server gives nobody else the room", async () => {
+    const contacts = [
+      { jid: "bob@example.com", name: "Bob", subscription: "both" },
+      { jid: "eve@elsewhere.example", name: "Eve", subscription: "both" },
+    ];
+    const html = await render({ enabled: true, contacts, accountJid: "ada@example.com/web" });
+    expect(html).toContain("Bob");
+    expect(html).not.toContain("Eve");
+    expect(html).toContain("Search for people on this server");
+  });
 });

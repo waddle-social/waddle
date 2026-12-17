@@ -16,11 +16,12 @@ import {
   Trash2,
 } from "lucide-vue-next";
 import EventMeetingRoomFields from "@/components/community/EventMeetingRoomFields.vue";
+import { useCancelDate } from "@/components/community/use-cancel-date";
 import EventPlanningPanel from "@/components/community/EventPlanningPanel.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
 import PageStatus from "@/components/ui/PageStatus.vue";
-import { newPlanningItem } from "@/lib/xmpp/event-planning";
+import { startMeetingPlanning } from "@/lib/xmpp/event-planning";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import CalendarFeedUrlPanel from "@/components/community/CalendarFeedUrlPanel.vue";
 import RecurrencePicker from "@/components/community/RecurrencePicker.vue";
@@ -47,13 +48,12 @@ import {
 import { useCalendarFeedCopy } from "@/lib/use-calendar-feed-copy";
 import { meetingLinkUrl } from "@/lib/meeting-join";
 import type { CalendarMaster } from "@/lib/xmpp/event-expansion";
-import { eventInputFromMaster } from "@/lib/xmpp-client";
 import type { UserSearchResult } from "@/lib/chat-types";
 import type { RosterContact } from "@/lib/xmpp/types";
 import {
   MEETING_ROOM_CANCEL_NOTE,
   archivedOr,
-  invitedAttendees,
+  eventInputForSave,
   invitedPeople,
   type InvitedPerson,
 } from "@/lib/xmpp/meeting-room";
@@ -104,6 +104,12 @@ interface EventsPaneProps {
    * only date left, and the pane asks before cancelling the whole event.
    */
   cancelInstance?: (masterUid: string, seriesDate: CalendarDateValue) => Promise<CancelInstanceResult>;
+  /**
+   * Save a new event (`itemId` null) or a change to the event `itemId`.
+   * Resolves to whether it was saved; `problem` says why not. The form
+   * stays as it is until the save has worked.
+   */
+  save?: (itemId: string | null, input: CommunityEventInput) => Promise<boolean>;
   /** Give an event a private meeting room; resolves to the room once the server has made it. */
   provisionMeetingRoom?: (masterUid: string) => Promise<string | null>;
   /** Looks people up in the account directory, to invite them to an event. */
@@ -114,8 +120,6 @@ interface EventsPaneProps {
 const props = withDefaults(defineProps<EventsPaneProps>(), { calendar: () => [], canJoinRoom: () => false });
 const emit = defineEmits<{
   refresh: [];
-  post: [input: CommunityEventInput];
-  edit: [itemId: string, input: CommunityEventInput];
   cancelSeries: [masterId: string];
   rsvp: [event: CommunityEvent, partstat: PartStat];
   openNav: [];
@@ -789,13 +793,7 @@ async function addMeetingRoom(event: CommunityEvent) {
     const room = await props.provisionMeetingRoom(master.uid);
     // A refusal is said by `problem`; a room that is not there yet shows up on the next refresh.
     if (!room) return;
-    await client.publishEventPlanning(room, {
-      ...newPlanningItem("event", master.summary, "event"),
-      description: master.description, location: master.location, timezone: "UTC",
-      starts_at: master.dtstart?.kind === "date-time" ? new Date(master.dtstart.ms).toISOString() : master.dtstart?.kind === "date" ? `${master.dtstart.date}T00:00:00Z` : null,
-      ends_at: master.dtend?.kind === "date-time" ? new Date(master.dtend.ms).toISOString() : master.dtend?.kind === "date" ? `${master.dtend.date}T00:00:00Z` : null,
-      status: "proposed",
-    });
+    await startMeetingPlanning(client, room, master);
     openPlanning(room);
   } catch (cause) {
     planningError.value = archivedOr(cause, "The meeting room is ready, but planning could not be started. Open planning to try again.");
@@ -962,7 +960,11 @@ function startEdit(event: CommunityEvent) {
 // Tracks which event the user just clicked Trash on. For recurring
 // events we pop a small action sheet to choose just-this vs entire-
 // series; a one-off event is confirmed in a dialog.
-const cancelTarget = ref<CommunityEvent | null>(null);
+const { cancelTarget, cancelLastDate, confirmCancelInstance, confirmCancelLastDate } = useCancelDate({
+  cancelInstance: () => props.cancelInstance,
+  cancelEvent: (masterId) => emit("cancelSeries", masterId),
+  findMaster: (uid) => props.findMaster(uid),
+});
 /** The one-off event whose cancellation waits for confirmation. */
 const cancelOneOff = ref<CommunityEvent | null>(null);
 function confirmCancelOneOff() {
@@ -978,24 +980,6 @@ function onCancelEvent(event: CommunityEvent) {
     return;
   }
   cancelOneOff.value = event;
-}
-
-/** The repeating event whose last remaining date the user asked to cancel. */
-const cancelLastDate = ref<CommunityEvent | null>(null);
-
-async function confirmCancelInstance() {
-  const event = cancelTarget.value;
-  if (!event || !event.dtstart || !props.cancelInstance) return;
-  cancelTarget.value = null;
-  // A moved date is known to its series by the date it was moved from.
-  const result = await props.cancelInstance(event.uid, event.recurrenceId ?? event.dtstart);
-  if (result === "last-occurrence") cancelLastDate.value = event;
-}
-
-function confirmCancelLastDate() {
-  const event = cancelLastDate.value;
-  cancelLastDate.value = null;
-  if (event) emit("cancelSeries", (props.findMaster(event.uid) ?? event).id);
 }
 
 /** What a confirmation says before an event is cancelled for everyone. */
@@ -1020,40 +1004,32 @@ function selfOrganizer(): string | undefined {
   return props.selfJid ? xmppUri(barePeerJid(props.selfJid)) : undefined;
 }
 
-function submit() {
+/** A save is on its way: the form waits for its answer. */
+const saving = ref(false);
+async function submit() {
   composerSubmitted.value = true;
   const summaryValue = summary.value.trim();
-  if (!summaryValue || composerError.value) return;
+  if (!summaryValue || composerError.value || saving.value || !props.save) return;
   const dateFields = buildDateInput();
   if (!dateFields) return;
   // An owner's edit leaves the event with its organiser. The server keeps
   // it whatever is sent; this keeps the card right until the next refresh.
   const organizer = editingId.value ? editingOrganizer.value : selfOrganizer();
-  // An edit starts from the event as stored, so what the form does not show
-  // (its room, its cancelled dates) is kept.
-  const master = editingId.value ? editingMaster.value : null;
-  const base = master ? eventInputFromMaster(master) : null;
-  const invitedNow = wantsMeetingRoom.value
-    ? invitedAttendees(invited.value, master?.invited)
-    : master?.invited ?? [];
-  const input: CommunityEventInput = {
+  const input = eventInputForSave({
     summary: summaryValue,
-    ...(base?.workspaceRoom ? { workspaceRoom: base.workspaceRoom } : {}),
-    ...(wantsMeetingRoom.value || base?.dedicatedRoom ? { dedicatedRoom: true } : {}),
-    ...(description.value.trim() ? { description: description.value.trim() } : {}),
-    ...(location.value.trim() ? { location: location.value.trim() } : {}),
-    ...(organizer ? { organizer } : {}),
+    description: description.value.trim() || undefined,
+    location: location.value.trim() || undefined,
+    organizer,
     ...dateFields,
-    ...(rrule.value ? { rrule: rrule.value } : {}),
-    ...(invitedNow.length > 0 ? { invited: invitedNow } : {}),
-    ...(base?.exdates ? { exdates: base.exdates } : {}),
-  };
-  if (editingId.value) {
-    emit("edit", editingId.value, input);
-  } else {
-    emit("post", input);
-  }
-  resetComposer();
+    rrule: rrule.value ?? undefined,
+    wantsMeetingRoom: wantsMeetingRoom.value,
+    invited: invited.value,
+  }, editingId.value ? editingMaster.value : null);
+  saving.value = true;
+  try {
+    // A save that is refused leaves the form as it is, to change and try again.
+    if (await props.save(editingId.value, input)) resetComposer();
+  } finally { saving.value = false; }
 }
 
 function resetComposer() {
@@ -1352,6 +1328,7 @@ function isMine(event: CommunityEvent): boolean {
               :search-people="searchPeople"
               :contacts="contacts"
               :exclude="uninvitable"
+              :account-jid="selfJid"
             />
             <p v-if="visibleComposerError" :class="ui.alert" role="alert">
               <Clock3 aria-hidden="true" />
@@ -1486,7 +1463,10 @@ function isMine(event: CommunityEvent): boolean {
                     Copy meeting link
                   </button>
                 </div>
-                <p v-else-if="event.dedicatedRoom" :class="ui.cardMeta" role="status">Setting up the private meeting room…</p>
+                <div v-else-if="event.dedicatedRoom" :class="ui.cardActions">
+                  <p :class="ui.cardMeta" role="status">Setting up the private meeting room…</p>
+                  <button type="button" :class="quietButtonClass" :disabled="isLoading" @click="emit('refresh')">Check again</button>
+                </div>
                 <button v-else-if="client && provisionMeetingRoom && isOrganiser(event)" type="button" :class="quietButtonClass" :disabled="planningBusy" @click="addMeetingRoom(event)">{{ planningBusy ? 'Adding…' : 'Add a private meeting room' }}</button>
                 <p v-if="event.description" :class="ui.cardDesc">{{ event.description }}</p>
                 <span v-if="event.rrule" :class="ui.cardRepeat">

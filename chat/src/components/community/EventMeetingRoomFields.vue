@@ -5,7 +5,7 @@ import { formClasses as f } from "@/components/modals/form-classes";
 import { usePeoplePicker } from "@/components/modals/use-people-picker";
 import PeoplePicker from "@/components/ui/PeoplePicker.vue";
 import type { UserSearchResult } from "@/lib/chat-types";
-import { MEETING_ROOM_ACCESS_NOTE, type InvitedPerson } from "@/lib/xmpp/meeting-room";
+import { MEETING_ROOM_ACCESS_NOTE, onAccountServer, type InvitedPerson } from "@/lib/xmpp/meeting-room";
 import type { RosterContact } from "@/lib/xmpp/types";
 
 /**
@@ -24,6 +24,11 @@ const props = defineProps<{
   contacts?: readonly RosterContact[];
   /** Never offered: the organiser is in the room already. */
   exclude?: readonly (string | null | undefined)[];
+  /**
+   * The account inviting. Only people on its server are offered: the
+   * server gives nobody else the room.
+   */
+  accountJid?: string | null;
 }>();
 
 const helpId = useId();
@@ -32,6 +37,7 @@ const picker = usePeoplePicker({
   searchRecipients: (query) => props.searchPeople?.(query) ?? Promise.resolve([]),
   contacts: () => props.contacts,
   exclude: () => props.exclude ?? [],
+  only: (jid) => onAccountServer(jid, props.accountJid),
   active: () => enabled.value,
   picked: invited,
 });
@@ -64,7 +70,7 @@ const ui = {
         :input-id="inputId"
         label="Invite people"
         picked-label="People invited"
-        hint="Search for the people to invite, or pick from your contacts."
+        hint="Search for people on this server, or pick from your contacts here."
       />
       <p v-if="hasRoom" :class="f.caption">Someone you take off this list stays in the room until an owner removes them there.</p>
     </template>
