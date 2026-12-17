@@ -47,7 +47,7 @@
 
 use crate::event_planning::NODE_EVENT_PLANNING;
 use crate::meeting::{dedicated_room_marker, DEDICATED_ROOM, NS_MEETING};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use jid::BareJid;
 use minidom::Element;
 
@@ -60,6 +60,25 @@ pub const NS_XCAL: &str = "urn:ietf:params:xml:ns:xcal";
 /// fixed node name (calendar nodes carry `pubsub#type` config), so
 /// we pin one for Waddle's deployment topology.
 pub const PUBSUB_NODE_EVENTS: &str = "urn:xmpp:calendar:0";
+
+/// Split the id of a reply item, `<uid>-rsvp-<localpart>`, into the uid of
+/// the event it answers and the localpart of the attendee who wrote it.
+/// `None` for any other id: an event's.
+#[must_use]
+pub fn parse_rsvp_item_id(item_id: &str) -> Option<(&str, &str)> {
+    let (master_uid, localpart) = item_id.rsplit_once("-rsvp-")?;
+    if localpart.is_empty() {
+        return None;
+    }
+    Some((master_uid, localpart))
+}
+
+/// Whether `item_id` has the shape of a reply item's id,
+/// `<uid>-rsvp-<localpart>`. Such an item is never an event.
+#[must_use]
+pub fn is_rsvp_item_id(item_id: &str) -> bool {
+    parse_rsvp_item_id(item_id).is_some()
+}
 
 /// `pubsub#type` form value the calendar node MUST advertise per
 /// the ProtoXEP §"Creating Calendars".
@@ -891,9 +910,7 @@ fn xcal_text(parent: &Element, name: &str) -> Option<String> {
 fn xcal_calendar_date(parent: &Element, name: &str) -> Option<CalendarDateValue> {
     let property = xcal_child(parent, name)?;
     if let Some(date) = xcal_text(property, "date") {
-        return NaiveDate::parse_from_str(&date, "%Y-%m-%d")
-            .ok()
-            .map(CalendarDateValue::Date);
+        return calendar_date(&date);
     }
     if let Some(date_time) = xcal_text(property, "date-time") {
         return date_time
@@ -912,8 +929,15 @@ fn parse_calendar_date_text(text: &str) -> Option<CalendarDateValue> {
     if let Ok(date_time) = text.parse::<DateTime<Utc>>() {
         return Some(CalendarDateValue::DateTime(date_time));
     }
+    calendar_date(text)
+}
+
+/// A `YYYY-MM-DD` date (RFC 6321 §3.6.1). The parser would also take a
+/// signed year of up to six digits; a calendar date has four.
+fn calendar_date(text: &str) -> Option<CalendarDateValue> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d")
         .ok()
+        .filter(|date| (0..=9999).contains(&date.year()))
         .map(CalendarDateValue::Date)
 }
 
@@ -1165,6 +1189,17 @@ mod tests {
 
     fn day(y: i32, mo: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, mo, d).expect("valid date")
+    }
+
+    #[test]
+    fn a_calendar_date_has_a_four_digit_year() {
+        assert_eq!(
+            parse_calendar_date_text("2026-03-02"),
+            NaiveDate::from_ymd_opt(2026, 3, 2).map(CalendarDateValue::Date)
+        );
+        for signed in ["-0500-01-01", "+12345-01-01", "-262143-01-01"] {
+            assert_eq!(parse_calendar_date_text(signed), None, "{signed}");
+        }
     }
 
     #[test]

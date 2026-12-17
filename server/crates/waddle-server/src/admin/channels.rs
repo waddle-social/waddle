@@ -2143,6 +2143,13 @@ fn apply_channel_type(config: &mut RoomConfig, channel_type: ChannelType) {
     if config.group_dm {
         config.members_only = true;
     }
+    // An event's dedicated room is members-only, hidden and without a
+    // password whatever a form says: its members come from the event.
+    if matches!(channel_type, ChannelType::Meeting) {
+        config.members_only = true;
+        config.public_room = false;
+        config.room_secret = None;
+    }
 }
 
 async fn upsert_channel_catalog(
@@ -4824,6 +4831,15 @@ async fn run_update(
     let existing_channel_type =
         channel_type_from_catalog_or_config(catalog_snapshot.as_ref(), &existing);
     let new_channel_type = args.channel_type.unwrap_or(existing_channel_type);
+    // A dedicated room is one for as long as its event has it: its row's
+    // meeting columns mean nothing under another type.
+    if matches!(existing_channel_type, ChannelType::Meeting)
+        != matches!(new_channel_type, ChannelType::Meeting)
+    {
+        return Err(Box::new(CommandResult::Error(XmppError::not_allowed(
+            Some("A calendar event's room keeps its type, and no other room takes it.".to_string()),
+        ))));
+    }
 
     let new_room_secret = match &args.password {
         ChannelPasswordChange::Keep => existing.room_secret.clone(),

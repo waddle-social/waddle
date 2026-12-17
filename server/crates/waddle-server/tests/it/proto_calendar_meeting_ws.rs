@@ -15,21 +15,24 @@
 
 use waddle_ws_test_support as ws_common;
 
+use super::proto_calendar_authorship_ws::{
+    admin_command, attribute, date_time, event_id, people_on, property, request_id, retract, setup,
+    stored as stored_calendar, vcalendar, People, ACCOUNTS,
+};
+
 use tokio::sync::Mutex;
 use waddle_xmpp::muc::admin::NS_MUC_ADMIN;
-use waddle_xmpp::xep::xep0050::NS_COMMANDS;
 use waddle_xmpp_core::event_planning::NODE_EVENT_PLANNING as NS_EVENT_PLANNING;
 use waddle_xmpp_core::meeting::{NS_MEETING, ROOMINFO_ARCHIVED_FIELD};
 use waddle_xmpp_core::xcal::{NS_XCAL, PUBSUB_NODE_EVENTS as EVENTS_NODE};
 use ws_common::iq::{round_trip, send_iq, send_stanza};
 use ws_common::sql::{MeetingSweepReport, Row};
 use ws_common::stanza::{
-    get, is_error, is_result, parse_frame, pubsub_publish, pubsub_retract, pubsub_subscribe,
-    result_payload, set, NS_PUBSUB,
+    get, is_error, is_result, parse_frame, pubsub_publish, pubsub_subscribe, result_payload, set,
+    NS_PUBSUB,
 };
 use ws_common::{disco_info_query, sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::iq::Iq;
-use xmpp_parsers::minidom::rxml::NcName;
 use xmpp_parsers::minidom::Element;
 use xmpp_parsers::ns;
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
@@ -52,87 +55,6 @@ const LONG_AFTER_THE_EVENT_MS: i64 = 1_930_000_000_000; // 2031-02-27
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 static TEST_SERIAL: Mutex<()> = Mutex::const_new(());
-
-struct People {
-    server: TestServer,
-    /// A community owner.
-    admin: WsXmppClient,
-    bob: WsXmppClient,
-    carol: WsXmppClient,
-    dave: WsXmppClient,
-}
-
-const ACCOUNTS: [(&str, &str); 3] = [
-    ("bob", "bob-pw"),
-    ("carol", "carol-pw"),
-    ("dave", "dave-pw"),
-];
-
-async fn setup() -> People {
-    people_on(TestServer::start_with_extra_accounts(&ACCOUNTS)).await
-}
-
-/// Everyone, signed in to `server`.
-async fn people_on(server: TestServer) -> People {
-    let admin_password = server.fixed_account_password().to_string();
-    let connect = |user: &'static str, password: String| {
-        let url = server.ws_url();
-        async move {
-            WsXmppClient::connect_and_auth(
-                &url,
-                DOMAIN,
-                user,
-                &password,
-                &format!("{user}-{}", uuid::Uuid::new_v4()),
-            )
-            .await
-            .expect("connect")
-        }
-    };
-    let admin = connect("admin", admin_password).await;
-    let bob = connect("bob", "bob-pw".to_owned()).await;
-    let carol = connect("carol", "carol-pw".to_owned()).await;
-    let dave = connect("dave", "dave-pw".to_owned()).await;
-    People {
-        server,
-        admin,
-        bob,
-        carol,
-        dave,
-    }
-}
-
-fn event_id() -> String {
-    format!("evt-{}", uuid::Uuid::new_v4())
-}
-
-fn request_id(kind: &str) -> String {
-    format!("{kind}-{}", uuid::Uuid::new_v4())
-}
-
-fn attribute(name: &str) -> NcName {
-    NcName::try_from(name).expect("valid XML attribute name")
-}
-
-/// An xCal property holding text.
-fn property(name: &str, value: &str) -> Element {
-    Element::builder(name, NS_XCAL).append(value).build()
-}
-
-/// An xCal property holding one `<date-time/>`.
-fn date_time(name: &str, value: &str) -> Element {
-    Element::builder(name, NS_XCAL)
-        .append(property("date-time", value))
-        .build()
-}
-
-/// A `<vcalendar/>` holding one `<vevent/>`.
-fn vcalendar(vevent: Element) -> Element {
-    Element::builder("vcalendar", NS_XCAL)
-        .append(property("version", "2.0"))
-        .append(vevent)
-        .build()
-}
 
 /// What a client writes into an event.
 #[derive(Default)]
@@ -174,7 +96,7 @@ fn vevent(uid: &str, draft: &Draft<'_>) -> Element {
 }
 
 async fn publish(client: &mut WsXmppClient, item_id: &str, draft: &Draft<'_>) -> Iq {
-    let payload = pubsub_publish(EVENTS_NODE, item_id, vcalendar(vevent(item_id, draft)));
+    let payload = pubsub_publish(EVENTS_NODE, item_id, vcalendar([vevent(item_id, draft)]));
     round_trip(client, set(&request_id("pub"), COMMUNITY_JID, payload)).await
 }
 
@@ -189,31 +111,10 @@ async fn schedule(client: &mut WsXmppClient, item_id: &str, attendees: &[&str]) 
     publish(client, item_id, &draft).await
 }
 
-async fn retract(client: &mut WsXmppClient, item_id: &str) -> Iq {
-    let payload = pubsub_retract(EVENTS_NODE, item_id);
-    round_trip(client, set(&request_id("ret"), COMMUNITY_JID, payload)).await
-}
-
 /// The stored `<vevent/>` of the event `item_id`, or `None`.
 async fn stored(client: &mut WsXmppClient, item_id: &str) -> Option<Element> {
-    let request = Element::builder("pubsub", NS_PUBSUB)
-        .append(
-            Element::builder("items", NS_PUBSUB)
-                .attr(attribute("node"), EVENTS_NODE)
-                .append(
-                    Element::builder("item", NS_PUBSUB)
-                        .attr(attribute("id"), item_id)
-                        .build(),
-                )
-                .build(),
-        )
-        .build();
-    let answer = round_trip(client, get(&request_id("get"), COMMUNITY_JID, request)).await;
-    result_payload(&answer)?
-        .get_child("items", NS_PUBSUB)?
-        .children()
-        .filter(|item| item.is("item", NS_PUBSUB) && item.attr("id") == Some(item_id))
-        .find_map(|item| item.get_child("vcalendar", NS_XCAL))?
+    stored_calendar(client, item_id)
+        .await?
         .get_child("vevent", NS_XCAL)
         .cloned()
 }
@@ -370,42 +271,6 @@ fn refused_as_archived(answer: &Iq) -> bool {
         }
         _ => false,
     }
-}
-
-/// A data-form `<field/>` with one value.
-fn form_field(var: &str, value: &str, hidden: bool) -> Element {
-    let field = Element::builder("field", ns::DATA_FORMS).attr(attribute("var"), var);
-    let field = if hidden {
-        field.attr(attribute("type"), "hidden")
-    } else {
-        field
-    };
-    field
-        .append(
-            Element::builder("value", ns::DATA_FORMS)
-                .append(value)
-                .build(),
-        )
-        .build()
-}
-
-/// Runs the admin command `node` with the text fields `fields`.
-async fn admin_command(client: &mut WsXmppClient, node: &str, fields: &[(&str, &str)]) -> Iq {
-    let form = Element::builder("x", ns::DATA_FORMS)
-        .attr(attribute("type"), "submit")
-        .append(form_field("FORM_TYPE", node, true))
-        .append_all(
-            fields
-                .iter()
-                .map(|(var, value)| form_field(var, value, false)),
-        )
-        .build();
-    let command = Element::builder("command", NS_COMMANDS)
-        .attr(attribute("node"), node)
-        .attr(attribute("action"), "execute")
-        .append(form)
-        .build();
-    round_trip(client, set(&request_id("cmd"), DOMAIN, command)).await
 }
 
 /// Subscribes `client` to the calendar.
@@ -891,6 +756,26 @@ async fn an_organiser_has_at_most_fifty_open_meeting_rooms() {
     );
     assert!(stored(&mut people.bob, &over).await.is_none());
 
+    // The limit is checked where the room is created, so the sweep keeps it
+    // too for a marked event that reached the calendar some other way.
+    let raced = event_id();
+    let marked = Draft {
+        summary: "Raced",
+        dedicated: true,
+        ..Draft::default()
+    };
+    store_item(&people.server, &raced, Some("bob@localhost"), &marked).await;
+    let report = sweep(&people.server, now_ms()).await;
+    assert_eq!(report.provisioned, 0, "{report:?}");
+    assert_eq!(rooms_of_event(&people.server, &raced).await, 0);
+    people
+        .server
+        .sql_execute(
+            "DELETE FROM pubsub_items WHERE item_id = ?",
+            &sql_params![raced.as_str()],
+        )
+        .await;
+
     // The limit is the organiser's own, and on rooms: Bob still schedules an
     // event without one, and Carol a meeting.
     let plain = Draft {
@@ -1140,4 +1025,398 @@ async fn the_sweep_finishes_what_a_publish_or_cancel_left_undone() {
         "the unused room of a missing event is removed"
     );
     assert!(meeting_row(&people.server, &given).await.is_some());
+}
+
+/// Writes `draft` as the stored payload of the calendar item `item_id`,
+/// published by `publisher`, behind the server's back.
+async fn store_item(
+    server: &TestServer,
+    item_id: &str,
+    publisher: Option<&str>,
+    draft: &Draft<'_>,
+) {
+    let payload = String::from(&vcalendar([vevent(item_id, draft)]));
+    let publisher = publisher.map_or(ws_common::sql::SqlValue::NULL, Into::into);
+    let params = sql_params![payload.as_str(), publisher, EVENTS_NODE, item_id];
+    let updated = server
+        .sql_execute(
+            "UPDATE pubsub_items SET payload_xml = ?, publisher_jid = ? \
+             WHERE node_name = ? AND item_id = ?",
+            &params,
+        )
+        .await;
+    if updated == 0 {
+        server
+            .sql_execute(
+                "INSERT INTO pubsub_items \
+                 (payload_xml, publisher_jid, node_name, item_id, owner_jid, published_at_ms) \
+                 VALUES (?, ?, ?, ?, 'community.localhost', 1)",
+                &params,
+            )
+            .await;
+    }
+}
+
+/// How many meeting rooms, cancelled or not, the event `item_id` has had.
+async fn rooms_of_event(server: &TestServer, item_id: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM channels WHERE meeting_event_id = ?",
+            &sql_params![item_id],
+        )
+        .await[0]
+        .get_i64(0)
+}
+
+/// A reply (`<uid>-rsvp-<localpart>`) is written by the attendee it names,
+/// not by an organiser: it is never an event, whatever it carries.
+#[tokio::test]
+async fn a_reply_never_gets_a_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    assert!(is_result(&schedule(&mut people.bob, &id, &[]).await));
+    let reply_id = format!("{id}-rsvp-carol");
+    let marked = Draft {
+        summary: "Smuggled",
+        attendees: &["dave@localhost"],
+        dedicated: true,
+        room: None,
+    };
+
+    // A reply is one <vevent/>: a second one would be read as an event.
+    let reply = Element::builder("vevent", NS_XCAL)
+        .append(property("uid", &id))
+        .append(
+            Element::builder("attendee", NS_XCAL)
+                .attr(attribute("partstat"), "ACCEPTED")
+                .append("xmpp:carol@localhost")
+                .build(),
+        )
+        .build();
+    let smuggled = pubsub_publish(
+        EVENTS_NODE,
+        &reply_id,
+        vcalendar([reply.clone(), vevent(&reply_id, &marked)]),
+    );
+    let answer = round_trip(
+        &mut people.carol,
+        set(&request_id("pub"), COMMUNITY_JID, smuggled),
+    )
+    .await;
+    assert!(
+        is_error(&answer, DefinedCondition::Forbidden),
+        "a reply with two vevents: {answer:?}"
+    );
+    let honest = pubsub_publish(EVENTS_NODE, &reply_id, vcalendar([reply]));
+    let answer = round_trip(
+        &mut people.carol,
+        set(&request_id("pub"), COMMUNITY_JID, honest),
+    )
+    .await;
+    assert!(is_result(&answer), "a reply of one vevent: {answer:?}");
+
+    // However a marked reply-shaped item, or a marked item nobody
+    // organises, came to be stored, the sweep gives it no room.
+    let orphan = event_id();
+    store_item(&people.server, &reply_id, Some("carol@localhost"), &marked).await;
+    store_item(&people.server, &orphan, None, &marked).await;
+    let report = sweep(&people.server, now_ms()).await;
+    assert_eq!(report.provisioned, 0, "{report:?}");
+    assert_eq!(rooms_of_event(&people.server, &reply_id).await, 0);
+    assert_eq!(rooms_of_event(&people.server, &orphan).await, 0);
+}
+
+/// A cancel deletes the event before it settles the room. Whoever publishes
+/// the freed id in between has a new event: it must not get the old room.
+#[tokio::test]
+async fn a_new_event_under_a_cancelled_id_does_not_adopt_the_old_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let old = cancelled_with_its_room_left_live(&mut people, &id).await;
+
+    let answer = schedule(&mut people.carol, &id, &["dave@localhost"]).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let new = meeting_room(&mut people.carol, &id).await;
+    assert_ne!(new, old, "the new event has a room of its own");
+    let row = meeting_row(&people.server, &new).await.expect("row");
+    assert_eq!(row.get_str(1), "carol@localhost");
+    let row = meeting_row(&people.server, &old).await.expect("old row");
+    assert_eq!(row.get_str(1), "bob@localhost");
+    assert!(
+        row.get_i64_opt(3).is_some(),
+        "the old room was settled by the cancel rule"
+    );
+
+    // The newcomers got nothing in the old room, and their own instead.
+    for (client, nick) in [(&mut people.carol, "carol"), (&mut people.dave, "dave")] {
+        let presence = enter(client, &old, nick).await;
+        assert!(refused(&presence), "{nick} in the old room: {presence:?}");
+    }
+    let dave = enter(&mut people.dave, &new, "dave").await;
+    assert_eq!(affiliation(&dave), Some("member"));
+    let bob = enter(&mut people.bob, &new, "bob").await;
+    assert!(refused(&bob), "the old organiser in the new room: {bob:?}");
+}
+
+/// Provisioning that stopped after the row was written (no owner, no
+/// members, no stamp) is finished by the sweep.
+#[tokio::test]
+async fn the_sweep_finishes_a_provisioning_that_stopped_after_the_row() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let attendees = ["carol@localhost"];
+    assert!(is_result(&schedule(&mut people.bob, &id, &attendees).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    people
+        .server
+        .sql_execute(
+            "DELETE FROM permission_tuples WHERE object_id = ?",
+            &sql_params![localpart(&room)],
+        )
+        .await;
+    let unstamped = Draft {
+        summary: "Planning",
+        attendees: &attendees,
+        dedicated: true,
+        room: None,
+    };
+    store_item(&people.server, &id, Some("bob@localhost"), &unstamped).await;
+    assert!(room_of(&stored(&mut people.bob, &id).await.expect("event")).is_none());
+
+    let report = sweep(&people.server, now_ms()).await;
+    assert_eq!(report.provisioned, 1, "{report:?}");
+    assert_eq!(meeting_room(&mut people.bob, &id).await, room);
+    assert_eq!(rooms_of_event(&people.server, &id).await, 1);
+    let bob = enter(&mut people.bob, &room, "bob").await;
+    assert_eq!(affiliation(&bob), Some("owner"), "the organiser owns it");
+    let carol = enter(&mut people.carol, &room, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"), "attendees are invited");
+    let dave = enter(&mut people.dave, &room, "dave").await;
+    assert!(refused(&dave), "{dave:?}");
+
+    // Nothing is left to finish.
+    let report = sweep(&people.server, now_ms()).await;
+    assert_eq!(report.provisioned, 0, "{report:?}");
+}
+
+/// The type, membership and visibility columns of the channel row of `room`,
+/// and whether it has a password.
+async fn channel_shape(server: &TestServer, room: &str) -> (String, i64, i64, bool) {
+    let rows = server
+        .sql_query(
+            "SELECT channel_type, members_only, public_room, room_secret_hash IS NOT NULL \
+             FROM channels WHERE id = ?",
+            &sql_params![localpart(room)],
+        )
+        .await;
+    let row = rows.first().expect("channel row");
+    (
+        row.get_str(0).to_owned(),
+        row.get_i64(1),
+        row.get_i64(2),
+        row.get_i64(3) != 0,
+    )
+}
+
+/// A data-form field of a room configuration form.
+fn config_field(var: &str, value: &str) -> Element {
+    Element::builder("field", ns::DATA_FORMS)
+        .attr(attribute("var"), var)
+        .append(
+            Element::builder("value", ns::DATA_FORMS)
+                .append(value)
+                .build(),
+        )
+        .build()
+}
+
+#[tokio::test]
+async fn no_form_makes_a_meeting_room_anything_else() {
+    const UPDATE: &str = "urn:waddle:admin:channels:update:0";
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    assert!(is_result(
+        &schedule(&mut people.bob, &id, &["carol@localhost"]).await
+    ));
+    let room = meeting_room(&mut people.bob, &id).await;
+    enter(&mut people.bob, &room, "bob").await;
+    let closed = ("meeting".to_owned(), 1, 0, false);
+
+    let retype = admin_command(
+        &mut people.admin,
+        UPDATE,
+        &[("channel_jid", &room), ("channel_type", "text")],
+    )
+    .await;
+    assert!(
+        is_error(&retype, DefinedCondition::NotAllowed),
+        "the admin console does not change its type: {retype:?}"
+    );
+    let open = admin_command(
+        &mut people.admin,
+        UPDATE,
+        &[
+            ("channel_jid", &room),
+            ("name", "Renamed"),
+            ("members_only", "false"),
+            ("is_public", "true"),
+            ("password", "open-sesame"),
+        ],
+    )
+    .await;
+    assert!(is_result(&open), "a rename is allowed: {open:?}");
+    assert_eq!(channel_shape(&people.server, &room).await, closed);
+    let name = people
+        .server
+        .sql_query(
+            "SELECT name FROM channels WHERE id = ?",
+            &sql_params![localpart(&room)],
+        )
+        .await;
+    assert_eq!(name[0].get_str(0), "Renamed");
+
+    let form = Element::builder("x", ns::DATA_FORMS)
+        .attr(attribute("type"), "submit")
+        .append(config_field(
+            "FORM_TYPE",
+            "http://jabber.org/protocol/muc#roomconfig",
+        ))
+        .append(config_field("muc#roomconfig_membersonly", "0"))
+        .append(config_field("muc#roomconfig_publicroom", "1"))
+        .append(config_field("muc#roomconfig_passwordprotectedroom", "1"))
+        .append(config_field("muc#roomconfig_roomsecret", "open-sesame"))
+        .build();
+    let query = Element::builder("query", NS_MUC_OWNER).append(form).build();
+    let answer = round_trip(&mut people.bob, set(&request_id("cfg"), &room, query)).await;
+    assert!(is_result(&answer), "{answer:?}");
+    assert_eq!(channel_shape(&people.server, &room).await, closed);
+
+    // Still members-only, and without a password.
+    let dave = enter(&mut people.dave, &room, "dave").await;
+    assert!(refused(&dave), "{dave:?}");
+    let carol = enter(&mut people.carol, &room, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"));
+    assert!(meeting_row(&people.server, &room).await.is_some());
+}
+
+/// Schedules a meeting as Bob, uses its room, cancels it, and puts the row
+/// back as the id's live room: a cancel whose room step never ran.
+async fn cancelled_with_its_room_left_live(people: &mut People, id: &str) -> String {
+    assert!(is_result(&schedule(&mut people.bob, id, &[]).await));
+    let old = meeting_room(&mut people.bob, id).await;
+    enter(&mut people.bob, &old, "bob").await;
+    let reflected = say(&mut people.bob, &old, vec![body("private")]).await;
+    assert_ne!(reflected.attr("type"), Some("error"), "{reflected:?}");
+    assert!(is_result(&retract(&mut people.bob, id).await));
+    let restored = people
+        .server
+        .sql_execute(
+            "UPDATE channels SET meeting_cancelled_at_ms = NULL WHERE id = ?",
+            &sql_params![localpart(&old)],
+        )
+        .await;
+    assert_eq!(restored, 1);
+    old
+}
+
+/// The organiser's own new event under the id they just cancelled is a new
+/// event too: the old room is settled, not carried over.
+#[tokio::test]
+async fn the_same_organisers_new_event_under_a_cancelled_id_gets_a_new_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let old = cancelled_with_its_room_left_live(&mut people, &id).await;
+
+    let answer = schedule(&mut people.bob, &id, &["carol@localhost"]).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let new = meeting_room(&mut people.bob, &id).await;
+    assert_ne!(new, old, "the new event has a room of its own");
+    let row = meeting_row(&people.server, &old).await.expect("old row");
+    assert!(
+        row.get_i64_opt(3).is_some(),
+        "the old room was settled by the cancel rule"
+    );
+    let carol = enter(&mut people.carol, &old, "carol").await;
+    assert!(
+        refused(&carol),
+        "the new attendee in the old room: {carol:?}"
+    );
+    let carol = enter(&mut people.carol, &new, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"));
+}
+
+#[tokio::test]
+async fn a_community_owners_edit_leaves_the_meeting_room_as_it_is() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let attendees = ["carol@localhost"];
+    assert!(is_result(&schedule(&mut people.bob, &id, &attendees).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    let tuples = permission_tuples(&people.server, &room).await;
+
+    let edit = Draft {
+        summary: "Moved to Friday",
+        attendees: &attendees,
+        dedicated: true,
+        room: None,
+    };
+    let answer = publish(&mut people.admin, &id, &edit).await;
+    assert!(is_result(&answer), "an owner edits: {answer:?}");
+
+    assert_eq!(meeting_room(&mut people.admin, &id).await, room);
+    let row = meeting_row(&people.server, &room).await.expect("row");
+    assert_eq!(row.get_str(1), "bob@localhost", "the organiser is kept");
+    assert_eq!(rooms_of_event(&people.server, &id).await, 1);
+    assert_eq!(
+        permission_tuples(&people.server, &room).await,
+        tuples,
+        "the editor gets no tuple and nobody loses theirs"
+    );
+    let bob = enter(&mut people.bob, &room, "bob").await;
+    assert_eq!(affiliation(&bob), Some("owner"));
+    let carol = enter(&mut people.carol, &room, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"));
+    let dave = enter(&mut people.dave, &room, "dave").await;
+    assert!(refused(&dave), "{dave:?}");
+}
+
+/// A grant that failed leaves the event unstamped; this is that state, with
+/// the owner and one attendee on record and another attendee left out.
+#[tokio::test]
+async fn the_sweep_admits_an_attendee_a_failed_grant_left_out() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let attendees = ["carol@localhost", "dave@localhost"];
+    assert!(is_result(&schedule(&mut people.bob, &id, &attendees).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    let removed = people
+        .server
+        .sql_execute(
+            "DELETE FROM permission_tuples WHERE object_id = ? AND subject_id = ?",
+            &sql_params![localpart(&room), "dave@localhost"],
+        )
+        .await;
+    assert_eq!(removed, 1);
+    let unstamped = Draft {
+        summary: "Planning",
+        attendees: &attendees,
+        dedicated: true,
+        room: None,
+    };
+    store_item(&people.server, &id, Some("bob@localhost"), &unstamped).await;
+
+    let report = sweep(&people.server, now_ms()).await;
+    assert_eq!(report.provisioned, 1, "{report:?}");
+    assert_eq!(meeting_room(&mut people.bob, &id).await, room);
+    let dave = enter(&mut people.dave, &room, "dave").await;
+    assert_eq!(affiliation(&dave), Some("member"), "{dave:?}");
+    let carol = enter(&mut people.carol, &room, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"));
 }
