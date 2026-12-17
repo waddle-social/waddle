@@ -67,6 +67,17 @@ pub(crate) struct Provisioned {
     pub(crate) created: bool,
 }
 
+/// What the cancel rule did with a room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// It was used: kept, marked cancelled.
+    Kept,
+    /// Nobody used it: its row is deleted.
+    Removed,
+    /// Its row was gone already.
+    Gone,
+}
+
 /// What archiving a room that is due came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArchiveOutcome {
@@ -303,77 +314,41 @@ impl MeetingRoomStore {
         Ok(())
     }
 
-    /// Whether the room was ever used: an occupant's message in its archive,
-    /// or a call that was more than an unanswered reservation. What the room
-    /// itself wrote to its archive (the anchor of a call somebody started,
-    /// which is `from` the bare room) is not a person's message.
-    pub(crate) async fn is_used(&self, room: &BareJid) -> Result<bool, MeetingStoreError> {
-        let conn = self.db.guard().await?;
-        let room = room.to_string();
-        let mut messages = conn
-            .query(
-                "SELECT 1 FROM mam_messages WHERE room_jid = ? AND from_jid <> ? LIMIT 1",
-                crate::db_params![room.as_str(), room.as_str()],
-            )
-            .await?;
-        if messages.next().await?.is_some() {
-            return Ok(true);
-        }
-        let mut calls = conn
-            .query(
-                "SELECT 1 FROM call_sfu_bindings WHERE call_id = ? \
-                 AND (end_reason IS NULL OR end_reason <> 'cancelled') LIMIT 1",
-                crate::db_params![room.as_str()],
-            )
-            .await?;
-        Ok(calls.next().await?.is_some())
-    }
-
-    /// Mark a used room's event cancelled and set when the room is archived.
-    /// `false` when the room was cancelled already.
-    pub(crate) async fn cancel(
-        &self,
-        room: &MeetingRoom,
-        now_ms: i64,
-        archive_due_ms: i64,
-    ) -> Result<bool, MeetingStoreError> {
-        let changed = self
-            .db
-            .guard()
-            .await?
-            .execute(
-                "UPDATE channels SET meeting_cancelled_at_ms = ?, meeting_archive_due_ms = ?, updated_at = ? \
-                 WHERE tenant_id = ? AND id = ? AND channel_type = 'meeting' AND meeting_cancelled_at_ms IS NULL",
-                crate::db_params![
-                    now_ms,
-                    archive_due_ms,
-                    chrono::Utc::now().to_rfc3339(),
-                    self.tenant.as_str(),
-                    room.id.localpart()
-                ],
-            )
-            .await?;
-        Ok(changed > 0)
-    }
-
-    /// Delete the room's row with its `meeting_room_removed` record. `false`
-    /// when the row was gone already.
-    pub(crate) async fn remove(
+    /// The cancel rule, in one write: a room that was used is marked
+    /// cancelled and due to be archived at `archive_due_ms`; one that was
+    /// not is deleted, with its `meeting_room_removed` record. A first
+    /// message or call cannot fall between the check and the delete.
+    pub(crate) async fn settle(
         &self,
         room: &MeetingRoom,
         actor: MeetingActor,
         now_ms: i64,
-    ) -> Result<bool, MeetingStoreError> {
+        archive_due_ms: i64,
+    ) -> Result<Settled, MeetingStoreError> {
         let tenant = self.tenant.clone();
         let room = room.clone();
         self.db
-            .write(move |tx| -> Result<bool, MeetingStoreError> {
+            .write(move |tx| -> Result<Settled, MeetingStoreError> {
+                if is_used(tx, &room.jid)? {
+                    tx.execute(
+                        "UPDATE channels SET meeting_cancelled_at_ms = ?, meeting_archive_due_ms = ?, updated_at = ? \
+                         WHERE tenant_id = ? AND id = ? AND channel_type = 'meeting' AND meeting_cancelled_at_ms IS NULL",
+                        crate::db_params![
+                            now_ms,
+                            archive_due_ms,
+                            chrono::Utc::now().to_rfc3339(),
+                            tenant.as_str(),
+                            room.id.localpart()
+                        ],
+                    )?;
+                    return Ok(Settled::Kept);
+                }
                 let deleted = tx.execute(
                     "DELETE FROM channels WHERE tenant_id = ? AND id = ? AND channel_type = 'meeting'",
                     crate::db_params![tenant.as_str(), room.id.localpart()],
                 )?;
                 if deleted == 0 {
-                    return Ok(false);
+                    return Ok(Settled::Gone);
                 }
                 record(
                     tx,
@@ -382,7 +357,7 @@ impl MeetingRoomStore {
                     MeetingAuditEvent::MeetingRoomRemoved,
                     now_ms,
                 )?;
-                Ok(true)
+                Ok(Settled::Removed)
             })
             .await
     }
@@ -490,6 +465,30 @@ fn record(
 }
 
 /// Whether a call is in progress in `room`: a binding that has not ended.
+/// Whether the room was ever used: an occupant's message in its archive, or
+/// a call that was more than an unanswered reservation. What the room itself
+/// wrote to its archive (the anchor of a call somebody started, which is
+/// `from` the bare room) is not a person's message.
+fn is_used(tx: &mut WriteTransaction<'_, '_>, room: &BareJid) -> Result<bool, DatabaseError> {
+    let room = room.to_string();
+    if tx
+        .query_one(
+            "SELECT 1 FROM mam_messages WHERE room_jid = ? AND from_jid <> ? LIMIT 1",
+            crate::db_params![room.as_str(), room.as_str()],
+        )?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    Ok(tx
+        .query_one(
+            "SELECT 1 FROM call_sfu_bindings WHERE call_id = ? \
+             AND (end_reason IS NULL OR end_reason <> 'cancelled') LIMIT 1",
+            crate::db_params![room.as_str()],
+        )?
+        .is_some())
+}
+
 fn live_call(tx: &mut WriteTransaction<'_, '_>, room: &BareJid) -> Result<bool, DatabaseError> {
     Ok(tx
         .query_one(

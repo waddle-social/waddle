@@ -1152,9 +1152,6 @@ fn parse_optional_channel_type(form: &DataForm, var: &str) -> Result<Option<Chan
     if matches!(channel_type, ChannelType::GroupDm) {
         return Err(format!("'{var}' group-dm is managed by group-dm:create"));
     }
-    if matches!(channel_type, ChannelType::Meeting) {
-        return Err(format!("'{var}' meeting is managed by the calendar"));
-    }
     Ok(Some(channel_type))
 }
 
@@ -1228,6 +1225,9 @@ pub fn parse_create_args(form: Option<&DataForm>) -> Result<ChannelsCreateArgs, 
     let space_node = parse_optional_text(form, "space_node").map(SpaceNode::from);
     let channel_type =
         parse_optional_channel_type(form, "channel_type")?.unwrap_or(ChannelType::Text);
+    if matches!(channel_type, ChannelType::Meeting) {
+        return Err("'channel_type' meeting is managed by the calendar".to_string());
+    }
     // XEP-0045 public-room discovery visibility defaults true.
     let is_public = parse_optional_bool(form, "is_public")?.unwrap_or(true);
     let members_only = parse_optional_bool(form, "members_only")?;

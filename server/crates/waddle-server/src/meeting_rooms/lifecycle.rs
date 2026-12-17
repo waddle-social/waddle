@@ -25,12 +25,20 @@ fn archive_after() -> Duration {
 /// be said: an open-ended series or one ending more than five years after
 /// `now`.
 pub(super) fn archive_due_ms(item: &CalendarItem, now: DateTime<Utc>) -> Option<i64> {
-    let last = match last_occurrence_end(item, now + Duration::days(HORIZON_DAYS)) {
+    let last = match last_occurrence_end(item, horizon(now)) {
         SeriesEnd::At(end) => end,
         SeriesEnd::NoOccurrence => now,
         SeriesEnd::Beyond => return None,
     };
-    Some((last + archive_after()).timestamp_millis())
+    archive_after_ms(last)
+}
+
+/// 30 days after `last`, the time a room is archived. `None` for an
+/// instant so far ahead that nothing can be added to it: the parser bounds
+/// what an event can say, and this does not rely on it.
+fn archive_after_ms(last: DateTime<Utc>) -> Option<i64> {
+    last.checked_add_signed(archive_after())
+        .map(|due| due.timestamp_millis())
 }
 
 /// When the room of an event cancelled at `now` is due to be archived: 30
@@ -40,7 +48,15 @@ pub(super) fn cancelled_archive_due_ms(item: Option<&CalendarItem>, now: DateTim
     let last = item
         .and_then(|item| last_occurrence_end_by(item, now))
         .unwrap_or(now);
-    (last + archive_after()).timestamp_millis()
+    archive_after_ms(last)
+        .or_else(|| archive_after_ms(now))
+        .unwrap_or_else(|| now.timestamp_millis())
+}
+
+/// How far ahead of `now` a series is looked at.
+fn horizon(now: DateTime<Utc>) -> DateTime<Utc> {
+    now.checked_add_signed(Duration::days(HORIZON_DAYS))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 
 /// Whether publishing `item` over `stored`, the event as the calendar holds
@@ -57,9 +73,7 @@ pub(crate) fn cancels_the_last_occurrence(
     let before = stored.to_pubsub_item();
     let parsed = |item: &PubSubItem| parse_vcalendar_item(&stored.id, item.payload.as_ref()?);
     match (parsed(&before), parsed(item)) {
-        (Some(before), Some(after)) => {
-            cancels_last_occurrence(&before, &after, now, now + Duration::days(HORIZON_DAYS))
-        }
+        (Some(before), Some(after)) => cancels_last_occurrence(&before, &after, now, horizon(now)),
         _ => false,
     }
 }
@@ -157,6 +171,26 @@ mod tests {
         assert_eq!(
             cancelled_archive_due_ms(None, at(1, 0)),
             at(1, 0).timestamp_millis() + 30 * DAY_MS
+        );
+    }
+
+    #[test]
+    fn an_end_too_far_ahead_to_add_to_gives_no_archive_time_and_no_panic() {
+        // The parser refuses such a year; an event built in code can hold it.
+        let far = chrono::DateTime::<chrono::Utc>::MAX_UTC - chrono::Duration::days(1);
+        let mut item = event(None);
+        item.master.dtstart = Some(at(2, 9).into());
+        item.master.dtend = Some(far.into());
+
+        assert_eq!(archive_due_ms(&item, at(2, 0)), None);
+        // Cancelled once "over": the clock starts at the cancellation instead.
+        assert_eq!(
+            cancelled_archive_due_ms(Some(&item), far + chrono::Duration::hours(1)),
+            (far + chrono::Duration::hours(1)).timestamp_millis()
+        );
+        assert_eq!(
+            cancelled_archive_due_ms(Some(&item), at(3, 0)),
+            (at(3, 0) + chrono::Duration::days(30)).timestamp_millis()
         );
     }
 }

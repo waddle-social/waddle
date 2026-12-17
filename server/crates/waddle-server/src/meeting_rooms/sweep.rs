@@ -124,10 +124,12 @@ impl MeetingSweep {
             if stored.contains(&room.event_id) {
                 continue;
             }
-            if self.missing_long_enough(room, now_ms, seen_missing) {
-                rooms
+            if self.missing_long_enough(room, now_ms, seen_missing)
+                && rooms
                     .cancel(room, None, MeetingActor::LifecycleService, now)
-                    .await;
+                    .await
+            {
+                self.missing_since_ms.remove(&room.jid);
                 report.cancelled += 1;
             }
         }
@@ -158,14 +160,12 @@ impl MeetingSweep {
         now_ms: i64,
         seen_missing: &mut BTreeSet<BareJid>,
     ) -> bool {
-        let key = room.jid.clone();
-        let since = *self.missing_since_ms.entry(key.clone()).or_insert(now_ms);
-        if now_ms.saturating_sub(since) > MISSING_EVENT_GRACE_MS {
-            self.missing_since_ms.remove(&key);
-            return true;
-        }
-        seen_missing.insert(key);
-        false
+        let since = *self
+            .missing_since_ms
+            .entry(room.jid.clone())
+            .or_insert(now_ms);
+        seen_missing.insert(room.jid.clone());
+        now_ms.saturating_sub(since) > MISSING_EVENT_GRACE_MS
     }
 }
 

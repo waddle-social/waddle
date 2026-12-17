@@ -18,7 +18,7 @@ use waddle_xmpp_core::xcal::{
 use waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri;
 
 use super::lifecycle::{archive_due_ms, cancelled_archive_due_ms};
-use super::store::{MeetingRoom, MeetingRoomStore, MeetingStoreError, NewMeetingRoom};
+use super::store::{MeetingRoom, MeetingRoomStore, MeetingStoreError, NewMeetingRoom, Settled};
 use crate::audit_trail::{AuditTrailStore, MeetingActor, MeetingAuditEvent, MeetingAuditRecord};
 use crate::permissions::{DeleteTuple, ListSubjects, Object, ObjectType, Relation, Tuple};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
@@ -394,32 +394,19 @@ impl<'a> MeetingRooms<'a> {
         actor: MeetingActor,
         now: DateTime<Utc>,
     ) -> bool {
-        let used = match self.store.is_used(&room.jid).await {
-            Ok(used) => used,
-            Err(error) => {
-                warn!(room = %room.jid, %error, "Failed to tell whether a cancelled event's room was used");
-                return false;
-            }
-        };
-        if used {
-            let due = cancelled_archive_due_ms(event, now);
-            return match self.store.cancel(room, now.timestamp_millis(), due).await {
-                Ok(_) => true,
-                Err(error) => {
-                    warn!(room = %room.jid, %error, "Failed to mark a meeting room's event cancelled");
-                    false
-                }
-            };
-        }
-        match self.store.remove(room, actor, now.timestamp_millis()).await {
-            Ok(removed) => {
-                if removed {
-                    self.remove_room_state(room).await;
-                }
+        let due = cancelled_archive_due_ms(event, now);
+        match self
+            .store
+            .settle(room, actor, now.timestamp_millis(), due)
+            .await
+        {
+            Ok(Settled::Removed) => {
+                self.remove_room_state(room).await;
                 true
             }
+            Ok(Settled::Kept | Settled::Gone) => true,
             Err(error) => {
-                warn!(room = %room.jid, %error, "Failed to remove a cancelled event's unused room");
+                warn!(room = %room.jid, %error, "Failed to settle a cancelled event's room");
                 false
             }
         }

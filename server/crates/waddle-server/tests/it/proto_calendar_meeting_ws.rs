@@ -17,8 +17,8 @@ use waddle_ws_test_support as ws_common;
 
 use super::calls_e2e_ws::start_call_server;
 use super::proto_calendar_authorship_ws::{
-    admin_command, attribute, date_time, event_id, people_on, property, request_id, retract, setup,
-    stored as stored_calendar, vcalendar, People, ACCOUNTS,
+    admin_command, attribute, command_field, date_time, event_id, people_on, property, request_id,
+    retract, setup, stored as stored_calendar, vcalendar, People, ACCOUNTS,
 };
 
 use tokio::sync::Mutex;
@@ -1258,12 +1258,32 @@ async fn no_form_makes_a_meeting_room_anything_else() {
         is_error(&retype, DefinedCondition::NotAllowed),
         "the admin console does not change its type: {retype:?}"
     );
+    let created = admin_command(
+        &mut people.admin,
+        "urn:waddle:admin:channels:create:0",
+        &[("name", "standup")],
+    )
+    .await;
+    assert!(is_result(&created), "{created:?}");
+    let standup = command_field(&created, "channel_jid").expect("channel_jid in the answer");
+    let retype = admin_command(
+        &mut people.admin,
+        UPDATE,
+        &[("channel_jid", &standup), ("channel_type", "meeting")],
+    )
+    .await;
+    assert!(
+        is_error(&retype, DefinedCondition::NotAllowed),
+        "nor makes another channel a meeting room: {retype:?}"
+    );
     let open = admin_command(
         &mut people.admin,
         UPDATE,
         &[
             ("channel_jid", &room),
             ("name", "Renamed"),
+            // A form round-trip echoes the type it was shown.
+            ("channel_type", "meeting"),
             ("members_only", "false"),
             ("is_public", "true"),
             ("password", "open-sesame"),
@@ -1534,5 +1554,68 @@ async fn a_changed_occurrence_never_carries_a_room() {
     assert!(!is_marked(vevents[0]));
     assert_eq!(room_of(vevents[1]), None, "{:?}", vevents[1]);
     assert!(!is_marked(vevents[1]), "{:?}", vevents[1]);
+    assert_eq!(rooms_of_event(&people.server, &id).await, 0);
+}
+
+/// A community owner is an owner of every meeting room without a tuple, so
+/// that the room is theirs only for as long as the community is.
+#[tokio::test]
+async fn configuring_a_meeting_room_records_no_owner() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    assert!(is_result(&schedule(&mut people.bob, &id, &[]).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    let tuples = permission_tuples(&people.server, &room).await;
+    let admin = enter(&mut people.admin, &room, "admin").await;
+    assert_eq!(affiliation(&admin), Some("owner"));
+
+    let form = Element::builder("x", ns::DATA_FORMS)
+        .attr(attribute("type"), "submit")
+        .append(config_field(
+            "FORM_TYPE",
+            "http://jabber.org/protocol/muc#roomconfig",
+        ))
+        .append(config_field("muc#roomconfig_roomname", "Renamed"))
+        .build();
+    let query = Element::builder("query", NS_MUC_OWNER).append(form).build();
+    let answer = round_trip(&mut people.admin, set(&request_id("cfg"), &room, query)).await;
+    assert!(is_result(&answer), "{answer:?}");
+
+    assert_eq!(
+        permission_tuples(&people.server, &room).await,
+        tuples,
+        "the community owner gets no tuple of their own"
+    );
+}
+
+/// A member's publish over someone else's event is refused as that, before
+/// the meeting rules say anything about what it carries.
+#[tokio::test]
+async fn publishing_over_anothers_event_is_forbidden_whatever_it_carries() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let plain = Draft {
+        summary: "Bob's",
+        ..Draft::default()
+    };
+    assert!(is_result(&publish(&mut people.bob, &id, &plain).await));
+
+    let elsewhere = Draft {
+        summary: "Carol's",
+        room: Some("standup@muc.elsewhere.example"),
+        ..Draft::default()
+    };
+    let answer = publish(&mut people.carol, &id, &elsewhere).await;
+    assert!(
+        is_error(&answer, DefinedCondition::Forbidden),
+        "not not-acceptable: {answer:?}"
+    );
+    let answer = schedule(&mut people.carol, &id, &[]).await;
+    assert!(is_error(&answer, DefinedCondition::Forbidden), "{answer:?}");
+
+    let event = stored(&mut people.bob, &id).await.expect("stored");
+    assert!(!is_marked(&event));
     assert_eq!(rooms_of_event(&people.server, &id).await, 0);
 }

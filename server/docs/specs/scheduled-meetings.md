@@ -34,6 +34,8 @@ every dedicated room advertise in disco#info.
   `<recurrence-id/>`) has no room of its own: on every calendar event, marked
   or not, the server drops a `<workspace/>` or `<dedicated-room/>` sent on
   one, and each occurrence resolves to the master's room.
+- A member's publish over an event that is someone else's is refused with
+  `<forbidden/>` before any of these rules is applied to what it carries.
 - An organiser whose events already have 50 open dedicated rooms in the
   tenant is refused another with `wait` `<resource-constraint/>`. See
   [limits](#limits).
@@ -95,7 +97,11 @@ No form re-types or opens a dedicated room. The admin console's
 `channels:update` refuses a change of type to or from `meeting` with
 `<not-allowed/>`; it and the owner's XEP-0045 configuration form may rename
 the room and set its topic, while members-only, hidden and no password are
-forced whatever they submit.
+forced whatever they submit. An update that names the type the room
+already has (`meeting`, as a form round-trip does) is not a change. The
+configuration form records no owner in a dedicated room: a community owner
+who submits it holds the room as before, for as long as they own the
+community.
 
 A dedicated room is removed only by cancelling its event. An owner's XEP-0045
 `<destroy/>` and the admin console's channel delete are refused with
@@ -127,7 +133,8 @@ is neither cancelled nor archived.
   after the event's last occurrence that had ended by then, or 30 days after
   the cancellation when none had.
 
-A room is used once its archive holds a message an occupant sent, or a call
+The check and the removal or the mark are one write, so a first message or
+call cannot fall between them. A room is used once its archive holds a message an occupant sent, or a call
 took place in it. A call that was started and that nobody connected to is not
 use: the call's anchor, which the room itself writes to its archive when the
 call is started, is not a person's message, and a call binding that ended

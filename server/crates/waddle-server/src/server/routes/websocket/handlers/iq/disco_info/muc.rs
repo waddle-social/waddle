@@ -398,10 +398,18 @@ pub(super) async fn handle_muc_disco_info<'a>(
             .durable_coordinates
             .map(|coordinates| coordinates.lifecycle.as_uuid())
             .unwrap_or_else(|| snapshot.occupancy_incarnation.as_uuid());
-        let managed_channel = get_managed_channel_for_room(state, &room_jid)
-            .await
-            .ok()
-            .flatten();
+        let managed_channel = match get_managed_channel_for_room(state, &room_jid).await {
+            Ok(channel) => channel,
+            Err(error) => {
+                warn!(room = %room_jid, error = ?error, "Failed to load managed channel for disco#info");
+                return Some(DiscoInfoResponse::error(
+                    req.id,
+                    req.response_from,
+                    req.response_to,
+                    internal_server_error_iq_error("Internal server error."),
+                ));
+            }
+        };
         let denial = match managed_channel
             .as_ref()
             .filter(|channel| channel.is_meeting())
@@ -489,7 +497,12 @@ pub(super) async fn handle_muc_disco_info<'a>(
             room_metadata_form(
                 channel_type,
                 snapshot.config.pin_permission.as_form_value(),
-                snapshot.config.archived,
+                // The catalog knows before an actor loaded on another node
+                // is told.
+                snapshot.config.archived
+                    || managed_channel
+                        .as_ref()
+                        .is_some_and(|channel| channel.archived),
             ),
         );
         let response = build_disco_info_response_with_extensions(

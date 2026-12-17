@@ -846,7 +846,12 @@ async fn apply_muc_owner_config_form(
             return Err("the host-grant authority is unavailable".to_string().into());
         }
     }
-    if let (Some(channel_id), Some(session)) = (channel_id.as_deref(), session) {
+    // Whoever configures a room is recorded as its owner, except in a
+    // calendar event's room: a community owner is admitted there without a
+    // tuple, and must not keep the room after losing the community.
+    let records_owner = existing_channel_type != Some(waddle_xmpp::ChannelType::Meeting);
+    if let (Some(channel_id), Some(session), true) = (channel_id.as_deref(), session, records_owner)
+    {
         write_channel_tuple_if_absent(
             state,
             room_jid,

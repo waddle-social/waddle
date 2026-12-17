@@ -160,7 +160,14 @@ pub fn last_occurrence_end_by(item: &CalendarItem, now: DateTime<Utc>) -> Option
     let Some(rule) = &item.master.rrule else {
         return Some(occurrence_end(&item.master, None, start)).filter(|end| *end <= now);
     };
-    let mut starts = RuleStarts::new(rule, start, now);
+    // A changed occurrence may have been moved to before `now` from after it.
+    let horizon = item
+        .overrides
+        .iter()
+        .filter_map(|changed| changed.recurrence_id)
+        .map(instant)
+        .fold(now, DateTime::max);
+    let mut starts = RuleStarts::new(rule, start, horizon);
     rule_occurrence_ends(item, &mut starts)
         .filter(|end| *end <= now)
         .max()
@@ -262,7 +269,12 @@ fn occurrence_end(
 fn end_instant(start: CalendarDateValue, end: Option<CalendarDateValue>) -> DateTime<Utc> {
     match (end, start) {
         (Some(end), _) => instant(end),
-        (None, CalendarDateValue::Date(_)) => instant(start) + TimeDelta::days(1),
+        (None, CalendarDateValue::Date(_)) => {
+            let midnight = instant(start);
+            midnight
+                .checked_add_signed(TimeDelta::days(1))
+                .unwrap_or(midnight)
+        }
         (None, CalendarDateValue::DateTime(at)) => at,
     }
 }
@@ -273,6 +285,7 @@ fn end_instant(start: CalendarDateValue, end: Option<CalendarDateValue>) -> Date
 /// The walk is cut short once it has looked at [`MAX_WALK_DAYS`] days.
 struct RuleStarts<'a> {
     rule: &'a Rrule,
+    picks: DayPicks,
     first_day: NaiveDate,
     time: Option<NaiveTime>,
     /// No start after this is named: UNTIL or the horizon, whichever is first.
@@ -302,6 +315,7 @@ impl<'a> RuleStarts<'a> {
         };
         Self {
             rule,
+            picks: DayPicks::of(rule),
             first_day,
             time,
             last: until.map_or(horizon, |until| until.min(horizon)),
@@ -323,7 +337,7 @@ impl<'a> RuleStarts<'a> {
             self.cut_short = true;
             return None;
         }
-        let days = period_days(self.rule, self.first_day, self.period)?;
+        let days = period_days(self.rule, self.picks, self.first_day, self.period)?;
         if days.opens > self.last.date_naive() {
             return None;
         }
@@ -339,6 +353,12 @@ impl Iterator for RuleStarts<'_> {
 
     fn next(&mut self) -> Option<CalendarDateValue> {
         while !self.done {
+            // Before another period is opened: a rule that has named all
+            // its starts is at its end, not cut short.
+            if self.count.is_some_and(|count| self.named >= count) {
+                self.done = true;
+                break;
+            }
             let Some(day) = self.picked.next() else {
                 self.done = self.open_period().is_none();
                 continue;
@@ -347,8 +367,7 @@ impl Iterator for RuleStarts<'_> {
                 continue;
             }
             let candidate = at_time(day, self.time);
-            if instant(candidate) > self.last || self.count.is_some_and(|count| self.named >= count)
-            {
+            if instant(candidate) > self.last {
                 self.done = true;
                 break;
             }
@@ -381,7 +400,12 @@ struct PeriodDays {
 
 /// The `period`th day, week, month or year of the rule, counted from the
 /// one holding `first_day`. `None` once the calendar runs out.
-fn period_days(rule: &Rrule, first_day: NaiveDate, period: u32) -> Option<PeriodDays> {
+fn period_days(
+    rule: &Rrule,
+    picks: DayPicks,
+    first_day: NaiveDate,
+    period: u32,
+) -> Option<PeriodDays> {
     let step = period.checked_mul(rule.interval.unwrap_or(1).max(1))?;
     let (opens, mut picked) = match rule.freq {
         Freq::Daily => {
@@ -432,27 +456,69 @@ fn period_days(rule: &Rrule, first_day: NaiveDate, period: u32) -> Option<Period
             (opens, picked)
         }
     };
-    picked.retain(|day| on_weekday(rule, *day) && on_month_day(rule, *day));
+    picked.retain(|day| picks.picks(*day));
     Some(PeriodDays { opens, picked })
 }
 
-fn on_weekday(rule: &Rrule, day: NaiveDate) -> bool {
-    rule.by_day.is_empty()
-        || rule
-            .by_day
-            .iter()
-            .any(|weekday| chrono_weekday(*weekday) == day.weekday())
+/// The days a rule's BYDAY and BYMONTHDAY pick, as sets, so that asking
+/// about a day costs the same however many values the rule lists: the walk
+/// asks once for every day it looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DayPicks {
+    /// One bit a weekday, counted from Monday. `None` without BYDAY.
+    weekdays: Option<u8>,
+    /// `None` without BYMONTHDAY. A list with no day of a month in it is
+    /// an empty set, which picks nothing.
+    month_days: Option<MonthDays>,
 }
 
-fn on_month_day(rule: &Rrule, day: NaiveDate) -> bool {
-    let from_start = day.day() as i32;
-    // -1 is the last day of the month.
-    let from_end = from_start - days_in_month(day) - 1;
-    rule.by_month_day.is_empty()
-        || rule
-            .by_month_day
-            .iter()
-            .any(|month_day| *month_day == from_start || *month_day == from_end)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MonthDays {
+    /// Bit `n` is the `n`th day of the month, 1 to 31.
+    from_start: u32,
+    /// Bit `n` is the `n`th day from the end of the month: 1 is the last.
+    from_end: u32,
+}
+
+impl DayPicks {
+    fn of(rule: &Rrule) -> Self {
+        let weekdays = (!rule.by_day.is_empty()).then(|| {
+            rule.by_day.iter().fold(0, |set, weekday| {
+                set | 1u8 << chrono_weekday(*weekday).num_days_from_monday()
+            })
+        });
+        let month_days = (!rule.by_month_day.is_empty()).then(|| {
+            let mut days = MonthDays {
+                from_start: 0,
+                from_end: 0,
+            };
+            for month_day in &rule.by_month_day {
+                match *month_day {
+                    day @ 1..=31 => days.from_start |= 1 << day,
+                    day @ -31..=-1 => days.from_end |= 1 << -day,
+                    _ => {}
+                }
+            }
+            days
+        });
+        Self {
+            weekdays,
+            month_days,
+        }
+    }
+
+    fn picks(self, day: NaiveDate) -> bool {
+        let on_weekday = self
+            .weekdays
+            .is_none_or(|set| set & 1 << days_from_monday(day) != 0);
+        let on_month_day = self.month_days.is_none_or(|days| {
+            let from_start = day.day();
+            // 1 is the last day of the month.
+            let from_end = days_in_month(day) as u32 + 1 - from_start;
+            days.from_start & 1 << from_start != 0 || days.from_end & 1 << from_end != 0
+        });
+        on_weekday && on_month_day
+    }
 }
 
 fn days_in_month(day: NaiveDate) -> i32 {
@@ -1181,7 +1247,100 @@ mod tests {
 
         assert_eq!(walk.by_ref().count(), 3_650);
         assert!(!walk.cut_short);
-        assert_eq!(walk.walked_days, 3_651);
+        // No day is looked at beyond the ones the rule names.
+        assert_eq!(walk.walked_days, 3_650);
+    }
+
+    #[test]
+    fn a_rule_that_uses_the_whole_walk_is_at_its_end_not_cut_short() {
+        let item = morning(Some(Rrule::new(Freq::Daily).with_count(MAX_WALK_DAYS)));
+        let rule = item.master.rrule.as_ref().expect("a rule");
+        let start = at(2026, 3, 2, 9);
+        let mut walk = RuleStarts::new(rule, start.into(), at(2400, 1, 1, 0));
+
+        assert_eq!(walk.by_ref().count(), MAX_WALK_DAYS as usize);
+        assert_eq!(walk.walked_days, MAX_WALK_DAYS);
+        assert!(!walk.cut_short);
+        // So the series has an end that can be told, and its room a time to close.
+        let last = start + TimeDelta::days(i64::from(MAX_WALK_DAYS) - 1);
+        assert_eq!(
+            last_occurrence_end(&item, at(2400, 1, 1, 0)),
+            SeriesEnd::At(last + TimeDelta::hours(1))
+        );
+        // One start more than the walk allows is cut short.
+        let longer = Rrule::new(Freq::Daily).with_count(MAX_WALK_DAYS + 1);
+        let mut walk = RuleStarts::new(&longer, start.into(), at(2400, 1, 1, 0));
+        assert_eq!(walk.by_ref().count(), MAX_WALK_DAYS as usize);
+        assert!(walk.cut_short);
+    }
+
+    #[test]
+    fn the_days_a_rule_picks_are_a_set_however_many_it_lists() {
+        // What a day is checked against does not grow with the list: 2,500
+        // values are the same set as the two days they name.
+        let mut long = Rrule::new(Freq::Monthly);
+        long.by_month_day = (0..2_500)
+            .map(|n| if n % 2 == 0 { 15 } else { -1 })
+            .collect();
+        long.by_day = std::iter::repeat_n(Weekday::Monday, 2_500).collect();
+        let mut short = Rrule::new(Freq::Monthly);
+        short.by_month_day = vec![15, -1];
+        short.by_day = vec![Weekday::Monday];
+        assert_eq!(DayPicks::of(&long), DayPicks::of(&short));
+        assert_eq!(size_of::<DayPicks>(), size_of_val(&DayPicks::of(&long)));
+
+        let day = |month, day| NaiveDate::from_ymd_opt(2026, month, day).expect("a date");
+        let mut ends = Rrule::new(Freq::Monthly);
+        ends.by_month_day = vec![15, -1, -31];
+        let picks = DayPicks::of(&ends);
+        // 15th; last day of a 28-day and of a 31-day month; 31st from the end.
+        assert!(picks.picks(day(2, 15)));
+        assert!(picks.picks(day(2, 28)));
+        assert!(picks.picks(day(3, 31)));
+        assert!(picks.picks(day(3, 1)));
+        assert!(!picks.picks(day(2, 1)));
+        assert!(!picks.picks(day(3, 30)));
+    }
+
+    #[test]
+    fn a_list_of_days_no_month_has_picks_nothing() {
+        let mut rule = Rrule::new(Freq::Daily).with_until(at(2026, 6, 1, 0));
+        rule.by_month_day = vec![99; 2_500];
+        assert_eq!(
+            DayPicks::of(&rule).month_days,
+            Some(MonthDays {
+                from_start: 0,
+                from_end: 0
+            })
+        );
+        let item = morning(Some(rule));
+        assert_eq!(
+            last_occurrence_end(&item, at(2031, 1, 1, 0)),
+            SeriesEnd::NoOccurrence
+        );
+    }
+
+    #[test]
+    fn an_occurrence_moved_into_the_past_from_a_later_date_has_taken_place() {
+        // Daily from the 2nd; the date of the 6th was moved to the 3rd at 15:00.
+        let moved = VEvent::new("standup", "Standup")
+            .with_recurrence_id(at(2026, 3, 6, 9))
+            .with_dtstart(at(2026, 3, 3, 15))
+            .with_dtend(at(2026, 3, 3, 16));
+        let mut item = morning(Some(Rrule::new(Freq::Daily)));
+        item.overrides.push(moved);
+
+        // At 20:00 on the 3rd the moved one is the last that is over, though
+        // the rule names its date three days later.
+        assert_eq!(
+            last_occurrence_end_by(&item, at(2026, 3, 3, 20)),
+            Some(at(2026, 3, 3, 16))
+        );
+        // Before it took place it does not count.
+        assert_eq!(
+            last_occurrence_end_by(&item, at(2026, 3, 3, 12)),
+            Some(at(2026, 3, 3, 10))
+        );
     }
 
     #[test]
