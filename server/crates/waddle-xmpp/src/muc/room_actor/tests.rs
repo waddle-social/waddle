@@ -7321,6 +7321,22 @@ fn restore_resets_projected_revision_to_head() {
 }
 
 #[test]
+fn restore_keeps_a_room_archived() {
+    let mut actor = RoomActor::new(test_room(), test_secret());
+    actor.room.config.archived = true;
+    actor.install_durable_room_state(crate::muc::durable::DurableRoomState {
+        coordinates: None,
+        config_coordinates: None,
+        waddle_id: "waddle-1".to_owned(),
+        channel_id: "channel-1".to_owned(),
+        config: RoomConfig::default(),
+        subject: None,
+        affiliations: Vec::new(),
+    });
+    assert!(actor.room.config.archived);
+}
+
+#[test]
 fn restore_installs_config_coordinates() {
     let mut actor = RoomActor::new(test_room(), test_secret());
     let coordinates = crate::muc::RoomCommittedCoordinates {

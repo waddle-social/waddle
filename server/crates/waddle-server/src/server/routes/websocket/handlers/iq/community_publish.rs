@@ -325,6 +325,13 @@ async fn publish_event(
                 ))];
             }
         };
+        // Someone else's event is refused before the meeting rules look at
+        // it; the store's own check, in the write, covers a concurrent one.
+        if let (Some(organiser), Some(previous)) = (organiser.as_ref(), previous.as_ref()) {
+            if previous.publisher.as_ref() != Some(organiser) {
+                return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
+            }
+        }
         if let Err(refusal) = meetings
             .prepare(&mut item, organiser.as_ref(), previous.as_ref())
             .await
