@@ -1304,6 +1304,24 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_occurrence_dated_beyond_the_year_9999_makes_the_event_unreadable() {
+        let start = ts(2026, 3, 2, 9, 0);
+        let far = Utc
+            .with_ymd_and_hms(262_142, 12, 31, 0, 0, 0)
+            .single()
+            .expect("an instant");
+        let master = VEvent::new("far", "Far").with_dtstart(start);
+        let changed = VEvent::new("far", "Far")
+            .with_recurrence_id(far)
+            .with_dtstart(start);
+        let wire = build_vcalendar_with_item(&CalendarItem::new(master).add_override(changed));
+
+        // Not read as the master's twin, and not dropped: the whole event
+        // is one the service cannot read.
+        assert_eq!(parse_vcalendar_item("far", &wire), None);
+    }
+
+    #[test]
     fn freq_round_trip() {
         for f in [Freq::Daily, Freq::Weekly, Freq::Monthly, Freq::Yearly] {
             assert_eq!(Freq::from_str_value(f.as_str()), Some(f));

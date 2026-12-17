@@ -271,7 +271,7 @@ It is about cancelling dates and nothing else:
   go on;
 - a new item is stored as sent.
 
-### Limits
+### Limits of recurring events
 
 - **How far a rule is walked.** Occurrences are found by walking the rule
   from its start. A walk stops after looking at 100,000 calendar days (a
@@ -282,7 +282,11 @@ It is about cancelling dates and nothing else:
   and changed dates are looked up, not searched, so their number does not
   add to the cost of a walk.
 - **Dates.** A calendar date has a four-digit year (`0000` to `9999`). Any
-  other year is not read, and the property is treated as absent.
+  other year is not read, and the property is treated as absent: an event
+  with such a `DTSTART`, `DTEND`, `UNTIL` or `EXDATE` is stored and read
+  without it. A `<recurrence-id/>` is the exception. One that is not read
+  for its year is a `<recurrence-id/>` that is no date, so the event is
+  unreadable and the publish is refused with `<invalid-payload/>`.
 - **Unsupported `FREQ`.** A rule with a frequency other than `DAILY`,
   `WEEKLY`, `MONTHLY` or `YEARLY` is not read as a rule. The event is
   treated as one that does not repeat: its archive due time counts from its
