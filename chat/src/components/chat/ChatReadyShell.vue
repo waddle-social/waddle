@@ -603,6 +603,10 @@ function isRoomInMyList(roomJid: string): boolean {
   return channel !== null && !channel.hasLeft;
 }
 /** Whether `roomJid` is a listed room that is archived: read, not added to. */
+/** A room whose call can be joined from the calendar: one the user is in, and not an archived one. */
+function canJoinMeetingRoom(roomJid: string): boolean {
+  return isRoomInMyList(roomJid) && !isRoomArchived(roomJid);
+}
 function isRoomArchived(roomJid: string): boolean {
   const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
   return waddles.channels.value.some((channel) => channel.id === channelId && !!channel.archived);
@@ -705,6 +709,8 @@ function openRoomDetails() {
 
 /** Pinning in the open conversation: anyone in a DM; in a room, per its pin policy. */
 const activeCanPin = computed(() => {
+  // An archived room takes no changes, and a pin is one.
+  if (threadWrite.value.archived) return false;
   if (ui.sidebarMode.value === "dms") return true;
   const me = selfNickIn(activeChannelRoomJid.value);
   if (!me || messaging.roomPresence.value[me] === undefined) return false;
@@ -964,7 +970,7 @@ async function joinActiveRoomWithPassword(password: string) {
         @refresh="communityEvents.refresh()"
         :save="saveCommunityEvent"
         @open-event-conversation="openEventConversation"
-        :can-join-room="isRoomInMyList"
+        :can-join-room="canJoinMeetingRoom"
         @join-meeting="joinMeetingFromCalendar"
         @cancel-series="(id) => communityEvents.cancel(id)"
         :cancel-instance="communityEvents.cancelInstance"

@@ -78,13 +78,22 @@ export function usePeoplePicker(options: PeoplePickerOptions) {
     });
   });
 
+  // One account however its address is written: a contact's or a search
+  // result's address can differ in case, or carry a resource, from the one
+  // the person was picked under.
+  const sameAccount = (jid: string) => {
+    const bare = barePeerJid(jid).toLowerCase();
+    return (person: Person) => barePeerJid(person.jid).toLowerCase() === bare;
+  };
+
   function isPicked(jid: string): boolean {
-    return picked.value.some((person) => person.jid === jid);
+    return picked.value.some(sameAccount(jid));
   }
 
   function toggle(person: Person) {
-    picked.value = isPicked(person.jid)
-      ? picked.value.filter((p) => p.jid !== person.jid)
+    const same = sameAccount(person.jid);
+    picked.value = picked.value.some(same)
+      ? picked.value.filter((p) => !same(p))
       : [...picked.value, person];
   }
 

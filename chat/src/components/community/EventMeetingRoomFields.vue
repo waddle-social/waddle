@@ -71,6 +71,7 @@ const ui = {
         label="Invite people"
         picked-label="People invited"
         hint="Search for people on this server, or pick from your contacts here."
+        none-offered="Nobody on this server matched. Only people on this server can be invited."
       />
       <p v-if="hasRoom" :class="f.caption">Someone you take off this list stays in the room until an owner removes them there.</p>
     </template>

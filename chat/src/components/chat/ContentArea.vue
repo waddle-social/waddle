@@ -567,6 +567,8 @@ function isPinnedMessage(msg: TimelineMessage): boolean {
 // server emits status-code-104 on owner-config set (separate
 // follow-up).
 const currentUserCanPin = computed(() => {
+  // An archived room takes no changes, and a pin is one.
+  if (roomArchived.value) return false;
   if (props.sidebarMode === "dms") return true;
   const me = props.currentUser;
   if (!me) return false;
@@ -1293,6 +1295,7 @@ const cls = {
             :edit-request="editRequest?.id === msg.id ? editRequest.n : 0"
             :can-moderate="currentUserCanModerate"
             :no-voice="roomClosedToUser"
+            :read-only="roomArchived"
             @edit="(id, body, m, r, lp, done) => emit('editMessage', id, body, m, r, lp, done)"
             @edit-closed="returnFocusToComposer"
             @retry-send="(id) => emit('retryMessage', id)"

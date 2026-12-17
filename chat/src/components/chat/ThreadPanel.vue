@@ -639,6 +639,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
             hide-thread-action
             :can-moderate="canModerate"
             :no-voice="noVoice"
+            :read-only="archived"
             :edit-request="editRequest?.id === message.id ? editRequest.n : 0"
             :call-room-jid="props.roomJid ?? null"
             :call-channel-id="props.channelId ?? null"
@@ -700,6 +701,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
               :hide-thread-action="!replyChildHasNestedThread(message)"
               :can-moderate="canModerate"
               :no-voice="noVoice"
+              :read-only="archived"
               :edit-request="editRequest?.id === message.id ? editRequest.n : 0"
               :call-room-jid="props.roomJid ?? null"
               :call-channel-id="props.channelId ?? null"

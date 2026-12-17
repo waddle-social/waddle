@@ -5,7 +5,7 @@
  * the server's refusals in plain words, when cancelling a date is
  * cancelling the event, and which rooms the room list has yet to load.
  */
-import type { CalendarMaster } from "./event-expansion";
+import { walkSeries, type CalendarMaster } from "./event-expansion";
 import { eventInputFromMaster, type Attendee, type CalendarDateValue, type CommunityEvent, type CommunityEventInput } from "./event-types";
 import { barePeerJid, jidDomainOrEmpty, jidLocalpart } from "./jid";
 import { mentionUriJid, xmppUri } from "../mentions";
@@ -180,6 +180,11 @@ export function eventPublishProblem(error: unknown): string {
  * event without a date that is running or still to come at `nowMs`.
  * Cancelling that date is cancelling the event, and the server refuses it
  * as a change of dates.
+ *
+ * Only said when the series was walked to the end its rule sets. A series
+ * without an end, or one too long to walk here, may have dates this did
+ * not see: the answer is then no, the change is sent, and the server,
+ * which decides, refuses it if it was the last date after all.
  */
 export function isLastRemainingOccurrence(
   group: CalendarMaster,
@@ -192,7 +197,10 @@ export function isLastRemainingOccurrence(
     master: { ...master, exdates: [...(master.exdates ?? []), seriesDate] },
     overrides,
   };
-  return nextMeetingOccurrence(without, nowMs) === undefined;
+  if (nextMeetingOccurrence(without, nowMs) !== undefined) return false;
+  // However far ahead: a date beyond what a meeting link looks for still counts.
+  const walk = walkSeries(without, { nowMs, horizonMs: Number.POSITIVE_INFINITY, maxCount: 1 });
+  return walk.ended && walk.instances.length === 0;
 }
 
 /**

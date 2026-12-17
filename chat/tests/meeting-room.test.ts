@@ -148,6 +148,32 @@ describe("isLastRemainingOccurrence", () => {
     expect(isLastRemainingOccurrence(group(master, [moved]), at(START), afterBoth)).toBe(true);
   });
 
+  test("a series too long to walk to its end is never said to be on its last date", () => {
+    // A daily series that began more than ten years ago and still runs:
+    // the walk stops before it reaches today, so it has seen no end.
+    const old = START - 4_000 * DAY;
+    const group = { master: series({ dtstart: at(old), dtend: at(old + HOUR), rrule: { freq: "DAILY" as const, untilMs: START + 30 * DAY } }), overrides: [] };
+    expect(isLastRemainingOccurrence(group, at(START), START - HOUR)).toBe(false);
+    // The same with a count the walk cannot use up.
+    const counted = { master: series({ dtstart: at(old), dtend: at(old + HOUR), rrule: { freq: "DAILY" as const, count: 4_100 } }), overrides: [] };
+    expect(isLastRemainingOccurrence(counted, at(START), START - HOUR)).toBe(false);
+  });
+
+  test("a series whose next date is years away is not on its last date", () => {
+    // Every six years: the next date is beyond what a meeting link looks
+    // ahead for, but the series goes on.
+    const group = { master: series({ rrule: { freq: "YEARLY" as const, interval: 6, count: 3 } }), overrides: [] };
+    expect(isLastRemainingOccurrence(group, at(START), START - HOUR)).toBe(false);
+    // Also when that far date is the series' very last.
+    const two = { master: series({ rrule: { freq: "YEARLY" as const, interval: 6, count: 2 } }), overrides: [] };
+    expect(isLastRemainingOccurrence(two, at(START), START - HOUR)).toBe(false);
+  });
+
+  test("a series walked to its end is on its last date when none is left", () => {
+    const until = { master: series({ rrule: { freq: "DAILY" as const, untilMs: START + HOUR } }), overrides: [] };
+    expect(isLastRemainingOccurrence(until, at(START), START - HOUR)).toBe(true);
+  });
+
   test("an event that does not repeat has one date", () => {
     expect(isLastRemainingOccurrence(group(series({ rrule: undefined })), at(START), before)).toBe(true);
   });

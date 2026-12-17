@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { computed, ref } from "vue";
 import type { PeoplePicker } from "../src/components/modals/use-people-picker";
+import type { UserSearchResult } from "../src/lib/chat-types";
 import { renderVueComponent } from "./helpers/render-vue-sfc";
 
 interface Person { jid: string; label: string }
 
 /** A picker's state, as `usePeoplePicker` returns it, without its search. */
-function picker(state: { picked?: Person[]; candidates?: Person[]; query?: string } = {}): PeoplePicker {
+function picker(state: { picked?: Person[]; candidates?: Person[]; query?: string; results?: UserSearchResult[] } = {}): PeoplePicker {
   const picked = ref(state.picked ?? []);
   return {
     query: ref(state.query ?? ""),
-    results: ref([]),
+    results: ref(state.results ?? []),
     picked,
     isSearching: ref(false),
     searchError: ref(""),
@@ -51,5 +52,19 @@ describe("PeoplePicker", () => {
   test("with nobody picked the status line gives the hint; a search with no match says so", async () => {
     expect(await render({ picker: picker(), hint: "Pick someone." })).toContain("Pick someone.");
     expect(await render({ picker: picker({ query: "zed" }), hint: "Pick someone." })).toContain("No accounts found in the directory.");
+  });
+
+  test("a search that found only accounts that cannot be picked says that nobody matched", async () => {
+    const found = [{ jid: "eve@elsewhere.example", username: "eve", display_name: "Eve" }] as UserSearchResult[];
+    const state = { query: "eve", results: found, candidates: [] };
+    const html = await render({ picker: picker(state), hint: "Pick someone." });
+    expect(html).toContain("Nobody you can add here matched.");
+    expect(html).not.toContain("Pick someone.");
+    // Also with someone picked already, where no hint would show.
+    const withPicked = await render({ picker: picker({ ...state, picked: [{ jid: "bob@example.com", label: "Bob" }] }) });
+    expect(withPicked).toContain("Nobody you can add here matched.");
+    // The form that owns the picker can say why.
+    expect(await render({ picker: picker(state), noneOffered: "Nobody on this server matched." }))
+      .toContain("Nobody on this server matched.");
   });
 });

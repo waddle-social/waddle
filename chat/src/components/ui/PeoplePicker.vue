@@ -22,6 +22,11 @@ defineProps<{
   seed?: Person | null;
   /** The status line while nothing is searched or picked. */
   hint?: string;
+  /**
+   * The status line when a search found accounts, but none that can be
+   * picked here (already there, or not ones this picker offers).
+   */
+  noneOffered?: string;
   autofocus?: boolean;
 }>();
 
@@ -91,6 +96,7 @@ const chipRemove = css({
     </template>
     <span v-else-if="picker.searchError.value">{{ picker.searchError.value }}</span>
     <span v-else-if="picker.query.value.trim() && !picker.results.value.length">No accounts found in the directory.</span>
+    <span v-else-if="picker.query.value.trim() && !picker.candidates.value.length">{{ noneOffered ?? "Nobody you can add here matched." }}</span>
     <span v-else-if="!picker.picked.value.length && hint">{{ hint }}</span>
   </div>
 </template>
