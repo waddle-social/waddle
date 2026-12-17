@@ -269,12 +269,9 @@ fn occurrence_end(
 fn end_instant(start: CalendarDateValue, end: Option<CalendarDateValue>) -> DateTime<Utc> {
     match (end, start) {
         (Some(end), _) => instant(end),
-        (None, CalendarDateValue::Date(_)) => {
-            let midnight = instant(start);
-            midnight
-                .checked_add_signed(TimeDelta::days(1))
-                .unwrap_or(midnight)
-        }
+        (None, CalendarDateValue::Date(_)) => instant(start)
+            .checked_add_signed(TimeDelta::days(1))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC),
         (None, CalendarDateValue::DateTime(at)) => at,
     }
 }
@@ -683,6 +680,14 @@ mod tests {
                 horizon
             ),
             SeriesEnd::At(at(2027, 2, 5, 22))
+        );
+    }
+
+    #[test]
+    fn the_last_day_there_is_ends_at_the_end_of_time() {
+        assert_eq!(
+            end_instant(CalendarDateValue::Date(NaiveDate::MAX), None),
+            DateTime::<Utc>::MAX_UTC
         );
     }
 

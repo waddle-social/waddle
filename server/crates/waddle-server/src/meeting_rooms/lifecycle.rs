@@ -115,6 +115,15 @@ mod tests {
     }
 
     #[test]
+    fn an_event_ending_at_the_end_of_time_is_never_due() {
+        let mut item = event(None);
+        item.master = item
+            .master
+            .with_dtend(chrono::DateTime::<chrono::Utc>::MAX_UTC);
+        assert_eq!(archive_due_ms(&item, at(1, 0)), None);
+    }
+
+    #[test]
     fn a_bounded_series_is_due_thirty_days_after_its_last_occurrence() {
         assert_eq!(
             archive_due_ms(&event(Some(daily().with_count(3))), at(1, 0)),
