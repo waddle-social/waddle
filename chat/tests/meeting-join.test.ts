@@ -260,6 +260,65 @@ describe("singleFlight", () => {
     expect(run).toHaveBeenCalledTimes(3);
   });
 
+  test("Join, away and back, Join again: the second press starts a join of its own", async () => {
+    // The calendar's Join as the shell wires it: one flight per room, each
+    // an open under the guard.
+    const guard = meetingOpenGuard();
+    const releases: (() => void)[] = [];
+    const opened: string[] = [];
+    const join = singleFlight(async (roomJid: string, flight) => {
+      const request = guard.begin();
+      flight.wantedWhile(request.isCurrent);
+      const { deps: d } = deps({
+        joinRoom: mock(() => new Promise<void>((resolve) => { releases.push(resolve); })),
+        isCurrent: request.isCurrent,
+        showRoom: mock(async () => { request.shown(); }),
+        joinCall: mock(() => { opened.push(roomJid); }),
+      });
+      return openMeetingRoom(d, roomJid, { joinCall: true });
+    });
+    const settle = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); };
+
+    const first = join(ROOM);
+    await settle();
+    // A second press while the first is wanted joins it.
+    expect(join(ROOM)).toBe(first);
+    expect(releases.length).toBe(1);
+
+    // Away and back before the join settles: the first is dropped for good.
+    guard.moved();
+    guard.moved();
+    const second = join(ROOM);
+    expect(second).not.toBe(first);
+    await settle();
+    expect(releases.length).toBe(2);
+
+    // The old join ends in nothing, and does not free the room's key from under the new one.
+    releases[0]!();
+    expect(await first).toBe("superseded");
+    expect(join(ROOM)).toBe(second);
+    expect(opened).toEqual([]);
+
+    releases[1]!();
+    expect(await second).toBe("opened");
+    expect(opened).toEqual([ROOM]);
+    // Settled: the key is free again.
+    expect(join(ROOM)).not.toBe(second);
+  });
+
+  test("a join dropped by a request for another room does not swallow a new press", async () => {
+    const guard = meetingOpenGuard();
+    const run = mock((_key: string, flight: { wantedWhile: (isWanted: () => boolean) => void }) => {
+      flight.wantedWhile(guard.begin().isCurrent);
+      return new Promise<string>(() => undefined);
+    });
+    const join = singleFlight(run);
+    const first = join(ROOM);
+    void join("other@muc.example.com");
+    expect(join(ROOM)).not.toBe(first);
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
   test("a failure frees the key", async () => {
     let fail = true;
     const once = singleFlight(async (key: string) => {
