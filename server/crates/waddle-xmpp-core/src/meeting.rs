@@ -23,9 +23,15 @@ pub const DEDICATED_ROOM: &str = "dedicated-room";
 /// Name of the application error condition of an archived room.
 pub const ARCHIVED: &str = "archived";
 
-/// Room information field (`muc#roominfo` result form) that says whether
-/// the room is archived. Read-only: no configuration form sets it.
+/// Field of the Waddle room metadata form in a room's disco#info that says
+/// whether the room is archived (`0` or `1`). Read-only: no configuration
+/// form sets it.
 pub const ROOMINFO_ARCHIVED_FIELD: &str = "{urn:waddle:roomconfig}archived";
+
+/// What a room owner or administrator is told when they try to destroy or
+/// delete a dedicated meeting room.
+pub const DESTROY_REFUSAL: &str =
+    "This room belongs to a calendar event. Cancel the event to remove it.";
 
 /// Prefix of the localpart of a dedicated meeting room.
 const ROOM_LOCALPART_PREFIX: &str = "event-";
@@ -124,7 +130,11 @@ mod tests {
             "event-4F0C6C1E-6C0B-4B9A-9D0F-0D6A3F6D2B11",
             "event-4f0c6c1e6c0b4b9a9d0f0d6a3f6d2b11",
         ] {
-            assert_eq!(MeetingRoomId::from_localpart(localpart), None, "{localpart}");
+            assert_eq!(
+                MeetingRoomId::from_localpart(localpart),
+                None,
+                "{localpart}"
+            );
         }
     }
 

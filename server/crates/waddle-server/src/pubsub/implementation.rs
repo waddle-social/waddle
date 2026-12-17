@@ -144,6 +144,29 @@ impl PubSubStorage for DatabasePubSubStorage {
             .map(|affected| affected > 0)
     }
 
+    async fn publish_item_if_unchanged(
+        &self,
+        owner: &BareJid,
+        node_name: &str,
+        read: &waddle_xmpp::pubsub::StoredItem,
+        item: &PubSubItem,
+    ) -> Result<bool, XmppError> {
+        conditional_retract_supported(node_name)?;
+        self.execute(
+                "UPDATE pubsub_items SET payload_xml = ? WHERE owner_jid = ? AND node_name = ? AND item_id = ? AND publisher_jid IS ? AND payload_xml IS ?",
+                crate::db_params![
+                    item.payload.as_ref().map(String::from),
+                    owner.to_string(),
+                    node_name,
+                    read.id.as_str(),
+                    read.publisher.as_ref().map(BareJid::to_string),
+                    read.payload_xml.clone(),
+                ],
+            )
+            .await
+            .map(|affected| affected > 0)
+    }
+
     async fn list_nodes(&self, owner: &BareJid) -> Result<Vec<String>, XmppError> {
         self.list_nodes_impl(owner).await
     }

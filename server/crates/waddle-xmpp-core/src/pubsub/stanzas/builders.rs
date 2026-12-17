@@ -145,7 +145,9 @@ pub fn build_pubsub_error(original_iq: &Iq, error: PubSubError) -> Iq {
         PubSubError::PresenceSubscriptionRequired | PubSubError::NotInRosterGroup => {
             (ErrorType::Auth, DefinedCondition::NotAuthorized)
         }
-        PubSubError::ClosedNode => (ErrorType::Cancel, DefinedCondition::NotAllowed),
+        PubSubError::ClosedNode | PubSubError::RoomArchived => {
+            (ErrorType::Cancel, DefinedCondition::NotAllowed)
+        }
         PubSubError::NodeExists | PubSubError::PreconditionNotMet => {
             (ErrorType::Cancel, DefinedCondition::Conflict)
         }
@@ -194,6 +196,8 @@ pub fn build_pubsub_error(original_iq: &Iq, error: PubSubError) -> Iq {
             Some(Element::builder("unsupported-access-model", NS_PUBSUB_ERRORS).build());
     } else if let PubSubError::ClosedNode = error {
         stanza_error.other = Some(Element::builder("closed-node", NS_PUBSUB_ERRORS).build());
+    } else if let PubSubError::RoomArchived = error {
+        stanza_error.other = Some(crate::meeting::archived_condition());
     } else if let PubSubError::NotSubscribed = error {
         stanza_error.other = Some(Element::builder("not-subscribed", NS_PUBSUB_ERRORS).build());
     } else if let PubSubError::InvalidSubscriptionId = error {

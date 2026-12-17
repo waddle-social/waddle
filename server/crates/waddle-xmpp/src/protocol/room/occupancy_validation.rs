@@ -9,6 +9,9 @@
 //!
 //! [XEP-0045 §7.4]: https://xmpp.org/extensions/xep-0045.html#message
 //!
+//! An archived room (`urn:waddle:meeting:0`) refuses every message of an
+//! occupant with `<not-allowed/>` and the `<archived/>` condition.
+//!
 //! It also enforces XEP-0045 §7.5: a visitor has no voice in a moderated
 //! room. Announcement rooms rely on this alone, so who may post is who the
 //! room reports as having voice.
@@ -24,7 +27,9 @@
 
 use super::super::handlers::errors::send_message_error;
 use super::context::RoomContext;
-use super::errors::{xep_0045_not_acceptable_reply, xep_0045_visitor_forbidden_reply};
+use super::errors::{
+    room_archived_reply, xep_0045_not_acceptable_reply, xep_0045_visitor_forbidden_reply,
+};
 use super::traits::{RoomHandler, RoomHandlerOutcome};
 use crate::types::Moderation;
 use xmpp_parsers::message::Message;
@@ -44,6 +49,13 @@ impl RoomHandler for OccupancyValidationHandler {
             let reply = xep_0045_not_acceptable_reply(message, ctx.room, ctx.sender_full);
             return RoomHandlerOutcome::Halt(vec![send_message_error(reply)]);
         };
+
+        // An archived room takes no new message from anybody, whatever
+        // their role: it is closed to new activity.
+        if ctx.room_archived {
+            let reply = room_archived_reply(message, ctx.room, ctx.sender_full);
+            return RoomHandlerOutcome::Halt(vec![send_message_error(reply)]);
+        }
 
         // XEP-0045 §7.5: visitors may not send messages in moderated
         // rooms. The legacy `RoomActor::BuildGroupchatBroadcast` path
@@ -111,6 +123,17 @@ mod tests {
         moderated: bool,
         msg: &mut Message,
     ) -> RoomHandlerOutcome {
+        run_in_room(room, sender, occupants, moderated, false, msg)
+    }
+
+    fn run_in_room(
+        room: &BareJid,
+        sender: &FullJid,
+        occupants: Vec<OccupantSnapshot>,
+        moderated: bool,
+        archived: bool,
+        msg: &mut Message,
+    ) -> RoomHandlerOutcome {
         let id_gen = FixedIdGenerator("fresh".to_string());
         let secret = OccupantIdSecret::for_testing(b"test-secret".to_vec());
         let ctx = RoomContext {
@@ -120,6 +143,7 @@ mod tests {
             durable_recipient_bare_jids: &[],
             mention_recipients: crate::protocol::room::MentionRecipients::Empty,
             room_moderated: moderated,
+            room_archived: archived,
             room_occupants_may_change_subject: false,
             room_members_only: false,
             pin_permission: crate::muc::PinPermission::default(),
@@ -175,6 +199,59 @@ mod tests {
         let parsed =
             StanzaError::try_from(err_elem.clone()).expect("typed StanzaError parses from element");
         assert_eq!(parsed.type_, ErrorType::Cancel);
+        assert_eq!(parsed.defined_condition, DefinedCondition::NotAcceptable);
+    }
+
+    #[test]
+    fn an_archived_room_refuses_a_message_from_any_occupant() {
+        let room = bare("event-1@conf.example.com");
+        let sender = full("alice@example.com/web");
+        for (affiliation, role) in [
+            (Affiliation::Member, Role::Participant),
+            (Affiliation::Owner, Role::Moderator),
+        ] {
+            let occupants = vec![OccupantSnapshot {
+                full_jid: sender.clone(),
+                nick: "alice".to_string(),
+                affiliation,
+                role,
+            }];
+            let mut msg = groupchat_to(&room, &sender, "one more thing");
+            let outcome = run_in_room(&room, &sender, occupants, false, true, &mut msg);
+            let reply = extract_error(&outcome);
+            assert_eq!(reply.type_, MessageType::Error);
+            assert_eq!(
+                reply.from.as_ref().map(|j| j.to_string()),
+                Some(room.to_string())
+            );
+            let err_elem = reply
+                .payloads
+                .iter()
+                .find(|p| p.name() == "error")
+                .expect("error payload present");
+            let parsed = StanzaError::try_from(err_elem.clone()).expect("typed StanzaError");
+            assert_eq!(parsed.type_, ErrorType::Cancel);
+            assert_eq!(parsed.defined_condition, DefinedCondition::NotAllowed);
+            assert!(parsed
+                .other
+                .as_ref()
+                .is_some_and(waddle_xmpp_core::meeting::is_archived_condition));
+        }
+    }
+
+    #[test]
+    fn an_archived_room_still_tells_a_non_occupant_it_is_not_one() {
+        let room = bare("event-1@conf.example.com");
+        let sender = full("alice@example.com/web");
+        let mut msg = groupchat_to(&room, &sender, "hi");
+        let outcome = run_in_room(&room, &sender, Vec::new(), false, true, &mut msg);
+        let reply = extract_error(&outcome);
+        let err_elem = reply
+            .payloads
+            .iter()
+            .find(|p| p.name() == "error")
+            .expect("error payload present");
+        let parsed = StanzaError::try_from(err_elem.clone()).expect("typed StanzaError");
         assert_eq!(parsed.defined_condition, DefinedCondition::NotAcceptable);
     }
 

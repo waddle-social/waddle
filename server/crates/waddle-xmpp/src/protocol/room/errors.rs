@@ -79,6 +79,30 @@ pub fn xep_0045_visitor_forbidden_reply(
     )
 }
 
+/// Build the `<not-allowed type='cancel'/>` reply, with the
+/// `<archived xmlns='urn:waddle:meeting:0'/>` application condition, for a
+/// message sent to an archived `room`: one closed to new activity.
+///
+/// The reply is addressed *from* the room's bare JID *to* the sender's
+/// full JID.
+pub fn room_archived_reply(incoming: &Message, room: &BareJid, sender: &FullJid) -> Message {
+    build_room_error_reply(incoming, room, sender, room_archived_error())
+}
+
+/// `<not-allowed/>` with the `<archived xmlns='urn:waddle:meeting:0'/>`
+/// application condition: what an archived room answers to anything that
+/// would add to it.
+pub fn room_archived_error() -> StanzaError {
+    let mut error = StanzaError::new(
+        ErrorType::Cancel,
+        DefinedCondition::NotAllowed,
+        "en",
+        "This room is archived and closed to new activity.",
+    );
+    error.other = Some(waddle_xmpp_core::meeting::archived_condition());
+    error
+}
+
 /// Internal: clone `incoming`, retag as `type='error'`, override
 /// addressing so the reply originates from `room` and targets the
 /// `sender` full JID, and attach the typed [`StanzaError`] payload.

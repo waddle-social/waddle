@@ -837,7 +837,10 @@ pub fn stamp_dedicated_room(vcalendar: &Element, room: Option<&BareJid>) -> Elem
         .children_mut()
         .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
     {
-        while vevent.remove_child("workspace", NODE_EVENT_PLANNING).is_some() {}
+        while vevent
+            .remove_child("workspace", NODE_EVENT_PLANNING)
+            .is_some()
+        {}
         while vevent.remove_child(DEDICATED_ROOM, NS_MEETING).is_some() {}
         if master_seen || vevent.get_child("recurrence-id", NS_XCAL).is_some() {
             continue;
@@ -1617,10 +1620,17 @@ mod tests {
             .get_child("vevent", NS_XCAL)
             .and_then(|event| event.get_child("dedicated-room", "urn:waddle:meeting:0"));
         assert!(marker.is_some(), "the master carries the marker");
-        assert_eq!(parse_vcalendar_event("standup", &xml).expect("event"), event);
+        assert_eq!(
+            parse_vcalendar_event("standup", &xml).expect("event"),
+            event
+        );
 
         let plain = build_vcalendar_with_event(&VEvent::new("standup", "Standup"));
-        assert!(!parse_vcalendar_event("standup", &plain).expect("event").dedicated_room);
+        assert!(
+            !parse_vcalendar_event("standup", &plain)
+                .expect("event")
+                .dedicated_room
+        );
     }
 
     #[test]

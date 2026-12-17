@@ -218,6 +218,7 @@ mod tests {
             durable_recipient_bare_jids: &[],
             mention_recipients: crate::protocol::room::MentionRecipients::Empty,
             room_moderated,
+            room_archived: false,
             room_occupants_may_change_subject,
             room_members_only: false,
             pin_permission: crate::muc::PinPermission::default(),

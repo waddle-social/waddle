@@ -145,6 +145,7 @@ pub use implementation::LeaveOutcome;
 pub use implementation::ListAffiliations;
 pub use implementation::ListOccupants;
 pub use implementation::LiveRosterRestoreError;
+pub use implementation::MarkArchived;
 pub use implementation::OccupancyWatermark;
 pub use implementation::OccupantCount;
 pub use implementation::OccupantInfo;

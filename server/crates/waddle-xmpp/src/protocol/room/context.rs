@@ -91,6 +91,12 @@ pub struct RoomContext<'a> {
     /// chain didn't, until this field landed (Copilot review on
     /// PR #279).
     pub room_moderated: bool,
+    /// True when the room is archived (`urn:waddle:meeting:0`): closed to
+    /// new activity. Frozen at dispatch start from `RoomConfig.archived`;
+    /// [`super::occupancy_validation::OccupancyValidationHandler`] refuses
+    /// every groupchat message to such a room, so pins, reactions, edits
+    /// and retractions are refused with it.
+    pub room_archived: bool,
     /// XEP-0045 §8.1 `muc#roomconfig_changesubject` (#1265 item 8):
     /// frozen at dispatch start from
     /// `RoomConfig.occupants_may_change_subject`; read by

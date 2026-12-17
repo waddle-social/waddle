@@ -2886,6 +2886,24 @@ impl kameo::message::Message<UnlockRoom> for RoomActor {
     }
 }
 
+/// Close the room to new activity (`urn:waddle:meeting:0`): set
+/// [`RoomConfig::archived`] on this incarnation. The durable record is the
+/// room's channel row, which a later incarnation is built from, so nothing
+/// is committed here. Idempotent; an archived room is never re-opened.
+pub struct MarkArchived;
+
+impl kameo::message::Message<MarkArchived> for RoomActor {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        _msg: MarkArchived,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.room.config.archived = true;
+    }
+}
+
 /// Replace the room config only if the config revision still matches the
 /// caller's attempted update. Used for best-effort rollback without clobbering
 /// a later successful rename, including identical-name updates.

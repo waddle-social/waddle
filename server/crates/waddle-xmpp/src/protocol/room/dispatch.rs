@@ -124,6 +124,7 @@ mod tests {
             durable_recipient_bare_jids: &[],
             mention_recipients: crate::protocol::room::MentionRecipients::Empty,
             room_moderated: false,
+            room_archived: false,
             room_occupants_may_change_subject: false,
             room_members_only: false,
             pin_permission: crate::muc::PinPermission::default(),

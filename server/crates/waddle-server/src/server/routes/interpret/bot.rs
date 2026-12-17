@@ -45,6 +45,7 @@ pub(super) struct BotGroupchatDispatch<'a> {
     pub(super) sender_full: &'a FullJid,
     pub(super) room_actor: Option<&'a ActorRef<RoomActor>>,
     pub(super) room_moderated: bool,
+    pub(super) room_archived: bool,
     pub(super) room_occupants_may_change_subject: bool,
     pub(super) room_members_only: bool,
     pub(super) pin_permission: waddle_xmpp::muc::PinPermission,
@@ -215,6 +216,7 @@ pub(super) async fn plan_bot_groupchat_message(
         // mention audience is resolved for occupant sends only.
         mention_recipients: waddle_xmpp::protocol::room::MentionRecipients::Empty,
         room_moderated: bot_ctx.room_moderated,
+        room_archived: bot_ctx.room_archived,
         room_occupants_may_change_subject: bot_ctx.room_occupants_may_change_subject,
         room_members_only: bot_ctx.room_members_only,
         pin_permission: bot_ctx.pin_permission,
@@ -674,6 +676,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
             sender_full: &bot_full,
             room_actor: Some(&room_actor),
             room_moderated: snapshot.config.moderated,
+            room_archived: snapshot.config.archived,
             room_occupants_may_change_subject: snapshot.config.occupants_may_change_subject,
             room_members_only: snapshot.config.members_only,
             pin_permission: snapshot.config.pin_permission,

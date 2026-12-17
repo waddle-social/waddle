@@ -138,6 +138,25 @@ pub trait PubSubStorage: Send + Sync + 'static {
         Err(XmppError::feature_not_implemented(None))
     }
 
+    /// Atomically replace an item's payload with `item`'s only while the
+    /// item is still exactly as `read`: the same publisher and the same
+    /// payload. The item keeps its publisher, its position in the node and
+    /// its publication time: this is the service rewriting what it stored
+    /// (stamping an event's room), not a new publication.
+    ///
+    /// `Ok(false)` when the item changed or is gone; nothing is written then.
+    /// The same contract as [`Self::retract_item_if_unchanged`]: never a
+    /// read followed by an unconditional write.
+    async fn publish_item_if_unchanged(
+        &self,
+        _owner: &BareJid,
+        _node_name: &str,
+        _read: &StoredItem,
+        _item: &PubSubItem,
+    ) -> Result<bool, XmppError> {
+        Err(XmppError::feature_not_implemented(None))
+    }
+
     /// Remove every item older than its node's `pubsub#item_expire`
     /// (XEP-0060 §16.4.4) as of `now`, returning what was removed so the
     /// caller can send the retraction notifications.

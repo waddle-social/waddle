@@ -590,7 +590,10 @@ mod tests {
             Some(at(2027, 2, 5, 22))
         );
         assert_eq!(
-            last_occurrence_end_by(&CalendarItem::new(VEvent::new("idea", "x")), at(2027, 1, 1, 0)),
+            last_occurrence_end_by(
+                &CalendarItem::new(VEvent::new("idea", "x")),
+                at(2027, 1, 1, 0)
+            ),
             None
         );
     }
