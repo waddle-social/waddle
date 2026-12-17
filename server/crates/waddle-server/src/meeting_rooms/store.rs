@@ -19,6 +19,12 @@ use crate::server::tenant_scope::TenantKey;
 const COLUMNS: &str =
     "id, meeting_event_id, meeting_organizer_jid, meeting_archive_due_ms, meeting_cancelled_at_ms, archived_at_ms";
 
+/// How many rooms of a tenant an organiser's events have that are neither
+/// cancelled nor archived.
+const OPEN_COUNT: &str = "SELECT COUNT(*) FROM channels WHERE tenant_id = ? \
+     AND channel_type = 'meeting' AND meeting_organizer_jid = ? \
+     AND meeting_cancelled_at_ms IS NULL AND archived_at_ms IS NULL";
+
 #[derive(Debug, Error)]
 pub(crate) enum MeetingStoreError {
     #[error(transparent)]
@@ -27,6 +33,10 @@ pub(crate) enum MeetingStoreError {
     Audit(#[from] AuditTrailError),
     #[error("meeting channel row {0} is not a meeting room's")]
     InvalidRow(String),
+    #[error("the organiser already has {0} open meeting rooms")]
+    TooManyRooms(u64),
+    #[error("the event's id still has the live room of another organiser's event")]
+    RoomOfAnotherEvent,
 }
 
 /// A dedicated meeting room as its channel row records it.
@@ -46,7 +56,7 @@ pub(crate) struct MeetingRoom {
 pub(crate) struct NewMeetingRoom<'a> {
     pub(crate) id: MeetingRoomId,
     pub(crate) event_id: &'a str,
-    pub(crate) organizer: Option<&'a BareJid>,
+    pub(crate) organizer: &'a BareJid,
     pub(crate) name: &'a str,
     pub(crate) archive_due_ms: Option<i64>,
 }
@@ -141,9 +151,7 @@ impl MeetingRoomStore {
             .guard()
             .await?
             .query(
-                "SELECT COUNT(*) FROM channels WHERE tenant_id = ? AND channel_type = 'meeting' \
-                 AND meeting_organizer_jid = ? AND meeting_cancelled_at_ms IS NULL \
-                 AND archived_at_ms IS NULL",
+                OPEN_COUNT,
                 crate::db_params![self.tenant.as_str(), organizer.to_string()],
             )
             .await?;
@@ -157,16 +165,23 @@ impl MeetingRoomStore {
     /// The live room of `new.event_id`: the one on record, else `new`,
     /// inserted with its `meeting_room_created` record. The partial unique
     /// index keeps a second writer from inserting another.
+    ///
+    /// A live room on record is the event's only if it has the event's
+    /// organiser; another's is [`MeetingStoreError::RoomOfAnotherEvent`], for
+    /// the caller to settle first. A new room is refused with
+    /// [`MeetingStoreError::TooManyRooms`] when the organiser already has
+    /// `limit` open ones, counted in the transaction that inserts it.
     pub(crate) async fn provision(
         &self,
         new: NewMeetingRoom<'_>,
+        limit: u64,
         now_ms: i64,
     ) -> Result<Provisioned, MeetingStoreError> {
         let room = MeetingRoom {
             id: new.id,
             jid: self.jid_of(new.id)?,
             event_id: new.event_id.to_owned(),
-            organizer: new.organizer.cloned(),
+            organizer: Some(new.organizer.clone()),
             archive_due_ms: new.archive_due_ms,
             cancelled_at_ms: None,
             archived_at_ms: None,
@@ -186,10 +201,23 @@ impl MeetingRoomStore {
                     crate::db_params![tenant.as_str(), inserted.event_id.as_str()],
                 )?;
                 if let Some(row) = existing {
+                    let room = decode(&row, &muc_domain)?;
+                    if room.organizer != inserted.organizer {
+                        return Err(MeetingStoreError::RoomOfAnotherEvent);
+                    }
                     return Ok(Provisioned {
-                        room: decode(&row, &muc_domain)?,
+                        room,
                         created: false,
                     });
+                }
+                let organizer = inserted.organizer.as_ref().map(BareJid::to_string);
+                let open = tx
+                    .query_one(OPEN_COUNT, crate::db_params![tenant.as_str(), organizer.clone()])?
+                    .map(|row| row.get::<i64>(0))
+                    .transpose()?
+                    .unwrap_or(0);
+                if u64::try_from(open).unwrap_or(0) >= limit {
+                    return Err(MeetingStoreError::TooManyRooms(limit));
                 }
                 let now = chrono::Utc::now().to_rfc3339();
                 tx.execute(
@@ -209,19 +237,16 @@ impl MeetingRoomStore {
                         now.clone(),
                         now,
                         inserted.event_id.as_str(),
-                        inserted.organizer.as_ref().map(BareJid::to_string),
+                        organizer,
                         inserted.archive_due_ms
                     ],
                 )?;
-                AuditTrailStore::append_meeting(
+                record(
                     tx,
-                    &MeetingAuditRecord {
-                        occurred_at_ms: now_ms,
-                        actor: MeetingActor::LifecycleService,
-                        event: MeetingAuditEvent::MeetingRoomCreated,
-                        event_id: inserted.event_id.clone(),
-                        room: Some(inserted.jid.clone()),
-                    },
+                    &inserted,
+                    MeetingActor::LifecycleService,
+                    MeetingAuditEvent::MeetingRoomCreated,
+                    now_ms,
                 )?;
                 Ok(Provisioned {
                     room: inserted,
@@ -231,13 +256,18 @@ impl MeetingRoomStore {
             .await;
         match written {
             Ok(provisioned) => Ok(provisioned),
+            Err(
+                refusal @ (MeetingStoreError::TooManyRooms(_)
+                | MeetingStoreError::RoomOfAnotherEvent),
+            ) => Err(refusal),
             // Another writer's insert won the unique index between this
             // transaction's read and its insert: theirs is the event's room.
             Err(error) => match self.live_for_event(&room.event_id).await? {
-                Some(room) => Ok(Provisioned {
-                    room,
+                Some(live) if live.organizer == room.organizer => Ok(Provisioned {
+                    room: live,
                     created: false,
                 }),
+                Some(_) => Err(MeetingStoreError::RoomOfAnotherEvent),
                 None => Err(error),
             },
         }
@@ -343,15 +373,12 @@ impl MeetingRoomStore {
                 if deleted == 0 {
                     return Ok(false);
                 }
-                AuditTrailStore::append_meeting(
+                record(
                     tx,
-                    &MeetingAuditRecord {
-                        occurred_at_ms: now_ms,
-                        actor,
-                        event: MeetingAuditEvent::MeetingRoomRemoved,
-                        event_id: room.event_id,
-                        room: Some(room.jid),
-                    },
+                    &room,
+                    actor,
+                    MeetingAuditEvent::MeetingRoomRemoved,
+                    now_ms,
                 )?;
                 Ok(true)
             })
@@ -388,15 +415,12 @@ impl MeetingRoomStore {
                 if archived == 0 {
                     return Ok(ArchiveOutcome::Unchanged);
                 }
-                AuditTrailStore::append_meeting(
+                record(
                     tx,
-                    &MeetingAuditRecord {
-                        occurred_at_ms: now_ms,
-                        actor: MeetingActor::LifecycleService,
-                        event: MeetingAuditEvent::MeetingRoomArchived,
-                        event_id: room.event_id,
-                        room: Some(room.jid),
-                    },
+                    &room,
+                    MeetingActor::LifecycleService,
+                    MeetingAuditEvent::MeetingRoomArchived,
+                    now_ms,
                 )?;
                 Ok(ArchiveOutcome::Archived)
             })
@@ -441,6 +465,26 @@ impl MeetingRoomStore {
         }
         Ok(rooms)
     }
+}
+
+/// Append the audit record of a change to `room`'s row, in its transaction.
+fn record(
+    tx: &mut WriteTransaction<'_, '_>,
+    room: &MeetingRoom,
+    actor: MeetingActor,
+    event: MeetingAuditEvent,
+    now_ms: i64,
+) -> Result<(), AuditTrailError> {
+    AuditTrailStore::append_meeting(
+        tx,
+        &MeetingAuditRecord {
+            occurred_at_ms: now_ms,
+            actor,
+            event,
+            event_id: room.event_id.clone(),
+            room: Some(room.jid.clone()),
+        },
+    )
 }
 
 /// Whether a call is in progress in `room`: a binding that has not ended.

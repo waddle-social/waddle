@@ -1,7 +1,5 @@
 use super::calendar_authority::is_calendar_owner;
-use super::community_rsvp::{
-    handle_community_rsvp_publish, is_rsvp_item_id, is_well_formed_rsvp_item,
-};
+use super::community_rsvp::{handle_community_rsvp_publish, is_well_formed_rsvp_item};
 use super::session_jid::session_bare_jid;
 use super::{
     build_pubsub_error, build_pubsub_publish_result, build_xmpp_error_response, iq_to_xml, warn,
@@ -10,6 +8,7 @@ use super::{
 use crate::meeting_rooms::{MeetingRooms, PublishRefusal, ROOMS_PER_ORGANISER};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_xmpp_core::xcal::is_rsvp_item_id;
 
 /// Publish to a community pubsub node — the XEP-0472 social feed at
 /// `urn:xmpp:pubsub-social-feed:1` or the xCal events node. Both live on
@@ -313,9 +312,6 @@ async fn publish_event(
         .and_then(|_| MeetingRooms::of(state, community_jid));
     let mut previous = None;
     if let (Some(meetings), Some(event_id)) = (meetings.as_ref(), event_id.as_ref()) {
-        if let Err(refusal) = meetings.prepare(&mut item, organiser.as_ref()).await {
-            return meeting_refusal(iq, refusal);
-        }
         previous = match store
             .get_items(community_jid, node, None, std::slice::from_ref(event_id))
             .await
@@ -329,6 +325,12 @@ async fn publish_event(
                 ))];
             }
         };
+        if let Err(refusal) = meetings
+            .prepare(&mut item, organiser.as_ref(), previous.as_ref())
+            .await
+        {
+            return meeting_refusal(iq, refusal);
+        }
     }
     let publish_result = match &organiser {
         Some(organiser) => {

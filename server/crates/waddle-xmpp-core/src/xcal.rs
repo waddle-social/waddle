@@ -61,6 +61,25 @@ pub const NS_XCAL: &str = "urn:ietf:params:xml:ns:xcal";
 /// we pin one for Waddle's deployment topology.
 pub const PUBSUB_NODE_EVENTS: &str = "urn:xmpp:calendar:0";
 
+/// Split the id of a reply item, `<uid>-rsvp-<localpart>`, into the uid of
+/// the event it answers and the localpart of the attendee who wrote it.
+/// `None` for any other id: an event's.
+#[must_use]
+pub fn parse_rsvp_item_id(item_id: &str) -> Option<(&str, &str)> {
+    let (master_uid, localpart) = item_id.rsplit_once("-rsvp-")?;
+    if localpart.is_empty() {
+        return None;
+    }
+    Some((master_uid, localpart))
+}
+
+/// Whether `item_id` has the shape of a reply item's id,
+/// `<uid>-rsvp-<localpart>`. Such an item is never an event.
+#[must_use]
+pub fn is_rsvp_item_id(item_id: &str) -> bool {
+    parse_rsvp_item_id(item_id).is_some()
+}
+
 /// `pubsub#type` form value the calendar node MUST advertise per
 /// the ProtoXEP §"Creating Calendars".
 pub const PUBSUB_TYPE_XCAL: &str = "urn:ietf:params:xml:ns:xcal";
