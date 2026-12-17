@@ -2056,7 +2056,10 @@ async fn a_version_seventeen_database_gains_meeting_rooms_and_keeps_its_channels
     assert_eq!(records[0].i64(1).expect("time"), 10);
     assert_eq!(records[0].text(4).expect("room"), "room@muc.a.example");
     assert_eq!(records[0].text(6).expect("call"), "room@muc.a.example");
-    assert_eq!(records[0].text(7).expect("payload"), "{\"event\":\"started\"}");
+    assert_eq!(
+        records[0].text(7).expect("payload"),
+        "{\"event\":\"started\"}"
+    );
     assert_eq!(records[1].text(0).expect("id"), "mod-1");
     assert_eq!(records[1].text(2).expect("kind"), "moderation");
     assert_eq!(records[1].text(5).expect("space"), "space@spaces.a.example");
@@ -2108,7 +2111,10 @@ async fn meeting_audit_records_name_no_call_and_no_space() {
         (None, None, Some("binding")),
     ] {
         let result = db
-            .execute(insert, tenant_params!["m3", Some(room), space, call, binding])
+            .execute(
+                insert,
+                tenant_params!["m3", Some(room), space, call, binding],
+            )
             .await;
         assert!(
             result.is_err(),
