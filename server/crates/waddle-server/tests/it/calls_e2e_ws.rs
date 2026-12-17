@@ -73,7 +73,9 @@ fn livekit_test_envs(ws_url: &str) -> Vec<(&str, &str)> {
     ]
 }
 
-async fn start_call_server(accounts: &[(&str, &str)]) -> (wiremock::MockServer, TestServer) {
+pub(super) async fn start_call_server(
+    accounts: &[(&str, &str)],
+) -> (wiremock::MockServer, TestServer) {
     let admin = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({})))

@@ -15,6 +15,7 @@
 
 use waddle_ws_test_support as ws_common;
 
+use super::calls_e2e_ws::start_call_server;
 use super::proto_calendar_authorship_ws::{
     admin_command, attribute, date_time, event_id, people_on, property, request_id, retract, setup,
     stored as stored_calendar, vcalendar, People, ACCOUNTS,
@@ -48,6 +49,7 @@ const NS_JINGLE: &str = "urn:xmpp:jingle:1";
 const NS_JINGLE_RTP: &str = "urn:xmpp:jingle:apps:rtp:1";
 const NS_MUJI: &str = "urn:xmpp:jingle:muji:0";
 const NS_LIVEKIT: &str = "urn:waddle:transports:livekit:0";
+const NS_CALL_THREAD: &str = "urn:waddle:call-thread:0";
 
 /// The events of this suite take place on 2030-06-05, 19:00 to 20:00 UTC.
 /// Their rooms are due to be archived 30 days after they end.
@@ -1419,4 +1421,118 @@ async fn the_sweep_admits_an_attendee_a_failed_grant_left_out() {
     assert_eq!(affiliation(&dave), Some("member"), "{dave:?}");
     let carol = enter(&mut people.carol, &room, "carol").await;
     assert_eq!(affiliation(&carol), Some("member"));
+}
+
+/// A real call: Bob advertises Muji content in the room, which archives the
+/// call's anchor there, and nobody ever connects to it.
+#[tokio::test]
+async fn cancelling_removes_a_room_whose_only_call_nobody_joined() {
+    let _guard = TEST_SERIAL.lock().await;
+    let (_sfu, server) = start_call_server(&ACCOUNTS).await;
+    let mut people = people_on(server).await;
+    let id = event_id();
+    assert!(is_result(&schedule(&mut people.bob, &id, &[]).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    enter(&mut people.bob, &room, "bob").await;
+
+    let calling = Presence::new(PresenceType::None)
+        .with_to(
+            format!("{room}/bob")
+                .parse::<xmpp_parsers::jid::Jid>()
+                .expect("JID"),
+        )
+        .with_payloads(vec![
+            Element::builder("x", ns::MUC).build(),
+            Element::builder("muji", NS_MUJI)
+                .append(
+                    Element::builder("content", NS_MUJI)
+                        .attr(attribute("creator"), "initiator")
+                        .attr(attribute("name"), "audio")
+                        .append(
+                            Element::builder("description", NS_JINGLE_RTP)
+                                .attr(attribute("media"), "audio")
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        ]);
+    send_stanza(&mut people.bob, calling).await;
+    people
+        .bob
+        .recv_matching(|frame| {
+            parse_frame(frame).is_some_and(|stanza| {
+                stanza.name() == "message" && stanza.has_child("call-thread", NS_CALL_THREAD)
+            })
+        })
+        .await
+        .expect("the call's anchor is broadcast");
+    let archived = people
+        .server
+        .sql_query(
+            "SELECT from_jid FROM mam_messages WHERE room_jid = ?",
+            &sql_params![room.as_str()],
+        )
+        .await;
+    assert_eq!(archived.len(), 1, "the anchor is in the archive");
+    assert_eq!(archived[0].get_str(0), room, "written by the room itself");
+
+    assert!(is_result(&retract(&mut people.bob, &id).await));
+    assert!(
+        meeting_row(&people.server, &room).await.is_none(),
+        "a call nobody joined is not use"
+    );
+}
+
+/// A `<vevent/>` that changes one occurrence has no room of its own, on an
+/// event with a dedicated room or without.
+#[tokio::test]
+async fn a_changed_occurrence_never_carries_a_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let created = admin_command(
+        &mut people.admin,
+        "urn:waddle:admin:channels:create:0",
+        &[("name", "standup")],
+    )
+    .await;
+    assert!(is_result(&created), "{created:?}");
+    let channel = format!("standup@{MUC_DOMAIN}");
+    let id = event_id();
+    let master = Draft {
+        summary: "Standup",
+        room: Some(&channel),
+        ..Draft::default()
+    };
+    let moved = Draft {
+        summary: "Standup, moved",
+        room: Some(&channel),
+        dedicated: true,
+        ..Draft::default()
+    };
+    let mut occurrence = vevent(&id, &moved);
+    occurrence.append_child(date_time("recurrence-id", "2030-06-05T19:00:00Z"));
+    let payload = pubsub_publish(
+        EVENTS_NODE,
+        &id,
+        vcalendar([vevent(&id, &master), occurrence]),
+    );
+    let answer = round_trip(
+        &mut people.bob,
+        set(&request_id("pub"), COMMUNITY_JID, payload),
+    )
+    .await;
+    assert!(is_result(&answer), "{answer:?}");
+
+    let calendar = stored_calendar(&mut people.bob, &id).await.expect("stored");
+    let vevents: Vec<&Element> = calendar
+        .children()
+        .filter(|child| child.is("vevent", NS_XCAL))
+        .collect();
+    assert_eq!(vevents.len(), 2);
+    assert_eq!(room_of(vevents[0]).as_deref(), Some(channel.as_str()));
+    assert!(!is_marked(vevents[0]));
+    assert_eq!(room_of(vevents[1]), None, "{:?}", vevents[1]);
+    assert!(!is_marked(vevents[1]), "{:?}", vevents[1]);
+    assert_eq!(rooms_of_event(&people.server, &id).await, 0);
 }

@@ -851,26 +851,53 @@ pub fn stamp_event_organizer(vcalendar: &Element, organizer: &BareJid) -> Elemen
 #[must_use]
 pub fn stamp_dedicated_room(vcalendar: &Element, room: Option<&BareJid>) -> Element {
     let mut stamped = vcalendar.clone();
-    let mut master_seen = false;
-    for vevent in stamped
-        .children_mut()
-        .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
-    {
-        while vevent
-            .remove_child("workspace", NODE_EVENT_PLANNING)
-            .is_some()
-        {}
-        while vevent.remove_child(DEDICATED_ROOM, NS_MEETING).is_some() {}
-        if master_seen || vevent.get_child("recurrence-id", NS_XCAL).is_some() {
+    for (vevent, master) in vevents_mut(&mut stamped) {
+        strip_room(vevent);
+        if !master {
             continue;
         }
-        master_seen = true;
         if let Some(room) = room {
             vevent.append_child(workspace_element(room));
         }
         vevent.append_child(dedicated_room_marker());
     }
     stamped
+}
+
+/// A copy of a `<vcalendar/>` whose `<vevent/>`s that change single
+/// occurrences carry neither a room nor the dedicated-room marker: an
+/// occurrence has no room of its own, it resolves to the master's. The
+/// master and everything else are kept as sent.
+#[must_use]
+pub fn without_occurrence_rooms(vcalendar: &Element) -> Element {
+    let mut stripped = vcalendar.clone();
+    for (vevent, master) in vevents_mut(&mut stripped) {
+        if !master {
+            strip_room(vevent);
+        }
+    }
+    stripped
+}
+
+/// Each `<vevent/>` of `vcalendar`, with whether it is the master.
+fn vevents_mut(vcalendar: &mut Element) -> impl Iterator<Item = (&mut Element, bool)> {
+    let mut master_seen = false;
+    vcalendar
+        .children_mut()
+        .filter(|child| child.name() == "vevent" && child.ns() == NS_XCAL)
+        .map(move |vevent| {
+            let master = !master_seen && vevent.get_child("recurrence-id", NS_XCAL).is_none();
+            master_seen |= master;
+            (vevent, master)
+        })
+}
+
+fn strip_room(vevent: &mut Element) {
+    while vevent
+        .remove_child("workspace", NODE_EVENT_PLANNING)
+        .is_some()
+    {}
+    while vevent.remove_child(DEDICATED_ROOM, NS_MEETING).is_some() {}
 }
 
 fn workspace_element(room: &BareJid) -> Element {
