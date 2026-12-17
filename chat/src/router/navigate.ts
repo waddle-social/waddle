@@ -7,6 +7,7 @@ import { eventsRoute } from "./routes/events";
 import { feedRoute } from "./routes/feed";
 import { groupDmRoomRoute } from "./routes/group-dm-room";
 import { homeRoute } from "./routes/home";
+import { meetRoute } from "./routes/meet";
 import { membersRoute } from "./routes/members";
 import { roomsRoute } from "./routes/rooms";
 import { settingsRoute } from "./routes/settings";
@@ -45,6 +46,8 @@ function buildPath(match: RouteMatch): string {
       return storiesRoute.href();
     case "events":
       return eventsRoute.href();
+    case "meet":
+      return meetRoute.href({ params: match.params });
     case "threads":
       return threadsRoute.href();
     case "unread":

@@ -37,6 +37,15 @@ describe("applyMatchToShellState", () => {
     expect(ui.showPinnedPanel.value).toBe(false);
   });
 
+  test("a meeting link opens the meeting page, off any community surface", () => {
+    const ui = useChatShellState();
+    applyMatchToShellState(ui, { id: "events" } as RouteMatch);
+    applyMatchToShellState(ui, { id: "meet", params: { eventId: "standup" } });
+    expect(ui.activePage.value).toBe("meeting");
+    expect(ui.activeCommunitySurface.value).toBeNull();
+    expect(ui.showPinnedPanel.value).toBe(false);
+  });
+
   test("dm routes switch to the DM sidebar and carry the pinned flag", () => {
     const ui = useChatShellState();
     applyMatchToShellState(ui, {
@@ -260,6 +269,40 @@ describe("useRouteSync applyRouteTarget", () => {
     expect(h.clearMessages).toHaveBeenCalledTimes(1);
     expect(h.clearPendingChannelRoomJidSelection).toHaveBeenCalledTimes(1);
     h.scope.stop();
+  });
+
+  test("a meeting link keeps the conversation loaded behind it and keeps its URL", async () => {
+    const pushed: string[] = [];
+    const originalWindow = globalThis.window;
+    globalThis.window = {
+      location: { pathname: "/meet/standup", search: "" },
+      history: { state: null, pushState: (_s: unknown, _t: string, url: string) => pushed.push(url), replaceState: (_s: unknown, _t: string, url: string) => pushed.push(url) },
+    } as unknown as Window & typeof globalThis;
+    try {
+      const h = makeHarness();
+      h.activeChannelId.value = "general";
+      h.activeThreadStack.value = ["t1"];
+      h.activeRightPanel.value = "thread";
+
+      await h.routeSync.applyRouteTarget({ id: "meet", params: { eventId: "standup" } }, h.routeSync.beginRouteRequest());
+
+      expect(h.ui.activePage.value).toBe("meeting");
+      expect(h.activeChannelId.value).toBe("general");
+      expect(h.activeThreadStack.value).toEqual([]);
+      expect(h.activeRightPanel.value).toBeNull();
+      expect(h.clearMessages).not.toHaveBeenCalled();
+      // Connection bootstrap and panel watchers resync the URL: the link stays.
+      h.routeSync.updateUrl();
+      expect(pushed).toEqual([]);
+      // The same call does move the URL for a page that owns one.
+      h.ui.activePage.value = "members";
+      h.routeSync.updateUrl();
+      expect(pushed).toEqual(["/members"]);
+      h.scope.stop();
+    } finally {
+      if (originalWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+      else globalThis.window = originalWindow;
+    }
   });
 
   test.each(["rooms", "members", "feed", "events", "unread"] as const)("%s route keeps the conversation loaded behind the view", async (id) => {

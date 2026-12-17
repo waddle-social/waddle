@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
-import { knownChannelIdForRoomJid } from "@/lib/channel-room";
+import { isTrustedManagedRoomJid, knownChannelIdForRoomJid } from "@/lib/channel-room";
+import { callIsInRoom, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
@@ -40,6 +41,7 @@ import ThreadsView from "@/components/chat/ThreadsView.vue";
 import UnreadView from "@/components/chat/UnreadView.vue";
 import FeedPane from "@/components/community/FeedPane.vue";
 import EventsPane from "@/components/community/EventsPane.vue";
+import MeetingLinkPage from "@/components/community/MeetingLinkPage.vue";
 import ChatAppModals from "@/components/chat/ChatAppModals.vue";
 import ChatMobileDrawers from "@/components/chat/ChatMobileDrawers.vue";
 import ContentArea from "@/components/chat/ContentArea.vue";
@@ -67,7 +69,7 @@ import CallAudioPlaybackPrompt from "@/components/calls/CallAudioPlaybackPrompt.
 import CurrentCallPanel from "@/components/calls/CurrentCallPanel.vue";
 import { buildHref, navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
 import { buildHomeDashboardProps } from "@/home/dashboard-props";
-import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
+import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
 import { selfRoomNick } from "@/lib/avatars/author-jid";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
@@ -235,6 +237,8 @@ const mucCallTerminatePendingStore = useStore($mucCallTerminatePendingSessions);
 const mucCallMediaStore = useStore($mucCallMedia);
 const dmCallActivitiesStore = useStore($dmCallActivities);
 const activityGroupCallStarting = ref(false);
+/** The room whose call is being started, while `activityGroupCallStarting`. */
+let activityGroupCallStartingRoom: string | null = null;
 const callParticipantCounts = computed<Record<string, number>>(() => {
   return mucCallParticipantCounts(retainedMucCallParticipantsStore.value);
 });
@@ -554,6 +558,7 @@ function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?
     isBusy: isGroupCallBusy,
     setStarting: (next) => {
       activityGroupCallStarting.value = next;
+      activityGroupCallStartingRoom = next ? roomJid : null;
     },
     getSender: getMucCallSender,
     getSelfNick: () => selfNickIn(roomJid),
@@ -582,6 +587,75 @@ const routeMatch = useRouteMatch();
 const adminPanelFromUrl = computed<AdminPanel>(() =>
   routeMatch.value.id === "admin" ? routeMatch.value.params.panel : "users",
 );
+
+// ── Meeting links ───────────────────────────────────────────────────
+// `/meet/<event id>` lands on the event's meeting page; like the admin
+// panel, the event id is read straight from the route match.
+const meetingEventId = computed(() =>
+  routeMatch.value.id === "meet" ? routeMatch.value.params.eventId : null,
+);
+/** Whether `roomJid` is in the room list and not one the user left. */
+function isRoomInMyList(roomJid: string): boolean {
+  const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  return waddles.channels.value.some((channel) => channel.id === channelId && !channel.hasLeft);
+}
+let meetingOpenRequests = 0;
+/** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
+function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
+  const listedChannelId = () => knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  // The join can take seconds. It goes on to the room and the call only
+  // if this is still the latest request and the user is still where they
+  // asked from; once the room is shown, being there is the point.
+  const request = ++meetingOpenRequests;
+  const from = { page: ui.activePage.value, surface: ui.activeCommunitySurface.value, eventId: meetingEventId.value };
+  let shown = false;
+  return openMeetingRoom({
+    isCurrent: () => request === meetingOpenRequests && (shown || (
+      ui.activePage.value === from.page
+      && ui.activeCommunitySurface.value === from.surface
+      && meetingEventId.value === from.eventId
+    )),
+    // A room the user was just added to shows up through their bookmarks.
+    reloadRooms: () => waddles.loadStructure(jidLocalpart(roomJid)),
+    hasLeftRoom: () => {
+      const channelId = listedChannelId();
+      return waddles.channels.value.some((channel) => channel.id === channelId && channel.hasLeft);
+    },
+    joinRoom: async () => {
+      const client = xmppClient.value;
+      if (!client) throw new Error("Not connected");
+      await client.ensureJoined(roomJid, { userInitiated: true });
+    },
+    showRoom: async () => {
+      // A managed room missing from the list is shown once the list has it.
+      if (listedChannelId() === null && !isTrustedManagedRoomJid(roomJid, managedMucDomain.value)) return false;
+      // The room is on screen at once; its history loads behind the call.
+      void selectChannelByRoomJid(roomJid);
+      shown = true;
+      return true;
+    },
+    joinCall: () => {
+      if (!isGroupCallBusy()) {
+        joinRoomCallFromActivity(roomJid, { audio: true, video: false });
+        return;
+      }
+      // Already in, or on the way into, this meeting's call: nothing to say.
+      const starting = activityGroupCallStartingRoom;
+      if (callIsInRoom($callState.get(), roomJid) || (starting !== null && bareJidKey(starting) === bareJidKey(roomJid))) return;
+      toast({ id: "meeting-call-busy", title: "You're already in a call", description: "Leave it to join this meeting." });
+    },
+  }, roomJid, options);
+}
+/**
+ * Join from an event card, which has no place of its own for a refusal.
+ * One join per room at a time: a second press while the first is on its
+ * way joins that one.
+ */
+const joinMeetingFromCalendar = singleFlight(async (roomJid: string) => {
+  const problem = meetingRoomOpenProblem(await openMeeting(roomJid, { joinCall: true }));
+  if (problem) toast({ id: "meeting-join-problem", tone: "danger", title: problem });
+});
+
 function onAdminNavigate(match: AdminMatch) {
   navigate(match);
 }
@@ -805,6 +879,17 @@ async function joinActiveRoomWithPassword(password: string) {
           />
         </div>
       </template>
+      <MeetingLinkPage
+        v-else-if="ui.activePage.value === 'meeting' && meetingEventId"
+        :event-id="meetingEventId"
+        :calendar="communityEvents.calendarItems.value"
+        :has-loaded="communityEvents.hasLoaded.value"
+        :error="communityEvents.error.value"
+        :open-room="openMeeting"
+        @refresh="communityEvents.refresh()"
+        @open-events="openCommunitySurface('events')"
+        @open-nav="goBack()"
+      />
       <FeedPane
         v-else-if="ui.activeCommunitySurface.value === 'feed'"
         :entries="socialFeed.entries.value"
@@ -842,10 +927,13 @@ async function joinActiveRoomWithPassword(password: string) {
         :server-base-url="connectionStore.activeServerUrl"
         :session-id="connectionStore.session?.session_id ?? null"
         :find-master="communityEvents.findMaster"
+        :calendar="communityEvents.calendarItems.value"
         @refresh="communityEvents.refresh()"
         @post="(input) => communityEvents.post(input)"
         @edit="(id, input) => communityEvents.edit(id, input)"
         @open-event-conversation="openEventConversation"
+        :can-join-room="isRoomInMyList"
+        @join-meeting="joinMeetingFromCalendar"
         @cancel-series="(id) => communityEvents.cancel(id)"
         @cancel-instance="(uid, dtstart) => communityEvents.cancelInstance(uid, dtstart)"
         @rsvp="(event, partstat) => onCommunityRsvp(event, partstat)"

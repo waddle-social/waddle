@@ -83,6 +83,33 @@ describe("useCommunityEvents", () => {
     expect(events.events.value.map((e) => e.id)).toEqual(["ongoing", "soon", "later", "past"]);
   });
 
+  test("hasLoaded tells an empty calendar from one not fetched yet", async () => {
+    const client = makeClient([]);
+    const xmppClient = ref<BrowserXmppClient | null>(null);
+    const events = useCommunityEvents(xmppClient, { communityJid: ref<string | null>(COMMUNITY) });
+    expect(events.hasLoaded.value).toBe(false);
+    // No client yet: nothing was fetched.
+    expect(await events.refresh()).toBe(false);
+    expect(events.hasLoaded.value).toBe(false);
+
+    xmppClient.value = client;
+    client.fetchCommunityEvents.mockImplementationOnce(() => Promise.reject(new Error("no answer")));
+    expect(await events.refresh()).toBe(false);
+    expect(events.hasLoaded.value).toBe(false);
+
+    expect(await events.refresh()).toBe(true);
+    expect(events.hasLoaded.value).toBe(true);
+    expect(events.events.value).toEqual([]);
+
+    // A later failure keeps what was loaded.
+    client.fetchCommunityEvents.mockImplementationOnce(() => Promise.reject(new Error("no answer")));
+    await events.refresh();
+    expect(events.hasLoaded.value).toBe(true);
+
+    events.clear();
+    expect(events.hasLoaded.value).toBe(false);
+  });
+
   test("post appends locally and rejects empty summary", async () => {
     const client = makeClient([]);
     const events = useCommunityEvents(ref<BrowserXmppClient | null>(client), {

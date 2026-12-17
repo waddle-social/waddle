@@ -17,7 +17,7 @@ import OutgoingCallToast from "@/components/calls/OutgoingCallToast.vue";
 import { seedInbox } from "./inbox-preview";
 import { seedSettings } from "./settings-preview";
 import { seedAdmin } from "./admin-preview";
-import { seedEvents } from "./seed-events";
+import { seedEvents, seedMeeting } from "./seed-events";
 import { seedFeed } from "./seed-feed";
 import { seedPeople } from "./seed-people";
 import EventPlanningPreview from "./EventPlanningPreview.vue";
@@ -102,6 +102,7 @@ function seed(c: ChatAppController) {
   if (screen.startsWith("dm")) seedDm(c);
   // Community pages (events-*, feed-*, members-*, rooms-*, dialog-*): each seeder ignores other screens.
   seedEvents(c, screen);
+  seedMeeting(c, screen);
   seedFeed(c, screen);
   seedPeople(c, screen);
   if (screen === "jump") c.ui.showQuickSwitcher.value = true;

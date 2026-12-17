@@ -83,6 +83,8 @@ export function useCommunityEvents(
 ) {
   const events = ref<CommunityEvent[]>([]);
   const isLoading = ref(false);
+  /** A fetch has answered: an empty calendar is empty, not still loading. */
+  const hasLoaded = ref(false);
   const isPosting = ref(false);
   const error = ref<string | null>(null);
   /** Whether this account is a community owner, asked at each refresh. */
@@ -129,6 +131,7 @@ export function useCommunityEvents(
     if (!client || !jid) {
       events.value = [];
       isCommunityOwner.value = false;
+      hasLoaded.value = false;
       return false;
     }
     const requestId = ++fetchRequestId;
@@ -142,6 +145,7 @@ export function useCommunityEvents(
       if (requestId !== fetchRequestId || client !== xmppClient.value) return false;
       events.value = fetched;
       isCommunityOwner.value = owner;
+      hasLoaded.value = true;
       return true;
     } catch (err) {
       if (requestId === fetchRequestId) {
@@ -305,6 +309,7 @@ export function useCommunityEvents(
     fetchRequestId += 1;
     events.value = [];
     isCommunityOwner.value = false;
+    hasLoaded.value = false;
     error.value = null;
     isLoading.value = false;
     isPosting.value = false;
@@ -315,6 +320,7 @@ export function useCommunityEvents(
     calendarItems,
     isCommunityOwner,
     isLoading,
+    hasLoaded,
     isPosting,
     error,
     refresh,

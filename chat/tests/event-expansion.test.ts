@@ -12,7 +12,10 @@ import {
 import {
   dateTimeValue,
   dateValue,
+  DEFAULT_EVENT_DURATION_MS,
   eventOverlapsRange,
+  eventRunningEndMs,
+  isEventUpcomingOrOngoing,
   localDayRange,
 } from "../src/lib/xmpp/event-calendar";
 import type { CalendarDateValue, CommunityEvent } from "../src/lib/xmpp/event-types";
@@ -249,6 +252,37 @@ describe("expandInstances", () => {
     expect(eventOverlapsRange(event, june6.startMs, june6.endMs)).toBe(true);
     expect(eventOverlapsRange(event, june7.startMs, june7.endMs)).toBe(true);
     expect(eventOverlapsRange(event, june8.startMs, june8.endMs)).toBe(false);
+  });
+});
+
+describe("an occurrence with no end time", () => {
+  const start = Date.parse("2026-06-05T19:00:00Z");
+  const open = master({ dtstart: dateTimeValue(start), dtend: undefined });
+
+  test("runs for the default duration", () => {
+    expect(DEFAULT_EVENT_DURATION_MS).toBe(3_600_000);
+    expect(eventRunningEndMs(open)).toBe(start + DEFAULT_EVENT_DURATION_MS);
+    expect(isEventUpcomingOrOngoing(open, start + 30 * 60_000)).toBe(true);
+    expect(isEventUpcomingOrOngoing(open, start + DEFAULT_EVENT_DURATION_MS)).toBe(false);
+  });
+
+  test("a stated end or an all-day date still decides", () => {
+    expect(eventRunningEndMs(master())).toBe(Date.parse("2026-06-05T22:00:00Z"));
+    const allDay = master({ dtstart: dateValue("2026-06-05"), dtend: undefined });
+    expect(eventRunningEndMs(allDay)).toBe(new Date(2026, 5, 6).getTime());
+    expect(eventRunningEndMs(master({ dtstart: undefined, dtend: undefined }))).toBeNull();
+  });
+
+  test("it still occupies only its start on the calendar grid", () => {
+    expect(eventOverlapsRange(open, start + 1, start + DEFAULT_EVENT_DURATION_MS)).toBe(false);
+  });
+
+  test("a recurring one stays in the expansion while it runs", () => {
+    const daily = { master: { ...open, rrule: { freq: "DAILY" as const, count: 3 } }, overrides: [] };
+    const running = expandInstances(daily, { nowMs: start + 30 * 60_000, horizonMs: HORIZON });
+    expect(running.map((instance) => ms(instance.dtstart))).toEqual([start, start + 86_400_000, start + 2 * 86_400_000]);
+    const over = expandInstances(daily, { nowMs: start + DEFAULT_EVENT_DURATION_MS, horizonMs: HORIZON });
+    expect(over.map((instance) => ms(instance.dtstart))).toEqual([start + 86_400_000, start + 2 * 86_400_000]);
   });
 });
 

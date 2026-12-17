@@ -65,6 +65,22 @@ export function eventBounds(event: CommunityEvent): CalendarEventBounds | null {
   return { startMs, endMs, isAllDay };
 }
 
+/** How long a timed event with no end counts as running. */
+export const DEFAULT_EVENT_DURATION_MS = 60 * 60_000;
+
+/**
+ * When `event` stops being ongoing. Unlike `eventBounds`, which places an
+ * event with no end at its start on the calendar grid, an event with no end
+ * runs for the default duration: it is still "now" a minute after it starts.
+ */
+export function eventRunningEndMs(event: CommunityEvent): number | null {
+  const bounds = eventBounds(event);
+  if (!bounds) return null;
+  const statedEndMs = event.dtend ? calendarDateStartMs(event.dtend) : Number.NaN;
+  if (bounds.isAllDay || (Number.isFinite(statedEndMs) && statedEndMs > bounds.startMs)) return bounds.endMs;
+  return bounds.startMs + DEFAULT_EVENT_DURATION_MS;
+}
+
 export function eventOverlapsRange(
   event: CommunityEvent,
   rangeStartMs: number,
@@ -76,9 +92,8 @@ export function eventOverlapsRange(
 }
 
 export function isEventUpcomingOrOngoing(event: CommunityEvent, nowMs: number = Date.now()): boolean {
-  const bounds = eventBounds(event);
-  if (!bounds) return false;
-  return bounds.endMs > nowMs;
+  const endMs = eventRunningEndMs(event);
+  return endMs !== null && endMs > nowMs;
 }
 
 export function sortEventsUpcomingFirst(

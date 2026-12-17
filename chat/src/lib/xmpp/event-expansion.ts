@@ -23,7 +23,7 @@ import {
   calendarDateKey,
   calendarDateStartMs,
   dateTimeValue,
-  eventBounds,
+  eventRunningEndMs,
 } from "./event-calendar";
 import type { CalendarDateValue, CommunityEvent, Weekday } from "./event-types";
 
@@ -59,8 +59,8 @@ interface ExpandInstancesOptions {
 
 /**
  * Expand a CalendarMaster into upcoming `CommunityEvent` instances.
- * Occurrences whose effective end is not after `nowMs` are dropped,
- * so ongoing spanning events are retained. The returned list is
+ * Occurrences that are over by `nowMs` are dropped (`eventRunningEndMs`),
+ * so ongoing ones are retained, including one with no end time. The returned list is
  * sorted ascending by DTSTART.
  */
 export function expandInstances(
@@ -78,7 +78,7 @@ export function expandInstances(
     return [{ ...master }];
   }
   if (!master.rrule) {
-    if ((eventBounds(master)?.endMs ?? 0) <= nowMs) return [];
+    if ((eventRunningEndMs(master) ?? 0) <= nowMs) return [];
     return [{ ...master }];
   }
 
@@ -120,7 +120,7 @@ export function expandInstances(
         const instance = override
           ? applyOverride(master, override, cursor)
           : occurrenceFromMaster(master, cursor);
-        if ((eventBounds(instance)?.endMs ?? 0) > nowMs) {
+        if ((eventRunningEndMs(instance) ?? 0) > nowMs) {
           out.push(instance);
           emitted += 1;
         }
@@ -238,7 +238,8 @@ function occurrenceFromMaster(master: CommunityEvent, dtstart: CalendarDateValue
   };
 }
 
-function applyOverride(
+/** The occurrence of `master` at `recurrenceId`, as `override` changes it. */
+export function applyOverride(
   master: CommunityEvent,
   override: CommunityEvent,
   recurrenceId: CalendarDateValue,
