@@ -29,13 +29,22 @@ pub(crate) struct XmppChannelRecord {
     /// upsert leaves it as stored. Never serialized.
     #[serde(skip)]
     pub room_secret: Option<waddle_xmpp::muc::RoomSecretHash>,
+    /// Whether the room is closed to new activity (`urn:waddle:meeting:0`):
+    /// the row's `archived_at_ms` is set. Only the meeting lifecycle sets it.
+    pub archived: bool,
     pub created_at: String,
     pub updated_at: Option<String>,
 }
 
 impl XmppChannelRecord {
+    /// Whether this is the dedicated room of a calendar event.
+    pub(crate) fn is_meeting(&self) -> bool {
+        self.channel_type == waddle_xmpp::ChannelType::Meeting.as_str()
+    }
+
     /// The room configuration a managed channel's room actor starts from,
-    /// including after a dormant room was evicted.
+    /// at startup and after a dormant room was evicted. The one place the
+    /// catalog row becomes a configuration.
     pub(crate) fn room_config(&self) -> waddle_xmpp::muc::RoomConfig {
         waddle_xmpp::muc::RoomConfig {
             name: self.name.clone(),
@@ -49,6 +58,7 @@ impl XmppChannelRecord {
             // the channel's last-saved value even after eviction.
             pin_permission: self.pin_permission,
             room_secret: self.room_secret.clone(),
+            archived: self.archived,
             ..Default::default()
         }
     }
@@ -110,7 +120,16 @@ fn effective_members_only(channel_type: &str, members_only: bool) -> bool {
     members_only
         || matches!(
             waddle_xmpp::ChannelType::parse(channel_type),
-            Some(waddle_xmpp::ChannelType::GroupDm)
+            Some(waddle_xmpp::ChannelType::GroupDm | waddle_xmpp::ChannelType::Meeting)
+        )
+}
+
+/// A group conversation and an event's dedicated room are never listed.
+fn effective_public_room(channel_type: &str, public_room: bool) -> bool {
+    public_room
+        && !matches!(
+            waddle_xmpp::ChannelType::parse(channel_type),
+            Some(waddle_xmpp::ChannelType::Meeting)
         )
 }
 
@@ -129,6 +148,7 @@ fn parse_channel_record(row: &RowValues) -> Result<XmppChannelRecord, String> {
     let raw_channel_type = db_string(row, 3, "channel_type")?;
     let channel_type = canonical_channel_type(&raw_channel_type).to_string();
     let members_only = effective_members_only(&channel_type, db_bool(row, 9, "members_only")?);
+    let public_room = effective_public_room(&channel_type, db_bool(row, 10, "public_room")?);
     Ok(XmppChannelRecord {
         id: db_string(row, 0, "id")?,
         name: db_string(row, 1, "name")?,
@@ -138,8 +158,11 @@ fn parse_channel_record(row: &RowValues) -> Result<XmppChannelRecord, String> {
         is_default: db_bool(row, 5, "is_default")?,
         pin_permission,
         members_only,
-        public_room: db_bool(row, 10, "public_room")?,
+        public_room,
         room_secret: db_optional_room_secret(row, 11)?,
+        archived: !row_value(row, 12)
+            .map_err(|e| format!("Failed to get archived_at_ms: {e}"))?
+            .is_null(),
         created_at: db_string(row, 7, "created_at")?,
         updated_at: db_optional_string(row, 8, "updated_at")?,
     })
@@ -153,7 +176,7 @@ pub(crate) async fn get_xmpp_channel(
     let row = actor
         .ask(DbQueryOne {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms
                 FROM channels
                 WHERE tenant_id = ? AND id = ?
             "#
@@ -166,8 +189,9 @@ pub(crate) async fn get_xmpp_channel(
     row.as_ref().map(parse_channel_record).transpose()
 }
 
-/// The catalog rows of `tenant`'s channels as (id, is a group conversation),
-/// the part of each row a room count needs.
+/// The catalog rows of `tenant`'s channels as (id, is outside the room
+/// count), the part of each row a room count needs. A group conversation and
+/// an event's dedicated room are not counted.
 pub(crate) async fn list_xmpp_channel_kinds(
     actor: ActorRef<DbActor>,
     tenant: &TenantKey,
@@ -183,11 +207,11 @@ pub(crate) async fn list_xmpp_channel_kinds(
         .map(|row| {
             let id = db_string(row, 0, "id")?;
             let channel_type = db_string(row, 1, "channel_type")?;
-            let group_dm = matches!(
+            let uncounted = matches!(
                 waddle_xmpp::ChannelType::parse(&channel_type),
-                Some(waddle_xmpp::ChannelType::GroupDm)
+                Some(waddle_xmpp::ChannelType::GroupDm | waddle_xmpp::ChannelType::Meeting)
             );
-            Ok((id, group_dm))
+            Ok((id, uncounted))
         })
         .collect()
 }
@@ -201,7 +225,7 @@ pub(crate) async fn list_xmpp_channels(
     let rows = actor
         .ask(DbQuery {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms
                 FROM channels
                 WHERE tenant_id = ?
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -233,7 +257,7 @@ pub(crate) async fn list_public_xmpp_channels(
     let rows = actor
         .ask(DbQuery {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms
                 FROM channels
                 WHERE tenant_id = ? AND public_room = ? AND channel_type <> ?
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -418,6 +442,7 @@ mod tests {
             crate::db::Value::Integer(0),
             crate::db::Value::Integer(0),
             crate::db::Value::NullText,
+            crate::db::Value::NullInteger,
         ];
 
         let record = parse_channel_record(&row).expect("catalog row");
