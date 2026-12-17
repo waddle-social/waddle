@@ -8,6 +8,10 @@
 //!
 //! A dedicated room that is closed to new activity answers the refused
 //! request with `<not-allowed/>` and [`archived_condition`].
+//!
+//! Cancelling the last remaining occurrence of an event is cancelling the
+//! event: the publish that would do it is refused with `<not-acceptable/>`
+//! and [`last_occurrence_condition`], and the client retracts the event.
 
 use jid::{BareJid, DomainPart};
 use minidom::Element;
@@ -24,6 +28,10 @@ pub const DEDICATED_ROOM: &str = "dedicated-room";
 
 /// Name of the application error condition of an archived room.
 pub const ARCHIVED: &str = "archived";
+
+/// Name of the application error condition of a publish that would cancel
+/// an event's last remaining occurrence.
+pub const LAST_OCCURRENCE: &str = "last-occurrence";
 
 /// Field of the Waddle room metadata form in a room's disco#info that says
 /// whether the room is archived (`0` or `1`). Read-only: no configuration
@@ -55,6 +63,20 @@ pub fn archived_condition() -> Element {
 #[must_use]
 pub fn is_archived_condition(element: &Element) -> bool {
     element.is(ARCHIVED, NS_MEETING)
+}
+
+/// `<last-occurrence xmlns='urn:waddle:meeting:0'/>`, the application
+/// condition that accompanies `<not-acceptable/>` when a publish would cancel
+/// the last remaining occurrence of an event.
+#[must_use]
+pub fn last_occurrence_condition() -> Element {
+    Element::builder(LAST_OCCURRENCE, NS_MEETING).build()
+}
+
+/// Whether `element` is [`last_occurrence_condition`].
+#[must_use]
+pub fn is_last_occurrence_condition(element: &Element) -> bool {
+    element.is(LAST_OCCURRENCE, NS_MEETING)
 }
 
 /// The identity of one dedicated meeting room: minted by the service when
@@ -151,5 +173,11 @@ mod tests {
     fn the_archived_condition_is_recognised() {
         assert!(is_archived_condition(&archived_condition()));
         assert!(!is_archived_condition(&dedicated_room_marker()));
+    }
+
+    #[test]
+    fn the_last_occurrence_condition_is_recognised() {
+        assert!(is_last_occurrence_condition(&last_occurrence_condition()));
+        assert!(!is_last_occurrence_condition(&archived_condition()));
     }
 }

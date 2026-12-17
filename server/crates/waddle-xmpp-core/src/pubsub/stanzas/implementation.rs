@@ -293,6 +293,11 @@ pub enum PubSubError {
     /// `<not-allowed/>` with `<archived xmlns='urn:waddle:meeting:0'/>`: the
     /// node belongs to a room that is archived, closed to new activity.
     RoomArchived,
+    /// `<not-acceptable/>` with
+    /// `<last-occurrence xmlns='urn:waddle:meeting:0'/>`: the publish would
+    /// cancel the last remaining occurrence of a calendar event, which is
+    /// done by retracting the event.
+    LastOccurrence,
     /// XEP-0060 §7.1.3.3: `<bad-request/>` + pubsub-namespaced
     /// `<payload-required/>` extension. Used when a publish that
     /// requires a payload arrives without one.

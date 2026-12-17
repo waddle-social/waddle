@@ -141,6 +141,7 @@ pub mod projection_effect_writer;
 pub mod proto_calendar_authorship_ws;
 pub mod proto_calendar_meeting_ws;
 pub mod proto_calendar_overrides_ws;
+pub mod proto_calendar_recurring_meeting_ws;
 pub mod proto_calendar_rsvp_ws;
 pub mod proto_calendar_xcal_ws;
 pub mod push_service_first_party_registration;

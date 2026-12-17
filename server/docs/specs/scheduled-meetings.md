@@ -219,10 +219,56 @@ item id and the room by address, never the event's text:
 - `meeting_room_created`, `meeting_room_archived`, `meeting_room_removed`:
   appended in the transaction that changes the room's row.
 
+## Recurring events
+
+A repeating event is one item, so it has one room: every occurrence, a moved
+one included, is held in the room the master `<vevent/>` names. A changed
+occurrence (a `<vevent/>` with a `<recurrence-id/>`) names no room and asks
+for none; the server drops a `<workspace/>` or `<dedicated-room/>` sent on
+one.
+
+The archive due time follows the series. It is 30 days after the end of the
+last occurrence that is not cancelled, counting a moved occurrence where it
+was moved to, and is recomputed by every publish: cancelling the last date or
+shortening the series moves it back, extending the series moves it forward. A
+series without an end, or one that runs more than five years ahead, has none.
+When the event is cancelled part-way through, the cancel rule counts from the
+last occurrence that had ended.
+
+**Cancelling the last remaining occurrence is cancelling the event.** A
+publish is refused when it
+
+- cancels an occurrence the stored event did not (the master gains an
+  `<exdate/>`), and
+- leaves the event without an occurrence that ends after now.
+
+```xml
+<iq type='error' …>
+  <error type='modify'>
+    <not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+    <last-occurrence xmlns='urn:waddle:meeting:0'/>
+  </error>
+</iq>
+```
+
+Nothing is stored. The client cancels the event instead, by retracting the
+item, and the cancel rule above applies to its room. The rule holds for every
+event on the calendar, with a room or without, and for whoever publishes.
+
+It is about cancelling dates and nothing else:
+
+- a publish that adds no `<exdate/>` is not refused, so an event whose dates
+  have all passed can still be edited;
+- an event without a recurrence rule has no occurrences to cancel one by one
+  and is left alone;
+- a series that still has occurrences more than five years ahead is taken to
+  go on;
+- a new item is stored as sent.
+
 ## Not in this slice
 
-Refusing the cancellation of the last remaining occurrence (#1573), guest
-invitations (#1574), members from co-hosted tenants (#3349) and the web
-client.
+Guest invitations and their per-occurrence windows (#1574), members from
+co-hosted tenants (#3349).
 
-Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`.
+Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`,
+`crates/waddle-server/tests/it/proto_calendar_recurring_meeting_ws.rs`.
