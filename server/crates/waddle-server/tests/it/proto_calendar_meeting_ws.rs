@@ -17,7 +17,7 @@ use waddle_ws_test_support as ws_common;
 
 use super::proto_calendar_authorship_ws::{
     admin_command, attribute, date_time, event_id, people_on, property, request_id, retract, setup,
-    stored as stored_calendar, vcalendar, ACCOUNTS,
+    stored as stored_calendar, vcalendar, People, ACCOUNTS,
 };
 
 use tokio::sync::Mutex;
@@ -1134,21 +1134,7 @@ async fn a_new_event_under_a_cancelled_id_does_not_adopt_the_old_room() {
     let _guard = TEST_SERIAL.lock().await;
     let mut people = setup().await;
     let id = event_id();
-    assert!(is_result(&schedule(&mut people.bob, &id, &[]).await));
-    let old = meeting_room(&mut people.bob, &id).await;
-    enter(&mut people.bob, &old, "bob").await;
-    let reflected = say(&mut people.bob, &old, vec![body("private")]).await;
-    assert_ne!(reflected.attr("type"), Some("error"), "{reflected:?}");
-    assert!(is_result(&retract(&mut people.bob, &id).await));
-    // The cancel's room step never ran: the row is still the id's live room.
-    let restored = people
-        .server
-        .sql_execute(
-            "UPDATE channels SET meeting_cancelled_at_ms = NULL WHERE id = ?",
-            &sql_params![localpart(&old)],
-        )
-        .await;
-    assert_eq!(restored, 1);
+    let old = cancelled_with_its_room_left_live(&mut people, &id).await;
 
     let answer = schedule(&mut people.carol, &id, &["dave@localhost"]).await;
     assert!(is_result(&answer), "{answer:?}");
@@ -1315,4 +1301,122 @@ async fn no_form_makes_a_meeting_room_anything_else() {
     let carol = enter(&mut people.carol, &room, "carol").await;
     assert_eq!(affiliation(&carol), Some("member"));
     assert!(meeting_row(&people.server, &room).await.is_some());
+}
+
+/// Schedules a meeting as Bob, uses its room, cancels it, and puts the row
+/// back as the id's live room: a cancel whose room step never ran.
+async fn cancelled_with_its_room_left_live(people: &mut People, id: &str) -> String {
+    assert!(is_result(&schedule(&mut people.bob, id, &[]).await));
+    let old = meeting_room(&mut people.bob, id).await;
+    enter(&mut people.bob, &old, "bob").await;
+    let reflected = say(&mut people.bob, &old, vec![body("private")]).await;
+    assert_ne!(reflected.attr("type"), Some("error"), "{reflected:?}");
+    assert!(is_result(&retract(&mut people.bob, id).await));
+    let restored = people
+        .server
+        .sql_execute(
+            "UPDATE channels SET meeting_cancelled_at_ms = NULL WHERE id = ?",
+            &sql_params![localpart(&old)],
+        )
+        .await;
+    assert_eq!(restored, 1);
+    old
+}
+
+/// The organiser's own new event under the id they just cancelled is a new
+/// event too: the old room is settled, not carried over.
+#[tokio::test]
+async fn the_same_organisers_new_event_under_a_cancelled_id_gets_a_new_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let old = cancelled_with_its_room_left_live(&mut people, &id).await;
+
+    let answer = schedule(&mut people.bob, &id, &["carol@localhost"]).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let new = meeting_room(&mut people.bob, &id).await;
+    assert_ne!(new, old, "the new event has a room of its own");
+    let row = meeting_row(&people.server, &old).await.expect("old row");
+    assert!(
+        row.get_i64_opt(3).is_some(),
+        "the old room was settled by the cancel rule"
+    );
+    let carol = enter(&mut people.carol, &old, "carol").await;
+    assert!(
+        refused(&carol),
+        "the new attendee in the old room: {carol:?}"
+    );
+    let carol = enter(&mut people.carol, &new, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"));
+}
+
+#[tokio::test]
+async fn a_community_owners_edit_leaves_the_meeting_room_as_it_is() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let attendees = ["carol@localhost"];
+    assert!(is_result(&schedule(&mut people.bob, &id, &attendees).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    let tuples = permission_tuples(&people.server, &room).await;
+
+    let edit = Draft {
+        summary: "Moved to Friday",
+        attendees: &attendees,
+        dedicated: true,
+        room: None,
+    };
+    let answer = publish(&mut people.admin, &id, &edit).await;
+    assert!(is_result(&answer), "an owner edits: {answer:?}");
+
+    assert_eq!(meeting_room(&mut people.admin, &id).await, room);
+    let row = meeting_row(&people.server, &room).await.expect("row");
+    assert_eq!(row.get_str(1), "bob@localhost", "the organiser is kept");
+    assert_eq!(rooms_of_event(&people.server, &id).await, 1);
+    assert_eq!(
+        permission_tuples(&people.server, &room).await,
+        tuples,
+        "the editor gets no tuple and nobody loses theirs"
+    );
+    let bob = enter(&mut people.bob, &room, "bob").await;
+    assert_eq!(affiliation(&bob), Some("owner"));
+    let carol = enter(&mut people.carol, &room, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"));
+    let dave = enter(&mut people.dave, &room, "dave").await;
+    assert!(refused(&dave), "{dave:?}");
+}
+
+/// A grant that failed leaves the event unstamped; this is that state, with
+/// the owner and one attendee on record and another attendee left out.
+#[tokio::test]
+async fn the_sweep_admits_an_attendee_a_failed_grant_left_out() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    let attendees = ["carol@localhost", "dave@localhost"];
+    assert!(is_result(&schedule(&mut people.bob, &id, &attendees).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    let removed = people
+        .server
+        .sql_execute(
+            "DELETE FROM permission_tuples WHERE object_id = ? AND subject_id = ?",
+            &sql_params![localpart(&room), "dave@localhost"],
+        )
+        .await;
+    assert_eq!(removed, 1);
+    let unstamped = Draft {
+        summary: "Planning",
+        attendees: &attendees,
+        dedicated: true,
+        room: None,
+    };
+    store_item(&people.server, &id, Some("bob@localhost"), &unstamped).await;
+
+    let report = sweep(&people.server, now_ms()).await;
+    assert_eq!(report.provisioned, 1, "{report:?}");
+    assert_eq!(meeting_room(&mut people.bob, &id).await, room);
+    let dave = enter(&mut people.dave, &room, "dave").await;
+    assert_eq!(affiliation(&dave), Some("member"), "{dave:?}");
+    let carol = enter(&mut people.carol, &room, "carol").await;
+    assert_eq!(affiliation(&carol), Some("member"));
 }
