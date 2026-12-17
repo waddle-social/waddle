@@ -34,6 +34,15 @@ every dedicated room advertise in disco#info.
   `<recurrence-id/>`) has no room of its own: on every calendar event, marked
   or not, the server drops a `<workspace/>` or `<dedicated-room/>` sent on
   one, and each occurrence resolves to the master's room.
+- A calendar event the service cannot read is not stored: the publish is
+  refused with `<bad-request/>` and the XEP-0060 condition
+  `<invalid-payload/>`. That is a `<vcalendar/>` without a master
+  `<vevent/>` (only changed occurrences), with dates that contradict each
+  other, with a `<recurrence-id/>` that is no date, with a `<workspace/>`
+  whose `room` is no address, or with more than one `<workspace/>` or
+  `<dedicated-room/>` on a `<vevent/>`. So every rule here is applied to what
+  the service read, and nothing it did not read is stored on a `<vevent/>`
+  under these names. Reply items are validated on their own.
 - A member's publish over an event that is someone else's is refused with
   `<forbidden/>` before any of these rules is applied to what it carries.
 - An organiser whose events already have 50 open dedicated rooms in the
@@ -273,7 +282,11 @@ It is about cancelling dates and nothing else:
   and changed dates are looked up, not searched, so their number does not
   add to the cost of a walk.
 - **Dates.** A calendar date has a four-digit year (`0000` to `9999`). Any
-  other year is not read, and the property is treated as absent.
+  other year is not read, and the property is treated as absent: an event
+  with such a `DTSTART`, `DTEND`, `UNTIL` or `EXDATE` is stored and read
+  without it. A `<recurrence-id/>` is the exception. One that is not read
+  for its year is a `<recurrence-id/>` that is no date, so the event is
+  unreadable and the publish is refused with `<invalid-payload/>`.
 - **Unsupported `FREQ`.** A rule with a frequency other than `DAILY`,
   `WEEKLY`, `MONTHLY` or `YEARLY` is not read as a rule. The event is
   treated as one that does not repeat: its archive due time counts from its

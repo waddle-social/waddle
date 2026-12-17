@@ -1077,18 +1077,35 @@ fn parse_vevent_element(item_id: &str, vevent: &Element) -> Option<VEvent> {
     let description = xcal_text(vevent, "description");
     let location = xcal_text(vevent, "location");
     let organizer = xcal_text(vevent, "organizer");
-    let workspace_room = match vevent.get_child("workspace", NODE_EVENT_PLANNING) {
-        Some(workspace) => Some(workspace.attr("room")?.parse::<BareJid>().ok()?),
-        None => None,
+    // What is read here is all there is: a second room or marker, which a
+    // reader of the first would never see, makes the event unreadable.
+    let mut workspaces = vevent
+        .children()
+        .filter(|child| child.is("workspace", NODE_EVENT_PLANNING));
+    let workspace_room = match (workspaces.next(), workspaces.next()) {
+        (None, _) => None,
+        (Some(workspace), None) => Some(workspace.attr("room")?.parse::<BareJid>().ok()?),
+        (Some(_), Some(_)) => return None,
     };
-    let dedicated_room = vevent.get_child(DEDICATED_ROOM, NS_MEETING).is_some();
+    let mut markers = vevent
+        .children()
+        .filter(|child| child.is(DEDICATED_ROOM, NS_MEETING));
+    let dedicated_room = markers.next().is_some();
+    if markers.next().is_some() {
+        return None;
+    }
     let rrule = xcal_child(vevent, "rrule").and_then(parse_rrule);
     let attendees = vevent
         .children()
         .filter(|c| c.name() == "attendee" && c.ns() == NS_XCAL)
         .filter_map(parse_attendee)
         .collect();
+    // A `<recurrence-id/>` makes a `<vevent/>` a changed occurrence, so one
+    // that cannot be read does not make it the master.
     let recurrence_id = xcal_calendar_date(vevent, "recurrence-id");
+    if recurrence_id.is_none() && xcal_child(vevent, "recurrence-id").is_some() {
+        return None;
+    }
     let exdates = vevent
         .children()
         .filter(|c| c.name() == "exdate" && c.ns() == NS_XCAL)
@@ -1284,6 +1301,24 @@ mod tests {
         assert_eq!(item.master.dtend, None);
         assert_eq!(item.master.rrule.and_then(|rule| rule.end), None);
         assert_eq!(item.master.exdates, vec![start.into()]);
+    }
+
+    #[test]
+    fn a_changed_occurrence_dated_beyond_the_year_9999_makes_the_event_unreadable() {
+        let start = ts(2026, 3, 2, 9, 0);
+        let far = Utc
+            .with_ymd_and_hms(262_142, 12, 31, 0, 0, 0)
+            .single()
+            .expect("an instant");
+        let master = VEvent::new("far", "Far").with_dtstart(start);
+        let changed = VEvent::new("far", "Far")
+            .with_recurrence_id(far)
+            .with_dtstart(start);
+        let wire = build_vcalendar_with_item(&CalendarItem::new(master).add_override(changed));
+
+        // Not read as the master's twin, and not dropped: the whole event
+        // is one the service cannot read.
+        assert_eq!(parse_vcalendar_item("far", &wire), None);
     }
 
     #[test]
@@ -1785,6 +1820,30 @@ mod tests {
 
         // Stamping again changes nothing.
         assert_eq!(stamp_dedicated_room(&stamped, Some(&room)), stamped);
+    }
+
+    #[test]
+    fn an_event_with_two_rooms_two_markers_or_an_unreadable_occurrence_date_is_unreadable() {
+        let mut event = VEvent::new("standup", "Standup").with_dedicated_room();
+        event.workspace_room = Some("standup@muc.example.test".parse().expect("room"));
+        let readable = build_vcalendar_with_event(&event);
+        assert!(parse_vcalendar_item("standup", &readable).is_some());
+        let with = |extra: Element| {
+            let mut xml = readable.clone();
+            xml.children_mut()
+                .find(|child| child.is("vevent", NS_XCAL))
+                .expect("vevent")
+                .append_child(extra);
+            parse_vcalendar_item("standup", &xml)
+        };
+
+        let second_room = workspace_element(&"other@muc.elsewhere.test".parse().expect("room"));
+        assert_eq!(with(second_room), None);
+        assert_eq!(with(dedicated_room_marker()), None);
+        let unreadable = Element::builder("recurrence-id", NS_XCAL)
+            .append("invalid")
+            .build();
+        assert_eq!(with(unreadable), None);
     }
 
     #[test]
