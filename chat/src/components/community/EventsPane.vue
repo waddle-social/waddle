@@ -440,7 +440,7 @@ function copyMeetingLink(event: CommunityEvent) {
   // The link names the stored event, not the occurrence the card shows.
   const eventId = props.findMaster(event.uid)?.id ?? event.id;
   const written = navigator.clipboard?.writeText(meetingLinkUrl(eventId, window.location.origin));
-  if (!written) {
+  if (written === undefined) {
     toast({ title: "Couldn't copy the link", tone: "danger" });
     return;
   }
