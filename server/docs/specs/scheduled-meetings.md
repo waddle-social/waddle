@@ -30,6 +30,10 @@ every dedicated room advertise in disco#info.
 - An event without the marker may name a room (`<workspace room=…/>`) only at
   the tenant's own MUC service. A room on any other domain is refused with
   `<not-acceptable/>`.
+- A `<vevent/>` that changes a single occurrence (one with a
+  `<recurrence-id/>`) has no room of its own: on every calendar event, marked
+  or not, the server drops a `<workspace/>` or `<dedicated-room/>` sent on
+  one, and each occurrence resolves to the master's room.
 - An organiser whose events already have 50 open dedicated rooms in the
   tenant is refused another with `wait` `<resource-constraint/>`. See
   [limits](#limits).
@@ -123,8 +127,14 @@ is neither cancelled nor archived.
   after the event's last occurrence that had ended by then, or 30 days after
   the cancellation when none had.
 
-A room is used once its archive holds a message or a call took place in it. A
-call that was started and never answered is not use.
+A room is used once its archive holds a message an occupant sent, or a call
+took place in it. A call that was started and that nobody connected to is not
+use: the call's anchor, which the room itself writes to its archive when the
+call is started, is not a person's message, and a call binding that ended
+`cancelled` (its token window expired with nobody seen at the SFU) is not a
+call that took place. A call is counted from the first participant the SFU
+saw, and while its binding is still open: the stored data does not tell a
+call one person sat in alone from one that was answered.
 
 A cancelled room no longer belongs to an event: the same item id, published
 again, is a new event and gets a new room.

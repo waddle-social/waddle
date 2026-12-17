@@ -13,6 +13,8 @@ use jid::{BareJid, DomainPart};
 use minidom::Element;
 use uuid::Uuid;
 
+use crate::event_planning::NODE_EVENT_PLANNING;
+
 /// Namespace of the meeting marker, the archived error condition and the
 /// service discovery feature.
 pub const NS_MEETING: &str = "urn:waddle:meeting:0";
@@ -78,6 +80,13 @@ impl MeetingRoomId {
     #[must_use]
     pub const fn as_uuid(self) -> Uuid {
         self.0
+    }
+
+    /// The node the room's planning items are stored under. Keyed by the
+    /// identity, not the address, so nothing of an earlier room is read.
+    #[must_use]
+    pub fn planning_node(self) -> String {
+        format!("{NODE_EVENT_PLANNING}:{}", self.0)
     }
 
     /// The localpart of the room, which is also its channel id:
