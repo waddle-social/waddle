@@ -67,6 +67,22 @@ describe("useAccountCommunityJid", () => {
     expect(communityJid.value).toBe("feed.rawkode.chat");
   });
 
+  test("asks again once the client is online: an unconnected client names no services", async () => {
+    // The session is ready before the client has connected, so readiness
+    // has to include the connection or the one question is wasted.
+    const online = ref(false);
+    const xmppClient = shallowRef<BrowserXmppClient | null>({
+      accountServices: async () => (online.value ? { muc: "muc.rawkode.chat", spaces: "spaces.rawkode.chat", community: "community.rawkode.chat" } : null),
+    } as unknown as BrowserXmppClient);
+    const sessionReady = ref(true);
+    const communityJid = useAccountCommunityJid(xmppClient, () => sessionReady.value && online.value);
+    await settle();
+    expect(communityJid.value).toBeNull();
+    online.value = true;
+    await settle();
+    expect(communityJid.value).toBe("community.rawkode.chat");
+  });
+
   test("is null when the deployment lists no community service, and resets with the client", async () => {
     const xmppClient = shallowRef<BrowserXmppClient | null>(client("community.rawkode.chat"));
     const communityJid = useAccountCommunityJid(xmppClient, () => true);

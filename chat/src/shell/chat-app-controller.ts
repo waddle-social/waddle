@@ -140,9 +140,11 @@ export function useChatAppController() {
   // calendar nodes: the one the account's own domain lists, as the shared
   // client discovers it. Kept distinct from the spaces service so the
   // spaces sidebar enumerates only real community spaces.
+  // The session is ready before the client has connected, and a client
+  // that is not connected has no services to name: ask once it is online.
   const communityJid = useAccountCommunityJid(
     xmppClient,
-    () => connectionStore.appState === "ready",
+    () => connectionStore.appState === "ready" && messaging.xmppStatus.value.state === "online",
   );
   const socialFeed = useSocialFeed(xmppClient, { communityJid });
   // XEP-0501 stories live on each account's own PEP node: read the user's
