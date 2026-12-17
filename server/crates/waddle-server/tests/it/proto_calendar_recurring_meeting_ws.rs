@@ -704,3 +704,49 @@ async fn the_archive_clock_follows_moved_dates_and_stops_for_what_it_cannot_see(
         "{due} is 30 days after the publish"
     );
 }
+
+#[tokio::test]
+async fn a_date_beyond_the_year_9999_is_not_read_and_stops_nothing() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let first = now() + Duration::days(2);
+    // As far ahead as an instant goes: 30 days cannot be added to it.
+    let far = DateTime::<Utc>::MAX_UTC - Duration::days(1);
+
+    // A meeting that says it ends then, alone and as a series that also
+    // runs until then and has one date moved there.
+    let single = event_id();
+    let mut ends_far = meeting(CalendarItem::new(
+        VEvent::new(single.as_str(), "Standup").with_dtstart(first),
+    ));
+    ends_far.master = ends_far.master.with_dtend(far);
+    let answer = publish(&mut people.bob, &ends_far).await;
+    assert!(is_result(&answer), "{answer:?}");
+    // The end is not read, so the event is over when it starts.
+    let single_room = meeting_room(&mut people.bob, &single).await;
+    let single_due = thirty_days_after(first);
+    assert_eq!(archive_due(&people.server, &single_room).await, single_due);
+
+    let repeating = event_id();
+    let moved_far = VEvent::new(repeating.as_str(), "Standup")
+        .with_recurrence_id(first)
+        .with_dtstart(first)
+        .with_dtend(far);
+    let runs_far =
+        meeting(series(&repeating, first, daily().with_until(far))).add_override(moved_far);
+    let answer = publish(&mut people.bob, &runs_far).await;
+    assert!(is_result(&answer), "{answer:?}");
+    // UNTIL is not read either: the series has no end, so no due time.
+    let repeating_room = meeting_room(&mut people.bob, &repeating).await;
+    assert_eq!(archive_due(&people.server, &repeating_room).await, None);
+
+    // The sweep goes on working with both on the calendar.
+    let due = single_due.expect("a due time");
+    let report = people.server.sweep_meeting_rooms(due - 1).await;
+    assert_eq!(report.archived, 0, "{report:?}");
+    let report = people.server.sweep_meeting_rooms(due).await;
+    assert_eq!(report.archived, 1, "{report:?}");
+    // And so does the calendar.
+    let answer = retract(&mut people.bob, &repeating).await;
+    assert!(is_result(&answer), "{answer:?}");
+}
