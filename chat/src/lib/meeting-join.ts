@@ -41,6 +41,36 @@ export type MeetingRoomOpenResult =
   /** No answer from the room: a timeout or a lost connection. */
   | "failed";
 
+/**
+ * Tells whether a request to open a meeting's room is still wanted, across
+ * the seconds a join can take. A request is dropped for good once a newer
+ * one is made, or once the user moves from where they asked, even if they
+ * come back before it settles: coming back is not asking again. Once the
+ * room is shown, moving (to the room) is the point, and only a newer
+ * request drops it.
+ */
+export function meetingOpenGuard() {
+  let requests = 0;
+  let moves = 0;
+  return {
+    /** The user went somewhere else. */
+    moved(): void {
+      moves += 1;
+    },
+    begin(): { isCurrent: () => boolean; shown: () => void } {
+      const request = ++requests;
+      const at = moves;
+      let shown = false;
+      return {
+        isCurrent: () => request === requests && (shown || at === moves),
+        shown: () => {
+          shown = true;
+        },
+      };
+    },
+  };
+}
+
 interface MeetingRoomOpenDeps {
   /**
    * Reload the room list, where a room the user was just added to appears.
