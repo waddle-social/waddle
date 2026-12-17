@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29957586,
+    "build": 29959164,
     "version": "0.1.0",
-    "length": 57224541,
-    "edSignature": "2+xDoi95Z8sKW2Itcd9aUY9p9noNbdpJ6ZhgPfKmNVBV6XqLLJJJLlwytnQ+YhoyZvUKwFz2o6XJRaQ/Jz7sAg==",
+    "length": 57231535,
+    "edSignature": "y4UKfowt0x0Sg9sB2gO2LCC5cFWq48P3GRTGvVJkr3CrLV75ZzBB6FaZtOMOriWFJF3FnwRJc99o/KRyqsNnCw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29957586-cf92145/waddle-macos.dmg",
-    "notes": "fix(clients): treat a hang-up the server answers with unknown-session as ended (#3717)",
-    "publishedAt": "2026-12-16T21:17:54.828Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29959164-b1a5c0f/waddle-macos.dmg",
+    "notes": "feat(server): provision a joinable room from a calendar event (#3726)",
+    "publishedAt": "2026-12-17T23:36:34.233Z"
   }
 }

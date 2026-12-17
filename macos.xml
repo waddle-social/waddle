@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Wed, 16 Dec 2026 21:17:54 GMT</pubDate>
-      <sparkle:version>29957586</sparkle:version>
+      <pubDate>Thu, 17 Dec 2026 23:36:34 GMT</pubDate>
+      <sparkle:version>29959164</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[fix(clients): treat a hang-up the server answers with unknown-session as ended (#3717)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29957586-cf92145/waddle-macos.dmg" length="57224541" type="application/octet-stream" sparkle:edSignature="2+xDoi95Z8sKW2Itcd9aUY9p9noNbdpJ6ZhgPfKmNVBV6XqLLJJJLlwytnQ+YhoyZvUKwFz2o6XJRaQ/Jz7sAg=="/>
+      <description><![CDATA[feat(server): provision a joinable room from a calendar event (#3726)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29959164-b1a5c0f/waddle-macos.dmg" length="57231535" type="application/octet-stream" sparkle:edSignature="y4UKfowt0x0Sg9sB2gO2LCC5cFWq48P3GRTGvVJkr3CrLV75ZzBB6FaZtOMOriWFJF3FnwRJc99o/KRyqsNnCw=="/>
     </item>
   </channel>
 </rss>
