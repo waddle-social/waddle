@@ -1,0 +1,153 @@
+# Scheduled meetings: an event's dedicated room (#1571)
+
+A meeting is a community calendar event that has a room of its own. There is
+no meeting object: the event is the xCal item it always was
+(`urn:xmpp:calendar:0` on the community service, see
+[event planning](event-planning.md)), the room is a MUC room at the tenant's
+MUC service, and the server keeps the two in step. Everything here is in the
+private namespace `urn:waddle:meeting:0`, which the community service and
+every dedicated room advertise in disco#info.
+
+## Wire shape
+
+```xml
+<vevent xmlns='urn:ietf:params:xml:ns:xcal'>
+  <uid>evt-1</uid>
+  …
+  <workspace xmlns='urn:waddle:event-planning:0'
+             room='event-5b0c….@muc.example.com'/>
+  <dedicated-room xmlns='urn:waddle:meeting:0'/>
+</vevent>
+```
+
+- `<dedicated-room/>` on an event's master `<vevent/>` asks for a room of its
+  own. A client sends it alone; the server adds `<workspace room=…/>`.
+- The server names the room: `event-<uuid>` at the tenant's MUC service. A
+  `<workspace/>` the client sends on a marked event is discarded. Once an
+  event has a live dedicated room, every later publish of the item is stamped
+  with that room and the marker, whatever the client sent, so an edit cannot
+  detach or re-point the room.
+- An event without the marker may name a room (`<workspace room=…/>`) only at
+  the tenant's own MUC service. A room on any other domain is refused with
+  `<not-acceptable/>`.
+- An organiser whose events already have 50 dedicated rooms in the tenant
+  that are neither cancelled nor archived is refused another with `wait`
+  `<resource-constraint/>`.
+
+Subscribers of the calendar are notified once per publish, with the item as
+stored (room and marker included). A cancelled event is announced with an
+XEP-0060 `<retract/>` notification.
+
+## The room
+
+A dedicated room is a managed channel of type `meeting` in the tenant's
+channel catalog. It is members-only and hidden, and no owner form changes
+either. It does not count towards the tenant's `maxRooms`.
+
+- The **organiser** (the item's publisher) is its owner.
+- The event's **attendees** that are accounts of the tenant become members.
+  Membership is additive: a publish grants the attendees the event did not
+  list before it, and never removes anyone, so a member the owner removed is
+  not put back by the next edit. Attendees on other domains get nothing
+  (co-hosted attendees: #3349; guests: #1574).
+- The **community's owners** are admitted as owners when they join, without a
+  permission tuple. This outranks any affiliation the room records for them.
+- Owners and members get an XEP-0402 bookmark for the room.
+
+Provisioning writes the channel row, the permission tuples and the bookmarks.
+The room itself is opened like any dormant managed channel, by the first
+join. Until then a member reads its disco#info, answered from the catalog;
+anyone a join would refuse gets `<item-not-found/>`.
+
+Provisioning runs after the item is stored and is idempotent: the item is
+read, the event's live room is found or created (a partial unique index
+allows one live room per event), members and the archive due time are brought
+in line, and the room is stamped into the stored item with a compare-and-write
+on the item as read. If the item changed meanwhile it is read again; if it is
+gone, the cancel rule runs.
+
+A dedicated room is removed only by cancelling its event. An owner's XEP-0045
+`<destroy/>` and the admin console's channel delete are refused with
+`<not-allowed/>` and a text saying to cancel the event.
+
+The room's planning workspace (`urn:waddle:event-planning:0`) is stored under
+the room's own identity rather than the room actor's incarnation, so it
+survives the room going dormant and a restart.
+
+## Lifecycle
+
+| Row column                | Meaning                                              |
+| ------------------------- | ---------------------------------------------------- |
+| `meeting_event_id`        | The calendar item id of the room's event.            |
+| `meeting_organizer_jid`   | The organiser, for the per-organiser limit.          |
+| `meeting_archive_due_ms`  | When the sweep archives the room. `NULL`: never.     |
+| `meeting_cancelled_at_ms` | Set when the event was cancelled and the room kept.  |
+| `archived_at_ms`          | Set when the room was archived.                      |
+
+**Archive due time.** 30 days after the end of the event's last occurrence.
+A series without an end has none. Every publish recomputes it while the room
+is neither cancelled nor archived.
+
+**Cancel rule.** When the event is retracted:
+
+- a room that was never used is removed: its row, the room, its permission
+  tuples and bookmarks, its planning workspace;
+- a used room is kept and marked cancelled, and is due to be archived 30 days
+  after the event's last occurrence that had ended by then, or 30 days after
+  the cancellation when none had.
+
+A room is used once its archive holds a message or a call took place in it. A
+call that was started and never answered is not use.
+
+A cancelled room no longer belongs to an event: the same item id, published
+again, is a new event and gets a new room.
+
+**Archived.** An archived room is closed to new activity and stays readable.
+Refused, with `cancel` `<not-allowed/>` and the application condition
+`<archived xmlns='urn:waddle:meeting:0'/>`:
+
+- a groupchat message of any kind (pins, reactions and corrections included);
+- a Muji `session-initiate`: nobody starts or joins a call;
+- a planning publish or retract.
+
+Joining, the archive (XEP-0313), the planning workspace and disco#info keep
+working. The room's Waddle metadata form in disco#info carries
+`{urn:waddle:roomconfig}archived` (`0` or `1`) for dedicated rooms. The flag
+is on the channel row, so it survives a restart, and no form sets it.
+
+## The sweep
+
+A janitor runs every 10 minutes (`WADDLE_MEETING_ROOM_SWEEP_INTERVAL`,
+seconds). Per tenant it:
+
+1. archives the rooms that are due, except one with a call in progress, which
+   a later pass archives;
+2. tells the locally loaded actors of rooms archived in the last 48 hours
+   that they are archived (another node may have archived them);
+3. applies the cancel rule to a live room whose event has been missing from
+   the calendar for more than five minutes: a cancellation that was stored
+   but whose room step never ran;
+4. provisions the room of a marked event that has none, a publish whose room
+   step never ran, and notifies subscribers of the stamped item.
+
+Archiving is a conditional update, so of several nodes sweeping at once one
+archives a room.
+
+## Audit
+
+Records of kind `meeting` in the tenant's audit trail, naming the event by
+item id and the room by address, never the event's text:
+
+- `meeting_scheduled`, `meeting_edited`, `meeting_cancelled`: a publish of a
+  new event, of an existing one, and a retract, with the account that did it.
+  Every calendar event is recorded, with a room or without.
+- `meeting_room_created`, `meeting_room_archived`, `meeting_room_removed`:
+  appended in the transaction that changes the room's row.
+
+## Not in this slice
+
+Refusing the cancellation of the last remaining occurrence (#1573), guest
+invitations (#1574), members from co-hosted tenants (#3349) and the web
+client.
+
+Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`.
