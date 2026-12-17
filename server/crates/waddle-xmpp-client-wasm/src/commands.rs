@@ -8,6 +8,7 @@ use super::{
     WasmCommand, WasmDriverCore,
 };
 use crate::state::InboxPage;
+use waddle_xmpp_client::error::ApplicationCondition;
 
 pub(crate) async fn send_stanza_command(
     inner: Rc<RefCell<WaddleClientInner>>,
@@ -184,6 +185,10 @@ pub(crate) struct StanzaErrorRejectionFields {
     pub condition: String,
     pub error_type: &'static str,
     pub text: Option<String>,
+    /// The application-specific condition beside the defined one
+    /// (RFC 6120 §8.3.4), such as `<archived/>` or `<last-occurrence/>` in
+    /// `urn:waddle:meeting:0`.
+    pub application_condition: Option<ApplicationCondition>,
 }
 
 pub(crate) fn stanza_error_rejection_fields(
@@ -197,13 +202,16 @@ pub(crate) fn stanza_error_rejection_fields(
         condition: stanza_err.condition.clone(),
         error_type: stanza_err.error_type.as_str(),
         text: stanza_err.text.clone(),
+        application_condition: stanza_err.application_condition.clone(),
     })
 }
 
 /// Reject an IQ promise. Stanza errors become a real JS `Error` (so
 /// `String(err)` / console paths keep a readable message) carrying
-/// `condition`, `errorType`, and `text` properties for telemetry;
-/// everything else stays a stringified rejection.
+/// `condition`, `errorType`, and `text` properties for telemetry, and
+/// `applicationCondition` with `applicationConditionNamespace` when the
+/// server sent an application-specific condition; everything else stays a
+/// stringified rejection.
 pub(crate) fn iq_rejection(err: ClientError) -> JsValue {
     let Some(fields) = stanza_error_rejection_fields(&err) else {
         return js_error(err.to_string());
@@ -213,6 +221,14 @@ pub(crate) fn iq_rejection(err: ClientError) -> JsValue {
     set_rejection_property(&js_err, "errorType", fields.error_type);
     if let Some(text) = &fields.text {
         set_rejection_property(&js_err, "text", text);
+    }
+    if let Some(application) = &fields.application_condition {
+        set_rejection_property(&js_err, "applicationCondition", &application.name);
+        set_rejection_property(
+            &js_err,
+            "applicationConditionNamespace",
+            &application.namespace,
+        );
     }
     js_err.into()
 }
@@ -693,6 +709,27 @@ mod tests {
         assert_eq!(fields.error_type, "cancel");
         assert_eq!(fields.text.as_deref(), Some("no such room"));
         assert_eq!(fields.message, err.to_string());
+    }
+
+    #[test]
+    fn stanza_error_rejection_fields_carry_the_application_condition() {
+        let application = ApplicationCondition {
+            namespace: waddle_xmpp_core::meeting::NS_MEETING.to_string(),
+            name: waddle_xmpp_core::meeting::LAST_OCCURRENCE.to_string(),
+        };
+        let err = ClientError::StanzaError(StanzaError {
+            error_type: StanzaErrorType::Modify,
+            condition: "not-acceptable".to_string(),
+            text: None,
+            application_condition: Some(application.clone()),
+        });
+        let fields = stanza_error_rejection_fields(&err).expect("stanza errors yield fields");
+        assert_eq!(fields.condition, "not-acceptable");
+        assert_eq!(fields.application_condition, Some(application));
+
+        let plain = stanza_error(StanzaErrorType::Auth, "forbidden", None);
+        let fields = stanza_error_rejection_fields(&plain).expect("stanza errors yield fields");
+        assert_eq!(fields.application_condition, None);
     }
 
     #[test]
