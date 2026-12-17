@@ -21,7 +21,7 @@ uniffi-bindgen-bin = ["uniffi/cli"]
 
 [dependencies]
 waddle-xmpp-client = { path = "../waddle-xmpp-client" }
-waddle-xmpp-core = { path = "../waddle-xmpp-core" }
+waddle-xmpp-core = { path = "../waddle-xmpp-core", features = ["push-seal"] }
 uniffi = { version = "0.31", features = ["tokio"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 jid = { workspace = true }
@@ -30,6 +30,9 @@ xmpp-parsers = { workspace = true }
 chrono = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
+base64 = { workspace = true }
+tracing = { workspace = true }
+zeroize = { workspace = true }
 # Native FFI build: take `v4` only and drop the workspace-wide `js`
 # feature. The workspace pins `uuid` with `js` because the wasm crate
 # needs `getrandom`'s JS backend, but enabling `js` for an iOS/macOS

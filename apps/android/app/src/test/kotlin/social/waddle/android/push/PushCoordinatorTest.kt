@@ -2,7 +2,6 @@ package social.waddle.android.push
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import com.google.crypto.tink.apps.fixed_webpush.WebPushHybridEncrypt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
@@ -94,6 +93,7 @@ class PushCoordinatorTest {
             dispatcher = StandardTestDispatcher(testScope.testScheduler),
         )
         val sink = RecordingSink()
+        val crypto = FakeEnvelopeCrypto()
         val coordinator = PushCoordinator(
             scope = testScope.backgroundScope,
             sessionManager = manager,
@@ -106,6 +106,7 @@ class PushCoordinatorTest {
             ),
             fcm = fcm,
             keyWrapper = PlainWrapper(),
+            envelopeCrypto = crypto,
             handler = PushMessageHandler(
                 sessionManager = manager,
                 userPrefs = userPrefs,
@@ -143,7 +144,7 @@ class PushCoordinatorTest {
 
         val endpoint = harness.endpoint() as PushEndpoint.Fcm
         assertEquals("fcm-token-1", endpoint.token)
-        assertEquals(65, urlDecoder.decode(endpoint.p256dh).size)
+        assertTrue(endpoint.sealKey.isNotEmpty())
         assertEquals(true, harness.fcm?.autoInit)
         harness.manager.logout()
     }
@@ -168,7 +169,9 @@ class PushCoordinatorTest {
         harness.coordinator.onAccountReady()
         val endpoint = harness.endpoint() as PushEndpoint.Fcm
 
-        harness.coordinator.onFcmMessage(mapOf(PushCoordinator.FCM_PAYLOAD_KEY to encryptTo(endpoint, DM_ENVELOPE)))
+        harness.coordinator.onFcmMessage(
+            mapOf(PushCoordinator.FCM_PAYLOAD_KEY to harness.crypto.seal(endpoint.sealKey, DM_ENVELOPE)),
+        )
 
         assertEquals("alice@waddle.test", harness.sink.posted.single().conversationJid)
         harness.manager.logout()
@@ -177,15 +180,17 @@ class PushCoordinatorTest {
     @Test
     fun `messages this account cannot decrypt are dropped`() = runTest {
         val harness = signedIn()
-        val stranger = FcmEnvelopeKeys.generate(PlainWrapper()).let {
-            PushEndpoint.Fcm("other", it.p256dh, it.auth, it.wrappedPrivateKey)
-        }
+        val stranger = checkNotNull(FcmEnvelopeKeys.generate(PlainWrapper(), harness.crypto)).sealKey
 
         // No endpoint yet: nothing to decrypt with.
-        harness.coordinator.onFcmMessage(mapOf(PushCoordinator.FCM_PAYLOAD_KEY to encryptTo(stranger, DM_ENVELOPE)))
+        harness.coordinator.onFcmMessage(
+            mapOf(PushCoordinator.FCM_PAYLOAD_KEY to harness.crypto.seal(stranger, DM_ENVELOPE)),
+        )
         harness.coordinator.onAccountReady()
         // Encrypted to someone else's keys, garbage, and no payload at all.
-        harness.coordinator.onFcmMessage(mapOf(PushCoordinator.FCM_PAYLOAD_KEY to encryptTo(stranger, DM_ENVELOPE)))
+        harness.coordinator.onFcmMessage(
+            mapOf(PushCoordinator.FCM_PAYLOAD_KEY to harness.crypto.seal(stranger, DM_ENVELOPE)),
+        )
         harness.coordinator.onFcmMessage(mapOf(PushCoordinator.FCM_PAYLOAD_KEY to "garbage"))
         harness.coordinator.onFcmMessage(emptyMap())
 
@@ -264,15 +269,6 @@ class PushCoordinatorTest {
         assertNotNull(harness.endpoint() as? PushEndpoint.Fcm)
         harness.manager.logout()
     }
-
-    private fun encryptTo(endpoint: PushEndpoint.Fcm, plaintext: ByteArray): String =
-        url.encodeToString(
-            WebPushHybridEncrypt.Builder()
-                .withAuthSecret(urlDecoder.decode(endpoint.auth))
-                .withRecipientPublicKey(urlDecoder.decode(endpoint.p256dh))
-                .build()
-                .encrypt(plaintext, null),
-        )
 
     private companion object {
         val url: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()

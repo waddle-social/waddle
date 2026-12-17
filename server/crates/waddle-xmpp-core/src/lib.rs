@@ -16,6 +16,8 @@ pub mod occupancy_session;
 pub mod parser_utils;
 pub mod presence;
 pub mod pubsub;
+#[cfg(feature = "push-seal")]
+pub mod push_seal;
 pub mod roster;
 pub mod stanza;
 pub mod sync;

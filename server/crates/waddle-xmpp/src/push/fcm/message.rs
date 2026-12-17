@@ -3,10 +3,10 @@
 //! Waddle never sends an FCM `notification` block: Google would render
 //! it, so it would have to carry plaintext. Instead the message carries a
 //! single data field, [`FCM_DATA_KEY_PAYLOAD`], whose value is the
-//! base64url (no padding) RFC 8291 `aes128gcm` ciphertext of the same v1
-//! push envelope Web Push delivers. Only the device holding the
-//! registration's `p256dh`/`auth` keys can read it, so Google sees no
-//! conversation JID, class or item id.
+//! base64url (no padding) post-quantum HPKE seal of the same v1 push
+//! envelope Web Push delivers (`waddle_xmpp_core::push_seal`). Only the
+//! device holding the registration's private key can read it, so Google
+//! sees no conversation JID, class or item id.
 //!
 //! There is deliberately no `collapse_key`: FCM keeps at most four
 //! collapsible messages per device, and a per-conversation key would let
@@ -98,8 +98,7 @@ struct AndroidConfig {
 }
 
 impl FcmMessage {
-    /// `payload` is the RFC 8291 `aes128gcm` record built for the
-    /// registration's own `p256dh`/`auth` keys.
+    /// `payload` is the envelope sealed to the registration's own key.
     pub fn new(
         token: FcmRegistrationToken,
         payload: &EncryptedPayload,

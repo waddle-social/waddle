@@ -1376,15 +1376,14 @@ async fn xep0050_register_device_completes_and_persists_device_row() {
     let _ = client.close().await;
 }
 
-/// #530: an Android device registers its FCM token and RFC 8291 envelope
-/// keys with the Push Service over XEP-0050; the Push Service seals each
+/// #530: an Android device registers its FCM token and X-Wing sealing
+/// key with the Push Service over XEP-0050; the Push Service seals each
 /// one in its own column, while the user server's XEP-0357 registration
 /// that follows stores only the service JID and node.
 #[tokio::test]
 async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_free() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
-    use p256::elliptic_curve::sec1::ToSec1Point;
 
     let temp_dir = tempfile::tempdir().expect("temp dir");
     let db_path = temp_dir.path().join("xep0050-register-fcm.sqlite3");
@@ -1402,15 +1401,10 @@ async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_f
     .expect("websocket connection");
 
     let fcm_token = "fcm-ws-token:APA91bExampleRegistrationToken";
-    let p256dh = URL_SAFE_NO_PAD.encode(
-        <p256::SecretKey as p256::elliptic_curve::Generate>::generate()
-            .public_key()
-            .to_sec1_point(false)
-            .as_bytes(),
-    );
-    let auth = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
+    let (_, public) = waddle_xmpp_core::push_seal::generate().expect("X-Wing key pair");
+    let seal_key = URL_SAFE_NO_PAD.encode(public.as_bytes());
 
-    // Malformed envelope keys are refused at the form boundary.
+    // A malformed sealing key is refused at the form boundary.
     let session_id = open_register_device_session(&mut client, "xep0050-fcm-bad").await;
     let bad_form = submit_form(
         REGISTER_DEVICE_FORM_TYPE,
@@ -1419,8 +1413,7 @@ async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_f
             ("environment", "prod"),
             ("app-id", "social.waddle.android"),
             ("fcm-token", fcm_token),
-            ("fcm-p256dh", "not-a-p256-point"),
-            ("fcm-auth", &auth),
+            ("fcm-seal-key", "not-an-x-wing-key"),
         ],
     );
     let bad_complete = command_element(
@@ -1450,8 +1443,7 @@ async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_f
             ("environment", "prod"),
             ("app-id", "social.waddle.android"),
             ("fcm-token", fcm_token),
-            ("fcm-p256dh", &p256dh),
-            ("fcm-auth", &auth),
+            ("fcm-seal-key", &seal_key),
         ],
     )
     .await;
@@ -1470,24 +1462,22 @@ async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_f
     assert_eq!(row.get_str(0), "fcm");
     assert_eq!(row.get_str(5), "social.waddle.android");
     assert_eq!(row.get_str_opt(1), None, "FCM devices have no endpoint");
+    assert_eq!(row.get_str_opt(4), None, "FCM devices have no auth secret");
     const ENCRYPTED_ENVELOPE_PREFIX: &str = "waddle-push-secret-v1:";
     let sealed = [
         ("provider_token", row.get_str(2).to_owned()),
         ("provider_key_material", row.get_str(3).to_owned()),
-        ("provider_auth", row.get_str(4).to_owned()),
     ];
     for (column, value) in &sealed {
         assert!(
             value.starts_with(ENCRYPTED_ENVELOPE_PREFIX),
             "{column} must be stored encrypted: got {value}"
         );
-        for plaintext in [fcm_token, p256dh.as_str(), auth.as_str()] {
+        for plaintext in [fcm_token, seal_key.as_str()] {
             assert!(!value.contains(plaintext), "{column} stores plaintext");
         }
     }
     assert_ne!(sealed[0].1, sealed[1].1);
-    assert_ne!(sealed[1].1, sealed[2].1);
-    assert_ne!(sealed[0].1, sealed[2].1);
 
     // XEP-0357 §5: the client enables the node at its own server.
     let enable = Element::builder("enable", NS_PUSH)

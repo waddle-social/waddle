@@ -34,9 +34,8 @@ use waddle_xmpp::waddle_credential::{
     CredentialProtocolVersion, CredentialPurpose, CredentialReceiptXml, CredentialRequest,
     CredentialResponse, CredentialStatus, CredentialStatusEntry, CredentialStatusQuery,
     DeviceReceiptXml, DeviceSignatureXml, EnrollCredentialRequest, EnrollDeviceRequest,
-    IdpProofXml, MutatePolicyRequest, PolicyReceiptXml, RevokeCredentialRequest,
-    RotateCredentialRequest, SealedPayloadXml, SigningAlg, SubkeyAlg, SubkeyBundleXml,
-    MAX_CREDENTIAL_IQ_BYTES,
+    IdpProofXml, MutatePolicyRequest, PolicyReceiptXml, RevokeCredentialRequest, RootSigningAlg,
+    RotateCredentialRequest, SealedPayloadXml, SubkeyAlg, SubkeyBundleXml, MAX_CREDENTIAL_IQ_BYTES,
 };
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
@@ -228,12 +227,12 @@ impl CredentialIqHandler {
             trust_domain: bundle.trust_domain,
             root_kid: bundle.root_kid,
             subkey_id: bundle.subkey_id.to_string(),
-            alg: SubkeyAlg::P256Ecdh,
+            alg: SubkeyAlg::P256MlKem768,
             key_epoch: bundle.key_epoch,
             not_before_ms: bundle.not_before_ms,
             not_after_ms: bundle.not_after_ms,
-            public_key_b64: STANDARD.encode(&bundle.subkey_public_sec1),
-            root_sig_alg: SigningAlg::P256Ecdsa,
+            public_key_b64: STANDARD.encode(&bundle.subkey_public_key),
+            root_sig_alg: RootSigningAlg::MlDsa65,
             root_signature_b64: STANDARD.encode(&bundle.root_signature),
         }))
     }
@@ -785,7 +784,7 @@ pub fn compute_sealed_payload_digest(
     h.update(b"|");
     h.update(sealed.subkey_id.as_bytes());
     h.update(b"|");
-    h.update(sealed.ephemeral_key_b64.as_bytes());
+    h.update(sealed.encapsulation_b64.as_bytes());
     h.update(b"|");
     h.update(sealed.ciphertext_b64.as_bytes());
     h.finalize().into()
@@ -800,7 +799,7 @@ pub fn compute_revoke_payload_digest(credential_id: &str) -> [u8; 32] {
 fn decode_sealed_blob(sealed: &SealedPayloadXml) -> Result<ClientSealedBlob, IqError> {
     Ok(ClientSealedBlob {
         subkey_id: parse_uuid(&sealed.subkey_id)?,
-        ephemeral_public_sec1: decode_b64(&sealed.ephemeral_key_b64)?,
+        encapsulation: decode_b64(&sealed.encapsulation_b64)?,
         ciphertext: decode_b64(&sealed.ciphertext_b64)?,
     })
 }

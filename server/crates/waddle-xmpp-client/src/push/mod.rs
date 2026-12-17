@@ -245,17 +245,15 @@ pub enum PushDeviceCredentials {
         /// Provider-issued device address for native push delivery.
         device_token: String,
     },
-    /// FCM (Android push). `p256dh` / `auth` are the device's
-    /// RFC 8291 envelope-encryption keys (base64url, no padding): the
-    /// Push Service encrypts every notification to them, so FCM only
-    /// carries ciphertext.
+    /// FCM (Android push). `seal_key` is the device's X-Wing public key
+    /// (base64url, no padding): the Push Service seals every
+    /// notification to it with post-quantum hybrid HPKE
+    /// (`waddle_xmpp_core::push_seal`), so FCM only carries ciphertext.
     Fcm {
         /// FCM registration token identifying the receiving app installation.
         registration_token: String,
-        /// Base64url-encoded, uncompressed P-256 public key for RFC 8291 encryption.
-        p256dh: String,
-        /// Base64url-encoded 16-octet authentication secret for RFC 8291 key derivation.
-        auth: String,
+        /// Base64url-encoded 1216-byte X-Wing public key.
+        seal_key: String,
     },
 }
 
@@ -399,12 +397,10 @@ pub fn build_register_device_submit_form(
         }
         PushDeviceCredentials::Fcm {
             registration_token,
-            p256dh,
-            auth,
+            seal_key,
         } => {
             fields.push(text_single("fcm-token", registration_token));
-            fields.push(text_single("fcm-p256dh", p256dh));
-            fields.push(text_single("fcm-auth", auth));
+            fields.push(text_single("fcm-seal-key", seal_key));
         }
     }
     DataForm::new(DataFormType::Submit, REGISTER_DEVICE_FORM_TYPE, fields)
@@ -670,8 +666,7 @@ mod tests {
         assert_eq!(
             PushDeviceCredentials::Fcm {
                 registration_token: "r".into(),
-                p256dh: "p".into(),
-                auth: "a".into(),
+                seal_key: "k".into(),
             }
             .platform(),
             PushPlatform::Fcm
@@ -725,16 +720,14 @@ mod tests {
         assert!(!vars.contains(&"web-push-p256dh"));
         assert!(!vars.contains(&"web-push-auth"));
         assert!(!vars.contains(&"fcm-token"));
-        assert!(!vars.contains(&"fcm-p256dh"));
-        assert!(!vars.contains(&"fcm-auth"));
+        assert!(!vars.contains(&"fcm-seal-key"));
     }
 
     #[test]
-    fn build_submit_form_for_fcm_carries_token_and_envelope_keys() {
+    fn build_submit_form_for_fcm_carries_token_and_seal_key() {
         let credentials = PushDeviceCredentials::Fcm {
             registration_token: "fcm-reg-token".to_string(),
-            p256dh: "fcm-p256dh-key".to_string(),
-            auth: "fcm-auth-secret".to_string(),
+            seal_key: "fcm-seal-key-value".to_string(),
         };
         let form = build_register_device_submit_form(
             "app-android",
@@ -748,8 +741,10 @@ mod tests {
             .collect();
         assert_eq!(values.get("platform").copied(), Some("fcm"));
         assert_eq!(values.get("fcm-token").copied(), Some("fcm-reg-token"));
-        assert_eq!(values.get("fcm-p256dh").copied(), Some("fcm-p256dh-key"));
-        assert_eq!(values.get("fcm-auth").copied(), Some("fcm-auth-secret"));
+        assert_eq!(
+            values.get("fcm-seal-key").copied(),
+            Some("fcm-seal-key-value")
+        );
         assert!(!values.contains_key("apns-token"));
         assert!(!values.contains_key("web-push-endpoint"));
         assert!(!values.contains_key("web-push-p256dh"));

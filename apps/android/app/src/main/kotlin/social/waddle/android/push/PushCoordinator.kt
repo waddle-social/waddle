@@ -50,6 +50,7 @@ class PushCoordinator(
     private val fcm: FcmTokens?,
     private val keyWrapper: KeyWrapper,
     private val handler: PushMessageHandler,
+    private val envelopeCrypto: EnvelopeCrypto = FfiEnvelopeCrypto,
 ) {
     private val fcmLock = Mutex()
 
@@ -129,7 +130,7 @@ class PushCoordinator(
         val payload = data[FCM_PAYLOAD_KEY] ?: return false
         val instance = sessionManager.pushInstance() ?: return false
         val endpoint = heldFcmEndpoint() ?: return false
-        val plaintext = FcmEnvelopeKeys.decrypt(endpoint, payload, keyWrapper) ?: return false
+        val plaintext = FcmEnvelopeKeys.decrypt(endpoint, payload, keyWrapper, envelopeCrypto) ?: return false
         handler.handle(instance, plaintext, decrypted = true)
         return true
     }
@@ -194,16 +195,13 @@ class PushCoordinator(
             val held = heldFcmEndpoint()
             // Keep the keys while they still open; a new install, a
             // restored backup or a lost keystore key gets fresh ones.
-            val usable = held?.takeIf { keyWrapper.unwrap(it.wrappedPrivateKey) != null }
+            val usable = held?.takeIf { keyWrapper.unwrap(it.wrappedPrivateKey)?.also { key -> key.fill(0) } != null }
             if (usable?.token == token) return
-            val endpoint = usable?.copy(token = token) ?: FcmEnvelopeKeys.generate(keyWrapper).let { keys ->
-                PushEndpoint.Fcm(
-                    token = token,
-                    p256dh = keys.p256dh,
-                    auth = keys.auth,
-                    wrappedPrivateKey = keys.wrappedPrivateKey,
-                )
-            }
+            val endpoint = usable?.copy(token = token)
+                ?: FcmEnvelopeKeys.generate(keyWrapper, envelopeCrypto)?.let { keys ->
+                    PushEndpoint.Fcm(token = token, sealKey = keys.sealKey, wrappedPrivateKey = keys.wrappedPrivateKey)
+                }
+                ?: return
             sessionManager.recordPushEndpoint(instance, endpoint)
         }
     }

@@ -437,7 +437,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensures_store_and_model_idempotently_with_full_schema_1_2() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let state = Arc::new(Mutex::new(MockOpenFgaState {
             expected_token: Some("test-preshared-key".to_owned()),
             ..MockOpenFgaState::default()

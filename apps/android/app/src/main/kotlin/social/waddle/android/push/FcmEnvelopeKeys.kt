@@ -2,17 +2,11 @@ package social.waddle.android.push
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import com.google.crypto.tink.apps.fixed_webpush.WebPushHybridDecrypt
 import social.waddle.android.client.prefs.PushEndpoint
+import social.waddle.client.ffi.pushSealGenerate
+import social.waddle.client.ffi.pushSealOpen
 import java.security.GeneralSecurityException
-import java.security.KeyFactory
-import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.SecureRandom
-import java.security.interfaces.ECPrivateKey
-import java.security.interfaces.ECPublicKey
-import java.security.spec.ECGenParameterSpec
-import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -78,64 +72,66 @@ class AndroidKeystoreWrapper(private val alias: String = DEFAULT_ALIAS) : KeyWra
 }
 
 /**
- * The RFC 8291 key pair this install generates for FCM delivery, and the
- * decryption of what the Push Service encrypts to it. The Push Service
- * sends FCM the same `aes128gcm` ciphertext of the v1 envelope it sends
- * Web Push, so Google only ever carries ciphertext.
+ * The post-quantum envelope sealing the Push Service uses for FCM: X-Wing
+ * (ML-KEM-768 + X25519) HPKE. Tink on Android has no X-Wing, so the real
+ * implementation is the Rust one the server also uses, reached through
+ * the FFI; JVM unit tests substitute a fake because they never load the
+ * native library.
+ */
+interface EnvelopeCrypto {
+    /** A fresh key pair: the base64url public key and the private key bytes. */
+    fun generate(): Pair<String, ByteArray>?
+
+    /** Open a base64url sealed [payload]; `null` for anything that does not open. */
+    fun open(privateKey: ByteArray, payload: String): ByteArray?
+}
+
+/** [EnvelopeCrypto] over `waddle_xmpp_core::push_seal` via the FFI. */
+object FfiEnvelopeCrypto : EnvelopeCrypto {
+    override fun generate(): Pair<String, ByteArray>? = pushSealGenerate()?.let { it.publicKey to it.privateKey }
+
+    override fun open(privateKey: ByteArray, payload: String): ByteArray? = pushSealOpen(privateKey, payload)
+}
+
+/**
+ * The key pair this install generates for FCM delivery, and the opening
+ * of what the Push Service seals to it. Google only ever carries
+ * ciphertext, and a recording of it stays sealed against a quantum
+ * attacker.
  */
 object FcmEnvelopeKeys {
     /** A fresh key set: what is registered, and the sealed private key. */
-    data class Generated(val p256dh: String, val auth: String, val wrappedPrivateKey: String) {
-        override fun toString(): String = "Generated(p256dh=$p256dh)"
+    data class Generated(val sealKey: String, val wrappedPrivateKey: String) {
+        override fun toString(): String = "Generated(sealKey=<${sealKey.length} chars>)"
     }
 
-    fun generate(wrapper: KeyWrapper, random: SecureRandom = SecureRandom()): Generated {
-        val generator = KeyPairGenerator.getInstance("EC")
-        generator.initialize(ECGenParameterSpec("secp256r1"), random)
-        val pair = generator.generateKeyPair()
-        val auth = ByteArray(AUTH_BYTES).also(random::nextBytes)
-        return Generated(
-            p256dh = base64Url.encodeToString(uncompressedPoint(pair.public as ECPublicKey)),
-            auth = base64Url.encodeToString(auth),
-            wrappedPrivateKey = wrapper.wrap(pair.private.encoded),
-        )
-    }
+    /** `null` only if key generation fails. */
+    fun generate(wrapper: KeyWrapper, crypto: EnvelopeCrypto = FfiEnvelopeCrypto): Generated? =
+        crypto.generate()?.let { (sealKey, privateKey) ->
+            try {
+                Generated(sealKey = sealKey, wrappedPrivateKey = wrapper.wrap(privateKey))
+            } finally {
+                privateKey.fill(0)
+            }
+        }
 
     /**
-     * Decrypt the FCM `payload` data value (base64url `aes128gcm`
-     * ciphertext) with [endpoint]'s keys; `null` for anything that does
-     * not decrypt, which is then dropped unseen.
+     * Open the FCM `payload` data value with [endpoint]'s private key;
+     * `null` for anything that does not open, which is then dropped unseen.
      */
-    fun decrypt(endpoint: PushEndpoint.Fcm, payload: String, wrapper: KeyWrapper): ByteArray? = try {
-        val privateKey = wrapper.unwrap(endpoint.wrappedPrivateKey)?.let { encoded ->
-            KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(encoded)) as? ECPrivateKey
+    fun decrypt(
+        endpoint: PushEndpoint.Fcm,
+        payload: String,
+        wrapper: KeyWrapper,
+        crypto: EnvelopeCrypto = FfiEnvelopeCrypto,
+    ): ByteArray? {
+        val privateKey = wrapper.unwrap(endpoint.wrappedPrivateKey) ?: return null
+        return try {
+            crypto.open(privateKey, payload)
+        } finally {
+            privateKey.fill(0)
         }
-        privateKey?.let {
-            WebPushHybridDecrypt.Builder()
-                .withAuthSecret(base64UrlDecoder.decode(endpoint.auth))
-                .withRecipientPublicKey(base64UrlDecoder.decode(endpoint.p256dh))
-                .withRecipientPrivateKey(it)
-                .build()
-                .decrypt(base64UrlDecoder.decode(payload), null)
-        }
-    } catch (_: GeneralSecurityException) {
-        null
-    } catch (_: IllegalArgumentException) {
-        null
     }
-
-    /** SEC1 uncompressed point: `0x04 || X || Y`, 65 bytes for P-256. */
-    private fun uncompressedPoint(key: ECPublicKey): ByteArray {
-        fun coordinate(value: java.math.BigInteger): ByteArray {
-            val bytes = value.toByteArray().dropWhile { it == 0.toByte() }.toByteArray()
-            return ByteArray(COORDINATE_BYTES - bytes.size) + bytes
-        }
-        return byteArrayOf(UNCOMPRESSED_TAG) + coordinate(key.w.affineX) + coordinate(key.w.affineY)
-    }
-
-    private const val AUTH_BYTES = 16
-    private const val COORDINATE_BYTES = 32
-    private const val UNCOMPRESSED_TAG: Byte = 0x04
 }
 
 private val base64Url: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()

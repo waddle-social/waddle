@@ -332,8 +332,7 @@ class PushRegistrarTest {
                     environment = WaddlePushEnvironment.PRODUCTION,
                     credentials = WaddlePushDeviceCredentials.Fcm(
                         registrationToken = FCM_ENDPOINT.token,
-                        p256dh = FCM_ENDPOINT.p256dh,
-                        auth = FCM_ENDPOINT.auth,
+                        sealKey = FCM_ENDPOINT.sealKey,
                     ),
                 ),
             ),
@@ -411,8 +410,7 @@ class PushRegistrarTest {
         )
         val FCM_ENDPOINT = PushEndpoint.Fcm(
             token = "fcm-token-1",
-            p256dh = "fcm-p256dh-1",
-            auth = "fcm-auth-1",
+            sealKey = "fcm-seal-key-1",
             wrappedPrivateKey = "wrapped-1",
         )
     }
