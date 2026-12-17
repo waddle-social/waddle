@@ -817,6 +817,11 @@ impl WaddleClient {
     /// Publish a new calendar event, optionally with an RRULE for
     /// recurrence. SUMMARY is required (per RFC 5545); DTSTART is
     /// required for the event to be useful on a timeline.
+    ///
+    /// Resolves with the event as it was sent, not as the server stored
+    /// it. The server writes the organiser and, for an event that asks for
+    /// a dedicated room, the room: after such a publish `workspace_room`
+    /// is only known from `xcal_items`.
     pub fn xcal_publish(&self, community_jid: String, input: JsValue) -> js_sys::Promise {
         let inner = self.inner.clone();
         wasm_bindgen_futures::future_to_promise(async move {
@@ -839,6 +844,11 @@ impl WaddleClient {
     /// "cancel this occurrence") after fetching current state via
     /// `xcal_items`. Passing an existing item id overwrites that
     /// item atomically; passing a new id creates a new item.
+    ///
+    /// Resolves with the master as it was sent, not as the server stored
+    /// it: when the publish newly asks for a dedicated room, the server
+    /// replaces `workspace_room`, and the new one is only known from
+    /// `xcal_items`.
     pub fn xcal_publish_item(
         &self,
         community_jid: String,

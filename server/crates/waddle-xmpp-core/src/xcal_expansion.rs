@@ -24,12 +24,25 @@
 //! occurrences; UNTIL includes an occurrence that starts on it. Ordinal
 //! BYDAY ("the second Tuesday") is not modelled by [`Rrule`].
 
+//!
+//! ## How far a rule is walked
+//!
+//! A rule is walked from DTSTART, so an old or dense one costs more. The
+//! walk stops after [`MAX_WALK_DAYS`] calendar days have been looked at,
+//! wherever DTSTART lies and whatever COUNT says: 270 years of a daily
+//! event. A rule that is cut short this way is taken to go on
+//! ([`SeriesEnd::Beyond`]); its occurrences past the cut are not listed.
+
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
 
 use crate::xcal::{CalendarDateValue, CalendarItem, Freq, Rrule, RruleEnd, VEvent, Weekday};
 
-/// Periods walked before giving up on a rule: 130 years of a daily event.
-const MAX_PERIODS: u32 = 48_000;
+/// Calendar days looked at before a walk of a rule is cut short: 270 years
+/// of a daily event. A period costs the days it spans (a week 7, a month
+/// 31, a year 366), or one when the rule picks a single day of it.
+pub const MAX_WALK_DAYS: u32 = 100_000;
 
 /// One concrete occurrence of a calendar item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,18 +89,12 @@ pub fn expand_occurrences(
         .filter_map(|changed| changed.recurrence_id)
         .map(instant)
         .fold(to, DateTime::max);
-    let mut occurrences: Vec<Occurrence> = rule_starts(rule, start, horizon)
-        .into_iter()
-        .filter(|candidate| !master.exdates.contains(candidate))
-        .map(|candidate| {
-            let changed = item
-                .overrides
-                .iter()
-                .find(|changed| changed.recurrence_id == Some(candidate));
-            match changed {
-                Some(changed) => changed_occurrence(master, changed, candidate),
-                None => occurrence_of(master, Some(candidate), candidate),
-            }
+    let changes = Changes::of(item);
+    let mut occurrences: Vec<Occurrence> = RuleStarts::new(rule, start, horizon)
+        .filter(|candidate| !changes.cancelled.contains(candidate))
+        .map(|candidate| match changes.changed.get(&candidate) {
+            Some(changed) => changed_occurrence(master, changed, candidate),
+            None => occurrence_of(master, Some(candidate), candidate),
         })
         .filter(in_range)
         .collect();
@@ -100,11 +107,12 @@ pub fn expand_occurrences(
 pub enum SeriesEnd {
     /// The end of the last occurrence that is not cancelled.
     At(DateTime<Utc>),
-    /// The item repeats without an end, or still has occurrences that start
-    /// after the horizon it was asked about.
+    /// The item repeats without an end, still has occurrences that start
+    /// after the horizon it was asked about, or has a rule too long to walk
+    /// to its end ([`MAX_WALK_DAYS`]).
     Beyond,
-    /// The item has no occurrence: it has no start, or every occurrence is
-    /// cancelled.
+    /// The item has no occurrence: it has no start, or every occurrence of
+    /// its rule is cancelled.
     NoOccurrence,
 }
 
@@ -113,29 +121,35 @@ pub enum SeriesEnd {
 ///
 /// An occurrence ends at its DTEND, else at its start; an all-day one at
 /// the end of its last day (UTC). A changed occurrence ends where its
-/// change puts it, a cancelled one is not counted. No occurrence is
-/// materialised: only instants are computed.
+/// change puts it, a cancelled one is not counted. An event that does not
+/// repeat has its one occurrence whatever EXDATE says, as in
+/// [`expand_occurrences`]. No occurrence is materialised: the rule is
+/// walked once and only instants are computed.
 #[must_use]
 pub fn last_occurrence_end(item: &CalendarItem, horizon: DateTime<Utc>) -> SeriesEnd {
     let Some(start) = item.master.dtstart else {
         return SeriesEnd::NoOccurrence;
     };
-    let continues = match &item.master.rrule {
-        None => instant(start) > horizon,
-        Some(rule) => match &rule.end {
-            None => true,
-            Some(RruleEnd::Until(until)) => *until > horizon,
-            Some(RruleEnd::Count(count)) => {
-                rule_starts(rule, start, horizon).len() < *count as usize
-            }
-        },
+    let Some(rule) = &item.master.rrule else {
+        return if instant(start) > horizon {
+            SeriesEnd::Beyond
+        } else {
+            SeriesEnd::At(occurrence_end(&item.master, None, start))
+        };
     };
-    if continues {
+    let count = match rule.end {
+        None => return SeriesEnd::Beyond,
+        Some(RruleEnd::Until(until)) if until > horizon => return SeriesEnd::Beyond,
+        Some(RruleEnd::Until(_)) => None,
+        Some(RruleEnd::Count(count)) => Some(count),
+    };
+    let mut starts = RuleStarts::new(rule, start, horizon);
+    let last = rule_occurrence_ends(item, &mut starts).max();
+    // Cut short, or stopped at the horizon with starts still to come.
+    if starts.cut_short || count.is_some_and(|count| starts.named < count) {
         return SeriesEnd::Beyond;
     }
-    occurrence_ends(item, start, horizon)
-        .max()
-        .map_or(SeriesEnd::NoOccurrence, SeriesEnd::At)
+    last.map_or(SeriesEnd::NoOccurrence, SeriesEnd::At)
 }
 
 /// The end of the last occurrence of `item` that has ended by `now`, if
@@ -143,7 +157,11 @@ pub fn last_occurrence_end(item: &CalendarItem, horizon: DateTime<Utc>) -> Serie
 #[must_use]
 pub fn last_occurrence_end_by(item: &CalendarItem, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let start = item.master.dtstart?;
-    occurrence_ends(item, start, now)
+    let Some(rule) = &item.master.rrule else {
+        return Some(occurrence_end(&item.master, None, start)).filter(|end| *end <= now);
+    };
+    let mut starts = RuleStarts::new(rule, start, now);
+    rule_occurrence_ends(item, &mut starts)
         .filter(|end| *end <= now)
         .max()
 }
@@ -165,11 +183,15 @@ pub fn cancels_last_occurrence(
     horizon: DateTime<Utc>,
 ) -> bool {
     let master = &published.master;
+    if master.rrule.is_none() {
+        return false;
+    }
+    let cancelled_before: HashSet<_> = stored.master.exdates.iter().collect();
     let cancels_one = master
         .exdates
         .iter()
-        .any(|cancelled| !stored.master.exdates.contains(cancelled));
-    if master.rrule.is_none() || !cancels_one {
+        .any(|cancelled| !cancelled_before.contains(cancelled));
+    if !cancels_one {
         return false;
     }
     match last_occurrence_end(published, horizon) {
@@ -179,35 +201,61 @@ pub fn cancels_last_occurrence(
     }
 }
 
-/// The ends of the occurrences of `item` that are not cancelled and whose
-/// rule start is at or before `horizon`, in no particular order.
-fn occurrence_ends(
-    item: &CalendarItem,
-    start: CalendarDateValue,
-    horizon: DateTime<Utc>,
-) -> impl Iterator<Item = DateTime<Utc>> + '_ {
-    let master = &item.master;
-    let starts = match &master.rrule {
-        Some(rule) => rule_starts(rule, start, horizon),
-        None if instant(start) <= horizon => vec![start],
-        None => Vec::new(),
-    };
+/// The dates of a series that are cancelled or changed, by the start the
+/// rule gives them.
+struct Changes<'a> {
+    cancelled: HashSet<CalendarDateValue>,
+    changed: HashMap<CalendarDateValue, &'a VEvent>,
+}
+
+impl<'a> Changes<'a> {
+    fn of(item: &'a CalendarItem) -> Self {
+        let mut changed = HashMap::new();
+        for change in &item.overrides {
+            if let Some(recurrence_id) = change.recurrence_id {
+                // The first change of a date wins, as when they were searched.
+                changed.entry(recurrence_id).or_insert(change);
+            }
+        }
+        Self {
+            cancelled: item.master.exdates.iter().copied().collect(),
+            changed,
+        }
+    }
+}
+
+/// The ends of the occurrences among `starts` that are not cancelled, in
+/// no particular order.
+fn rule_occurrence_ends<'a, 'rule>(
+    item: &'a CalendarItem,
+    starts: &'a mut RuleStarts<'rule>,
+) -> impl Iterator<Item = DateTime<Utc>> + use<'a, 'rule> {
+    let changes = Changes::of(item);
     starts
-        .into_iter()
-        .filter(|candidate| !master.exdates.contains(candidate))
+        .filter(move |candidate| !changes.cancelled.contains(candidate))
         .map(move |candidate| {
-            let changed = item
-                .overrides
-                .iter()
-                .find(|changed| changed.recurrence_id == Some(candidate));
-            let start = changed
-                .and_then(|changed| changed.dtstart)
-                .unwrap_or(candidate);
-            let end = changed
-                .and_then(|changed| changed.dtend)
-                .or_else(|| end_after(master, start));
-            end_instant(start, end)
+            occurrence_end(
+                &item.master,
+                changes.changed.get(&candidate).copied(),
+                candidate,
+            )
         })
+}
+
+/// When the occurrence the rule starts at `candidate` is over, given the
+/// change made to it alone, if any.
+fn occurrence_end(
+    master: &VEvent,
+    changed: Option<&VEvent>,
+    candidate: CalendarDateValue,
+) -> DateTime<Utc> {
+    let start = changed
+        .and_then(|changed| changed.dtstart)
+        .unwrap_or(candidate);
+    let end = changed
+        .and_then(|changed| changed.dtend)
+        .or_else(|| end_after(master, start));
+    end_instant(start, end)
 }
 
 /// When an occurrence from `start` to `end` is over.
@@ -221,43 +269,108 @@ fn end_instant(start: CalendarDateValue, end: Option<CalendarDateValue>) -> Date
     }
 }
 
-/// Every start the rule names from `start` up to `horizon`, in order,
-/// cancelled ones included.
-fn rule_starts(
-    rule: &Rrule,
-    start: CalendarDateValue,
-    horizon: DateTime<Utc>,
-) -> Vec<CalendarDateValue> {
-    let (first_day, time) = match start {
-        CalendarDateValue::Date(date) => (date, None),
-        CalendarDateValue::DateTime(at) => (at.date_naive(), Some(at.time())),
-    };
-    let (count, until) = match rule.end {
-        Some(RruleEnd::Count(count)) => (Some(count as usize), None),
-        Some(RruleEnd::Until(until)) => (None, Some(until)),
-        None => (None, None),
-    };
-    let last = until.map_or(horizon, |until| until.min(horizon));
-    let mut starts = Vec::new();
-    for period in 0..MAX_PERIODS {
-        let Some(days) = period_days(rule, first_day, period) else {
-            break;
+/// Every start a rule names from DTSTART up to a horizon, in order,
+/// cancelled ones included, one at a time.
+///
+/// The walk is cut short once it has looked at [`MAX_WALK_DAYS`] days.
+struct RuleStarts<'a> {
+    rule: &'a Rrule,
+    first_day: NaiveDate,
+    time: Option<NaiveTime>,
+    /// No start after this is named: UNTIL or the horizon, whichever is first.
+    last: DateTime<Utc>,
+    count: Option<u32>,
+    period: u32,
+    picked: std::vec::IntoIter<NaiveDate>,
+    done: bool,
+    /// Starts named so far.
+    named: u32,
+    /// Days looked at so far.
+    walked_days: u32,
+    /// Whether the walk stopped because it had looked at too many days.
+    cut_short: bool,
+}
+
+impl<'a> RuleStarts<'a> {
+    fn new(rule: &'a Rrule, start: CalendarDateValue, horizon: DateTime<Utc>) -> Self {
+        let (first_day, time) = match start {
+            CalendarDateValue::Date(date) => (date, None),
+            CalendarDateValue::DateTime(at) => (at.date_naive(), Some(at.time())),
         };
-        if days.opens > last.date_naive() {
-            break;
-        }
-        for day in days.picked {
-            let candidate = at_time(day, time);
-            if day < first_day {
-                continue;
-            }
-            if instant(candidate) > last || count.is_some_and(|count| starts.len() >= count) {
-                return starts;
-            }
-            starts.push(candidate);
+        let (count, until) = match rule.end {
+            Some(RruleEnd::Count(count)) => (Some(count), None),
+            Some(RruleEnd::Until(until)) => (None, Some(until)),
+            None => (None, None),
+        };
+        Self {
+            rule,
+            first_day,
+            time,
+            last: until.map_or(horizon, |until| until.min(horizon)),
+            count,
+            period: 0,
+            picked: Vec::new().into_iter(),
+            done: false,
+            named: 0,
+            walked_days: 0,
+            cut_short: false,
         }
     }
-    starts
+
+    /// Open the next period, unless the rule, the calendar or the walk is
+    /// at its end.
+    fn open_period(&mut self) -> Option<()> {
+        let cost = period_cost(self.rule);
+        if self.walked_days + cost > MAX_WALK_DAYS {
+            self.cut_short = true;
+            return None;
+        }
+        let days = period_days(self.rule, self.first_day, self.period)?;
+        if days.opens > self.last.date_naive() {
+            return None;
+        }
+        self.walked_days += cost;
+        self.period += 1;
+        self.picked = days.picked.into_iter();
+        Some(())
+    }
+}
+
+impl Iterator for RuleStarts<'_> {
+    type Item = CalendarDateValue;
+
+    fn next(&mut self) -> Option<CalendarDateValue> {
+        while !self.done {
+            let Some(day) = self.picked.next() else {
+                self.done = self.open_period().is_none();
+                continue;
+            };
+            if day < self.first_day {
+                continue;
+            }
+            let candidate = at_time(day, self.time);
+            if instant(candidate) > self.last || self.count.is_some_and(|count| self.named >= count)
+            {
+                self.done = true;
+                break;
+            }
+            self.named += 1;
+            return Some(candidate);
+        }
+        None
+    }
+}
+
+/// The days looked at to find what a rule picks in one period.
+fn period_cost(rule: &Rrule) -> u32 {
+    let picks_within = !rule.by_day.is_empty() || !rule.by_month_day.is_empty();
+    match rule.freq {
+        Freq::Daily => 1,
+        Freq::Weekly => 7,
+        Freq::Monthly => 31,
+        Freq::Yearly if picks_within => 366,
+        Freq::Yearly => 1,
+    }
 }
 
 /// The days a rule picks in one of its periods.
@@ -1002,6 +1115,142 @@ mod tests {
             starts(&never_reached, at(2027, 1, 1, 0), at(2100, 1, 1, 0)),
             ["2027-02-05 19:00"]
         );
+    }
+
+    const EVERY_WEEKDAY: [Weekday; 7] = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+
+    /// Every day since year 1, as a yearly rule, with thousands of
+    /// cancelled dates: the most a publisher can ask of the walk.
+    fn every_day_since_year_one() -> CalendarItem {
+        let cancelled = date(1, 1, 1).iter_days().take(25_000);
+        CalendarItem::new(
+            VEvent::new("old", "Old")
+                .with_dtstart_date(date(1, 1, 1))
+                .with_rrule(
+                    Rrule::new(Freq::Yearly)
+                        .with_by_day(EVERY_WEEKDAY)
+                        .with_count(740_000),
+                )
+                .with_exdate_dates(cancelled),
+        )
+    }
+
+    #[test]
+    fn a_walk_is_cut_short_after_a_fixed_number_of_days_wherever_it_starts() {
+        let item = every_day_since_year_one();
+        let rule = item.master.rrule.as_ref().expect("a rule");
+        let start = item.master.dtstart.expect("a start");
+
+        let mut walk = RuleStarts::new(rule, start, at(2031, 1, 1, 0));
+        let named = walk.by_ref().count();
+
+        assert!(walk.cut_short);
+        assert!(walk.walked_days <= MAX_WALK_DAYS);
+        assert!(named <= MAX_WALK_DAYS as usize);
+        assert_eq!(walk.next(), None, "a walk that was cut short stays stopped");
+    }
+
+    #[test]
+    fn a_rule_too_long_to_walk_is_taken_to_go_on() {
+        let item = every_day_since_year_one();
+        let horizon = at(2031, 1, 1, 0);
+        assert_eq!(last_occurrence_end(&item, horizon), SeriesEnd::Beyond);
+
+        let mut one_more = item.clone();
+        one_more.master = one_more.master.with_exdate_dates([date(2026, 3, 2)]);
+        assert!(!cancels_last_occurrence(
+            &item,
+            &one_more,
+            at(2026, 3, 1, 0),
+            horizon
+        ));
+
+        // Even one that ended long ago: its end was not reached.
+        let ended = CalendarItem::new(
+            VEvent::new("old", "Old")
+                .with_dtstart(at(1, 1, 1, 9))
+                .with_rrule(Rrule::new(Freq::Daily).with_until(at(1000, 1, 1, 0))),
+        );
+        assert_eq!(last_occurrence_end(&ended, horizon), SeriesEnd::Beyond);
+    }
+
+    #[test]
+    fn a_walk_within_the_limit_is_not_cut_short() {
+        // Ten years of a daily event.
+        let item = morning(Some(Rrule::new(Freq::Daily).with_count(3_650)));
+        let rule = item.master.rrule.as_ref().expect("a rule");
+        let mut walk = RuleStarts::new(rule, at(2026, 3, 2, 9).into(), at(2040, 1, 1, 0));
+
+        assert_eq!(walk.by_ref().count(), 3_650);
+        assert!(!walk.cut_short);
+        assert_eq!(walk.walked_days, 3_651);
+    }
+
+    #[test]
+    fn an_event_that_does_not_repeat_keeps_its_occurrence_whatever_is_cancelled() {
+        let item = without(morning(None), &[2]);
+        let horizon = at(2031, 1, 1, 0);
+
+        assert_eq!(
+            last_occurrence_end(&item, horizon),
+            SeriesEnd::At(at(2026, 3, 2, 10))
+        );
+        assert_eq!(
+            last_occurrence_end_by(&item, at(2026, 3, 3, 0)),
+            Some(at(2026, 3, 2, 10))
+        );
+        assert_eq!(
+            expand_occurrences(&item, at(2026, 3, 1, 0), at(2026, 4, 1, 0)).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_bounded_series_that_ends_after_the_horizon_always_has_another_occurrence() {
+        let stored = morning(Some(Rrule::new(Freq::Yearly).with_count(20)));
+        let published = without(stored.clone(), &[2]);
+
+        assert!(!cancels_last(&stored, &published, at(2026, 3, 3, 0)));
+    }
+
+    #[test]
+    fn an_all_day_series_ends_with_the_last_day_that_is_not_cancelled() {
+        let series = VEvent::new("fair", "Fair")
+            .with_dtstart_date(date(2026, 3, 2))
+            .with_rrule(Rrule::new(Freq::Daily).with_count(3));
+        let stored = CalendarItem::new(series.clone());
+        let horizon = at(2031, 1, 1, 0);
+        assert_eq!(
+            last_occurrence_end(&stored, horizon),
+            SeriesEnd::At(at(2026, 3, 5, 0))
+        );
+
+        let last_day_off = CalendarItem::new(series.with_exdate_dates([date(2026, 3, 4)]));
+        assert_eq!(
+            last_occurrence_end(&last_day_off, horizon),
+            SeriesEnd::At(at(2026, 3, 4, 0))
+        );
+        // On the 3rd the 3rd is still running; on the 4th nothing is left.
+        assert!(!cancels_last_occurrence(
+            &stored,
+            &last_day_off,
+            at(2026, 3, 3, 12),
+            horizon
+        ));
+        assert!(cancels_last_occurrence(
+            &stored,
+            &last_day_off,
+            at(2026, 3, 4, 0),
+            horizon
+        ));
     }
 
     #[test]

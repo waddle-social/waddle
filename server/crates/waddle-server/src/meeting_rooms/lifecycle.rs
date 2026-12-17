@@ -19,17 +19,18 @@ fn archive_after() -> Duration {
 }
 
 /// When the room of the scheduled event `item` is due to be archived: 30
-/// days after the end of its last occurrence. `None` while that cannot be
-/// said: an open-ended series, one ending more than five years after `now`,
-/// or an event with no occurrence left.
+/// days after the end of its last occurrence, or 30 days after `now` when
+/// it has no occurrence at all (every date of its rule is cancelled), so
+/// that such a room does not stay open for ever. `None` while that cannot
+/// be said: an open-ended series or one ending more than five years after
+/// `now`.
 pub(super) fn archive_due_ms(item: &CalendarItem, now: DateTime<Utc>) -> Option<i64> {
-    match last_occurrence_end(item, now + Duration::days(HORIZON_DAYS)) {
-        // A date a client wrote may be too late to add to.
-        SeriesEnd::At(end) => end
-            .checked_add_signed(archive_after())
-            .map(|due| due.timestamp_millis()),
-        SeriesEnd::Beyond | SeriesEnd::NoOccurrence => None,
-    }
+    let last = match last_occurrence_end(item, now + Duration::days(HORIZON_DAYS)) {
+        SeriesEnd::At(end) => end,
+        SeriesEnd::NoOccurrence => now,
+        SeriesEnd::Beyond => return None,
+    };
+    Some((last + archive_after()).timestamp_millis())
 }
 
 /// When the room of an event cancelled at `now` is due to be archived: 30
@@ -121,6 +122,32 @@ mod tests {
     #[test]
     fn an_open_ended_series_has_no_due_time() {
         assert_eq!(archive_due_ms(&event(Some(daily())), at(1, 0)), None);
+    }
+
+    #[test]
+    fn a_series_that_ends_after_the_horizon_has_no_due_time() {
+        let yearly = Rrule::new(Freq::Yearly).with_count(20);
+        assert_eq!(archive_due_ms(&event(Some(yearly)), at(1, 0)), None);
+    }
+
+    #[test]
+    fn a_series_with_every_date_cancelled_is_due_thirty_days_from_now() {
+        let mut none_left = event(Some(daily().with_count(2)));
+        none_left.master = none_left.master.with_exdates([at(2, 9), at(3, 9)]);
+        assert_eq!(
+            archive_due_ms(&none_left, at(1, 0)),
+            Some(at(1, 0).timestamp_millis() + 30 * DAY_MS)
+        );
+    }
+
+    #[test]
+    fn an_event_that_does_not_repeat_ignores_a_cancelled_date() {
+        let mut single = event(None);
+        single.master = single.master.with_exdates([at(2, 9)]);
+        assert_eq!(
+            archive_due_ms(&single, at(1, 0)),
+            Some(at(2, 10).timestamp_millis() + 30 * DAY_MS)
+        );
     }
 
     #[test]

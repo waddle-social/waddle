@@ -232,6 +232,9 @@ last occurrence that is not cancelled, counting a moved occurrence where it
 was moved to, and is recomputed by every publish: cancelling the last date or
 shortening the series moves it back, extending the series moves it forward. A
 series without an end, or one that runs more than five years ahead, has none.
+A series with no occurrence at all (every date its rule names is cancelled)
+is due 30 days after the publish that left it so, so its room does not stay
+open, and count against the organiser's limit, for ever.
 When the event is cancelled part-way through, the cancel rule counts from the
 last occurrence that had ended.
 
@@ -253,17 +256,39 @@ publish is refused when it
 
 Nothing is stored. The client cancels the event instead, by retracting the
 item, and the cancel rule above applies to its room. The rule holds for every
-event on the calendar, with a room or without, and for whoever publishes.
+event on the calendar, with a room or without, and for everyone who may change
+the event: its organiser and the community's owners. Someone who may not
+change it gets `forbidden`, as for any other change.
 
 It is about cancelling dates and nothing else:
 
 - a publish that adds no `<exdate/>` is not refused, so an event whose dates
   have all passed can still be edited;
 - an event without a recurrence rule has no occurrences to cancel one by one
-  and is left alone;
+  and is left alone: an `<exdate/>` on it means nothing, to this rule or to
+  the archive due time;
 - a series that still has occurrences more than five years ahead is taken to
   go on;
 - a new item is stored as sent.
+
+### Limits
+
+- **How far a rule is walked.** Occurrences are found by walking the rule
+  from its start. A walk stops after looking at 100,000 calendar days (a
+  daily rule 270 years long), wherever the start lies and whatever `COUNT`
+  says; a week costs 7 days, a month 31, a year 366, or 1 when the rule
+  picks a single day of it. A rule that is cut short is taken to go on: its
+  room has no archive due time and none of its dates is "the last". Cancelled
+  and changed dates are looked up, not searched, so their number does not
+  add to the cost of a walk.
+- **Dates.** A calendar date has a four-digit year (`0000` to `9999`). Any
+  other year is not read, and the property is treated as absent.
+- **Unsupported `FREQ`.** A rule with a frequency other than `DAILY`,
+  `WEEKLY`, `MONTHLY` or `YEARLY` is not read as a rule. The event is
+  treated as one that does not repeat: its archive due time counts from its
+  first occurrence, and the last-occurrence rule leaves it alone.
+- **`RDATE`** is not modelled. Dates added to a series that way are not
+  occurrences here.
 
 ## Not in this slice
 

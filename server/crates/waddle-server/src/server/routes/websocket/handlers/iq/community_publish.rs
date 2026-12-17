@@ -294,7 +294,8 @@ async fn authorize_event_publish(
 /// is written as it stands, by an owner.
 ///
 /// A publish that would cancel the event's last remaining occurrence is
-/// refused: that is cancelling the event, done by retracting it.
+/// refused: that is cancelling the event, done by retracting it. Someone
+/// who may not change the event is told that instead.
 ///
 /// An event is checked and stamped with its dedicated room before the write
 /// and its room is provisioned after it ([`MeetingRooms`]); subscribers are
@@ -350,8 +351,16 @@ async fn publish_event(
             }
         },
     };
+    // Someone else's event is refused before any rule looks at it, with or
+    // without meeting rooms; the store's own check, in the write, covers a
+    // concurrent one.
+    if let (Some(organiser), Some(previous)) = (organiser.as_ref(), previous.as_ref()) {
+        if previous.publisher.as_ref() != Some(organiser) {
+            return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
+        }
+    }
     // Cancelling the last remaining occurrence is cancelling the event,
-    // which is a retract (#1573).
+    // which is a retract (#1573). Whoever gets here may change the event.
     if previous
         .as_ref()
         .is_some_and(|stored| cancels_the_last_occurrence(stored, &item, chrono::Utc::now()))
@@ -362,7 +371,10 @@ async fn publish_event(
         ))];
     }
     if let Some(meetings) = meetings.as_ref() {
-        if let Err(refusal) = meetings.prepare(&mut item, organiser.as_ref()).await {
+        if let Err(refusal) = meetings
+            .prepare(&mut item, organiser.as_ref(), previous.as_ref())
+            .await
+        {
             return meeting_refusal(iq, refusal);
         }
     }

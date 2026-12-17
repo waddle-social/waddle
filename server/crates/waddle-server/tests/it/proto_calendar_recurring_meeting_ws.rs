@@ -24,7 +24,8 @@ use waddle_xmpp_core::xcal::{
 use ws_common::iq::{round_trip, send_stanza};
 use ws_common::sql::Row;
 use ws_common::stanza::{
-    get, is_result, parse_frame, pubsub_publish, pubsub_retract, result_payload, set, NS_PUBSUB,
+    get, is_error, is_result, parse_frame, pubsub_publish, pubsub_retract, result_payload, set,
+    NS_PUBSUB,
 };
 use ws_common::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::iq::Iq;
@@ -589,16 +590,117 @@ async fn the_last_occurrence_rule_covers_every_event_and_only_a_cancelled_date()
     assert_eq!(event.master.summary, "Retrospective");
     assert!(event.master.exdates.is_empty());
 
-    // An event that does not repeat has no occurrence to cancel one by one.
+    // An event that does not repeat has no occurrence to cancel one by one:
+    // a cancelled date on it means nothing, to the rule or to the clock.
     let single = event_id();
+    let start = now() + Duration::days(1);
     let once = || {
-        let mut item = series(&single, now() + Duration::days(1), daily());
+        let mut item = meeting(series(&single, start, daily()));
         item.master.rrule = None;
         item
     };
     let answer = publish(&mut people.bob, &once()).await;
     assert!(is_result(&answer), "{answer:?}");
-    let start = now() + Duration::days(9);
     let answer = publish(&mut people.bob, &without(once(), &[start])).await;
     assert!(is_result(&answer), "{answer:?}");
+    let room = meeting_room(&mut people.bob, &single).await;
+    assert_eq!(
+        archive_due(&people.server, &room).await,
+        thirty_days_after(end_of(start, 0))
+    );
+}
+
+#[tokio::test]
+async fn only_someone_who_may_change_the_event_is_told_about_its_last_occurrence() {
+    let _guard = TEST_SERIAL.lock().await;
+    let server = TestServer::start_with_extra_accounts(&[("bob", "bob-pw"), ("carol", "carol-pw")]);
+    let mut bob = connect(&server, "bob", "bob-pw").await;
+    let mut carol = connect(&server, "carol", "carol-pw").await;
+    let id = event_id();
+    let first = now() + Duration::days(1);
+    let two_days = || series(&id, first, daily().with_count(2));
+    let answer = publish(&mut bob, &two_days()).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let none_left = without(two_days(), &[first, first + Duration::days(1)]);
+
+    // A member who is not the organiser may not change the event at all,
+    // and is told that, whatever the change would have done.
+    let answer = publish(&mut carol, &none_left).await;
+    assert!(is_error(&answer, DefinedCondition::Forbidden), "{answer:?}");
+    assert!(!refused_as_last_occurrence(&answer), "{answer:?}");
+    let answer = publish(&mut carol, &without(two_days(), &[first])).await;
+    assert!(is_error(&answer, DefinedCondition::Forbidden), "{answer:?}");
+
+    let answer = publish(&mut bob, &none_left).await;
+    assert!(refused_as_last_occurrence(&answer), "{answer:?}");
+    let event = stored(&mut bob, &id).await.expect("stored event");
+    assert!(event.master.exdates.is_empty());
+}
+
+#[tokio::test]
+async fn the_archive_clock_follows_moved_dates_and_stops_for_what_it_cannot_see() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let first = now() + Duration::days(2);
+    let second = first + Duration::days(1);
+
+    // An occurrence moved to a later day ends the series where it was
+    // moved to.
+    let moved = event_id();
+    let two_days = || meeting(series(&moved, first, daily().with_count(2)));
+    let answer = publish(&mut people.bob, &two_days()).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let room = meeting_room(&mut people.bob, &moved).await;
+    assert_eq!(
+        archive_due(&people.server, &room).await,
+        thirty_days_after(end_of(first, 1))
+    );
+    let later = VEvent::new(moved.as_str(), "Standup")
+        .with_recurrence_id(second)
+        .with_dtstart(second + Duration::days(7))
+        .with_dtend(second + Duration::days(7) + Duration::hours(1));
+    let answer = publish(&mut people.bob, &two_days().add_override(later)).await;
+    assert!(is_result(&answer), "{answer:?}");
+    assert_eq!(
+        archive_due(&people.server, &room).await,
+        thirty_days_after(end_of(first, 8))
+    );
+
+    // A bounded series that ends more than five years from now is taken to
+    // go on: no due time, and a date of it can always be cancelled.
+    let long = event_id();
+    let twenty_years = || {
+        meeting(series(
+            &long,
+            first,
+            Rrule::new(Freq::Yearly).with_count(20),
+        ))
+    };
+    let answer = publish(&mut people.bob, &twenty_years()).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let room = meeting_room(&mut people.bob, &long).await;
+    assert_eq!(archive_due(&people.server, &room).await, None);
+    let answer = publish(&mut people.bob, &without(twenty_years(), &[first])).await;
+    assert!(is_result(&answer), "{answer:?}");
+    assert_eq!(archive_due(&people.server, &room).await, None);
+
+    // An event created with every date already cancelled has no occurrence:
+    // its room is due 30 days from now, not never.
+    let empty = event_id();
+    let before = Utc::now().timestamp_millis();
+    let none = without(
+        meeting(series(&empty, first, daily().with_count(2))),
+        &[first, second],
+    );
+    let answer = publish(&mut people.bob, &none).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let after = Utc::now().timestamp_millis();
+    let room = meeting_room(&mut people.bob, &empty).await;
+    let due = archive_due(&people.server, &room)
+        .await
+        .expect("a due time");
+    assert!(
+        (before + 30 * DAY_MS..=after + 30 * DAY_MS).contains(&due),
+        "{due} is 30 days after the publish"
+    );
 }
