@@ -6,6 +6,8 @@ use super::{
     build_pubsub_error, build_pubsub_success, iq_to_xml, spaces_node_mutation_allowed, warn,
     BareJid, PubSubError, Session, WebSocketState,
 };
+use crate::meeting_rooms::MeetingRooms;
+use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_xmpp::pubsub::StoredItem;
 
@@ -37,6 +39,17 @@ pub(super) async fn handle_community_retract(
     };
     let store =
         crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid);
+    // A cancelled event's dedicated room is settled from the event as it
+    // stood, so it is read before it is deleted.
+    let is_event = node == waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS;
+    let cancelled = if is_event && !is_rsvp_item_id(item_id) {
+        match stored_item(state, &community_jid, node, item_id).await {
+            Ok(stored) => stored,
+            Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
+        }
+    } else {
+        None
+    };
     let deleted = match &grant {
         RetractGrant::Any => store.retract_item(&community_jid, node, item_id).await,
         RetractGrant::IfPublisher(publisher) => {
@@ -51,7 +64,12 @@ pub(super) async fn handle_community_retract(
         }
     };
     match deleted {
-        Ok(true) => vec![iq_to_xml(build_pubsub_success(iq))],
+        Ok(true) => {
+            if is_event {
+                event_retracted(state, &community_jid, node, item_id, session, cancelled).await;
+            }
+            vec![iq_to_xml(build_pubsub_success(iq))]
+        }
         Ok(false) => {
             // A conditional delete removes nothing when the item went away
             // or now belongs to someone else: say which.
@@ -74,6 +92,38 @@ pub(super) async fn handle_community_retract(
                 PubSubError::InternalServerError,
             ))]
         }
+    }
+}
+
+/// A calendar item was retracted: tell the calendar's subscribers, and for
+/// an event (not a reply) record the cancellation and settle its dedicated
+/// room ([`MeetingRooms::retracted`]).
+async fn event_retracted(
+    state: &WebSocketState,
+    community_jid: &BareJid,
+    node: &str,
+    item_id: &str,
+    session: Option<&Session>,
+    cancelled: Option<StoredItem>,
+) {
+    pubsub_fanout::fan_out_service_retract(
+        state,
+        pubsub_fanout::FanOutRetractRequest {
+            owner: community_jid,
+            node,
+            item_id,
+        },
+        true,
+    )
+    .await;
+    if is_rsvp_item_id(item_id) {
+        return;
+    }
+    if let Some(meetings) = MeetingRooms::of(state, community_jid) {
+        let sender = session.and_then(|session| session_bare_jid(session).ok());
+        meetings
+            .retracted(item_id, sender.as_ref(), cancelled.as_ref())
+            .await;
     }
 }
 

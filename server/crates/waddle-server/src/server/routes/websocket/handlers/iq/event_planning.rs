@@ -18,12 +18,13 @@ use waddle_xmpp::pubsub::{NodeConfig, SendLastPublishedItem};
 use waddle_xmpp::pubsub::{PubSubError, PubSubItem, PubSubRequest};
 use waddle_xmpp::{Affiliation, StanzaErrorCondition, StanzaErrorType, XmppError};
 use waddle_xmpp_core::event_planning::{PlanningItem, PlanningKind, NODE_EVENT_PLANNING};
+use waddle_xmpp_core::meeting::MeetingRoomId;
 use xmpp_parsers::iq::Iq;
 
 use super::{
     build_pubsub_error, build_pubsub_items_result, build_pubsub_publish_result,
-    build_pubsub_success, build_xmpp_error_response, get_room_actor_result, iq_to_xml,
-    WebSocketState,
+    build_pubsub_success, build_xmpp_error_response, get_managed_channel_for_room,
+    get_room_actor_result, iq_to_xml, WebSocketState,
 };
 use crate::permissions::host_grant::RoomGate;
 
@@ -119,10 +120,31 @@ pub(super) async fn handle_room_pubsub(
             }
         }
     };
-    let storage_node = access.storage_node();
     let standing = Standing::of(access.affiliation);
     if standing == Standing::Outsider {
         return error(iq, PubSubError::Forbidden);
+    }
+    // An event's dedicated room keeps its workspace under the room's own
+    // identity, so the workspace outlives the room actor's incarnations; any
+    // other room's workspace belongs to the incarnation that wrote it.
+    let meeting = match get_managed_channel_for_room(state, room).await {
+        Ok(channel) => channel.filter(|channel| channel.is_meeting()),
+        Err(cause) => {
+            warn!(%room, %cause, "Event planning channel lookup failed");
+            return error(iq, PubSubError::InternalServerError);
+        }
+    };
+    let storage_node = meeting
+        .as_ref()
+        .and_then(|_| MeetingRoomId::from_localpart(room.node()?.as_str()))
+        .map_or_else(
+            || access.storage_node(),
+            |id| format!("{NODE_EVENT_PLANNING}:{}", id.as_uuid()),
+        );
+    // An archived room is closed to new activity: its workspace is read,
+    // not written.
+    if matches!(iq, Iq::Set { .. }) && meeting.is_some_and(|channel| channel.archived) {
+        return error(iq, PubSubError::RoomArchived);
     }
     let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, room);
     match request {

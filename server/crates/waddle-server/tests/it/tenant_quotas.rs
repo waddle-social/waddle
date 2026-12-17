@@ -229,6 +229,129 @@ async fn room_quota_refuses_the_room_created_over_the_limit() {
     assert_eq!(own.attr("type"), None, "{own:?}");
 }
 
+/// Publishes a calendar event that asks for a room of its own
+/// (`urn:waddle:meeting:0`) and returns the room the server gave it.
+async fn schedule_meeting(client: &mut Client, domain: &str, event: &str) -> String {
+    const NS_XCAL: &str = "urn:ietf:params:xml:ns:xcal";
+    const NS_PUBSUB: &str = "http://jabber.org/protocol/pubsub";
+    const NODE: &str = "urn:xmpp:calendar:0";
+    let community = ["community.", domain].concat();
+    let text = |name: &str, value: &str| Element::builder(name, NS_XCAL).append(value).build();
+    let vevent = Element::builder("vevent", NS_XCAL)
+        .append(text("uid", event))
+        .append(text("dtstamp", "2030-06-01T12:00:00Z"))
+        .append(
+            Element::builder("dtstart", NS_XCAL)
+                .append(text("date-time", "2030-06-05T19:00:00Z"))
+                .build(),
+        )
+        .append(text("summary", "Planning"))
+        .append(Element::builder("dedicated-room", "urn:waddle:meeting:0").build())
+        .build();
+    let calendar = Element::builder("vcalendar", NS_XCAL)
+        .append(text("version", "2.0"))
+        .append(vevent)
+        .build();
+    let item = |payload: Option<Element>| {
+        Element::builder("item", NS_PUBSUB)
+            .attr(attr!("id"), event)
+            .append_all(payload)
+            .build()
+    };
+    let publish = Element::builder("pubsub", NS_PUBSUB)
+        .append(
+            Element::builder("publish", NS_PUBSUB)
+                .attr(attr!("node"), NODE)
+                .append(item(Some(calendar)))
+                .build(),
+        )
+        .build();
+    let published = client
+        .iq("set", &community, &["pub-", event].concat(), publish)
+        .await;
+    assert!(is_result(&published), "{published:?}");
+    let read = Element::builder("pubsub", NS_PUBSUB)
+        .append(
+            Element::builder("items", NS_PUBSUB)
+                .attr(attr!("node"), NODE)
+                .append(item(None))
+                .build(),
+        )
+        .build();
+    let stored = client
+        .iq("get", &community, &["get-", event].concat(), read)
+        .await;
+    stored
+        .get_child("pubsub", NS_PUBSUB)
+        .and_then(|pubsub| pubsub.get_child("items", NS_PUBSUB))
+        .and_then(|items| items.get_child("item", NS_PUBSUB))
+        .and_then(|item| item.get_child("vcalendar", NS_XCAL))
+        .and_then(|calendar| calendar.get_child("vevent", NS_XCAL))
+        .and_then(|vevent| vevent.get_child("workspace", "urn:waddle:event-planning:0"))
+        .and_then(|workspace| workspace.attr("room"))
+        .unwrap_or_else(|| panic!("the stored event names its room: {stored:?}"))
+        .to_owned()
+}
+
+/// An event's dedicated room (#1571) is not one of the tenant's rooms for
+/// `maxRooms`: neither its channel nor the open room counts.
+#[tokio::test]
+async fn room_quota_does_not_count_the_dedicated_rooms_of_events() {
+    let server = start(r#"{"maxRooms":1}"#).await;
+    // The tenant's calendar, as the topology seeds it at startup.
+    let app = &server.state.deps.app_state;
+    let tenant = app
+        .tenant_resolver
+        .tenant_for_account_domain(LIMITED_DOMAIN)
+        .expect("the limited tenant");
+    let calendar = app
+        .tenant_runtime(&tenant.tenant_id)
+        .expect("its runtime")
+        .pubsub_storage
+        .clone();
+    let community: jid::BareJid = ["community.", LIMITED_DOMAIN]
+        .concat()
+        .parse()
+        .expect("community service");
+    calendar
+        .get_or_create_node(&community, "urn:xmpp:calendar:0")
+        .await
+        .expect("calendar node");
+    calendar
+        .update_node_config(
+            &community,
+            "urn:xmpp:calendar:0",
+            &waddle_xmpp::pubsub::NodeConfig::community_calendar(),
+        )
+        .await
+        .expect("calendar node configuration");
+    let mut alice = limited(&server, "alice", "desk").await;
+
+    for event in ["evt-one", "evt-two"] {
+        let room = schedule_meeting(&mut alice, LIMITED_DOMAIN, event).await;
+        let own = alice.join(&room, "alice").await;
+        assert_eq!(own.attr("type"), None, "{own:?}");
+    }
+
+    // The one room the limit allows is still to be had, and no more.
+    let own = alice
+        .join(&format!("one@muc.{LIMITED_DOMAIN}"), "alice")
+        .await;
+    assert_eq!(own.attr("type"), None, "{own:?}");
+    let refused = alice
+        .join(&format!("two@muc.{LIMITED_DOMAIN}"), "alice")
+        .await;
+    assert_eq!(
+        stanza_error(&refused),
+        Some(("wait".to_owned(), "resource-constraint".to_owned())),
+        "{refused:?}"
+    );
+    // A meeting is still scheduled, and its room opened, at the limit.
+    let room = schedule_meeting(&mut alice, LIMITED_DOMAIN, "evt-three").await;
+    let own = alice.join(&room, "alice").await;
+    assert_eq!(own.attr("type"), None, "{own:?}");
+}
+
 #[tokio::test]
 async fn storage_quota_refuses_the_upload_slot_over_the_limit() {
     let server = start(r#"{"maxStorageBytes":100}"#).await;

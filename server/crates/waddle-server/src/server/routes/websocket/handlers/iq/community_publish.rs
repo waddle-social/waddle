@@ -4,9 +4,10 @@ use super::community_rsvp::{
 };
 use super::session_jid::session_bare_jid;
 use super::{
-    build_pubsub_error, build_pubsub_publish_result, iq_to_xml, warn, BareJid, PubSubError,
-    PubSubItem, Session, WebSocketState,
+    build_pubsub_error, build_pubsub_publish_result, build_xmpp_error_response, iq_to_xml, warn,
+    BareJid, PubSubError, PubSubItem, Session, WebSocketState,
 };
+use crate::meeting_rooms::{MeetingRooms, PublishRefusal, ROOMS_PER_ORGANISER};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
 
@@ -131,7 +132,17 @@ async fn handle_community_non_bookmark_publish(
                 Ok(organiser) => organiser,
                 Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
             };
-        return publish_event(iq, state, &community_jid, node, item, organiser).await;
+        let sender = session.and_then(|session| session_bare_jid(session).ok());
+        return publish_event(
+            iq,
+            state,
+            &community_jid,
+            node,
+            item,
+            organiser,
+            sender.as_ref(),
+        )
+        .await;
     }
     let publisher = match community_member_publisher(state, session, &community_jid, node).await {
         Ok(Some(entity)) => entity,
@@ -280,6 +291,11 @@ async fn authorize_event_publish(
 /// while the event was cancelled and created again by someone else is
 /// refused, not written over the new event. An item without an organiser
 /// is written as it stands, by an owner.
+///
+/// An event is checked and stamped with its dedicated room before the write
+/// and its room is provisioned after it ([`MeetingRooms`]); subscribers are
+/// notified of the event as it is stored once both are done. A reply-shaped
+/// item an owner writes is no event and is left alone.
 async fn publish_event(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
@@ -287,9 +303,33 @@ async fn publish_event(
     node: &str,
     mut item: PubSubItem,
     organiser: Option<BareJid>,
+    sender: Option<&BareJid>,
 ) -> Vec<String> {
     let store =
         crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid);
+    let event_id = item.id.clone().filter(|id| !is_rsvp_item_id(id));
+    let meetings = event_id
+        .as_ref()
+        .and_then(|_| MeetingRooms::of(state, community_jid));
+    let mut previous = None;
+    if let (Some(meetings), Some(event_id)) = (meetings.as_ref(), event_id.as_ref()) {
+        if let Err(refusal) = meetings.prepare(&mut item, organiser.as_ref()).await {
+            return meeting_refusal(iq, refusal);
+        }
+        previous = match store
+            .get_items(community_jid, node, None, std::slice::from_ref(event_id))
+            .await
+        {
+            Ok(items) => items.into_iter().next(),
+            Err(error) => {
+                warn!(node, error = %error, "Failed to read the event a publish replaces");
+                return vec![iq_to_xml(build_pubsub_error(
+                    iq,
+                    PubSubError::InternalServerError,
+                ))];
+            }
+        };
+    }
     let publish_result = match &organiser {
         Some(organiser) => {
             item.payload = item.payload.map(|payload| {
@@ -309,7 +349,40 @@ async fn publish_event(
                 .await
         }
     };
+    if publish_result.is_ok() {
+        if let (Some(meetings), Some(event_id)) = (meetings.as_ref(), event_id.as_ref()) {
+            if let Some(stamped) = meetings
+                .published(event_id, sender, previous.as_ref())
+                .await
+            {
+                item = stamped;
+            }
+        }
+    }
     finish_community_publish(iq, state, community_jid, node, &item, None, publish_result).await
+}
+
+/// The error a publish the meeting rules refuse is answered with.
+fn meeting_refusal(iq: &xmpp_parsers::iq::Iq, refusal: PublishRefusal) -> Vec<String> {
+    match refusal {
+        PublishRefusal::ForeignRoom => {
+            vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NotAcceptable))]
+        }
+        PublishRefusal::TooManyRooms => vec![build_xmpp_error_response(
+            iq,
+            waddle_xmpp::XmppError::Stanza {
+                condition: waddle_xmpp::StanzaErrorCondition::ResourceConstraint,
+                error_type: waddle_xmpp::StanzaErrorType::Wait,
+                text: Some(format!(
+                    "An organiser may have {ROOMS_PER_ORGANISER} events with a dedicated room. Cancel one first."
+                )),
+            },
+        )],
+        PublishRefusal::Unavailable => vec![iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::InternalServerError,
+        ))],
+    }
 }
 
 /// Answer a community publish: notify subscribers of a stored item, or map

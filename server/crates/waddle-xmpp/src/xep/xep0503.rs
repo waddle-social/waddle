@@ -519,11 +519,26 @@ pub fn build_space_parent_form(spaces_service: &str, node: &str) -> Element {
 /// correctly under the `anyone` policy without going through the
 /// owner-config GET (which would require Owner affiliation).
 pub fn build_room_metadata_form(channel_type: &str, pin_permission: &str) -> Element {
+    room_metadata_form(channel_type, pin_permission).to_element()
+}
+
+/// [`build_room_metadata_form`] for an event's dedicated room
+/// (`urn:waddle:meeting:0`), which also says whether the room is archived:
+/// closed to new activity. Other rooms carry no such field.
+pub fn build_meeting_room_metadata_form(pin_permission: &str, archived: bool) -> Element {
+    room_metadata_form(ChannelType::Meeting.as_str(), pin_permission)
+        .add_field(Field::boolean(
+            waddle_xmpp_core::meeting::ROOMINFO_ARCHIVED_FIELD,
+            archived,
+        ))
+        .to_element()
+}
+
+fn room_metadata_form(channel_type: &str, pin_permission: &str) -> DataForm {
     DataForm::new(FormType::Result)
         .add_field(Field::form_type(NS_WADDLE_ROOM_METADATA))
         .add_field(Field::text_single("waddle#channel_type", channel_type))
         .add_field(Field::text_single(FIELD_PIN_PERMISSION, pin_permission))
-        .to_element()
 }
 
 /// Build a simple `pubsub#type` data form indicating a spaces node.
@@ -672,6 +687,27 @@ mod tests {
             .find(|field| field.attr("var") == Some(crate::muc::owner::FIELD_PIN_PERMISSION))
             .expect("pin permission field");
         field.children().next().unwrap().texts().collect()
+    }
+
+    #[test]
+    fn a_meeting_room_metadata_form_says_whether_the_room_is_archived() {
+        let archived_value = |form: &Element| -> Option<String> {
+            form.children()
+                .find(|field| {
+                    field.attr("var") == Some(waddle_xmpp_core::meeting::ROOMINFO_ARCHIVED_FIELD)
+                })
+                .map(|field| field.children().next().unwrap().texts().collect())
+        };
+        let open = build_meeting_room_metadata_form("anyone", false);
+        assert_eq!(archived_value(&open).as_deref(), Some("0"));
+        let archived = build_meeting_room_metadata_form("anyone", true);
+        assert_eq!(archived_value(&archived).as_deref(), Some("1"));
+        assert_eq!(pin_permission_value(&archived), "anyone");
+        // Any other room says nothing about archiving.
+        assert_eq!(
+            archived_value(&build_room_metadata_form("text", "anyone")),
+            None
+        );
     }
 
     #[test]

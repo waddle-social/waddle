@@ -1,13 +1,13 @@
 use super::{
     add_stanza_id_xep0359, bad_request_iq_error, build_iq_error_xml_typed, build_iq_result_xml,
     build_moderation_result_message, build_muc_owner_config_response, chrono, debug,
-    forbidden_iq_error, get_room_actor_result, internal_server_error_iq_error, is_muc_room_jid,
-    item_not_found_iq_error, jid_malformed_iq_error, not_allowed_iq_error, not_authorized_iq_error,
-    parse_moderation_iq, response_batch_from_inline_room_effect_frames, room_action_authorized,
-    stanza_to_xml, warn, ArchivedMessage, ArchivedModeration, ArchivedRichMessage,
-    ArchivedRichPayload, BareJid, ConnectionPhase, FullJid, GetAdminContext, GetSnapshot,
-    IqHandlerContext, Jid, ResponseBatch, RichMessageId, RichText, Session, Stanza, WebSocketState,
-    Xep0359StanzaId,
+    forbidden_iq_error, get_managed_channel_for_room, get_room_actor_result,
+    internal_server_error_iq_error, is_muc_room_jid, item_not_found_iq_error,
+    jid_malformed_iq_error, not_allowed_iq_error, not_authorized_iq_error, parse_moderation_iq,
+    response_batch_from_inline_room_effect_frames, room_action_authorized, stanza_to_xml, warn,
+    ArchivedMessage, ArchivedModeration, ArchivedRichMessage, ArchivedRichPayload, BareJid,
+    ConnectionPhase, FullJid, GetAdminContext, GetSnapshot, IqHandlerContext, Jid, ResponseBatch,
+    RichMessageId, RichText, Session, Stanza, WebSocketState, Xep0359StanzaId,
 };
 use crate::db::actor::DbExecute;
 use crate::db::actor::DbQuery;
@@ -1384,6 +1384,34 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                 not_allowed_iq_error(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
             )]
             .into();
+        }
+
+        // An event's dedicated room goes when its event is cancelled, never
+        // through XEP-0045: the event must not be left naming a destroyed
+        // room that somebody could then create.
+        if has_destroy {
+            match get_managed_channel_for_room(state, &room_jid).await {
+                Ok(Some(channel)) if channel.is_meeting() => {
+                    return vec![build_iq_error_xml_typed(
+                        id,
+                        response_from,
+                        response_to,
+                        not_allowed_iq_error(waddle_xmpp_core::meeting::DESTROY_REFUSAL),
+                    )]
+                    .into();
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    warn!(room = %room_jid, %error, "MUC owner destroy channel lookup failed");
+                    return vec![build_iq_error_xml_typed(
+                        id,
+                        response_from,
+                        response_to,
+                        internal_server_error_iq_error("Internal server error."),
+                    )]
+                    .into();
+                }
+            }
         }
 
         // XEP-0045 §10.1.3: a cancelled form while the room awaits its

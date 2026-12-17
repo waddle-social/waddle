@@ -603,6 +603,9 @@ pub fn community_service_features() -> Vec<Feature> {
         // (`urn:ietf:params:xml:ns:xcal`) per the XSF ProtoXEP
         // "Calendaring Extensions to Publish-Subscribe".
         Feature::xcal(),
+        // Scheduled meetings: the calendar provisions a dedicated room for
+        // an event that carries the `urn:waddle:meeting:0` marker.
+        Feature::new(crate::meeting::NS_MEETING),
     ]
 }
 

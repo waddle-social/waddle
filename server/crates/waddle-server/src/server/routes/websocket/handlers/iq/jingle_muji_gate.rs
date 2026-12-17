@@ -246,13 +246,36 @@ pub(super) async fn verify_muji_jingle_request(
             Err(_) => GateOutcome::RoomNotLocal { room_jid },
         };
     }
-    verify_room_membership(
+    let outcome = verify_room_membership(
         state,
         full_jid,
         &room_jid,
         is_session_initiate && invocation != GateInvocation::PreparedRevalidate,
     )
-    .await
+    .await;
+    // An archived room is closed to new activity: nobody starts or joins a
+    // call in it. Leaving one that is still winding down is not refused.
+    if is_session_initiate
+        && matches!(outcome, GateOutcome::Allow { .. })
+        && room_is_archived(state, &room_jid).await
+    {
+        return GateOutcome::Deny(Box::new(
+            waddle_xmpp::protocol::room::errors::room_archived_error(),
+        ));
+    }
+    outcome
+}
+
+/// Whether the locally loaded room `room_jid` is archived
+/// (`urn:waddle:meeting:0`).
+async fn room_is_archived(state: &WebSocketState, room_jid: &BareJid) -> bool {
+    let Ok(Some(actor)) = get_room_actor_result(state, room_jid).await else {
+        return false;
+    };
+    actor
+        .ask(waddle_xmpp::muc::room_actor::GetConfig)
+        .await
+        .is_ok_and(|config| config.archived)
 }
 
 /// When `iq` is a Muji-bearing Jingle `session-terminate`, return the

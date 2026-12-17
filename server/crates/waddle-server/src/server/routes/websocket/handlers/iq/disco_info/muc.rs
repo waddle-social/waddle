@@ -8,11 +8,14 @@ use super::{
 };
 
 use super::super::event_planning_access::is_private_event_room;
+use super::super::managed_channel_standing;
 use super::super::room_commands::{
     offered_room_commands, room_command_eligibility, RoomCommandEligibility, RoomCommandError,
 };
+use crate::server::xmpp_channels::XmppChannelRecord;
 use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_GROUP_DM_RENAME};
 use waddle_xmpp::muc::roominfo::MucRoomInfo;
+use waddle_xmpp::xep::xep0503::build_meeting_room_metadata_form;
 
 /// Private event titles require the current owner's membership decision.
 async fn private_event_discovery_denial<'a>(
@@ -54,6 +57,48 @@ async fn private_event_discovery_denial<'a>(
             req.response_to,
             internal_server_error_iq_error("Internal server error."),
         )),
+    }
+}
+
+/// An event's dedicated room (`urn:waddle:meeting:0`) is described to the
+/// accounts a join would admit, whether or not the room is loaded: the
+/// standing is read from the permission store, so a member sees that the
+/// room is archived before entering it. To anyone else it does not exist.
+async fn meeting_room_discovery_denial<'a>(
+    state: &WebSocketState,
+    req: &DiscoInfoRequest<'a>,
+    room: &BareJid,
+    channel: &XmppChannelRecord,
+) -> Option<DiscoInfoResponse<'a>> {
+    let standing = match req.requester {
+        Some(requester) => {
+            managed_channel_standing(state, room, &requester.to_bare(), channel, true).await
+        }
+        None => Ok(None),
+    };
+    match standing {
+        Ok(Some(affiliation)) if affiliation >= Affiliation::Member => None,
+        Ok(_) => Some(DiscoInfoResponse::error(
+            req.id,
+            req.response_from,
+            req.response_to,
+            item_not_found_iq_error("Requested item not found."),
+        )),
+        Err(()) => Some(DiscoInfoResponse::error(
+            req.id,
+            req.response_from,
+            req.response_to,
+            internal_server_error_iq_error("Internal server error."),
+        )),
+    }
+}
+
+/// The Waddle room metadata form of a room of `channel_type`.
+fn room_metadata_form(channel_type: &str, pin_permission: &str, archived: bool) -> Element {
+    if channel_type == waddle_xmpp::ChannelType::Meeting.as_str() {
+        build_meeting_room_metadata_form(pin_permission, archived)
+    } else {
+        build_room_metadata_form(channel_type, pin_permission)
     }
 }
 
@@ -353,9 +398,18 @@ pub(super) async fn handle_muc_disco_info<'a>(
             .durable_coordinates
             .map(|coordinates| coordinates.lifecycle.as_uuid())
             .unwrap_or_else(|| snapshot.occupancy_incarnation.as_uuid());
-        if let Some(denial) =
-            private_event_discovery_denial(state, req, &room_jid, Some(generation)).await
+        let managed_channel = get_managed_channel_for_room(state, &room_jid)
+            .await
+            .ok()
+            .flatten();
+        let denial = match managed_channel
+            .as_ref()
+            .filter(|channel| channel.is_meeting())
         {
+            Some(meeting) => meeting_room_discovery_denial(state, req, &room_jid, meeting).await,
+            None => private_event_discovery_denial(state, req, &room_jid, Some(generation)).await,
+        };
+        if let Some(denial) = denial {
             return Some(denial);
         }
         let snapshot = snapshot.room;
@@ -373,10 +427,6 @@ pub(super) async fn handle_muc_disco_info<'a>(
                 item_not_found_iq_error("Requested item not found."),
             ));
         }
-        let managed_channel = get_managed_channel_for_room(state, &room_jid)
-            .await
-            .ok()
-            .flatten();
         let channel_type = managed_channel
             .as_ref()
             .map(|channel| channel.channel_type.as_str())
@@ -415,6 +465,12 @@ pub(super) async fn handle_muc_disco_info<'a>(
         if snapshot.config.group_dm {
             features.push(Feature::new(waddle_xmpp::admin::NS_GROUP_DM_FEATURE));
         }
+        if managed_channel
+            .as_ref()
+            .is_some_and(|channel| channel.is_meeting())
+        {
+            features.push(Feature::new(waddle_xmpp_core::meeting::NS_MEETING));
+        }
         advertise_room_commands(
             state,
             req,
@@ -430,7 +486,11 @@ pub(super) async fn handle_muc_disco_info<'a>(
             space_link,
             description,
             super::super::muc_avatar::room_avatar_hashes(state, &room_jid).await,
-            build_room_metadata_form(channel_type, snapshot.config.pin_permission.as_form_value()),
+            room_metadata_form(
+                channel_type,
+                snapshot.config.pin_permission.as_form_value(),
+                snapshot.config.archived,
+            ),
         );
         let response = build_disco_info_response_with_extensions(
             req.request_iq,
@@ -464,7 +524,12 @@ pub(super) async fn handle_muc_disco_info<'a>(
     if let Some(channel) = channel {
         // A catalog row is not an exact room-generation snapshot. Event
         // clients join before discovery; fail closed until the room is live.
-        if let Some(denial) = private_event_discovery_denial(state, req, &room_jid, None).await {
+        let denial = if channel.is_meeting() {
+            meeting_room_discovery_denial(state, req, &room_jid, &channel).await
+        } else {
+            private_event_discovery_denial(state, req, &room_jid, None).await
+        };
+        if let Some(denial) = denial {
             return Some(denial);
         }
         let room_name = if channel.channel_type == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
@@ -491,6 +556,9 @@ pub(super) async fn handle_muc_disco_info<'a>(
         if channel.channel_type == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
             features.push(Feature::new(waddle_xmpp::admin::NS_GROUP_DM_FEATURE));
         }
+        if channel.is_meeting() {
+            features.push(Feature::new(waddle_xmpp_core::meeting::NS_MEETING));
+        }
         advertise_room_commands(
             state,
             req,
@@ -508,9 +576,10 @@ pub(super) async fn handle_muc_disco_info<'a>(
             space_link,
             channel.description.as_deref(),
             super::super::muc_avatar::room_avatar_hashes(state, &room_jid).await,
-            build_room_metadata_form(
+            room_metadata_form(
                 &channel.channel_type,
                 channel.pin_permission.as_form_value(),
+                channel.archived,
             ),
         );
         let response = build_disco_info_response_with_extensions(
