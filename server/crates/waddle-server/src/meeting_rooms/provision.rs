@@ -10,11 +10,10 @@ use tracing::warn;
 use waddle_xmpp::muc::room_actor::MarkArchived;
 use waddle_xmpp::pubsub::{PubSubItem, PubSubStorage, StoredItem};
 use waddle_xmpp::Affiliation;
-use waddle_xmpp_core::event_planning::NODE_EVENT_PLANNING;
 use waddle_xmpp_core::meeting::MeetingRoomId;
 use waddle_xmpp_core::xcal::{
     is_rsvp_item_id, is_vcalendar_element, parse_vcalendar_item, stamp_dedicated_room,
-    CalendarItem, PUBSUB_NODE_EVENTS,
+    without_occurrence_rooms, CalendarItem, PUBSUB_NODE_EVENTS,
 };
 use waddle_xmpp_core::xmpp_uri::bare_jid_of_xmpp_uri;
 
@@ -213,6 +212,7 @@ impl<'a> MeetingRooms<'a> {
         if foreign {
             return Err(PublishRefusal::ForeignRoom);
         }
+        item.payload = Some(without_occurrence_rooms(payload));
         Ok(())
     }
 
@@ -713,7 +713,7 @@ impl<'a> MeetingRooms<'a> {
                 warn!(room = %room.jid, %error, "No authorization store for a removed meeting room");
             }
         }
-        let planning = format!("{NODE_EVENT_PLANNING}:{}", room.id.as_uuid());
+        let planning = room.id.planning_node();
         if let Err(error) = self.pubsub().delete_node(&room.jid, &planning).await {
             warn!(room = %room.jid, %error, "Failed to delete a removed meeting room's planning node");
         }

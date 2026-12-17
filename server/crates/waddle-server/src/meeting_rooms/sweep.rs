@@ -52,7 +52,7 @@ pub(crate) struct SweepReport {
 #[derive(Debug, Default)]
 pub(crate) struct MeetingSweep {
     /// Keyed by room address.
-    missing_since_ms: BTreeMap<String, i64>,
+    missing_since_ms: BTreeMap<BareJid, i64>,
 }
 
 impl MeetingSweep {
@@ -79,7 +79,7 @@ impl MeetingSweep {
         &mut self,
         rooms: &MeetingRooms<'_>,
         now: DateTime<Utc>,
-        seen_missing: &mut BTreeSet<String>,
+        seen_missing: &mut BTreeSet<BareJid>,
         report: &mut SweepReport,
     ) {
         let now_ms = now.timestamp_millis();
@@ -156,9 +156,9 @@ impl MeetingSweep {
         &mut self,
         room: &MeetingRoom,
         now_ms: i64,
-        seen_missing: &mut BTreeSet<String>,
+        seen_missing: &mut BTreeSet<BareJid>,
     ) -> bool {
-        let key = room.jid.to_string();
+        let key = room.jid.clone();
         let since = *self.missing_since_ms.entry(key.clone()).or_insert(now_ms);
         if now_ms.saturating_sub(since) > MISSING_EVENT_GRACE_MS {
             self.missing_since_ms.remove(&key);

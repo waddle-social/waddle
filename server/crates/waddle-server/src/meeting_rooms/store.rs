@@ -303,15 +303,17 @@ impl MeetingRoomStore {
         Ok(())
     }
 
-    /// Whether the room was ever used: a message in its archive, or a call
-    /// that was more than an unanswered reservation.
+    /// Whether the room was ever used: an occupant's message in its archive,
+    /// or a call that was more than an unanswered reservation. What the room
+    /// itself wrote to its archive (the anchor of a call somebody started,
+    /// which is `from` the bare room) is not a person's message.
     pub(crate) async fn is_used(&self, room: &BareJid) -> Result<bool, MeetingStoreError> {
         let conn = self.db.guard().await?;
         let room = room.to_string();
         let mut messages = conn
             .query(
-                "SELECT 1 FROM mam_messages WHERE room_jid = ? LIMIT 1",
-                crate::db_params![room.as_str()],
+                "SELECT 1 FROM mam_messages WHERE room_jid = ? AND from_jid <> ? LIMIT 1",
+                crate::db_params![room.as_str(), room.as_str()],
             )
             .await?;
         if messages.next().await?.is_some() {

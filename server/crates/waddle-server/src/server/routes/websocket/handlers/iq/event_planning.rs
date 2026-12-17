@@ -137,10 +137,7 @@ pub(super) async fn handle_room_pubsub(
     let storage_node = meeting
         .as_ref()
         .and_then(|_| MeetingRoomId::from_localpart(room.node()?.as_str()))
-        .map_or_else(
-            || access.storage_node(),
-            |id| format!("{NODE_EVENT_PLANNING}:{}", id.as_uuid()),
-        );
+        .map_or_else(|| access.storage_node(), MeetingRoomId::planning_node);
     // An archived room is closed to new activity: its workspace is read,
     // not written.
     if matches!(iq, Iq::Set { .. }) && meeting.is_some_and(|channel| channel.archived) {
