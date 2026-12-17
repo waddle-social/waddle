@@ -464,7 +464,6 @@ fn record(
     )
 }
 
-/// Whether a call is in progress in `room`: a binding that has not ended.
 /// Whether the room was ever used: an occupant's message in its archive, or
 /// a call that was more than an unanswered reservation. What the room itself
 /// wrote to its archive (the anchor of a call somebody started, which is
@@ -489,6 +488,7 @@ fn is_used(tx: &mut WriteTransaction<'_, '_>, room: &BareJid) -> Result<bool, Da
         .is_some())
 }
 
+/// Whether a call is in progress in `room`: a binding that has not ended.
 fn live_call(tx: &mut WriteTransaction<'_, '_>, room: &BareJid) -> Result<bool, DatabaseError> {
     Ok(tx
         .query_one(

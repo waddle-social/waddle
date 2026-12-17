@@ -1272,11 +1272,7 @@ impl RoomActor {
         self.projected_revision = state.coordinates.map(|coordinates| coordinates.revision);
         self.room.waddle_id = state.waddle_id;
         self.room.channel_id = state.channel_id;
-        // Durable state does not record `archived`; a room marked archived
-        // stays so whatever is installed over it.
-        let archived = self.room.config.archived;
         self.replace_config(state.config);
-        self.room.config.archived |= archived;
         self.room.subject = state.subject;
         self.room.restore_affiliations(state.affiliations);
         let installed_admission_state = self.admission_policy_snapshot();
@@ -2121,6 +2117,10 @@ impl RoomActor {
         if self.members_only_binding {
             config.members_only = true;
         }
+        // An archived room is never re-opened: a config read before the
+        // room was marked, or durable state, which does not record the
+        // flag, must not clear it.
+        config.archived |= self.room.config.archived;
         self.room.config = config;
     }
 

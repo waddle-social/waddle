@@ -157,7 +157,12 @@ Refused, with `cancel` `<not-allowed/>` and the application condition
 Joining, the archive (XEP-0313), the planning workspace and disco#info keep
 working. The room's Waddle metadata form in disco#info carries
 `{urn:waddle:roomconfig}archived` (`0` or `1`) for dedicated rooms. The flag
-is on the channel row, so it survives a restart, and no form sets it.
+is on the channel row, so it survives a restart, and no form sets it. The
+call gate, the planning workspace and disco#info read the row, so they close
+as soon as any node archives the room; groupchat messages are refused by the
+loaded room, which on another node learns of it in that node's next sweep.
+A loaded room that was told stays archived: no configuration change re-opens
+it.
 
 ## The sweep
 

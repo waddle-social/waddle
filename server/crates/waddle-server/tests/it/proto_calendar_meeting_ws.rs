@@ -1619,3 +1619,28 @@ async fn publishing_over_anothers_event_is_forbidden_whatever_it_carries() {
     assert!(!is_marked(&event));
     assert_eq!(rooms_of_event(&people.server, &id).await, 0);
 }
+
+/// The catalog knows a room is archived before an actor loaded on another
+/// node is told; a call is refused on the catalog's word.
+#[tokio::test]
+async fn a_call_is_refused_in_a_room_only_the_catalog_knows_is_archived() {
+    let _guard = TEST_SERIAL.lock().await;
+    let mut people = setup().await;
+    let id = event_id();
+    assert!(is_result(&schedule(&mut people.bob, &id, &[]).await));
+    let room = meeting_room(&mut people.bob, &id).await;
+    enter(&mut people.bob, &room, "bob").await;
+    let archived = people
+        .server
+        .sql_execute(
+            "UPDATE channels SET archived_at_ms = ? WHERE id = ?",
+            &sql_params![now_ms(), localpart(&room)],
+        )
+        .await;
+    assert_eq!(archived, 1);
+
+    let call = join_call(&people.bob, &room);
+    let calls = format!("calls.{DOMAIN}");
+    let answer = round_trip(&mut people.bob, set(&request_id("muji"), &calls, call)).await;
+    assert!(refused_as_archived(&answer), "{answer:?}");
+}
