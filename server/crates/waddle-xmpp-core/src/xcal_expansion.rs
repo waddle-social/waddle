@@ -148,6 +148,37 @@ pub fn last_occurrence_end_by(item: &CalendarItem, now: DateTime<Utc>) -> Option
         .max()
 }
 
+/// Whether `published`, written over `stored`, cancels the event's last
+/// remaining occurrence: it cancels an occurrence `stored` did not (an
+/// EXDATE the stored master lacks) and leaves no occurrence that ends after
+/// `now`.
+///
+/// Only a repeating event has occurrences to cancel one by one, so an event
+/// without a rule is never said to. A series that still has occurrences
+/// starting after `horizon` is taken to go on, cancelled or not. A change
+/// that cancels nothing is no cancellation, whatever dates are left.
+#[must_use]
+pub fn cancels_last_occurrence(
+    stored: &CalendarItem,
+    published: &CalendarItem,
+    now: DateTime<Utc>,
+    horizon: DateTime<Utc>,
+) -> bool {
+    let master = &published.master;
+    let cancels_one = master
+        .exdates
+        .iter()
+        .any(|cancelled| !stored.master.exdates.contains(cancelled));
+    if master.rrule.is_none() || !cancels_one {
+        return false;
+    }
+    match last_occurrence_end(published, horizon) {
+        SeriesEnd::Beyond => false,
+        SeriesEnd::At(end) => end <= now,
+        SeriesEnd::NoOccurrence => true,
+    }
+}
+
 /// The ends of the occurrences of `item` that are not cancelled and whose
 /// rule start is at or before `horizon`, in no particular order.
 fn occurrence_ends(
@@ -596,6 +627,132 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A one-hour event on 2 March 2026 at 09:00, repeating by `rule`.
+    fn morning(rule: Option<Rrule>) -> CalendarItem {
+        let mut master = VEvent::new("standup", "Standup")
+            .with_dtstart(at(2026, 3, 2, 9))
+            .with_dtend(at(2026, 3, 2, 10));
+        master.rrule = rule;
+        CalendarItem::new(master)
+    }
+
+    fn without(mut item: CalendarItem, days: &[u32]) -> CalendarItem {
+        for day in days {
+            item.master = item.master.add_exdate(at(2026, 3, *day, 9));
+        }
+        item
+    }
+
+    fn cancels_last(stored: &CalendarItem, published: &CalendarItem, now: DateTime<Utc>) -> bool {
+        cancels_last_occurrence(stored, published, now, at(2031, 1, 1, 0))
+    }
+
+    #[test]
+    fn cancelling_the_only_occurrence_left_cancels_the_last_one() {
+        let three_days = || morning(Some(Rrule::new(Freq::Daily).with_count(3)));
+        let before = at(2026, 3, 1, 0);
+        // One of several: the others are still to come.
+        assert!(!cancels_last(
+            &three_days(),
+            &without(three_days(), &[3]),
+            before
+        ));
+        // All of them, in one publish or one at a time.
+        assert!(cancels_last(
+            &three_days(),
+            &without(three_days(), &[2, 3, 4]),
+            before
+        ));
+        assert!(cancels_last(
+            &without(three_days(), &[2, 3]),
+            &without(three_days(), &[2, 3, 4]),
+            before
+        ));
+        // The one occurrence still to come, after the others took place.
+        let after_two = at(2026, 3, 3, 12);
+        assert!(cancels_last(
+            &three_days(),
+            &without(three_days(), &[4]),
+            after_two
+        ));
+        // An occurrence that is running has not ended.
+        assert!(!cancels_last(
+            &three_days(),
+            &without(three_days(), &[2, 3]),
+            at(2026, 3, 4, 9) + TimeDelta::minutes(30)
+        ));
+        // A series bounded by a date.
+        let until = || morning(Some(Rrule::new(Freq::Daily).with_until(at(2026, 3, 3, 9))));
+        assert!(!cancels_last(&until(), &without(until(), &[2]), before));
+        assert!(cancels_last(&until(), &without(until(), &[2, 3]), before));
+    }
+
+    #[test]
+    fn a_change_that_cancels_no_occurrence_is_never_the_last_cancellation() {
+        let long_after = at(2026, 6, 1, 0);
+        let three_days = || morning(Some(Rrule::new(Freq::Daily).with_count(3)));
+        // An edit of a series whose dates have all passed.
+        assert!(!cancels_last(&three_days(), &three_days(), long_after));
+        // A republish of the cancellations it already had.
+        let all_gone = without(three_days(), &[2, 3, 4]);
+        assert!(!cancels_last(&all_gone, &all_gone, at(2026, 3, 1, 0)));
+        // Taking a cancellation back.
+        assert!(!cancels_last(
+            &all_gone,
+            &without(three_days(), &[2, 3]),
+            long_after
+        ));
+    }
+
+    #[test]
+    fn an_open_ended_series_always_has_another_occurrence() {
+        let daily = || morning(Some(Rrule::new(Freq::Daily)));
+        assert!(!cancels_last(
+            &daily(),
+            &without(daily(), &[2, 3, 4]),
+            at(2026, 3, 1, 0)
+        ));
+    }
+
+    #[test]
+    fn an_event_that_does_not_repeat_has_no_occurrence_to_cancel() {
+        assert!(!cancels_last(
+            &morning(None),
+            &without(morning(None), &[2]),
+            at(2026, 3, 1, 0)
+        ));
+    }
+
+    #[test]
+    fn a_moved_occurrence_counts_where_it_was_moved_to() {
+        let two_days = || morning(Some(Rrule::new(Freq::Daily).with_count(2)));
+        // The first day moved to the 20th: cancelling the second day on the
+        // 10th leaves the moved one still to come.
+        let moved = |item: CalendarItem| {
+            item.add_override(
+                VEvent::new("standup", "Standup")
+                    .with_recurrence_id(at(2026, 3, 2, 9))
+                    .with_dtstart(at(2026, 3, 20, 9))
+                    .with_dtend(at(2026, 3, 20, 10)),
+            )
+        };
+        let now = at(2026, 3, 10, 0);
+        assert!(!cancels_last(
+            &moved(two_days()),
+            &without(moved(two_days()), &[3]),
+            now
+        ));
+        // Not moved, the first day is over by then.
+        assert!(cancels_last(&two_days(), &without(two_days(), &[3]), now));
+        // Cancelling the moved occurrence is cancelling by the date the rule
+        // gave it.
+        assert!(cancels_last(
+            &without(moved(two_days()), &[3]),
+            &without(moved(two_days()), &[2, 3]),
+            now
+        ));
     }
 
     #[test]

@@ -2,8 +2,11 @@
 //! occurrence of its event that took place.
 
 use chrono::{DateTime, Duration, Utc};
-use waddle_xmpp_core::xcal::CalendarItem;
-use waddle_xmpp_core::xcal_expansion::{last_occurrence_end, last_occurrence_end_by, SeriesEnd};
+use waddle_xmpp::pubsub::{PubSubItem, StoredItem};
+use waddle_xmpp_core::xcal::{parse_vcalendar_item, CalendarItem};
+use waddle_xmpp_core::xcal_expansion::{
+    cancels_last_occurrence, last_occurrence_end, last_occurrence_end_by, SeriesEnd,
+};
 
 /// How long a room stays open after its event's last occurrence.
 const ARCHIVE_AFTER_DAYS: i64 = 30;
@@ -34,6 +37,27 @@ pub(super) fn cancelled_archive_due_ms(item: Option<&CalendarItem>, now: DateTim
         .and_then(|item| last_occurrence_end_by(item, now))
         .unwrap_or(now);
     (last + archive_after()).timestamp_millis()
+}
+
+/// Whether publishing `item` over `stored`, the event as the calendar holds
+/// it, would cancel the event's last remaining occurrence: it cancels a date
+/// the stored event had and leaves no occurrence that ends after `now`.
+/// That is cancelling the event, which is done by retracting it.
+///
+/// A series that runs more than five years past `now` is taken to go on.
+pub(crate) fn cancels_the_last_occurrence(
+    stored: &StoredItem,
+    item: &PubSubItem,
+    now: DateTime<Utc>,
+) -> bool {
+    let before = stored.to_pubsub_item();
+    let parsed = |item: &PubSubItem| parse_vcalendar_item(&stored.id, item.payload.as_ref()?);
+    match (parsed(&before), parsed(item)) {
+        (Some(before), Some(after)) => {
+            cancels_last_occurrence(&before, &after, now, now + Duration::days(HORIZON_DAYS))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
