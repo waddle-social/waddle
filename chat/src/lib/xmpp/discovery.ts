@@ -24,7 +24,7 @@ import {
   type HomeAddresses,
   type RoomHost,
 } from "./remote-address";
-import { FIELD_PIN_PERMISSION } from "./protocol-helpers";
+import { FIELD_ARCHIVED, FIELD_PIN_PERMISSION } from "./protocol-helpers";
 import { stanzaErrorContext } from "./stanza-error-context";
 
 const NS_FORUMS_0 = "urn:xmpp:forums:0";
@@ -525,6 +525,15 @@ export function pinPermissionFromDiscoFields(fields: Map<string, string>): "admi
   return raw === "anyone" || raw === "admins-only" ? raw : undefined;
 }
 
+/**
+ * Whether a room's disco-info form says the room is archived: a meeting
+ * room closed to new activity, still readable. Only `1` (or `true`) is yes.
+ */
+export function archivedFromDiscoFields(fields: Map<string, string>): boolean {
+  const raw = fields.get(FIELD_ARCHIVED);
+  return raw === "1" || raw === "true";
+}
+
 /** #422: end-to-end hydration helper — given a parsed disco-info
  * payload, apply every field to the channel record so callers (and
  * tests) can verify the full mapping without going through DOMParser.
@@ -544,6 +553,7 @@ export function applyDiscoInfoToChannel(
     ...(parentSpaceId ? { spaceId: parentSpaceId, standalone: false } : {}),
     ...(info.features.length ? { features: info.features } : {}),
     ...(pinPermission ? { pinPermission } : {}),
+    ...(archivedFromDiscoFields(info.fields) ? { archived: true } : {}),
   };
 }
 

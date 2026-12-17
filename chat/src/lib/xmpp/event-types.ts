@@ -51,6 +51,13 @@ export interface CommunityEvent {
    * room it is also the event's access-controlled planning workspace.
    */
   workspaceRoom?: string;
+  /**
+   * The event has, or has asked for, a private meeting room of its own
+   * (`<dedicated-room xmlns='urn:waddle:meeting:0'/>`). The server creates
+   * the room and writes it to `workspaceRoom`; until it has, the marker is
+   * set and the room is not.
+   */
+  dedicatedRoom?: boolean;
   /** Epoch ms. */
   dtstampMs?: number;
   dtstart?: CalendarDateValue;
@@ -62,6 +69,13 @@ export interface CommunityEvent {
    * attendee URI bare-JID at the chat layer to dedupe latest-wins.
    */
   attendees?: Attendee[];
+  /**
+   * The people invited: the event's own ATTENDEE list as stored, without
+   * the replies folded into `attendees`. The server makes the invited
+   * accounts of this community members of the event's meeting room, so a
+   * reply must never be written back as an invitation.
+   */
+  invited?: Attendee[];
   /**
    * RFC 5545 RECURRENCE-ID — set on override events that replace a
    * single occurrence of a recurring master. `undefined` on master
@@ -85,9 +99,16 @@ export interface CommunityEventInput {
    * room it is also the event's access-controlled planning workspace.
    */
   workspaceRoom?: string;
+  /**
+   * Ask for a private meeting room of the event's own. Send it alone: the
+   * server names the room. Keep sending it for an event that has one.
+   */
+  dedicatedRoom?: boolean;
   dtstart?: CalendarDateValue;
   dtend?: CalendarDateValue;
   rrule?: Rrule;
+  /** The people invited: written as the event's ATTENDEE list. */
+  invited?: Attendee[];
   /**
    * EXDATE list — occurrence DTSTART values to skip on a recurring
    * master. Only meaningful when `rrule` is set. Empty / absent
@@ -98,7 +119,7 @@ export interface CommunityEventInput {
 
 // ── Wasm boundary ───────────────────────────────────────────────────
 
-export interface WasmRrule {
+interface WasmRrule {
   freq: string;
   interval?: number | null;
   by_day?: string[] | null;
@@ -122,6 +143,7 @@ export interface WasmVEvent {
   location?: string | null;
   organizer?: string | null;
   workspace_room?: string | null;
+  dedicated_room?: boolean | null;
   dtstamp?: string | null;
   dtstart?: CalendarDateValue | null;
   dtend?: CalendarDateValue | null;
@@ -176,7 +198,7 @@ function rruleFromWasm(wasm: WasmRrule): Rrule | null {
   };
 }
 
-export function rruleToWasm(rrule: Rrule): WasmRrule {
+function rruleToWasm(rrule: Rrule): WasmRrule {
   return {
     freq: rrule.freq,
     ...(typeof rrule.interval === "number" ? { interval: rrule.interval } : {}),
@@ -184,6 +206,66 @@ export function rruleToWasm(rrule: Rrule): WasmRrule {
     ...(rrule.byMonthDay && rrule.byMonthDay.length > 0 ? { by_month_day: rrule.byMonthDay } : {}),
     ...(typeof rrule.count === "number" ? { count: rrule.count } : {}),
     ...(typeof rrule.untilMs === "number" ? { until: new Date(rrule.untilMs).toISOString() } : {}),
+  };
+}
+
+/** The master VEVENT as the wasm bridge's `xcal_publish` / `xcal_publish_item` take it. */
+export interface WasmVEventInput {
+  summary: string;
+  description?: string;
+  location?: string;
+  organizer?: string;
+  workspace_room?: string;
+  dedicated_room?: boolean;
+  dtstart?: CalendarDateValue;
+  dtend?: CalendarDateValue;
+  rrule?: WasmRrule;
+  attendees?: WasmAttendee[];
+}
+
+/** `input` as the wasm bridge takes a master event. EXDATEs travel beside it. */
+export function eventInputToWasm(input: CommunityEventInput): WasmVEventInput {
+  return {
+    summary: input.summary,
+    ...(input.description ? { description: input.description } : {}),
+    ...(input.location ? { location: input.location } : {}),
+    ...(input.organizer ? { organizer: input.organizer } : {}),
+    ...(input.workspaceRoom ? { workspace_room: input.workspaceRoom } : {}),
+    ...(input.dedicatedRoom ? { dedicated_room: true } : {}),
+    ...(input.dtstart ? { dtstart: input.dtstart } : {}),
+    ...(input.dtend ? { dtend: input.dtend } : {}),
+    ...(input.rrule ? { rrule: rruleToWasm(input.rrule) } : {}),
+    ...(input.invited && input.invited.length > 0
+      ? {
+          attendees: input.invited.map((attendee) => ({
+            uri: attendee.uri,
+            partstat: attendee.partstat,
+            ...(attendee.role ? { role: attendee.role } : {}),
+            ...(typeof attendee.rsvp === "boolean" ? { rsvp: attendee.rsvp } : {}),
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
+ * What to publish to store `master` again as it is: the base of every
+ * republish (an edit, a cancelled date, asking for a meeting room), so
+ * that nothing the event carries is dropped by a change to something else.
+ */
+export function eventInputFromMaster(master: CommunityEvent): CommunityEventInput {
+  return {
+    summary: master.summary,
+    ...(master.description ? { description: master.description } : {}),
+    ...(master.location ? { location: master.location } : {}),
+    ...(master.organizer ? { organizer: master.organizer } : {}),
+    ...(master.workspaceRoom ? { workspaceRoom: master.workspaceRoom } : {}),
+    ...(master.dedicatedRoom ? { dedicatedRoom: true } : {}),
+    ...(master.dtstart ? { dtstart: master.dtstart } : {}),
+    ...(master.dtend ? { dtend: master.dtend } : {}),
+    ...(master.rrule ? { rrule: master.rrule } : {}),
+    ...(master.invited && master.invited.length > 0 ? { invited: master.invited } : {}),
+    ...(master.exdates && master.exdates.length > 0 ? { exdates: master.exdates } : {}),
   };
 }
 
@@ -207,11 +289,12 @@ export function eventFromWasm(event: WasmVEvent): CommunityEvent {
     ...(event.location ? { location: event.location } : {}),
     ...(event.organizer ? { organizer: event.organizer } : {}),
     ...(event.workspace_room ? { workspaceRoom: event.workspace_room } : {}),
+    ...(event.dedicated_room ? { dedicatedRoom: true } : {}),
     ...(typeof dtstamp === "number" && Number.isFinite(dtstamp) ? { dtstampMs: dtstamp } : {}),
     ...(dtstart ? { dtstart } : {}),
     ...(dtend ? { dtend } : {}),
     ...(rrule ? { rrule } : {}),
-    ...(attendees.length > 0 ? { attendees } : {}),
+    ...(attendees.length > 0 ? { attendees, invited: attendees } : {}),
     ...(recurrenceId ? { recurrenceId } : {}),
     ...(exdates.length > 0 ? { exdates } : {}),
   };

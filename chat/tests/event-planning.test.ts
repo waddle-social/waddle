@@ -118,14 +118,23 @@ describe("event workspace interactions", () => {
 });
 
 describe("public calendar planning association", () => {
-  test("creates one private workspace and preserves the calendar master on linking", async () => {
-    const api = { ...client(), updateCommunityEvent: mock(async () => ({})) };
+  test("an event's private meeting room is made by the server, and planning starts there", async () => {
+    const api = client();
     const event = { id: "public-event", uid: "public-event", summary: "London", organizer: `xmpp:${SELF}`, dtstart: { kind: "date-time", ms: Date.parse("2027-02-12T09:00:00Z") }, rrule: { freq: "DAILY", count: 2 }, exdates: [{ kind: "date", date: "2027-02-13" }] };
-    const state = await setupVueComponent("../src/components/community/EventsPane.vue", { client: api, events: [event], isLoading: false, isPosting: false, error: null, canPost: true, isCommunityOwner: false, selfJid: SELF, communityJid: "community.example.com", serverBaseUrl: "", sessionId: null, findMaster: () => event }, import.meta.url) as unknown as { createPlanning: (event: unknown) => Promise<void> };
-    await state.createPlanning(event);
-    expect(api.createEventRoom).toHaveBeenCalledWith("London", true);
-    expect(api.updateCommunityEvent).toHaveBeenCalledWith("community.example.com", "public-event", expect.objectContaining({ workspaceRoom: ROOM, rrule: event.rrule, exdates: event.exdates, dtstart: event.dtstart }));
+    const provisionMeetingRoom = mock(async (_masterUid: string): Promise<string | null> => ROOM);
+    const state = await setupVueComponent("../src/components/community/EventsPane.vue", { client: api, events: [event], isLoading: false, isPosting: false, error: null, canPost: true, isCommunityOwner: false, selfJid: SELF, communityJid: "community.example.com", serverBaseUrl: "", sessionId: null, findMaster: () => event, provisionMeetingRoom }, import.meta.url) as unknown as { addMeetingRoom: (event: unknown) => Promise<void> };
+    await state.addMeetingRoom(event);
+    expect(provisionMeetingRoom).toHaveBeenCalledWith("public-event");
+    // The room is the server's to make: the client creates none.
+    expect(api.createEventRoom).not.toHaveBeenCalled();
     expect(api.publishEventPlanning).toHaveBeenCalledWith(ROOM, expect.objectContaining({ id: "event", title: "London", starts_at: "2027-02-12T09:00:00.000Z" }));
+  });
+  test("a refused meeting room starts no planning", async () => {
+    const api = client();
+    const event = { id: "public-event", uid: "public-event", summary: "London", organizer: `xmpp:${SELF}` };
+    const state = await setupVueComponent("../src/components/community/EventsPane.vue", { client: api, events: [event], isLoading: false, isPosting: false, error: null, canPost: true, isCommunityOwner: false, selfJid: SELF, communityJid: "community.example.com", serverBaseUrl: "", sessionId: null, findMaster: () => event, provisionMeetingRoom: async () => null }, import.meta.url) as unknown as { addMeetingRoom: (event: unknown) => Promise<void> };
+    await state.addMeetingRoom(event);
+    expect(api.publishEventPlanning).not.toHaveBeenCalled();
   });
   test("offers Cancel, not Edit, to an owner or admin of the event's room (#3612)", async () => {
     const api = { ...client(), administersRoom: mock(async (_room: string) => true) };

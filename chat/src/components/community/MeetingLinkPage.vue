@@ -8,6 +8,7 @@ import { meetingRoomOpenProblem, type MeetingRoomOpenResult } from "@/lib/meetin
 import { formatMeetingInstant, formatMeetingStartsIn, formatMeetingTime } from "@/lib/meeting-time";
 import type { CalendarMaster } from "@/lib/xmpp/event-expansion";
 import { meetingLinkNextChangeMs, resolveMeetingLink, type MeetingLinkState } from "@/lib/xmpp/meeting-link";
+import { ARCHIVED_ROOM_REASON } from "@/lib/xmpp/meeting-room";
 import { css, cx } from "styled-system/css";
 import { btn } from "styled-system/recipes";
 
@@ -27,11 +28,13 @@ const props = withDefaults(defineProps<{
   error: string | null;
   /** Open the meeting's room, and its call with `joinCall`. */
   openRoom: (roomJid: string, options: { joinCall: boolean }) => Promise<MeetingRoomOpenResult>;
+  /** Whether the room is archived: closed to new activity, still readable. */
+  isRoomArchived?: (roomJid: string) => boolean;
   /** The clock, for previews and tests; the real one when left out. */
   now?: () => number;
   /** How long a calendar that never answers is waited for. */
   loadTimeoutMs?: number;
-}>(), { now: () => Date.now(), loadTimeoutMs: 20_000 });
+}>(), { isRoomArchived: () => false, now: () => Date.now(), loadTimeoutMs: 20_000 });
 
 const emit = defineEmits<{
   refresh: [];
@@ -95,6 +98,9 @@ interface MeetingView {
 
 const view = computed<MeetingView>(() => {
   const current = state.value;
+  if (archived.value && current.kind !== "not-found") {
+    return { title: current.event.summary, kicker: "Archived", body: `This meeting is over. ${ARCHIVED_ROOM_REASON}` };
+  }
   switch (current.kind) {
     case "not-found":
       return {
@@ -131,10 +137,15 @@ const view = computed<MeetingView>(() => {
       };
   }
 });
+/** The meeting's room is archived: there is nothing to join, only to read. */
+const archived = computed(() => {
+  const current = state.value;
+  return "roomJid" in current && props.isRoomArchived(current.roomJid);
+});
 const event = computed(() => (state.value.kind === "not-found" ? null : state.value.event));
 const roomJid = computed(() => ("roomJid" in state.value ? state.value.roomJid : null));
-const isOpen = computed(() => state.value.kind === "open");
-const isLive = computed(() => state.value.kind === "open" && state.value.started);
+const isOpen = computed(() => !archived.value && state.value.kind === "open");
+const isLive = computed(() => isOpen.value && state.value.kind === "open" && state.value.started);
 
 // ─── Announcements ────────────────────────────────────────────────────────────
 
@@ -269,7 +280,7 @@ const ui = {
           />
         </template>
 
-        <div v-else :class="ui.panel" :data-live="isLive ? '' : undefined" :data-meeting="state.kind">
+        <div v-else :class="ui.panel" :data-live="isLive ? '' : undefined" :data-meeting="archived ? 'archived' : state.kind">
           <p v-if="view.kicker" :class="isLive ? page.liveKicker : ui.kicker">
             <span v-if="isLive" :class="page.ember" aria-hidden="true" />
             {{ view.kicker }}
@@ -279,12 +290,12 @@ const ui = {
             <Clock3 aria-hidden="true" />
             {{ view.time }}
           </p>
-          <p v-if="event && (state.kind === 'upcoming' || state.kind === 'open') && event.location" :class="ui.meta">
+          <p v-if="event && !archived && (state.kind === 'upcoming' || state.kind === 'open') && event.location" :class="ui.meta">
             <MapPin aria-hidden="true" />
             {{ event.location }}
           </p>
           <p
-            v-if="event?.description && (state.kind === 'upcoming' || state.kind === 'open')"
+            v-if="event?.description && !archived && (state.kind === 'upcoming' || state.kind === 'open')"
             :class="ui.desc"
           >{{ event.description }}</p>
           <p v-if="view.body" :class="ui.body">{{ view.body }}</p>
@@ -298,6 +309,15 @@ const ui = {
                 {{ opening === "room" ? "Opening…" : "Open room without joining" }}
               </button>
             </template>
+            <button
+              v-else-if="archived"
+              type="button"
+              :class="primaryButtonClass"
+              :disabled="opening !== null"
+              @click="open(false)"
+            >
+              {{ opening === "room" ? "Opening…" : "Open room" }}
+            </button>
             <template v-else>
               <button
                 v-if="state.kind !== 'upcoming'"

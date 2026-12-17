@@ -50,6 +50,25 @@ function buttons(html: string): string[] {
 }
 
 describe("MeetingLinkPage", () => {
+  test("an archived room is said to be archived, with only the way in to read it", async () => {
+    const isRoomArchived = (roomJid: string) => roomJid === "standup@muc.example.com";
+    // Whatever the clock says: an archived room has no meeting to join.
+    for (const nowMs of [START + 5 * MIN, START + 40 * 24 * HOUR]) {
+      const html = await render(nowMs, { isRoomArchived });
+      expect(html).toContain('data-meeting="archived"');
+      expect(html).not.toMatch(LIVE);
+      expect(html).toContain("Archived");
+      expect(html).toContain("This room is archived. You can read it, but nothing new can be added.");
+      expect(buttons(html)).toEqual(["Open room"]);
+    }
+  });
+
+  test("a room that is not archived is not called archived", async () => {
+    const html = await render(START + 5 * MIN, { isRoomArchived: () => false });
+    expect(html).toContain('data-meeting="open"');
+    expect(html).not.toContain("Archived");
+  });
+
   test("a running meeting offers to join, or to open the room without joining", async () => {
     const html = await render(START + 5 * MIN);
     expect(html).toContain('data-meeting="open"');

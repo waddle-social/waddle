@@ -96,6 +96,8 @@ const props = defineProps<{
   canModerate?: boolean;
   /** XEP-0045 §7.5: the current user has no voice in this room and cannot reply. */
   noVoice?: boolean;
+  /** The room is archived, closed to new messages; `noVoice` is also set. */
+  archived?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -547,6 +549,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
         :is-sending="isSending"
         :disabled="!!noVoice"
         :no-voice="noVoice"
+        :archived="archived"
         :draft-scope="draftScope"
         :mention-candidates="mentionCandidates"
         :slow-mode-cooldown="slowModeCooldown"
@@ -781,6 +784,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
         :is-sending="isSending"
         :disabled="!!noVoice"
         :no-voice="noVoice"
+        :archived="archived"
         :draft-scope="draftScope"
         :mention-candidates="mentionCandidates"
         :slow-mode-cooldown="slowModeCooldown"

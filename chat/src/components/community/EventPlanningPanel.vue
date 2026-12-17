@@ -6,6 +6,7 @@ import { CalendarDays, Check, ExternalLink, MessageSquare, Pin, Plus, RefreshCw,
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { MemberSummary } from "@/lib/chat-types";
 import { barePeerJid } from "@/lib/xmpp/jid";
+import { archivedOr } from "@/lib/xmpp/meeting-room";
 import { personLabel } from "@/lib/display-names";
 import { eventPlanningCalendar, formatPlanningAmount, parsePlanningAmount, newPlanningItem, planningInstant, planningLocal, safePlanningUrl, type AttendanceStatus, type PlanningItem, type PlanningKind } from "@/lib/xmpp/event-planning";
 import { css, cx } from "styled-system/css";
@@ -111,7 +112,7 @@ async function discover() {
     rooms.value = bookmarks.filter((bookmark) => bookmark.jid.split("@")[0]?.startsWith("event-")).map((bookmark) => ({ jid: bookmark.jid, name: bookmark.name || "Event planning", notifyMode: bookmark.notifyMode }));
   } catch (cause) { if (client === props.client && !destroyed) error.value = message(cause); }
 }
-function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }
+function message(cause: unknown): string { return archivedOr(cause, cause instanceof Error ? cause.message : String(cause)); }
 async function refresh(silent = false) {
   const client = props.client; const room = selectedRoom.value;
   if (!client || !room || busy.value) return;

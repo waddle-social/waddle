@@ -1,0 +1,55 @@
+import { describe, expect, test } from "bun:test";
+import { computed, ref } from "vue";
+import type { PeoplePicker } from "../src/components/modals/use-people-picker";
+import { renderVueComponent } from "./helpers/render-vue-sfc";
+
+interface Person { jid: string; label: string }
+
+/** A picker's state, as `usePeoplePicker` returns it, without its search. */
+function picker(state: { picked?: Person[]; candidates?: Person[]; query?: string } = {}): PeoplePicker {
+  const picked = ref(state.picked ?? []);
+  return {
+    query: ref(state.query ?? ""),
+    results: ref([]),
+    picked,
+    isSearching: ref(false),
+    searchError: ref(""),
+    candidates: computed(() => state.candidates ?? []),
+    isPicked: (jid: string) => picked.value.some((person) => person.jid === jid),
+    toggle: () => {},
+    onSearchEnter: () => {},
+  };
+}
+
+function render(props: Record<string, unknown>): Promise<string> {
+  return renderVueComponent(
+    "../src/components/ui/PeoplePicker.vue",
+    { inputId: "invite", label: "Invite people", pickedLabel: "People invited", ...props },
+    import.meta.url,
+  );
+}
+
+describe("PeoplePicker", () => {
+  test("the search box is labelled, and the picked people can each be removed by name", async () => {
+    const html = await render({ picker: picker({ picked: [{ jid: "bob@example.com", label: "Bob" }] }) });
+    expect(html).toMatch(/<label[^>]*for="invite"[^>]*>Invite people<\/label>/);
+    expect(html).toContain('id="invite"');
+    expect(html).toMatch(/role="list"[^>]*aria-label="People invited"/);
+    expect(html).toContain('aria-label="Remove Bob"');
+  });
+
+  test("candidates are toggle buttons that say whether they are picked", async () => {
+    const bob = { jid: "bob@example.com", label: "Bob" };
+    const carol = { jid: "carol@example.com", label: "Carol" };
+    const html = await render({ picker: picker({ picked: [bob], candidates: [bob, carol] }) });
+    expect(html).toContain('aria-label="Your contacts"');
+    expect(html.match(/aria-pressed="true"/g)?.length).toBe(1);
+    expect(html.match(/aria-pressed="false"/g)?.length).toBe(1);
+    expect(html).toContain("carol@example.com");
+  });
+
+  test("with nobody picked the status line gives the hint; a search with no match says so", async () => {
+    expect(await render({ picker: picker(), hint: "Pick someone." })).toContain("Pick someone.");
+    expect(await render({ picker: picker({ query: "zed" }), hint: "Pick someone." })).toContain("No accounts found in the directory.");
+  });
+});

@@ -8,6 +8,8 @@ export interface WasmMessageRejection {
     error_type: "auth" | "cancel" | "continue" | "modify" | "wait";
     condition: string;
     text?: string | null;
+    /** The application-specific condition beside the defined one (RFC 6120 §8.3.4). */
+    application_condition?: { namespace: string; name: string } | null;
   };
 }
 

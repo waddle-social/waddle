@@ -466,6 +466,7 @@ export function useWaddleDirectory(
         // non-owners get correct Pin action visibility without owner
         // affiliation.
         ...(c.pinPermission ? { pinPermission: c.pinPermission } : {}),
+        ...(c.archived ? { archived: true } : {}),
         ...(c.remoteHost ? { remoteHost: c.remoteHost } : {}),
         ...(c.hasLeft ? { hasLeft: true } : {}),
       }));

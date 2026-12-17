@@ -62,13 +62,7 @@ export function resolveMeetingLink(
   const roomJid = event.workspaceRoom;
   if (!roomJid) return { kind: "no-room", event };
 
-  const moved = movedDates(group);
-  const current = [
-    ...occurrences(group, { nowMs, horizonMs: nowMs + LOOKAHEAD_MS, maxCount: LOOKAHEAD_COUNT }),
-    ...moved,
-  ]
-    .filter((occurrence) => occurrence.endMs > nowMs)
-    .sort((a, b) => a.startMs - b.startMs)[0];
+  const current = nextMeetingOccurrence(group, nowMs);
 
   if (current) {
     if (current.startMs - MEETING_OPENS_BEFORE_START_MS > nowMs) {
@@ -78,11 +72,25 @@ export function resolveMeetingLink(
   }
 
   let last: MeetingOccurrence | null = null;
-  const past = [...occurrences(group, { nowMs: -Infinity, horizonMs: nowMs, maxCount: Infinity }), ...moved];
+  const past = [...occurrences(group, { nowMs: -Infinity, horizonMs: nowMs, maxCount: Infinity }), ...movedDates(group)];
   for (const occurrence of past) {
     if (occurrence.endMs <= nowMs && (!last || occurrence.endMs > last.endMs)) last = occurrence;
   }
   return { kind: "ended", event, roomJid, occurrence: last };
+}
+
+/**
+ * The occurrence of `group` that is running at `nowMs` or comes next: the
+ * earliest one that has not ended, a moved date counted where it was moved
+ * to. `undefined` when every date is over or cancelled.
+ */
+export function nextMeetingOccurrence(group: CalendarMaster, nowMs: number): MeetingOccurrence | undefined {
+  return [
+    ...occurrences(group, { nowMs, horizonMs: nowMs + LOOKAHEAD_MS, maxCount: LOOKAHEAD_COUNT }),
+    ...movedDates(group),
+  ]
+    .filter((occurrence) => occurrence.endMs > nowMs)
+    .sort((a, b) => a.startMs - b.startMs)[0];
 }
 
 /**

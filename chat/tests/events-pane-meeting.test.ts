@@ -24,6 +24,7 @@ function event(id: string, startsInMs: number, overrides: Partial<CommunityEvent
 async function render(
   events: CommunityEvent[],
   canJoinRoom: ((roomJid: string) => boolean) | null = () => true,
+  props: Record<string, unknown> = {},
 ): Promise<string> {
   return renderVueComponent(
     "../src/components/community/EventsPane.vue",
@@ -41,6 +42,7 @@ async function render(
       findMaster: (uid: string) => events.find((candidate) => candidate.uid === uid) ?? null,
       calendar: events.map((master) => ({ master, overrides: [] })),
       ...(canJoinRoom ? { canJoinRoom } : {}),
+      ...props,
     },
     import.meta.url,
   );
@@ -112,5 +114,61 @@ describe("EventsPane meeting actions", () => {
     expect(card(html, "Event picnic")).not.toBe("");
     expect(card(html, "Event picnic")).not.toContain("Copy meeting link");
     expect(card(html, "Event picnic")).not.toContain("Join Event picnic");
+  });
+});
+
+describe("EventsPane private meeting room", () => {
+  const SELF = "ada@example.com";
+  const organiser = {
+    client: { administersRoom: async () => false },
+    selfJid: `${SELF}/web`,
+    provisionMeetingRoom: async () => null,
+  };
+  const mine = { organizer: `xmpp:${SELF}` };
+
+  test("the organiser of an event without a room is offered a private meeting room", async () => {
+    const html = await render([event("plain", 20 * MIN, { ...mine, workspaceRoom: undefined })], () => true, organiser);
+    expect(card(html, "Event plain")).toContain("Add a private meeting room");
+    expect(card(html, "Event plain")).not.toContain("planning room");
+  });
+
+  test("nobody else is, and nobody is without a way to ask the server", async () => {
+    const theirs = event("theirs", 20 * MIN, { organizer: "xmpp:bob@example.com", workspaceRoom: undefined });
+    expect(card(await render([theirs], () => true, organiser), "Event theirs")).not.toContain("Add a private meeting room");
+    const own = event("own", 20 * MIN, { ...mine, workspaceRoom: undefined });
+    const { provisionMeetingRoom: _none, ...withoutProvisioning } = organiser;
+    expect(card(await render([own], () => true, withoutProvisioning), "Event own")).not.toContain("Add a private meeting room");
+  });
+
+  test("an event waiting for its room says so and offers nothing to press", async () => {
+    const pending = event("pending", 20 * MIN, { ...mine, workspaceRoom: undefined, dedicatedRoom: true });
+    const html = card(await render([pending], () => true, organiser), "Event pending");
+    expect(html).toContain("Setting up the private meeting room…");
+    expect(html).not.toContain("Add a private meeting room");
+    expect(html).not.toContain("Copy meeting link");
+  });
+
+  test("an event with its room offers Join, planning and the link, to someone in the room", async () => {
+    const ready = event("ready", 10 * MIN, { ...mine, dedicatedRoom: true });
+    const html = card(await render([ready], () => true, organiser), "Event ready");
+    expect(html).toContain('aria-label="Join Event ready"');
+    expect(html).toContain("Open planning");
+    expect(html).toContain("Copy meeting link");
+    expect(html).not.toContain("Add a private meeting room");
+  });
+
+  test("someone not in the room gets the link, not Join", async () => {
+    const ready = event("ready", 10 * MIN, { organizer: "xmpp:bob@example.com", dedicatedRoom: true });
+    const html = card(await render([ready], () => false, organiser), "Event ready");
+    expect(html).not.toContain('aria-label="Join Event ready"');
+    expect(html).toContain("Copy meeting link");
+  });
+
+  test("a change the server refused is said in its own alert, not as a failed load", async () => {
+    const html = await render([event("ready", 10 * MIN)], () => true, {
+      problem: "You have too many open meeting rooms. Cancel an event you no longer need, then try again.",
+    });
+    expect(html).toMatch(/role="alert"[^>]*>You have too many open meeting rooms\./);
+    expect(html).not.toContain("Couldn't load events");
   });
 });

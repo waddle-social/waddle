@@ -8,6 +8,11 @@ describe("composerPlaceholder", () => {
     expect(composerPlaceholder({ ...base, noVoice: true })).toBe("Only moderators can post in this room");
   });
 
+  test("an archived room says it is closed, before anything else", () => {
+    expect(composerPlaceholder({ ...base, archived: true, noVoice: true }))
+      .toBe("This room is archived. You can read it, but nothing new can be added.");
+  });
+
   test("defaults to the channel name", () => {
     expect(composerPlaceholder(base)).toBe("Message #Announcements");
   });

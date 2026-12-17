@@ -591,6 +591,10 @@ const roomNoVoice = computed(() => {
   if (!props.channel.features?.includes("muc_moderated")) return false;
   return props.roomAuthority[me]?.role === "visitor";
 });
+/** A meeting room closed to new activity: read, not written, and no calls. */
+const roomArchived = computed(() => !props.dmPeer && !!props.channel?.archived);
+/** Nothing this user writes here would be accepted. */
+const roomClosedToUser = computed(() => roomNoVoice.value || roomArchived.value);
 const queuedMessageCount = computed(() =>
   props.messages.filter((message) =>
     message.isSelf && (message.deliveryStatus === "sending" || message.deliveryStatus === "failed")
@@ -1105,8 +1109,9 @@ const cls = {
       :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
-      :disabled="!canShowComposer || roomNoVoice"
+      :disabled="!canShowComposer || roomClosedToUser"
       :no-voice="roomNoVoice"
+      :archived="roomArchived"
       :draft-scope="conversationScope"
       :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
@@ -1285,7 +1290,7 @@ const cls = {
             :call-channel-id="channel?.id ?? null"
             :edit-request="editRequest?.id === msg.id ? editRequest.n : 0"
             :can-moderate="currentUserCanModerate"
-            :no-voice="roomNoVoice"
+            :no-voice="roomClosedToUser"
             @edit="(id, body, m, r, lp, done) => emit('editMessage', id, body, m, r, lp, done)"
             @edit-closed="returnFocusToComposer"
             @retry-send="(id) => emit('retryMessage', id)"
@@ -1339,8 +1344,9 @@ const cls = {
       :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
-      :disabled="!canShowComposer || roomNoVoice"
+      :disabled="!canShowComposer || roomClosedToUser"
       :no-voice="roomNoVoice"
+      :archived="roomArchived"
       :draft-scope="conversationScope"
       :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
@@ -1414,7 +1420,7 @@ const cls = {
       :call-chat-messages="callChatMessages"
       :avatar-jid-for="avatarJidFor"
       :is-sending="isSending"
-      :disabled="!canShowComposer || roomNoVoice"
+      :disabled="!canShowComposer || roomClosedToUser"
       :no-voice="roomNoVoice"
       :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"

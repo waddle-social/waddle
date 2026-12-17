@@ -3,6 +3,7 @@ import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
 import { isTrustedManagedRoomJid, knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { callIsInRoom, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
+import { meetingRoomsToLoad } from "@/lib/xmpp/meeting-room";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
@@ -118,6 +119,7 @@ const {
   dmConversations,
   channelUnread,
   rosterContacts,
+  searchDmRecipients,
   socialFeed,
   stories,
   communityEvents,
@@ -599,6 +601,31 @@ function isRoomInMyList(roomJid: string): boolean {
   const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
   return waddles.channels.value.some((channel) => channel.id === channelId && !channel.hasLeft);
 }
+/** Whether `roomJid` is a listed room that is archived: read, not added to. */
+function isRoomArchived(roomJid: string): boolean {
+  const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  return waddles.channels.value.some((channel) => channel.id === channelId && !!channel.archived);
+}
+// The server puts the organiser and the invited into an event's private
+// meeting room and saves it to their bookmarks. Nothing announces a
+// bookmark, so the room list is reloaded when the calendar shows such a
+// room it does not hold: once per room, whatever the reload finds.
+const meetingRoomsLookedFor = new Set<string>();
+watch(
+  [() => communityEvents.calendarItems.value, () => waddles.hasLoadedStructure.value] as const,
+  ([calendar, hasRooms]) => {
+    if (!hasRooms) return;
+    const listed = (roomJid: string) => {
+      const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+      return waddles.channels.value.some((channel) => channel.id === channelId);
+    };
+    const missing = meetingRoomsToLoad(calendar, connectionStore.session?.jid, listed)
+      .filter((room) => !meetingRoomsLookedFor.has(room));
+    if (missing.length === 0) return;
+    for (const room of missing) meetingRoomsLookedFor.add(room);
+    void waddles.loadStructure();
+  },
+);
 let meetingOpenRequests = 0;
 /** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
 function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
@@ -699,6 +726,8 @@ const threadNoVoice = computed(() => {
   const me = selfNickIn(activeChannelRoomJid.value);
   return !!me && authorAuthorityByNick.value[me]?.role === "visitor";
 });
+/** A thread in an archived meeting room: read, not replied to. */
+const threadArchived = computed(() => !threadPanelIsDm.value && !!waddles.currentChannel.value?.archived);
 function addPeopleToRoom() {
   ui.focusMemberSearch.value = true;
   ui.showMembers.value = true;
@@ -886,6 +915,7 @@ async function joinActiveRoomWithPassword(password: string) {
         :has-loaded="communityEvents.hasLoaded.value"
         :error="communityEvents.error.value"
         :open-room="openMeeting"
+        :is-room-archived="isRoomArchived"
         @refresh="communityEvents.refresh()"
         @open-events="openCommunitySurface('events')"
         @open-nav="goBack()"
@@ -935,7 +965,11 @@ async function joinActiveRoomWithPassword(password: string) {
         :can-join-room="isRoomInMyList"
         @join-meeting="joinMeetingFromCalendar"
         @cancel-series="(id) => communityEvents.cancel(id)"
-        @cancel-instance="(uid, dtstart) => communityEvents.cancelInstance(uid, dtstart)"
+        :cancel-instance="communityEvents.cancelInstance"
+        :provision-meeting-room="communityEvents.addMeetingRoom"
+        :problem="communityEvents.problem.value"
+        :search-people="searchDmRecipients"
+        :contacts="rosterContacts.contacts.value"
         @rsvp="(event, partstat) => onCommunityRsvp(event, partstat)"
         @open-nav="goBack()"
       />
@@ -1253,7 +1287,8 @@ async function joinActiveRoomWithPassword(password: string) {
               :target-message-id="activeThreadTargetMessageId"
               :target-message-request-id="activeThreadTargetRequestId"
               :can-moderate="threadCanModerate"
-              :no-voice="threadNoVoice"
+              :no-voice="threadNoVoice || threadArchived"
+              :archived="threadArchived"
               @moderate-message="moderateActiveMessage"
               :link-preview-lookup="lookupActiveConversationLinkPreview"
               :link-preview-scope="threadPanelIsDm ? activeDmPeer?.peerJid ?? null : activeChannelRoomJid"

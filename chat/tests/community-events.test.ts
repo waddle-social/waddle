@@ -312,8 +312,8 @@ describe("useCommunityEvents", () => {
       communityJid: ref<string | null>(COMMUNITY),
     });
     await events.refresh();
-    const ok = await events.cancelInstance("evt-series", dateTimeValue(skipInstance));
-    expect(ok).toBe(true);
+    const result = await events.cancelInstance("evt-series", dateTimeValue(skipInstance), { nowMs: dtstart });
+    expect(result).toBe("cancelled");
     expect(client.updateCommunityEvent).toHaveBeenCalledTimes(1);
     const updateCall = client.updateCommunityEvent.mock.calls[0];
     expect(updateCall?.[0]).toBe(COMMUNITY);
@@ -337,8 +337,8 @@ describe("useCommunityEvents", () => {
       communityJid: ref<string | null>(COMMUNITY),
     });
     await events.refresh();
-    const ok = await events.cancelInstance("evt-all-day", dateValue("2026-06-12"));
-    expect(ok).toBe(true);
+    const result = await events.cancelInstance("evt-all-day", dateValue("2026-06-12"), { nowMs: Date.parse("2026-06-01T00:00:00Z") });
+    expect(result).toBe("cancelled");
     const updateCall = client.updateCommunityEvent.mock.calls[0];
     expect(updateCall?.[2]?.exdates).toEqual([dateValue("2026-06-12")]);
     expect(updateCall?.[2]?.dtstart).toEqual(dateValue("2026-06-05"));
@@ -354,9 +354,146 @@ describe("useCommunityEvents", () => {
       communityJid: ref<string | null>(COMMUNITY),
     });
     await events.refresh();
-    const ok = await events.cancelInstance("evt-once", dateTimeValue(future));
-    expect(ok).toBe(true);
+    const result = await events.cancelInstance("evt-once", dateTimeValue(future));
+    expect(result).toBe("cancelled");
     expect(client.retractCommunityEvent).toHaveBeenCalledWith(COMMUNITY, "evt-once");
+  });
+
+  describe("an event's private meeting room", () => {
+    const NS = "urn:waddle:meeting:0";
+    const START = Date.parse("2026-06-05T19:00:00Z");
+    const DAY = 86_400_000;
+    const ROOM = "event-1@muc.example.com";
+    const series = (extra: Partial<CommunityEvent> = {}): CommunityEvent => ({
+      id: "evt-series",
+      uid: "evt-series",
+      summary: "Planning",
+      organizer: "xmpp:ada@example.com",
+      dtstart: dateTimeValue(START),
+      dtend: dateTimeValue(START + 3_600_000),
+      rrule: { freq: "DAILY", count: 2 },
+      ...extra,
+    });
+    const rejection = (condition: string, application?: string) => Object.assign(new Error(condition), {
+      condition,
+      ...(application ? { applicationCondition: application, applicationConditionNamespace: NS } : {}),
+    });
+    const service = (client: MockClient) => useCommunityEvents(ref<BrowserXmppClient | null>(client), {
+      communityJid: ref<string | null>(COMMUNITY),
+    });
+
+    test("cancelling one date keeps the room, the invited and the dates already cancelled", async () => {
+      const invited = [{ uri: "xmpp:bob@example.com", partstat: "NEEDS-ACTION" as const }];
+      const client = makeClient([series({
+        rrule: { freq: "DAILY", count: 4 },
+        exdates: [dateTimeValue(START)],
+        dedicatedRoom: true,
+        workspaceRoom: ROOM,
+        invited,
+        // A reply folded into the event is not an invitation.
+        attendees: [...invited, { uri: "xmpp:carol@example.com", partstat: "ACCEPTED" }],
+      })]);
+      const events = service(client);
+      await events.refresh();
+      expect(await events.cancelInstance("evt-series", dateTimeValue(START + DAY), { nowMs: START })).toBe("cancelled");
+      const input = client.updateCommunityEvent.mock.calls[0]?.[2] as CommunityEventInput;
+      expect(input.dedicatedRoom).toBe(true);
+      expect(input.workspaceRoom).toBe(ROOM);
+      expect(input.organizer).toBe("xmpp:ada@example.com");
+      expect(input.invited).toEqual(invited);
+      expect(input.exdates).toEqual([dateTimeValue(START), dateTimeValue(START + DAY)]);
+    });
+
+    test("the last remaining date is not cancelled without being asked: it is the whole event", async () => {
+      const client = makeClient([series({ exdates: [dateTimeValue(START)] })]);
+      const events = service(client);
+      await events.refresh();
+      expect(await events.cancelInstance("evt-series", dateTimeValue(START + DAY), { nowMs: START })).toBe("last-occurrence");
+      expect(client.updateCommunityEvent).not.toHaveBeenCalled();
+      expect(client.retractCommunityEvent).not.toHaveBeenCalled();
+      expect(events.problem.value).toBeNull();
+      // Once the user agrees, the event is cancelled the way any event is.
+      expect(await events.cancelInstance("evt-series", dateTimeValue(START + DAY), { nowMs: START, cancelEvent: true })).toBe("cancelled");
+      expect(client.retractCommunityEvent).toHaveBeenCalledWith(COMMUNITY, "evt-series");
+      expect(events.events.value).toEqual([]);
+    });
+
+    test("the server's last-occurrence refusal is answered the same way", async () => {
+      const client = makeClient([series({ rrule: { freq: "DAILY", count: 3 } })]);
+      client.updateCommunityEvent.mockImplementation(() => Promise.reject(rejection("not-acceptable", "last-occurrence")));
+      const events = service(client);
+      await events.refresh();
+      expect(await events.cancelInstance("evt-series", dateTimeValue(START + DAY), { nowMs: START })).toBe("last-occurrence");
+      expect(events.problem.value).toBeNull();
+      expect(events.findMaster("evt-series")).not.toBeNull();
+    });
+
+    test("any other refusal of a cancelled date is a problem in plain words", async () => {
+      const client = makeClient([series({ rrule: { freq: "DAILY", count: 3 } })]);
+      client.updateCommunityEvent.mockImplementation(() => Promise.reject(rejection("forbidden")));
+      const events = service(client);
+      await events.refresh();
+      expect(await events.cancelInstance("evt-series", dateTimeValue(START + DAY), { nowMs: START })).toBe("failed");
+      expect(events.problem.value).toBe("Only the organiser and the community's owners can change this event.");
+      expect(events.error.value).toBeNull();
+    });
+
+    test("a refused publish says why: too many rooms, a room elsewhere", async () => {
+      const client = makeClient();
+      const events = service(client);
+      client.publishCommunityEvent.mockImplementationOnce(() => Promise.reject(rejection("resource-constraint")));
+      expect(await events.post({ summary: "One more", dedicatedRoom: true })).toBeNull();
+      expect(events.problem.value).toContain("too many open meeting rooms");
+      client.publishCommunityEvent.mockImplementationOnce(() => Promise.reject(rejection("not-acceptable")));
+      expect(await events.post({ summary: "Elsewhere", workspaceRoom: "room@muc.other.example" })).toBeNull();
+      expect(events.problem.value).toBe("An event's room has to be a room in this community.");
+      // The next change that works clears it.
+      expect(await events.post({ summary: "Fine" })).not.toBeNull();
+      expect(events.problem.value).toBeNull();
+    });
+
+    test("publishing with the request reads the calendar again for the room the server made", async () => {
+      const client = makeClient();
+      client.publishCommunityEvent.mockImplementation((_jid: string, input: CommunityEventInput) =>
+        Promise.resolve({ id: "new-event", uid: "new-event", summary: input.summary, dedicatedRoom: true }));
+      const events = service(client);
+      await events.post({ summary: "Offsite", dedicatedRoom: true });
+      expect(client.fetchCommunityEvents).toHaveBeenCalledTimes(1);
+      await events.post({ summary: "No room" });
+      client.publishCommunityEvent.mockImplementation((_jid: string, input: CommunityEventInput) =>
+        Promise.resolve({ id: "plain", uid: "plain", summary: input.summary }));
+      await events.post({ summary: "No room" });
+      expect(client.fetchCommunityEvents).toHaveBeenCalledTimes(2);
+    });
+
+    test("addMeetingRoom republishes the event with the request and returns the room the server made", async () => {
+      const stored = series({ exdates: [dateTimeValue(START)], location: "Oslo" });
+      const client = makeClient([stored]);
+      const events = service(client);
+      await events.refresh();
+      client.fetchCommunityEvents.mockImplementation(() =>
+        Promise.resolve([{ ...stored, dedicatedRoom: true, workspaceRoom: ROOM }]));
+      expect(await events.addMeetingRoom("evt-series")).toBe(ROOM);
+      expect(client.updateCommunityEvent).toHaveBeenCalledWith(COMMUNITY, "evt-series", expect.objectContaining({
+        dedicatedRoom: true,
+        location: "Oslo",
+        rrule: stored.rrule,
+        exdates: stored.exdates,
+      }));
+      expect(events.findMaster("evt-series")?.workspaceRoom).toBe(ROOM);
+      // Asking again for an event that has its room changes nothing.
+      expect(await events.addMeetingRoom("evt-series")).toBe(ROOM);
+      expect(client.updateCommunityEvent).toHaveBeenCalledTimes(1);
+    });
+
+    test("addMeetingRoom says why when the server refuses", async () => {
+      const client = makeClient([series()]);
+      client.updateCommunityEvent.mockImplementation(() => Promise.reject(rejection("resource-constraint")));
+      const events = service(client);
+      await events.refresh();
+      expect(await events.addMeetingRoom("evt-series")).toBeNull();
+      expect(events.problem.value).toContain("too many open meeting rooms");
+    });
   });
 
   test("findMaster recovers the unexpanded master by uid", async () => {

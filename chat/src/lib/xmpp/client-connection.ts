@@ -23,6 +23,7 @@ import {
   type PersistedQueuedDmMessage,
 } from "../outbound-queue-store";
 import { bareJidKey, barePeerJid, fullJidIdentityKey, jidDomain } from "./jid";
+import { ARCHIVED_ROOM_REASON, meetingCondition } from "./meeting-room";
 import type { ClientEvents, TypedEventBus } from "./client-events";
 import type { ResumePersistence } from "./resume-persistence";
 import type { SendDirectMessageOptions, SendGroupMessageOptions } from "./send-types";
@@ -1087,9 +1088,14 @@ export class OfflineSendQueue {
   }
 }
 
-/** The server's own reason for refusing a stanza (its `<text>`), else the defined condition. */
+/**
+ * Why the server refused a stanza: an archived room's refusal in the app's
+ * own words, else the server's reason (its `<text>`), else the defined
+ * condition.
+ */
 export function rejectionDetail(error: WasmMessageRejection["error"] | undefined): string | undefined {
   if (!error) return undefined;
+  if (meetingCondition(error) === "archived") return ARCHIVED_ROOM_REASON;
   const text = error.text?.trim();
   if (text) return text;
   return error.condition ? error.condition.replace(/-/g, " ") : undefined;

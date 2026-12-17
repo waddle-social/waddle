@@ -40,6 +40,7 @@ import {
   publishDmCallStartedAnchor,
 } from "./dm-call-anchor";
 import { barePeerJid, parseMucRoomJid, type MucRoomJid } from "../xmpp/jid";
+import { ARCHIVED_ROOM_REASON, meetingCondition } from "../xmpp/meeting-room";
 import type { IncomingCallAlertController } from "@/shell/audio-alerts";
 import { reportError as reportTelemetryError } from "../telemetry";
 
@@ -1305,6 +1306,8 @@ async function sendMujiSessionInitiate(
       err instanceof Error ? err : new Error(String(err)),
       attemptId,
     );
+    // An archived meeting room has no call to start or join.
+    if (meetingCondition(err) === "archived") throw new Error(ARCHIVED_ROOM_REASON, { cause: err });
     // The correlated IQ carries the readable admission refusal. Its WASM
     // Error.message is the protocol diagnostic, including the stanza type.
     if (err instanceof Error && "condition" in err && err.condition === "forbidden"

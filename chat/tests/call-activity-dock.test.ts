@@ -2997,6 +2997,23 @@ describe("CallActivityDock rendering", () => {
     expect(countStubs(withRoom)).toBe(countStubs(withoutRoom) + 1);
   });
 
+  test("an archived room's header says Archived and offers no call", async () => {
+    const room = { id: "event-1", name: "Planning" };
+    const render = (channel: Record<string, unknown>, callRoomJid: string | null) =>
+      renderVueComponent("../src/components/chat/ChatHeader.vue", { ...chatHeaderBaseProps(), channel, callRoomJid });
+    const open = await render(room, "event-1@muc.example.test");
+    const archived = await render({ ...room, archived: true }, "event-1@muc.example.test");
+    const noCall = await render(room, null);
+
+    expect(open).not.toContain("Archived");
+    expect(archived).toMatch(/title="This room is archived\. You can read it, but nothing new can be added\."[^>]*>Archived<\/span>/);
+    // Children are stubbed: the archived room mounts one fewer, the group
+    // call button, like a room that has no call to offer.
+    const countStubs = (html: string) => html.split('data-vue-stub="true"').length - 1;
+    expect(countStubs(archived)).toBe(countStubs(open) - 1);
+    expect(countStubs(archived)).toBe(countStubs(noCall));
+  });
+
   test("leaves DM call activity to the conversation banner, not the header", async () => {
     $dmCallActivities.set({
       "bob@example.com": {
