@@ -2,7 +2,10 @@ use super::{
     drain_admin_tasks, fixture_config, fixture_identity, fixture_occupancy_session, CallId,
     LiveKitSfu, RecordingAdmin, SessionBinding, SfuService, TeardownDisposition,
 };
-use crate::{CallState, TeardownPersistenceOutcome, TeardownReceipt, TeardownResolution};
+use crate::{
+    CallState, ParticipantRemovalCause, TeardownPersistenceOutcome, TeardownReceipt,
+    TeardownResolution,
+};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -12,6 +15,36 @@ fn pending(disposition: TeardownDisposition) -> TeardownReceipt {
         panic!("a durable departure must return an awaitable commit receipt");
     };
     receipt
+}
+
+#[tokio::test]
+async fn explicit_removal_defers_when_the_participant_is_untracked() {
+    let call = CallId::try_new("untracked@muc.waddle.social").expect("call");
+    let alice = fixture_identity("alice");
+    let bob = fixture_identity("bob");
+    let admin = Arc::new(RecordingAdmin::default());
+    let inline = LiveKitSfu::with_admin(fixture_config(), admin.clone());
+    let durable = LiveKitSfu::with_admin(fixture_config(), admin.clone())
+        .with_teardown_failure_sink(Arc::new(|_| {
+            Box::pin(async { TeardownPersistenceOutcome::Persisted })
+        }));
+
+    for sfu in [inline, durable] {
+        let remove = || {
+            sfu.unregister_call_participant_for_removal(
+                &call,
+                &alice,
+                None,
+                ParticipantRemovalCause::Moderation,
+            )
+        };
+        assert_eq!(remove(), TeardownDisposition::UntrackedParticipant);
+        sfu.register_call_participant(&call, &bob);
+        assert_eq!(remove(), TeardownDisposition::UntrackedParticipant);
+        assert!(sfu.has_call_participant(&call, &bob));
+    }
+    drain_admin_tasks().await;
+    assert!(admin.remove_snapshot().is_empty());
 }
 
 #[tokio::test]

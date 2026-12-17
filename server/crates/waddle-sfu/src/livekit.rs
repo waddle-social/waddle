@@ -513,6 +513,9 @@ enum SessionGate<'a> {
     /// (the participant verifiably left) rather than a signaling
     /// stanza that could be a stale replay.
     Any,
+    /// Explicit removal requires a local registration for the identity.
+    /// Otherwise the caller must recheck current room authorization.
+    Tracked,
     /// Clear only when the stored binding accepts the presented
     /// identifier: an unbound registration accepts anything, a bound
     /// registration requires equality. `Presented(None)` models a sid
@@ -537,6 +540,7 @@ impl SessionGate<'_> {
     fn accepts(self, participant: Option<&ParticipantState>) -> bool {
         match self {
             Self::Any => true,
+            Self::Tracked => participant.is_some(),
             Self::Persisted(departure) => {
                 participant.map(|p| p.signaling_revision) == departure.revision
                     && participant.is_none_or(|p| departure.matches_media(p))
@@ -2569,7 +2573,7 @@ impl LiveKitSfu {
         }
 
         if matches!(direction, SidObservationDirection::Leave)
-            && matches!(session_gate, SessionGate::Any)
+            && matches!(session_gate, SessionGate::Any | SessionGate::Tracked)
             && entry.participants.get(identity).is_some_and(|state| {
                 state.occupant_session.is_some() && state.participant_sid.is_none()
             })
@@ -3347,7 +3351,11 @@ impl LiveKitSfu {
         };
         let mut entry = match self.calls.get_mut(call_id) {
             Some(entry) => entry,
-            None if matches!(session_gate, SessionGate::Registration(_)) => {
+            None if matches!(
+                session_gate,
+                SessionGate::Tracked | SessionGate::Registration(_)
+            ) =>
+            {
                 return ClearDisposition::SessionMismatch;
             }
             None => return ClearDisposition::NoCall,
@@ -3401,6 +3409,7 @@ impl LiveKitSfu {
             .or(match session_gate {
                 SessionGate::Occupant { presented, .. } => Some(presented),
                 SessionGate::Any
+                | SessionGate::Tracked
                 | SessionGate::Presented(_)
                 | SessionGate::Registration(_)
                 | SessionGate::Persisted(_) => None,
@@ -3408,6 +3417,7 @@ impl LiveKitSfu {
         let unbound_occupant = match session_gate {
             SessionGate::Occupant { unbound, .. } => unbound,
             SessionGate::Any
+            | SessionGate::Tracked
             | SessionGate::Presented(_)
             | SessionGate::Registration(_)
             | SessionGate::Persisted(_) => UnboundOccupantPolicy::Keep,
@@ -4708,13 +4718,11 @@ impl SfuService for LiveKitSfu {
             call_id,
             identity,
             observed_sids,
-            SessionGate::Any,
+            SessionGate::Tracked,
             Some(cause),
         ) {
             SessionScopedTeardown::Applied(disposition) => disposition,
-            SessionScopedTeardown::SessionMismatch => {
-                TeardownDisposition::Applied(CallState::Active { remaining: 0 })
-            }
+            SessionScopedTeardown::SessionMismatch => TeardownDisposition::UntrackedParticipant,
         }
     }
 

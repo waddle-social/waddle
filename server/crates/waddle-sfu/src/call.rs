@@ -561,6 +561,8 @@ pub enum SessionScopedTeardown {
 pub enum TeardownDisposition {
     Applied(CallState),
     StaleSid,
+    /// Explicit removal found no local registration and scheduled no teardown.
+    UntrackedParticipant,
     /// The caller must await this receipt before acknowledging a hangup.
     Pending(TeardownReceipt),
 }

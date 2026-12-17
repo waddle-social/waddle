@@ -143,7 +143,7 @@ impl LiveKitSfu {
     ) -> SessionScopedTeardown {
         let now = Utc::now();
         let Some(entry) = self.calls.get(call_id) else {
-            return if matches!(gate, SessionGate::Registration(_)) {
+            return if matches!(gate, SessionGate::Tracked | SessionGate::Registration(_)) {
                 SessionScopedTeardown::SessionMismatch
             } else {
                 SessionScopedTeardown::Applied(TeardownDisposition::Applied(CallState::Active {
