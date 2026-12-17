@@ -637,7 +637,7 @@ pub(super) async fn admin_command(
 }
 
 /// The value of the field `var` in a command's result form.
-fn command_field(answer: &Iq, var: &str) -> Option<String> {
+pub(super) fn command_field(answer: &Iq, var: &str) -> Option<String> {
     result_payload(answer)?
         .get_child("x", ns::DATA_FORMS)?
         .children()
