@@ -19,8 +19,10 @@ function deps(overrides: Partial<Parameters<typeof openMeetingRoom>[0]> = {}) {
     deps: {
       reloadRooms: mock(async () => { calls.push("reload"); }),
       hasLeftRoom: mock(() => false),
+      isRoomListed: mock(() => true),
+      mayJoinUnlisted: mock(() => false),
       joinRoom: mock(async () => { calls.push("join"); }),
-      showRoom: mock(async () => { calls.push("show"); return true; }),
+      showRoom: mock(async () => { calls.push("show"); }),
       joinCall: mock(() => { calls.push("call"); }),
       isCurrent: mock(() => true),
       ...overrides,
@@ -96,9 +98,11 @@ describe("openMeetingRoom", () => {
   test("a password-protected room nothing can show is reported", async () => {
     const { deps: d } = deps({
       joinRoom: mock(async () => { throw refusal("not-authorized"); }),
-      showRoom: mock(async () => false),
+      isRoomListed: mock(() => false),
+      mayJoinUnlisted: mock(() => true),
     });
     expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("unlisted");
+    expect(d.showRoom).not.toHaveBeenCalled();
   });
 
   test("a room that no longer exists is 'gone'", async () => {
@@ -142,7 +146,7 @@ describe("openMeetingRoom", () => {
   test("moving on while the room is being shown stops before the call", async () => {
     let current = true;
     const { deps: d, calls } = deps({
-      showRoom: mock(async () => { calls.push("show"); current = false; return true; }),
+      showRoom: mock(async () => { calls.push("show"); current = false; }),
       isCurrent: mock(() => current),
     });
     expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("superseded");
@@ -172,10 +176,43 @@ describe("openMeetingRoom", () => {
     expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("failed");
   });
 
-  test("a joined room the room list does not hold is reported, and its call is not started", async () => {
-    const { deps: d } = deps({ showRoom: mock(async () => false) });
-    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("unlisted");
+  test("a room on another server that the room list does not hold is not joined: nothing is sent to it", async () => {
+    // An event can name any room. Joining tells that room who is asking.
+    const { deps: d, calls } = deps({ isRoomListed: mock(() => false), mayJoinUnlisted: mock(() => false) });
+    expect(await openMeetingRoom(d, "trap@muc.elsewhere.example", { joinCall: true })).toBe("unlisted");
+    expect(calls).toEqual(["reload"]);
+    expect(d.joinRoom).not.toHaveBeenCalled();
+    expect(d.showRoom).not.toHaveBeenCalled();
     expect(d.joinCall).not.toHaveBeenCalled();
+  });
+
+  test("one of this server's rooms that stays off the room list is joined, but not shown and not called", async () => {
+    // A call in a room the screen does not show would be a call nobody can see.
+    const { deps: d, calls } = deps({ isRoomListed: mock(() => false), mayJoinUnlisted: mock(() => true) });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("unlisted");
+    expect(calls).toEqual(["reload", "join", "reload"]);
+    expect(d.showRoom).not.toHaveBeenCalled();
+    expect(d.joinCall).not.toHaveBeenCalled();
+  });
+
+  test("a room that joining puts on the room list is shown and called", async () => {
+    let reloads = 0;
+    const { deps: d, calls } = deps({
+      reloadRooms: mock(async () => { calls.push("reload"); reloads += 1; }),
+      isRoomListed: mock(() => reloads >= 2),
+      mayJoinUnlisted: mock(() => true),
+    });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("opened");
+    expect(calls).toEqual(["reload", "join", "reload", "show", "call"]);
+  });
+
+  test("a failure that arrives after the user moved on is not reported", async () => {
+    let current = true;
+    const { deps: d } = deps({
+      reloadRooms: mock(async () => { current = false; throw new Error("offline"); }),
+      isCurrent: mock(() => current),
+    });
+    expect(await openMeetingRoom(d, ROOM, { joinCall: true })).toBe("superseded");
   });
 
   test("a room the user left is shown, not joined or called", async () => {

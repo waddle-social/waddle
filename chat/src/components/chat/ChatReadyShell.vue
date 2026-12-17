@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
-import { isTrustedManagedRoomJid, knownChannelIdForRoomJid } from "@/lib/channel-room";
+import { isTrustedManagedRoomJid, knownChannelIdForRoomJid, listedRoomChannel } from "@/lib/channel-room";
 import { callIsInRoom, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
@@ -596,13 +596,13 @@ const meetingEventId = computed(() =>
 );
 /** Whether `roomJid` is in the room list and not one the user left. */
 function isRoomInMyList(roomJid: string): boolean {
-  const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
-  return waddles.channels.value.some((channel) => channel.id === channelId && !channel.hasLeft);
+  const channel = listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value);
+  return channel !== null && !channel.hasLeft;
 }
 let meetingOpenRequests = 0;
 /** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
 function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<MeetingRoomOpenResult> {
-  const listedChannelId = () => knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  const listed = () => listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value);
   // The join can take seconds. It goes on to the room and the call only
   // if this is still the latest request and the user is still where they
   // asked from; once the room is shown, being there is the point.
@@ -616,23 +616,24 @@ function openMeeting(roomJid: string, options: { joinCall: boolean }): Promise<M
       && meetingEventId.value === from.eventId
     )),
     // A room the user was just added to shows up through their bookmarks.
-    reloadRooms: () => waddles.loadStructure(jidLocalpart(roomJid)),
-    hasLeftRoom: () => {
-      const channelId = listedChannelId();
-      return waddles.channels.value.some((channel) => channel.id === channelId && channel.hasLeft);
+    // The reload leaves the user where they are; the room is selected
+    // once it is known that it opens.
+    reloadRooms: () => {
+      const open = waddles.activeChannelId.value;
+      return open ? waddles.loadStructure(open) : waddles.loadStructure(null, { noChannelSelect: true });
     },
+    isRoomListed: () => listed() !== null,
+    mayJoinUnlisted: () => isTrustedManagedRoomJid(roomJid, managedMucDomain.value),
+    hasLeftRoom: () => !!listed()?.hasLeft,
     joinRoom: async () => {
       const client = xmppClient.value;
       if (!client) throw new Error("Not connected");
       await client.ensureJoined(roomJid, { userInitiated: true });
     },
     showRoom: async () => {
-      // A managed room missing from the list is shown once the list has it.
-      if (listedChannelId() === null && !isTrustedManagedRoomJid(roomJid, managedMucDomain.value)) return false;
       // The room is on screen at once; its history loads behind the call.
       void selectChannelByRoomJid(roomJid);
       shown = true;
-      return true;
     },
     joinCall: () => {
       if (!isGroupCallBusy()) {

@@ -33,20 +33,34 @@ export type MeetingRoomOpenResult =
   | "gone"
   /** The user moved on while the room was opening; nothing was shown or called. */
   | "superseded"
-  /** Joined, but the room list does not hold the room, so nothing can show it. */
+  /**
+   * The room list does not hold the room, so nothing can show it. A room
+   * on another server was not joined at all; one of this server's was.
+   */
   | "unlisted"
   /** No answer from the room: a timeout or a lost connection. */
   | "failed";
 
 interface MeetingRoomOpenDeps {
-  /** Reload the room list, where a room the user was just added to appears. */
+  /**
+   * Reload the room list, where a room the user was just added to appears.
+   * It must leave the user where they are: no room is selected by it.
+   */
   reloadRooms: (roomJid: string) => Promise<unknown>;
+  /** Whether the room list holds the room, so that it can be shown. */
+  isRoomListed: (roomJid: string) => boolean;
+  /**
+   * Whether a room the list does not hold may be joined all the same: one
+   * of this server's own rooms. An event can name any room; one on another
+   * server is never joined on the event's say-so.
+   */
+  mayJoinUnlisted: (roomJid: string) => boolean;
   /** A room the user left is not joined behind their back. */
   hasLeftRoom: (roomJid: string) => boolean;
   /** The ordinary room join; rejects with the room's `RoomJoinError`. */
   joinRoom: (roomJid: string) => Promise<void>;
-  /** Put the room on screen; `false` when the room list does not hold it. */
-  showRoom: (roomJid: string) => Promise<boolean>;
+  /** Put the room on screen. Only asked for a room the list holds. */
+  showRoom: (roomJid: string) => Promise<void>;
   /** Start or join the room's call. */
   joinCall: (roomJid: string) => void;
   /**
@@ -60,7 +74,8 @@ interface MeetingRoomOpenDeps {
 /**
  * Open a meeting's room and, with `joinCall`, its call. The room is joined
  * before it is shown so that a refusal comes back as a result the caller
- * can put into words, instead of as an empty room.
+ * can put into words, instead of as an empty room. Its call is joined only
+ * once the room is on screen: never a call in a room the user cannot see.
  */
 export async function openMeetingRoom(
   deps: MeetingRoomOpenDeps,
@@ -69,11 +84,21 @@ export async function openMeetingRoom(
 ): Promise<MeetingRoomOpenResult> {
   const show = async (shown: MeetingRoomOpenResult): Promise<MeetingRoomOpenResult> => {
     if (!deps.isCurrent()) return "superseded";
-    return (await deps.showRoom(roomJid)) ? shown : "unlisted";
+    if (!deps.isRoomListed(roomJid)) {
+      // Joining can be what puts the room on the list: look once more.
+      await deps.reloadRooms(roomJid);
+      if (!deps.isCurrent()) return "superseded";
+      if (!deps.isRoomListed(roomJid)) return "unlisted";
+    }
+    await deps.showRoom(roomJid);
+    return shown;
   };
   try {
     await deps.reloadRooms(roomJid);
     if (!deps.isCurrent()) return "superseded";
+    // Before anything is sent to the room: joining tells the room who is
+    // asking, and leaves the user in a room nothing here can show.
+    if (!deps.isRoomListed(roomJid) && !deps.mayJoinUnlisted(roomJid)) return "unlisted";
     // A room the user left is not joined: showing it leads to Browse
     // rooms, where Join brings the room back.
     if (deps.hasLeftRoom(roomJid)) return await show("opened");
@@ -96,7 +121,7 @@ export async function openMeetingRoom(
     const shown = await show("opened");
     if (shown !== "opened") return shown;
   } catch {
-    return "failed";
+    return deps.isCurrent() ? "failed" : "superseded";
   }
   if (!options.joinCall) return "opened";
   if (!deps.isCurrent()) return "superseded";
