@@ -782,7 +782,7 @@ describe("DM call activity", () => {
     }
   });
 
-  test("scheduled expiry timer refreshes accepted call affordances", async () => {
+  test("the prune timer ignores the cached token's expiry, which a rejoin no longer uses (#3721)", async () => {
     const originalSetTimeout = globalThis.setTimeout;
     const originalClearTimeout = globalThis.clearTimeout;
     const timer = { unref: () => undefined } as unknown as ReturnType<typeof setTimeout>;
@@ -825,13 +825,9 @@ describe("DM call activity", () => {
         now: timerArmedAt,
       });
 
-      const before = $dmCallActivities.get();
-      expect(scheduledDelay).toBeGreaterThanOrEqual(30_000);
-      expect(scheduledDelay).toBeLessThanOrEqual(31_000);
+      // The token expires in 60 s; only the activity window arms the timer.
+      expect(scheduledDelay).toBeGreaterThan(60_000);
       expect(scheduledRefresh).not.toBeNull();
-      scheduledRefresh?.();
-
-      expect($dmCallActivities.get()).not.toBe(before);
       expect(readDmCallActivity(bob)).toMatchObject({
         sid: "expiring-call",
         join,

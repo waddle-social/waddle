@@ -153,9 +153,6 @@ function acceptedDmEntryStatus(entry: Extract<CallActivityDockEntry, { kind: "dm
   const reason = dmCallResumeBlockReason(entry, props.selfFullJid ?? null);
   if (reason === null) return "Live";
   if (reason === "other-resource") return "Other device";
-  if (reason === "expired-token" || reason === "invalid-token") {
-    return entryCanEndDm(entry) ? "Can hang up" : "Expired";
-  }
   return "Details pending";
 }
 

@@ -210,13 +210,16 @@ applies and what the wire commitment is.
   `forbidden` when the requester's
   connection no longer owns its resource or the tenant refuses calls;
   `service-unavailable` while the provider or a departure write is not
-  ready; `policy-violation` (`wait`) past the per-bare-JID budget, which is
-  the session-terminate budget.
+  ready; `policy-violation` (`wait`) past its own per-bare-JID budget, sized
+  as the session-terminate one.
 - **Advert**: `Feature::waddle_call_token()` in `call_features()`.
 - **Why a Waddle namespace?** XEP-0166 carries a transport credential only
   in `session-initiate`, `session-accept` and `transport-replace`, and each
   of those renegotiates with the peer. A client that left LiveKit, as a page
   reload does, needs a new credential for itself alone, from its server.
+  XEP-0215 `<credentials/>` asks a server for a short-lived service
+  credential, but it names a service, not a session: it cannot carry the
+  `sid` and peer the server must check the credential against.
   See [Durable call-to-SFU binding](../server/docs/specs/call-sfu-binding.md#rejoining-a-11-call).
 - **Tests**: core inline tests cover the request shape;
   `call_binding_production::call_token_refresh` covers the rejoin, the

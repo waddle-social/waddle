@@ -26,13 +26,23 @@ use crate::call_binding_runtime::CallBindingManager;
 use jid::FullJid;
 use waddle_sfu::{CallId, Identity, MediaCapabilities, SfuService};
 use waddle_xmpp::protocol::handlers::jingle::scoped_call_id;
-use waddle_xmpp::xep::xep_waddle_livekit_transport::{IssuedTransport, WaddleLiveKitTransport};
+use waddle_xmpp::telemetry::attributes::{CallControlRateLimitedSurface, SfuDenialReason};
+use waddle_xmpp::telemetry::call::{
+    increment_call_control_rate_limited, increment_sfu_token_denied, increment_sfu_token_minted,
+};
+use waddle_xmpp::xep::xep_waddle_livekit_transport::WaddleLiveKitTransport;
 use waddle_xmpp_core::waddle_call_token::CallTokenRefresh;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 /// A refused refresh, boxed as the IQ path carries stanza errors.
 type Refusal = Box<StanzaError>;
+
+fn provider_unavailable() -> Refusal {
+    Box::new(service_unavailable_iq_error(
+        "call provider unavailable; please retry",
+    ))
+}
 
 /// Whether `iq` is a call token refresh addressed to this server.
 pub(super) fn is_call_token_refresh_iq(iq: &Iq) -> bool {
@@ -77,12 +87,7 @@ pub(super) async fn handle_call_token_refresh_iq(
     };
     match issue(state, sender, conn_state, domain, &request).await {
         Ok(token) => {
-            let transport = WaddleLiveKitTransport::Issued(IssuedTransport {
-                url: token.url,
-                room: token.room,
-                identity: token.identity,
-                token: token.jwt,
-            });
+            let transport = WaddleLiveKitTransport::from_join_token(token);
             let result = Iq::Result {
                 from: response_from.and_then(|from| from.parse().ok()),
                 to: Some(sender.clone().into()),
@@ -118,6 +123,7 @@ async fn issue(
         .check_and_record(&sender.to_bare())
     {
         tracing::warn!(jid = %sender.to_bare(), %exceeded, "rate-limit dropped call token refresh");
+        increment_call_control_rate_limited(CallControlRateLimitedSurface::TokenRefresh);
         return Err(Box::new(StanzaError::new(
             ErrorType::Wait,
             DefinedCondition::PolicyViolation,
@@ -163,11 +169,7 @@ async fn issue(
         .with_binding_service(&call, binding.id, |sfu| {
             mint(&*sfu, &call, &sender_identity, domain, muc_domain, policy)
         })
-        .unwrap_or_else(|| {
-            Err(Box::new(service_unavailable_iq_error(
-                "call provider unavailable; please retry",
-            )))
-        })
+        .unwrap_or_else(|| Err(provider_unavailable()))
 }
 
 /// The live binding of the session `request` names that admitted both
@@ -180,18 +182,17 @@ async fn admitted_binding(
     sender_identity: &Identity,
     peer_identity: &Identity,
 ) -> Result<Option<(CallId, CallBinding)>, Refusal> {
-    let unavailable = |_| -> Refusal {
-        Box::new(service_unavailable_iq_error(
-            "call provider unavailable; please retry",
-        ))
-    };
     let mut initiators = vec![sender.to_bare(), request.peer.to_bare()];
     initiators.dedup();
     for initiator in initiators {
         let Ok(call) = scoped_call_id(&initiator, &request.sid.0) else {
             continue;
         };
-        let Some(binding) = manager.resolve_existing(&call).await.map_err(unavailable)? else {
+        let Some(binding) = manager
+            .resolve_existing(&call)
+            .await
+            .map_err(|_| provider_unavailable())?
+        else {
             continue;
         };
         if binding.end.is_some() || binding.termination_requested_at_ms.is_some() {
@@ -200,7 +201,7 @@ async fn admitted_binding(
         let snapshot = manager
             .participant_snapshot_for_call(&call, binding.id)
             .await
-            .map_err(unavailable)?;
+            .map_err(|_| provider_unavailable())?;
         if snapshot.is_some_and(|snapshot| {
             snapshot.has_admission_for(sender_identity)
                 && snapshot.has_admission_for(peer_identity)
@@ -231,6 +232,7 @@ fn mint(
             "the previous connection is still leaving the call; please retry",
         )));
     }
+    let capabilities = MediaCapabilities::direct_call_peer();
     let grant = policy
         .authorize(sfu, domain, muc_domain, call, identity)
         .map_err(|denial| -> Refusal {
@@ -238,13 +240,13 @@ fn mint(
             Box::new(forbidden_iq_error("Calls are not allowed for this account."))
         })?;
     let token = sfu
-        .issue_join_token(&grant, MediaCapabilities::direct_call_peer())
+        .issue_join_token(&grant, capabilities)
         .map_err(|error| -> Refusal {
             tracing::warn!(room = %call.as_str(), %error, "call token refresh mint failed");
-            Box::new(service_unavailable_iq_error(
-                "call provider unavailable; please retry",
-            ))
+            increment_sfu_token_denied(SfuDenialReason::InternalError);
+            provider_unavailable()
         })?;
+    increment_sfu_token_minted(capabilities.media_access());
     sfu.register_call_participant(call, identity);
     Ok(token)
 }

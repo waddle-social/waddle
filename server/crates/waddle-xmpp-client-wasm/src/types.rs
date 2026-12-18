@@ -680,6 +680,17 @@ pub struct WaddleLiveKitJoin {
     pub token: String,
 }
 
+impl From<waddle_xmpp_client::messaging::LiveKitJoin> for WaddleLiveKitJoin {
+    fn from(join: waddle_xmpp_client::messaging::LiveKitJoin) -> Self {
+        Self {
+            url: join.url,
+            room: join.room,
+            identity: join.identity,
+            token: join.token,
+        }
+    }
+}
+
 /// JS-facing XEP-0215 external service (one `<service/>` entry). The chat maps
 /// an array of these to `RTCIceServer[]` for LiveKit's `rtcConfig`. Wire-form
 /// `serviceType`/`transport` strings come straight from the typed core value's

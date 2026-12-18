@@ -402,12 +402,7 @@ impl WaddleClient {
             }
             let join = parse_call_token_refresh_result(&result)
                 .ok_or_else(|| js_error("call token reply carries no LiveKit transport"))?;
-            to_js_value(&WaddleLiveKitJoin {
-                url: join.url,
-                room: join.room,
-                identity: join.identity,
-                token: join.token,
-            })
+            to_js_value(&WaddleLiveKitJoin::from(join))
         })
     }
 

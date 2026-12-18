@@ -414,7 +414,7 @@ describe("startDmCallAction", () => {
     expect($callState.get()).toEqual({ phase: "idle" });
   });
 
-  test("does not resume archived LiveKit credentials after their token expires", async () => {
+  test("resumes once the cached token has expired, since the rejoin uses a fresh one (#3721)", async () => {
     applyDmCallEvent({
       event: {
         kind: "session-accept",
@@ -439,8 +439,12 @@ describe("startDmCallAction", () => {
       getSender: () => refreshingSender(),
       getSelfFullJid: () => "alice@waddle.test/web",
       now: new Date("2026-05-26T12:00:00.000Z"),
-    })).toBe(false);
-    expect($callState.get()).toEqual({ phase: "idle" });
+    })).toBe(true);
+    expect($callState.get()).toMatchObject({
+      phase: "active",
+      sid: "expired-livekit-token",
+      join: { token: FRESH_TOKEN },
+    });
   });
 
   test("does not resume archived LiveKit credentials without the peer full JID", async () => {

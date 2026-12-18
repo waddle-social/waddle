@@ -1,6 +1,5 @@
 import {
   callActivityDockAction,
-  canEndRecoveredDmCallActivity,
   type CallActivityDockEntry,
 } from "@/lib/calls/call-activity-dock";
 import type { CallState } from "@/lib/calls/types";
@@ -35,7 +34,6 @@ export function callEntryKindLabel(entry: CallActivityDockEntry): string {
 
 function callEntryAcceptedAvailability(
   entry: CallActivityDockEntry,
-  callState: CallState,
   selfFullJid: string | null,
 ): {
   eyebrow: string;
@@ -63,22 +61,6 @@ function callEntryAcceptedAvailability(
       tone: "warning",
     };
   }
-  if (reason === "expired-token" || reason === "invalid-token") {
-    if (canEndRecoveredDmCallActivity(entry, callState, selfFullJid)) {
-      return {
-        eyebrow: "Recovered after refresh",
-        meta: `${mediaTitle} · Can hang up`,
-        description: "The saved reconnect details expired, but this tab can still hang up.",
-        tone: "warning",
-      };
-    }
-    return {
-      eyebrow: "Expired",
-      meta: `${mediaTitle} · Expired`,
-      description: "The saved reconnect details expired.",
-      tone: "warning",
-    };
-  }
   return {
     eyebrow: "Syncing",
     meta: `${mediaTitle} · Details pending`,
@@ -94,7 +76,7 @@ export function callEntryVisualTone(
 ): CallEntryVisualTone {
   if (entry.kind === "dm" && entry.state === "ringing" && entry.direction === "incoming") return "warning";
   if (entry.kind === "dm" && entry.state === "ringing" && entry.direction === "outgoing") return "primary";
-  return callEntryAcceptedAvailability(entry, callState, selfFullJid)?.tone ?? "success";
+  return callEntryAcceptedAvailability(entry, selfFullJid)?.tone ?? "success";
 }
 
 export function callEntryEyebrow(
@@ -104,7 +86,7 @@ export function callEntryEyebrow(
 ): string {
   if (entry.kind === "channel") return entry.isActive ? "You're here" : "Live now";
   if (entry.isActive) return "You're here";
-  const availability = callEntryAcceptedAvailability(entry, callState, selfFullJid);
+  const availability = callEntryAcceptedAvailability(entry, selfFullJid);
   if (availability) return availability.eyebrow;
   if (entry.state === "accepted") return "Live now";
   if (entry.direction === "incoming") return "Incoming call";
@@ -129,7 +111,7 @@ export function callEntryDescription(
     return `${entry.participantCount} ${noun} connected in ${location}.`;
   }
 
-  const availability = callEntryAcceptedAvailability(entry, callState, selfFullJid);
+  const availability = callEntryAcceptedAvailability(entry, selfFullJid);
   if (availability) return availability.description;
 
   if (entry.mediaKnown === false) {
@@ -154,7 +136,7 @@ export function callEntryDetail(
   if (entry.kind === "channel") return callEntryKindLabel(entry);
   const stamp = entry.updatedAt ? formatTimelineStamp(entry.updatedAt) : "";
   return [
-    callEntryAcceptedAvailability(entry, callState, selfFullJid)?.meta ?? callEntryKindLabel(entry),
+    callEntryAcceptedAvailability(entry, selfFullJid)?.meta ?? callEntryKindLabel(entry),
     ...(stamp ? [`Updated ${stamp}`] : []),
   ].join(" · ");
 }

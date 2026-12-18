@@ -147,7 +147,7 @@ export async function resumeDmCallActivity(options: {
 
   const selfFullJid = options.getSelfFullJid?.()?.trim() ?? "";
   const activity = readDmCallActivity(peer, options.now, selfFullJid);
-  if (!activity || !canResumeDmCallActivity(activity, selfFullJid, options.now)) {
+  if (!activity || !canResumeDmCallActivity(activity, selfFullJid)) {
     return false;
   }
   const sender = options.getSender();

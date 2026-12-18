@@ -1303,7 +1303,7 @@ describe("CallActivityDock rendering", () => {
     expect(html).not.toContain("Waiting for call details to finish syncing.");
   });
 
-  test("lets expired same-resource conversation DM banners still end the call", async () => {
+  test("offers a rejoin in the conversation banner once the cached token expired (#3721)", async () => {
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com/phone",
@@ -1330,11 +1330,10 @@ describe("CallActivityDock rendering", () => {
     };
     const html = await renderVueComponent("../src/components/calls/ConversationCallBanner.vue", props);
 
-    expect(html).toContain("Recovered after refresh");
-    expect(html).toContain("The saved reconnect details for this video call expired, but this tab can still hang up.");
-    expect(html).toContain("Unavailable");
+    expect(html).toContain("The video call is still live after reload.");
+    expect(html).toContain("Rejoin");
     expect(html).toContain("Hang up");
-    expect(html).not.toContain("Rejoin");
+    expect(html).not.toContain("reconnect details");
 
     const emitted: unknown[][] = [];
     const bindings = await setupVueComponent("../src/components/calls/ConversationCallBanner.vue", props, (...args) => {
@@ -1343,6 +1342,7 @@ describe("CallActivityDock rendering", () => {
     setupBindingFunction(bindings, "activateBanner")();
     setupBindingFunction(bindings, "activateSecondaryBanner")();
     expect(emitted).toEqual([
+      ["reconnectDm", "bob@example.com", { audio: true, video: true }],
       ["endDm", "bob@example.com", "dm-live-expired"],
     ]);
   });
@@ -1916,7 +1916,7 @@ describe("CallActivityDock rendering", () => {
     expect(html).not.toContain("Video call · Live");
   });
 
-  test("keeps expired same-resource DM calls endable in the dock", async () => {
+  test("offers a rejoin in the dock once the cached token expired (#3721)", async () => {
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com",
@@ -1943,10 +1943,8 @@ describe("CallActivityDock rendering", () => {
       selfFullJid: "alice@example.com/web",
     });
 
-    expect(html).toContain("Video call · Can hang up");
-    expect(html).toContain('aria-label="Open Bob, Video call · Can hang up"');
+    expect(html).toContain('aria-label="Reconnect Bob, Video call · Live"');
     expect(html).toContain('aria-label="Hang up Bob video call"');
-    expect(html).not.toContain("Reconnect Bob");
   });
 
   test("expands the persistent current-call panel into a known group channel", async () => {

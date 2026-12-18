@@ -155,8 +155,8 @@ still has `peer` in its media. A hang-up does not end the binding until
 LiveKit confirms the room is gone, but the peer that hung up has left the
 media, so the session cannot be rejoined after it. The
 request must come from the connection that owns the requester's resource,
-the tenant's calls policy must allow the mint, and each bare JID has the
-same budget as a session-terminate. The new token has its own hash, so the
+the tenant's calls policy must allow the mint, and each bare JID has its
+own refresh budget, sized as the session-terminate one. The new token has its own hash, so the
 rejoin is not matched against the revoked one. The server advertises the
 namespace with its other call features.
 
