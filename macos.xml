@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Thu, 17 Dec 2026 23:36:34 GMT</pubDate>
-      <sparkle:version>29959164</sparkle:version>
+      <pubDate>Fri, 18 Dec 2026 09:14:16 GMT</pubDate>
+      <sparkle:version>29959743</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[feat(server): provision a joinable room from a calendar event (#3726)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29959164-b1a5c0f/waddle-macos.dmg" length="57231535" type="application/octet-stream" sparkle:edSignature="y4UKfowt0x0Sg9sB2gO2LCC5cFWq48P3GRTGvVJkr3CrLV75ZzBB6FaZtOMOriWFJF3FnwRJc99o/KRyqsNnCw=="/>
+      <description><![CDATA[feat(server): one room for a recurring meeting and cancel on the last date (#3727)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29959743-2bf1d2d/waddle-macos.dmg" length="56974035" type="application/octet-stream" sparkle:edSignature="W3mg+nAAN34dRcPlkuqxP1jgUDoCyz50EnvddzEoJ+HH4hkbkvo0ZadPdBUzwTciJa3usQAIKlg3AVMxxpOUBA=="/>
     </item>
   </channel>
 </rss>
