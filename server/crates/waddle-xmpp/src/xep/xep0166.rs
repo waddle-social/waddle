@@ -38,6 +38,12 @@ pub fn unknown_session_condition() -> minidom::Element {
     minidom::Element::builder("unknown-session", NS_JINGLE_ERRORS).build()
 }
 
+/// Whether `condition` is the XEP-0166 `<unknown-session/>` condition that
+/// [`unknown_session_condition`] builds.
+pub fn is_unknown_session_condition(condition: &minidom::Element) -> bool {
+    condition.is("unknown-session", NS_JINGLE_ERRORS)
+}
+
 /// Build a `<reason/>` element with no human-readable text.
 pub fn reason_element(reason: Reason) -> ReasonElement {
     ReasonElement {
@@ -112,6 +118,10 @@ mod tests {
         assert_eq!(cond.name(), "unknown-session");
         assert_eq!(cond.ns(), NS_JINGLE_ERRORS);
         assert_eq!(NS_JINGLE_ERRORS, "urn:xmpp:jingle:errors:1");
+        assert!(is_unknown_session_condition(&cond));
+        assert!(!is_unknown_session_condition(
+            &Element::builder("out-of-order", NS_JINGLE_ERRORS).build()
+        ));
     }
 
     #[test]

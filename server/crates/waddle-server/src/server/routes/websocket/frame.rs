@@ -286,8 +286,10 @@ impl RefusalContext {
             payload_ns: payload.map(Element::ns).unwrap_or_default(),
             to: iq.to().map(ToString::to_string),
             hang_up: payload.is_some_and(|payload| {
-                payload.is("jingle", waddle_xmpp::xep::xep0166::NS_JINGLE)
-                    && payload.attr("action") == Some("session-terminate")
+                payload.ns() == waddle_xmpp::xep::xep0166::NS_JINGLE
+                    && xmpp_parsers::jingle::Jingle::try_from(payload.clone()).is_ok_and(|jingle| {
+                        jingle.action == xmpp_parsers::jingle::Action::SessionTerminate
+                    })
             }),
         }
     }
@@ -298,12 +300,10 @@ impl RefusalContext {
     /// it sends the terminate (#3720). It is not worth a warning.
     fn ended_already(&self, error: &xmpp_parsers::stanza_error::StanzaError) -> bool {
         self.hang_up
-            && error.other.as_ref().is_some_and(|condition| {
-                condition.is(
-                    "unknown-session",
-                    waddle_xmpp::xep::xep0166::NS_JINGLE_ERRORS,
-                )
-            })
+            && error
+                .other
+                .as_ref()
+                .is_some_and(waddle_xmpp::xep::xep0166::is_unknown_session_condition)
     }
 
     /// Record the condition of every IQ error the request was answered with

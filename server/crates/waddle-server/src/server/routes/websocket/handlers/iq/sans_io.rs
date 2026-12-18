@@ -861,9 +861,13 @@ async fn resolve_bound_followups(
                 .direct_unregistered_terminate_rate_limit
                 .check_and_record(&full_jid.to_bare())
             {
+                // As the Jingle handler's own terminate budget answers.
                 tracing::warn!(jid = %full_jid.to_bare(), %exceeded, "rate-limit dropped session-terminate");
+                waddle_xmpp::telemetry::call::increment_call_control_rate_limited(
+                    waddle_xmpp::telemetry::attributes::CallControlRateLimitedSurface::Terminate,
+                );
                 return Err(Box::new(StanzaError::new(
-                    xmpp_parsers::stanza_error::ErrorType::Wait,
+                    xmpp_parsers::stanza_error::ErrorType::Cancel,
                     xmpp_parsers::stanza_error::DefinedCondition::PolicyViolation,
                     "en",
                     "session-terminate rate limit exceeded",

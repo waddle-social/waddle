@@ -1138,15 +1138,15 @@ async fn execute_muc_authorization_recheck(
     // Once logical authorization has ended, clear the exact provider's local
     // registration and revoke its locally minted credentials under the same
     // identity reservation. No second provider RPC: the durable intent owns
-    // that. False when the binding's provider is gone.
-    let clear_local_registration = |outcome: &RecheckedProviderAction| {
+    // that. A teardown whose binding's provider is gone waits as occupied.
+    let settle_local_registration = |outcome: RecheckedProviderAction| {
         if !matches!(
             outcome,
             RecheckedProviderAction::Teardown
                 | RecheckedProviderAction::VoluntaryTeardown
                 | RecheckedProviderAction::RemoveParticipant
         ) {
-            return true;
+            return outcome;
         }
         let media_identity = Identity::from_jid(identity.clone());
         let mut observed = ObservedCallSids::new(job.intent.room_sid.clone(), None);
@@ -1171,7 +1171,10 @@ async fn execute_muc_authorization_recheck(
                     );
                 }
             })
-            .is_some()
+            .map_or(
+                RecheckedProviderAction::Skip(TeardownExecution::Occupied),
+                |()| outcome,
+            )
     };
     let authorize = async {
         let registry = state.room_registry_of(room_jid);
@@ -1185,18 +1188,21 @@ async fn execute_muc_authorization_recheck(
         let actor = match authority().await {
             Ok(TerminalMujiRoomAuthority::Local(actor)) => actor,
             // Loaded nowhere: MUC occupancy lives only in a loaded room, and
-            // a call participant must be an occupant, so nobody here is still
-            // entitled to the call. Proven again just before the provider
-            // action, so a room loaded and rejoined meanwhile wins (#3725).
+            // a call participant must be an occupant, so a durable removal
+            // stands. Proven again just before the provider action, so a room
+            // loaded and rejoined meanwhile wins (#3725). Every other cause
+            // waits for the room: right after a restart no room is loaded,
+            // and a voice change or a voluntary leave whose newer Muji
+            // advertisement the restart lost must not remove a participant
+            // who is still entitled. Only a standalone registry answers
+            // Absent; a clustered one answers Pending for an unclaimed room.
             Ok(TerminalMujiRoomAuthority::Absent) => {
-                if !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Absent)) {
+                if !matches!(cause, AuthorizationRecheckCause::Removal(_))
+                    || !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Absent))
+                {
                     return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
                 }
-                let outcome = teardown_action();
-                if !clear_local_registration(&outcome) {
-                    return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
-                }
-                return outcome;
+                return settle_local_registration(teardown_action());
             }
             Ok(TerminalMujiRoomAuthority::Pending) | Err(_) => {
                 return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
@@ -1253,10 +1259,7 @@ async fn execute_muc_authorization_recheck(
         {
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
-        if !clear_local_registration(&outcome) {
-            return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
-        }
-        outcome
+        settle_local_registration(outcome)
     };
     match manager
         .execute_teardown_rechecked(&lite, &job.intent_id, authorize)
