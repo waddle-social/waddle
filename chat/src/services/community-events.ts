@@ -204,6 +204,14 @@ export function useCommunityEvents(
   }
 
   /**
+   * The moved dates stored with the event at `itemId`. They are part of its
+   * item, so every republish of the event sends them again (#3733).
+   */
+  function storedOverrides(itemId: string): CommunityEvent[] {
+    return calendarItems.value.find((group) => group.master.id === itemId)?.overrides ?? [];
+  }
+
+  /**
    * Replace an existing event in place. The pubsub item id is
    * preserved so sibling RSVPs (`<itemId>-rsvp-*`) stay grouped
    * under the same master after the next refresh.
@@ -223,7 +231,7 @@ export function useCommunityEvents(
     problem.value = null;
     const previous = events.value.find((e) => e.id === itemId) ?? null;
     try {
-      const event = await client.updateCommunityEvent(jid, itemId, input);
+      const event = await client.updateCommunityEvent(jid, itemId, { ...input, overrides: storedOverrides(itemId) });
       events.value = events.value.map((e) => (e.id === itemId ? event : e));
       refreshForRoom(event, previous);
       return event;
@@ -250,7 +258,11 @@ export function useCommunityEvents(
     isPosting.value = true;
     problem.value = null;
     try {
-      await client.updateCommunityEvent(jid, master.id, { ...eventInputFromMaster(master), dedicatedRoom: true });
+      await client.updateCommunityEvent(jid, master.id, {
+        ...eventInputFromMaster(master),
+        dedicatedRoom: true,
+        overrides: storedOverrides(master.id),
+      });
     } catch (err) {
       problem.value = eventPublishProblem(err);
       return null;
@@ -319,6 +331,7 @@ export function useCommunityEvents(
       const updated = await client.updateCommunityEvent(jid, master.id, {
         ...eventInputFromMaster(master),
         exdates: nextExdates,
+        overrides: group.overrides,
       });
       events.value = events.value.map((e) => (e.id === master.id ? updated : e));
       return "cancelled";

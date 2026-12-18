@@ -563,6 +563,66 @@ describe("useCommunityEvents", () => {
   });
 });
 
+describe("a republish keeps the event's moved dates (#3733)", () => {
+  const START = Date.parse("2026-06-05T19:00:00Z");
+  const DAY = 86_400_000;
+  const master: CommunityEvent = {
+    id: "evt-series",
+    uid: "evt-series",
+    summary: "Standup",
+    organizer: "xmpp:ada@example.com",
+    dtstart: dateTimeValue(START),
+    dtend: dateTimeValue(START + 900_000),
+    rrule: { freq: "DAILY", count: 5 },
+  };
+  // The second date, moved an hour later (in the Apple app, say).
+  const moved: CommunityEvent = {
+    id: `evt-series::override::${START + DAY}`,
+    uid: "evt-series",
+    summary: "Standup",
+    location: "Room 2",
+    recurrenceId: dateTimeValue(START + DAY),
+    dtstart: dateTimeValue(START + DAY + 3_600_000),
+    dtend: dateTimeValue(START + DAY + 4_500_000),
+  };
+  const service = (client: MockClient) => useCommunityEvents(ref<BrowserXmppClient | null>(client), {
+    communityJid: ref<string | null>(COMMUNITY),
+  });
+  const sent = (client: MockClient) => client.updateCommunityEvent.mock.calls[0]?.[2] as CommunityEventInput;
+
+  test("an edit of the series sends the moved date back", async () => {
+    const client = makeClient([master, moved]);
+    const events = service(client);
+    await events.refresh();
+    await events.edit("evt-series", { ...master, summary: "Daily standup" });
+    expect(sent(client).overrides).toEqual([moved]);
+  });
+
+  test("cancelling another date sends the moved date back", async () => {
+    const client = makeClient([master, moved]);
+    const events = service(client);
+    await events.refresh();
+    expect(await events.cancelInstance("evt-series", dateTimeValue(START + 2 * DAY), { nowMs: START })).toBe("cancelled");
+    expect(sent(client).overrides).toEqual([moved]);
+  });
+
+  test("asking for a meeting room sends the moved date back", async () => {
+    const client = makeClient([master, moved]);
+    const events = service(client);
+    await events.refresh();
+    await events.addMeetingRoom("evt-series");
+    expect(sent(client).overrides).toEqual([moved]);
+  });
+
+  test("an event with no moved dates sends none", async () => {
+    const client = makeClient([master]);
+    const events = service(client);
+    await events.refresh();
+    await events.edit("evt-series", { ...master, summary: "Daily standup" });
+    expect(sent(client).overrides).toEqual([]);
+  });
+});
+
 describe("who may change an event (#2932)", () => {
   const bobs = { organizer: "xmpp:bob@example.com" };
 
