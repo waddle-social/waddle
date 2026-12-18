@@ -17,8 +17,12 @@ use tracing::Instrument as _;
 use waddle_sfu::SfuService;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
+/// A log sink for tests that read what was logged; shared with the
+/// refusal log tests.
 #[derive(Clone, Default)]
-struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+pub(in crate::server::routes::websocket) struct CaptureWriter(
+    pub(in crate::server::routes::websocket) Arc<Mutex<Vec<u8>>>,
+);
 
 impl io::Write for CaptureWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -42,7 +46,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
     }
 }
 
-fn captured_logs(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+pub(in crate::server::routes::websocket) fn captured_logs(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
     String::from_utf8(buffer.lock().expect("capture buffer lock").clone())
         .expect("captured logs are valid UTF-8")
 }

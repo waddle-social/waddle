@@ -1,38 +1,13 @@
 //! The log line a refused IQ request writes (#3720).
 
 use super::{RefusalContext, ResponseBatch, Stanza};
-use std::io;
+use crate::server::routes::websocket::tests::muc::{captured_logs, CaptureWriter};
 use std::sync::{Arc, Mutex};
 use waddle_xmpp::xep::xep0166::unknown_session_condition;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::{Action, Jingle, SessionId};
 use xmpp_parsers::minidom::Element;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
-
-#[derive(Clone, Default)]
-struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for CaptureWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .expect("capture buffer lock")
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
-    type Writer = CaptureWriter;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
 
 /// The log lines written, at DEBUG and above, while `request` is answered
 /// with `error`.
@@ -54,8 +29,7 @@ fn logged(request: &Iq, error: StanzaError) -> String {
     };
     RefusalContext::of(request)
         .note_refusals(&ResponseBatch::from_frames([Stanza::Iq(Box::new(reply))]));
-    let logs = buffer.lock().expect("capture buffer lock").clone();
-    String::from_utf8(logs).expect("captured logs are UTF-8")
+    captured_logs(&buffer)
 }
 
 fn jingle(action: Action) -> Iq {

@@ -66,7 +66,7 @@ mod iq_destination_support;
 mod keyed_detach_drain;
 mod messages;
 mod misc;
-mod muc;
+pub(super) mod muc;
 mod registration;
 mod retirement;
 mod rfc3921_session_destination;
