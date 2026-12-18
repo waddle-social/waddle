@@ -580,6 +580,8 @@ export interface DiscoveredChannel {
    * can render the Pin action correctly under the `anyone`
    * policy without needing owner-config access. */
   pinPermission?: PinPermission;
+  /** The room is archived: a meeting room closed to new activity, still readable. */
+  archived?: boolean;
   /** Canonical domain of the server that hosts the room, for a room outside this deployment. */
   remoteHost?: string;
 }

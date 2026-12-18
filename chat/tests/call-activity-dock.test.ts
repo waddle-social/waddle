@@ -2024,7 +2024,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: { username: "alice", jid: "alice@example.com" },
@@ -2090,7 +2090,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: { username: "alice", jid: "alice@example.com" },
@@ -2370,6 +2370,7 @@ describe("CallActivityDock rendering", () => {
   test("shell join-call handler clears community surfaces before selecting a channel", async () => {
     const selected: unknown[][] = [];
     const ui = {
+      activePage: { value: "chat" },
       activeCommunitySurface: { value: "feed" },
       actionError: { value: "" },
     };
@@ -2423,6 +2424,7 @@ describe("CallActivityDock rendering", () => {
     const selected: unknown[][] = [];
     let ensureJoinedCalls = 0;
     const ui = {
+      activePage: { value: "chat" },
       activeCommunitySurface: { value: "feed" },
       actionError: { value: "" },
     };
@@ -2511,7 +2513,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web", xmpp: { send_call_proceed: sendCallProceed } },
             session: null,
@@ -2578,7 +2580,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: null,
@@ -2650,7 +2652,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: shellConnectionStore,
           waddles: { mucServiceJid: { value: "" } },
           selfDomain: { value: "" },
@@ -2717,7 +2719,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: {
               fullJid: "alice@example.com/web",
@@ -2790,7 +2792,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: {
               fullJid: "alice@example.com/web",
@@ -2859,7 +2861,7 @@ describe("CallActivityDock rendering", () => {
     const bindings = await suppressVueLifecycleSetupWarnings(() =>
       setupVueComponent("../src/components/chat/ChatReadyShell.vue", {
         controller: {
-          ui: { activeCommunitySurface: { value: null }, actionError: { value: "" } },
+          ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
             client: { fullJid: "alice@example.com/web" },
             session: null,
@@ -2995,6 +2997,23 @@ describe("CallActivityDock rendering", () => {
     // group call button.
     const countStubs = (html: string) => html.split('data-vue-stub="true"').length - 1;
     expect(countStubs(withRoom)).toBe(countStubs(withoutRoom) + 1);
+  });
+
+  test("an archived room's header says Archived and offers no call", async () => {
+    const room = { id: "event-1", name: "Planning" };
+    const render = (channel: Record<string, unknown>, callRoomJid: string | null) =>
+      renderVueComponent("../src/components/chat/ChatHeader.vue", { ...chatHeaderBaseProps(), channel, callRoomJid });
+    const open = await render(room, "event-1@muc.example.test");
+    const archived = await render({ ...room, archived: true }, "event-1@muc.example.test");
+    const noCall = await render(room, null);
+
+    expect(open).not.toContain("Archived");
+    expect(archived).toMatch(/title="This room is archived\. You can read it, but nothing new can be added\."[^>]*>Archived<\/span>/);
+    // Children are stubbed: the archived room mounts one fewer, the group
+    // call button, like a room that has no call to offer.
+    const countStubs = (html: string) => html.split('data-vue-stub="true"').length - 1;
+    expect(countStubs(archived)).toBe(countStubs(open) - 1);
+    expect(countStubs(archived)).toBe(countStubs(noCall));
   });
 
   test("leaves DM call activity to the conversation banner, not the header", async () => {

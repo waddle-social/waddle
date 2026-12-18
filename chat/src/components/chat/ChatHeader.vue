@@ -13,6 +13,7 @@ import MucCallButton from "@/components/calls/MucCallButton.vue";
 import ChatHeaderOverflowMenu from "@/components/chat/ChatHeaderOverflowMenu.vue";
 import NotifyModeButton from "@/components/chat/NotifyModeButton.vue";
 import { useDmCallStart, useMucCallStart } from "@/lib/calls/use-call-start";
+import { ARCHIVED_ROOM_REASON } from "@/lib/xmpp/meeting-room";
 import { formatIdle } from "@/presence/idle-duration";
 import { useInCallOverlay } from "@/presence/in-call-overlay-store";
 import { useLivePresence } from "@/presence/live-presence";
@@ -179,7 +180,9 @@ const compactCall = computed(() => {
   if (props.callRoomJid) return mucCallStart;
   return null;
 });
-const showCompactCall = computed(() => compactCall.value?.canStart.value ?? false);
+/** A meeting room closed to new activity: it has no call to start. */
+const archived = computed(() => !props.dmPeer && !!props.channel?.archived);
+const showCompactCall = computed(() => !archived.value && (compactCall.value?.canStart.value ?? false));
 const compactCallBusy = computed(() => compactCall.value?.busy.value ?? false);
 const compactCallLabel = computed(() => (props.dmPeer ? "Start voice call" : "Start voice huddle"));
 const compactVideoLabel = computed(() => (props.dmPeer ? "Start video call" : "Start video huddle"));
@@ -380,6 +383,7 @@ const memberButtonCopy = computed(() => {
           </h1>
           <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
           <span v-if="isForumChannel" :class="tag()">Forum</span>
+          <span v-if="archived" :class="tag()" :title="ARCHIVED_ROOM_REASON">Archived</span>
         </div>
         <span v-if="dmPeer" :class="captionClass">{{ dmHeaderSecondaryText }}</span>
         <!-- The room's space and its description (topic). The server is left
@@ -453,7 +457,7 @@ const memberButtonCopy = computed(() => {
           :peer-bare-jid="dmPeer.peerJid"
         />
         <MucCallButton
-          v-else-if="callRoomJid"
+          v-else-if="callRoomJid && !archived"
           :room-jid="callRoomJid"
         />
         <!-- Who is here right now: each face opens that person, the count opens the room details. -->

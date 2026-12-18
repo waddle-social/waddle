@@ -52,6 +52,7 @@ import ConversationCallBanner from "@/components/calls/ConversationCallBanner.vu
 import CallSplitContainer from "@/components/calls/CallSplitContainer.vue";
 import ExtensionPalette from "@/components/chat/ExtensionPalette.vue";
 import MessageCard from "@/components/chat/MessageCard.vue";
+import { roomWriteState } from "@/components/chat/composer-placeholder";
 import MessageComposer from "@/components/chat/MessageComposer.vue";
 import MessageListSkeleton from "@/components/chat/MessageListSkeleton.vue";
 import MessageSearchPanel from "@/components/chat/MessageSearchPanel.vue";
@@ -566,6 +567,8 @@ function isPinnedMessage(msg: TimelineMessage): boolean {
 // server emits status-code-104 on owner-config set (separate
 // follow-up).
 const currentUserCanPin = computed(() => {
+  // An archived room takes no changes, and a pin is one.
+  if (roomArchived.value) return false;
   if (props.sidebarMode === "dms") return true;
   const me = props.currentUser;
   if (!me) return false;
@@ -591,6 +594,11 @@ const roomNoVoice = computed(() => {
   if (!props.channel.features?.includes("muc_moderated")) return false;
   return props.roomAuthority[me]?.role === "visitor";
 });
+const roomWrite = computed(() => roomWriteState({ isDm: !!props.dmPeer, channelArchived: props.channel?.archived, noVoice: roomNoVoice.value }));
+/** A meeting room closed to new activity: read, not written, and no calls. */
+const roomArchived = computed(() => roomWrite.value.archived);
+/** Nothing this user writes here would be accepted. */
+const roomClosedToUser = computed(() => roomWrite.value.closed);
 const queuedMessageCount = computed(() =>
   props.messages.filter((message) =>
     message.isSelf && (message.deliveryStatus === "sending" || message.deliveryStatus === "failed")
@@ -715,6 +723,8 @@ function onDragLeave() {
 function onDrop(e: DragEvent) {
   e.preventDefault();
   isDragging.value = false;
+  // Nothing is written here, so nothing is attached (as in a thread).
+  if (roomClosedToUser.value) return;
   const files = extractDroppedFiles(e);
   if (files.length > 0) composerRef.value?.addAttachments(files);
 }
@@ -1105,8 +1115,9 @@ const cls = {
       :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
-      :disabled="!canShowComposer || roomNoVoice"
+      :disabled="!canShowComposer || roomClosedToUser"
       :no-voice="roomNoVoice"
+      :archived="roomArchived"
       :draft-scope="conversationScope"
       :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
@@ -1285,7 +1296,8 @@ const cls = {
             :call-channel-id="channel?.id ?? null"
             :edit-request="editRequest?.id === msg.id ? editRequest.n : 0"
             :can-moderate="currentUserCanModerate"
-            :no-voice="roomNoVoice"
+            :no-voice="roomClosedToUser"
+            :read-only="roomArchived"
             @edit="(id, body, m, r, lp, done) => emit('editMessage', id, body, m, r, lp, done)"
             @edit-closed="returnFocusToComposer"
             @retry-send="(id) => emit('retryMessage', id)"
@@ -1339,8 +1351,9 @@ const cls = {
       :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
-      :disabled="!canShowComposer || roomNoVoice"
+      :disabled="!canShowComposer || roomClosedToUser"
       :no-voice="roomNoVoice"
+      :archived="roomArchived"
       :draft-scope="conversationScope"
       :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"
@@ -1414,7 +1427,7 @@ const cls = {
       :call-chat-messages="callChatMessages"
       :avatar-jid-for="avatarJidFor"
       :is-sending="isSending"
-      :disabled="!canShowComposer || roomNoVoice"
+      :disabled="!canShowComposer || roomClosedToUser"
       :no-voice="roomNoVoice"
       :mention-candidates="composerMentionCandidates"
       :slow-mode-cooldown="slowModeCooldown"

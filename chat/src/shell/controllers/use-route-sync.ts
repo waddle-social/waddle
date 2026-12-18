@@ -56,6 +56,9 @@ export function applyMatchToShellState(ui: ChatShellState, match: RouteMatch): v
     case "members":
       ui.activePage.value = "members";
       break;
+    case "meet":
+      ui.activePage.value = "meeting";
+      break;
   }
   ui.activeCommunitySurface.value =
     match.id === "feed" || match.id === "stories" || match.id === "events"
@@ -194,6 +197,12 @@ export function useRouteSync(deps: RouteSyncDeps) {
       navigate({ id: ui.activePage.value });
       return;
     }
+    if (ui.activePage.value === "meeting") {
+      // A meeting link (`/meet/<event id>`) keeps its URL while its page
+      // shows: the event id lives only there, and a sign-in started on the
+      // page comes back to it.
+      return;
+    }
     if (ui.activePage.value === "admin") {
       // Admin owns the entire workspace and is mounted out of
       // ChatReadyShell's own popstate-driven adminPanelRef, but
@@ -311,6 +320,7 @@ export function useRouteSync(deps: RouteSyncDeps) {
       || match.id === "events"
       || match.id === "rooms"
       || match.id === "members"
+      || match.id === "meet"
     ) {
       if (match.id !== "admin" && match.id !== "settings" && match.id !== "threads" && match.id !== "unread") {
         activeRightPanel.value = null;

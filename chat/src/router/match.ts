@@ -7,6 +7,7 @@ import { eventsRoute } from "./routes/events";
 import { feedRoute } from "./routes/feed";
 import { groupDmRoomRoute } from "./routes/group-dm-room";
 import { homeRoute } from "./routes/home";
+import { meetRoute } from "./routes/meet";
 import { membersRoute } from "./routes/members";
 import { roomsRoute } from "./routes/rooms";
 import { settingsRoute } from "./routes/settings";
@@ -31,6 +32,7 @@ const ORDER = [
   feedRoute,
   storiesRoute,
   eventsRoute,
+  meetRoute,
   threadsRoute,
   unreadRoute,
   roomsRoute,

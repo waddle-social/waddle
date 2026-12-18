@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { dmPeerLabel } from "@/lib/display-names";
 import { directMentionCandidates } from "@/lib/mentions";
-import { knownChannelIdForRoomJid } from "@/lib/channel-room";
+import { isGroupConversationRoom, isTrustedManagedRoomJid, knownChannelIdForRoomJid, listedRoomChannel } from "@/lib/channel-room";
+import { callIsInRoom, meetingOpenGuard, meetingRoomOpenProblem, openMeetingRoom, singleFlight, type MeetingRoomOpenResult } from "@/lib/meeting-join";
+import { useMeetingRoomReload } from "@/shell/controllers/use-meeting-room-reload";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
 import { composerAccountKey } from "@/components/chat/composer-drafts";
+import { roomWriteState } from "@/components/chat/composer-placeholder";
 import { sessionAccountKey } from "@/accounts/session-scope";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
 import { useStore } from "@nanostores/vue";
@@ -40,6 +43,7 @@ import ThreadsView from "@/components/chat/ThreadsView.vue";
 import UnreadView from "@/components/chat/UnreadView.vue";
 import FeedPane from "@/components/community/FeedPane.vue";
 import EventsPane from "@/components/community/EventsPane.vue";
+import MeetingLinkPage from "@/components/community/MeetingLinkPage.vue";
 import ChatAppModals from "@/components/chat/ChatAppModals.vue";
 import ChatMobileDrawers from "@/components/chat/ChatMobileDrawers.vue";
 import ContentArea from "@/components/chat/ContentArea.vue";
@@ -67,13 +71,13 @@ import CallAudioPlaybackPrompt from "@/components/calls/CallAudioPlaybackPrompt.
 import CurrentCallPanel from "@/components/calls/CurrentCallPanel.vue";
 import { buildHref, navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
 import { buildHomeDashboardProps } from "@/home/dashboard-props";
-import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
+import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
 import { selfRoomNick } from "@/lib/avatars/author-jid";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
-import { isEventUpcomingOrOngoing, sortEventsUpcomingFirst, type CommunityEvent, type FeedPostInput, type StoryPostInput } from "@/lib/xmpp-client";
+import { isEventUpcomingOrOngoing, sortEventsUpcomingFirst, type CommunityEvent, type CommunityEventInput, type FeedPostInput, type StoryPostInput } from "@/lib/xmpp-client";
 import { eventBounds } from "@/lib/xmpp/event-calendar";
 import type { MemberCardModel } from "@/shell/controllers/use-people-rail";
 import { $ownNotificationsSuppressed } from "@/presence/presence-store";
@@ -116,6 +120,7 @@ const {
   dmConversations,
   channelUnread,
   rosterContacts,
+  searchDmRecipients,
   socialFeed,
   stories,
   communityEvents,
@@ -235,6 +240,8 @@ const mucCallTerminatePendingStore = useStore($mucCallTerminatePendingSessions);
 const mucCallMediaStore = useStore($mucCallMedia);
 const dmCallActivitiesStore = useStore($dmCallActivities);
 const activityGroupCallStarting = ref(false);
+/** The room whose call is being started, while `activityGroupCallStarting`. */
+let activityGroupCallStartingRoom: string | null = null;
 const callParticipantCounts = computed<Record<string, number>>(() => {
   return mucCallParticipantCounts(retainedMucCallParticipantsStore.value);
 });
@@ -554,6 +561,7 @@ function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?
     isBusy: isGroupCallBusy,
     setStarting: (next) => {
       activityGroupCallStarting.value = next;
+      activityGroupCallStartingRoom = next ? roomJid : null;
     },
     getSender: getMucCallSender,
     getSelfNick: () => selfNickIn(roomJid),
@@ -582,6 +590,112 @@ const routeMatch = useRouteMatch();
 const adminPanelFromUrl = computed<AdminPanel>(() =>
   routeMatch.value.id === "admin" ? routeMatch.value.params.panel : "users",
 );
+
+// ── Meeting links ───────────────────────────────────────────────────
+// `/meet/<event id>` lands on the event's meeting page; like the admin
+// panel, the event id is read straight from the route match.
+const meetingEventId = computed(() =>
+  routeMatch.value.id === "meet" ? routeMatch.value.params.eventId : null,
+);
+/** Whether `roomJid` is in the room list and not one the user left. */
+function isRoomInMyList(roomJid: string): boolean {
+  const channel = listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value);
+  return channel !== null && !channel.hasLeft;
+}
+/** A room whose call can be joined from the calendar: one the user is in, and not an archived one. */
+function canJoinMeetingRoom(roomJid: string): boolean {
+  return isRoomInMyList(roomJid) && !isRoomArchived(roomJid);
+}
+/** Whether `roomJid` is a listed room that is archived: read, not added to. */
+function isRoomArchived(roomJid: string): boolean {
+  const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+  return waddles.channels.value.some((channel) => channel.id === channelId && !!channel.archived);
+}
+useMeetingRoomReload({
+  calendar: () => communityEvents.calendarItems.value,
+  hasRooms: () => waddles.hasLoadedStructure.value,
+  selfJid: () => connectionStore.session?.jid,
+  isListed: (roomJid) => {
+    const channelId = knownChannelIdForRoomJid(roomJid, waddles.channels.value, managedMucDomain.value);
+    return waddles.channels.value.some((channel) => channel.id === channelId);
+  },
+  activeChannelId: () => waddles.activeChannelId.value,
+  loadStructure: (channelId, options) => waddles.loadStructure(channelId, options),
+});
+/** Save a new event, or a change to one; whether it was saved. */
+async function saveCommunityEvent(itemId: string | null, input: CommunityEventInput): Promise<boolean> {
+  const saved = itemId ? await communityEvents.edit(itemId, input) : await communityEvents.post(input);
+  return saved !== null;
+}
+const meetingOpens = meetingOpenGuard();
+// Leaving the page a room was asked for from drops the request, at once
+// and for good: back on the same page, an old join must not open a call.
+watch(
+  [() => ui.activePage.value, () => ui.activeCommunitySurface.value, meetingEventId],
+  () => meetingOpens.moved(),
+  { flush: "sync" },
+);
+/** Open a meeting's room, and its call with `joinCall`, the way any room and room call are. */
+function openMeeting(
+  roomJid: string,
+  options: { joinCall: boolean; onRequest?: (isCurrent: () => boolean) => void },
+): Promise<MeetingRoomOpenResult> {
+  const listed = () => listedRoomChannel(roomJid, waddles.channels.value, managedMucDomain.value);
+  // The join can take seconds. It goes on to the room and the call only
+  // if this is still the latest request and the user is still where they
+  // asked from; once the room is shown, being there is the point.
+  const request = meetingOpens.begin();
+  options.onRequest?.(request.isCurrent);
+  return openMeetingRoom({
+    isCurrent: request.isCurrent,
+    // A room the user was just added to shows up through their bookmarks.
+    // The reload leaves the user where they are; the room is selected
+    // once it is known that it opens.
+    reloadRooms: () => {
+      const open = waddles.activeChannelId.value;
+      return open ? waddles.loadStructure(open) : waddles.loadStructure(null, { noChannelSelect: true });
+    },
+    isRoomListed: () => listed() !== null,
+    // A group conversation is held in one of this server's rooms too; an
+    // event that names one gets nothing sent to it.
+    mayJoinUnlisted: () => isTrustedManagedRoomJid(roomJid, managedMucDomain.value)
+      && !isGroupConversationRoom(roomJid, waddles.channels.value, managedMucDomain.value),
+    hasLeftRoom: () => !!listed()?.hasLeft,
+    joinRoom: async () => {
+      const client = xmppClient.value;
+      if (!client) throw new Error("Not connected");
+      await client.ensureJoined(roomJid, { userInitiated: true });
+    },
+    showRoom: async () => {
+      // The room is on screen at once; its history loads behind the call.
+      request.shown();
+      void selectChannelByRoomJid(roomJid);
+    },
+    joinCall: () => {
+      if (!isGroupCallBusy()) {
+        joinRoomCallFromActivity(roomJid, { audio: true, video: false });
+        return;
+      }
+      // Already in, or on the way into, this meeting's call: nothing to say.
+      const starting = activityGroupCallStartingRoom;
+      if (callIsInRoom($callState.get(), roomJid) || (starting !== null && bareJidKey(starting) === bareJidKey(roomJid))) return;
+      toast({ id: "meeting-call-busy", title: "You're already in a call", description: "Leave it to join this meeting." });
+    },
+  }, roomJid, options);
+}
+/**
+ * Join from an event card, which has no place of its own for a refusal.
+ * One join per room at a time: a second press while the first is on its
+ * way joins that one, unless the first was dropped (the user left, or
+ * asked for another room); then the press starts a join of its own.
+ */
+const joinMeetingFromCalendar = singleFlight(async (roomJid: string, flight) => {
+  const problem = meetingRoomOpenProblem(
+    await openMeeting(roomJid, { joinCall: true, onRequest: flight.wantedWhile }),
+  );
+  if (problem) toast({ id: "meeting-join-problem", tone: "danger", title: problem });
+});
+
 function onAdminNavigate(match: AdminMatch) {
   navigate(match);
 }
@@ -606,6 +720,8 @@ function openRoomDetails() {
 
 /** Pinning in the open conversation: anyone in a DM; in a room, per its pin policy. */
 const activeCanPin = computed(() => {
+  // An archived room takes no changes, and a pin is one.
+  if (threadWrite.value.archived) return false;
   if (ui.sidebarMode.value === "dms") return true;
   const me = selfNickIn(activeChannelRoomJid.value);
   if (!me || messaging.roomPresence.value[me] === undefined) return false;
@@ -625,6 +741,12 @@ const threadNoVoice = computed(() => {
   const me = selfNickIn(activeChannelRoomJid.value);
   return !!me && authorAuthorityByNick.value[me]?.role === "visitor";
 });
+/** Whether the thread's room takes replies: an archived room takes none. */
+const threadWrite = computed(() => roomWriteState({
+  isDm: threadPanelIsDm.value,
+  channelArchived: waddles.currentChannel.value?.archived,
+  noVoice: threadNoVoice.value,
+}));
 function addPeopleToRoom() {
   ui.focusMemberSearch.value = true;
   ui.showMembers.value = true;
@@ -805,6 +927,18 @@ async function joinActiveRoomWithPassword(password: string) {
           />
         </div>
       </template>
+      <MeetingLinkPage
+        v-else-if="ui.activePage.value === 'meeting' && meetingEventId"
+        :event-id="meetingEventId"
+        :calendar="communityEvents.calendarItems.value"
+        :has-loaded="communityEvents.hasLoaded.value"
+        :error="communityEvents.error.value"
+        :open-room="openMeeting"
+        :is-room-archived="isRoomArchived"
+        @refresh="communityEvents.refresh()"
+        @open-events="openCommunitySurface('events')"
+        @open-nav="goBack()"
+      />
       <FeedPane
         v-else-if="ui.activeCommunitySurface.value === 'feed'"
         :entries="socialFeed.entries.value"
@@ -842,12 +976,18 @@ async function joinActiveRoomWithPassword(password: string) {
         :server-base-url="connectionStore.activeServerUrl"
         :session-id="connectionStore.session?.session_id ?? null"
         :find-master="communityEvents.findMaster"
+        :calendar="communityEvents.calendarItems.value"
         @refresh="communityEvents.refresh()"
-        @post="(input) => communityEvents.post(input)"
-        @edit="(id, input) => communityEvents.edit(id, input)"
+        :save="saveCommunityEvent"
         @open-event-conversation="openEventConversation"
+        :can-join-room="canJoinMeetingRoom"
+        @join-meeting="joinMeetingFromCalendar"
         @cancel-series="(id) => communityEvents.cancel(id)"
-        @cancel-instance="(uid, dtstart) => communityEvents.cancelInstance(uid, dtstart)"
+        :cancel-instance="communityEvents.cancelInstance"
+        :provision-meeting-room="communityEvents.addMeetingRoom"
+        :problem="communityEvents.problem.value"
+        :search-people="searchDmRecipients"
+        :contacts="rosterContacts.contacts.value"
         @rsvp="(event, partstat) => onCommunityRsvp(event, partstat)"
         @open-nav="goBack()"
       />
@@ -1165,7 +1305,8 @@ async function joinActiveRoomWithPassword(password: string) {
               :target-message-id="activeThreadTargetMessageId"
               :target-message-request-id="activeThreadTargetRequestId"
               :can-moderate="threadCanModerate"
-              :no-voice="threadNoVoice"
+              :no-voice="threadWrite.closed"
+              :archived="threadWrite.archived"
               @moderate-message="moderateActiveMessage"
               :link-preview-lookup="lookupActiveConversationLinkPreview"
               :link-preview-scope="threadPanelIsDm ? activeDmPeer?.peerJid ?? null : activeChannelRoomJid"

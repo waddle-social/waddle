@@ -20,7 +20,10 @@ const props = defineProps<{
   threadReplyCount: number;
   canPin: boolean;
   isPinned: boolean;
-  isSelf: boolean;
+  /** Offers Edit: the user's own message, in a room that takes changes. */
+  canEdit: boolean;
+  /** Offers the reactions. Off in a room that takes no changes. */
+  canReact: boolean;
   hideThreadAction?: boolean;
   /** Own message, or someone else's where the user moderates. */
   canDelete: boolean;
@@ -109,6 +112,7 @@ const pickerWrap = css({ position: "relative", display: "flex" });
     :role="reactionModeSelected ? 'status' : undefined"
     :aria-live="reactionModeSelected ? 'polite' : undefined"
   >
+    <template v-if="canReact">
     <AppTooltip v-for="(e, index) in quickEmojis" :key="e" :label="`React with ${e}`">
       <button
         type="button"
@@ -145,6 +149,7 @@ const pickerWrap = css({ position: "relative", display: "flex" });
         @close="emit('closePicker')"
       />
     </div>
+    </template>
     <AppTooltip v-if="canReply" label="Reply">
       <button
         type="button"
@@ -165,7 +170,7 @@ const pickerWrap = css({ position: "relative", display: "flex" });
         <MessageSquare aria-hidden="true" />
       </button>
     </AppTooltip>
-    <AppTooltip v-if="isSelf" label="Edit">
+    <AppTooltip v-if="canEdit" label="Edit">
       <button
         type="button"
         :class="btn"

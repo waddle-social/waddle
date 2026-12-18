@@ -12,7 +12,7 @@ import { barePeerJid } from "./jid";
 import { escapeXml } from "./extension-commands/xml";
 import {
   eventFromWasm,
-  rruleToWasm,
+  eventInputToWasm,
   type CommunityEvent,
   type CommunityEventInput,
   type PartStat,
@@ -600,16 +600,7 @@ export class PubsubManager {
    */
   async publishCommunityEvent(communityJid: string, input: CommunityEventInput): Promise<CommunityEvent> {
     const xmpp = await this.deps.requireConnectedXmpp();
-    const result = await xmpp.xcal_publish?.(communityJid, {
-      summary: input.summary,
-      ...(input.description ? { description: input.description } : {}),
-      ...(input.location ? { location: input.location } : {}),
-      ...(input.organizer ? { organizer: input.organizer } : {}),
-      ...(input.workspaceRoom ? { workspace_room: input.workspaceRoom } : {}),
-      ...(input.dtstart ? { dtstart: input.dtstart } : {}),
-      ...(input.dtend ? { dtend: input.dtend } : {}),
-      ...(input.rrule ? { rrule: rruleToWasm(input.rrule) } : {}),
-    });
+    const result = await xmpp.xcal_publish?.(communityJid, eventInputToWasm(input));
     if (!result) {
       throw new Error("xcal_publish returned no event");
     }
@@ -630,16 +621,7 @@ export class PubsubManager {
     const xmpp = await this.deps.requireConnectedXmpp();
     const exdates = input.exdates ?? [];
     const result = await xmpp.xcal_publish_item?.(communityJid, itemId, {
-      master: {
-        summary: input.summary,
-        ...(input.description ? { description: input.description } : {}),
-        ...(input.location ? { location: input.location } : {}),
-        ...(input.organizer ? { organizer: input.organizer } : {}),
-        ...(input.workspaceRoom ? { workspace_room: input.workspaceRoom } : {}),
-        ...(input.dtstart ? { dtstart: input.dtstart } : {}),
-        ...(input.dtend ? { dtend: input.dtend } : {}),
-        ...(input.rrule ? { rrule: rruleToWasm(input.rrule) } : {}),
-      },
+      master: eventInputToWasm(input),
       overrides: [],
       exdates,
     });

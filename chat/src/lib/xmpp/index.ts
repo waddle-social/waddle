@@ -66,7 +66,7 @@ export type {
   Rrule,
   Weekday,
 } from "./event-types";
-export { groupEventsWithRsvps } from "./event-types";
+export { eventInputFromMaster, groupEventsWithRsvps } from "./event-types";
 export {
   addDaysToDateString,
   calendarDateKey,

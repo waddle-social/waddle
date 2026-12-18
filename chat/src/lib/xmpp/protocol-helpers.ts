@@ -17,6 +17,11 @@ type HybridClient = Partial<WaddleClient> & {
 };
 
 export const FIELD_PIN_PERMISSION = "{urn:waddle:roomconfig}pinpermission";
+/**
+ * Read-only field of a meeting room's metadata form: `1` once the room is
+ * archived, closed to new activity (`urn:waddle:meeting:0`). No form sets it.
+ */
+export const FIELD_ARCHIVED = "{urn:waddle:roomconfig}archived";
 const FIELD_ROOM_NAME = "muc#roomconfig_roomname";
 const FIELD_ROOM_DESC = "muc#roomconfig_roomdesc";
 const FIELD_PUBLIC_ROOM = "muc#roomconfig_publicroom";

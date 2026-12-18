@@ -54,11 +54,13 @@ describe("useAccountCommunityJid", () => {
     } as unknown as BrowserXmppClient;
   }
 
-  test("uses the community service the account's server lists once ready", async () => {
+  const always = { sessionReady: () => true, online: () => true };
+
+  test("uses the community service the account's server lists once the session is ready", async () => {
     let asked = 0;
     const xmppClient = shallowRef<BrowserXmppClient | null>(client("feed.rawkode.chat", () => { asked += 1; }));
     const ready = ref(false);
-    const communityJid = useAccountCommunityJid(xmppClient, () => ready.value);
+    const communityJid = useAccountCommunityJid(xmppClient, { ...always, sessionReady: () => ready.value });
     await settle();
     expect(asked).toBe(0);
     expect(communityJid.value).toBeNull();
@@ -67,9 +69,31 @@ describe("useAccountCommunityJid", () => {
     expect(communityJid.value).toBe("feed.rawkode.chat");
   });
 
+  test("does not ask before the client is online, and asks when it is", async () => {
+    // The session is ready before the client has connected, and a client
+    // that is not connected names no services: asked then, the one
+    // question is wasted and the calendar has nowhere to publish.
+    const online = ref(false);
+    let asked = 0;
+    const xmppClient = shallowRef<BrowserXmppClient | null>({
+      accountServices: async () => {
+        asked += 1;
+        return online.value ? { muc: "muc.rawkode.chat", spaces: "spaces.rawkode.chat", community: "community.rawkode.chat" } : null;
+      },
+    } as unknown as BrowserXmppClient);
+    const communityJid = useAccountCommunityJid(xmppClient, { ...always, online: () => online.value });
+    await settle();
+    expect(asked).toBe(0);
+    expect(communityJid.value).toBeNull();
+    online.value = true;
+    await settle();
+    expect(asked).toBe(1);
+    expect(communityJid.value).toBe("community.rawkode.chat");
+  });
+
   test("is null when the deployment lists no community service, and resets with the client", async () => {
     const xmppClient = shallowRef<BrowserXmppClient | null>(client("community.rawkode.chat"));
-    const communityJid = useAccountCommunityJid(xmppClient, () => true);
+    const communityJid = useAccountCommunityJid(xmppClient, always);
     await settle();
     expect(communityJid.value).toBe("community.rawkode.chat");
     xmppClient.value = client(undefined);

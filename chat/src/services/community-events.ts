@@ -11,6 +11,7 @@
 import { computed, ref, type Ref } from "vue";
 import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import {
+  eventInputFromMaster,
   groupEventsWithRsvps,
   calendarDateKey,
   compareCalendarDateValues,
@@ -27,6 +28,15 @@ import {
   type CalendarMaster,
 } from "@/lib/xmpp/event-expansion";
 import { barePeerJid } from "@/lib/xmpp/jid";
+import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
+import { CALENDAR_NOT_READY, eventPublishProblem, isLastRemainingOccurrence, meetingCondition, publishChangesRoom } from "@/lib/xmpp/meeting-room";
+
+/**
+ * What cancelling one date did. `last-occurrence`: it is the only date left,
+ * so nothing was cancelled; cancelling it means cancelling the whole event,
+ * which the caller confirms and asks for with `cancelEvent`.
+ */
+export type CancelInstanceResult = "cancelled" | "last-occurrence" | "failed";
 
 /**
  * Whether `selfJid` is the organiser of `event`. `organizer` is an `xmpp:`
@@ -83,8 +93,12 @@ export function useCommunityEvents(
 ) {
   const events = ref<CommunityEvent[]>([]);
   const isLoading = ref(false);
+  /** A fetch has answered: an empty calendar is empty, not still loading. */
+  const hasLoaded = ref(false);
   const isPosting = ref(false);
   const error = ref<string | null>(null);
+  /** Why the last change to an event was not saved, in plain words. */
+  const problem = ref<string | null>(null);
   /** Whether this account is a community owner, asked at each refresh. */
   const isCommunityOwner = ref(false);
   const pageSize = options.pageSize ?? 200;
@@ -129,6 +143,7 @@ export function useCommunityEvents(
     if (!client || !jid) {
       events.value = [];
       isCommunityOwner.value = false;
+      hasLoaded.value = false;
       return false;
     }
     const requestId = ++fetchRequestId;
@@ -142,6 +157,7 @@ export function useCommunityEvents(
       if (requestId !== fetchRequestId || client !== xmppClient.value) return false;
       events.value = fetched;
       isCommunityOwner.value = owner;
+      hasLoaded.value = true;
       return true;
     } catch (err) {
       if (requestId === fetchRequestId) {
@@ -158,20 +174,33 @@ export function useCommunityEvents(
   async function post(input: CommunityEventInput): Promise<CommunityEvent | null> {
     const client = xmppClient.value;
     const jid = options.communityJid.value;
-    if (!client || !jid) return null;
     if (!input.summary.trim()) return null;
+    if (!client || !jid) {
+      problem.value = CALENDAR_NOT_READY;
+      return null;
+    }
     isPosting.value = true;
-    error.value = null;
+    problem.value = null;
     try {
       const event = await client.publishCommunityEvent(jid, input);
       events.value = [event, ...events.value.filter((e) => e.id !== event.id)];
+      refreshForRoom(event, null);
       return event;
     } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err);
+      problem.value = eventPublishProblem(err);
       return null;
     } finally {
       isPosting.value = false;
     }
+  }
+
+  /**
+   * The server names an event's private meeting room after it stores the
+   * event, so the answer to a publish does not hold it: read the calendar
+   * again whenever the publish can have changed the room.
+   */
+  function refreshForRoom(event: CommunityEvent, previous: CommunityEvent | null) {
+    if (publishChangesRoom(event, previous)) void refresh();
   }
 
   /**
@@ -185,20 +214,52 @@ export function useCommunityEvents(
   ): Promise<CommunityEvent | null> {
     const client = xmppClient.value;
     const jid = options.communityJid.value;
-    if (!client || !jid) return null;
     if (!input.summary.trim()) return null;
+    if (!client || !jid) {
+      problem.value = CALENDAR_NOT_READY;
+      return null;
+    }
     isPosting.value = true;
-    error.value = null;
+    problem.value = null;
+    const previous = events.value.find((e) => e.id === itemId) ?? null;
     try {
       const event = await client.updateCommunityEvent(jid, itemId, input);
       events.value = events.value.map((e) => (e.id === itemId ? event : e));
+      refreshForRoom(event, previous);
       return event;
     } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err);
+      problem.value = eventPublishProblem(err);
       return null;
     } finally {
       isPosting.value = false;
     }
+  }
+
+  /**
+   * Give the event `masterUid` a private meeting room: publish it again
+   * with the request, then read the calendar for the room the server made.
+   * Returns the room, or `null` when the request was refused (`problem`
+   * says why) or the room is not there yet.
+   */
+  async function addMeetingRoom(masterUid: string): Promise<string | null> {
+    const client = xmppClient.value;
+    const jid = options.communityJid.value;
+    const master = findMaster(masterUid);
+    if (!client || !jid || !master) return null;
+    if (master.dedicatedRoom && master.workspaceRoom) return master.workspaceRoom;
+    isPosting.value = true;
+    problem.value = null;
+    try {
+      await client.updateCommunityEvent(jid, master.id, { ...eventInputFromMaster(master), dedicatedRoom: true });
+    } catch (err) {
+      problem.value = eventPublishProblem(err);
+      return null;
+    } finally {
+      isPosting.value = false;
+    }
+    await refresh();
+    const stamped = findMaster(masterUid);
+    return stamped?.dedicatedRoom ? stamped.workspaceRoom ?? null : null;
   }
 
   /**
@@ -210,56 +271,61 @@ export function useCommunityEvents(
     const client = xmppClient.value;
     const jid = options.communityJid.value;
     if (!client || !jid || !itemId) return false;
+    problem.value = null;
     try {
       await client.retractCommunityEvent(jid, itemId);
       events.value = events.value.filter((e) => e.id !== itemId);
       return true;
     } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err);
+      problem.value = stanzaErrorContext(err).condition === "forbidden"
+        ? "Only the organiser, the community's owners and the room's admins can cancel this event."
+        : "Couldn't cancel the event. Check your connection and try again.";
       return false;
     }
   }
 
   /**
    * Cancel a single occurrence of a recurring event by appending the
-   * occurrence's DTSTART to the master's EXDATEs and re-publishing
-   * the master in place. Falls back to a full series retract when
-   * the master isn't recurring.
+   * occurrence's series date (for a moved date, where it was moved from)
+   * to the master's EXDATEs and re-publishing the master in place. Falls
+   * back to a full series retract when the master isn't recurring.
+   *
+   * Cancelling the last remaining date is cancelling the event, which the
+   * server refuses as a change of dates. That is not done unasked: the
+   * answer is `last-occurrence`, and the caller, once the user has agreed
+   * to cancel the whole event, asks again with `cancelEvent`. The server's
+   * own refusal (a calendar that is out of date here) is answered the same.
    */
   async function cancelInstance(
     masterUid: string,
-    instanceDtstart: CalendarDateValue,
-  ): Promise<boolean> {
-    const master = findMaster(masterUid);
-    if (!master) return false;
-    if (!master.rrule) {
-      return cancel(master.id);
-    }
+    seriesDate: CalendarDateValue,
+    cancelOptions: { cancelEvent?: boolean; nowMs?: number } = {},
+  ): Promise<CancelInstanceResult> {
+    const group = calendarItems.value.find((candidate) => candidate.master.uid === masterUid);
+    if (!group) return "failed";
+    const master = group.master;
+    const retract = async (): Promise<CancelInstanceResult> => ((await cancel(master.id)) ? "cancelled" : "failed");
+    if (!master.rrule || cancelOptions.cancelEvent) return retract();
+    if (isLastRemainingOccurrence(group, seriesDate, cancelOptions.nowMs ?? Date.now())) return "last-occurrence";
     const client = xmppClient.value;
     const jid = options.communityJid.value;
-    if (!client || !jid) return false;
+    if (!client || !jid) return "failed";
     const existing = new Map((master.exdates ?? []).map((value) => [calendarDateKey(value), value]));
-    existing.set(calendarDateKey(instanceDtstart), instanceDtstart);
+    existing.set(calendarDateKey(seriesDate), seriesDate);
     const nextExdates = [...existing.values()].sort(compareCalendarDateValues);
     isPosting.value = true;
-    error.value = null;
+    problem.value = null;
     try {
       const updated = await client.updateCommunityEvent(jid, master.id, {
-        summary: master.summary,
-        ...(master.description ? { description: master.description } : {}),
-        ...(master.location ? { location: master.location } : {}),
-        ...(master.organizer ? { organizer: master.organizer } : {}),
-        ...(master.workspaceRoom ? { workspaceRoom: master.workspaceRoom } : {}),
-        ...(master.dtstart ? { dtstart: master.dtstart } : {}),
-        ...(master.dtend ? { dtend: master.dtend } : {}),
-        ...(master.rrule ? { rrule: master.rrule } : {}),
+        ...eventInputFromMaster(master),
         exdates: nextExdates,
       });
       events.value = events.value.map((e) => (e.id === master.id ? updated : e));
-      return true;
+      return "cancelled";
     } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err);
-      return false;
+      if (meetingCondition(err) === "last-occurrence") return "last-occurrence";
+      problem.value = eventPublishProblem(err);
+      return "failed";
     } finally {
       isPosting.value = false;
     }
@@ -305,7 +371,9 @@ export function useCommunityEvents(
     fetchRequestId += 1;
     events.value = [];
     isCommunityOwner.value = false;
+    hasLoaded.value = false;
     error.value = null;
+    problem.value = null;
     isLoading.value = false;
     isPosting.value = false;
   }
@@ -315,11 +383,14 @@ export function useCommunityEvents(
     calendarItems,
     isCommunityOwner,
     isLoading,
+    hasLoaded,
     isPosting,
     error,
+    problem,
     refresh,
     post,
     edit,
+    addMeetingRoom,
     cancel,
     cancelInstance,
     findMaster,

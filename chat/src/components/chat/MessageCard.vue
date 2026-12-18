@@ -64,6 +64,7 @@ import {
 } from "./message-row-tap";
 import { useMessageActionSurfaces } from "./composables/use-message-action-surfaces";
 import { useMessageGestures } from "./composables/use-message-gestures";
+import { messageWriteActions } from "./message-write-actions";
 import { css, cx } from "styled-system/css";
 import { kicker, msg } from "styled-system/recipes";
 
@@ -131,6 +132,8 @@ const props = defineProps<{
   canModerate?: boolean;
   /** XEP-0045 §7.5: the current user has no voice here, so replying is not offered. */
   noVoice?: boolean;
+  /** The room is archived: its messages are read, not reacted to, edited, pinned or deleted. */
+  readOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -335,7 +338,7 @@ function closeEdit() {
 }
 
 watch(() => props.editRequest, (request) => {
-  if (request && props.message.isSelf) startEdit();
+  if (request && writeActions.value.canEdit) startEdit();
 });
 
 function submitEdit(
@@ -375,6 +378,7 @@ const {
 });
 
 function react(emoji: string) {
+  if (!writeActions.value.canReact) return;
   emit("react", props.message.id, emoji);
   closePicker(true);
   closeSheet();
@@ -394,9 +398,13 @@ function startEditFromMenu() {
 
 // Deleting asks first; Shift skips the question (desktop).
 const confirmDeleteOpen = ref(false);
-const canDelete = computed(() =>
-  props.message.isSelf || !!(props.canModerate && props.message.replyableId),
-);
+const writeActions = computed(() => messageWriteActions({
+  isSelf: props.message.isSelf,
+  canModerate: !!(props.canModerate && props.message.replyableId),
+  canPin: !!(props.canPinMessages && props.message.id),
+  readOnly: !!props.readOnly,
+}));
+const canDelete = computed(() => writeActions.value.canDelete);
 const deletePreview = computed(() => {
   if (!props.message.isSelf) return `Delete this message from ${authorLabel.value} for everyone?`;
   const body = props.message.body.trim();
@@ -1146,8 +1154,8 @@ watch(bubbleEl, (row, previous) => {
       :reactions="message.reactions"
       :current-user="currentUser"
       :reactor-label="reactorLabel"
-      :can-add="!isUnsent"
-      @react="(emoji) => emit('react', message.id, emoji)"
+      :can-add="!isUnsent && writeActions.canReact"
+      @react="react"
       @add="addReaction"
       @hold-chip="(held) => (reactionChipHeld = held)"
     />
@@ -1166,9 +1174,10 @@ watch(bubbleEl, (row, previous) => {
       :reaction-mode-selected="reactionModeSelected ?? false"
       :can-reply="canReplyToMessage"
       :thread-reply-count="threadReplyCountValue"
-      :can-pin="!!(canPinMessages && message.id)"
+      :can-pin="writeActions.canPin"
       :is-pinned="isPinned ?? false"
-      :is-self="message.isSelf"
+      :can-edit="writeActions.canEdit"
+      :can-react="writeActions.canReact"
       :hide-thread-action="threadActionHidden"
       :can-delete="canDelete"
       @react="react"
@@ -1262,9 +1271,10 @@ watch(bubbleEl, (row, previous) => {
     :open="sheetOpen"
     :can-reply="canReplyToMessage"
     :thread-reply-count="threadReplyCountValue"
-    :can-pin="!!(canPinMessages && message.id)"
+    :can-pin="writeActions.canPin"
     :is-pinned="isPinned ?? false"
-    :is-self="message.isSelf"
+    :can-edit="writeActions.canEdit"
+    :can-react="writeActions.canReact"
     :hide-thread-action="threadActionHidden"
     :can-delete="canDelete"
     :reactions="sheetReactions"

@@ -13,7 +13,10 @@ const props = defineProps<{
   threadReplyCount: number;
   canPin: boolean;
   isPinned: boolean;
-  isSelf: boolean;
+  /** Offers Edit: the user's own message, in a room that takes changes. */
+  canEdit: boolean;
+  /** Offers the reactions. Off in a room that takes no changes. */
+  canReact: boolean;
   hideThreadAction?: boolean;
   /** Own message, or someone else's where the user moderates. */
   canDelete: boolean;
@@ -144,7 +147,7 @@ watch(
         </div>
 
         <template v-if="sheetView === 'actions'">
-          <div :class="c.reactions">
+          <div v-if="canReact" :class="c.reactions">
             <button
               v-for="e in quickEmojis"
               :key="`sheet-${e}`"
@@ -191,7 +194,7 @@ watch(
             <span>{{ threadReplyCount > 0 ? "Open thread" : "Reply in thread" }}</span>
           </button>
           <button
-            v-if="isSelf"
+            v-if="canEdit"
             type="button"
             :class="c.row"
             @click="emit('edit')"

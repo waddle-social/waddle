@@ -31,6 +31,11 @@ export interface ChannelSummary {
    * `{urn:waddle:roomconfig}pinpermission` field. Default
    * `admins-only`. */
   pinPermission?: PinPermission;
+  /**
+   * The room is archived: a meeting room closed to new messages, calls
+   * and planning changes. It can still be opened and read.
+   */
+  archived?: boolean;
   /** Canonical domain of the server hosting the room, for a room outside this deployment. */
   remoteHost?: string;
   /** The user left this home room: Browse rooms lists it, the sidebar does not. */

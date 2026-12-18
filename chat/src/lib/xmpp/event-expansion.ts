@@ -23,7 +23,7 @@ import {
   calendarDateKey,
   calendarDateStartMs,
   dateTimeValue,
-  eventBounds,
+  eventRunningEndMs,
 } from "./event-calendar";
 import type { CalendarDateValue, CommunityEvent, Weekday } from "./event-types";
 
@@ -59,14 +59,35 @@ interface ExpandInstancesOptions {
 
 /**
  * Expand a CalendarMaster into upcoming `CommunityEvent` instances.
- * Occurrences whose effective end is not after `nowMs` are dropped,
- * so ongoing spanning events are retained. The returned list is
+ * Occurrences that are over by `nowMs` are dropped (`eventRunningEndMs`),
+ * so ongoing ones are retained, including one with no end time. The returned list is
  * sorted ascending by DTSTART.
  */
 export function expandInstances(
   group: CalendarMaster,
   options: ExpandInstancesOptions = {},
 ): CommunityEvent[] {
+  return walkSeries(group, options).instances;
+}
+
+/** What a walk of a series found, and whether it saw the series end. */
+interface SeriesWalk {
+  instances: CommunityEvent[];
+  /**
+   * The walk reached the end the rule itself sets: its COUNT was used up
+   * or its UNTIL was passed. `false` when the walk stopped for any other
+   * reason (the horizon, the number asked for, the step limit), so later
+   * dates may exist that it did not see. An event that does not repeat
+   * has ended once its one date is looked at.
+   */
+  ended: boolean;
+}
+
+/** [`expandInstances`], also saying whether the series was walked to its end. */
+export function walkSeries(
+  group: CalendarMaster,
+  options: ExpandInstancesOptions = {},
+): SeriesWalk {
   const { master, overrides } = group;
   const nowMs = options.nowMs ?? Date.now();
   const horizonMs = options.horizonMs ?? nowMs + 365 * DAY_MS;
@@ -75,11 +96,11 @@ export function expandInstances(
   const dtstart = master.dtstart;
   if (!dtstart) {
     // No timeline anchor — surface the master as-is so it still renders.
-    return [{ ...master }];
+    return { instances: [{ ...master }], ended: true };
   }
   if (!master.rrule) {
-    if ((eventBounds(master)?.endMs ?? 0) <= nowMs) return [];
-    return [{ ...master }];
+    if ((eventRunningEndMs(master) ?? 0) <= nowMs) return { instances: [], ended: true };
+    return { instances: [{ ...master }], ended: true };
   }
 
   const exdateSet = new Set((master.exdates ?? []).map(calendarDateKey));
@@ -120,7 +141,7 @@ export function expandInstances(
         const instance = override
           ? applyOverride(master, override, cursor)
           : occurrenceFromMaster(master, cursor);
-        if ((eventBounds(instance)?.endMs ?? 0) > nowMs) {
+        if ((eventRunningEndMs(instance) ?? 0) > nowMs) {
           out.push(instance);
           emitted += 1;
         }
@@ -128,7 +149,7 @@ export function expandInstances(
     }
     cursor = advance(cursor, rrule.freq, interval);
   }
-  return out;
+  return { instances: out, ended: candidates >= countCap || calendarDateStartMs(cursor) > until };
 }
 
 /**
@@ -238,7 +259,8 @@ function occurrenceFromMaster(master: CommunityEvent, dtstart: CalendarDateValue
   };
 }
 
-function applyOverride(
+/** The occurrence of `master` at `recurrenceId`, as `override` changes it. */
+export function applyOverride(
   master: CommunityEvent,
   override: CommunityEvent,
   recurrenceId: CalendarDateValue,

@@ -777,6 +777,8 @@ function sanitizeRoutePath(path: string): string {
       return segments.length > 1 ? "/admin/:panel" : "/admin";
     case "dm":
       return segments.length > 1 ? "/dm/:user" : "/dm";
+    case "meet":
+      return segments.length > 1 ? "/meet/:event" : "/meet";
     case "events":
     case "feed":
     case "settings":

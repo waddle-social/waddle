@@ -63,6 +63,8 @@ const props = withDefaults(defineProps<{
   disabled: boolean;
   /** XEP-0045 §7.5: no voice in this room; `disabled` is also set. */
   noVoice?: boolean;
+  /** The room is archived, closed to new messages; `disabled` is also set. */
+  archived?: boolean;
   mentionCandidates: MentionCandidate[];
   slowModeCooldown: number;
   uploadProgress: { uploading: boolean; progress: number; filename: string };
@@ -281,6 +283,7 @@ const editorPlaceholder = computed(() =>
     placeholder: props.placeholder,
     channelName: props.channelName,
     noVoice: props.noVoice,
+    archived: props.archived,
   }),
 );
 

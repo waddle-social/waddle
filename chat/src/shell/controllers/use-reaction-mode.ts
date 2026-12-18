@@ -93,6 +93,9 @@ export function useReactionMode(deps: ReactionModeDeps) {
 
   function activeReactionTarget(): ReactionModeTarget | null {
     if (ui.activePage.value !== "chat") return null;
+    // An archived room takes no changes, and a reaction is one: its
+    // messages and threads are no target.
+    if (ui.sidebarMode.value === "channels" && waddles.currentChannel.value?.archived) return null;
     if (ui.sidebarMode.value === "channels" && activeRightPanel.value === "thread" && activeThreadStack.value.length > 0) return "thread";
     if (ui.sidebarMode.value === "dms" && activeDmPeer.value) return "main";
     if (ui.sidebarMode.value === "channels" && waddles.currentChannel.value) return "main";
@@ -127,7 +130,8 @@ export function useReactionMode(deps: ReactionModeDeps) {
   function reactToSelectedMessage(emoji: string) {
     const messageId = reactionModeSelectedMessageId.value;
     if (!messageId) return;
-    reactMessage(messageId, emoji);
+    // The room may have been archived since the mode was entered.
+    if (activeReactionTarget()) reactMessage(messageId, emoji);
     exitReactionMode();
   }
 

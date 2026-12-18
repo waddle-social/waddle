@@ -140,10 +140,12 @@ export function useChatAppController() {
   // calendar nodes: the one the account's own domain lists, as the shared
   // client discovers it. Kept distinct from the spaces service so the
   // spaces sidebar enumerates only real community spaces.
-  const communityJid = useAccountCommunityJid(
-    xmppClient,
-    () => connectionStore.appState === "ready",
-  );
+  // The session is ready before the client has connected, and a client
+  // that is not connected has no services to name: ask once it is online.
+  const communityJid = useAccountCommunityJid(xmppClient, {
+    sessionReady: () => connectionStore.appState === "ready",
+    online: () => messaging.xmppStatus.value.state === "online",
+  });
   const socialFeed = useSocialFeed(xmppClient, { communityJid });
   // XEP-0501 stories live on each account's own PEP node: read the user's
   // own and those of the contacts the user is subscribed to.
@@ -249,6 +251,7 @@ export function useChatAppController() {
       case "rooms": return "Browse rooms";
       case "settings": return "Settings";
       case "admin": return "Server admin";
+      case "meeting": return "Meeting";
       case "dashboard": return null;
     }
     if (conversation.isActiveDirectDmSurface()) {
