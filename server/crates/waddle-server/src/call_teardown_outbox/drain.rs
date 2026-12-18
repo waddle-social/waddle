@@ -1135,6 +1135,44 @@ async fn execute_muc_authorization_recheck(
             RecheckedProviderAction::Teardown
         }
     };
+    // Once logical authorization has ended, clear the exact provider's local
+    // registration and revoke its locally minted credentials under the same
+    // identity reservation. No second provider RPC: the durable intent owns
+    // that. False when the binding's provider is gone.
+    let clear_local_registration = |outcome: &RecheckedProviderAction| {
+        if !matches!(
+            outcome,
+            RecheckedProviderAction::Teardown
+                | RecheckedProviderAction::VoluntaryTeardown
+                | RecheckedProviderAction::RemoveParticipant
+        ) {
+            return true;
+        }
+        let media_identity = Identity::from_jid(identity.clone());
+        let mut observed = ObservedCallSids::new(job.intent.room_sid.clone(), None);
+        observed.binding_id = Some(binding_id);
+        manager
+            .router()
+            .with_binding_service(&job.intent.call_id, binding_id, |sfu| {
+                if let Some(expected) = occupant {
+                    let _ = sfu.note_participant_left_if_occupant_matches(
+                        &job.intent.call_id,
+                        &media_identity,
+                        Some(&observed),
+                        expected,
+                        waddle_sfu::UnboundOccupantPolicy::Keep,
+                        waddle_sfu::SidEvidence::NotSignaling,
+                    );
+                } else {
+                    let _ = sfu.note_participant_left(
+                        &job.intent.call_id,
+                        &media_identity,
+                        Some(&observed),
+                    );
+                }
+            })
+            .is_some()
+    };
     let authorize = async {
         let registry = state.room_registry_of(room_jid);
         let authority = || {
@@ -1144,8 +1182,25 @@ async fn execute_muc_authorization_recheck(
                 })
                 .reply_timeout(ROOM_OWNERSHIP_LOOKUP_TIMEOUT)
         };
-        let Ok(TerminalMujiRoomAuthority::Local(actor)) = authority().await else {
-            return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
+        let actor = match authority().await {
+            Ok(TerminalMujiRoomAuthority::Local(actor)) => actor,
+            // Loaded nowhere: MUC occupancy lives only in a loaded room, and
+            // a call participant must be an occupant, so nobody here is still
+            // entitled to the call. Proven again just before the provider
+            // action, so a room loaded and rejoined meanwhile wins (#3725).
+            Ok(TerminalMujiRoomAuthority::Absent) => {
+                if !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Absent)) {
+                    return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
+                }
+                let outcome = teardown_action();
+                if !clear_local_registration(&outcome) {
+                    return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
+                }
+                return outcome;
+            }
+            Ok(TerminalMujiRoomAuthority::Pending) | Err(_) => {
+                return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
+            }
         };
         let outcome = match derive_current_voice(state, room_jid, identity).await {
             VoiceDerivation::NotOccupant => teardown_action(),
@@ -1198,43 +1253,8 @@ async fn execute_muc_authorization_recheck(
         {
             return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
-        if matches!(
-            &outcome,
-            RecheckedProviderAction::Teardown
-                | RecheckedProviderAction::VoluntaryTeardown
-                | RecheckedProviderAction::RemoveParticipant
-        ) {
-            // Logical authorization has ended. Clear the exact provider's
-            // local registration and revoke its locally minted credentials
-            // under the same identity reservation. Do not schedule a second
-            // provider RPC: the durable intent immediately below owns that.
-            let media_identity = Identity::from_jid(identity.clone());
-            let mut observed = ObservedCallSids::new(job.intent.room_sid.clone(), None);
-            observed.binding_id = Some(binding_id);
-            if manager
-                .router()
-                .with_binding_service(&job.intent.call_id, binding_id, |sfu| {
-                    if let Some(expected) = occupant {
-                        let _ = sfu.note_participant_left_if_occupant_matches(
-                            &job.intent.call_id,
-                            &media_identity,
-                            Some(&observed),
-                            expected,
-                            waddle_sfu::UnboundOccupantPolicy::Keep,
-                            waddle_sfu::SidEvidence::NotSignaling,
-                        );
-                    } else {
-                        let _ = sfu.note_participant_left(
-                            &job.intent.call_id,
-                            &media_identity,
-                            Some(&observed),
-                        );
-                    }
-                })
-                .is_none()
-            {
-                return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
-            }
+        if !clear_local_registration(&outcome) {
+            return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
         }
         outcome
     };

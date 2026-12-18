@@ -1408,7 +1408,33 @@ mod tests {
     }
 
     #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn bound_moderation_removes_participant_of_a_room_loaded_nowhere() {
+        // #3725: a server restart (or an evicted room actor) leaves the room
+        // loaded on no node when the queued recheck runs.
+        recheck_removal(UntrackedRemoval::Moderation, RoomAtRecheck::LoadedNowhere).await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn bound_eviction_removes_participant_of_a_room_loaded_nowhere() {
+        recheck_removal(UntrackedRemoval::Eviction, RoomAtRecheck::LoadedNowhere).await;
+    }
+
+    /// Where the room is when the queued recheck runs.
+    #[cfg(feature = "test-support")]
+    enum RoomAtRecheck {
+        Loaded { rejoins: bool },
+        LoadedNowhere,
+    }
+
+    #[cfg(feature = "test-support")]
     async fn recheck_untracked_removal(via: UntrackedRemoval, rejoins: bool) {
+        recheck_removal(via, RoomAtRecheck::Loaded { rejoins }).await;
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn recheck_removal(via: UntrackedRemoval, room_at_recheck: RoomAtRecheck) {
         use self::durable_moderation_fixture::{provider, RecoveryAdmin};
         use crate::server::tenancy_bootstrap::TenantManifestSpec;
         use crate::test_support::{
@@ -1443,16 +1469,22 @@ mod tests {
                 media_access: None,
             });
         assert!(!provider.service.has_call_participant(&call, &identity));
-        let actor = state
-            .room_registry_of(&room)
-            .ask(CreateRoom {
-                room_jid: room.clone(),
-                waddle_id: "fixture".into(),
-                channel_id: "fixture".into(),
-                config: waddle_xmpp::muc::RoomConfig::default(),
-            })
-            .await
-            .expect("room owner");
+        let rejoins = matches!(room_at_recheck, RoomAtRecheck::Loaded { rejoins: true });
+        let actor = match room_at_recheck {
+            RoomAtRecheck::Loaded { .. } => Some(
+                state
+                    .room_registry_of(&room)
+                    .ask(CreateRoom {
+                        room_jid: room.clone(),
+                        waddle_id: "fixture".into(),
+                        channel_id: "fixture".into(),
+                        config: waddle_xmpp::muc::RoomConfig::default(),
+                    })
+                    .await
+                    .expect("room owner"),
+            ),
+            RoomAtRecheck::LoadedNowhere => None,
+        };
 
         match via {
             UntrackedRemoval::Moderation => converge_moderation_deltas_from_room_effect(
@@ -1471,7 +1503,7 @@ mod tests {
             }
         }
 
-        if rejoins {
+        if let (true, Some(actor)) = (rejoins, actor.as_ref()) {
             actor
                 .ask(Join {
                     session: OccupancySessionGeneration::mint(),
