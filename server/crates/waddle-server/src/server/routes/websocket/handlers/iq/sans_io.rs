@@ -749,6 +749,11 @@ enum FollowupResolution {
     NotFollowup,
     Missing,
     Bound(crate::call_binding::CallBinding),
+    /// A 1:1 hang-up between two parties the live durable binding admitted,
+    /// while the in-memory registry knows neither: a server restarted, and
+    /// the registry is rebuilt from the provider only later (#3719). The
+    /// terminate is forwarded to the peer; there is no registration to undo.
+    AdmittedUnregistered,
 }
 
 /// Resolve both legacy direct-party candidates without modifying the provider,
@@ -836,6 +841,41 @@ async fn resolve_bound_followups(
             }
         }
     }
+    if jingle.action == Action::SessionTerminate
+        && resolved
+            .iter()
+            .all(|(_, participants)| participants.is_empty())
+    {
+        let live: Vec<_> = resolved
+            .iter()
+            .map(|(binding, _)| binding)
+            .filter(|binding| {
+                binding.end.is_none() && binding.termination_requested_at_ms.is_none()
+            })
+            .collect();
+        if !live.is_empty() {
+            // Each such terminate costs a durable read; charge it first.
+            if let Err(exceeded) = state
+                .deps
+                .protocol
+                .direct_unregistered_terminate_rate_limit
+                .check_and_record(&full_jid.to_bare())
+            {
+                tracing::warn!(jid = %full_jid.to_bare(), %exceeded, "rate-limit dropped session-terminate");
+                return Err(Box::new(StanzaError::new(
+                    xmpp_parsers::stanza_error::ErrorType::Wait,
+                    xmpp_parsers::stanza_error::DefinedCondition::PolicyViolation,
+                    "en",
+                    "session-terminate rate limit exceeded",
+                )));
+            }
+        }
+        for binding in live {
+            if admitted_both(manager, binding, &sender_identity, &peer_identity).await {
+                return Ok(FollowupResolution::AdmittedUnregistered);
+            }
+        }
+    }
     let selected = if jingle.action == Action::SessionTerminate {
         resolved
             .iter()
@@ -860,6 +900,30 @@ async fn resolve_bound_followups(
             FollowupResolution::Bound(binding.clone())
         }),
     )
+}
+
+/// Whether the live durable `binding` admitted both `sender` and `peer`.
+/// Read only for a hang-up the registry cannot place; an unreadable record
+/// is no proof, and the hang-up is answered as before.
+async fn admitted_both(
+    manager: &crate::call_binding_runtime::CallBindingManager,
+    binding: &crate::call_binding::CallBinding,
+    sender: &Identity,
+    peer: &Identity,
+) -> bool {
+    match manager
+        .participant_snapshot_for_call(&binding.call_id, binding.id)
+        .await
+    {
+        Ok(Some(snapshot)) => {
+            snapshot.has_admission_for(sender) && snapshot.has_admission_for(peer)
+        }
+        Ok(None) => false,
+        Err(error) => {
+            tracing::debug!(%error, call = %binding.call_id, "no durable admissions for a 1:1 hang-up");
+            false
+        }
+    }
 }
 
 /// Whether any serialized reply frame is an IQ of `type='error'`.
@@ -1305,6 +1369,36 @@ async fn handle_sans_io_iq_with_relay_override(
             match followup {
                 FollowupResolution::Missing => {
                     waddle_xmpp::protocol::handlers::jingle::unknown_session_reply(iq)
+                }
+                FollowupResolution::AdmittedUnregistered => {
+                    // The same fence as a bound follow-up: the sender's
+                    // connection must still own its resource.
+                    let current = conn_state.registry_owner.is_some_and(|owner| {
+                        state
+                            .deps
+                            .protocol
+                            .connection_registry
+                            .local_binding_permit_if_owner(full_jid, owner)
+                            .is_some_and(|permit| permit.is_active())
+                    });
+                    match iq.to() {
+                        Some(peer) if current => {
+                            waddle_xmpp::protocol::handlers::jingle::forward_to_peer(
+                                iq,
+                                peer.clone(),
+                                full_jid,
+                            )
+                        }
+                        Some(_) => {
+                            return Some(vec![build_iq_error_xml_typed(
+                                id,
+                                response_from,
+                                response_to,
+                                forbidden_iq_error("resource binding changed before Jingle action"),
+                            )]);
+                        }
+                        None => waddle_xmpp::protocol::handlers::jingle::unknown_session_reply(iq),
+                    }
                 }
                 FollowupResolution::Bound(binding) => {
                     terminate_binding = Some(binding.id);

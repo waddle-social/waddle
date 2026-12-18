@@ -1270,6 +1270,175 @@ async fn cold_manager_restart_restores_dedicated_incumbent_and_preserves_configu
     ));
 }
 
+/// A 1:1 hang-up IQ: `session-terminate` with reason `success`.
+fn hang_up(from: &FullJid, to: &FullJid, sid: &str) -> Iq {
+    let mut payload: Element = Jingle::new(Action::SessionTerminate, SessionId(sid.into())).into();
+    payload.append_child(
+        Element::builder("reason", waddle_xmpp::xep::xep0166::NS_JINGLE)
+            .append(Element::builder("success", waddle_xmpp::xep::xep0166::NS_JINGLE).build())
+            .build(),
+    );
+    Iq::Set {
+        from: Some(from.clone().into()),
+        to: Some(to.clone().into()),
+        id: format!("hang-up-{sid}"),
+        payload,
+    }
+}
+
+/// What reaches `peer`'s connection while `from` sends `request`: the
+/// first Jingle `session-terminate`, if one arrives within a second.
+async fn terminate_reaching(
+    state: &WebSocketState,
+    from: &FullJid,
+    peer: &FullJid,
+    request: Iq,
+) -> (Vec<String>, Option<Element>) {
+    let (sender, mut receiver) = tokio::sync::mpsc::channel::<OutboundStanza>(8);
+    let _owner = register_test_connection(state, peer, sender).await;
+    let receive = async {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let outbound = receiver.recv().await.expect("peer connection open");
+                if let waddle_xmpp::Stanza::Iq(iq) = outbound.stanza {
+                    let element = Element::from(*iq);
+                    if element
+                        .get_child("jingle", waddle_xmpp::xep::xep0166::NS_JINGLE)
+                        .is_some_and(|jingle| jingle.attr("action") == Some("session-terminate"))
+                    {
+                        break element;
+                    }
+                }
+            }
+        })
+        .await
+        .ok()
+    };
+    tokio::join!(dispatch_bound_iq(state, from, request), receive)
+}
+
+#[tokio::test]
+async fn a_one_to_one_hang_up_right_after_a_restart_reaches_the_peer() {
+    // #3719: the registry of who is in a 1:1 call is in memory and starts
+    // empty after a restart. The durable binding still says who was let in.
+    use waddle_tenancy::tenant_db::{build_template, TenantDb, TenantDbOptions};
+    use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+
+    let fixture = tempfile::tempdir().expect("fixture directory");
+    let path = fixture.path().join("tenant.db");
+    build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+        .await
+        .expect("tenant baseline");
+    let options = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
+    let bob: FullJid = "bob@example.com/web".parse().expect("bob");
+    let carol: FullJid = "carol@example.com/web".parse().expect("carol");
+    let sid = "hang-up-after-restart";
+    let call = call_id(sid);
+
+    {
+        let db = Database::from_tenant_db(
+            "hang-up-before-restart",
+            TenantDb::open(&path, options.clone())
+                .await
+                .expect("open tenant"),
+        );
+        let (descriptor, shared, _) = provider();
+        let (state, database, manager) = websocket_state_with_durable_calls_on_database(
+            descriptor,
+            Arc::clone(&shared),
+            &manifest(true),
+            None,
+            db,
+            Duration::from_secs(60),
+        )
+        .await;
+        for account in ["alice", "bob", "carol"] {
+            seed_local_account(&state, account).await;
+        }
+        let store = CallBindingStore::new(database.clone());
+        let initiate = jingle_iq(
+            &alice,
+            bob.clone().into(),
+            sid,
+            Action::SessionInitiate,
+            None,
+        );
+        let binding = assert_forwarded_bound_token(
+            &state,
+            &store,
+            &alice,
+            &bob,
+            initiate,
+            &call,
+            SHARED_PROVIDER,
+        )
+        .await;
+        let accept = jingle_iq(&bob, alice.clone().into(), sid, Action::SessionAccept, None);
+        assert_eq!(
+            assert_forwarded_bound_token(
+                &state,
+                &store,
+                &bob,
+                &alice,
+                accept,
+                &call,
+                SHARED_PROVIDER
+            )
+            .await,
+            binding
+        );
+        drop(store);
+        drop(manager);
+        drop(state);
+        database.close().await.expect("close first database owner");
+    }
+
+    let reopened = Database::from_tenant_db(
+        "hang-up-after-restart",
+        TenantDb::open(&path, options)
+            .await
+            .expect("reopen same tenant file"),
+    );
+    let (descriptor, fresh_shared, _) = provider();
+    let (state, _database, _manager) = websocket_state_with_durable_calls_on_database(
+        descriptor,
+        Arc::clone(&fresh_shared),
+        &manifest(true),
+        None,
+        reopened,
+        Duration::from_secs(60),
+    )
+    .await;
+    assert!(
+        fresh_shared.service.direct_call_parties(&call).is_empty(),
+        "the restarted server knows no party of the call yet"
+    );
+
+    // Someone who was never let into the call cannot end it for the others.
+    let (replies, forwarded) =
+        terminate_reaching(&state, &carol, &bob, hang_up(&carol, &bob, sid)).await;
+    assert!(
+        forwarded.is_none(),
+        "an outsider's hang-up must not reach bob"
+    );
+    assert_rejected(&replies);
+
+    let (replies, forwarded) =
+        terminate_reaching(&state, &alice, &bob, hang_up(&alice, &bob, sid)).await;
+    let forwarded = forwarded.expect("alice's hang-up reaches bob");
+    assert_eq!(forwarded.attr("from"), Some(alice.as_str()));
+    assert_eq!(forwarded.attr("to"), Some(bob.as_str()));
+    let jingle = forwarded
+        .get_child("jingle", waddle_xmpp::xep::xep0166::NS_JINGLE)
+        .expect("Jingle payload");
+    assert_eq!(jingle.attr("sid"), Some(sid));
+    assert!(
+        replies.is_empty(),
+        "bob's client answers the forwarded terminate, not the server: {replies:?}"
+    );
+}
+
 #[tokio::test]
 async fn direct_policy_and_rate_refusals_do_not_probe_or_bind_provider() {
     use waddle_xmpp::protocol::handlers::session_initiate_rate_limit::DEFAULT_MAX_INITIATES;

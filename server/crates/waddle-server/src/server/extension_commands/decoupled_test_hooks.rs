@@ -366,6 +366,7 @@ pub async fn build_websocket_state_for_test(
                 extensions,
                 bot_avatars: Arc::new(BotAvatars::default()),
                 dispatcher: Arc::new(dispatcher),
+                direct_unregistered_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 muji_pre_dispatch_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 muji_pre_dispatch_action_rate_limit: Arc::new(MujiActionRateLimit::with_defaults()),
                 pubsub_storage,

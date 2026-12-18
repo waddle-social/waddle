@@ -1682,6 +1682,7 @@ mod tests {
 
 mod implementation;
 pub use implementation::calls_mixer_jid;
+pub use implementation::forward_to_peer;
 pub use implementation::room_is_on_local_muc_service;
 pub use implementation::scoped_call_id;
 pub use implementation::unknown_session_reply;

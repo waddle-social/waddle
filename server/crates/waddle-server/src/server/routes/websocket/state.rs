@@ -1602,6 +1602,10 @@ pub struct ProtocolServices {
     /// before room-locality checks or cross-node relays fan out work.
     pub muji_pre_dispatch_terminate_rate_limit:
         Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit>,
+    /// Budget for a 1:1 `session-terminate` that the in-memory registry cannot
+    /// place, charged before the durable binding is read to decide it (#3719).
+    pub direct_unregistered_terminate_rate_limit:
+        Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit>,
     /// Muji control-plane budget, including initiate discovery, checked before
     /// membership/locality lookup or relay. The handler retains its separate
     /// publication/mutating-terminate budgets.
