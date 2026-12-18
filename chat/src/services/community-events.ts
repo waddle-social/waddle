@@ -12,6 +12,7 @@ import { computed, ref, type Ref } from "vue";
 import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import {
   eventInputFromMaster,
+  keptOverrides,
   groupEventsWithRsvps,
   calendarDateKey,
   compareCalendarDateValues,
@@ -231,8 +232,12 @@ export function useCommunityEvents(
     problem.value = null;
     const previous = events.value.find((e) => e.id === itemId) ?? null;
     try {
-      const event = await client.updateCommunityEvent(jid, itemId, { ...input, overrides: storedOverrides(itemId) });
-      events.value = events.value.map((e) => (e.id === itemId ? event : e));
+      const published = { ...input, overrides: storedOverrides(itemId) };
+      const event = await client.updateCommunityEvent(jid, itemId, published);
+      // The moved dates the edit could not keep are gone from the item too.
+      const kept = new Set(keptOverrides(published).map((override) => override.id));
+      const dropped = new Set(published.overrides.filter((override) => !kept.has(override.id)).map((override) => override.id));
+      events.value = events.value.flatMap((e) => (e.id === itemId ? [event] : dropped.has(e.id) ? [] : [e]));
       refreshForRoom(event, previous);
       return event;
     } catch (err) {

@@ -614,6 +614,17 @@ describe("a republish keeps the event's moved dates (#3733)", () => {
     expect(sent(client).overrides).toEqual([moved]);
   });
 
+  test("a moved date an edit dropped is not sent again by a later edit", async () => {
+    const client = makeClient([master, moved]);
+    const events = service(client);
+    await events.refresh();
+    const { rrule: _rrule, ...once } = master;
+    await events.edit("evt-series", once);
+    await events.edit("evt-series", master);
+    const second = client.updateCommunityEvent.mock.calls[1]?.[2] as CommunityEventInput;
+    expect(second.overrides).toEqual([]);
+  });
+
   test("an event with no moved dates sends none", async () => {
     const client = makeClient([master]);
     const events = service(client);
