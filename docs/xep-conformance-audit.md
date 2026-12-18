@@ -146,6 +146,7 @@ or advertises. One row per XEP. Each gap becomes an isolated PR.
 | 0511 | Link Metadata                                        | rdf:Description (OGP) payload      |   -   |   Y    |    Y    | unaudited  | Tests: `waddle-xmpp/tests/xep0511_link_metadata.rs`, `waddle-server/tests/xep0511_s2s_account_link_metadata_ws.rs`. |
 | 0513 | Intentional Mention Markup                           | urn:xmpp:mentions:0                |   Y   |   Y    |    Y    | fixed      | Plus `#channel` profile. Mentions are carried as `<mention type target active/>` inside XEP-0394 `<markup><span start end>`; Waddle-only `jid`/`uri`/`noping` moved to a sibling `urn:waddle:mentions:0` element (#2683). Client sends `@everyone` as `#channel` and `@here` as `#channel` with `active='true'`; the removed permissions IQ/form (`<query/>` in `urn:xmpp:mentions:0`) is no longer answered, and the count cap is local abuse-mitigation policy. |
 | —    | (Waddle) Call lifecycle reports                      | urn:waddle:call-lifecycle:0        |  Y  |  Y   |   Y   | fixed      | Closed-set client operational reports; counted and acknowledged without call-state changes. Dedicated `xep_waddle_call_lifecycle` and `calls_e2e_ws` coverage. |
+| —    | (Waddle) Call token refresh                          | urn:waddle:call-token:0            |  Y  |  Y   |   Y   | fixed      | A party of a live 1:1 call gets a fresh LiveKit join token from its own server after leaving LiveKit (#3721). Coverage in `call_binding_production::call_token_refresh`. |
 | —    | (Waddle) Call participant notices                     | urn:waddle:call-notice:0           |  -  |  Y   |   Y   | unaudited  | Room-authored messages carry a readable body and a stable notice code with named text values. Coverage in `xep_waddle_call_notice` and `call_binding_production::participant_notices`. |
 | —    | (Waddle) Inference credential lifecycle              | urn:waddle:credential:1            |  Y  |  Y   |   Y   | fixed      | Server-domain IQ-only client-sealed credential lifecycle (subkey fetch, device enrollment, credential enroll/status/rotate/revoke, policy mutation); stripped recursively across all IQ error-bounce paths. Dedicated core + server integration suites. |
 
@@ -196,6 +197,30 @@ applies and what the wire commitment is.
   covers replies, rate limits and exported counters; core inline tests
   cover the typed wire shape, and `calls_e2e_ws` covers discovery and
   report acknowledgement over WebSocket.
+
+### `urn:waddle:call-token:0`
+
+- **Carrier**: IQ-set with `<refresh xmlns='urn:waddle:call-token:0'
+  sid='…' peer='…'/>`, addressed to the requester's own server domain or
+  with no `to`. `peer` is the full JID the session was negotiated with.
+- **Result**: an IQ-result carrying the issued
+  `urn:waddle:transports:livekit:0` transport, as in a forwarded
+  `session-accept`. `item-not-found` unless the session's durable binding is
+  live, admitted both full JIDs and still has the peer in its media;
+  `forbidden` when the requester's
+  connection no longer owns its resource or the tenant refuses calls;
+  `service-unavailable` while the provider or a departure write is not
+  ready; `policy-violation` (`wait`) past the per-bare-JID budget, which is
+  the session-terminate budget.
+- **Advert**: `Feature::waddle_call_token()` in `call_features()`.
+- **Why a Waddle namespace?** XEP-0166 carries a transport credential only
+  in `session-initiate`, `session-accept` and `transport-replace`, and each
+  of those renegotiates with the peer. A client that left LiveKit, as a page
+  reload does, needs a new credential for itself alone, from its server.
+  See [Durable call-to-SFU binding](../server/docs/specs/call-sfu-binding.md#rejoining-a-11-call).
+- **Tests**: core inline tests cover the request shape;
+  `call_binding_production::call_token_refresh` covers the rejoin, the
+  ejection of the revoked token and the refusals.
 
 ### `urn:waddle:call-notice:0`
 

@@ -1926,6 +1926,9 @@ async fn create_websocket_state(
                 muji_pre_dispatch_action_rate_limit: Arc::new(
                     waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MujiActionRateLimit::with_defaults(),
                 ),
+                call_token_refresh_rate_limit: Arc::new(
+                    waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit::with_defaults(),
+                ),
                 pubsub_storage,
                 push_store,
                 push_service,

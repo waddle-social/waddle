@@ -16,8 +16,9 @@ import {
   outboundCalls,
   type CallWireSender,
 } from "./outbound";
-import type { CallMedia } from "./types";
+import type { CallMedia, LiveKitJoin } from "./types";
 import { barePeerJid } from "../xmpp/jid";
+import { stanzaErrorContext } from "../xmpp/stanza-error-context";
 import {
   resumeCallAttempt,
   finishCallAttempt,
@@ -123,13 +124,23 @@ export async function answerIncomingDmCallActivity(options: {
   }
 }
 
-export function resumeDmCallActivity(options: {
+/**
+ * Rejoin the 1:1 call this resource left, as after a page reload. The cached
+ * join proves this resource held the call, but its token was revoked when the
+ * old page left LiveKit, so the rejoin uses a fresh one from the server
+ * (#3721). Resolves to whether the call resumed.
+ */
+export async function resumeDmCallActivity(options: {
   peerBareJid: string;
+  getSender: () => CallWireSender | null;
   getSelfFullJid?: () => string | undefined;
   now?: Date;
-}): boolean {
-  const current = $callState.get();
-  if (current.phase !== "idle" && current.phase !== "ended") return false;
+}): Promise<boolean> {
+  const idle = () => {
+    const phase = $callState.get().phase;
+    return phase === "idle" || phase === "ended";
+  };
+  if (!idle()) return false;
 
   const peer = barePeerJid(options.peerBareJid).toLowerCase();
   if (!peer) return false;
@@ -139,6 +150,21 @@ export function resumeDmCallActivity(options: {
   if (!activity || !canResumeDmCallActivity(activity, selfFullJid, options.now)) {
     return false;
   }
+  const sender = options.getSender();
+  if (!sender) return false;
+
+  let join: LiveKitJoin;
+  try {
+    join = await outboundCalls.refreshToken(sender, activity.remoteFullJid, activity.sid);
+  } catch (error) {
+    // The server knows no live call for this session: it ended while away.
+    if (stanzaErrorContext(error).condition === "item-not-found") clearDmCallActivity(peer);
+    return false;
+  }
+  // The peer may have hung up, or another call begun, while the token came.
+  if (!idle() || readDmCallActivity(peer, options.now, selfFullJid)?.sid !== activity.sid) {
+    return false;
+  }
 
   $callState.set({
     phase: "active",
@@ -146,7 +172,7 @@ export function resumeDmCallActivity(options: {
     peer: activity.remoteFullJid,
     sid: activity.sid,
     media: activity.media,
-    join: activity.join,
+    join,
     initiator: selfFullJid,
   });
   resumeCallAttempt(activity.sid, "dm");

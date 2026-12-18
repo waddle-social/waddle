@@ -4,12 +4,14 @@ use super::{
     future_to_promise, iq_rejection, js_error, send_iq_command, send_iq_command_stanza_aware,
     send_stanza_command, to_js_value, wasm_bindgen, Element, JsValue, Promise,
     WaddleCallSessionTerminateOutcome, WaddleClient, WaddleClientInner, WaddleExternalService,
+    WaddleLiveKitJoin,
 };
 use waddle_xmpp_client::messaging::{
-    build_finish, build_finish_migrated, build_muji_session_initiate, build_muji_session_terminate,
-    build_proceed, build_propose, build_reject, build_reject_with_options, build_retract,
-    build_retract_with_options, build_ringing, build_session_accept, build_session_initiate,
-    build_session_terminate, jingle_reason_from_wire_name, terminate_found_no_session,
+    build_call_token_refresh, build_finish, build_finish_migrated, build_muji_session_initiate,
+    build_muji_session_terminate, build_proceed, build_propose, build_reject,
+    build_reject_with_options, build_retract, build_retract_with_options, build_ringing,
+    build_session_accept, build_session_initiate, build_session_terminate,
+    jingle_reason_from_wire_name, parse_call_token_refresh_result, terminate_found_no_session,
     wrap_jmi_message, CallMedia, JingleReason, MujiSessionVideo, SessionId, TieBreak,
 };
 
@@ -369,6 +371,43 @@ impl WaddleClient {
             // per-attempt `sid` and resolves its own join Promise.
             send_iq_command(inner, stanza).await?;
             Ok(JsValue::UNDEFINED)
+        })
+    }
+
+    /// `urn:waddle:call-token:0` (#3721): ask the user's own server for a fresh
+    /// LiveKit join token for the live 1:1 session `sid_str` with
+    /// `peer_full_jid`. The server revokes a token once its holder leaves
+    /// LiveKit, so a reloaded page fetches a new one before it rejoins.
+    /// Resolves to the join details; rejects when the call has ended.
+    pub fn refresh_call_token(&self, peer_full_jid: String, sid_str: String) -> Promise {
+        let inner = self.inner.clone();
+        future_to_promise(async move {
+            let server_domain = stored_full_jid(&inner)?.domain().to_string();
+            let peer: jid::FullJid = peer_full_jid
+                .parse()
+                .map_err(|_| js_error(format!("invalid call peer JID: {peer_full_jid}")))?;
+            let iq = build_call_token_refresh(
+                &server_domain,
+                &uuid::Uuid::new_v4().to_string(),
+                &sid(sid_str),
+                &peer,
+            );
+            let result = send_iq_command(inner, iq).await?;
+            if let Some(from) = result.attr("from") {
+                if !from.eq_ignore_ascii_case(&server_domain) {
+                    return Err(js_error(format!(
+                        "call token reply `from` {from:?} is not our server {server_domain:?}"
+                    )));
+                }
+            }
+            let join = parse_call_token_refresh_result(&result)
+                .ok_or_else(|| js_error("call token reply carries no LiveKit transport"))?;
+            to_js_value(&WaddleLiveKitJoin {
+                url: join.url,
+                room: join.room,
+                identity: join.identity,
+                token: join.token,
+            })
         })
     }
 

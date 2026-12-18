@@ -88,6 +88,7 @@ pub fn call_features() -> Vec<Feature> {
         Feature::ext_disco(),
         Feature::waddle_livekit_transport(),
         Feature::waddle_call_lifecycle(),
+        Feature::waddle_call_token(),
     ]
 }
 
@@ -143,6 +144,7 @@ mod tests {
             "urn:xmpp:extdisco:2",
             "urn:waddle:transports:livekit:0",
             "urn:waddle:call-lifecycle:0",
+            "urn:waddle:call-token:0",
         ];
         assert_eq!(features.len(), expected.len());
         for ns in expected {

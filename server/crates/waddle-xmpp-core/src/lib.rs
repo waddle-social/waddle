@@ -23,6 +23,7 @@ pub mod sync;
 pub mod types;
 pub mod waddle_call_lifecycle;
 pub mod waddle_call_notice;
+pub mod waddle_call_token;
 pub mod waddle_credential;
 pub mod waddle_status_preference;
 pub mod waddle_story_reads;

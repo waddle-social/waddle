@@ -302,30 +302,57 @@ fn media_from_contents(jingle: &Element) -> CallMedia {
 }
 
 fn extract_livekit_join(jingle: &Element) -> Option<LiveKitJoin> {
-    for content in jingle.children() {
-        if content.name() != "content" {
-            continue;
-        }
-        for transport in content.children() {
-            if transport.name() != "transport" || transport.ns() != NS_WADDLE_LIVEKIT_TRANSPORT {
-                continue;
-            }
-            let url = transport.attr("url")?.to_string();
-            let room = transport.attr("room")?.to_string();
-            let identity = transport.attr("identity")?.to_string();
-            let token = transport
-                .children()
-                .find(|c| c.name() == "token" && c.ns() == NS_WADDLE_LIVEKIT_TRANSPORT)?
-                .text();
-            return Some(LiveKitJoin {
-                url,
-                room,
-                identity,
-                token,
-            });
-        }
-    }
-    None
+    let transport = jingle
+        .children()
+        .filter(|content| content.name() == "content")
+        .flat_map(Element::children)
+        .find(|transport| transport.is("transport", NS_WADDLE_LIVEKIT_TRANSPORT))?;
+    parse_livekit_transport(transport)
+}
+
+/// The join credentials of an issued `urn:waddle:transports:livekit:0`
+/// transport; `None` for its empty request form.
+fn parse_livekit_transport(transport: &Element) -> Option<LiveKitJoin> {
+    let url = transport.attr("url")?.to_string();
+    let room = transport.attr("room")?.to_string();
+    let identity = transport.attr("identity")?.to_string();
+    let token = transport
+        .get_child("token", NS_WADDLE_LIVEKIT_TRANSPORT)?
+        .text();
+    Some(LiveKitJoin {
+        url,
+        room,
+        identity,
+        token,
+    })
+}
+
+/// Build the `urn:waddle:call-token:0` request (#3721) that asks the user's
+/// own server, `server_domain`, for a fresh join token for the live 1:1
+/// session `sid` with `peer`.
+#[must_use]
+pub fn build_call_token_refresh(
+    server_domain: &str,
+    request_id: &str,
+    sid: &SessionId,
+    peer: &FullJid,
+) -> Element {
+    let request = waddle_xmpp_core::waddle_call_token::CallTokenRefresh {
+        sid: sid.clone(),
+        peer: peer.clone(),
+    };
+    Element::builder("iq", "jabber:client")
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), request_id)
+        .attr(minidom::rxml::xml_ncname!("to").to_owned(), server_domain)
+        .append(Element::from(&request))
+        .build()
+}
+
+/// The join credentials a `urn:waddle:call-token:0` result IQ carries.
+#[must_use]
+pub fn parse_call_token_refresh_result(iq: &Element) -> Option<LiveKitJoin> {
+    parse_livekit_transport(iq.get_child("transport", NS_WADDLE_LIVEKIT_TRANSPORT)?)
 }
 
 /// Pull the typed XEP-0166 §7.4 condition out of a `<reason/>`

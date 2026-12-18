@@ -31,6 +31,41 @@ function base64Url(value: string): string {
   return btoa(value).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
+const FRESH_TOKEN = jwtWithExp(Date.parse("2026-05-26T14:00:00.000Z") / 1000);
+
+function cachedJoin() {
+  return {
+    url: "wss://livekit.waddle.test",
+    room: "dm-call-restored",
+    identity: "alice@waddle.test/web",
+    token: jwtWithExp(Date.parse("2026-05-26T13:00:00.000Z") / 1000),
+  };
+}
+
+/** An accepted call this resource left, as a reloaded page finds it. */
+function acceptedCall(sid: string): void {
+  applyDmCallEvent({
+    event: {
+      kind: "session-accept",
+      from: "bob@waddle.test/phone",
+      to: "alice@waddle.test/web",
+      sid,
+      media: { audio: true, video: false },
+      join: cachedJoin(),
+    },
+    selfBareJid: "alice@waddle.test",
+    timestamp: "2026-05-26T12:00:00.000Z",
+    now: new Date("2026-05-26T12:00:00.000Z"),
+  });
+}
+
+/** A client whose server answers a token refresh with `answer`. */
+function refreshingSender(
+  answer: () => Promise<unknown> = async () => ({ ...cachedJoin(), token: FRESH_TOKEN }),
+) {
+  return { refresh_call_token: mock(answer) } satisfies CallWireSender;
+}
+
 afterEach(() => {
   clearCallState();
   clearDmCallActivities();
@@ -235,7 +270,7 @@ describe("startDmCallAction", () => {
     });
   });
 
-  test("resumes an accepted hydrated DM call when the LiveKit identity matches this resource", () => {
+  test("resumes an accepted hydrated DM call with a fresh token from the server", async () => {
     const join = {
       url: "wss://livekit.waddle.test",
       room: "dm-call-restored",
@@ -256,23 +291,73 @@ describe("startDmCallAction", () => {
       now: new Date("2026-05-26T12:00:00.000Z"),
     });
 
-    expect(resumeDmCallActivity({
+    const sender = refreshingSender();
+    expect(await resumeDmCallActivity({
       peerBareJid: "bob@waddle.test",
+      getSender: () => sender,
       getSelfFullJid: () => "alice@waddle.test/web",
       now: new Date("2026-05-26T12:00:00.000Z"),
     })).toBe(true);
+    // #3721: the cached token was revoked when the old page left LiveKit.
+    expect(sender.refresh_call_token).toHaveBeenCalledWith("bob@waddle.test/phone", "hydrated-live");
     expect($callState.get()).toEqual({
       phase: "active",
       kind: "dm",
       peer: "bob@waddle.test/phone",
       sid: "hydrated-live",
       media: { audio: true, video: true },
-      join,
+      join: { ...join, token: FRESH_TOKEN },
       initiator: "alice@waddle.test/web",
     });
   });
 
-  test("does not resume another resource's archived LiveKit identity", () => {
+  test("clears the activity when the server knows the call has ended", async () => {
+    acceptedCall("ended-away");
+    const sender = refreshingSender(() =>
+      Promise.reject(Object.assign(new Error("No live call"), { condition: "item-not-found" })),
+    );
+    expect(await resumeDmCallActivity({
+      peerBareJid: "bob@waddle.test",
+      getSender: () => sender,
+      getSelfFullJid: () => "alice@waddle.test/web",
+      now: new Date("2026-05-26T12:00:00.000Z"),
+    })).toBe(false);
+    expect($callState.get()).toEqual({ phase: "idle" });
+    expect(readDmCallActivity("bob@waddle.test", new Date("2026-05-26T12:00:00.000Z"), "alice@waddle.test/web"))
+      .toBeNull();
+  });
+
+  test("keeps the activity when the refresh fails for another reason", async () => {
+    acceptedCall("retry-later");
+    const sender = refreshingSender(() =>
+      Promise.reject(Object.assign(new Error("retry"), { condition: "service-unavailable" })),
+    );
+    expect(await resumeDmCallActivity({
+      peerBareJid: "bob@waddle.test",
+      getSender: () => sender,
+      getSelfFullJid: () => "alice@waddle.test/web",
+      now: new Date("2026-05-26T12:00:00.000Z"),
+    })).toBe(false);
+    expect(readDmCallActivity("bob@waddle.test", new Date("2026-05-26T12:00:00.000Z"), "alice@waddle.test/web")?.sid)
+      .toBe("retry-later");
+  });
+
+  test("does not resume a call the peer ended while the token was coming", async () => {
+    acceptedCall("ended-meanwhile");
+    const sender = refreshingSender(async () => {
+      clearDmCallActivity("bob@waddle.test");
+      return { ...cachedJoin(), token: FRESH_TOKEN };
+    });
+    expect(await resumeDmCallActivity({
+      peerBareJid: "bob@waddle.test",
+      getSender: () => sender,
+      getSelfFullJid: () => "alice@waddle.test/web",
+      now: new Date("2026-05-26T12:00:00.000Z"),
+    })).toBe(false);
+    expect($callState.get()).toEqual({ phase: "idle" });
+  });
+
+  test("does not resume another resource's archived LiveKit identity", async () => {
     applyDmCallEvent({
       event: {
         kind: "session-accept",
@@ -292,15 +377,16 @@ describe("startDmCallAction", () => {
       now: new Date("2026-05-26T12:00:00.000Z"),
     });
 
-    expect(resumeDmCallActivity({
+    expect(await resumeDmCallActivity({
       peerBareJid: "bob@waddle.test",
+      getSender: () => refreshingSender(),
       getSelfFullJid: () => "alice@waddle.test/web",
       now: new Date("2026-05-26T12:00:00.000Z"),
     })).toBe(false);
     expect($callState.get()).toEqual({ phase: "idle" });
   });
 
-  test("does not resume archived LiveKit credentials before this resource is known", () => {
+  test("does not resume archived LiveKit credentials before this resource is known", async () => {
     applyDmCallEvent({
       event: {
         kind: "session-accept",
@@ -320,14 +406,15 @@ describe("startDmCallAction", () => {
       now: new Date("2026-05-26T12:00:00.000Z"),
     });
 
-    expect(resumeDmCallActivity({
+    expect(await resumeDmCallActivity({
       peerBareJid: "bob@waddle.test",
+      getSender: () => refreshingSender(),
       now: new Date("2026-05-26T12:00:00.000Z"),
     })).toBe(false);
     expect($callState.get()).toEqual({ phase: "idle" });
   });
 
-  test("does not resume archived LiveKit credentials after their token expires", () => {
+  test("does not resume archived LiveKit credentials after their token expires", async () => {
     applyDmCallEvent({
       event: {
         kind: "session-accept",
@@ -347,15 +434,16 @@ describe("startDmCallAction", () => {
       now: new Date("2026-05-26T12:00:00.000Z"),
     });
 
-    expect(resumeDmCallActivity({
+    expect(await resumeDmCallActivity({
       peerBareJid: "bob@waddle.test",
+      getSender: () => refreshingSender(),
       getSelfFullJid: () => "alice@waddle.test/web",
       now: new Date("2026-05-26T12:00:00.000Z"),
     })).toBe(false);
     expect($callState.get()).toEqual({ phase: "idle" });
   });
 
-  test("does not resume archived LiveKit credentials without the peer full JID", () => {
+  test("does not resume archived LiveKit credentials without the peer full JID", async () => {
     applyDmCallEvent({
       event: {
         kind: "session-accept",
@@ -375,8 +463,9 @@ describe("startDmCallAction", () => {
       now: new Date("2026-05-26T12:00:00.000Z"),
     });
 
-    expect(resumeDmCallActivity({
+    expect(await resumeDmCallActivity({
       peerBareJid: "bob@waddle.test",
+      getSender: () => refreshingSender(),
       getSelfFullJid: () => "alice@waddle.test/web",
       now: new Date("2026-05-26T12:00:00.000Z"),
     })).toBe(false);

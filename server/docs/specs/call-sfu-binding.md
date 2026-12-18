@@ -133,6 +133,33 @@ Tokens minted before this change lack the hash. LiveKit can still accept an
 unexpired bearer, and removal is an identity-addressed RPC. A reconnect
 between the final SID check and the removal request can race the operation.
 
+### Rejoining a 1:1 call
+
+A client that leaves LiveKit without ending its Jingle session, as a page
+reload does, cannot rejoin with the token it held: the departure revoked it.
+A 1:1 token is minted only when `session-initiate` or `session-accept` is
+forwarded, so the client asks its own server for a new one (#3721):
+
+```xml
+<iq type='set' to='example.com' id='r1'>
+  <refresh xmlns='urn:waddle:call-token:0' sid='c0123' peer='bob@example.com/web'/>
+</iq>
+```
+
+The result carries the issued `urn:waddle:transports:livekit:0` transport.
+The server reads the durable binding, not the SFU registry, which forgets a
+departed party and is empty after a restart. It answers `item-not-found`
+unless the session's binding is live, with no termination requested,
+admitted both the requester and `peer` under those exact full JIDs, and
+still has `peer` in its media. A hang-up does not end the binding until
+LiveKit confirms the room is gone, but the peer that hung up has left the
+media, so the session cannot be rejoined after it. The
+request must come from the connection that owns the requester's resource,
+the tenant's calls policy must allow the mint, and each bare JID has the
+same budget as a session-terminate. The new token has its own hash, so the
+rejoin is not matched against the revoked one. The server advertises the
+namespace with its other call features.
+
 ## Drain operation
 
 A provider replacement/disable writes the first drain deadline; existing

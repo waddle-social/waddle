@@ -62,6 +62,20 @@ const liveKitJoin: LiveKitJoin = {
   token: "token",
 };
 
+/** The client of a shell whose server answers a call token refresh (#3721). */
+function refreshingClient(fullJid: string) {
+  const refresh_call_token = mock(async () => freshLiveKitJoinFor(fullJid));
+  return { fullJid, xmpp: { refresh_call_token } };
+}
+
+function freshLiveKitJoinFor(identity: string): LiveKitJoin {
+  return { ...liveKitJoinFor(identity), token: jwtWithExp(4_102_444_900) };
+}
+
+async function settled(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 function liveKitJoinFor(identity = "alice@example.com/web"): LiveKitJoin {
   return {
     url: "wss://livekit.example.test",
@@ -2564,6 +2578,7 @@ describe("CallActivityDock rendering", () => {
   });
 
   test("shell reconnect resumes only same-resource archived LiveKit calls", async () => {
+    const client = refreshingClient("alice@example.com/web");
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com",
@@ -2582,7 +2597,7 @@ describe("CallActivityDock rendering", () => {
         controller: {
           ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
-            client: { fullJid: "alice@example.com/web" },
+            client,
             session: null,
           },
           waddles: { mucServiceJid: { value: "" } },
@@ -2616,15 +2631,17 @@ describe("CallActivityDock rendering", () => {
       "bob@example.com",
       { audio: true, video: true },
     );
+    await settled();
 
     expect(selected).toEqual([["bob@example.com"]]);
+    expect(client.xmpp.refresh_call_token).toHaveBeenCalledWith("bob@example.com/phone", "dm-resume");
     expect($callState.get()).toEqual({
       phase: "active",
       kind: "dm",
       peer: "bob@example.com/phone",
       sid: "dm-resume",
       media: { audio: true, video: true },
-      join: liveKitJoinFor(),
+      join: freshLiveKitJoinFor("alice@example.com/web"),
       initiator: "alice@example.com/web",
     });
   });
@@ -2645,7 +2662,7 @@ describe("CallActivityDock rendering", () => {
 
     const selected: unknown[][] = [];
     const shellConnectionStore = shallowReactive({
-      client: { fullJid: "alice@example.com/web" },
+      client: refreshingClient("alice@example.com/recovered"),
       selfFullJid: "alice@example.com/web",
       session: null,
     });
@@ -2687,6 +2704,7 @@ describe("CallActivityDock rendering", () => {
       "bob@example.com",
       { audio: true, video: true },
     );
+    await settled();
 
     expect(selected).toEqual([["bob@example.com"]]);
     expect($callState.get()).toEqual({
@@ -2695,7 +2713,7 @@ describe("CallActivityDock rendering", () => {
       peer: "bob@example.com/phone",
       sid: "dm-resume-regenerated",
       media: { audio: true, video: true },
-      join: liveKitJoinFor("alice@example.com/recovered"),
+      join: freshLiveKitJoinFor("alice@example.com/recovered"),
       initiator: "alice@example.com/recovered",
     });
   });

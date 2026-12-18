@@ -92,6 +92,7 @@ mod disco_info;
 pub(crate) use disco_info::muc_disco_info_for_remote;
 mod disco_items;
 pub(crate) use disco_items::{muc_rooms_for_remote, page_listing, RoomListings};
+mod call_token_refresh;
 mod client_access;
 pub(crate) mod errors;
 mod event_planning;
@@ -157,6 +158,7 @@ mod vcard_private;
 
 use archive_inbox_upload::handle_archive_inbox_upload_iq;
 use blocking::handle_blocking_iq;
+use call_token_refresh::{handle_call_token_refresh_iq, is_call_token_refresh_iq};
 use caps_result::handle_caps_disco_info_result;
 use client_access::handle_client_access_iq;
 use commands::{handle_command_iq, other_tenant_admin_command_target, CommandTargets};

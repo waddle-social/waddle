@@ -1,4 +1,4 @@
-import type { CallMedia } from "./types";
+import { isLiveKitJoin, type CallMedia, type LiveKitJoin } from "./types";
 
 /**
  * The subset of the wasm `WaddleClient` API used to originate calls.
@@ -40,6 +40,7 @@ export type CallWireSender = {
     sid: string,
     reason: string | null,
   ) => Promise<unknown>;
+  refresh_call_token?: (peer_full_jid: string, sid: string) => Promise<unknown>;
 };
 
 export type CallSessionTerminateOutcome = "ok" | "orphaned" | "error";
@@ -180,6 +181,18 @@ export const outboundCalls = {
     const result = await client.send_call_session_terminate_with_outcome(peerFullJid, sid, reason);
     if (isCallSessionTerminateOutcome(result)) return result.kind;
     return "error";
+  },
+
+  /**
+   * A fresh LiveKit join for the live 1:1 session `sid` with `peerFullJid`
+   * (`urn:waddle:call-token:0`). The server revokes a token once its holder
+   * leaves LiveKit, so a rejoin must not reuse the one it cached (#3721).
+   */
+  async refreshToken(client: CallWireSender, peerFullJid: string, sid: string): Promise<LiveKitJoin> {
+    if (!client.refresh_call_token) throw new WasmCallApiUnavailable("refresh_call_token");
+    const join = await client.refresh_call_token(peerFullJid, sid);
+    if (!isLiveKitJoin(join)) throw new Error("call token refresh returned no LiveKit join");
+    return join;
   },
 };
 

@@ -16,6 +16,17 @@ export type LiveKitJoin = {
   token: string;
 };
 
+export function isLiveKitJoin(value: unknown): value is LiveKitJoin {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.url === "string" &&
+    typeof candidate.room === "string" &&
+    typeof candidate.identity === "string" &&
+    typeof candidate.token === "string"
+  );
+}
+
 /**
  * One XEP-0215 external service (TURN/STUN) advertised by the server,
  * surfaced by the WASM client's `fetch_external_services`. Mirrors
