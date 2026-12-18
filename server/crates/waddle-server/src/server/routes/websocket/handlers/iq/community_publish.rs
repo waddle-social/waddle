@@ -5,7 +5,9 @@ use super::{
     build_pubsub_error, build_pubsub_publish_result, build_xmpp_error_response, iq_to_xml, warn,
     BareJid, PubSubError, PubSubItem, Session, WebSocketState,
 };
-use crate::meeting_rooms::{MeetingRooms, PublishRefusal, ROOMS_PER_ORGANISER};
+use crate::meeting_rooms::{
+    cancels_the_last_occurrence, MeetingRooms, PublishRefusal, ROOMS_PER_ORGANISER,
+};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_xmpp_core::xcal::is_rsvp_item_id;
@@ -291,6 +293,10 @@ async fn authorize_event_publish(
 /// refused, not written over the new event. An item without an organiser
 /// is written as it stands, by an owner.
 ///
+/// A publish that would cancel the event's last remaining occurrence is
+/// refused: that is cancelling the event, done by retracting it. Someone
+/// who may not change the event is told that instead.
+///
 /// An event is checked and stamped with its dedicated room before the write
 /// and its room is provisioned after it ([`MeetingRooms`]); subscribers are
 /// notified of the event as it is stored once both are done. A reply-shaped
@@ -329,9 +335,9 @@ async fn publish_event(
     let meetings = event_id
         .as_ref()
         .and_then(|_| MeetingRooms::of(state, community_jid));
-    let mut previous = None;
-    if let (Some(meetings), Some(event_id)) = (meetings.as_ref(), event_id.as_ref()) {
-        previous = match store
+    let previous = match event_id.as_ref() {
+        None => None,
+        Some(event_id) => match store
             .get_items(community_jid, node, None, std::slice::from_ref(event_id))
             .await
         {
@@ -343,14 +349,28 @@ async fn publish_event(
                     PubSubError::InternalServerError,
                 ))];
             }
-        };
-        // Someone else's event is refused before the meeting rules look at
-        // it; the store's own check, in the write, covers a concurrent one.
-        if let (Some(organiser), Some(previous)) = (organiser.as_ref(), previous.as_ref()) {
-            if previous.publisher.as_ref() != Some(organiser) {
-                return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
-            }
+        },
+    };
+    // Someone else's event is refused before any rule looks at it, with or
+    // without meeting rooms; the store's own check, in the write, covers a
+    // concurrent one.
+    if let (Some(organiser), Some(previous)) = (organiser.as_ref(), previous.as_ref()) {
+        if previous.publisher.as_ref() != Some(organiser) {
+            return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
         }
+    }
+    // Cancelling the last remaining occurrence is cancelling the event,
+    // which is a retract (#1573). Whoever gets here may change the event.
+    if previous
+        .as_ref()
+        .is_some_and(|stored| cancels_the_last_occurrence(stored, &item, chrono::Utc::now()))
+    {
+        return vec![iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::LastOccurrence,
+        ))];
+    }
+    if let Some(meetings) = meetings.as_ref() {
         if let Err(refusal) = meetings
             .prepare(&mut item, organiser.as_ref(), previous.as_ref())
             .await

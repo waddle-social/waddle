@@ -219,10 +219,85 @@ item id and the room by address, never the event's text:
 - `meeting_room_created`, `meeting_room_archived`, `meeting_room_removed`:
   appended in the transaction that changes the room's row.
 
+## Recurring events
+
+A repeating event is one item, so it has one room: every occurrence, a moved
+one included, is held in the room the master `<vevent/>` names. A changed
+occurrence (a `<vevent/>` with a `<recurrence-id/>`) names no room and asks
+for none; the server drops a `<workspace/>` or `<dedicated-room/>` sent on
+one.
+
+The archive due time follows the series. It is 30 days after the end of the
+last occurrence that is not cancelled, counting a moved occurrence where it
+was moved to, and is recomputed by every publish: cancelling the last date or
+shortening the series moves it back, extending the series moves it forward. A
+series without an end, or one that runs more than five years ahead, has none.
+A series with no occurrence at all (every date its rule names is cancelled)
+is due 30 days after the publish that left it so, so its room does not stay
+open, and count against the organiser's limit, for ever.
+When the event is cancelled part-way through, the cancel rule counts from the
+last occurrence that had ended.
+
+**Cancelling the last remaining occurrence is cancelling the event.** A
+publish is refused when it
+
+- cancels an occurrence the stored event did not (the master gains an
+  `<exdate/>`), and
+- leaves the event without an occurrence that ends after now.
+
+```xml
+<iq type='error' …>
+  <error type='modify'>
+    <not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+    <last-occurrence xmlns='urn:waddle:meeting:0'/>
+  </error>
+</iq>
+```
+
+Nothing is stored. The client cancels the event instead, by retracting the
+item, and the cancel rule above applies to its room. The rule holds for every
+event on the calendar, with a room or without, and for everyone who may change
+the event: its organiser and the community's owners. Someone who may not
+change it gets `forbidden`, as for any other change.
+
+It is about cancelling dates and nothing else:
+
+- a publish that adds no `<exdate/>` is not refused, so an event whose dates
+  have all passed can still be edited;
+- an event without a recurrence rule has no occurrences to cancel one by one
+  and is left alone: an `<exdate/>` on it means nothing, to this rule or to
+  the archive due time;
+- a series that still has occurrences more than five years ahead is taken to
+  go on;
+- a new item is stored as sent.
+
+### Limits of recurring events
+
+- **How far a rule is walked.** Occurrences are found by walking the rule
+  from its start. A walk stops after looking at 100,000 calendar days (a
+  daily rule 270 years long), wherever the start lies and whatever `COUNT`
+  says; a week costs 7 days, a month 31, a year 366, or 1 when the rule
+  picks a single day of it. A rule that is cut short is taken to go on: its
+  room has no archive due time and none of its dates is "the last". Cancelled
+  and changed dates are looked up, not searched, so their number does not
+  add to the cost of a walk.
+- **Dates.** A calendar date has a four-digit year (`0000` to `9999`). Any
+  other year is not read, and the property is treated as absent: an event
+  with such a `DTSTART`, `DTEND`, `UNTIL` or `EXDATE` is stored and read
+  without it. A `<recurrence-id/>` is the exception. One that is not read
+  for its year is a `<recurrence-id/>` that is no date, so the event is
+  unreadable and the publish is refused with `<invalid-payload/>`.
+- **Unsupported `FREQ`.** A rule with a frequency other than `DAILY`,
+  `WEEKLY`, `MONTHLY` or `YEARLY` is not read as a rule. The event is
+  treated as one that does not repeat: its archive due time counts from its
+  first occurrence, and the last-occurrence rule leaves it alone.
+- **`RDATE`** is not modelled. Dates added to a series that way are not
+  occurrences here.
+
 ## Not in this slice
 
-Refusing the cancellation of the last remaining occurrence (#1573), guest
-invitations (#1574), members from co-hosted tenants (#3349) and the web
-client.
+Guest invitations and their per-occurrence windows (#1574), members from
+co-hosted tenants (#3349).
 
-Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`.
+Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`,
+`crates/waddle-server/tests/it/proto_calendar_recurring_meeting_ws.rs`.

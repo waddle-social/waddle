@@ -51,6 +51,11 @@ pub(crate) struct JsVEvent {
     pub location: Option<String>,
     pub organizer: Option<String>,
     pub workspace_room: Option<String>,
+    /// Whether the event has, or asks for, a room of its own
+    /// (`<dedicated-room xmlns='urn:waddle:meeting:0'/>` on the master).
+    /// The server names the room and writes it to `workspace_room`.
+    #[serde(default)]
+    pub dedicated_room: bool,
     pub dtstamp: Option<String>,
     pub dtstart: Option<JsCalendarDateValue>,
     pub dtend: Option<JsCalendarDateValue>,
@@ -75,6 +80,23 @@ pub(crate) struct JsAttendee {
     pub partstat: String,
     pub role: Option<String>,
     pub rsvp: Option<bool>,
+}
+
+impl JsAttendee {
+    /// The attendee this names, when its participation status is one
+    /// RFC 5545 defines.
+    fn into_attendee(self) -> Result<Attendee, &'static str> {
+        let partstat =
+            PartStat::from_str_value(&self.partstat).ok_or("invalid attendee partstat")?;
+        let mut attendee = Attendee::new(self.uri, partstat);
+        if let Some(role) = self.role {
+            attendee = attendee.with_role(role);
+        }
+        if let Some(rsvp) = self.rsvp {
+            attendee = attendee.with_rsvp(rsvp);
+        }
+        Ok(attendee)
+    }
 }
 
 impl From<&Attendee> for JsAttendee {
@@ -213,6 +235,89 @@ mod tests {
         );
     }
 
+    fn input(summary: &str) -> JsVEventInput {
+        JsVEventInput {
+            summary: summary.to_string(),
+            description: None,
+            location: None,
+            organizer: None,
+            workspace_room: None,
+            dedicated_room: false,
+            dtstart: None,
+            dtend: None,
+            rrule: None,
+            attendees: Vec::new(),
+        }
+    }
+
+    /// The marker and the invited people an input carries reach the wire,
+    /// and come back from it.
+    #[test]
+    fn client_xcal_dedicated_room_and_attendees_round_trip() {
+        let invited = JsAttendee {
+            uri: "xmpp:carol@waddle.test".to_string(),
+            partstat: "NEEDS-ACTION".to_string(),
+            role: Some("REQ-PARTICIPANT".to_string()),
+            rsvp: Some(true),
+        };
+        let asked = JsVEventInput {
+            dedicated_room: true,
+            attendees: vec![invited],
+            ..input("Planning")
+        };
+        let Ok(event) = vevent_from_input("evt-1", asked) else {
+            panic!("a valid input converts");
+        };
+        assert!(event.dedicated_room);
+        assert_eq!(event.workspace_room, None);
+
+        let iq = build_event_publish_iq(&service(), "evt-1", &event);
+        let vcalendar = iq
+            .get_child("pubsub", NS_PUBSUB)
+            .and_then(|pubsub| pubsub.get_child("publish", NS_PUBSUB))
+            .and_then(|publish| publish.get_child("item", NS_PUBSUB))
+            .and_then(|item| item.get_child("vcalendar", NS_XCAL))
+            .expect("vcalendar element");
+        let vevent = vcalendar.get_child("vevent", NS_XCAL).expect("vevent");
+        assert!(vevent.has_child(
+            waddle_xmpp_core::meeting::DEDICATED_ROOM,
+            waddle_xmpp_core::meeting::NS_MEETING
+        ));
+
+        let read = parse_vcalendar_item("evt-1", vcalendar).expect("calendar item");
+        let js = JsVEvent::from_vevent("evt-1", read.master);
+        assert!(js.dedicated_room);
+        let [attendee] = js.attendees.as_slice() else {
+            panic!("one attendee: {:?}", js.attendees);
+        };
+        assert_eq!(attendee.uri, "xmpp:carol@waddle.test");
+        assert_eq!(attendee.partstat, "NEEDS-ACTION");
+        assert_eq!(attendee.role.as_deref(), Some("REQ-PARTICIPANT"));
+        assert_eq!(attendee.rsvp, Some(true));
+    }
+
+    /// An input that does not ask for a room sends no marker.
+    #[test]
+    fn client_xcal_plain_event_has_no_marker() {
+        let Ok(event) = vevent_from_input("evt-2", input("Standup")) else {
+            panic!("a valid input converts");
+        };
+        assert!(!event.dedicated_room);
+        assert!(event.attendees.is_empty());
+        assert!(!JsVEvent::from_vevent("evt-2", event).dedicated_room);
+    }
+
+    #[test]
+    fn client_xcal_rejects_an_attendee_with_an_unknown_partstat() {
+        let attendee = JsAttendee {
+            uri: "xmpp:carol@waddle.test".to_string(),
+            partstat: "MAYBE".to_string(),
+            role: None,
+            rsvp: None,
+        };
+        assert!(attendee.into_attendee().is_err());
+    }
+
     #[test]
     fn client_xcal_rejects_mixed_date_and_date_time_values() {
         let event = VEvent::new("evt-mixed", "Mixed")
@@ -270,9 +375,18 @@ pub(crate) struct JsVEventInput {
     pub location: Option<String>,
     pub organizer: Option<String>,
     pub workspace_room: Option<String>,
+    /// Ask for a room of the event's own. Sent on every publish of an event
+    /// that has one; the server keeps the room either way.
+    #[serde(default)]
+    pub dedicated_room: bool,
     pub dtstart: Option<JsCalendarDateValue>,
     pub dtend: Option<JsCalendarDateValue>,
     pub rrule: Option<JsRrule>,
+    /// The people invited: the master's ATTENDEE list, each an `xmpp:` URI.
+    /// The server makes the local ones members of the event's own room.
+    /// Replies (RSVPs) are separate items and do not belong here.
+    #[serde(default)]
+    pub attendees: Vec<JsAttendee>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -419,6 +533,7 @@ impl JsVEvent {
             location: event.location,
             organizer: event.organizer,
             workspace_room: event.workspace_room.map(|room| room.to_string()),
+            dedicated_room: event.dedicated_room,
             dtstamp: event.dtstamp.map(|ts| ts.to_rfc3339()),
             dtstart: event.dtstart.as_ref().map(JsCalendarDateValue::from),
             dtend: event.dtend.as_ref().map(JsCalendarDateValue::from),
@@ -521,8 +636,12 @@ fn vevent_from_input(uid: &str, input: JsVEventInput) -> Result<VEvent, JsValue>
         .map(|room| room.parse())
         .transpose()
         .map_err(|_| js_error("invalid workspace room JID"))?;
+    event.dedicated_room = input.dedicated_room;
     if let Some(rrule) = input.rrule {
         event = event.with_rrule(rrule.into_rrule()?);
+    }
+    for attendee in input.attendees {
+        event = event.add_attendee(attendee.into_attendee().map_err(js_error)?);
     }
     validate_calendar_date_types(&event)?;
     Ok(event)
@@ -698,6 +817,11 @@ impl WaddleClient {
     /// Publish a new calendar event, optionally with an RRULE for
     /// recurrence. SUMMARY is required (per RFC 5545); DTSTART is
     /// required for the event to be useful on a timeline.
+    ///
+    /// Resolves with the event as it was sent, not as the server stored
+    /// it. The server writes the organiser and, for an event that asks for
+    /// a dedicated room, the room: after such a publish `workspace_room`
+    /// is only known from `xcal_items`.
     pub fn xcal_publish(&self, community_jid: String, input: JsValue) -> js_sys::Promise {
         let inner = self.inner.clone();
         wasm_bindgen_futures::future_to_promise(async move {
@@ -720,6 +844,11 @@ impl WaddleClient {
     /// "cancel this occurrence") after fetching current state via
     /// `xcal_items`. Passing an existing item id overwrites that
     /// item atomically; passing a new id creates a new item.
+    ///
+    /// Resolves with the master as it was sent, not as the server stored
+    /// it: when the publish newly asks for a dedicated room, the server
+    /// replaces `workspace_room`, and the new one is only known from
+    /// `xcal_items`.
     pub fn xcal_publish_item(
         &self,
         community_jid: String,

@@ -47,7 +47,7 @@
 
 use crate::event_planning::NODE_EVENT_PLANNING;
 use crate::meeting::{dedicated_room_marker, DEDICATED_ROOM, NS_MEETING};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use jid::BareJid;
 use minidom::Element;
 
@@ -937,15 +937,10 @@ fn xcal_text(parent: &Element, name: &str) -> Option<String> {
 fn xcal_calendar_date(parent: &Element, name: &str) -> Option<CalendarDateValue> {
     let property = xcal_child(parent, name)?;
     if let Some(date) = xcal_text(property, "date") {
-        return NaiveDate::parse_from_str(&date, "%Y-%m-%d")
-            .ok()
-            .map(CalendarDateValue::Date);
+        return calendar_date(&date);
     }
     if let Some(date_time) = xcal_text(property, "date-time") {
-        return date_time
-            .parse::<DateTime<Utc>>()
-            .ok()
-            .map(CalendarDateValue::DateTime);
+        return calendar_date_time(&date_time).map(CalendarDateValue::DateTime);
     }
     parse_calendar_date_text(&property.text())
 }
@@ -955,11 +950,32 @@ fn parse_calendar_date_text(text: &str) -> Option<CalendarDateValue> {
     if text.is_empty() {
         return None;
     }
-    if let Ok(date_time) = text.parse::<DateTime<Utc>>() {
+    if let Some(date_time) = calendar_date_time(text) {
         return Some(CalendarDateValue::DateTime(date_time));
     }
+    calendar_date(text)
+}
+
+/// The years a calendar value may name: the four-digit ones.
+const CALENDAR_YEARS: std::ops::RangeInclusive<i32> = 0..=9999;
+
+/// A date-time (RFC 6321 §3.6.2). As for [`calendar_date`], the parser
+/// would take a signed year of up to six digits; a value near the end of
+/// what an instant can hold cannot have anything added to it. The year is
+/// the instant's own, in UTC, whatever offset it was written with.
+fn calendar_date_time(text: &str) -> Option<DateTime<Utc>> {
+    text.trim()
+        .parse::<DateTime<Utc>>()
+        .ok()
+        .filter(|at| CALENDAR_YEARS.contains(&at.year()))
+}
+
+/// A `YYYY-MM-DD` date (RFC 6321 §3.6.1). The parser would also take a
+/// signed year of up to six digits; a calendar date has four.
+fn calendar_date(text: &str) -> Option<CalendarDateValue> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d")
         .ok()
+        .filter(|date| CALENDAR_YEARS.contains(&date.year()))
         .map(CalendarDateValue::Date)
 }
 
@@ -992,7 +1008,7 @@ fn parse_rrule(elem: &Element) -> Option<Rrule> {
         Some(RruleEnd::Count(count))
     } else {
         xcal_text(elem, "until")
-            .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+            .and_then(|s| calendar_date_time(&s))
             .map(RruleEnd::Until)
     };
     Some(Rrule {
@@ -1122,14 +1138,10 @@ fn parse_calendar_date_values(property: &Element) -> Vec<CalendarDateValue> {
     for child in property.children().filter(|child| child.ns() == NS_XCAL) {
         match child.name() {
             "date" => {
-                if let Ok(date) = NaiveDate::parse_from_str(&child.text(), "%Y-%m-%d") {
-                    values.push(CalendarDateValue::Date(date));
-                }
+                values.extend(calendar_date(child.text().trim()));
             }
             "date-time" => {
-                if let Ok(date_time) = child.text().parse::<DateTime<Utc>>() {
-                    values.push(CalendarDateValue::DateTime(date_time));
-                }
+                values.extend(calendar_date_time(&child.text()).map(CalendarDateValue::DateTime));
             }
             _ => {}
         }
@@ -1228,6 +1240,85 @@ mod tests {
 
     fn day(y: i32, mo: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, mo, d).expect("valid date")
+    }
+
+    #[test]
+    fn a_calendar_date_has_a_four_digit_year() {
+        assert_eq!(
+            parse_calendar_date_text("2026-03-02"),
+            NaiveDate::from_ymd_opt(2026, 3, 2).map(CalendarDateValue::Date)
+        );
+        for signed in ["-0500-01-01", "+12345-01-01", "-262143-01-01"] {
+            assert_eq!(parse_calendar_date_text(signed), None, "{signed}");
+        }
+    }
+
+    #[test]
+    fn a_date_time_has_a_four_digit_year() {
+        let in_range = "9999-12-31T23:59:59Z";
+        assert_eq!(
+            parse_calendar_date_text(in_range),
+            in_range
+                .parse::<DateTime<Utc>>()
+                .ok()
+                .map(CalendarDateValue::DateTime)
+        );
+        for beyond in [
+            "+262142-12-31T00:00:00Z",
+            "+10000-01-01T00:00:00Z",
+            "-0001-01-01T00:00:00Z",
+            "-262143-01-01T00:00:00Z",
+            // The last hour of 9999 written with an offset is in the year 10000.
+            "9999-12-31T23:59:59-01:00",
+        ] {
+            assert_eq!(parse_calendar_date_text(beyond), None, "{beyond}");
+            assert_eq!(calendar_date_time(beyond), None, "{beyond}");
+        }
+    }
+
+    #[test]
+    fn every_date_of_an_event_has_a_four_digit_year() {
+        // As far ahead as an instant goes: nothing can be added to it.
+        let far = Utc
+            .with_ymd_and_hms(262_142, 12, 31, 0, 0, 0)
+            .single()
+            .expect("an instant");
+        let start = Utc
+            .with_ymd_and_hms(2026, 3, 2, 9, 0, 0)
+            .single()
+            .expect("an instant");
+        let mut master = VEvent::new("far", "Far")
+            .with_dtstart(start)
+            .with_dtend(far)
+            .with_exdates([far, start]);
+        master.rrule = Some(Rrule::new(Freq::Daily).with_until(far));
+        let wire = build_vcalendar_with_item(&CalendarItem::new(master));
+        assert!(String::from(&wire).contains("+262142-12-31"));
+
+        let item = parse_vcalendar_item("far", &wire).expect("an event");
+
+        assert_eq!(item.master.dtstart, Some(start.into()));
+        assert_eq!(item.master.dtend, None);
+        assert_eq!(item.master.rrule.and_then(|rule| rule.end), None);
+        assert_eq!(item.master.exdates, vec![start.into()]);
+    }
+
+    #[test]
+    fn a_changed_occurrence_dated_beyond_the_year_9999_makes_the_event_unreadable() {
+        let start = ts(2026, 3, 2, 9, 0);
+        let far = Utc
+            .with_ymd_and_hms(262_142, 12, 31, 0, 0, 0)
+            .single()
+            .expect("an instant");
+        let master = VEvent::new("far", "Far").with_dtstart(start);
+        let changed = VEvent::new("far", "Far")
+            .with_recurrence_id(far)
+            .with_dtstart(start);
+        let wire = build_vcalendar_with_item(&CalendarItem::new(master).add_override(changed));
+
+        // Not read as the master's twin, and not dropped: the whole event
+        // is one the service cannot read.
+        assert_eq!(parse_vcalendar_item("far", &wire), None);
     }
 
     #[test]
