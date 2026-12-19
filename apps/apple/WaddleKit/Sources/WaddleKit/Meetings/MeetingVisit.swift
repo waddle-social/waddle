@@ -38,6 +38,7 @@ public final class MeetingVisit {
     }
 
     public var state: MeetingState {
+        guard link.eventID != nil else { return .notFound }
         if let event {
             return MeetingState(of: event, in: session, at: now, timeZone: timeZone)
         }
@@ -55,8 +56,11 @@ public final class MeetingVisit {
         while !Task.isCancelled {
             now = clock()
             readCalendarIfNeeded()
-            if state.isOpen, let room = event?.workspaceRoom { session.lookUpMeetingCalls(in: room) }
-            let pause = event == nil && needsCalendar
+            if state.isOpen, let room = event?.workspaceRoom {
+                // Not awaited: the screen moves on meanwhile.
+                Task { [session] in await session.lookUpMeetingCalls(in: room) }
+            }
+            let pause = link.eventID != nil && event == nil && needsCalendar
                 ? 0.25
                 : min(Self.longestPause, state.nextChange(in: timeZone)?.timeIntervalSince(now) ?? Self.longestPause)
             try? await Task.sleep(for: .seconds(max(pause, 0.02)))
@@ -118,7 +122,7 @@ public final class MeetingVisit {
         entering = nil
     }
 
-    private var event: CommunityEvent? { session.events.event(link.eventID) }
+    private var event: CommunityEvent? { link.eventID.flatMap(session.events.event) }
 
     /// A read begun since the link was opened has finished.
     private var hasAnswer: Bool {
@@ -130,7 +134,7 @@ public final class MeetingVisit {
     /// Once per connection, so a failure is tried again after a reconnect
     /// and not over and over.
     private func readCalendarIfNeeded() {
-        guard needsCalendar, event == nil || session.events.needsRefresh(at: now), session.connection == .online,
+        guard link.eventID != nil, needsCalendar, event == nil || session.events.needsRefresh(at: now), session.connection == .online,
               askedOnConnection != session.connectionEpoch else { return }
         askedOnConnection = session.connectionEpoch
         // Not awaited: the time goes on, and the wait has an end.

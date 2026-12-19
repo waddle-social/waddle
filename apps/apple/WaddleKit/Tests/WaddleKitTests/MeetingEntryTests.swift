@@ -62,7 +62,7 @@ struct MeetingEntryTests {
     }
 
     @Test(arguments: [
-        ("registration-required", .notInvited), ("not-authorized", .needsPassword), ("item-not-found", .roomIsGone),
+        ("registration-required", .notInvited), ("not-authorized", .needsPassword), ("item-not-found", .notFoundOrNotInvited),
         ("forbidden", .refused), ("not-allowed", .refused), (nil, .failed),
     ] as [(String?, MeetingProblem)])
     func aRefusedJoinSaysWhyAndShowsNothing(_ condition: String?, _ problem: MeetingProblem) async {
@@ -121,39 +121,81 @@ struct MeetingEntryTests {
         #expect(visit.problem == nil)
         #expect(shown == [.room(groupRoom)])
         #expect(session.directory.channel(for: groupRoom)?.name == "Planning")
-        #expect(port.roomPinPermissionRequests.isEmpty)
+        #expect(port.roomVisibilityRequests.isEmpty)
     }
 
-    /// Joining a room that does not exist would make it.
-    @Test func anUnlistedRoomOfThisServerIsJoinedOnlyOnceItIsKnownToExist() async {
+    /// What the server answers someone who is not invited to an event's own
+    /// room, and what it answers when there is no such room. Joining to
+    /// find out which would make a missing room.
+    @Test(arguments: [.joiningCall, .openingRoom] as [MeetingVisit.Entry])
+    func aRoomTheServerDoesNotShowIsNotJoined(_ entry: MeetingVisit.Entry) async {
         list()
-        port.roomPinPermissionResult = .failure(.rejected)
-        let (refused, _) = await enter(.joiningCall)
-        #expect(refused.problem == .roomIsGone)
-        #expect(port.roomPinPermissionRequests == [groupRoom])
+        port.visibleRooms = .success([])
+        let (visit, shown) = await enter(entry)
+        #expect(visit.problem == .notFoundOrNotInvited)
+        #expect(shown.isEmpty)
+        #expect(port.roomVisibilityRequests == [groupRoom])
+        #expect(port.joined.isEmpty)
+    }
+
+    /// `internal-server-error`: the server could not look it up. Nothing
+    /// is known about the room or the invitation.
+    @Test(arguments: [.rejected, .timeout, .failed] as [PortError])
+    func aRoomTheServerCannotLookUpIsAFailureToTryAgain(_ error: PortError) async {
+        list()
+        port.visibleRooms = .failure(error)
+        let (visit, _) = await enter(.joiningCall)
+        #expect(visit.problem == .failed)
         #expect(port.joined.isEmpty)
 
-        port.roomPinPermissionResult = .success(nil)
+        port.visibleRooms = .success([groupRoom])
+        letIn()
+        let (again, shown) = await enter(.openingRoom)
+        #expect(again.problem == nil)
+        #expect(shown == [.room(groupRoom)])
+    }
+
+    @Test func anUnlistedRoomTheServerShowsIsJoined() async {
+        list()
+        port.visibleRooms = .success([groupRoom])
         let visit = visit()
-        let entering = Task { await visit.enter(.openingRoom) { _ in Issue.record("Nothing to show") } }
+        var shown: [ConversationID] = []
+        let entering = Task { await visit.enter(.openingRoom) { shown.append($0) } }
         await eventually { port.joined == [groupRoom] }
-        session.handle(.presence(WirePresence(
-            from: occupant, kind: .error(condition: "registration-required"))))
+        #expect(port.joined == [groupRoom])
+        letIn()
         await entering.value
-        #expect(visit.problem == .notInvited)
+        #expect(shown == [.room(groupRoom)])
+    }
+
+    /// The server names its room service; it is not guessed.
+    @Test func roomsOfTheServersOwnServiceAreKnownByTheServicesName() async {
+        list()
+        port.roomServiceResult = .success(BareJID(localpart: nil, domain: "rooms.waddle.test")!)
+        let (visit, _) = await enter(.openingRoom)
+        #expect(visit.problem == .onAnotherServer)
+        #expect(port.roomVisibilityRequests.isEmpty)
+        #expect(port.joined.isEmpty)
     }
 
     @Test func nothingIsSentToARoomOnAnotherServerOrToAGroupChat() async {
         let elsewhere = BareJID(parsing: "room@muc.example.org")!
         let (visit, shown) = await enter(.joiningCall, room: elsewhere)
-        #expect(visit.problem == .notListed)
+        #expect(visit.problem == .onAnotherServer)
         #expect(shown.isEmpty)
 
         list(Channel(roomJID: groupRoom, name: "Friends", isGroupDM: true))
         let (groupChat, _) = await enter(.joiningCall)
-        #expect(groupChat.problem == .notListed)
+        #expect(groupChat.problem == .groupChat)
+
+        // One the account is not in: the server names them so.
+        list()
+        let unlisted = BareJID(parsing: "group-dm-1@muc.waddle.test")!
+        let (notInIt, _) = await enter(.joiningCall, room: unlisted)
+        #expect(notInIt.problem == .notFoundOrNotInvited)
+        #expect(!port.joined.contains(unlisted))
         #expect(!port.joined.contains(elsewhere))
-        #expect(port.roomPinPermissionRequests.isEmpty)
+        #expect(port.roomVisibilityRequests.isEmpty)
     }
 
     @Test func aRoomTheAccountLeftIsNotRejoinedBehindItsBack() async {

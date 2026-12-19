@@ -40,6 +40,9 @@ struct MeetingStateTests {
         let date = occurrence(of: event, at: start, lasting: length)
         #expect(state(of: event, at: start + 3_599) == .open(event, date, hasStarted: true))
         #expect(state(of: event, at: start + 3_600) == .ended(event, date))
+        // The calendar's card says the same.
+        #expect(date.status(at: start + 3_599) == .happeningNow)
+        #expect(date.status(at: start + 3_600) == nil)
     }
 
     @Test func anAllDayMeetingRunsForItsLocalDay() {

@@ -37,6 +37,17 @@ extension FFIXmppPort {
             .map(FFIInbound.pinPermission)
     }
 
+    func showsRoom(_ room: BareJID) async throws -> Bool {
+        // Any question the room itself answers would do (XEP-0030).
+        try await FFIInbound.isFound { _ = try await client.roomPinPermission(roomJid: room.description) }
+    }
+
+    func roomService() async throws -> BareJID {
+        let services = try await mappingPortErrors { try await client.accountServices() }
+        guard let service = FFIInbound.bareJID(services.muc) else { throw PortError.failed }
+        return service
+    }
+
     func fetchRoomSettings(of room: BareJID) async throws -> RoomSettings {
         let config = try await mappingPortErrors { try await client.fetchRoomConfig(roomJid: room.description) }
         return FFIInbound.roomSettings(config)

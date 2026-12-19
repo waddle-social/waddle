@@ -12,6 +12,24 @@ final class InboundBridgeTests: XCTestCase {
             errorCondition: nil, errorType: nil, errorText: nil, handRaised: false, muted: false, muji: nil)
     }
 
+    func testOnlyItemNotFoundSaysThereIsNoSuchRoom() async throws {
+        let found = try await FFIInbound.isFound {}
+        XCTAssertTrue(found)
+        let missing = try await FFIInbound.isFound { throw WaddleError.Stanza(condition: "item-not-found", text: nil) }
+        XCTAssertFalse(missing)
+        for (error, expected) in [
+            (WaddleError.Stanza(condition: "internal-server-error", text: nil), PortError.rejected),
+            (.Timeout, .timeout), (.NotConnected, .notConnected),
+        ] {
+            do {
+                _ = try await FFIInbound.isFound { throw error }
+                XCTFail("\(error) is no answer")
+            } catch {
+                XCTAssertEqual(error as? PortError, expected)
+            }
+        }
+    }
+
     func testARejectedPresenceUpdateDoesNotEnterTheRoomJoinStream() throws {
         var raw = roomPresence(statusCodes: [], destroyed: false)
         raw.presenceType = "error"

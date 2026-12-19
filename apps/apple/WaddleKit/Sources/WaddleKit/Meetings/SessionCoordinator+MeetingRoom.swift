@@ -5,8 +5,8 @@ extension SessionCoordinator {
     ///
     /// An event can name any room, and a join tells that room who is
     /// asking. A room the account does not have is therefore joined only
-    /// on this server, and only once it is known to exist: joining one
-    /// that does not would make it.
+    /// on this server, and only once the server shows it: joining one that
+    /// does not exist would make it.
     func enterMeetingRoom(_ room: BareJID, joiningCall: Bool) async -> MeetingProblem? {
         if joiningCall, isInAnotherCall(than: room) { return .inAnotherCall }
         guard !isStopped, connection == .online else { return .failed }
@@ -15,7 +15,7 @@ extension SessionCoordinator {
             guard await refreshDirectory(joiningOnlyNewRooms: true) != nil else { return .failed }
         }
         if let channel = directory.channel(for: room) {
-            if channel.isGroupDM { return .notListed }
+            if channel.isGroupDM { return .groupChat }
             if directory.hasLeft(room) { return .leftRoom }
         } else if let problem = await problemWithUnlistedRoom(room) {
             return problem
@@ -32,15 +32,12 @@ extension SessionCoordinator {
 
     /// Asks whether the room's server has calls, without joining the room.
     /// Only for rooms the account may go into, as an event can name any.
-    func lookUpMeetingCalls(in room: BareJID) {
-        guard connection == .online, !isStopped, directory.channel(for: room) != nil || isOnOwnRoomService(room) else { return }
-        calls.prefetchGroupCallMixer(for: room)
-    }
-
-    private func isOnOwnRoomService(_ room: BareJID) -> Bool {
-        // The synthetic standalone space names this server's room service.
-        let service = directory.spaces.first { $0.id == Space.standaloneID }?.serviceJID?.domain
-        return room.domain == service ?? "muc.\(account.jid.domain)"
+    func lookUpMeetingCalls(in room: BareJID) async {
+        guard connection == .online, !isStopped else { return }
+        if directory.channel(for: room) == nil {
+            guard (try? await port.roomService())?.domain == room.domain else { return }
+        }
+        await discoverGroupCallService(in: room)
     }
 
     private func isInAnotherCall(than room: BareJID) -> Bool {
@@ -48,13 +45,12 @@ extension SessionCoordinator {
     }
 
     private func problemWithUnlistedRoom(_ room: BareJID) async -> MeetingProblem? {
-        guard isOnOwnRoomService(room), room.localpart?.hasPrefix("group-dm-") == false else { return .notListed }
         do {
-            // Any question the room itself answers would do (XEP-0030).
-            _ = try await port.fetchRoomPinPermission(of: room)
-            return nil
-        } catch PortError.rejected {
-            return .roomIsGone
+            guard try await port.roomService().domain == room.domain else { return .onAnotherServer }
+            // A group chat the account is in is listed. The server names
+            // them so, and the web goes by the same.
+            if room.localpart?.hasPrefix("group-dm-") == true { return .notFoundOrNotInvited }
+            return try await port.showsRoom(room) ? nil : .notFoundOrNotInvited
         } catch {
             return .failed
         }
@@ -73,7 +69,7 @@ extension SessionCoordinator {
         return switch condition {
         case "registration-required": .notInvited
         case "not-authorized": .needsPassword
-        case "item-not-found": .roomIsGone
+        case "item-not-found": .notFoundOrNotInvited
         default: .refused
         }
     }

@@ -85,12 +85,11 @@ extension MeetingState {
 }
 
 extension EventOccurrence {
-    /// When a meeting on this date is over. Without an end, or with one
-    /// that is not after its start, it counts as an hour.
+    /// When a meeting on this date is over. An all-day one without a
+    /// usable end runs for its day.
     func meetingEnd(in timeZone: TimeZone) -> Date {
         let start = start.date(in: timeZone)
-        if let end = end?.date(in: timeZone), end > start { return end }
-        if case let .day(day) = self.start { return day.advanced(by: 1).start(in: timeZone) }
-        return start + Self.missingTimedEndDuration
+        if let end = displayEnd?.date(in: timeZone), end > start { return end }
+        return CalendarDay(start, in: timeZone).advanced(by: 1).start(in: timeZone)
     }
 }

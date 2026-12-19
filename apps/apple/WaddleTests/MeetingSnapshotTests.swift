@@ -79,6 +79,18 @@ final class MeetingSnapshotTests: XCTestCase {
         try await assertSheet(sample, visit)
     }
 
+    /// What the server answers about an event's own room to someone who
+    /// is not invited, the same as for a room that does not exist.
+    func testARoomTheServerDoesNotShow() async throws {
+        let room = BareJID(parsing: "meeting-critique@rooms.waddle.test")!
+        let sample = sample(inRoom: room)
+        sample.port.roomServiceResult = .success(BareJID(localpart: nil, domain: "rooms.waddle.test")!)
+        let visit = visit(sample, MeetingLink(eventID: "critique"), at: "2027-03-03T14:20:00+01:00")
+        await visit.enter(.joiningCall) { _ in XCTFail("The room is not shown to us") }
+        XCTAssertEqual(visit.problem, .notFoundOrNotInvited)
+        try await assertSheet(sample, visit)
+    }
+
     private func assertMeeting(
         hasRoom: Bool = true, at clock: String, testName: String = #function
     ) async throws {

@@ -50,6 +50,12 @@ struct MeetingVisitTests {
     }
 
     /// The calendar on screen may be older than the link.
+    @Test func aLinkThatNamesNoEventIsNotFoundAtOnce() {
+        let visit = MeetingVisit(MeetingLink(eventID: nil), in: session, timeZone: .gmt) { [now] in now }
+        #expect(visit.state == .notFound)
+        #expect(port.calendar.fetchRequests == 0)
+    }
+
     @Test func aMeetingMissingFromACalendarReadEarlierIsLookedUpAgain() async {
         session.status.connection = .online
         await session.refreshEvents(at: now - 5)
@@ -138,7 +144,7 @@ struct MeetingVisitTests {
         let following = Task { await visit.follow() }
         defer { following.cancel() }
         await eventually { visit.state != .loading }
-        session.events.remove(link.eventID)
+        session.events.remove(link.eventID!)
         #expect(visit.state == .notFound)
     }
 

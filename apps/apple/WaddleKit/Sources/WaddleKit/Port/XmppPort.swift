@@ -165,6 +165,12 @@ public protocol DirectoryPort: AnyObject, Sendable {
     /// Who may pin in the room, read from its disco#info, which every
     /// occupant can read. Nil when the room does not say.
     func fetchRoomPinPermission(of room: BareJID) async throws -> PinPermission?
+    /// Whether the server describes `room` to this account. It answers the
+    /// same, false, for a room that does not exist and for one the account
+    /// may not know of. Throws `PortError` when it could not say.
+    func showsRoom(_ room: BareJID) async throws -> Bool
+    /// The service that hosts the rooms of the account's own server.
+    func roomService() async throws -> BareJID
     /// Updates only the fields included in the patch.
     func updateRoomSettings(_ patch: RoomSettingsPatch, of room: BareJID) async throws
     /// Destroys the room for all occupants.

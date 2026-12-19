@@ -19,6 +19,24 @@ struct MeetingLinkTests {
         #expect(URL(string: link).flatMap(MeetingLink.init(url:))?.eventID == eventID)
     }
 
+    /// The system hands the app every address under `/meet/` and
+    /// `/a/*/meet/`, so each has to lead somewhere.
+    @Test(arguments: [
+        "https://waddle.chat/meet/",
+        "https://waddle.chat/meet//",
+        "https://waddle.chat/meet/abc/edit",
+        "https://waddle.chat/meet/%FF",
+        "https://waddle.chat/meet/%20",
+        "https://waddle.chat/a/not-a-key/meet/abc",
+        "https://waddle.chat/a/0123456789abcdef/meet/",
+        "https://waddle.chat/a/0123456789abcdef/x/meet/abc",
+    ])
+    func aMeetingAddressThatNamesNoEventIsStillAMeetingLink(_ link: String) throws {
+        let link = MeetingLink(url: try #require(URL(string: link)))
+        #expect(link != nil)
+        #expect(link?.eventID == nil)
+    }
+
     @Test(arguments: [
         "http://waddle.chat/meet/abc",
         "waddle://waddle.chat/meet/abc",
@@ -29,13 +47,10 @@ struct MeetingLinkTests {
         "https://someone@waddle.chat/meet/abc",
         "https://waddle.chat/",
         "https://waddle.chat/meet",
-        "https://waddle.chat/meet/",
-        "https://waddle.chat/meet/abc/edit",
         "https://waddle.chat/Meet/abc",
         "https://waddle.chat/events/abc",
-        "https://waddle.chat/a/not-a-key/meet/abc",
-        "https://waddle.chat/meet/%FF",
-        "https://waddle.chat/meet/%20",
+        "https://waddle.chat/a/0123456789abcdef/events/abc",
+        "https://waddle.chat/a/0123456789abcdef",
     ])
     func ignoresEverythingElse(_ link: String) throws {
         #expect(MeetingLink(url: try #require(URL(string: link))) == nil)
