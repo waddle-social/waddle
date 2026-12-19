@@ -240,6 +240,21 @@ mod tests {
             .is_ok());
     }
 
+    #[test]
+    fn meeting_invitations_are_counted_for_a_day() {
+        let limiter = MeetingInvitationRateLimit::with_defaults();
+        let alice = jid("alice@waddle.test");
+        let now = Instant::now();
+        for _ in 0..64 {
+            limiter.check_and_record_at(&alice, now).unwrap();
+        }
+        let hour = Duration::from_secs(60 * 60);
+        assert!(limiter
+            .check_and_record_at(&alice, now + 23 * hour)
+            .is_err());
+        assert!(limiter.check_and_record_at(&alice, now + 25 * hour).is_ok());
+    }
+
     fn jid(s: &str) -> BareJid {
         s.parse().unwrap()
     }
