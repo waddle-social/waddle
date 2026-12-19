@@ -2,6 +2,7 @@ package social.waddle.android.feature.meeting
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -30,6 +31,7 @@ import social.waddle.android.client.testPresence
 import social.waddle.android.client.testSessionInfo
 import social.waddle.client.ffi.WaddleCalendarDate
 import social.waddle.client.ffi.WaddleCallMedia
+import social.waddle.client.ffi.WaddleChannel
 import social.waddle.client.ffi.WaddleClientEvent
 import social.waddle.client.ffi.WaddleEvent
 import social.waddle.client.ffi.WaddleEventOccurrence
@@ -41,6 +43,7 @@ import social.waddle.client.ffi.WaddleStanzaErrorType
 import social.waddle.client.ffi.WaddleTopology
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -78,8 +81,12 @@ class MeetingViewModelTest {
         /** The dates the events fall on, cancelled ones left out and moved ones where they were moved to. */
         var dates: List<WaddleEventOccurrence> = emptyList()
 
+        /** Another signed-in account has a call. */
+        val callOnAnotherAccount = MutableStateFlow(false)
+
         val viewModel = MeetingViewModel(
             manager = manager,
+            callOnAnotherAccount = callOnAnotherAccount,
             eventId = eventId,
             nick = "icepuma",
             callScope = scope.backgroundScope,
@@ -134,14 +141,16 @@ class MeetingViewModelTest {
         )
 
         /** Let the clock reach [ms] after the start, everything due at that instant included. */
-        fun at(ms: kotlin.time.Duration) {
+        fun at(ms: Duration) {
             scope.advanceTimeBy(ms - scope.currentTime.milliseconds)
             scope.runCurrent()
         }
 
         private fun WaddleEventOccurrence.overlaps(fromMs: Long, toMs: Long): Boolean {
             val startMs = start.utcMs()
-            val endMs = end?.utcMs() ?: startMs
+            // As `end_instant` in xcal_expansion.rs: a whole day lasts its day, a time no time at all.
+            val unstatedLength = if (start is WaddleCalendarDate.Date) 1.days else Duration.ZERO
+            val endMs = end?.utcMs() ?: (startMs + unstatedLength.inWholeMilliseconds)
             return startMs < toMs && (endMs > fromMs || startMs >= fromMs)
         }
 
@@ -192,7 +201,7 @@ class MeetingViewModelTest {
         end = WaddleRecurrenceEnd.Never,
     )
 
-    private fun timed(fromNoon: kotlin.time.Duration) =
+    private fun timed(fromNoon: Duration) =
         WaddleCalendarDate.DateTime(NOON + fromNoon.inWholeMilliseconds)
 
     private fun date(
@@ -310,6 +319,24 @@ class MeetingViewModelTest {
     }
 
     @Test
+    fun `an all-day meeting with no end is for its one day`() = meetingTest { harness ->
+        harness.events = listOf(event(start = WaddleCalendarDate.Date("2027-02-22"), recurrence = weekly))
+        harness.dates = listOf(
+            date(WaddleCalendarDate.Date("2027-02-22")),
+            date(WaddleCalendarDate.Date("2027-03-01")),
+            date(WaddleCalendarDate.Date("2027-03-08")),
+        )
+        harness.showConnected()
+        val midnight = NOON + 11.hours.inWholeMilliseconds
+        assertEquals(midnight, (harness.meeting as Meeting.Open).date.endMs)
+        harness.at(11.hours)
+        assertEquals(
+            midnight + 6.days.inWholeMilliseconds,
+            (harness.meeting as Meeting.Upcoming).date.startMs,
+        )
+    }
+
+    @Test
     fun `a recurring meeting's link is for the running date, then the next`() = meetingTest { harness ->
         harness.events = listOf(event(start = timed((-7).days), recurrence = weekly))
         harness.dates = listOf(
@@ -409,6 +436,11 @@ class MeetingViewModelTest {
             testPresence(from = "$ROOM/icepuma", presenceType = "error")
                 .copy(errorCondition = condition, errorType = type),
         )
+
+    /** The rooms the server lists from now on. */
+    private fun Harness.list(vararg rooms: WaddleChannel) {
+        client.topology.result = WaddleTopology(spaces = emptyList(), channels = rooms.toList())
+    }
 
     private fun Harness.joins(room: String = ROOM) = client.joinRoomCalls.count { it.first == room }
 
@@ -568,10 +600,9 @@ class MeetingViewModelTest {
     @Test
     fun `a room first listed once we are in opens under its own name`() = meetingTest { harness ->
         harness.showRunning()
-        harness.client.topology.result =
-            WaddleTopology(spaces = emptyList(), channels = listOf(testChannel(ROOM, name = "Planning")))
         harness.viewModel.open(OpenMode.ROOM_ONLY)
         runCurrent()
+        harness.list(testChannel(ROOM, name = "Planning"))
         harness.admit()
         assertEquals(OpenedRoom(ROOM, "Planning"), harness.state.opened)
     }
@@ -607,6 +638,34 @@ class MeetingViewModelTest {
     }
 
     @Test
+    fun `a call on another account is another call`() = meetingTest { harness ->
+        harness.showRunning()
+        harness.callOnAnotherAccount.value = true
+        runCurrent()
+        assertEquals(MeetingCall.ELSEWHERE, harness.state.call)
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        assertEquals(MeetingProblem.IN_ANOTHER_CALL, harness.state.problem)
+        assertEquals(0, harness.joins())
+
+        harness.callOnAnotherAccount.value = false
+        runCurrent()
+        assertEquals(MeetingCall.NONE, harness.state.call)
+    }
+
+    @Test
+    fun `a call that begins on another account while the room answers is kept too`() = meetingTest { harness ->
+        harness.showRunning()
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        harness.callOnAnotherAccount.value = true
+        harness.admit()
+        assertEquals(MeetingProblem.IN_ANOTHER_CALL, harness.state.problem)
+        assertEquals(null, harness.state.opened)
+        assertEquals(CallState.Idle, harness.call)
+    }
+
+    @Test
     fun `already in this meeting's call, joining just opens the room`() = meetingTest { harness ->
         harness.showRunning()
         backgroundScope.launch { harness.startCallIn(ROOM) }
@@ -620,14 +679,71 @@ class MeetingViewModelTest {
         assertEquals(ongoing, harness.call)
     }
 
+    /** What each new connection's server answers about calls in a room. */
+    private fun Harness.offerCalls(serviceFor: (String) -> String?) {
+        val prepare = factory.onCreate
+        factory.onCreate = {
+            prepare(it)
+            it.roomCallServiceFor = serviceFor
+        }
+    }
+
     @Test
-    fun `a room without calls says so and can still be opened`() = meetingTest { harness ->
+    fun `a room whose server offers no calls is known without entering it`() = meetingTest { harness ->
+        harness.offerCalls { null }
         harness.showRunning()
-        harness.client.roomCallServiceFor = { null }
+        assertEquals(MeetingCall.NOT_OFFERED, harness.state.call)
+        assertEquals(0, harness.joins())
+        assertEquals(listOf(ROOM), harness.client.roomCallServiceLookups.toList())
+
+        harness.viewModel.open(OpenMode.ROOM_ONLY)
+        runCurrent()
+        harness.admit()
+        assertEquals(OpenedRoom(ROOM, "Standup"), harness.state.opened)
+    }
+
+    @Test
+    fun `a listed room elsewhere is asked about its calls, an unlisted one never`() = meetingTest { harness ->
+        val elsewhere = "lobby@muc.rawkode.example"
+        harness.offerCalls { null }
+        harness.showRunning(room = elsewhere)
+        assertEquals(emptyList<String>(), harness.client.roomCallServiceLookups.toList())
+        assertEquals("not known", MeetingCall.NONE, harness.state.call)
+
+        harness.list(testChannel(elsewhere, autojoin = false))
+        harness.manager.refreshTopology()
+        runCurrent()
+        assertEquals(MeetingCall.NOT_OFFERED, harness.state.call)
+        assertEquals(0, harness.joins(elsewhere))
+    }
+
+    @Test
+    fun `a failed look-up of the room's calls is not a room without them`() = meetingTest { harness ->
+        harness.offerCalls { error("no answer") }
+        harness.showRunning()
+        assertEquals("still offered", MeetingCall.NONE, harness.state.call)
         harness.viewModel.open(OpenMode.JOIN_CALL)
         runCurrent()
         harness.admit()
+        assertEquals(MeetingProblem.FAILED, harness.state.problem)
+        assertEquals(CallState.Idle, harness.call)
+
+        harness.client.roomCallServiceFor = { FAKE_CALL_SERVICE }
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        assertEquals("asked again", ROOM, (harness.call as CallState.MucPending).roomJid)
+    }
+
+    @Test
+    fun `a room found to be without calls on the way in says so and can still be opened`() = meetingTest { harness ->
+        harness.offerCalls { error("no answer") }
+        harness.showRunning()
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        harness.client.roomCallServiceFor = { null }
+        harness.admit()
         assertEquals(MeetingProblem.NO_CALLS, harness.state.problem)
+        assertEquals("no longer offered", MeetingCall.NOT_OFFERED, harness.state.call)
         assertEquals(null, harness.state.opened)
 
         harness.viewModel.open(OpenMode.ROOM_ONLY)
@@ -646,6 +762,70 @@ class MeetingViewModelTest {
         harness.admit()
         assertEquals(null, harness.state.opened)
         assertEquals("no microphone behind the user's back", CallState.Idle, harness.call)
+    }
+
+    @Test
+    fun `a refusal after the page is left still leaves nothing to rejoin`() = meetingTest { harness ->
+        harness.showRunning()
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        assertEquals(true, ROOM in harness.manager.roomStore.joinedRooms.value)
+        harness.viewModel.cancelOpening()
+        runCurrent()
+        harness.refuse("registration-required")
+        assertEquals(false, ROOM in harness.manager.roomStore.joinedRooms.value)
+        assertEquals("nothing to say to nobody", null, harness.state.problem)
+    }
+
+    @Test
+    fun `a room the user left is not joined behind their back`() = meetingTest { harness ->
+        harness.showRunning()
+        // Left on another device, after this one read the list.
+        harness.list(testChannel(ROOM, autojoin = false).copy(hasLeft = true))
+        for (mode in OpenMode.entries) {
+            harness.viewModel.open(mode)
+            runCurrent()
+            assertEquals(MeetingProblem.LEFT_ROOM, harness.state.problem)
+            assertEquals(null, harness.state.opened)
+        }
+        assertEquals(0, harness.joins())
+
+        // Joined again from Browse rooms; this app does not write that to the bookmark.
+        harness.manager.ensureRoomJoined(ROOM, "icepuma")
+        harness.admit()
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        assertEquals(ROOM, harness.state.opened?.roomJid)
+        assertEquals(ROOM, (harness.call as CallState.MucPending).roomJid)
+    }
+
+    @Test
+    fun `the microphone is asked for once, and its answer joins once`() = meetingTest { harness ->
+        harness.showRunning()
+        assertEquals(true, harness.viewModel.askForMicrophone())
+        assertEquals("a second tap", false, harness.viewModel.askForMicrophone())
+
+        harness.viewModel.onMicrophoneAnswered()
+        runCurrent()
+        assertEquals(OpenMode.JOIN_CALL, harness.state.opening)
+        assertEquals("under way", false, harness.viewModel.askForMicrophone())
+        harness.refuse("service-unavailable")
+        harness.viewModel.onMicrophoneAnswered()
+        runCurrent()
+        assertEquals("nobody asked", null, harness.state.opening)
+        assertEquals(1, harness.joins())
+        assertEquals("a new try", true, harness.viewModel.askForMicrophone())
+    }
+
+    @Test
+    fun `an answer about the microphone after the page is gone joins nothing`() = meetingTest { harness ->
+        harness.showRunning()
+        harness.viewModel.askForMicrophone()
+        harness.viewModel.forgetMicrophone()
+        harness.viewModel.onMicrophoneAnswered()
+        runCurrent()
+        assertEquals(0, harness.joins())
+        assertEquals("not stuck", true, harness.viewModel.askForMicrophone())
     }
 
     @Test

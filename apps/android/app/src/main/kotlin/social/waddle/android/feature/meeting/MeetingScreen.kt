@@ -23,6 +23,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ fun MeetingScreen(
     onBack: () -> Unit,
     onOpenRoom: (roomJid: String, name: String) -> Unit,
     onOpenCalendar: () -> Unit,
+    onBrowseRooms: () -> Unit,
 ) {
     val graph = LocalAppGraph.current
     val viewModel: MeetingViewModel = viewModel(factory = MeetingViewModel.factory(graph, eventId))
@@ -79,17 +81,20 @@ fun MeetingScreen(
             if (activity?.isChangingConfigurations != true) viewModel.cancelOpening()
         }
     }
-    // As everywhere in the app, a refused microphone still joins, to listen.
+    DisposableEffect(viewModel) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.forgetMicrophone() }
+    }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        viewModel.open(OpenMode.JOIN_CALL)
+        viewModel.onMicrophoneAnswered()
     }
     MeetingContent(
         state = state,
         actions = MeetingActions(
             onBack = onBack,
-            onJoin = { microphone.launch(Manifest.permission.RECORD_AUDIO) },
+            onJoin = { if (viewModel.askForMicrophone()) microphone.launch(Manifest.permission.RECORD_AUDIO) },
             onOpenRoom = { viewModel.open(OpenMode.ROOM_ONLY) },
             onOpenCalendar = onOpenCalendar,
+            onBrowseRooms = onBrowseRooms,
             onRetry = viewModel::retry,
         ),
     )
@@ -100,6 +105,7 @@ internal class MeetingActions(
     val onJoin: () -> Unit = {},
     val onOpenRoom: () -> Unit = {},
     val onOpenCalendar: () -> Unit = {},
+    val onBrowseRooms: () -> Unit = {},
     val onRetry: () -> Unit = {},
 )
 
@@ -180,12 +186,17 @@ private fun MeetingCard(meeting: Meeting.WithRoom, state: MeetingUiState, action
                 when (meeting) {
                     is Meeting.Upcoming -> {
                         Details(meeting.date)
-                        Note(stringResource(R.string.meeting_upcoming_body))
+                        if (state.call != MeetingCall.NOT_OFFERED) Note(stringResource(R.string.meeting_upcoming_body))
                     }
                     is Meeting.Open -> Details(meeting.date)
                     is Meeting.Ended -> Note(endedText(LocalContext.current, meeting.endedMs))
                 }
                 state.problem?.let { Problem(it) }
+                // Why there is no Join, unless an attempt has just said so.
+                val isUnexplained = meeting !is Meeting.Ended && state.problem != MeetingProblem.NO_CALLS
+                if (isUnexplained && state.call == MeetingCall.NOT_OFFERED) {
+                    Note(stringResource(R.string.meeting_problem_no_calls))
+                }
                 Buttons(meeting, state, actions)
             }
         }
@@ -216,7 +227,7 @@ private fun Problem(problem: MeetingProblem) {
 @Composable
 private fun ColumnScope.Buttons(meeting: Meeting.WithRoom, state: MeetingUiState, actions: MeetingActions) {
     val idle = state.opening == null
-    val canJoin = meeting is Meeting.Open && state.call != MeetingCall.HERE
+    val canJoin = meeting is Meeting.Open && state.call in listOf(MeetingCall.NONE, MeetingCall.ELSEWHERE)
     if (canJoin) {
         val joinable = idle && state.call == MeetingCall.NONE
         PillButton(
@@ -247,6 +258,14 @@ private fun ColumnScope.Buttons(meeting: Meeting.WithRoom, state: MeetingUiState
         tone = PillTone.QUIET,
         enabled = idle,
     )
+    if (state.problem == MeetingProblem.LEFT_ROOM) {
+        PillButton(
+            text = stringResource(R.string.rooms_browse_title),
+            onClick = actions.onBrowseRooms,
+            modifier = Modifier.align(Alignment.Start),
+            tone = PillTone.QUIET,
+        )
+    }
     if (meeting is Meeting.Ended) CalendarButton(actions)
 }
 

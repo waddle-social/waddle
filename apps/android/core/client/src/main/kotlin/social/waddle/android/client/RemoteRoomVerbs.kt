@@ -1,6 +1,7 @@
 package social.waddle.android.client
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -46,12 +47,12 @@ sealed interface RoomEntryResult {
 }
 
 /**
- * Why a join to a room on another server failed (web `remote-outcome.ts`
- * families). The room's server, or the home server on its behalf, answers
- * the join presence with an RFC 6120 §8.3 error.
+ * Why a join to a room failed (web `remote-outcome.ts` families), on this
+ * account's server or another. The room's server, or the home server on
+ * its behalf, answers the join presence with an RFC 6120 §8.3 error.
  */
 enum class RemoteRoomFailure {
-    /** `item-not-found` / `gone`: no such room, or it is not open to other servers. */
+    /** `item-not-found` / `gone`: no such room, or one on another server that is not open to ours. */
     NOT_FOUND,
 
     /** XEP-0045 status 201: the join would have created the room; it was left at once. */
@@ -125,12 +126,13 @@ fun remoteRoomFailureOf(condition: String?, type: WaddleStanzaErrorType? = null)
     }
 
 /**
- * Joining rooms on other servers (`urn:waddle:s2s:0`). The join itself is
- * plain XEP-0045 through the shared join coordinator; this waits for the
- * room's answer so a refusal reaches the user, then saves the room as an
- * XEP-0402 bookmark with autojoin on, so every session of the account
- * (and this one after a reconnect) rejoins it, and refreshes the topology
- * that lists it.
+ * Joins that wait for the room's answer, so a refusal reaches the user.
+ * The join itself is plain XEP-0045 through the shared join coordinator.
+ *
+ * [join] is for a room on another server (`urn:waddle:s2s:0`) the user
+ * adds: it is saved as an XEP-0402 bookmark with autojoin on, so every
+ * session of the account (and this one after a reconnect) rejoins it.
+ * [enter] is for any room, on this account's server too, and saves nothing.
  */
 internal class RemoteRoomVerbs(
     private val activeSession: ActiveSession,
@@ -139,6 +141,8 @@ internal class RemoteRoomVerbs(
     private val events: Flow<XmppEvent>,
     private val ensureJoined: suspend (roomJid: String, nick: String) -> VerbResult,
     private val refreshTopology: suspend (ActiveSession.OwnerLease) -> Boolean,
+    /** Outlives every screen: a join that was sent is seen through here. */
+    private val scope: CoroutineScope,
     private val answerTimeoutMillis: Long = REMOTE_JOIN_ANSWER_MILLIS,
 ) {
     /** Whether the account's domain advertises `urn:waddle:s2s:0`; `false` offline. */
@@ -171,16 +175,22 @@ internal class RemoteRoomVerbs(
     /**
      * Join [roomJid] as [nick] and wait for the room's answer, saving no
      * bookmark: the caller opens a room only once it is let in. A room the
-     * account was in before keeps its place in the joined set whatever the
-     * answer, so a reconnect tries it again.
+     * account was in before keeps its place in the joined set unless it is
+     * gone, so a reconnect tries it again; any other is only kept once it
+     * has let the account in. That holds for a caller that stops waiting
+     * too: cancelling this drops the answer, not what follows from it.
      */
-    suspend fun enter(roomJid: String, nick: String): RoomEntryResult {
+    suspend fun enter(roomJid: String, nick: String): RoomEntryResult =
+        scope.async { enterToTheEnd(roomJid, nick) }.await()
+
+    private suspend fun enterToTheEnd(roomJid: String, nick: String): RoomEntryResult {
         val lease = activeSession.captureOwnerLease() ?: return RoomEntryResult.NotConnected
         val room = normalizedBareJid(roomJid)
         val wasJoined = stores.roomStore.joinedRooms.value.any { normalizedBareJid(it) == room }
         val entry = answerFrom(lease, room, nick)
         when (entry) {
-            RoomEntryResult.NotConnected -> Unit
+            // An unsent join is kept as the wish to be in the room; nobody is waiting for this one.
+            RoomEntryResult.NotConnected -> if (!wasJoined) forget(lease, room)
             is RoomEntryResult.Refused ->
                 if (!wasJoined || entry.failure == RemoteRoomFailure.ROOM_MISSING) forget(lease, room)
             // A members-only room is first listed once the account is let in.

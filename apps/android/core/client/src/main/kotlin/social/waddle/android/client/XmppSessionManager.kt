@@ -222,6 +222,12 @@ class XmppSessionManager(
 
     private val roomAdmin = RoomAdminVerbs(activeSession, stores)
 
+    /**
+     * Manager-lifetime: room changes of followed Spaces land here between
+     * sessions, and a join is seen through after its screen is gone.
+     */
+    private val remoteScope = CoroutineScope(SupervisorJob() + dispatcher)
+
     private val remoteRooms = RemoteRoomVerbs(
         activeSession,
         stores,
@@ -229,17 +235,15 @@ class XmppSessionManager(
         events = router.events,
         ensureJoined = verbs::ensureJoined,
         refreshTopology = { lease -> roomAdmin.refreshTopology(lease) },
+        scope = remoteScope,
     )
-
-    /** Manager-lifetime: room changes of followed Spaces land here between sessions. */
-    private val remoteSpaceScope = CoroutineScope(SupervisorJob() + dispatcher)
 
     private val remoteSpaces = RemoteSpaceVerbs(
         activeSession,
         stores,
         sessionPrefs,
         refreshTopology = { lease -> roomAdmin.refreshTopology(lease) },
-        scope = remoteSpaceScope,
+        scope = remoteScope,
     )
 
     private val stickers = StickerVerbs(activeSession, stores)
@@ -324,8 +328,14 @@ class XmppSessionManager(
      * advertises none (or the lookup failed): the room's call UI is hidden
      * then. Never the account's mixer for a room on another server.
      */
-    suspend fun roomCallService(roomJid: String): String? =
-        activeSession.fetch { it.roomCallService(roomJid).orEmpty() }?.ifEmpty { null }
+    suspend fun roomCallService(roomJid: String): String? = findRoomCallService(roomJid)?.mixerJid
+
+    /** [roomCallService] with a failed lookup (`null`) told apart from a room without calls. */
+    suspend fun findRoomCallService(roomJid: String): RoomCallService? =
+        activeSession.fetch { RoomCallService(it.roomCallService(roomJid)) }
+
+    /** Discover the account's rooms and Spaces anew; what is held stays when that fails. */
+    suspend fun refreshTopology() = roomAdmin.refreshTopology()
 
     /** XEP-0050 nodes for the current occupant, never cached across calls. */
     suspend fun roomCallCommands(roomJid: String): List<String> =

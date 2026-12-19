@@ -14,8 +14,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
@@ -25,6 +29,7 @@ import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.RemoteRoomFailure
+import social.waddle.android.client.RoomCallService
 import social.waddle.android.client.RoomEntryResult
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.calls.CallState
@@ -32,6 +37,8 @@ import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.feature.call.busyElsewhere
 import social.waddle.android.feature.call.localCallInRoom
 import social.waddle.android.feature.call.startOrJoinRoomCall
+import social.waddle.android.feature.events.community
+import social.waddle.android.feature.events.eventsOf
 import social.waddle.android.jid.domainOf
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleChannel
@@ -56,8 +63,20 @@ internal enum class OpenMode { ROOM_ONLY, JOIN_CALL }
 
 internal data class OpenedRoom(val roomJid: String, val name: String)
 
-/** The one call this device can be in, seen from the meeting. */
-internal enum class MeetingCall { NONE, HERE, ELSEWHERE }
+/** What stands between the user and the meeting's call; this device can be in one call. */
+internal enum class MeetingCall {
+    /** Nothing that is known of. */
+    NONE,
+
+    /** The user is in it. */
+    HERE,
+
+    /** The user is in another call, on this account or another. */
+    ELSEWHERE,
+
+    /** The room's server offers no calls there. */
+    NOT_OFFERED,
+}
 
 /** Why the room did not open, or its call was not joined. */
 internal enum class MeetingProblem {
@@ -70,6 +89,9 @@ internal enum class MeetingProblem {
 
     /** A room of another server that is not among the account's rooms. */
     ROOM_NOT_LISTED,
+
+    /** The user left the room, and only they decide to be in it again. */
+    LEFT_ROOM,
     NICK_IN_USE,
     ROOM_UNAVAILABLE,
 
@@ -89,6 +111,8 @@ internal enum class MeetingProblem {
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class MeetingViewModel(
     private val manager: XmppSessionManager,
+    /** Whether another signed-in account has a call: it stays up when the user switches to this one. */
+    private val callOnAnotherAccount: Flow<Boolean>,
     private val eventId: String,
     private val nick: String,
     private val callScope: CoroutineScope,
@@ -102,14 +126,26 @@ internal class MeetingViewModel(
 
     private val entry = MutableStateFlow(Entry())
     private var opening: Job? = null
+    private var isMicrophoneAsked = false
+
+    /** The meeting's room, once it has one. */
+    private val room = MutableStateFlow<String?>(null)
+
+    /** A room whose server says it offers no calls there. */
+    private val roomWithoutCalls = MutableStateFlow<String?>(null)
+
+    private val calls: Flow<Calls> =
+        combine(manager.callStore.state, callOnAnotherAccount, roomWithoutCalls, ::Calls)
 
     /** Collected only while the page is on screen: coming back reads the clock and the calendar anew. */
     val state: StateFlow<MeetingUiState> = calendar()
         .transformLatest { calendar -> calendar.follow().collect(::emit) }
+        .onEach { seen -> room.value = (seen.meeting as? Meeting.WithRoom)?.let { normalizedBareJid(it.roomJid) } }
         .combine(entry) { seen, entry ->
             seen.copy(opening = entry.opening, problem = entry.problem, opened = entry.opened)
         }
-        .combine(manager.callStore.state) { seen, call -> seen.copy(call = seen.meeting.callOf(call)) }
+        .combine(calls) { seen, calls -> seen.copy(call = room.value?.let(calls::seenFrom) ?: MeetingCall.NONE) }
+        .combine(askForCalls().onStart { emit(Unit) }) { seen, _ -> seen }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), MeetingUiState(Meeting.Loading, now()))
 
     fun retry() {
@@ -130,6 +166,29 @@ internal class MeetingViewModel(
         opening = viewModelScope.launch { entry.value = enter(meeting, mode) }
     }
 
+    /**
+     * Whether to ask for the microphone before joining. Asking again while
+     * the system's question is up counts as a refusal at once, and would
+     * join underneath it.
+     */
+    fun askForMicrophone(): Boolean {
+        if (isMicrophoneAsked || opening?.isActive == true) return false
+        isMicrophoneAsked = true
+        return true
+    }
+
+    /** As everywhere in the app, a refused microphone still joins, to listen. */
+    fun onMicrophoneAnswered() {
+        if (!isMicrophoneAsked) return
+        isMicrophoneAsked = false
+        open(OpenMode.JOIN_CALL)
+    }
+
+    /** The page is gone, and with it the wish to join. */
+    fun forgetMicrophone() {
+        isMicrophoneAsked = false
+    }
+
     /** The page is out of sight: a room must not open, or a microphone, when nobody is looking any more. */
     fun cancelOpening() {
         if (opening?.isActive != true) return
@@ -144,6 +203,8 @@ internal class MeetingViewModel(
         // A call already in this room is kept: there is only the room to open.
         val joinCall = mode == OpenMode.JOIN_CALL && callIn(room) != MeetingCall.HERE
         if (joinCall && callIn(room) == MeetingCall.ELSEWHERE) return Entry(problem = MeetingProblem.IN_ANOTHER_CALL)
+        // A room the user was added to or left on another device only shows in a fresh list.
+        manager.refreshTopology()
         doorProblem(room)?.let { return Entry(problem = it) }
         val answer = manager.enterRoom(room, nick)
         // Named after the answer: a members-only room is listed once the account is in it.
@@ -163,18 +224,38 @@ internal class MeetingViewModel(
 
     /** Hands the call to [callScope], where its own surface shows how it goes. */
     private suspend fun joinCall(room: String): MeetingProblem? {
-        val mixer = manager.roomCallService(room) ?: return MeetingProblem.NO_CALLS
+        val service = callServiceIn(room) ?: return MeetingProblem.FAILED
+        val mixer = service.mixerJid ?: return MeetingProblem.NO_CALLS
         // Another call may have begun while the room answered.
         if (callIn(room) == MeetingCall.ELSEWHERE) return MeetingProblem.IN_ANOTHER_CALL
         callScope.launch { manager.startOrJoinRoomCall(room, nick, video = false, mixer = { mixer }) }
         return null
     }
 
-    /**
-     * An event can name any address as its room, so a join is only sent
-     * to a room the account already lists or one on its own server.
-     */
+    /** `null` when the lookup failed, which says nothing about the room. */
+    private suspend fun callServiceIn(room: String): RoomCallService? =
+        manager.findRoomCallService(room)?.also { service ->
+            roomWithoutCalls.value = room.takeIf { service.mixerJid == null }
+        }
+
+    /** Finds out whether the meeting's room has calls at all, without entering it. */
+    private fun askForCalls(): Flow<Unit> =
+        combine(online(), room, manager.roomStore.topology) { isOnline, room, _ -> room.takeIf { isOnline } }
+            .mapLatest { room -> if (room != null && strangerProblem(room) == null) callServiceIn(room) }
+
+    /** Why not to knock on the room's door at all. */
     private suspend fun doorProblem(room: String): MeetingProblem? {
+        // This app's own joins do not reach the bookmark that says the room was left.
+        val isJoined = manager.roomStore.joinedRooms.value.any { normalizedBareJid(it) == room }
+        if (listed(room)?.hasLeft == true && !isJoined) return MeetingProblem.LEFT_ROOM
+        return strangerProblem(room)
+    }
+
+    /**
+     * An event can name any address as its room, so nothing is sent to a
+     * room but one the account already lists or one on its own server.
+     */
+    private suspend fun strangerProblem(room: String): MeetingProblem? {
         listed(room)?.let { return if (it.isGroupDm) MeetingProblem.ROOM_NOT_LISTED else null }
         val services = manager.accountServices() ?: return MeetingProblem.FAILED
         val isOurs = '@' in room && domainOf(room) == normalizedBareJid(services.muc)
@@ -184,33 +265,20 @@ internal class MeetingViewModel(
     private fun listed(room: String): WaddleChannel? =
         manager.roomStore.topology.value.channels.find { normalizedBareJid(it.roomJid) == room }
 
-    private fun callIn(room: String): MeetingCall = callIn(room, manager.callStore.state.value)
+    private suspend fun callIn(room: String): MeetingCall = calls.first().seenFrom(room)
 
-    private fun callIn(room: String, call: CallState): MeetingCall = when {
-        localCallInRoom(call, room) -> MeetingCall.HERE
-        busyElsewhere(call, room) -> MeetingCall.ELSEWHERE
-        else -> MeetingCall.NONE
-    }
+    private fun online(): Flow<Boolean> =
+        manager.connectionState.map { it == ConnectionState.Ready }.distinctUntilChanged()
 
-    private fun Meeting.callOf(call: CallState): MeetingCall =
-        if (this is Meeting.WithRoom) callIn(roomJid, call) else MeetingCall.NONE
-
-    private fun calendar(): Flow<Calendar> {
-        val online = manager.connectionState.map { it == ConnectionState.Ready }.distinctUntilChanged()
-        return combine(online, retries) { isOnline, _ -> isOnline }.transformLatest { isOnline ->
+    private fun calendar(): Flow<Calendar> =
+        combine(online(), retries) { isOnline, _ -> isOnline }.transformLatest { isOnline ->
             emit(events?.let(Calendar::Loaded) ?: Calendar.Loading)
-            val fetched = withTimeoutOrNull(LOAD_TIMEOUT) { if (isOnline) fetchEvents() else awaitCancellation() }
+            val fetched = withTimeoutOrNull(LOAD_TIMEOUT) {
+                if (isOnline) manager.community()?.let { manager.eventsOf(it) } else awaitCancellation()
+            }
             if (fetched != null) events = fetched
             emit(events?.let(Calendar::Loaded) ?: Calendar.Failed)
         }
-    }
-
-    /** `null` when the calendar could not be read; a deployment without events has an empty one. */
-    private suspend fun fetchEvents(): List<WaddleEvent>? {
-        val services = manager.accountServices() ?: return null
-        val community = services.community ?: return emptyList()
-        return manager.fetchCommunityEvents(community)
-    }
 
     /** The meeting as time passes: at each change to the instant, and often enough for "in 5 minutes". */
     private fun Calendar.follow(): Flow<MeetingUiState> = flow {
@@ -226,8 +294,7 @@ internal class MeetingViewModel(
     private fun Calendar.meetingAt(nowMs: Long): Meeting = when (this) {
         Calendar.Loading -> Meeting.Loading
         Calendar.Failed -> Meeting.Unavailable
-        // As in the calendar itself, an event without a title is not shown.
-        is Calendar.Loaded -> events.find { it.id == eventId && it.summary.isNotBlank() }
+        is Calendar.Loaded -> events.find { it.id == eventId }
             ?.let { schedule.meetingOf(it, nowMs) }
             ?: Meeting.NotFound
     }
@@ -239,6 +306,15 @@ internal class MeetingViewModel(
         val opened: OpenedRoom? = null,
     )
 
+    private class Calls(val own: CallState, val onAnotherAccount: Boolean, val roomWithoutCalls: String?) {
+        fun seenFrom(room: String): MeetingCall = when {
+            localCallInRoom(own, room) -> MeetingCall.HERE
+            room == roomWithoutCalls -> MeetingCall.NOT_OFFERED
+            onAnotherAccount || busyElsewhere(own, room) -> MeetingCall.ELSEWHERE
+            else -> MeetingCall.NONE
+        }
+    }
+
     private sealed interface Calendar {
         data object Loading : Calendar
 
@@ -249,8 +325,10 @@ internal class MeetingViewModel(
 
     companion object {
         fun factory(graph: AppGraph, eventId: String): ViewModelProvider.Factory = viewModelFactoryOf {
+            val account = graph.activeRuntime.value
             MeetingViewModel(
-                manager = graph.sessionManager,
+                manager = account.sessionManager,
+                callOnAnotherAccount = graph.callOnAnotherAccount(account.key),
                 eventId = eventId,
                 nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK,
                 callScope = graph.applicationScope,

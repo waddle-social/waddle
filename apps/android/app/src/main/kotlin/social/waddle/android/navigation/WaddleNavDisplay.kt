@@ -331,6 +331,7 @@ fun WaddleNavDisplay(sideEffects: @Composable (NavBackStack<NavKey>) -> Unit) {
                         // Pushed on top, so back returns to the meeting.
                         onOpenRoom = { roomJid, name -> backStack.add(WaddleNavKey.Channel(roomJid, name)) },
                         onOpenCalendar = { backStack.bringToTop(WaddleNavKey.Events) },
+                        onBrowseRooms = { backStack.bringToTop(WaddleNavKey.Rooms) },
                     )
                 }
                 entry<WaddleNavKey.Profile> {

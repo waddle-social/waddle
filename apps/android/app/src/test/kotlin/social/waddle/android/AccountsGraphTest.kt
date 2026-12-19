@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -24,6 +26,7 @@ import social.waddle.android.client.InMemoryPreferencesDataStore
 import social.waddle.android.client.account.accountKey
 import social.waddle.android.client.testSessionInfo
 import social.waddle.android.push.KeyWrapper
+import social.waddle.client.ffi.WaddleCallMedia
 
 /**
  * Several accounts in one process: separate runtimes, stores and keys, a
@@ -191,6 +194,31 @@ class AccountsGraphTest {
         runBlocking { graph.selectAccount(a) }
         val after = runBlocking { graph.accountTiles.first { tiles -> tiles.firstOrNull()?.selected == true } }
         assertEquals(listOf(true, false), after.map { it.selected })
+    }
+
+    @Test
+    fun `an account sees the call that another account keeps up`() {
+        signIn("https://a.example", "ann@a.example", "sess-a")
+        signIn("https://b.example", "bob@b.example", "sess-b")
+        val a = graph.runtimes.value.getValue(accountKey("https://a.example", "ann@a.example"))
+        val b = graph.runtimes.value.getValue(accountKey("https://b.example", "bob@b.example"))
+        val fromA = graph.callOnAnotherAccount(a.key)
+        val fromB = graph.callOnAnotherAccount(b.key)
+        assertEquals(false, runBlocking { fromB.first() })
+
+        graph.applicationScope.launch {
+            a.sessionManager.callStore.muc.begin(
+                roomJid = "room@muc.a.example",
+                media = WaddleCallMedia(audio = true, video = false),
+                selfNick = "ann",
+                selfFullJid = "ann@a.example/phone",
+                mixerJid = "calls.a.example",
+            )
+        }
+        runBlocking {
+            withTimeout(5_000) { fromB.first { it } }
+            assertEquals("its own call is not another's", false, fromA.first())
+        }
     }
 
     @Test

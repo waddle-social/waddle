@@ -9,7 +9,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
@@ -24,15 +23,20 @@ internal fun kickerOf(context: Context, meeting: Meeting.WithRoom, nowMs: Long):
     is Meeting.Ended -> context.getString(R.string.meeting_ended)
 }
 
-/** "Starts in 45 minutes", then in hours, then in days as the calendar counts them. */
+/**
+ * "Starts in 45 minutes", then in hours, then in days as the calendar
+ * counts them (web `formatMeetingStartsIn`). Minutes and hours round up,
+ * so a meeting never reads as starting sooner than it does.
+ */
 private fun startsIn(context: Context, startMs: Long, nowMs: Long): String {
     val aheadMs = startMs - nowMs
     val days = ChronoUnit.DAYS.between(dayOf(nowMs), dayOf(startMs)).toInt()
     val (plural, count) = when {
         aheadMs <= SHOWN_IN_MINUTES_MS ->
             R.plurals.meeting_starts_in_minutes to ceil(aheadMs / MINUTE_MS).toInt()
-        days == 0 || aheadMs <= SHOWN_IN_HOURS_MS ->
-            R.plurals.meeting_starts_in_hours to (aheadMs / HOUR_MS).roundToInt()
+        aheadMs <= SHOWN_IN_HOURS_MS ->
+            R.plurals.meeting_starts_in_hours to ceil(aheadMs / HOUR_MS).toInt()
+        days == 0 -> return context.getString(R.string.meeting_starts_today)
         else -> R.plurals.meeting_starts_in_days to days
     }
     return context.resources.getQuantityString(plural, count, count)
@@ -64,6 +68,7 @@ internal fun textOf(problem: MeetingProblem): Int = when (problem) {
     MeetingProblem.NO_ACCESS -> R.string.meeting_problem_no_access
     MeetingProblem.ROOM_GONE -> R.string.meeting_problem_room_gone
     MeetingProblem.ROOM_NOT_LISTED -> R.string.meeting_problem_not_listed
+    MeetingProblem.LEFT_ROOM -> R.string.meeting_problem_left_room
     MeetingProblem.NICK_IN_USE -> R.string.rooms_join_remote_nick_in_use
     MeetingProblem.ROOM_UNAVAILABLE -> R.string.rooms_join_remote_unavailable
     MeetingProblem.FAILED -> R.string.meeting_problem_failed

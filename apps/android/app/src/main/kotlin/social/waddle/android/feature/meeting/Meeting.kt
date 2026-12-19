@@ -1,5 +1,6 @@
 package social.waddle.android.feature.meeting
 
+import social.waddle.android.feature.events.utcMs
 import social.waddle.client.ffi.WaddleCalendarDate
 import social.waddle.client.ffi.WaddleEvent
 import social.waddle.client.ffi.WaddleEventOccurrence
@@ -24,7 +25,7 @@ internal data class MeetingDate(
     val description: String?,
 )
 
-/** What a meeting link leads to right now (web `meetingLinkStateAt`). */
+/** What a meeting link leads to right now (web `resolveMeetingLink`). */
 internal sealed interface Meeting {
     data object Loading : Meeting
 
@@ -134,12 +135,6 @@ internal class MeetingSchedule(
     }
 
     private fun LocalDate.startMs(): Long = atStartOfDay(zone()).toInstant().toEpochMilli()
-}
-
-/** Where the shared client puts a date while it walks: whole days start at midnight UTC. */
-private fun WaddleCalendarDate.utcMs(): Long = when (this) {
-    is WaddleCalendarDate.Date -> LocalDate.parse(date).toEpochDay().days.inWholeMilliseconds
-    is WaddleCalendarDate.DateTime -> timestampMs
 }
 
 /** An event whose rule the shared client cannot read has no dates to offer. */

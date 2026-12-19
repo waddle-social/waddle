@@ -16,6 +16,7 @@
         <item quantity="one">Starts in %1$d hour</item>
         <item quantity="other">Starts in %1$d hours</item>
     </plurals>
+    <string name="meeting_starts_today">Starts today</string>
     <plurals name="meeting_starts_in_days">
         <item quantity="one">Starts tomorrow</item>
         <item quantity="other">Starts in %1$d days</item>
@@ -36,6 +37,7 @@
     <string name="meeting_problem_not_invited">You\'re not invited to this meeting\'s room. The organiser can add you.</string>
     <string name="meeting_problem_no_access">You don\'t have access to this meeting\'s room.</string>
     <string name="meeting_problem_room_gone">This meeting\'s room no longer exists.</string>
+    <string name="meeting_problem_left_room">You left this meeting\'s room. Join it again in Browse rooms, then come back here.</string>
     <string name="meeting_problem_not_listed">The room isn\'t in your room list yet. Try again in a moment.</string>
     <string name="meeting_problem_failed">Couldn\'t open the room. Check your connection and try again.</string>
     <string name="meeting_problem_in_another_call">You\'re already in a call. Leave it to join this meeting.</string>
