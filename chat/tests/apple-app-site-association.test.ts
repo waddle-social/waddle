@@ -13,10 +13,14 @@ describe("apple-app-site-association", () => {
   test("hands the Waddle app meeting links and nothing else", async () => {
     expect(await GET().json()).toEqual({
       applinks: {
-        details: [{ appIDs: ["F469T889XJ.social.waddle.app"], components: [{ "/": "/meet/*" }] }],
+        details: [{ appIDs: ["F469T889XJ.social.waddle.app"], components: [{ "/": "/meet/*" }, { "/": "/a/*/meet/*" }] }],
       },
     });
-    expect(meetRoute.href({ params: { eventId: "abc" } })).toBe("/meet/abc");
+    // The two addresses of a meeting: the link, and what the address bar
+    // shows, which people copy too.
+    const href = meetRoute.href({ params: { eventId: "abc" } });
+    expect(href).toBe("/meet/abc");
+    expect(splitAccountPath(`/a/0123456789abcdef${href}`)).toEqual({ accountKey: "0123456789abcdef", path: href });
   });
 
   test("the worker leaves its path alone", () => {

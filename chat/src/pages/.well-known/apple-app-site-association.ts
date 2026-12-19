@@ -10,7 +10,14 @@ export const GET = (() =>
   Response.json(
     {
       applinks: {
-        details: [{ appIDs: ["F469T889XJ.social.waddle.app"], components: [{ "/": "/meet/*" }] }],
+        details: [
+          {
+            appIDs: ["F469T889XJ.social.waddle.app"],
+            // The link, and the address bar's form of it (`/a/<account key>`).
+            // The app shows something for whatever matches (`MeetingLink`).
+            components: [{ "/": "/meet/*" }, { "/": "/a/*/meet/*" }],
+          },
+        ],
       },
     },
     { headers: { "content-type": "application/json" } },
