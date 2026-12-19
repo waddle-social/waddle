@@ -369,6 +369,7 @@ pub async fn build_websocket_state_for_test(
                 direct_unregistered_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 muji_pre_dispatch_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 muji_pre_dispatch_action_rate_limit: Arc::new(MujiActionRateLimit::with_defaults()),
+                call_token_refresh_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 pubsub_storage,
                 push_store: Arc::new(
                     DatabasePushRegistrationStore::try_new(db_pool.global().clone())

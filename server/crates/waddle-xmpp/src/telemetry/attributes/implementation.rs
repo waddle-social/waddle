@@ -1849,6 +1849,7 @@ pub enum CallControlRateLimitedSurface {
     MujiAction,
     Turn,
     LifecycleReport,
+    TokenRefresh,
 }
 
 impl sealed::Sealed for CallControlRateLimitedSurface {}
@@ -1862,6 +1863,7 @@ impl MetricAttribute for CallControlRateLimitedSurface {
             Self::MujiAction => "muji_action",
             Self::Turn => "turn",
             Self::LifecycleReport => "lifecycle_report",
+            Self::TokenRefresh => "token_refresh",
         }
     }
 }

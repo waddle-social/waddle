@@ -1,4 +1,4 @@
-import type { CallMedia, LiveKitJoin } from "./types";
+import { isLiveKitJoin, type CallMedia, type LiveKitJoin } from "./types";
 import { barePeerJid } from "@/lib/xmpp/jid";
 import { reportError } from "@/lib/telemetry";
 import {
@@ -201,17 +201,6 @@ function isCallMedia(value: unknown): value is CallMedia {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Record<string, unknown>;
   return typeof candidate.audio === "boolean" && typeof candidate.video === "boolean";
-}
-
-function isLiveKitJoin(value: unknown): value is LiveKitJoin {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate.url === "string" &&
-    typeof candidate.room === "string" &&
-    typeof candidate.identity === "string" &&
-    typeof candidate.token === "string"
-  );
 }
 
 function storage(): Storage | null {

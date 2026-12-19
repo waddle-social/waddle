@@ -62,6 +62,20 @@ const liveKitJoin: LiveKitJoin = {
   token: "token",
 };
 
+/** The client of a shell whose server answers a call token refresh (#3721). */
+function refreshingClient(fullJid: string) {
+  const refresh_call_token = mock(async () => freshLiveKitJoinFor(fullJid));
+  return { fullJid, xmpp: { refresh_call_token } };
+}
+
+function freshLiveKitJoinFor(identity: string): LiveKitJoin {
+  return { ...liveKitJoinFor(identity), token: jwtWithExp(4_102_444_900) };
+}
+
+async function settled(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 function liveKitJoinFor(identity = "alice@example.com/web"): LiveKitJoin {
   return {
     url: "wss://livekit.example.test",
@@ -1289,7 +1303,7 @@ describe("CallActivityDock rendering", () => {
     expect(html).not.toContain("Waiting for call details to finish syncing.");
   });
 
-  test("lets expired same-resource conversation DM banners still end the call", async () => {
+  test("offers a rejoin in the conversation banner once the cached token expired (#3721)", async () => {
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com/phone",
@@ -1316,11 +1330,10 @@ describe("CallActivityDock rendering", () => {
     };
     const html = await renderVueComponent("../src/components/calls/ConversationCallBanner.vue", props);
 
-    expect(html).toContain("Recovered after refresh");
-    expect(html).toContain("The saved reconnect details for this video call expired, but this tab can still hang up.");
-    expect(html).toContain("Unavailable");
+    expect(html).toContain("The video call is still live after reload.");
+    expect(html).toContain("Rejoin");
     expect(html).toContain("Hang up");
-    expect(html).not.toContain("Rejoin");
+    expect(html).not.toContain("reconnect details");
 
     const emitted: unknown[][] = [];
     const bindings = await setupVueComponent("../src/components/calls/ConversationCallBanner.vue", props, (...args) => {
@@ -1329,6 +1342,7 @@ describe("CallActivityDock rendering", () => {
     setupBindingFunction(bindings, "activateBanner")();
     setupBindingFunction(bindings, "activateSecondaryBanner")();
     expect(emitted).toEqual([
+      ["reconnectDm", "bob@example.com", { audio: true, video: true }],
       ["endDm", "bob@example.com", "dm-live-expired"],
     ]);
   });
@@ -1902,7 +1916,7 @@ describe("CallActivityDock rendering", () => {
     expect(html).not.toContain("Video call · Live");
   });
 
-  test("keeps expired same-resource DM calls endable in the dock", async () => {
+  test("offers a rejoin in the dock once the cached token expired (#3721)", async () => {
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com",
@@ -1929,10 +1943,8 @@ describe("CallActivityDock rendering", () => {
       selfFullJid: "alice@example.com/web",
     });
 
-    expect(html).toContain("Video call · Can hang up");
-    expect(html).toContain('aria-label="Open Bob, Video call · Can hang up"');
+    expect(html).toContain('aria-label="Reconnect Bob, Video call · Live"');
     expect(html).toContain('aria-label="Hang up Bob video call"');
-    expect(html).not.toContain("Reconnect Bob");
   });
 
   test("expands the persistent current-call panel into a known group channel", async () => {
@@ -2564,6 +2576,7 @@ describe("CallActivityDock rendering", () => {
   });
 
   test("shell reconnect resumes only same-resource archived LiveKit calls", async () => {
+    const client = refreshingClient("alice@example.com/web");
     $dmCallActivities.set({
       "bob@example.com": {
         peerJid: "bob@example.com",
@@ -2582,7 +2595,7 @@ describe("CallActivityDock rendering", () => {
         controller: {
           ui: { activePage: { value: "chat" }, activeCommunitySurface: { value: null }, actionError: { value: "" } },
           connectionStore: {
-            client: { fullJid: "alice@example.com/web" },
+            client,
             session: null,
           },
           waddles: { mucServiceJid: { value: "" } },
@@ -2616,15 +2629,17 @@ describe("CallActivityDock rendering", () => {
       "bob@example.com",
       { audio: true, video: true },
     );
+    await settled();
 
     expect(selected).toEqual([["bob@example.com"]]);
+    expect(client.xmpp.refresh_call_token).toHaveBeenCalledWith("bob@example.com/phone", "dm-resume");
     expect($callState.get()).toEqual({
       phase: "active",
       kind: "dm",
       peer: "bob@example.com/phone",
       sid: "dm-resume",
       media: { audio: true, video: true },
-      join: liveKitJoinFor(),
+      join: freshLiveKitJoinFor("alice@example.com/web"),
       initiator: "alice@example.com/web",
     });
   });
@@ -2645,7 +2660,7 @@ describe("CallActivityDock rendering", () => {
 
     const selected: unknown[][] = [];
     const shellConnectionStore = shallowReactive({
-      client: { fullJid: "alice@example.com/web" },
+      client: refreshingClient("alice@example.com/recovered"),
       selfFullJid: "alice@example.com/web",
       session: null,
     });
@@ -2687,6 +2702,7 @@ describe("CallActivityDock rendering", () => {
       "bob@example.com",
       { audio: true, video: true },
     );
+    await settled();
 
     expect(selected).toEqual([["bob@example.com"]]);
     expect($callState.get()).toEqual({
@@ -2695,7 +2711,7 @@ describe("CallActivityDock rendering", () => {
       peer: "bob@example.com/phone",
       sid: "dm-resume-regenerated",
       media: { audio: true, video: true },
-      join: liveKitJoinFor("alice@example.com/recovered"),
+      join: freshLiveKitJoinFor("alice@example.com/recovered"),
       initiator: "alice@example.com/recovered",
     });
   });

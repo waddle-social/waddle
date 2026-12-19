@@ -520,6 +520,7 @@ fn test_call_feature_helpers_pin_canonical_xep_namespaces() {
         Feature::waddle_call_lifecycle().0,
         "urn:waddle:call-lifecycle:0"
     );
+    assert_eq!(Feature::waddle_call_token().0, "urn:waddle:call-token:0");
 }
 
 /// XEP-0115 §5.1 step 2.1: identity `xml:lang` MUST be read from the XML

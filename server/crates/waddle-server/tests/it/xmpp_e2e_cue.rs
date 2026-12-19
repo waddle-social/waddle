@@ -303,6 +303,10 @@ const ADVERTISED_FEATURE_EXEMPTIONS: &[FeatureCoverageExemption] = &[
         reason: "Private Waddle operational report namespace, covered by xep_waddle_call_lifecycle and calls_e2e_ws.",
     },
     FeatureCoverageExemption {
+        feature: "urn:waddle:call-token:0",
+        reason: "Private Waddle 1:1 call token refresh namespace, covered by call_binding_production::call_token_refresh.",
+    },
+    FeatureCoverageExemption {
         feature: "urn:waddle:meeting:0",
         reason: "Private Waddle scheduled-meeting namespace, covered by proto_calendar_meeting_ws.",
     },

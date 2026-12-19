@@ -589,6 +589,13 @@ impl Feature {
         Self::new(NS_WADDLE_CALL_LIFECYCLE)
     }
 
+    /// Custom: a fresh LiveKit join token for a party of a live 1:1 call
+    /// (#3721). No Jingle action re-issues a transport credential.
+    #[must_use]
+    pub fn waddle_call_token() -> Self {
+        Self::new(crate::waddle_call_token::NS_WADDLE_CALL_TOKEN)
+    }
+
     /// Custom: versioned brokered inference credential lifecycle IQs.
     #[must_use]
     pub fn waddle_credential() -> Self {

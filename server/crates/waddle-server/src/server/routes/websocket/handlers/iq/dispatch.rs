@@ -34,6 +34,7 @@ use super::{
     classify_iq_destination, refuse_unbound_unserved_request, route_iq_response,
     route_unserved_request, unclassified_iq,
 };
+use super::{handle_call_token_refresh_iq, is_call_token_refresh_iq};
 use super::{handle_channel_search_iq, handle_user_search_iq};
 use super::{handle_command_iq, other_tenant_admin_command_target, CommandTargets};
 use super::{handle_link_preview_lookup_iq, is_link_preview_lookup_iq};
@@ -301,6 +302,20 @@ pub async fn handle_iq_with_conn_state(
         return handle_muc_self_ping_iq(&iq, state, phase.bound_jid(), response_from, response_to)
             .await
             .into();
+    }
+
+    if is_call_token_refresh_iq(&iq) {
+        return handle_call_token_refresh_iq(
+            &iq,
+            domain,
+            state,
+            phase.bound_jid(),
+            conn_state,
+            response_from,
+            response_to,
+        )
+        .await
+        .into();
     }
 
     if is_link_preview_lookup_iq(&iq) {

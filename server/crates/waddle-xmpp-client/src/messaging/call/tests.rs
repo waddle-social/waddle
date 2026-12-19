@@ -846,3 +846,46 @@ fn the_servers_unknown_session_reply_parses_as_no_session() {
         &crate::error::parse_stanza_error(&reply(""))
     ));
 }
+
+/// #3721: the refresh request names the session and the peer, and its result
+/// yields the join the issued transport carries.
+#[test]
+fn a_call_token_refresh_reads_its_join_from_the_result() {
+    let peer: jid::FullJid = "bob@example.com/web".parse().expect("peer");
+    let request = super::build_call_token_refresh(
+        "example.com",
+        "r1",
+        &xmpp_parsers::jingle::SessionId("c0123".into()),
+        &peer,
+    );
+    assert_eq!(request.attr("type"), Some("set"));
+    assert_eq!(request.attr("to"), Some("example.com"));
+    let refresh = request
+        .get_child("refresh", "urn:waddle:call-token:0")
+        .expect("refresh payload");
+    assert_eq!(refresh.attr("sid"), Some("c0123"));
+    assert_eq!(refresh.attr("peer"), Some("bob@example.com/web"));
+
+    let result: minidom::Element =
+        "<iq xmlns='jabber:client' type='result' id='r1' from='example.com'>\
+           <transport xmlns='urn:waddle:transports:livekit:0' url='wss://sfu.example.com' \
+                      room='alice@example.com::c0123' identity='alice@example.com/web'>\
+             <token>jwt</token>\
+           </transport>\
+         </iq>"
+            .parse()
+            .expect("result");
+    assert_eq!(
+        super::parse_call_token_refresh_result(&result),
+        Some(super::LiveKitJoin {
+            url: "wss://sfu.example.com".into(),
+            room: "alice@example.com::c0123".into(),
+            identity: "alice@example.com/web".into(),
+            token: "jwt".into(),
+        })
+    );
+    let empty: minidom::Element = "<iq xmlns='jabber:client' type='result' id='r1'/>"
+        .parse()
+        .expect("empty result");
+    assert_eq!(super::parse_call_token_refresh_result(&empty), None);
+}

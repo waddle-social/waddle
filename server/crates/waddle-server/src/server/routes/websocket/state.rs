@@ -1611,6 +1611,9 @@ pub struct ProtocolServices {
     /// publication/mutating-terminate budgets.
     pub muji_pre_dispatch_action_rate_limit:
         Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MujiActionRateLimit>,
+    /// Budget for `urn:waddle:call-token:0` refreshes, per bare JID (#3721).
+    pub call_token_refresh_rate_limit:
+        Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit>,
     /// Shared PubSub/PEP storage (XEP-0060/XEP-0163).
     pub pubsub_storage: Arc<dyn PubSubStorage>,
     /// XEP-0357 push subscription storage.

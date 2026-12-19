@@ -17,7 +17,6 @@ import type { CallEvent, CallMedia, LiveKitJoin } from "./types";
 export const DM_CALL_ACTIVITY_ACTIVE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_TERMINAL_TIMESTAMPS = 1024;
 const PRUNE_TIMER_SLACK_MS = 1_000;
-const LIVEKIT_JOIN_EXPIRY_SKEW_MS = 30_000;
 
 type DmCallActivityState = "ringing" | "accepted";
 type DmCallResumeBlockReason =
@@ -26,9 +25,7 @@ type DmCallResumeBlockReason =
   | "unknown-media"
   | "missing-peer-resource"
   | "missing-join"
-  | "other-resource"
-  | "invalid-token"
-  | "expired-token";
+  | "other-resource";
 type DmCallEndBlockReason =
   | "missing-self"
   | "not-accepted"
@@ -85,12 +82,11 @@ export function hasKnownDmCallMedia(
 export function canResumeDmCallActivity(
   activity: Pick<DmCallActivity, "state" | "mediaKnown" | "remoteFullJid" | "join">,
   selfFullJid: string | null | undefined,
-  now = new Date(),
 ): activity is Pick<DmCallActivity, "state" | "mediaKnown" | "remoteFullJid" | "join"> & {
   remoteFullJid: string;
   join: LiveKitJoin;
 } {
-  return dmCallResumeBlockReason(activity, selfFullJid, now) === null;
+  return dmCallResumeBlockReason(activity, selfFullJid) === null;
 }
 
 export function canEndRecoveredDmCallActivity(
@@ -116,10 +112,14 @@ function dmCallEndBlockReason(
   return null;
 }
 
+/**
+ * Why this tab cannot rejoin the call, or `null`. The cached join only names
+ * the resource that joined: a rejoin asks the server for a fresh token, since
+ * leaving LiveKit revoked the cached one (#3721).
+ */
 export function dmCallResumeBlockReason(
   activity: Pick<DmCallActivity, "state" | "mediaKnown" | "remoteFullJid" | "join">,
   selfFullJid: string | null | undefined,
-  now = new Date(),
 ): DmCallResumeBlockReason | null {
   const self = selfFullJid?.trim();
   if (!self) return "missing-self";
@@ -128,9 +128,6 @@ export function dmCallResumeBlockReason(
   if (!activity.remoteFullJid) return "missing-peer-resource";
   if (!activity.join) return "missing-join";
   if (activity.join.identity !== self) return "other-resource";
-  const expiresAt = liveKitJoinTokenExpiresAt(activity.join.token);
-  if (expiresAt === null) return "invalid-token";
-  if (expiresAt.getTime() <= now.getTime() + LIVEKIT_JOIN_EXPIRY_SKEW_MS) return "expired-token";
   return null;
 }
 
@@ -180,18 +177,6 @@ function decodeLiveKitJwtPayload(token: string): Record<string, unknown> | null 
   } catch {
     return null;
   }
-}
-
-/**
- * Decode a LiveKit join JWT and return its `exp` claim as a `Date`,
- * or `null` for malformed input.
- */
-function liveKitJoinTokenExpiresAt(token: string): Date | null {
-  const parsed = decodeLiveKitJwtPayload(token);
-  if (!parsed) return null;
-  const exp = Number(parsed.exp);
-  if (!Number.isFinite(exp) || exp <= 0) return null;
-  return new Date(exp * 1000);
 }
 
 /**
@@ -267,14 +252,6 @@ function millisecondsUntilStale(timestamp: string, now: Date): number {
   const ms = Date.parse(timestamp);
   if (!Number.isFinite(ms)) return 0;
   return ms + DM_CALL_ACTIVITY_ACTIVE_WINDOW_MS - now.getTime();
-}
-
-function millisecondsUntilResumeAffordanceChange(activity: DmCallActivity, now: Date): number | null {
-  if (activity.state !== "accepted" || !activity.join) return null;
-  const expiresAt = liveKitJoinTokenExpiresAt(activity.join.token);
-  if (!expiresAt) return null;
-  const delay = expiresAt.getTime() - LIVEKIT_JOIN_EXPIRY_SKEW_MS - now.getTime();
-  return delay > 0 ? delay : null;
 }
 
 function isOlderThanCurrent(timestamp: string, current?: DmCallActivity): boolean {
@@ -410,25 +387,13 @@ function scheduleActivityPrune(now = new Date()): void {
   for (const activity of Object.values($dmCallActivities.get())) {
     const delay = millisecondsUntilStale(activity.updatedAt, now);
     nextDelay = nextDelay === null ? delay : Math.min(nextDelay, delay);
-    const resumeDelay = millisecondsUntilResumeAffordanceChange(activity, now);
-    if (resumeDelay !== null) {
-      nextDelay = nextDelay === null ? resumeDelay : Math.min(nextDelay, resumeDelay);
-    }
   }
   if (nextDelay === null) return;
   pruneTimer = setTimeout(() => {
     pruneTimer = null;
-    const before = $dmCallActivities.get();
     pruneExpiredDmCallActivities();
-    if ($dmCallActivities.get() === before) {
-      refreshDmCallActivityAffordances();
-    }
   }, Math.max(0, nextDelay) + PRUNE_TIMER_SLACK_MS);
   (pruneTimer as { unref?: () => void }).unref?.();
-}
-
-function refreshDmCallActivityAffordances(): void {
-  $dmCallActivities.set({ ...$dmCallActivities.get() });
 }
 
 export function pruneExpiredDmCallActivities(now = new Date()): void {

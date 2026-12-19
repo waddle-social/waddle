@@ -541,7 +541,7 @@ describe("HomeDashboard activity rendering", () => {
     expect(html).not.toContain("Reconnect Bob");
   });
 
-  test("labels expired active direct calls on the home dashboard", async () => {
+  test("labels a direct call live once its cached token expired, since a rejoin fetches a fresh one", async () => {
     const updated = formatTimelineStamp("2026-05-26T00:00:00.000Z");
     const html = await renderHomeDashboard({
       spaces: [],
@@ -580,13 +580,10 @@ describe("HomeDashboard activity rendering", () => {
       selfFullJid: "alice@example.com/web",
     });
 
-    expect(html).toContain("Recovered after refresh");
-    expect(html).toContain("The saved reconnect details expired, but this tab can still hang up.");
-    expect(html).toContain("Video call · Can hang up");
-    expect(html).toContain("Open Bob conversation");
-    expect(html).toContain(`aria-label="Open Bob conversation, Video call, Live, Recovered after refresh, The saved reconnect details expired, but this tab can still hang up., Video call · Can hang up · Updated ${updated}"`);
+    expect(html).toContain("Live now");
+    expect(html).not.toContain("reconnect details expired");
+    expect(html).toContain('aria-label="Reconnect Bob call"');
     expect(html).toContain('aria-label="Hang up Bob video call"');
-    expect(html).not.toContain("Reconnect Bob");
   });
 
   test("counts the local current call before discovery echoes activity on the home dashboard", async () => {

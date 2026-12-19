@@ -514,7 +514,7 @@ function isGroupCallBusy(): boolean {
 
 function reconnectDmFromDock(peerJid: string, _media: CallMedia): void {
   selectDm(peerJid);
-  resumeDmCallActivity({ peerBareJid: peerJid, getSelfFullJid });
+  void resumeDmCallActivity({ peerBareJid: peerJid, getSender: getCallSender, getSelfFullJid });
 }
 
 function answerDmFromActivity(peerJid: string, remoteFullJid: string, sid: string, media: CallMedia): void {

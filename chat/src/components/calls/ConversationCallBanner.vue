@@ -315,16 +315,6 @@ function dmUnavailableState(
         ariaLabel: `${title}; live on another device`,
       };
     }
-    if (reason === "expired-token" || reason === "invalid-token") {
-      return {
-        tone: "syncing",
-        eyebrow: "Expired",
-        body: "The saved reconnect details expired.",
-        meta: "Expired",
-        actionLabel: "Unavailable",
-        ariaLabel: `${title}; reconnect details expired`,
-      };
-    }
   }
 
   if (activity.state === "ringing" && activity.direction === "outgoing") {
