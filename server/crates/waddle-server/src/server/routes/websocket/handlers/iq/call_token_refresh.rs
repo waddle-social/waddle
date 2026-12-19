@@ -85,7 +85,7 @@ pub(super) async fn handle_call_token_refresh_iq(
         Ok(request) => request,
         Err(error) => return refuse(bad_request_iq_error(&error.to_string())),
     };
-    match issue(state, sender, conn_state, domain, &request).await {
+    match issue(state, sender, conn_state, &request).await {
         Ok(token) => {
             let transport = WaddleLiveKitTransport::from_join_token(token);
             let result = Iq::Result {
@@ -104,7 +104,6 @@ async fn issue(
     state: &WebSocketState,
     sender: &FullJid,
     conn_state: &IqConnState<'_>,
-    domain: &str,
     request: &CallTokenRefresh,
 ) -> Result<waddle_sfu::JoinToken, Refusal> {
     let no_call = || -> Refusal {
@@ -146,31 +145,74 @@ async fn issue(
 
     // The request must come from the connection that still owns the resource
     // the binding admitted, as a bound Jingle follow-up must.
-    let current = conn_state.registry_owner.is_some_and(|owner| {
+    let permit = conn_state.registry_owner.and_then(|owner| {
         state
             .deps
             .protocol
             .connection_registry
             .local_binding_permit_if_owner(sender, owner)
-            .is_some_and(|permit| permit.is_active())
     });
-    if !current {
+    let Some(permit) = permit.filter(|permit| permit.is_active()) else {
         return Err(Box::new(forbidden_iq_error(
             "resource binding changed before the call token refresh",
         )));
-    }
+    };
 
-    let muc_domain = conn_state
-        .tenant
-        .serves_rooms()
-        .then_some(conn_state.tenant.services().muc.as_str());
-    let policy = conn_state.tenant.calls();
-    manager
-        .router()
-        .with_binding_service(&call, binding.id, |sfu| {
-            mint(&*sfu, &call, &sender_identity, domain, muc_domain, policy)
-        })
-        .unwrap_or_else(|| Err(provider_unavailable()))
+    // Admit and mint in one writer command, as a forwarded `session-accept`
+    // publishes its token: an end, a drain or a removal committed meanwhile,
+    // on any replica, refuses the admission and no token leaves the server.
+    let (scope, policy) = manager
+        .current_owner_policy(&call)
+        .map_err(|_| provider_unavailable())?;
+    let identities = [sender_identity.clone()];
+    let subjects: Vec<_> = manager
+        .audit_subjects(&call, &identities, None, &state.deps.occupant_id_secret)
+        .map_err(|_| provider_unavailable())?
+        .into_iter()
+        .map(|subject| subject.admit(MediaCapabilities::direct_call_peer().media_access()))
+        .collect();
+    // `None` rolls the admission back, so a refusal travels on its own.
+    let (refused, mut refusal) = tokio::sync::oneshot::channel::<Refusal>();
+    let minted_call = call.clone();
+    let published = manager
+        .publish_for_participants(
+            &call,
+            binding.id,
+            &identities,
+            &subjects,
+            move |sfu, _admitted, _notices| {
+                permit
+                    .start_if_current(move || {
+                        mint(
+                            &*sfu,
+                            &minted_call,
+                            &sender_identity,
+                            scope.account_domain(),
+                            scope.muc_domain(),
+                            &policy,
+                        )
+                        .map_err(|error| {
+                            let _ = refused.send(error);
+                        })
+                        .ok()
+                    })
+                    .flatten()
+            },
+        )
+        .await;
+    match published {
+        Ok(Some(token)) => Ok(token),
+        Ok(None) => Err(refusal.try_recv().unwrap_or_else(|_| {
+            Box::new(forbidden_iq_error(
+                "call or resource binding changed before the call token refresh",
+            ))
+        })),
+        Err(error) if error.call_locked() || error.participant_removed() => Err(no_call()),
+        Err(error) => {
+            tracing::warn!(room = %call.as_str(), %error, "call token refresh publication refused");
+            Err(provider_unavailable())
+        }
+    }
 }
 
 /// The live binding of the session `request` names that admitted both
@@ -229,8 +271,9 @@ async fn admitted_binding(
 }
 
 /// Mint as a forwarded `session-accept` does for its sender: under the
-/// tenant's policy, with the symmetric 1:1 grants, then register the party
-/// again. The mint clears the eject the departure armed.
+/// owning tenant's policy, with the symmetric 1:1 grants, then register the
+/// party again. The mint clears the eject the departure armed. Runs on the
+/// tenant's writer thread, so it touches only in-memory state.
 fn mint(
     sfu: &dyn SfuService,
     call: &CallId,

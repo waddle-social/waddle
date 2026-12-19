@@ -10,8 +10,8 @@ use minidom::Element;
 use waddle_server::call_binding::{CallBinding, CallBindingStore};
 use waddle_server::db::Database;
 use waddle_server::test_support::{
-    dispatch_bound_iq, livekit_application_router, register_test_connection, seed_local_account,
-    websocket_state_with_durable_calls, WebSocketState,
+    dispatch_bound_iq, livekit_application_router, register_test_connection, reload_tenants,
+    seed_local_account, websocket_state_with_durable_calls, WebSocketState,
 };
 use waddle_sfu::{CallId, Identity, Jti, TenantSfu};
 use waddle_xmpp::registry::OutboundStanza;
@@ -349,6 +349,40 @@ async fn a_rejoin_with_the_token_held_before_leaving_is_ejected() {
     assert_eq!(
         owed_ejects(&call.database, &call.binding, &call.bob).await,
         1
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_is_refused_once_the_provider_drain_is_due() {
+    // The binding is still live, but the durable admission that publishes
+    // a Jingle token refuses a provider past its drain deadline; the
+    // refresh is admitted in that same command.
+    let call = a_call_bob_left().await;
+    reload_tenants(&call.state, &[manifest(false)]);
+    let manager = call
+        .state
+        .deps
+        .app_state
+        .call_binding_manager()
+        .expect("durable calls");
+    manager
+        .refresh()
+        .await
+        .expect("begin draining the shared SFU");
+    call.database
+        .guard()
+        .await
+        .expect("database")
+        .execute(
+            "UPDATE call_sfu_providers SET drain_deadline_ms=created_at_ms \
+             WHERE provider_id=? AND state='draining'",
+            waddle_server::db_params![call.binding.provider_id.to_string()],
+        )
+        .await
+        .expect("advance drain deadline");
+    assert_eq!(
+        reply(&dispatch_bound_iq(&call.state, &call.bob, refresh_request(SID, &call.alice)).await),
+        Err("service-unavailable".to_owned())
     );
 }
 

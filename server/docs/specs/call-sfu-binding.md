@@ -159,6 +159,10 @@ the tenant's calls policy must allow the mint, and each bare JID has its
 own refresh budget, sized as the session-terminate one. The new token has its own hash, so the
 rejoin is not matched against the revoked one.
 
+The refresh admits the requester and mints in one durable writer command,
+as a forwarded `session-accept` publishes its token, so an end, a drain past
+its deadline or a removal committed meanwhile on any replica refuses it.
+
 The refresh answers `service-unavailable`, to be retried, while the
 requester's previous connection is still in the media. A departure revokes every token minted before
 LiveKit observed it, and a lingering connection (a crash, a dropped network,
