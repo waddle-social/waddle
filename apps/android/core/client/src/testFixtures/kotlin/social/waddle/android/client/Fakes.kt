@@ -949,15 +949,26 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     )
     val accountServicesLookups = java.util.concurrent.atomic.AtomicInteger()
 
-    /** The room's call service the fake reports (`null`: the room's host advertises none). */
+    /**
+     * The room's call service the fake reports. As in the shared client, a
+     * room of the account's own server has the account's, and the room
+     * itself is never asked, so it does not matter who is a member. For
+     * another server `null` is "advertises none" as well as "not reached".
+     */
     @Volatile
-    var roomCallServiceFor: (String) -> String? = { FAKE_CALL_SERVICE }
+    var roomCallServiceFor: (String) -> String? = { room ->
+        val own = answeredServices()
+        if (room.substringAfter('@') == own.muc) own.calls else FAKE_CALL_SERVICE
+    }
     val roomCallServiceLookups = ConcurrentLinkedDeque<String>()
 
     override suspend fun accountServices(): WaddleAccountServices {
         accountServicesLookups.incrementAndGet()
-        return accountServicesResult ?: throw social.waddle.client.ffi.WaddleException.NotConnected()
+        return answeredServices()
     }
+
+    private fun answeredServices(): WaddleAccountServices =
+        accountServicesResult ?: throw social.waddle.client.ffi.WaddleException.NotConnected()
 
     override suspend fun roomCallService(roomJid: String): String? {
         roomCallServiceLookups += roomJid

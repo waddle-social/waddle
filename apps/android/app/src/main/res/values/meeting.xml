@@ -42,6 +42,7 @@
     <string name="meeting_problem_failed">Couldn\'t open the room. Check your connection and try again.</string>
     <string name="meeting_problem_in_another_call">You\'re already in a call. Leave it to join this meeting.</string>
     <string name="meeting_problem_no_calls">Calls aren\'t available in this room. You can open the room instead.</string>
+    <string name="meeting_problem_calls_not_found">Couldn\'t find calls for this room. Try again, or open the room instead.</string>
 
     <string name="meeting_announce_open">The meeting is open. You can join now.</string>
     <string name="meeting_announce_started">The meeting has started.</string>

@@ -431,10 +431,17 @@ internal class RoomAdminVerbs(
         client.inviteToGroupDm(bareJid(roomJid), bareJid(inviteeJid), groupDmHistory(fullHistory))
     }
 
-    /** Re-discover the space/channel topology into the room store. */
-    suspend fun refreshTopology() {
-        val lease = activeSession.captureOwnerLease() ?: return
-        refreshTopology(lease)
+    /**
+     * Re-discover the space/channel topology into the room store, whole or
+     * not at all: `false` when it could not be read, or came without the
+     * user's bookmarks (which say what rooms they left), as a failed
+     * discovery does too.
+     */
+    suspend fun refreshTopology(): Boolean {
+        val lease = activeSession.captureOwnerLease() ?: return false
+        val topology = activeSession.fetchIfCurrent(lease) { client -> client.discoverTopology() }
+            ?.takeIf { it.bookmarksLoaded } ?: return false
+        return activeSession.applyIfCurrent(lease) { stores.roomStore.setTopology(topology) }
     }
 
     /** Exact-attempt topology refresh shared with lifecycle tests. */

@@ -57,10 +57,11 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:host="waddle.chat"
-                    android:pathPrefix="/meet/"
-                    android:scheme="https" />
+                <data android:scheme="https" />
+                <data android:host="waddle.chat" />
+                <data android:pathPrefix="/meet/" />
+                <!-- As the address bar has it, with the sender's account key. -->
+                <data android:pathAdvancedPattern="/a/[0-9a-f]{16}/meet/.+" />
             </intent-filter>
         </activity>
 

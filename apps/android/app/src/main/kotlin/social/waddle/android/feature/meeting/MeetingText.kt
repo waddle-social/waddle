@@ -74,6 +74,7 @@ internal fun textOf(problem: MeetingProblem): Int = when (problem) {
     MeetingProblem.FAILED -> R.string.meeting_problem_failed
     MeetingProblem.IN_ANOTHER_CALL -> R.string.meeting_problem_in_another_call
     MeetingProblem.NO_CALLS -> R.string.meeting_problem_no_calls
+    MeetingProblem.CALLS_NOT_FOUND -> R.string.meeting_problem_calls_not_found
 }
 
 /** What a screen reader says when [now] replaces [before] by itself; `null` when nothing turned. */

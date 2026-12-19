@@ -9,7 +9,9 @@ import java.nio.charset.CharacterCodingException
 /**
  * The event a meeting link names (`https://waddle.chat/meet/<event id>`,
  * web `router/routes/meet.ts`), or `null` when [address] is no such link.
- * Any app or web page can hand us one, so everything but a query or a
+ * Copied from the browser's address bar it also has an account in front
+ * (`/a/<account key>/meet/…`, web `account-route.ts`): the sender's, which
+ * says nothing about who opens it and is not read. Any app or web page can hand us one, so everything but a query or a
  * fragment has to match exactly.
  */
 internal fun meetingIdOf(address: String?): String? {
@@ -35,8 +37,8 @@ private fun decodeId(encoded: String): String? = try {
 
 private const val MEETING_HOST = "waddle.chat"
 
-/** One segment, in the printable ASCII an encoded path is written in. */
-private val MEETING_PATH = Regex("/meet/([!-.0-~]+)/?")
+/** The id is one segment, in the printable ASCII an encoded path is written in. */
+private val MEETING_PATH = Regex("(?:/a/[0-9a-f]{16})?/meet/([!-.0-~]+)/?")
 
 /** Event ids are UUIDs; this only keeps a hostile link out of saved state. */
 private const val MAX_ID_LENGTH = 1_024

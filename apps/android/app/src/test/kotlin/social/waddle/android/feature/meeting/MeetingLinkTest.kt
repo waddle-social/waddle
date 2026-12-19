@@ -29,6 +29,25 @@ class MeetingLinkTest {
     }
 
     @Test
+    fun `a link copied from the address bar names the same event, whoever's account is in it`() {
+        assertEquals("3f2a", meetingIdOf("https://waddle.chat/a/0123456789abcdef/meet/3f2a"))
+        assertEquals("a b", meetingIdOf("https://waddle.chat/a/0123456789abcdef/meet/a%20b/?x=1#top"))
+    }
+
+    @Test
+    fun `only an account key may stand before the meeting`() {
+        assertNull("no key", meetingIdOf("https://waddle.chat/a/mara/meet/3f2a"))
+        assertNull("too short", meetingIdOf("https://waddle.chat/a/0123456789abcde/meet/3f2a"))
+        assertNull("too long", meetingIdOf("https://waddle.chat/a/0123456789abcdef0/meet/3f2a"))
+        assertNull("capitals", meetingIdOf("https://waddle.chat/a/0123456789ABCDEF/meet/3f2a"))
+        assertNull(meetingIdOf("https://waddle.chat/a//meet/3f2a"))
+        assertNull(meetingIdOf("https://waddle.chat/a/0123456789abcdef/rooms/meet/3f2a"))
+        assertNull(meetingIdOf("https://waddle.chat/a/0123456789abcdef/meet/"))
+        assertNull(meetingIdOf("https://waddle.chat/a/0123456789abcdef/calendar"))
+        assertNull(meetingIdOf("https://waddle.chat/a/0123456789abcdef/a/0123456789abcdef/meet/3f2a"))
+    }
+
+    @Test
     fun `only https on the exact host counts`() {
         assertNull(meetingIdOf("http://waddle.chat/meet/3f2a"))
         assertNull(meetingIdOf("waddle://waddle.chat/meet/3f2a"))
@@ -46,8 +65,6 @@ class MeetingLinkTest {
         assertNull(meetingIdOf("https://waddle.chat/meet/3f2a/edit"))
         assertNull(meetingIdOf("https://waddle.chat/meet//3f2a"))
         assertNull(meetingIdOf("https://waddle.chat/meeting/3f2a"))
-        // The web never puts the account in a link it hands out, and it means nothing here.
-        assertNull(meetingIdOf("https://waddle.chat/a/mara/meet/3f2a"))
         assertNull(meetingIdOf("https:///meet/3f2a"))
         assertNull(meetingIdOf("not a link"))
         assertNull(meetingIdOf(null))

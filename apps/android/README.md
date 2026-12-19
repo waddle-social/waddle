@@ -144,7 +144,8 @@ while another session of the account is online.
 
 ## Meeting links
 
-`MainActivity` takes `https://waddle.chat/meet/<event id>` links. Android
+`MainActivity` takes `https://waddle.chat/meet/<event id>` links, also as
+the address bar shows them (`/a/<account key>/meet/<event id>`). Android
 gives an app such links only when it is approved for the domain;
 otherwise they open in the browser. The system approves it by itself
 once `https://waddle.chat/.well-known/assetlinks.json` names

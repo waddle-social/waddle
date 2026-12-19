@@ -32,6 +32,11 @@ class MeetingLinkFilterTest {
     @Test
     fun `a meeting link reaches the main activity`() {
         assertEquals(MainActivity::class.java.name, handlerOf("https://waddle.chat/meet/3f2a"))
+        assertEquals(
+            "from the address bar, with the sender's account",
+            MainActivity::class.java.name,
+            handlerOf("https://waddle.chat/a/0123456789abcdef/meet/3f2a"),
+        )
     }
 
     @Test
@@ -39,6 +44,14 @@ class MeetingLinkFilterTest {
         assertNull(handlerOf("https://waddle.chat/"))
         assertNull(handlerOf("https://waddle.chat/meet"))
         assertNull(handlerOf("https://waddle.chat/meeting/3f2a"))
+        assertNull(handlerOf("https://waddle.chat/a/0123456789abcdef"))
+        assertNull(handlerOf("https://waddle.chat/a/0123456789abcdef/"))
+        assertNull(handlerOf("https://waddle.chat/a/0123456789abcdef/calendar"))
+        assertNull(handlerOf("https://waddle.chat/a/0123456789abcdef/meet/"))
+        assertNull(handlerOf("https://waddle.chat/a/0123456789abcdef/rooms/meet/3f2a"))
+        assertNull(handlerOf("https://waddle.chat/a/mara/meet/3f2a"))
+        assertNull(handlerOf("http://waddle.chat/a/0123456789abcdef/meet/3f2a"))
+        assertNull(handlerOf("https://evil.example/a/0123456789abcdef/meet/3f2a"))
         assertNull(handlerOf("http://waddle.chat/meet/3f2a"))
         assertNull(handlerOf("https://www.waddle.chat/meet/3f2a"))
         assertNull(handlerOf("https://evil.example/meet/3f2a"))

@@ -101,6 +101,9 @@ internal enum class MeetingProblem {
 
     /** The room's server offers no calls. */
     NO_CALLS,
+
+    /** The other server offers no calls, or could not be asked: the shared client does not say which. */
+    CALLS_NOT_FOUND,
 }
 
 /**
@@ -204,7 +207,7 @@ internal class MeetingViewModel(
         val joinCall = mode == OpenMode.JOIN_CALL && callIn(room) != MeetingCall.HERE
         if (joinCall && callIn(room) == MeetingCall.ELSEWHERE) return Entry(problem = MeetingProblem.IN_ANOTHER_CALL)
         // A room the user was added to or left on another device only shows in a fresh list.
-        manager.refreshTopology()
+        if (!manager.refreshTopology()) return Entry(problem = MeetingProblem.FAILED)
         doorProblem(room)?.let { return Entry(problem = it) }
         val answer = manager.enterRoom(room, nick)
         // Named after the answer: a members-only room is listed once the account is in it.
@@ -225,7 +228,8 @@ internal class MeetingViewModel(
     /** Hands the call to [callScope], where its own surface shows how it goes. */
     private suspend fun joinCall(room: String): MeetingProblem? {
         val service = callServiceIn(room) ?: return MeetingProblem.FAILED
-        val mixer = service.mixerJid ?: return MeetingProblem.NO_CALLS
+        val mixer = service.mixerJid
+            ?: return if (isOurs(room) == true) MeetingProblem.NO_CALLS else MeetingProblem.CALLS_NOT_FOUND
         // Another call may have begun while the room answered.
         if (callIn(room) == MeetingCall.ELSEWHERE) return MeetingProblem.IN_ANOTHER_CALL
         callScope.launch { manager.startOrJoinRoomCall(room, nick, video = false, mixer = { mixer }) }
@@ -235,13 +239,18 @@ internal class MeetingViewModel(
     /** `null` when the lookup failed, which says nothing about the room. */
     private suspend fun callServiceIn(room: String): RoomCallService? =
         manager.findRoomCallService(room)?.also { service ->
-            roomWithoutCalls.value = room.takeIf { service.mixerJid == null }
+            // Another server "has none" also when it could not be reached: no reason to withdraw Join.
+            roomWithoutCalls.value = room.takeIf { service.mixerJid == null && isOurs(room) == true }
         }
 
-    /** Finds out whether the meeting's room has calls at all, without entering it. */
+    /**
+     * Finds out whether our own server has calls for the meeting's room.
+     * The server is asked, not the room: an event's own room denies that
+     * it exists to anyone who is not invited.
+     */
     private fun askForCalls(): Flow<Unit> =
-        combine(online(), room, manager.roomStore.topology) { isOnline, room, _ -> room.takeIf { isOnline } }
-            .mapLatest { room -> if (room != null && strangerProblem(room) == null) callServiceIn(room) }
+        combine(online(), room) { isOnline, room -> room.takeIf { isOnline } }
+            .mapLatest { room -> if (room != null && isOurs(room) == true) callServiceIn(room) }
 
     /** Why not to knock on the room's door at all. */
     private suspend fun doorProblem(room: String): MeetingProblem? {
@@ -257,10 +266,16 @@ internal class MeetingViewModel(
      */
     private suspend fun strangerProblem(room: String): MeetingProblem? {
         listed(room)?.let { return if (it.isGroupDm) MeetingProblem.ROOM_NOT_LISTED else null }
-        val services = manager.accountServices() ?: return MeetingProblem.FAILED
-        val isOurs = '@' in room && domainOf(room) == normalizedBareJid(services.muc)
-        return if (isOurs) null else MeetingProblem.ROOM_NOT_LISTED
+        return when (isOurs(room)) {
+            true -> null
+            false -> MeetingProblem.ROOM_NOT_LISTED
+            null -> MeetingProblem.FAILED
+        }
     }
+
+    /** Whether the account's own server hosts [room]; `null` when its services could not be read. */
+    private suspend fun isOurs(room: String): Boolean? =
+        manager.accountServices()?.let { '@' in room && domainOf(room) == normalizedBareJid(it.muc) }
 
     private fun listed(room: String): WaddleChannel? =
         manager.roomStore.topology.value.channels.find { normalizedBareJid(it.roomJid) == room }
