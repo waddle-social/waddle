@@ -372,7 +372,8 @@ pub struct TenantCallsSpec {
     /// Guests may join this tenant's calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guests_enabled: Option<bool>,
-    /// Accounts of other tenants may join this tenant's calls.
+    /// Accounts of other tenants may be invited into this tenant's meeting
+    /// rooms and may join its calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visitors_enabled: Option<bool>,
     /// Days this tenant's audit trail is kept. At least 1; the operator and the server
