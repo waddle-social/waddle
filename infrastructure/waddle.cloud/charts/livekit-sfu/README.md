@@ -221,11 +221,14 @@ rollback, use Git:
      sets `appVersion` and bumps the chart's patch version;
    - values: restore the earlier `spec.values`.
 2. Merge in a window with no calls. On `main`, `gitopsPush` publishes the
-   artifact, and Flux applies it within 5 minutes (the OCIRepository
-   interval). To apply it sooner:
+   artifact and a root bundle that pins it by digest. Flux fetches the root
+   bundle within 5 minutes (the OCIRepository interval) and then applies the
+   SFU bundle it names. To apply it sooner:
 
    ```sh
-   flux reconcile source oci livekit-sfu -n flux-system
+   flux reconcile source oci bootstrap -n flux-system
+   # Wait until this prints the digest in the gitopsPush log.
+   kubectl -n flux-system get ocirepository livekit-sfu -o jsonpath='{.spec.ref.digest}{"\n"}'
    flux reconcile kustomization infra-livekit-sfu -n flux-system
    flux reconcile helmrelease livekit-sfu -n livekit --with-source
    ```
@@ -256,8 +259,11 @@ the Kustomization apply the reverted HelmRelease before helm-controller acts
 again:
 
 ```sh
-# Fetch the reverted artifact now; the source otherwise polls every 5 minutes.
-flux reconcile source oci livekit-sfu -n flux-system
+# Fetch the root bundle now; it names the reverted artifact by digest.
+flux reconcile source oci bootstrap -n flux-system
+# Wait until this prints the digest in the gitopsPush log, twice.
+kubectl -n flux-system get ocirepository livekit-sfu \
+  -o jsonpath='{.spec.ref.digest}{"\n"}{.status.artifact.revision}{"\n"}'
 # Not `flux resume kustomization`: it waits for the Kustomization to become
 # ready, which needs the HelmRelease that is still suspended.
 kubectl -n flux-system patch kustomization infra-livekit-sfu \

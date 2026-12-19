@@ -117,6 +117,7 @@ schema.#Project & {
 					sample_jev_digest="sha256:3333333333333333333333333333333333333333333333333333333333333333"
 					sample_github_digest="sha256:4444444444444444444444444444444444444444444444444444444444444444"
 					python3 -m unittest discover -s scripts -p 'test_check_published_substitutions.py'
+					python3 -m unittest discover -s scripts -p 'test_publish_gitops.py'
 					kubectl kustomize gitops > /dev/null
 					kubectl kustomize gitops/waddle-operator > /dev/null
 					image_config="$(mktemp)"
@@ -142,7 +143,11 @@ schema.#Project & {
 					expect "the jev-judgments module digest" "$(yq "${server} | .spec.extensions.modules[] | select(.name == \"jev-judgments\") | .digest" "${next_render}")" "${sample_jev_digest}"
 					echo "GitOps directories render."
 				"""#]
-			inputs: ["gitops/**", "scripts/check_published_substitutions.py", "scripts/test_check_published_substitutions.py", "env.cue"]
+			inputs: [
+				"gitops/**", "env.cue",
+				"scripts/check_published_substitutions.py", "scripts/test_check_published_substitutions.py",
+				"scripts/publish_gitops.py", "scripts/test_publish_gitops.py",
+			]
 		}
 		gitopsPush: schema.#Task & {
 			dependsOn: [gitopsRender]
@@ -170,17 +175,11 @@ schema.#Project & {
 					fi
 					python3 scripts/check_published_substitutions.py gitops/waddle-next "${published}"
 
-					flux push artifact oci://ghcr.io/waddle-social/waddle/gitops:latest \
-					  --path=./gitops \
-					  --source="$(git config --get remote.origin.url)" \
-					  --revision="$(git rev-parse --short HEAD)"
-
-					flux push artifact oci://ghcr.io/waddle-social/waddle/gitops-livekit-sfu:latest \
-					  --path=./gitops/livekit-sfu \
+					python3 scripts/publish_gitops.py gitops \
 					  --source="$(git config --get remote.origin.url)" \
 					  --revision="$(git rev-parse --short HEAD)"
 				"""#]
-			inputs: ["gitops/**", "scripts/check_published_substitutions.py", "env.cue"]
+			inputs: ["gitops/**", "scripts/check_published_substitutions.py", "scripts/publish_gitops.py", "env.cue"]
 		}
 		// Record the GitOps artifact push as a Grafana organization
 		// annotation. Flux reconciliation is asynchronous, so this marks the

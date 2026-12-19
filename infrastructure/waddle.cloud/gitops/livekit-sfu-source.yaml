@@ -6,5 +6,7 @@ metadata:
 spec:
   interval: 5m
   url: oci://ghcr.io/waddle-social/waddle/gitops-livekit-sfu
+  # gitopsPush adds the digest of the bundle it published with this one, and
+  # Flux uses the digest over the tag (scripts/publish_gitops.py).
   ref:
     tag: latest
