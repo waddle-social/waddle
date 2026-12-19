@@ -182,15 +182,15 @@ async fn next_message(client: &mut WsXmppClient, budget: Duration) -> Option<Str
         .ok()
 }
 
-/// How many notifications are waiting to be pushed to `account`'s devices.
-async fn push_candidates(server: &TestServer, account: &str) -> i64 {
-    server
-        .sql_query(
-            "SELECT COUNT(*) FROM notification_candidates WHERE recipient_bare_jid = ?",
-            &sql_params![account],
-        )
-        .await[0]
-        .get_i64(0)
+/// How many notifications wait to be pushed to `account`'s devices, in the
+/// databases of the room's tenant and of the other one.
+async fn push_candidates(server: &TestServer, account: &str) -> [i64; 2] {
+    let sql = "SELECT COUNT(*) FROM notification_candidates WHERE recipient_bare_jid = ?";
+    let params = sql_params![account];
+    [
+        server.sql_query_in(HOST, sql, &params).await[0].get_i64(0),
+        server.sql_query_in(OTHER, sql, &params).await[0].get_i64(0),
+    ]
 }
 
 /// Being listed on an event is not joining its room: until a co-hosted
@@ -215,7 +215,8 @@ async fn a_co_hosted_member_who_never_joined_is_sent_nothing_from_the_room() {
     assert!(is_result(&answer), "{answer:?}");
 
     let id = event_id();
-    let answer = schedule(&mut bob, &id, &["carol@localhost", GUS]).await;
+    // Gil blocks nobody: what keeps a notification from him is the room.
+    let answer = schedule(&mut bob, &id, &["carol@localhost", GUS, GIL]).await;
     assert!(is_result(&answer), "{answer:?}");
     let room = meeting_room(&mut bob, &id).await;
     enter(&mut bob, &room, "bob").await;
@@ -229,10 +230,11 @@ async fn a_co_hosted_member_who_never_joined_is_sent_nothing_from_the_room() {
         })
         .await;
     assert!(heard.is_ok(), "{heard:?}");
-    assert_eq!(push_candidates(&server, "carol@localhost").await, 1);
-
-    assert_eq!(next_message(&mut gus, Duration::from_secs(2)).await, None);
-    assert_eq!(push_candidates(&server, GUS).await, 0);
+    let heard = next_message(&mut gus, Duration::from_secs(2)).await;
+    assert_eq!(push_candidates(&server, "carol@localhost").await, [1, 0]);
+    assert_eq!(push_candidates(&server, GIL).await, [0, 0]);
+    assert_eq!(push_candidates(&server, GUS).await, [0, 0]);
+    assert_eq!(heard, None);
 
     // In the room they read along like anyone else.
     enter(&mut gus, &room, GUS).await;
@@ -523,6 +525,20 @@ async fn without_visitors_nobody_lets_a_co_hosted_account_into_the_room() {
 
     let answer = ask_affiliation(&mut bob, &room, GIL, "member").await;
     assert!(refused_for_visitors(&answer), "{answer:?}");
+    // An affiliation is given to an address, never to a nickname.
+    let by_nick = Element::builder("query", NS_MUC_ADMIN)
+        .append(
+            Element::builder("item", NS_MUC_ADMIN)
+                .attr(attribute("nick"), GIL)
+                .attr(attribute("affiliation"), "member")
+                .build(),
+        )
+        .build();
+    let answer = round_trip(&mut bob, set(&request_id("nick"), &room, by_nick)).await;
+    assert!(
+        is_error(&answer, DefinedCondition::BadRequest),
+        "{answer:?}"
+    );
     // The admin console takes no account of another tenant, on or off.
     let answer = admin_command(
         &mut admin,

@@ -14,8 +14,12 @@
 //! { "mode": "query" | "execute",
 //!   "sql": "SELECT a FROM t WHERE b = ?",
 //!   "params": [ {"null":null} | {"int":1} | {"real":1.5}
-//!             | {"text":"x"} | {"blob":"<base64>"} ] }
+//!             | {"text":"x"} | {"blob":"<base64>"} ],
+//!   "tenant": "second.test" }
 //! ```
+//!
+//! `tenant` names another tenant whose database the statement runs on; one
+//! this server does not run is answered 400.
 //!
 //! `query` answers `{"rows": [[<typed value>, ...], ...]}`, each value in
 //! the same shape as a param; `execute` answers `{"rowsAffected": n}`. A
@@ -45,6 +49,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use waddle_broker_core::identity::TenantId;
 
 use crate::db::{Database, Value};
 use crate::meeting_rooms::{MeetingSweep, SweepReport};
@@ -81,6 +86,8 @@ struct SqlRequest {
     sql: String,
     #[serde(default)]
     params: Vec<WireValue>,
+    #[serde(default)]
+    tenant: Option<String>,
 }
 
 /// A typed SQL value on the wire.
@@ -161,6 +168,17 @@ fn default_database(state: &WebSocketState) -> Database {
         .clone()
 }
 
+/// The database of the tenant with the id `tenant`.
+fn tenant_database(state: &WebSocketState, tenant: &str) -> Result<Database, (StatusCode, String)> {
+    let id = TenantId::parse(tenant).map_err(bad_request)?;
+    let runtime = state
+        .deps
+        .app_state
+        .tenant_runtime(&id)
+        .ok_or_else(|| bad_request(format!("no tenant {tenant}")))?;
+    Ok(runtime.db.global().clone())
+}
+
 fn authorize(state: &RouteState, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
     let provided = headers
         .get(AUTH_HEADER)
@@ -228,7 +246,10 @@ async fn handler(
         .into_iter()
         .map(to_value)
         .collect::<Result<Vec<_>, _>>()?;
-    let db = default_database(&state.websocket);
+    let db = match &req.tenant {
+        Some(tenant) => tenant_database(&state.websocket, tenant)?,
+        None => default_database(&state.websocket),
+    };
     let mut tx = db
         .begin()
         .await
