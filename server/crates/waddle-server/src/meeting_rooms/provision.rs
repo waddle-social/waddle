@@ -32,9 +32,12 @@ use crate::server::tenant_runtime::TenantRuntime;
 /// events may have in a tenant.
 pub(crate) const ROOMS_PER_ORGANISER: u64 = 50;
 
-/// The attendees at other tenants of this process that one event may list.
-/// Not more than the route between the tenants queues for one sender, so
-/// that one publish can send every invitation.
+/// The attendees at other tenants of this process that one event may list at
+/// one time. Not more than the route between the tenants queues for one
+/// sender, so that one publish can send every invitation. It does not bound
+/// how many are admitted over successive edits, since an attendee taken off
+/// the event stays a member of its room: only the invitations they are sent
+/// are limited, by the organiser's `MeetingInvitationRateLimit`.
 const VISITORS_PER_EVENT: usize = 32;
 
 /// How often a stamp that lost to a concurrent change of the event is tried

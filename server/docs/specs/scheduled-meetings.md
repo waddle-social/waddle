@@ -161,8 +161,11 @@ stored:
   tenant, switch on or off.
 - Added means not listed by the stored event while that event already had the
   marker. Any edit that adds no such attendee succeeds.
-- Turning the switch off removes nobody who was invited before. They stay
-  members until an owner removes them or the event is cancelled.
+- Turning the switch off removes nobody who was invited before, and neither
+  does taking them off the event. They stay members until an owner removes
+  them. Cancelling the event does so only when the room was never used: a
+  used room keeps its members, who can join and write until it is archived,
+  and join and read after that (see [Lifecycle](#lifecycle)).
 - An attendee already listed who is not a member when the switch is off (the
   provisioning had not finished, or their tenant was not co-hosted when they
   were listed) is not admitted, and the event counts as provisioned. Turning
@@ -174,7 +177,11 @@ stored:
 one and leaves more than 32 listed is refused in the same way, with
 `<too-many-visitors xmlns='urn:waddle:meeting:0'/>`; an edit that adds none
 succeeds however many are listed. Attendees of the tenant, and those on
-servers this process does not run, are not counted.
+servers this process does not run, are not counted. This bounds who is listed
+at one time, not who is let in over time: taking attendees off an event does
+not end their membership, so an organiser who swaps them for others, edit
+after edit, can have more than 32 admitted. Nothing limits that number. Only
+the invitations sent to them are limited (see [Limits](#limits)).
 
 **What clients offer.** A server lists the feature
 `urn:waddle:meeting:0#visitors` in its own disco#info, to its own tenant's
@@ -303,9 +310,12 @@ archives a room.
   room, that attendee never becomes a member: the stamp says the event is
   finished, so the sweep passes it by. This holds for attendees of the tenant
   too. Take them off the event, save it, then add them again and save.
-- 32 co-hosted attendees per event, and 64 invitations to co-hosted accounts
-  per organiser in 24 hours, whatever the events and rooms. Past that an
-  attendee still becomes a member, but is sent no invitation, then or later.
+- 32 co-hosted attendees listed on an event at one time. Successive edits can
+  admit more than that to its room, without a limit on how many.
+- 64 invitations to co-hosted accounts per organiser in 24 hours, whatever
+  the events and rooms. It bounds how many accounts an organiser can send
+  something, not how many become members: past it an attendee still becomes a
+  member, but is sent no invitation, then or later.
   The count is kept in memory: each replica has its own, and a restart clears
   it.
 - An attendee who was listed before their tenant became co-hosted, or before
