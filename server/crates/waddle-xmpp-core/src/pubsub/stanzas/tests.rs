@@ -953,17 +953,7 @@ fn last_occurrence_error_shape() {
 /// naming which in the meeting namespace.
 #[test]
 fn visitor_refusal_error_shapes() {
-    let cases: [(PubSubError, fn(&Element) -> bool); 2] = [
-        (
-            PubSubError::VisitorsDisabled,
-            crate::meeting::is_visitors_disabled_condition,
-        ),
-        (
-            PubSubError::TooManyVisitors,
-            crate::meeting::is_too_many_visitors_condition,
-        ),
-    ];
-    for (refusal, names_it) in cases {
+    let names = |refusal, names_it: fn(&Element) -> bool| {
         let iq = iq_with_payload(
             "visitors",
             Some("owner@example.com"),
@@ -979,7 +969,15 @@ fn visitor_refusal_error_shapes() {
         );
         assert_eq!(error.type_, xmpp_parsers::stanza_error::ErrorType::Modify);
         assert!(error.other.as_ref().is_some_and(names_it));
-    }
+    };
+    names(
+        PubSubError::VisitorsDisabled,
+        crate::meeting::is_visitors_disabled_condition,
+    );
+    names(
+        PubSubError::TooManyVisitors,
+        crate::meeting::is_too_many_visitors_condition,
+    );
 }
 
 /// XEP-0060 §8.1.3: unsupported access model is `not-acceptable` with the
