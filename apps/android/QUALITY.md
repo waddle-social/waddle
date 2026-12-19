@@ -74,7 +74,10 @@ other session of the account is online.
 | Room call moderation, including lock and unlock, join refusal notices and viewer labels. | 🟡 | `RoomHostControlsTest`, `CallStoreMucTest`, `LiveKitGrantTest` | — | — |
 | Community: feed (0472), stories (0501) | ✅ | ❌ | — | — |
 | Events: create/edit/delete, RSVP and private trip workspaces (links, tasks, itinerary, decisions, polls, travel, expenses, calendar export) | 🟡 | No churn coverage; `EventDatesTest`, `PlanningValidationTest` and `PlanningMoneyTest` cover 11 date/timezone, URL, export and currency cases | `sidebar`, `sidebar_large_text`, `home_tab` (entry only) | — |
+| Meeting links (`https://waddle.chat/meet/<event id>`): the meeting's state as time passes, joining its call, opening its room | 🟡 | `MeetingViewModelTest` (a calendar that comes late or fails, and a reconnect); link parsing, handover and the manifest filter in `MeetingLinkTest`, `MeetingLinkInboxTest`, `MeetingLinkFilterTest` | ❌ | — |
 
 Event creation and planning compile in the Android app. The eleven JVM validation cases do not cover reconnects, room permissions, native rendering or an on-device planning flow; those remain separate verification work. The Events sidebar entry has six shell goldens: `sidebar`, `sidebar_large_text`, and `home_tab`, each in light and dark mode. These were rendered by hosted Linux x86 CI and visually reviewed. The Home dashboard goldens are unchanged from main.
+
+Meeting links are partial: archived rooms are not recognised, and the calendar is read when the page opens and on reconnect, not live. The JVM tests stand in for the shared client's recurrence expansion, which they cannot load. The system handing over a link, the page itself and a joined call have not been seen on a device. Links open in the browser until waddle.chat serves an `assetlinks.json` (see the README).
 
 Resume community surfaces only once the rows above are verified on device.
