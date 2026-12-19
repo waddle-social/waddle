@@ -145,8 +145,10 @@ internal class MeetingViewModel(
         val joinCall = mode == OpenMode.JOIN_CALL && callIn(room) != MeetingCall.HERE
         if (joinCall && callIn(room) == MeetingCall.ELSEWHERE) return Entry(problem = MeetingProblem.IN_ANOTHER_CALL)
         doorProblem(room)?.let { return Entry(problem = it) }
+        val answer = manager.enterRoom(room, nick)
+        // Named after the answer: a members-only room is listed once the account is in it.
         val opened = OpenedRoom(room, listed(room)?.name ?: meeting.title)
-        when (val answer = manager.enterRoom(room, nick)) {
+        when (answer) {
             RoomEntryResult.Entered -> Unit
             RoomEntryResult.NotConnected -> return Entry(problem = MeetingProblem.FAILED)
             is RoomEntryResult.Refused -> {

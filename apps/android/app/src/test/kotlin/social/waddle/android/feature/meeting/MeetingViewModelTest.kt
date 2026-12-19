@@ -566,6 +566,17 @@ class MeetingViewModelTest {
     }
 
     @Test
+    fun `a room first listed once we are in opens under its own name`() = meetingTest { harness ->
+        harness.showRunning()
+        harness.client.topology.result =
+            WaddleTopology(spaces = emptyList(), channels = listOf(testChannel(ROOM, name = "Planning")))
+        harness.viewModel.open(OpenMode.ROOM_ONLY)
+        runCurrent()
+        harness.admit()
+        assertEquals(OpenedRoom(ROOM, "Planning"), harness.state.opened)
+    }
+
+    @Test
     fun `another call is never replaced`() = meetingTest { harness ->
         harness.showRunning()
         assertEquals(MeetingCall.NONE, harness.state.call)
